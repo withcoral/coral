@@ -4,6 +4,12 @@
 //! Organization MCP Endpoint shows it after, from the callback, where the
 //! person also picks the Workspace. This module renders every byte of it and
 //! escapes every value it is handed.
+//!
+//! The approval cookie's name carries the signing key's tag (see
+//! [`cookies`]), and so does the address each form posts to, as a `key`
+//! query that no handler reads. Every browser step of a sign-in then names
+//! its deployment in a cookie name or in an address, so a reverse proxy can
+//! route the submission without reading a page.
 
 use std::fmt::Write as _;
 use std::sync::LazyLock;
@@ -21,7 +27,7 @@ use url::{Host, Url, form_urlencoded};
 use zeroize::Zeroize as _;
 use zeroize::Zeroizing;
 
-use super::cookies;
+use super::cookies::{self, Names};
 use super::response::approval_page_security_headers;
 use super::workspace_choice::WORKSPACE_CHOICE_PATH;
 
@@ -31,8 +37,7 @@ const MAX_FORM_BYTES: usize = 16 * 1024;
 const BROWSER_BINDING_LENGTH: usize = 43;
 /// How long both the approval cookie and a sealed approval last.
 pub(super) const APPROVAL_MAX_AGE_SECONDS: u64 = 5 * 60;
-const SECURE_APPROVAL_COOKIE_NAME: &str = "__Host-coral_oauth_approval";
-const LOOPBACK_APPROVAL_COOKIE_NAME: &str = "coral_oauth_approval";
+const APPROVAL_COOKIE_KIND: &str = "approval";
 /// The approval page's policy, which deliberately omits `form-action`.
 ///
 /// Submitting this page's form starts a sign-in that navigates through every
@@ -91,9 +96,9 @@ impl Drop for BrowserBinding {
 
 pub(super) fn browser_binding_for_page(
     headers: &HeaderMap,
-    secure_cookie: bool,
+    names: Names,
 ) -> Result<BrowserBinding, ()> {
-    if let Some(binding) = browser_binding_from_headers(headers, secure_cookie) {
+    if let Some(binding) = browser_binding_from_headers(headers, names) {
         return Ok(binding);
     }
     let mut binding = Zeroizing::new([0_u8; 32]);
@@ -118,13 +123,13 @@ pub(super) struct Submission {
 pub(super) async fn parse_submission(
     request: Request,
     expected_origin: &str,
-    secure_cookie: bool,
+    names: Names,
 ) -> Result<Submission, ()> {
     let (parts, body) = request.into_parts();
     if !has_exact_origin(&parts.headers, expected_origin) {
         return Err(());
     }
-    let browser_binding = browser_binding_from_headers(&parts.headers, secure_cookie).ok_or(())?;
+    let browser_binding = browser_binding_from_headers(&parts.headers, names).ok_or(())?;
     let content_type = parts
         .headers
         .get(header::CONTENT_TYPE)
@@ -207,7 +212,8 @@ pub(super) struct Choice<'a> {
 /// The slots whose content depends on the [`ApprovalScope`].
 struct ScopeSlots {
     decision_title: &'static str,
-    form_action: &'static str,
+    /// The path the form posts to.
+    form_path: &'static str,
     access_scope: &'static str,
     account: String,
     choices: String,
@@ -230,7 +236,7 @@ impl ScopeSlots {
         match scope {
             ApprovalScope::Workspace => Self {
                 decision_title: "Allow access?",
-                form_action: AUTHORIZE_PATH,
+                form_path: AUTHORIZE_PATH,
                 access_scope: "this workspace",
                 account: String::new(),
                 choices: String::new(),
@@ -242,7 +248,7 @@ impl ScopeSlots {
                 signed_in_as,
             } => Self {
                 decision_title: "Choose a workspace",
-                form_action: WORKSPACE_CHOICE_PATH,
+                form_path: WORKSPACE_CHOICE_PATH,
                 access_scope: "the workspace you choose",
                 account: account(*signed_in_as),
                 choices: choice_rows(choices),
@@ -256,7 +262,7 @@ impl ScopeSlots {
                 coral_url,
             } => Self {
                 decision_title: "No workspace to choose",
-                form_action: WORKSPACE_CHOICE_PATH,
+                form_path: WORKSPACE_CHOICE_PATH,
                 access_scope: "the workspace you choose",
                 account: account(*signed_in_as),
                 choices: NO_CHOICE.to_owned(),
@@ -313,7 +319,7 @@ pub(super) fn response(
     redirect_uri: &EndpointUrl<BrowserRedirect>,
     scope: &ApprovalScope<'_>,
     browser_binding: &BrowserBinding,
-    secure_cookie: bool,
+    names: Names,
 ) -> Option<Response> {
     let scoped = ScopeSlots::new(scope, client_name);
     // Resolution already validated the identity. A URL has a metadata host;
@@ -354,7 +360,10 @@ pub(super) fn response(
             "ticket" => body.push_str(&escape_html(ticket)),
             "access_scope" => body.push_str(scoped.access_scope),
             "decision_title" => body.push_str(scoped.decision_title),
-            "form_action" => body.push_str(scoped.form_action),
+            // A path and 12 hex characters: nothing to escape.
+            "form_action" => {
+                let _infallible = write!(body, "{}?key={}", scoped.form_path, names.key());
+            }
             "account" => body.push_str(&scoped.account),
             "choices" => body.push_str(&scoped.choices),
             "cancel_label" => body.push_str(&scoped.cancel_label),
@@ -378,7 +387,7 @@ pub(super) fn response(
         .into_response();
     response.headers_mut().insert(
         header::SET_COOKIE,
-        approval_cookie_header(browser_binding, secure_cookie)?,
+        approval_cookie_header(browser_binding, names)?,
     );
     Some(response)
 }
@@ -387,10 +396,10 @@ pub(super) fn response(
 const NO_CHOICE: &str = "\n        <div class=\"empty\"><p>You are not a member of a workspace.</p>\
                          <p>Create a workspace in Coral. Then sign in again.</p></div>";
 
-fn approval_cookie_header(browser_binding: &BrowserBinding, secure: bool) -> Option<HeaderValue> {
-    let name = approval_cookie_name(secure);
+fn approval_cookie_header(browser_binding: &BrowserBinding, names: Names) -> Option<HeaderValue> {
+    let name = names.name(APPROVAL_COOKIE_KIND);
     let encoded_binding = Zeroizing::new(URL_SAFE_NO_PAD.encode(browser_binding.as_bytes()));
-    let secure_attribute = if secure { "; Secure" } else { "" };
+    let secure_attribute = if names.https() { "; Secure" } else { "" };
     HeaderValue::from_str(&format!(
         "{name}={}; Path=/; Max-Age={APPROVAL_MAX_AGE_SECONDS}; \
          HttpOnly{secure_attribute}; SameSite=Lax",
@@ -407,8 +416,8 @@ fn approval_cookie_header(browser_binding: &BrowserBinding, secure: bool) -> Opt
 /// the user loops through the page with no decision ever taking.
 /// [`cookies::single_value`] reads past cookies it cannot interpret and refuses
 /// a repeated name, which is why it is the only reader used here.
-fn browser_binding_from_headers(headers: &HeaderMap, secure: bool) -> Option<BrowserBinding> {
-    let encoded = cookies::single_value(headers, approval_cookie_name(secure))
+fn browser_binding_from_headers(headers: &HeaderMap, names: Names) -> Option<BrowserBinding> {
+    let encoded = cookies::single_value(headers, &names.name(APPROVAL_COOKIE_KIND))
         .filter(|value| value.len() == BROWSER_BINDING_LENGTH)?;
     let mut bytes = Zeroizing::new([0_u8; 32]);
     let decoded = URL_SAFE_NO_PAD.decode_slice(&**encoded, &mut *bytes).ok()?;
@@ -424,14 +433,6 @@ fn has_exact_origin(headers: &HeaderMap, expected_origin: &str) -> bool {
         && origin
             .to_str()
             .is_ok_and(|origin| origin == expected_origin)
-}
-
-fn approval_cookie_name(secure: bool) -> &'static str {
-    if secure {
-        SECURE_APPROVAL_COOKIE_NAME
-    } else {
-        LOOPBACK_APPROVAL_COOKIE_NAME
-    }
 }
 
 fn display_host(host: &Host<&str>) -> String {

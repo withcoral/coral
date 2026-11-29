@@ -327,7 +327,9 @@ mod tests {
         claims_at as id_token_claims_at, rsa_key, set_claim, token as id_token,
     };
     use crate::auth::sealed_handshake::ClientRequest;
-    use crate::auth::test_config::{PROVIDER_SECRET, resolved_settings};
+    use crate::auth::test_config::{
+        PROVIDER_SECRET, SIGNING_KEY_TAG, key_queries, resolved_settings,
+    };
     use coral_auth::authorization_codes::{
         AUTHORIZATION_CODE_TTL, AuthorizationCodes, CodeRedemption,
     };
@@ -482,16 +484,13 @@ mod tests {
 
     /// Whether `response` removes the sign-in cookie it answered.
     fn clears_sign_in_cookie(response: &Response) -> bool {
+        let stem = format!("__Host-coral_oauth_signin_{SIGNING_KEY_TAG}_");
         response
             .headers()
             .get_all(header::SET_COOKIE)
             .iter()
-            .any(|cookie| {
-                cookie.as_bytes().starts_with(b"__Host-coral_oauth_signin_")
-                    && cookie
-                        .to_str()
-                        .is_ok_and(|cookie| cookie.contains("Max-Age=0"))
-            })
+            .filter_map(|cookie| cookie.to_str().ok())
+            .any(|cookie| cookie.starts_with(&stem) && cookie.contains("Max-Age=0"))
     }
 
     fn error_code(body: &[u8]) -> String {
@@ -1285,7 +1284,9 @@ mod tests {
             .get_all(header::SET_COOKIE)
             .iter()
             .filter_map(|cookie| cookie.to_str().ok())
-            .find(|cookie| cookie.starts_with("__Host-coral_oauth_approval="))
+            .find(|cookie| {
+                cookie.starts_with(&format!("__Host-coral_oauth_approval_{SIGNING_KEY_TAG}="))
+            })
             .and_then(|cookie| cookie.split(';').next())
             .map_or_default(str::to_owned);
         let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
@@ -1366,7 +1367,9 @@ mod tests {
             page.contains("<p class=\"account\"><span>Signed in as <bdi>"),
             "the account is named"
         );
-        assert!(page.contains("action=\"/oauth/workspace\""));
+        assert!(page.contains(&format!(
+            "action=\"/oauth/workspace?key={SIGNING_KEY_TAG}\""
+        )));
         assert!(page.contains("client.example.test:443"), "redirect shown");
         assert!(page.contains("Claude &lt;b&gt;"), "client text is escaped");
         assert!(!page.contains("Claude <b>"));
@@ -1533,6 +1536,57 @@ mod tests {
                 .and_then(|grant| grant.workspace_id),
             Some(kept.clone())
         );
+    }
+
+    /// The picker's form names the signing key for a reverse proxy to route
+    /// by. The server does not read it: every query gets the same answer.
+    #[tokio::test]
+    async fn a_workspace_choice_gets_the_same_answer_whatever_key_its_address_names() {
+        let server = MockServer::start().await;
+        mount_provider(&server, 200, 200, &nonce()).await;
+        let fixture = database().await;
+        let db = fixture.database();
+        let app = organization_state(&fixture, &server.uri());
+        let user = signed_in_user(&db, &server.uri()).await;
+        let workspace = create_workspace(&db, &user, "Kept").await;
+        let (page, cookie) = picker(organization_callback(&app).await).await;
+        let ticket = ticket(&page);
+        let issuer = app.settings.authorization_server().issuer().to_owned();
+        let listener = super::super::test_state::serve(app).await;
+        let browser = super::super::test_state::browser();
+
+        let mut answers = Vec::new();
+        for address in key_queries() {
+            let response = browser
+                .post(format!(
+                    "{}/oauth/workspace{address}",
+                    listener.endpoint_uri()
+                ))
+                .header(header::ORIGIN, &issuer)
+                .header(header::COOKIE, &cookie)
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(query(&[
+                    ("ticket", &ticket),
+                    ("decision", "cancel"),
+                    ("workspace", &workspace.to_string()),
+                ]))
+                .send()
+                .await
+                .expect("submit");
+            assert_eq!(response.status(), StatusCode::FOUND, "{address}");
+            answers.push(response.headers()[header::LOCATION].clone());
+        }
+        assert!(
+            answers.iter().all(|answer| Some(answer) == answers.first()),
+            "{answers:?}"
+        );
+        assert!(
+            answers.first().is_some_and(|answer| answer
+                .to_str()
+                .is_ok_and(|answer| answer.contains("error=access_denied"))),
+            "{answers:?}"
+        );
+        listener.shutdown().await.expect("shutdown");
     }
 
     /// With no active Workspace there is nothing to pick, so no code is issued

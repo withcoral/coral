@@ -19,12 +19,12 @@ test('standalone OAuth page works without scripts under its pinned CSP in both t
   const hash = createHash('sha256').update(css).digest('base64')
   const policy = `default-src 'none'; base-uri 'none'; frame-ancestors 'none'; style-src 'sha256-${hash}'`
   const template = await readFile(new URL('approval.html', approvalDirectory), 'utf8')
-  const submissions: { body: string; origin?: string }[] = []
+  const submissions: { url?: string; body: string; origin?: string }[] = []
   const server = createServer(async (request, response) => {
     if (request.method === 'POST') {
       let body = ''
       for await (const chunk of request) body += chunk
-      submissions.push({ body, origin: request.headers.origin })
+      submissions.push({ url: request.url, body, origin: request.headers.origin })
       response.end('Submitted')
       return
     }
@@ -38,7 +38,7 @@ test('standalone OAuth page works without scripts under its pinned CSP in both t
       ticket: 'test-only-ticket',
       access_scope: 'this workspace',
       decision_title: 'Allow access?',
-      form_action: '/oauth/authorize',
+      form_action: '/oauth/authorize?key=0123456789ab',
       account: '',
       choices: '',
       cancel_label: 'Cancel',
@@ -103,7 +103,9 @@ test('standalone OAuth page works without scripts under its pinned CSP in both t
           : { label: 'Cancel', value: 'cancel' }
         await page.getByRole('button', { name: decision.label, exact: true }).click()
         await page.getByText('Submitted', { exact: true }).waitFor()
+        // The post keeps the form's query, which names the signing key.
         assert.deepEqual(submissions.at(-1), {
+          url: '/oauth/authorize?key=0123456789ab',
           body: `ticket=test-only-ticket&decision=${decision.value}`,
           origin,
         })
@@ -145,7 +147,7 @@ test('the workspace approval page and its empty state work without scripts in bo
     ticket: 'test-only-ticket',
     access_scope: 'the workspace you choose',
     decision_title: 'Choose a workspace',
-    form_action: '/oauth/workspace',
+    form_action: '/oauth/workspace?key=0123456789ab',
     account: '<p class="account"><span>Signed in as <bdi>person@example.test</bdi></span></p>',
     choices:
       '<div class="choices" role="radiogroup" aria-labelledby="decision-title">' +

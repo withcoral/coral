@@ -8,9 +8,12 @@
 //! but only the starting browser holds the cookie. An answer in any other
 //! browser finds nothing to finish.
 //!
-//! The name carries the sign-in's start time and a tag of its value. The tag
-//! lets the mode's answer find its own cookie among a browser's concurrent
-//! sign-ins; the start time lets a new sign-in expire the oldest ones.
+//! The name carries the signing key's tag, the sign-in's start time and a tag
+//! of its value: `coral_oauth_signin_<key tag>_<start>_<value tag>`. The key
+//! tag keeps the sign-ins of another deployment on this host out of every
+//! read and count here (see [`cookies`]). The value tag lets the mode's answer
+//! find its own cookie among a browser's concurrent sign-ins; the start time
+//! lets a new sign-in expire the oldest ones.
 //!
 //! The sign-in mode chooses the cookie's `SameSite`. Everything else about it
 //! is the same in every mode.
@@ -22,7 +25,7 @@ use coral_sign_in::SameSite;
 use sha2::{Digest as _, Sha256};
 use zeroize::Zeroizing;
 
-use super::cookies;
+use super::cookies::{self, Names};
 use crate::auth::sealed_handshake::SignInSession;
 
 /// As long as a sign-in may take.
@@ -40,7 +43,7 @@ const MAX_CONCURRENT_SIGN_INS: usize = 3;
 const MAX_APP_INPUT_BYTES: usize = 1536;
 /// The largest cookie browsers store, counted with its attributes.
 const MAX_COOKIE_BYTES: usize = 4096;
-const STEM: &str = "coral_oauth_signin_";
+const KIND: &str = "signin";
 /// Bytes of SHA-256 of the sign-in's value that the name carries: enough
 /// that one browser's concurrent sign-ins never share a tag.
 const TAG_BYTES: usize = 8;
@@ -48,23 +51,28 @@ const TAG_BYTES: usize = 8;
 /// The attributes of one deployment's sign-in cookies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Attributes {
-    /// The `__Host-` prefix, which only an HTTPS issuer can use.
-    prefixed: bool,
+    names: Names,
     secure: bool,
     same_site: SameSite,
 }
 
 impl Attributes {
-    /// The cookies of a server whose issuer is `https` or not, for a mode
-    /// that asks for `same_site`. A `SameSite=None` cookie is always
-    /// `Secure`, since browsers drop one that is not, also on a loopback
-    /// `http` issuer; its name keeps the prefix of the issuer's scheme.
-    pub(super) const fn new(https: bool, same_site: SameSite) -> Self {
+    /// The cookies of the server that `names` names, for a mode that asks
+    /// for `same_site`. A `SameSite=None` cookie is always `Secure`, since
+    /// browsers drop one that is not, also on a loopback `http` issuer; its
+    /// name keeps the prefix of the issuer's scheme.
+    pub(super) const fn new(names: Names, same_site: SameSite) -> Self {
         Self {
-            prefixed: https,
-            secure: https || matches!(same_site, SameSite::None),
+            names,
+            secure: names.https() || matches!(same_site, SameSite::None),
             same_site,
         }
+    }
+
+    /// What the name of each of these cookies starts with, up to the
+    /// signing key's tag.
+    fn stem(self) -> String {
+        self.names.name(KIND)
     }
 }
 
@@ -96,8 +104,8 @@ pub(super) fn sealed_fits(sealed_len: usize, attributes: Attributes) -> bool {
 /// The cookie name for the sign-in named by `sign_in`, started at `started_at`.
 pub(super) fn name(sign_in: &str, started_at_unix_secs: u64, attributes: Attributes) -> String {
     format!(
-        "{}{STEM}{started_at_unix_secs}_{}",
-        prefix(attributes),
+        "{}_{started_at_unix_secs}_{}",
+        attributes.stem(),
         tag(sign_in)
     )
 }
@@ -124,9 +132,10 @@ pub(super) fn find(
     attributes: Attributes,
 ) -> Option<(String, Zeroizing<Vec<u8>>)> {
     let expected = tag(sign_in);
+    let stem = attributes.stem();
     let mut found = None;
     for (name, value) in cookies::pairs(headers) {
-        let Some((_started_at, tag)) = parse(name, attributes) else {
+        let Some((_started_at, tag)) = parse(name, &stem) else {
             continue;
         };
         if tag != expected.as_bytes() {
@@ -144,11 +153,13 @@ pub(super) fn find(
 }
 
 /// The browser's sign-in cookies a new sign-in pushes out, oldest first, so
-/// that with the new one it holds at most [`MAX_CONCURRENT_SIGN_INS`].
+/// that with the new one it holds at most [`MAX_CONCURRENT_SIGN_INS`] of
+/// this deployment's.
 pub(super) fn evicted_by_new_sign_in(headers: &HeaderMap, attributes: Attributes) -> Vec<String> {
+    let stem = attributes.stem();
     let mut held = cookies::pairs(headers)
         .filter_map(|(name, _value)| {
-            let (started_at, _tag) = parse(name, attributes)?;
+            let (started_at, _tag) = parse(name, &stem)?;
             Some((started_at, String::from_utf8(name.to_vec()).ok()?))
         })
         .collect::<Vec<_>>();
@@ -160,21 +171,16 @@ pub(super) fn evicted_by_new_sign_in(headers: &HeaderMap, attributes: Attributes
         .collect()
 }
 
-/// Splits a sign-in cookie name into its start time and the tag of its
-/// sign-in's value.
-fn parse(name: &[u8], attributes: Attributes) -> Option<(u64, &[u8])> {
-    let rest = name
-        .strip_prefix(prefix(attributes).as_bytes())?
-        .strip_prefix(STEM.as_bytes())?;
+/// Splits the name of a sign-in cookie that starts with `stem`, which names
+/// this deployment's, into its start time and the tag of its sign-in's
+/// value. Any other name is `None`.
+fn parse<'name>(name: &'name [u8], stem: &str) -> Option<(u64, &'name [u8])> {
+    let rest = name.strip_prefix(stem.as_bytes())?.strip_prefix(b"_")?;
     let separator = rest.iter().position(|byte| *byte == b'_')?;
     let (started_at, tag) = rest.split_at_checked(separator)?;
     let started_at = std::str::from_utf8(started_at).ok()?.parse().ok()?;
     let tag = tag.strip_prefix(b"_")?;
     (tag.len() == TAG_BYTES * 2).then_some((started_at, tag))
-}
-
-const fn prefix(attributes: Attributes) -> &'static str {
-    if attributes.prefixed { "__Host-" } else { "" }
 }
 
 fn tag(sign_in: &str) -> String {
@@ -210,9 +216,16 @@ mod tests {
 
     use super::*;
 
-    const HTTPS: Attributes = Attributes::new(true, SameSite::Lax);
-    const HTTP: Attributes = Attributes::new(false, SameSite::Lax);
+    use super::super::cookies::KeyTag;
     use crate::auth::sealed_handshake::ClientRequest;
+
+    /// The tag `abababababab`, of this deployment's signing key.
+    const OWN: KeyTag = KeyTag::of(&[0xab; 32]);
+    /// The tag `cdcdcdcdcdcd`, of another deployment on the same host.
+    const OTHER: KeyTag = KeyTag::of(&[0xcd; 32]);
+    const HTTPS: Attributes = Attributes::new(Names::new(true, OWN), SameSite::Lax);
+    const HTTP: Attributes = Attributes::new(Names::new(false, OWN), SameSite::Lax);
+    const OTHER_HTTPS: Attributes = Attributes::new(Names::new(true, OTHER), SameSite::Lax);
 
     fn browser(names: &[String]) -> HeaderMap {
         let mut headers = HeaderMap::new();
@@ -228,6 +241,8 @@ mod tests {
     /// The mode's `SameSite` reaches every cookie a sign-in sets or clears.
     /// A `None` cookie is `Secure` also on an `http` issuer, where its name
     /// has no `__Host-` prefix; a `Lax` cookie is as it has always been.
+    /// Each name carries the signing key's tag after the stem, then the start
+    /// time, then the first 8 bytes of SHA-256 of the sign-in's value.
     #[test]
     fn each_same_site_gives_its_attributes() {
         for (https, same_site, prefix, attributes) in [
@@ -246,11 +261,11 @@ mod tests {
             ),
             (false, SameSite::None, "", "HttpOnly; Secure; SameSite=None"),
         ] {
-            let chosen = Attributes::new(https, same_site);
+            let chosen = Attributes::new(Names::new(https, OWN), same_site);
             let name = name("state", 10, chosen);
             assert_eq!(
                 name,
-                format!("{prefix}coral_oauth_signin_10_{}", tag("state")),
+                format!("{prefix}coral_oauth_signin_abababababab_10_4ba69735ca53765e"),
                 "{chosen:?}"
             );
             for (header, max_age) in [
@@ -277,7 +292,7 @@ mod tests {
         let mut headers = browser(&held);
         headers.append(
             header::COOKIE,
-            HeaderValue::from_static("__Host-coral_oauth_approval=unrelated"),
+            HeaderValue::from_static("__Host-coral_oauth_approval_abababababab=unrelated"),
         );
         assert_eq!(
             evicted_by_new_sign_in(&headers, HTTPS),
@@ -291,6 +306,51 @@ mod tests {
             evicted_by_new_sign_in(&headers, HTTP).is_empty(),
             "a loopback server reads only unprefixed names"
         );
+    }
+
+    /// Another deployment on this host keeps its own three. A new sign-in
+    /// here removes none of them, however many the browser holds, and they
+    /// do not count toward this deployment's three.
+    #[test]
+    fn a_new_sign_in_leaves_the_cookies_of_another_signing_key() {
+        let others = (1..=5)
+            .map(|started_at| name(&format!("other-{started_at}"), started_at, OTHER_HTTPS))
+            .collect::<Vec<_>>();
+        // A sign-in that a Coral without the tag started.
+        let untagged = "__Host-coral_oauth_signin_6_4ba69735ca53765e".to_owned();
+        let own =
+            [30, 10, 20].map(|started_at| name(&format!("own-{started_at}"), started_at, HTTPS));
+        let mut held = others;
+        held.push(untagged);
+        held.extend_from_slice(own.get(..2).expect("two"));
+        assert_eq!(
+            evicted_by_new_sign_in(&browser(&held), HTTPS),
+            [] as [String; 0],
+            "two of its own: the new one makes three"
+        );
+        held.extend_from_slice(own.get(2..).expect("the third"));
+        assert_eq!(
+            evicted_by_new_sign_in(&browser(&held), HTTPS),
+            vec![name("own-10", 10, HTTPS)],
+            "only its own oldest"
+        );
+    }
+
+    /// The other deployment's cookie can name the same sign-in value and the
+    /// same start: it neither answers this callback nor shadows the cookie
+    /// that does.
+    #[test]
+    fn the_callback_finds_its_cookie_among_those_of_another_signing_key() {
+        let own = name("state", 10, HTTPS);
+        let other = name("state", 10, OTHER_HTTPS);
+        assert_ne!(own, other);
+        let found = find(
+            &browser(&[other.clone(), own.clone(), name("else", 11, OTHER_HTTPS)]),
+            "state",
+            HTTPS,
+        );
+        assert_eq!(found.map(|(name, _value)| name), Some(own));
+        assert!(find(&browser(&[other]), "state", HTTPS).is_none());
     }
 
     #[test]
@@ -341,7 +401,10 @@ mod tests {
     fn cookies_browsers_would_drop_are_never_set() {
         for (attributes, same_site) in [
             (HTTPS, "Lax"),
-            (Attributes::new(true, SameSite::None), "None"),
+            (
+                Attributes::new(Names::new(true, OWN), SameSite::None),
+                "None",
+            ),
         ] {
             let name = name("state", 10, attributes);
             let largest = MAX_COOKIE_BYTES

@@ -15,7 +15,9 @@ mod paging;
 mod provider;
 mod secret_store;
 pub use context::{change, trace};
-pub use keys::{RSA_TEST_PRIVATE_KEY_DER, RSA_TEST_PUBLIC_MODULUS, p256_pkcs8};
+pub use keys::{
+    P256_TEST_PRIVATE_KEY_DER, RSA_TEST_PRIVATE_KEY_DER, RSA_TEST_PUBLIC_MODULUS, p256_pkcs8,
+};
 pub use migration::{
     add_resource_version_columns, drop_resource_version_columns, edited_migration_plan,
     migration_plan_before, migration_plan_with,
