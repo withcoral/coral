@@ -37,7 +37,6 @@ const MAX_FORM_BYTES: usize = 16 * 1024;
 const BROWSER_BINDING_LENGTH: usize = 43;
 /// How long both the approval cookie and a sealed approval last.
 pub(super) const APPROVAL_MAX_AGE_SECONDS: u64 = 5 * 60;
-const APPROVAL_COOKIE_KIND: &str = "approval";
 /// The approval page's policy, which deliberately omits `form-action`.
 ///
 /// Submitting this page's form starts a sign-in that navigates through every
@@ -361,9 +360,7 @@ pub(super) fn response(
             "access_scope" => body.push_str(scoped.access_scope),
             "decision_title" => body.push_str(scoped.decision_title),
             // A path and 12 hex characters: nothing to escape.
-            "form_action" => {
-                let _infallible = write!(body, "{}?key={}", scoped.form_path, names.key());
-            }
+            "form_action" => body.push_str(&names.form_action(scoped.form_path)),
             "account" => body.push_str(&scoped.account),
             "choices" => body.push_str(&scoped.choices),
             "cancel_label" => body.push_str(&scoped.cancel_label),
@@ -397,7 +394,7 @@ const NO_CHOICE: &str = "\n        <div class=\"empty\"><p>You are not a member 
                          <p>Create a workspace in Coral. Then sign in again.</p></div>";
 
 fn approval_cookie_header(browser_binding: &BrowserBinding, names: Names) -> Option<HeaderValue> {
-    let name = names.name(APPROVAL_COOKIE_KIND);
+    let name = names.approval();
     let encoded_binding = Zeroizing::new(URL_SAFE_NO_PAD.encode(browser_binding.as_bytes()));
     let secure_attribute = if names.https() { "; Secure" } else { "" };
     HeaderValue::from_str(&format!(
@@ -417,7 +414,7 @@ fn approval_cookie_header(browser_binding: &BrowserBinding, names: Names) -> Opt
 /// [`cookies::single_value`] reads past cookies it cannot interpret and refuses
 /// a repeated name, which is why it is the only reader used here.
 fn browser_binding_from_headers(headers: &HeaderMap, names: Names) -> Option<BrowserBinding> {
-    let encoded = cookies::single_value(headers, &names.name(APPROVAL_COOKIE_KIND))
+    let encoded = cookies::single_value(headers, &names.approval())
         .filter(|value| value.len() == BROWSER_BINDING_LENGTH)?;
     let mut bytes = Zeroizing::new([0_u8; 32]);
     let decoded = URL_SAFE_NO_PAD.decode_slice(&**encoded, &mut *bytes).ok()?;

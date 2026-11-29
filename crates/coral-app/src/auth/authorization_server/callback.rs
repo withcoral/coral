@@ -328,7 +328,7 @@ mod tests {
     };
     use crate::auth::sealed_handshake::ClientRequest;
     use crate::auth::test_config::{
-        PROVIDER_SECRET, SIGNING_KEY_TAG, key_queries, resolved_settings,
+        OTHER_KEY_TAG, PROVIDER_SECRET, SIGNING_KEY_TAG, key_queries, resolved_settings,
     };
     use coral_auth::authorization_codes::{
         AUTHORIZATION_CODE_TTL, AuthorizationCodes, CodeRedemption,
@@ -656,6 +656,55 @@ mod tests {
                 .is_empty(),
             "no provider exchange may start without the starting browser's cookie"
         );
+    }
+
+    /// Another deployment on this host can hold a sign-in cookie in the same
+    /// browser, here one that differs from this sign-in's only in the signing
+    /// key's tag. The callback finishes its own sign-in and removes its own
+    /// cookie alone. Which names are its own is `sign_in_cookie`'s rule.
+    #[tokio::test]
+    async fn the_callback_finishes_its_sign_in_beside_one_of_another_signing_key() {
+        let provider = MockServer::start().await;
+        mount_provider(&provider, 200, 200, &nonce()).await;
+        let database = database().await;
+        let auth_state = state(&database, &provider.uri());
+        let own = browser_cookie(&auth_state, OIDC_STATE, &session());
+        let own = own.to_str().expect("ASCII");
+        let other = own.replacen(SIGNING_KEY_TAG, OTHER_KEY_TAG, 1);
+        let (own_name, _sealed) = own.split_once('=').expect("name and value");
+        assert!(
+            own_name.contains(SIGNING_KEY_TAG) && other != own,
+            "the setup must hold two names"
+        );
+        let mut headers = HeaderMap::new();
+        for cookie in [&other, own] {
+            headers.append(header::COOKIE, cookie.parse().expect("cookie"));
+        }
+
+        let response = mode_get(
+            State(auth_state),
+            RawQuery(Some(query(&[
+                ("state", OIDC_STATE),
+                ("code", PROVIDER_CODE),
+            ]))),
+            headers,
+        )
+        .await;
+        assert!(
+            redirect_query(&response)
+                .iter()
+                .any(|(key, _value)| key == "code"),
+            "the sign-in finishes"
+        );
+        let cleared = response
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .filter_map(|cookie| cookie.to_str().ok())
+            .filter(|cookie| cookie.contains("Max-Age=0"))
+            .filter_map(|cookie| cookie.split_once('=').map(|(name, _)| name))
+            .collect::<Vec<_>>();
+        assert_eq!(cleared, [own_name]);
     }
 
     /// The server's clock alone dates a sign-in: the five minutes its cookie

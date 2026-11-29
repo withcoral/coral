@@ -981,13 +981,13 @@ mod tests {
             &format!("coral_oauth_approval_{SIGNING_KEY_TAG}"),
         ] {
             let cookie = format!("{name}={}", URL_SAFE_NO_PAD.encode(BROWSER_BINDING));
-            let other_name = oauth_authorize_post(
+            let refused = oauth_authorize_post(
                 State(auth_state.clone()),
                 submission_request_with_cookie(&ticket, "cancel", Some(&cookie)),
             )
             .await;
-            assert_eq!(other_name.status(), StatusCode::BAD_REQUEST, "{name}");
-            assert_eq!(response_body(other_name).await, missing_cookie, "{name}");
+            assert_eq!(refused.status(), StatusCode::BAD_REQUEST, "{name}");
+            assert_eq!(response_body(refused).await, missing_cookie, "{name}");
         }
 
         let mut cross_origin = submission_request(&ticket, "cancel");

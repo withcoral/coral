@@ -62,15 +62,28 @@ impl Names {
         self.https
     }
 
-    /// The tag of the signing key, which every name carries.
-    pub(super) const fn key(self) -> KeyTag {
-        self.key
+    /// The name of the approval cookie: `coral_oauth_approval_<tag>`.
+    pub(super) fn approval(self) -> String {
+        self.tagged("approval")
     }
 
-    /// The name of this deployment's `kind` cookie, or the start of each name
-    /// when it keeps several: `coral_oauth_<kind>_<tag>`, after the `__Host-`
-    /// prefix that only an HTTPS issuer can use.
-    pub(super) fn name(self, kind: &str) -> String {
+    /// What the name of each sign-in cookie starts with:
+    /// `coral_oauth_signin_<tag>`. A browser holds one for each sign-in.
+    pub(super) fn sign_in_stem(self) -> String {
+        self.tagged("signin")
+    }
+
+    /// The address a form on one of this server's pages posts to: `path`
+    /// with the tag as its `key` query. No handler reads the query. With it,
+    /// a request that carries no cookie name a reverse proxy can read still
+    /// names its deployment.
+    pub(super) fn form_action(self, path: &str) -> String {
+        format!("{path}?key={}", self.key)
+    }
+
+    /// `coral_oauth_<kind>_<tag>`, after the `__Host-` prefix that only an
+    /// HTTPS issuer can use.
+    fn tagged(self, kind: &str) -> String {
         let prefix = if self.https { "__Host-" } else { "" };
         format!("{prefix}coral_oauth_{kind}_{}", self.key)
     }
@@ -119,6 +132,7 @@ mod tests {
     use coral_auth::SessionTokenIssuer;
 
     use super::*;
+    use crate::auth::test_config::SIGNING_KEY_TAG;
 
     /// The expected tag comes from `openssl` and `sha256sum` over the key's
     /// RFC 7638 JSON, as a holder of the published key computes it.
@@ -130,7 +144,7 @@ mod tests {
         let tokens = SessionTokenIssuer::new(None, key, Duration::from_mins(1)).expect("issuer");
         assert_eq!(
             KeyTag::of(tokens.signing_key_thumbprint()).to_string(),
-            "65c6325a33dd"
+            SIGNING_KEY_TAG
         );
     }
 }

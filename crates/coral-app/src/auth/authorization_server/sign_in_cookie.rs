@@ -8,12 +8,13 @@
 //! but only the starting browser holds the cookie. An answer in any other
 //! browser finds nothing to finish.
 //!
-//! The name carries the signing key's tag, the sign-in's start time and a tag
-//! of its value: `coral_oauth_signin_<key tag>_<start>_<value tag>`. The key
-//! tag keeps the sign-ins of another deployment on this host out of every
-//! read and count here (see [`cookies`]). The value tag lets the mode's answer
-//! find its own cookie among a browser's concurrent sign-ins; the start time
-//! lets a new sign-in expire the oldest ones.
+//! The name carries the signing key's tag, the sign-in's start time and the
+//! state tag, a tag of the sign-in's value:
+//! `coral_oauth_signin_<tag>_<start>_<state tag>`. The key's tag keeps the
+//! sign-ins of another deployment on this host out of every read and count
+//! here (see [`cookies`]). The state tag lets the mode's answer find its own
+//! cookie among a browser's concurrent sign-ins; the start time lets a new
+//! sign-in expire the oldest ones.
 //!
 //! The sign-in mode chooses the cookie's `SameSite`. Everything else about it
 //! is the same in every mode.
@@ -43,7 +44,6 @@ const MAX_CONCURRENT_SIGN_INS: usize = 3;
 const MAX_APP_INPUT_BYTES: usize = 1536;
 /// The largest cookie browsers store, counted with its attributes.
 const MAX_COOKIE_BYTES: usize = 4096;
-const KIND: &str = "signin";
 /// Bytes of SHA-256 of the sign-in's value that the name carries: enough
 /// that one browser's concurrent sign-ins never share a tag.
 const TAG_BYTES: usize = 8;
@@ -67,12 +67,6 @@ impl Attributes {
             secure: names.https() || matches!(same_site, SameSite::None),
             same_site,
         }
-    }
-
-    /// What the name of each of these cookies starts with, up to the
-    /// signing key's tag.
-    fn stem(self) -> String {
-        self.names.name(KIND)
     }
 }
 
@@ -105,7 +99,7 @@ pub(super) fn sealed_fits(sealed_len: usize, attributes: Attributes) -> bool {
 pub(super) fn name(sign_in: &str, started_at_unix_secs: u64, attributes: Attributes) -> String {
     format!(
         "{}_{started_at_unix_secs}_{}",
-        attributes.stem(),
+        attributes.names.sign_in_stem(),
         tag(sign_in)
     )
 }
@@ -132,7 +126,7 @@ pub(super) fn find(
     attributes: Attributes,
 ) -> Option<(String, Zeroizing<Vec<u8>>)> {
     let expected = tag(sign_in);
-    let stem = attributes.stem();
+    let stem = attributes.names.sign_in_stem();
     let mut found = None;
     for (name, value) in cookies::pairs(headers) {
         let Some((_started_at, tag)) = parse(name, &stem) else {
@@ -156,7 +150,7 @@ pub(super) fn find(
 /// that with the new one it holds at most [`MAX_CONCURRENT_SIGN_INS`] of
 /// this deployment's.
 pub(super) fn evicted_by_new_sign_in(headers: &HeaderMap, attributes: Attributes) -> Vec<String> {
-    let stem = attributes.stem();
+    let stem = attributes.names.sign_in_stem();
     let mut held = cookies::pairs(headers)
         .filter_map(|(name, _value)| {
             let (started_at, _tag) = parse(name, &stem)?;
