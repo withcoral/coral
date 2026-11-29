@@ -142,7 +142,11 @@ jobs:
         uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: v4.3.2
+      # An artifact downloads in under a minute, but a download can hang until
+      # the job's timeout. Both download steps stop after five minutes instead,
+      # and "Re-run failed jobs" retries.
       - if: ${{ inputs.images-artifact != '' }}
+        timeout-minutes: 5
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
           name: ${{ inputs.images-artifact }}
@@ -150,6 +154,7 @@ jobs:
         if: ${{ inputs.images-artifact != '' }}
         run: zstd -dc helm-install-images.tar.zst | docker load
       - if: ${{ inputs.release-artifact != '' }}
+        timeout-minutes: 5
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
           name: ${{ inputs.release-artifact }}
