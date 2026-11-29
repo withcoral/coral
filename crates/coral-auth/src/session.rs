@@ -32,6 +32,7 @@ pub struct SessionTokenIssuer {
     issuer: String,
     signing_key: Arc<EncodingKey>,
     signing_key_id: String,
+    signing_key_thumbprint: [u8; 32],
     verifier: SessionTokenVerifier,
     access_token_ttl: Duration,
 }
@@ -47,7 +48,8 @@ impl fmt::Debug for SessionTokenIssuer {
                 &self.verifier.verification_keys.len(),
             )
             .field("access_token_ttl", &self.access_token_ttl)
-            .finish()
+            // The key ID above is the thumbprint, in base64url.
+            .finish_non_exhaustive()
     }
 }
 
@@ -92,6 +94,11 @@ impl SessionTokenIssuer {
         let signing_key_id = signing_jwk
             .thumbprint(ThumbprintHash::SHA256)
             .map_err(|_error| config_error("failed to calculate the session signing key ID"))?;
+        let signing_key_thumbprint = URL_SAFE_NO_PAD
+            .decode(&signing_key_id)
+            .ok()
+            .and_then(|thumbprint| thumbprint.try_into().ok())
+            .ok_or_else(|| config_error("failed to calculate the session signing key ID"))?;
         signing_jwk.common.key_id = Some(signing_key_id.clone());
 
         let verifier = SessionTokenVerifier::new(
@@ -106,9 +113,19 @@ impl SessionTokenIssuer {
             issuer: verifier.issuer.clone(),
             signing_key: Arc::new(signing_key),
             signing_key_id,
+            signing_key_thumbprint,
             verifier,
             access_token_ttl,
         })
+    }
+
+    /// Returns the signing key's RFC 7638 SHA-256 thumbprint.
+    ///
+    /// The thumbprint is public: its base64url form is the key ID that every
+    /// token names.
+    #[must_use]
+    pub const fn signing_key_thumbprint(&self) -> &[u8; 32] {
+        &self.signing_key_thumbprint
     }
 
     /// Returns the normalized token issuer.
@@ -1130,6 +1147,13 @@ mod tests {
                 .thumbprint(ThumbprintHash::SHA256)
                 .expect("JWK thumbprint"),
             issuer.signing_key_id
+        );
+        assert_eq!(
+            URL_SAFE_NO_PAD.encode(issuer.signing_key_thumbprint()),
+            public_jwk
+                .thumbprint(ThumbprintHash::SHA256)
+                .expect("JWK thumbprint"),
+            "the thumbprint's bytes are the key ID's"
         );
         let serialized = serde_json::to_value(public_jwk).unwrap();
         assert_eq!(

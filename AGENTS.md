@@ -69,6 +69,11 @@
   [ADR 0008](docs/adr/0008-outbound-network-permissions.md) for composition defaults.
   That policy is for Providers. Fetch a client metadata URL through
   `coral_outbound::MetadataClient`, which resolves public addresses only.
+- The authorization server names each browser cookie with `cookies::Names`
+  (`crates/coral-app/src/auth/authorization_server/cookies.rs`), so the name
+  carries the tag of the session signing key and two deployments on one host
+  keep their cookies apart. Name a new cookie there, and give a new form that
+  a browser posts its address from `Names::form_action`.
 - Keep cross-crate W3C propagation, safe telemetry fields, the `coral.*`
   metric catalog, and export filtering in `coral-telemetry`. Domain modules own
   signal timing and record metrics through `coral_telemetry::metric`.

@@ -130,8 +130,8 @@ fn consent_page(
     callback: &EndpointUrl<BrowserRedirect>,
     headers: &HeaderMap,
 ) -> Option<Response> {
-    let secure_cookie = state.secure_cookies();
-    let browser_binding = approval_page::browser_binding_for_page(headers, secure_cookie).ok()?;
+    let names = state.cookie_names();
+    let browser_binding = approval_page::browser_binding_for_page(headers, names).ok()?;
     let expires_at = state.clock.now().whole_seconds() + approval_page::APPROVAL_MAX_AGE_SECONDS;
     let ticket = approval
         .seal(
@@ -147,7 +147,7 @@ fn consent_page(
         callback,
         &ApprovalScope::Workspace,
         &browser_binding,
-        secure_cookie,
+        names,
     )
 }
 
@@ -166,7 +166,7 @@ pub(super) async fn oauth_authorize_post(
     }) = approval_page::parse_submission(
         request,
         state.settings.authorization_server().issuer(),
-        state.secure_cookies(),
+        state.cookie_names(),
     )
     .await
     else {
@@ -388,10 +388,14 @@ mod tests {
     use super::super::client_metadata::{
         ClientMetadataError, ClientMetadataResolver, OAuthClientRegistration,
     };
+    use super::super::cookies::{KeyTag, Names};
     use super::super::test_state::{database, http_state};
     use super::*;
     use crate::auth::sealed_handshake::SignInSession;
-    use crate::auth::test_config::{AUTH_ISSUER, PROVIDER_SECRET, resolved_settings};
+    use crate::auth::test_config::{
+        AUTH_ISSUER, OTHER_KEY_TAG, PROVIDER_SECRET, SIGNING_KEY_TAG, key_queries,
+        resolved_settings,
+    };
     use coral_db::UnixNanos;
     use coral_test_support::{ManualClock, TestDatabase};
     use std::time::Duration;
@@ -521,9 +525,9 @@ mod tests {
             .get_all(header::SET_COOKIE)
             .iter()
             .any(|cookie| {
-                cookie
-                    .as_bytes()
-                    .starts_with(b"__Host-coral_oauth_approval=")
+                cookie.as_bytes().starts_with(
+                    format!("__Host-coral_oauth_approval_{SIGNING_KEY_TAG}=").as_bytes(),
+                )
             })
     }
 
@@ -577,9 +581,16 @@ mod tests {
 
     fn browser_cookie() -> String {
         format!(
-            "__Host-coral_oauth_approval={}",
+            "__Host-coral_oauth_approval_{SIGNING_KEY_TAG}={}",
             URL_SAFE_NO_PAD.encode(BROWSER_BINDING)
         )
+    }
+
+    /// The names of the test server's cookies, on an issuer that is `https`
+    /// or not.
+    fn cookie_names(https: bool) -> Names {
+        let (_settings, tokens) = resolved_settings("https://provider.invalid", "");
+        Names::new(https, KeyTag::of(tokens.signing_key_thumbprint()))
     }
 
     fn browser_headers() -> HeaderMap {
@@ -750,7 +761,9 @@ mod tests {
             .expect("approval form");
         let attributes = form.split('>').next().expect("form attributes");
         assert!(attributes.contains("method=\"post\""));
-        assert!(attributes.contains("action=\"/oauth/authorize\""));
+        assert!(attributes.contains(&format!(
+            "action=\"/oauth/authorize?key={SIGNING_KEY_TAG}\""
+        )));
         // Inspect the form, not matching attribute selectors in the stylesheet.
         let cancel = form.find("value=\"cancel\"").expect("Cancel button");
         let proceed = form.find("value=\"continue\"").expect("Allow button");
@@ -820,7 +833,7 @@ mod tests {
                 .expect("loopback redirect"),
             &approval_page::ApprovalScope::Workspace,
             &browser_binding(),
-            false,
+            cookie_names(false),
         )
         .expect("page");
         let loopback_cookie = loopback.headers()[header::SET_COOKIE]
@@ -834,7 +847,7 @@ mod tests {
         assert_eq!(
             loopback_cookie,
             format!(
-                "coral_oauth_approval={}; Path=/; Max-Age=300; HttpOnly; SameSite=Lax",
+                "coral_oauth_approval_{SIGNING_KEY_TAG}={}; Path=/; Max-Age=300; HttpOnly; SameSite=Lax",
                 URL_SAFE_NO_PAD.encode(BROWSER_BINDING)
             )
         );
@@ -847,7 +860,7 @@ mod tests {
             &EndpointUrl::<BrowserRedirect>::parse(REDIRECT_URI).expect("redirect"),
             &approval_page::ApprovalScope::Workspace,
             &browser_binding(),
-            true,
+            cookie_names(true),
         )
         .expect("page");
         let escaped = response_body(escaped).await;
@@ -890,7 +903,9 @@ mod tests {
         ];
         for body in malformed {
             let request = submission(body, cookie(), FORM);
-            let Err(()) = approval_page::parse_submission(request, AUTH_ISSUER, true).await else {
+            let Err(()) =
+                approval_page::parse_submission(request, AUTH_ISSUER, cookie_names(true)).await
+            else {
                 panic!("accepted malformed approval submission");
             };
         }
@@ -899,7 +914,9 @@ mod tests {
             cookie(),
             "text/plain",
         );
-        let Err(()) = approval_page::parse_submission(request, AUTH_ISSUER, true).await else {
+        let Err(()) =
+            approval_page::parse_submission(request, AUTH_ISSUER, cookie_names(true)).await
+        else {
             panic!("accepted approval submission with the wrong content type");
         };
 
@@ -919,7 +936,7 @@ mod tests {
                 browser_binding,
                 decision,
                 workspace: None,
-            } = approval_page::parse_submission(request, AUTH_ISSUER, true)
+            } = approval_page::parse_submission(request, AUTH_ISSUER, cookie_names(true))
                 .await
                 .expect("rejected a well-formed approval submission")
             else {
@@ -945,7 +962,7 @@ mod tests {
         assert_eq!(missing_cookie.status(), StatusCode::BAD_REQUEST);
 
         let wrong_cookie = format!(
-            "__Host-coral_oauth_approval={}",
+            "__Host-coral_oauth_approval_{SIGNING_KEY_TAG}={}",
             URL_SAFE_NO_PAD.encode([0x43; 32])
         );
         let mismatched_cookie = oauth_authorize_post(
@@ -954,6 +971,24 @@ mod tests {
         )
         .await;
         assert_eq!(mismatched_cookie.status(), StatusCode::BAD_REQUEST);
+
+        // The right binding under the name of another signing key, or under
+        // the name with no tag, is no cookie of this server.
+        let missing_cookie = response_body(missing_cookie).await;
+        for name in [
+            &format!("__Host-coral_oauth_approval_{OTHER_KEY_TAG}"),
+            "__Host-coral_oauth_approval",
+            &format!("coral_oauth_approval_{SIGNING_KEY_TAG}"),
+        ] {
+            let cookie = format!("{name}={}", URL_SAFE_NO_PAD.encode(BROWSER_BINDING));
+            let refused = oauth_authorize_post(
+                State(auth_state.clone()),
+                submission_request_with_cookie(&ticket, "cancel", Some(&cookie)),
+            )
+            .await;
+            assert_eq!(refused.status(), StatusCode::BAD_REQUEST, "{name}");
+            assert_eq!(response_body(refused).await, missing_cookie, "{name}");
+        }
 
         let mut cross_origin = submission_request(&ticket, "cancel");
         cross_origin
@@ -972,6 +1007,34 @@ mod tests {
         assert!(
             location(&bound_browser).is_some_and(|location| location.contains("access_denied"))
         );
+    }
+
+    /// A browser that holds only the approval cookie of another signing key
+    /// holds none of this server's: the page gives it a binding of its own.
+    #[tokio::test]
+    async fn the_page_adopts_no_approval_cookie_of_another_signing_key() {
+        let database = database().await;
+        let auth_state = state(&database, "https://provider.invalid");
+        let binding = URL_SAFE_NO_PAD.encode(BROWSER_BINDING);
+        let page = |cookie: String| {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::COOKIE, cookie.parse().expect("cookie"));
+            oauth_authorize_get(
+                State(auth_state.clone()),
+                RawQuery(Some(encode(&pairs()))),
+                headers,
+            )
+        };
+        let own = set_cookie_pair(&page(browser_cookie()).await);
+        assert_eq!(own, browser_cookie(), "its own cookie's binding is kept");
+        let other = format!("__Host-coral_oauth_approval_{OTHER_KEY_TAG}={binding}");
+        let fresh = set_cookie_pair(&page(other).await);
+        let (name, value) = fresh.split_once('=').expect("name and value");
+        assert_eq!(
+            name,
+            format!("__Host-coral_oauth_approval_{SIGNING_KEY_TAG}")
+        );
+        assert_ne!(value, binding);
     }
 
     /// The approval page must not restrict `form-action`.
@@ -2073,20 +2136,30 @@ mod tests {
             .expect("cookie pair")
             .to_string();
         let ticket = ticket_from_page(&response.text().await.expect("page"));
-        let response = client
-            .post(authorize_url)
-            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-            .header(header::ORIGIN, AUTH_ISSUER)
-            .header(header::COOKIE, cookie)
-            .body(
-                form_urlencoded::Serializer::new(String::new())
-                    .extend_pairs([("ticket", ticket.as_str()), ("decision", "cancel")])
-                    .finish(),
-            )
-            .send()
-            .await
-            .expect("submit");
-        assert_eq!(response.status(), StatusCode::FOUND);
+        // The form names the signing key for a reverse proxy to route by.
+        // The server does not read it: every query gets the same answer.
+        let mut answers = Vec::new();
+        for query in key_queries() {
+            let response = client
+                .post(format!("{authorize_url}{query}"))
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .header(header::ORIGIN, AUTH_ISSUER)
+                .header(header::COOKIE, &cookie)
+                .body(
+                    form_urlencoded::Serializer::new(String::new())
+                        .extend_pairs([("ticket", ticket.as_str()), ("decision", "cancel")])
+                        .finish(),
+                )
+                .send()
+                .await
+                .expect("submit");
+            assert_eq!(response.status(), StatusCode::FOUND, "{query}");
+            answers.push(response.headers()[header::LOCATION].clone());
+        }
+        assert!(
+            answers.iter().all(|answer| Some(answer) == answers.first()),
+            "{answers:?}"
+        );
         server.shutdown().await.expect("shutdown");
     }
 }
