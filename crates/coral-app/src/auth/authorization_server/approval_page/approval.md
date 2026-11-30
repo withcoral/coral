@@ -18,13 +18,10 @@ At the Organization MCP Endpoint (`/mcp`) the approval page shows after the
 identity provider answers instead of before. `account` then names the signed-in
 account when the provider supplies an email or name, and is empty otherwise;
 `choices` holds a radio group with a row per active Workspace and its
-Providers, and the form posts to `/oauth/workspace?key=<tag>`
-(`../workspace_choice.rs`).
+Providers, and the form posts to `/oauth/workspace` (`../workspace_choice.rs`).
 `workspace_choice.rs` hands the rows over as plain text; `approval_page.rs`
 writes and escapes all of their markup. For a
-Workspace URL both are empty and the form posts to `/oauth/authorize?key=<tag>`.
-`<tag>` names the session signing key (see the [auth README](../../README.md));
-Coral does not read it. With no
+Workspace URL both are empty and the form posts to `/oauth/authorize`. With no
 Workspace, `choices` says how to get one, `cancel_label` reads "Back to …",
 and `primary_action` links to Coral when its URL is known instead of Connect.
 Back sends the client `access_denied`. No code is issued.

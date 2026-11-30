@@ -77,7 +77,7 @@ pub(super) async fn oauth_workspace_post(
     let Ok(submission) = approval_page::parse_submission(
         request,
         state.settings.authorization_server().issuer(),
-        state.cookie_names(),
+        state.secure_cookies(),
     )
     .await
     else {
@@ -229,8 +229,8 @@ fn picker_page(
     providers: &[Option<String>],
     now: UnixNanos,
 ) -> Option<Response> {
-    let names = state.cookie_names();
-    let browser_binding = approval_page::browser_binding_for_page(headers, names).ok()?;
+    let secure = state.secure_cookies();
+    let browser_binding = approval_page::browser_binding_for_page(headers, secure).ok()?;
     let expires_at = now.whole_seconds() + approval_page::APPROVAL_MAX_AGE_SECONDS;
     let ticket = pending
         .seal(
@@ -279,7 +279,7 @@ fn picker_page(
         &redirect_uri,
         &scope,
         &browser_binding,
-        names,
+        secure,
     )
 }
 

@@ -366,54 +366,25 @@ URL at the identity provider. Coral derives that URL; it is not a separate
 `redirect_uri` setting. OIDC identity always uses the verified issuer and `sub`,
 not a configurable Principal claim. Discovery metadata is cached for five minutes.
 
-The browser that starts a sign-in receives a five-minute sign-in cookie. The
-cookie carries the sealed sign-in, so only that browser can finish it. If the
-identity provider's sign-in link is opened in another browser, the callback
-fails with `invalid_request` before Coral contacts the identity provider. A
-proxy in front of Coral must pass this cookie through to the callback.
-
-The names of Coral's browser cookies carry a tag of the session signing key:
-
-- The sign-in cookie is `__Host-coral_oauth_signin_<tag>_<start>_<state tag>`.
-  `<start>` is the second the sign-in started. `<state tag>` is 16 hex
-  characters that tell one browser's sign-ins apart.
-- The approval cookie is `__Host-coral_oauth_approval_<tag>`. It binds an
-  approval page to the browser that was shown it.
-
-An issuer that is not HTTPS cannot use the `__Host-` prefix, so a loopback
-issuer sets `coral_oauth_signin_<tag>_<start>_<state tag>` and
-`coral_oauth_approval_<tag>`.
-
-`<tag>` is the first 6 bytes of the signing key's RFC 7638 SHA-256 thumbprint,
-as 12 lowercase hex characters. The key ID (`kid`) of each access token is that
-thumbprint in base64url, so whoever holds the public key or a token can compute
-the tag. Coral counts, reads and removes only the cookies that carry its own
-tag. Two deployments that set cookies on one host therefore keep their sign-ins
-apart: two ports of one machine, or two deployments behind a reverse proxy that
-share an issuer. Coral Instances that share a signing key share the tag, as
-they finish each other's sign-ins. The tag has no setting.
-
-The two approval forms name the key as well. The approval page posts to
-`/oauth/authorize?key=<tag>`, and the page that picks a Workspace posts to
-`/oauth/workspace?key=<tag>`. Coral does not read the `key` query. With it,
-every browser step of a sign-in names its deployment, in a cookie name or in an
-address, so a reverse proxy can route each step and never reads a page.
+The browser that starts a sign-in receives a five-minute `coral_oauth_signin_*`
+cookie, with the `__Host-` prefix on HTTPS. The cookie carries the sealed sign-in,
+so only that browser can finish it. If the identity provider's sign-in link is
+opened in another browser, the callback fails with `invalid_request` before Coral
+contacts the identity provider. A proxy in front of Coral must pass this cookie through to the
+callback.
 
 - A client's `client_id`, `redirect_uri`, and `state` together may be at most
   1,536 bytes, so that the sign-in fits in one cookie. At `/mcp` the client's
   name counts too, because the sign-in carries it. A longer request, or one
   whose sign-in does not fit for another reason such as a long resource, fails
   with `invalid_request` before the consent page.
-- A new sign-in ends the browser's oldest sign-ins of this deployment beyond
-  three. For resources of at most 350 bytes, this keeps the deployment's sign-in
-  cookies inside the 8 KB header limit of common proxies, unless the browser
-  holds other large cookies for this host, such as the sign-in cookies of
-  another deployment. Sign-ins started at the same moment can briefly exceed
-  three until they finish or expire.
+- A new sign-in ends the browser's oldest sign-ins beyond three. For resources of
+  at most 350 bytes, this keeps the sign-in cookies inside the 8 KB header limit of
+  common proxies, unless the browser holds other large cookies for this host. Sign-ins started at
+  the same moment can briefly exceed three until they finish or expire.
 - Each sign-in issues at most one authorization code. A replayed callback gets an
   error and no code.
-- Rotating the session signing key changes the tag and ends the sign-ins in
-  progress. Start them again.
+- Rotating the session signing key ends the sign-ins in progress. Start them again.
 
 A sign-in that fails at the code exchange or at token validation logs one
 warning. Its `error.type` names the step that failed: `token_exchange`, `jwks`
