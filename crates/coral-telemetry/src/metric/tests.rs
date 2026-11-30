@@ -161,6 +161,18 @@ const CATALOG: &[(&str, &str, &str, &[&str])] = &[
         &["run_executor.kind"],
     ),
     (
+        "coral.run_executor.room.free",
+        "gauge",
+        "{run}",
+        &["run_executor.kind"],
+    ),
+    (
+        "coral.run_executor.room.limit",
+        "gauge",
+        "{run}",
+        &["run_executor.kind"],
+    ),
+    (
         "coral.invocation.started",
         "counter",
         "{invocation}",
@@ -337,6 +349,7 @@ fn record_each(metrics: &Metrics) -> (Option<PoolObservation>, Option<SearchObse
         held: 3,
     }));
     drop(run_executor_linked(RunExecutorKind::Local));
+    run_executor_room(RunExecutorKind::Dialed, 4).reported(2);
     secret_store_read(
         "kv_v2",
         SecretStoreRead::EntryNotFound,
@@ -538,6 +551,26 @@ fn a_failed_queue_read_reports_nothing_until_the_next_reading() {
     assert_eq!(reported(), [vec![], vec![], vec![]] as [Vec<f64>; 3]);
     run_queue_read(Some(queue));
     assert_eq!(reported(), [vec![1.0], vec![1.5], vec![3.0]]);
+}
+
+/// Catches: a free room reported before the Run Executor reported any, or
+/// a report that leaves the earlier value on the gauge.
+#[test]
+fn the_free_room_is_absent_until_the_first_report_and_follows_each_one() {
+    let capture = MetricCapture::default();
+    let _measured = tracing::subscriber::set_default(capture.subscriber());
+    let reported = || {
+        [
+            "coral.run_executor.room.free",
+            "coral.run_executor.room.limit",
+        ]
+        .map(|name| capture.values(name))
+    };
+    let room = run_executor_room(RunExecutorKind::Local, 4);
+    assert_eq!(reported(), [vec![], vec![4.0]]);
+    room.reported(4);
+    room.reported(1);
+    assert_eq!(reported(), [vec![1.0], vec![4.0]]);
 }
 
 #[test]

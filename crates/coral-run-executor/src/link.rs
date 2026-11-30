@@ -4,9 +4,11 @@
 use std::future::{Future, pending};
 use std::str::FromStr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use coral_credentials::Secret;
+use coral_telemetry::metric::{self, RunExecutorRoom};
 use coral_telemetry::safe;
 use tokio::net::TcpListener;
 use tokio::sync::{Notify, mpsc, watch};
@@ -26,7 +28,7 @@ use crate::wire::v1::{
     Compile, Compiled, Hello, Limits, PullRequest, PullResponse, Room, TakenRun, pull_request,
     pull_response,
 };
-use crate::{CompilerClient, InProcessCompiler};
+use crate::{CompilerClient, InProcessCompiler, Kind};
 
 /// A client of Coral on one connection: every call carries the bearer
 /// credential.
@@ -266,6 +268,10 @@ struct Link {
     compiler: Arc<dyn CompilerClient>,
     /// Whether a pull stream Coral welcomed is open.
     linked: watch::Sender<bool>,
+    /// A dial or a pull stream failed, and no stream was welcomed since.
+    down: AtomicBool,
+    /// The room it reported last, on its gauges.
+    room: RunExecutorRoom,
     /// Told after each `Compile` is queued, so a test can wait for one.
     #[cfg(test)]
     on_queued: Option<mpsc::UnboundedSender<()>>,
@@ -406,6 +412,11 @@ impl Link {
                 fixed: None,
             }),
         };
+        let kind = if config.local_child {
+            Kind::Local
+        } else {
+            Kind::Dialed
+        };
         Self {
             endpoint,
             token: config.token,
@@ -413,6 +424,8 @@ impl Link {
             hello,
             compiler,
             linked,
+            down: AtomicBool::new(false),
+            room: metric::run_executor_room(kind.metric(), config.max_runs_held),
             isolates: Arc::new(run::Isolates::new(config.run_limits, config.max_runs_held)),
             runs: Arc::default(),
             current: watch::Sender::new(Connection::Waiting),
@@ -431,6 +444,17 @@ impl Link {
             return 0;
         }
         self.hello.free.saturating_sub(holding.held)
+    }
+
+    /// Reports `free` room to Coral, and puts it on the room gauges once
+    /// it is sent.
+    async fn report(&self, outbound: &Outbound, free: u32) -> Result<(), End> {
+        let room = PullRequest {
+            message: Some(pull_request::Message::Room(Room { free })),
+        };
+        outbound.send(room).await.map_err(|_closed| End::Failed)?;
+        self.room.reported(free);
+        Ok(())
     }
 
     /// Opens the pull stream again each time it ends, until it has retired,
@@ -462,7 +486,9 @@ impl Link {
                     tracing::warn!("the Coral that started this Run Executor is gone; exiting");
                     return Err(RunError::ParentGone);
                 }
-                End::Moved | End::Failed | End::Unreachable => {}
+                End::Moved => {}
+                End::Failed => self.went_down("stream_failed"),
+                End::Unreachable => self.went_down("unreachable"),
             }
             if let Some(delay) = backoff.after(&end) {
                 tokio::select! {
@@ -473,9 +499,24 @@ impl Link {
         }
     }
 
+    /// Logs the link's first failure since it was last welcomed, as
+    /// `failure`, and no retry after it.
+    fn went_down(&self, failure: &'static str) {
+        if self.down.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        tracing::warn!(
+            error.type = safe::kind(failure),
+            "the link to Coral is down; redialing with back-off"
+        );
+    }
+
     /// Coral welcomed the pull stream on `client`'s connection: every Run
     /// stream opens on it while it holds.
     fn welcomed(&self, client: &Client) {
+        if self.down.swap(false, Ordering::Relaxed) {
+            tracing::info!("the link to Coral is back");
+        }
         self.linked.send_replace(true);
         self.current
             .send_replace(Connection::Welcomed(client.clone()));
@@ -507,15 +548,17 @@ impl Link {
         // compiler thread: it finishes unanswered, as a report and a take can
         // cross.
         let (outbound, requests) = mpsc::channel(1);
+        let free = self.free();
         let hello = PullRequest {
             message: Some(pull_request::Message::Hello(Hello {
-                free: self.free(),
+                free,
                 ..self.hello.clone()
             })),
         };
         if outbound.try_send(hello).is_err() {
             return Err(End::Failed);
         }
+        self.room.reported(free);
         // Coral may take Runs on a Hello it read: its answer is awaited, so a
         // retire reads them on the close.
         match client.pull(ReceiverStream::new(requests)).await {
@@ -570,11 +613,8 @@ impl Link {
         reported: &mut bool,
     ) -> Option<End> {
         if welcomed && !*reported {
-            let room = PullRequest {
-                message: Some(pull_request::Message::Room(Room { free: 0 })),
-            };
-            if outbound.send(room).await.is_err() {
-                return Some(End::Failed);
+            if let Err(end) = self.report(outbound, 0).await {
+                return Some(end);
             }
             *reported = true;
         }
@@ -618,13 +658,8 @@ impl Link {
                 // a Room may repeat the room Hello reported. A free between
                 // Hello and Welcome reaches Coral only this way.
                 () = self.runs.freed.notified(), if welcomed && !retiring => {
-                    let room = PullRequest {
-                        message: Some(pull_request::Message::Room(Room {
-                            free: self.free(),
-                        })),
-                    };
-                    if outbound.send(room).await.is_err() {
-                        return End::Failed;
+                    if let Err(end) = self.report(&outbound, self.free()).await {
+                        return end;
                     }
                 }
                 message = inbound.message() => match message {
@@ -688,14 +723,14 @@ impl Link {
                     // Coral can then queue another compile while one still
                     // runs, which waits its turn within its own time left.
                     let free = self.free();
-                    for message in [
-                        pull_request::Message::Compiled(compiled),
-                        pull_request::Message::Room(Room { free }),
-                    ] {
-                        let message = PullRequest { message: Some(message) };
-                        if outbound.send(message).await.is_err() {
-                            return End::Failed;
-                        }
+                    let compiled = PullRequest {
+                        message: Some(pull_request::Message::Compiled(compiled)),
+                    };
+                    if outbound.send(compiled).await.is_err() {
+                        return End::Failed;
+                    }
+                    if let Err(end) = self.report(&outbound, free).await {
+                        return end;
                     }
                 }
             }

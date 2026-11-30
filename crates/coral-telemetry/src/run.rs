@@ -92,6 +92,14 @@ impl RunTrace {
         span.add_link(self.accept.clone());
     }
 
+    /// Runs `log` with the accept span as the current trace context, so
+    /// that each log record it writes carries the Run Trace. It opens no
+    /// span: a Run Executor writes its log events about a Run this way.
+    pub fn in_scope<T>(&self, log: impl FnOnce() -> T) -> T {
+        let _current = self.parent().attach();
+        log()
+    }
+
     /// Records `name`, a phase of the Run `run_id` that ended before this
     /// call, such as its wait in the queue, as a child of the accept span
     /// from `start` to `end`. A `tracing` span starts when it is made, so
@@ -300,6 +308,34 @@ mod tests {
             (attribute(recorded, "target"), attribute(recorded, "level")),
             (Some("coral_run".to_string()), Some("INFO".to_string()))
         );
+    }
+
+    /// Catches: a record written in a Run Trace's scope that leaves without
+    /// the Run's trace, a scope that outlives its call, or one that opens a
+    /// span.
+    #[test]
+    fn a_log_in_a_run_traces_scope_carries_its_trace_and_opens_no_span() {
+        use tracing_subscriber::layer::SubscriberExt as _;
+        let export = crate::testing::ExportCapture::default();
+        let spans = SpanCapture::exporting_to(&export);
+        let subscriber = tracing_subscriber::registry()
+            .with(spans.layer())
+            .with(export.log_layer());
+        let trace_id = "0123456789abcdef0123456789abcdef";
+        let trace = RunTrace::parse(&format!("00-{trace_id}-0123456789abcdef-01"))
+            .expect("stored Run Trace");
+        tracing::subscriber::with_default(subscriber, || {
+            trace.in_scope(|| tracing::warn!("about the Run"));
+            tracing::warn!("about nothing");
+        });
+        let carries = |message: &str| {
+            let records = export.log_records();
+            let record = records.iter().find(|record| record.contains(message));
+            record.expect("the record").contains(trace_id)
+        };
+        assert!(carries("about the Run"), "it carries the Run's trace");
+        assert!(!carries("about nothing"), "the scope ends with its call");
+        assert!(spans.finished().is_empty(), "no span opens");
     }
 
     #[test]

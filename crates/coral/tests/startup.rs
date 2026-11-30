@@ -772,11 +772,17 @@ fn resource_attribute<'a>(
     resource: Option<&'a opentelemetry_proto::tonic::resource::v1::Resource>,
     key: &str,
 ) -> Option<&'a str> {
+    string_attribute(&resource?.attributes, key)
+}
+
+/// The string attribute `key` among `attributes`.
+#[cfg(unix)]
+fn string_attribute<'a>(
+    attributes: &'a [opentelemetry_proto::tonic::common::v1::KeyValue],
+    key: &str,
+) -> Option<&'a str> {
     use opentelemetry_proto::tonic::common::v1::any_value::Value;
-    let attribute = resource?
-        .attributes
-        .iter()
-        .find(|attribute| attribute.key == key)?;
+    let attribute = attributes.iter().find(|attribute| attribute.key == key)?;
     match attribute.value.as_ref()?.value.as_ref()? {
         Value::StringValue(value) => Some(value),
         _ => None,
@@ -784,17 +790,19 @@ fn resource_attribute<'a>(
 }
 
 /// A Run on a local child and a Run on a dialed Run Executor each send the
-/// Run Executor's CPU time, heap peak and compiler metrics to the
-/// collector, with its id as `service.instance.id`, `coral` as
+/// Run Executor's CPU time, heap peak, compiler metrics and room gauges to
+/// the collector, with its id as `service.instance.id`, `coral` as
 /// `service.name`, and the header's value as Coral sends it. Coral's
 /// `[otel]` reaches its child, and the operator's variables the dialed one.
 ///
 /// Catches: a Run Executor that starts no exporter, or whose metrics no
-/// layer records, and a child that decodes the `%` in a header (#3498).
+/// layer records, a child that decodes the `%` in a header (#3498), and a
+/// room gauge that is missing or names the wrong kind (#3544).
 #[cfg(unix)]
 #[test]
 fn a_run_executors_metrics_reach_the_collector_under_its_id() {
     use opentelemetry_proto::tonic::collector::metrics::v1::ExportMetricsServiceRequest;
+    use opentelemetry_proto::tonic::metrics::v1::metric::Data;
 
     let sink = Sink::start();
     let endpoint = sink.0.uri();
@@ -830,6 +838,7 @@ fn a_run_executors_metrics_reach_the_collector_under_its_id() {
             Some(if dialed { "dialed" } else { "local" })
         );
         let id = id.expect("the Run's Run Executor");
+        let kind = kind.expect("the Run's Run Executor kind");
         let mut names = std::collections::BTreeSet::new();
         sink.wait_for(
             "/v1/metrics",
@@ -848,10 +857,23 @@ fn a_run_executors_metrics_reach_the_collector_under_its_id() {
                     })
                     .flat_map(|metrics| &metrics.scope_metrics)
                     .flat_map(|scope| &scope.metrics);
-                names.extend(metrics.map(|metric| metric.name.clone()));
+                for metric in metrics {
+                    // A room gauge counts only with the Run Executor's kind.
+                    let kind_shown = !metric.name.starts_with("coral.run_executor.room.")
+                        || matches!(&metric.data, Some(Data::Gauge(gauge))
+                        if gauge.data_points.iter().any(|point| {
+                            string_attribute(&point.attributes, "run_executor.kind")
+                                == Some(kind.as_str())
+                        }));
+                    if kind_shown {
+                        names.insert(metric.name.clone());
+                    }
+                }
                 names.contains("coral.program.execution.cpu.duration")
                     && names.contains("coral.program.execution.heap.peak")
                     && names.iter().any(|name| name.starts_with("coral.compiler."))
+                    && names.contains("coral.run_executor.room.free")
+                    && names.contains("coral.run_executor.room.limit")
             },
         );
     }

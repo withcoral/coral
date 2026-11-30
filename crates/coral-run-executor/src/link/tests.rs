@@ -100,6 +100,56 @@ async fn every_other_end_redials_with_the_backoff() {
     }
 }
 
+/// Catches: a link that logs each failed redial, logs no warning when it
+/// goes down, or nothing when it comes back.
+#[tokio::test]
+async fn a_link_that_drops_logs_one_warning_and_one_line_when_it_is_back() {
+    use tracing_subscriber::layer::SubscriberExt as _;
+    // Records leave through the export filter, which keeps allowlisted keys.
+    let logs = coral_telemetry::testing::ExportCapture::default();
+    let _subscriber =
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(logs.log_layer()));
+    let logged = |message: &str| {
+        logs.log_records()
+            .into_iter()
+            .filter(|record| record.contains(message))
+            .collect::<Vec<_>>()
+    };
+    let (down, back) = ("the link to Coral is down", "the link to Coral is back");
+    let refused = Answer::Refuse(Code::Unavailable);
+    let mut coral = ScriptedCoral::start([
+        Answer::Welcome(PROTOCOL_LEVEL),
+        refused,
+        refused,
+        refused,
+        Answer::Welcome(PROTOCOL_LEVEL),
+    ])
+    .await;
+    let _retire = start(&coral, None);
+    drop(coral.next_call().await);
+    let before = (logged(down).len(), logged(back).len());
+    coral.release();
+    for _ in 0..4 {
+        drop(coral.next_call().await);
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while logged(back).len() == before.1 {
+        assert!(Instant::now() < deadline, "no line when the link is back");
+        tokio::task::yield_now().await;
+    }
+    let warnings = logged(down);
+    assert_eq!(
+        (warnings.len() - before.0, logged(back).len() - before.1),
+        (1, 1),
+        "one warning for the drop and its three failed redials, one line when it is back"
+    );
+    let warning = warnings.last().expect("the warning");
+    assert!(
+        warning.contains("error.type") && warning.contains("stream_failed"),
+        "{warning}"
+    );
+}
+
 #[test]
 fn the_backoff_doubles_to_five_seconds_skips_a_move_and_resets() {
     let mut backoff = Backoff::default();
