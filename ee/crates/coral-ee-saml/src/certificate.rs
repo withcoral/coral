@@ -8,9 +8,6 @@ use std::time::Duration;
 use coral_db::UnixNanos;
 use x509_cert::der::Decode as _;
 
-/// How a PEM certificate begins.
-const BEGIN: &str = "-----BEGIN CERTIFICATE-----";
-
 /// One X.509 certificate, parsed.
 pub(crate) struct Certificate {
     /// The last instant the certificate is valid at, its `notAfter`.
@@ -18,20 +15,13 @@ pub(crate) struct Certificate {
 }
 
 impl Certificate {
-    /// The certificate in `pem`, which must hold exactly one PEM
-    /// `CERTIFICATE` block, with only whitespace around it, and in it one
-    /// certificate and nothing after it.
+    /// The certificate in `pem`: one PEM block that holds one certificate
+    /// and nothing after it. The decoder skips text before the block, as
+    /// RFC 7468 allows, and refuses a second block.
     pub(crate) fn parse(pem: &str) -> Option<Self> {
-        let pem = pem.trim();
-        // The decoder skips text before the block, and reads a second
-        // block as part of the first.
-        if !pem.starts_with(BEGIN) || pem.matches("-----BEGIN ").count() != 1 {
-            return None;
-        }
-        let (label, der) = x509_cert::der::pem::decode_vec(pem.as_bytes()).ok()?;
-        if label != "CERTIFICATE" {
-            return None;
-        }
+        // The label is not checked: a block that holds no certificate, such
+        // as a key, fails `from_der`.
+        let (_label, der) = x509_cert::der::pem::decode_vec(pem.as_bytes()).ok()?;
         // Unlike `from_pem`, `from_der` refuses bytes after the certificate.
         let certificate = x509_cert::Certificate::from_der(&der).ok()?;
         let since_epoch = certificate

@@ -214,11 +214,6 @@ fn refuses_to_start() {
             false,
         ),
         (
-            settings_toml(&[format!("the Identity Provider's certificate\n{one}")], ""),
-            "certificates[0]: must be one PEM certificate",
-            false,
-        ),
-        (
             settings_toml(&[trailing], ""),
             "certificates[0]: must be one PEM certificate",
             false,
@@ -234,12 +229,16 @@ fn refuses_to_start() {
 }
 
 /// Settings with only the required keys build, with the two attributes'
-/// defaults, and the mode names the first Owner only when they say so.
+/// defaults, and the mode names the first Owner only when they say so. A
+/// line of text before a certificate's PEM block is skipped.
 #[test]
 fn builds_with_the_defaults() {
     let pems = [
         certificate_ending(2030, 1, 1),
-        certificate_ending(2031, 1, 1),
+        format!(
+            "the Identity Provider's certificate\n{}",
+            certificate_ending(2031, 1, 1)
+        ),
     ];
     let settings = Settings::check(&mode_settings(&settings_toml(&pems, ""))).expect("settings");
     assert_eq!(settings.entity_id, "http://idp.example.test/exk1");
