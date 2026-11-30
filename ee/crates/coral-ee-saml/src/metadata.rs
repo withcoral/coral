@@ -5,6 +5,8 @@
 
 use quick_xml::Writer;
 
+use crate::{POST_BINDING, PROTOCOL};
+
 /// The media type of a SAML metadata document.
 pub(crate) const MEDIA_TYPE: &str = "application/samlmetadata+xml";
 
@@ -29,10 +31,7 @@ pub(crate) fn document(entity_id: &str, acs_url: &str) -> String {
             writer
                 .create_element("md:SPSSODescriptor")
                 .with_attributes([
-                    (
-                        "protocolSupportEnumeration",
-                        "urn:oasis:names:tc:SAML:2.0:protocol",
-                    ),
+                    ("protocolSupportEnumeration", PROTOCOL),
                     ("AuthnRequestsSigned", "false"),
                     ("WantAssertionsSigned", "true"),
                 ])
@@ -40,7 +39,7 @@ pub(crate) fn document(entity_id: &str, acs_url: &str) -> String {
                     writer
                         .create_element("md:AssertionConsumerService")
                         .with_attributes([
-                            ("Binding", "urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST"),
+                            ("Binding", POST_BINDING),
                             ("Location", acs_url),
                             ("index", "0"),
                             ("isDefault", "true"),

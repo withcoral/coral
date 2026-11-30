@@ -15,6 +15,8 @@ use quick_xml::Writer;
 use quick_xml::events::BytesText;
 use url::Url;
 
+use crate::{ASSERTION, POST_BINDING, PROTOCOL};
+
 /// Where a request sends the browser, and what it names.
 pub(crate) struct RequestTarget<'a> {
     /// The Identity Provider's `sign_in_url`.
@@ -60,16 +62,13 @@ impl RequestTarget<'_> {
         writer
             .create_element("samlp:AuthnRequest")
             .with_attributes([
-                ("xmlns:samlp", "urn:oasis:names:tc:SAML:2.0:protocol"),
-                ("xmlns:saml", "urn:oasis:names:tc:SAML:2.0:assertion"),
+                ("xmlns:samlp", PROTOCOL),
+                ("xmlns:saml", ASSERTION),
                 ("ID", id.as_str()),
                 ("Version", "2.0"),
                 ("IssueInstant", instant.as_str()),
                 ("Destination", self.sign_in_url.as_str()),
-                (
-                    "ProtocolBinding",
-                    "urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST",
-                ),
+                ("ProtocolBinding", POST_BINDING),
                 ("AssertionConsumerServiceURL", self.acs_url),
             ])
             .write_inner_content(|writer| {
