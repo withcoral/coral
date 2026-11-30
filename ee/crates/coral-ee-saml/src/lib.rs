@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: LicenseRef-Coral-Enterprise
 
 //! SAML Sign-in: the sign-in mode `saml`, in place of OIDC. It begins a
-//! sign-in by SAML 2.0 and serves Coral's metadata. It reads no response
-//! yet, so it signs no one in.
+//! sign-in by SAML 2.0, serves Coral's metadata, and checks the shape of a
+//! response. It checks no signature yet, so it signs no one in.
 //!
 //! [`SamlModeFactory`] builds the mode from `[auth.provider]` with
 //! `mode = "saml"`. The mode is the Enterprise Feature [`SAML_SIGN_IN`]: it
 //! asks the Edition at each use. While the Edition is Community it ends each
-//! sign-in before the browser leaves Coral, with `saml_needs_enterprise`,
-//! and its metadata answers 404 Not Found. Nothing is deleted, and with a
-//! License both work.
+//! sign-in before the browser leaves Coral, refuses each response before it
+//! reads it, both with `saml_needs_enterprise`, and its metadata answers 404
+//! Not Found. Nothing is deleted, and with a License all of them work.
 //!
 //! A sign-in begins with an unsigned `AuthnRequest` sent by the
 //! HTTP-Redirect binding, with no `RelayState`, whose ID is `_` and the
@@ -17,6 +17,15 @@
 //! GET at `/auth/saml/metadata`, its entity ID, with no sign-in. At startup
 //! the mode warns while the Edition is Community, and of a certificate past
 //! its last day or ending within 30 days.
+//!
+//! The response arrives as a form posted to `/auth/saml/acs`. The mode runs
+//! the checks of its shape in order and stops at the first that fails. The
+//! first three run before any sign-in is known, so core answers them with a
+//! 400: the form and its one `SAMLResponse` in base64, the XML with no DTD,
+//! and the request that its `InResponseTo` names. A response that names no
+//! request is one that Coral did not ask for: core begins an ordinary
+//! sign-in in its place. Once core has found the sign-in's cookie, a
+//! refusal goes back to the client.
 
 use std::sync::Arc;
 
@@ -32,9 +41,11 @@ use url::Url;
 mod certificate;
 mod metadata;
 mod request;
+mod response;
 mod settings;
 
 use request::RequestTarget;
+use response::{Request, Response};
 use settings::Settings;
 
 /// The Enterprise Feature that signs people in by SAML 2.0, for a launching
@@ -63,6 +74,14 @@ const NO_SIGN_IN: &str = "saml_no_sign_in";
 
 /// The code of a response that Coral cannot read.
 const MALFORMED: &str = "saml_malformed";
+
+/// The code of a response that Coral did not ask for, in a deployment with
+/// no web interface to begin a sign-in.
+const NOT_REQUESTED: &str = "saml_not_requested";
+
+/// The code of a response whose signature does not hold. No signature is
+/// checked yet, so every response of the right shape gets it.
+const SIGNATURE: &str = "saml_signature";
 
 /// The code of a request that Coral could not write.
 const REQUEST_FAILED: &str = "saml_request";
@@ -131,10 +150,9 @@ struct SamlMode {
 
 #[async_trait::async_trait]
 impl SignInMode for SamlMode {
-    /// None: the mode serves no URL that receives a response, so it accepts
-    /// none unchecked.
+    /// The URL that receives the response.
     fn urls(&self) -> Vec<ModeUrl> {
-        Vec::new()
+        vec![ACS]
     }
 
     /// Coral's metadata, at its entity ID. It answers with no sign-in.
@@ -174,28 +192,53 @@ impl SignInMode for SamlMode {
         .map_err(|_error| Refusal::failed(REQUEST_FAILED))
     }
 
-    /// No URL of this mode receives a request yet (see [`Self::urls`]).
-    fn names(&self, _request: &ModeRequest<'_>, now: UnixNanos) -> Named {
-        Named::Refused(Refusal::new(MALFORMED, now))
+    /// Checks 1 to 3: the form, the XML, and the request the response
+    /// answers. While the Edition is Community, it reads nothing.
+    fn names(&self, request: &ModeRequest<'_>, now: UnixNanos) -> Named {
+        let refused = |code| Named::Refused(Refusal::new(code, now));
+        if !self.edition.is_enterprise() {
+            return refused(NEEDS_ENTERPRISE);
+        }
+        let xml = match response::xml(request.body) {
+            Ok(xml) => xml,
+            Err(code) => return refused(code),
+        };
+        let response = match Response::parse(&xml) {
+            Ok(response) => response,
+            Err(code) => return refused(code),
+        };
+        match response.request() {
+            Request::SignIn(value) => Named::SignIn(SignInValue::new(value.to_owned())),
+            Request::Unasked => Named::NoSignIn(Refusal::new(NOT_REQUESTED, now)),
+            Request::Unknown => refused(NO_SIGN_IN),
+        }
     }
 
     fn no_sign_in_cookie(&self, now: UnixNanos) -> Refusal {
         Refusal::new(NO_SIGN_IN, now)
     }
 
-    /// No URL of this mode receives a request yet (see [`Self::urls`]), so
-    /// every request is refused.
+    /// Reads the response again, as [`Self::names`] did. No signature is
+    /// checked yet, so a response of the right shape is refused too.
     async fn check(
         &self,
-        _request: &ModeRequest<'_>,
-        _sign_in: &SignInValue,
+        request: &ModeRequest<'_>,
+        sign_in: &SignInValue,
         clock: &dyn Clock,
     ) -> Result<ProvenPerson, Refusal> {
         let now = clock.now();
+        let refused = |code| Refusal::new(code, now);
         if !self.edition.is_enterprise() {
-            return Err(Refusal::new(NEEDS_ENTERPRISE, now));
+            return Err(refused(NEEDS_ENTERPRISE));
         }
-        Err(Refusal::new(MALFORMED, now))
+        let xml = response::xml(request.body).map_err(refused)?;
+        let response = Response::parse(&xml).map_err(refused)?;
+        // Core found the cookie by the value that `names` read from the same
+        // body; this refuses a body that names another sign-in.
+        if response.request() != Request::SignIn(sign_in.as_str()) {
+            return Err(refused(NO_SIGN_IN));
+        }
+        Err(refused(SIGNATURE))
     }
 
     fn first_owner(&self) -> Option<PersonIdentifier<'_>> {
