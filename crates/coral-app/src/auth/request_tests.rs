@@ -119,21 +119,24 @@ async fn http_oauth_requests_use_current_user_authority_not_sessions_or_metadata
 #[tokio::test]
 async fn http_get_and_delete_answer_405_before_any_credential_is_read() {
     let fixture = Fixture::new().await;
-    for url in [fixture.url(&fixture.workspace), fixture.organization_url()] {
-        for method in [reqwest::Method::GET, reqwest::Method::DELETE] {
-            for bearer in [None, Some("not-a-token")] {
-                let mut request = reqwest::Client::new().request(method.clone(), &url);
-                if let Some(bearer) = bearer {
-                    request = request.bearer_auth(bearer);
+    for base in [fixture.url(&fixture.workspace), fixture.organization_url()] {
+        for query in ["", "?x=1"] {
+            let url = format!("{base}{query}");
+            for method in [reqwest::Method::GET, reqwest::Method::DELETE] {
+                for bearer in [None, Some("not-a-token")] {
+                    let mut request = reqwest::Client::new().request(method.clone(), &url);
+                    if let Some(bearer) = bearer {
+                        request = request.bearer_auth(bearer);
+                    }
+                    let response = request.send().await.unwrap();
+                    assert_eq!(
+                        response.status(),
+                        405,
+                        "{method} {url} (bearer: {bearer:?})"
+                    );
+                    assert_eq!(response.headers()["allow"], "POST");
+                    assert!(response.headers().get("www-authenticate").is_none());
                 }
-                let response = request.send().await.unwrap();
-                assert_eq!(
-                    response.status(),
-                    405,
-                    "{method} {url} (bearer: {bearer:?})"
-                );
-                assert_eq!(response.headers()["allow"], "POST");
-                assert!(response.headers().get("www-authenticate").is_none());
             }
         }
     }
@@ -409,9 +412,10 @@ async fn http_organization_endpoint_serves_only_the_workspace_the_credential_fix
             &principal,
         )
         .await;
+    let organization_token = scoped("owner", &fixture.workspace);
     let elsewhere = fixture
         .organization_request()
-        .bearer_auth(scoped("owner", &fixture.workspace))
+        .bearer_auth(&organization_token)
         .send()
         .await
         .unwrap();
@@ -446,8 +450,8 @@ async fn http_organization_endpoint_serves_only_the_workspace_the_credential_fix
         .unwrap()
         .access_token;
     for (case, token) in [
-        ("a Workspace URL token", workspace_url_token),
-        ("an unscoped token", unscoped),
+        ("a Workspace URL token", workspace_url_token.as_str()),
+        ("an unscoped token", unscoped.as_str()),
     ] {
         let rejected = fixture
             .organization_request()
@@ -559,6 +563,28 @@ async fn http_organization_endpoint_serves_only_the_workspace_the_credential_fix
             &agent,
         )
         .await;
+    for (endpoint, valid_user, misplaced_user) in [
+        (
+            McpEndpoint::Organization,
+            organization_token.as_str(),
+            workspace_url_token.as_str(),
+        ),
+        (
+            McpEndpoint::Workspace(fixture.workspace.clone()),
+            workspace_url_token.as_str(),
+            organization_token.as_str(),
+        ),
+    ] {
+        fixture
+            .assert_query_changes_no_authentication(
+                &endpoint,
+                valid_user,
+                misplaced_user,
+                credential,
+                &agent,
+            )
+            .await;
+    }
 
     let metadata = reqwest::get(format!(
         "http://{}/.well-known/oauth-protected-resource/mcp",
@@ -770,6 +796,115 @@ impl Fixture {
         assert_eq!(task.principal(), actor.principal());
     }
 
+    /// Checks that a URL query on `endpoint` changes neither accepted answers
+    /// nor `401` challenges, and that a token whose `aud` carries the query is
+    /// refused against the configured query-free resource.
+    async fn assert_query_changes_no_authentication(
+        &self,
+        endpoint: &McpEndpoint,
+        valid_user: &str,
+        misplaced_user: &str,
+        agent_credential: &str,
+        agent: &coral_workspace::AuthenticatedPrincipal,
+    ) {
+        let url = self.endpoint_url(endpoint);
+        let resource = self.urls.endpoint_resource(endpoint);
+        let metadata_url = self.urls.endpoint_metadata_url(endpoint);
+        let now = coral_db::UnixNanos::new(coral_test_support::now_unix_nanos());
+        let query_audience = format!("{resource}?x=1");
+        let query_aud_token = match endpoint {
+            McpEndpoint::Organization => self.issuer.issue_workspace_access_token(
+                "owner",
+                "untrusted-client",
+                &query_audience,
+                &self.workspace,
+                now,
+            ),
+            McpEndpoint::Workspace(_) => {
+                self.issuer
+                    .issue_access_token("owner", "untrusted-client", &query_audience, now)
+            }
+        }
+        .unwrap()
+        .access_token;
+
+        let user = coral_workspace::AuthenticatedPrincipal::user(self.owner.actor().clone());
+        for (kind, bearer, actor) in [
+            ("user", valid_user, &user),
+            ("agent", agent_credential, agent),
+        ] {
+            let baseline = initialize_request(&url)
+                .bearer_auth(bearer)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(baseline.status(), 200, "{endpoint:?} {kind}");
+            assert_no_session(&baseline);
+            let baseline_body = response_message(baseline).await;
+            for query in ["?x=1", "?second", "?"] {
+                let queried = initialize_request(&format!("{url}{query}"))
+                    .bearer_auth(bearer)
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(queried.status(), 200, "{endpoint:?} {kind} {query}");
+                assert_no_session(&queried);
+                assert_eq!(
+                    response_message(queried).await,
+                    baseline_body,
+                    "{endpoint:?} {kind} {query}"
+                );
+            }
+            self.assert_task_principal_at(&format!("{url}?x=1"), &self.workspace, bearer, actor)
+                .await;
+        }
+
+        for (case, bearer) in [
+            ("missing credential", None),
+            ("malformed token", Some("not-a-token")),
+            ("misplaced endpoint token", Some(misplaced_user)),
+            ("query in token audience", Some(query_aud_token.as_str())),
+        ] {
+            let send = |target: String| {
+                let mut req = initialize_request(&target);
+                if let Some(token) = bearer {
+                    req = req.bearer_auth(token);
+                }
+                req
+            };
+            let plain = send(url.clone()).send().await.unwrap();
+            let queried = send(format!("{url}?x=1")).send().await.unwrap();
+            assert_eq!(plain.status(), 401, "{endpoint:?} {case}");
+            assert_eq!(queried.status(), plain.status(), "{endpoint:?} {case}");
+            let expected_challenge = if bearer.is_some() {
+                format!("Bearer error=\"invalid_token\", resource_metadata=\"{metadata_url}\"")
+            } else {
+                format!("Bearer resource_metadata=\"{metadata_url}\"")
+            };
+            assert_eq!(
+                plain.headers()["www-authenticate"],
+                expected_challenge,
+                "{endpoint:?} {case}"
+            );
+            assert_eq!(
+                queried.headers()["www-authenticate"],
+                plain.headers()["www-authenticate"],
+                "{endpoint:?} {case}"
+            );
+            assert!(
+                !format!("{:?}", queried.headers()).contains("x=1"),
+                "{endpoint:?} {case}"
+            );
+            let plain_body = plain.text().await.unwrap();
+            let queried_body = queried.text().await.unwrap();
+            assert_eq!(queried_body, plain_body, "{endpoint:?} {case}");
+            assert!(!queried_body.contains("x=1"), "{endpoint:?} {case}");
+        }
+    }
+
+    fn endpoint_url(&self, endpoint: &McpEndpoint) -> String {
+        format!("http://{}{}", self.server.local_addr(), endpoint.path())
+    }
     fn url(&self, workspace: &WorkspaceId) -> String {
         format!(
             "http://{}/workspaces/{workspace}/mcp",

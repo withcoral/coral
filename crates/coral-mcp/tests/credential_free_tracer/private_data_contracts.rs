@@ -126,6 +126,16 @@ async fn answers_to_private_sessions(tracer: &Tracer) -> String {
             StatusCode::OK,
         ),
         (
+            format!("{organization}?access_token=url-{CANARY}"),
+            Some(tracer.agent_credential.as_str()),
+            StatusCode::OK,
+        ),
+        (
+            format!("{organization}?access_token=url-{CANARY}"),
+            None,
+            StatusCode::UNAUTHORIZED,
+        ),
+        (
             organization,
             Some("token-c0ral-private"),
             StatusCode::UNAUTHORIZED,
@@ -134,10 +144,15 @@ async fn answers_to_private_sessions(tracer: &Tracer) -> String {
         (
             format!("{}?access_token=url-{CANARY}", tracer.endpoint()),
             None,
-            StatusCode::NOT_FOUND,
+            StatusCode::OK,
         ),
         (
             format!("{origin}/workspaces/{CANARY}/mcp"),
+            None,
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            format!("{origin}/workspaces/{CANARY}/mcp?access_token=url-{CANARY}"),
             None,
             StatusCode::NOT_FOUND,
         ),
