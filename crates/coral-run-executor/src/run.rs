@@ -399,7 +399,7 @@ impl Drop for StopsOnDrop {
 
 /// The value limits of `package`, once it keeps the protocol; `None`, with
 /// a warning, when it breaks it.
-fn checked(package: &RunPackage, run: &RunId) -> Option<coral_value::ValueLimits> {
+fn checked_value_limits(package: &RunPackage, run: &RunId) -> Option<coral_value::ValueLimits> {
     if !compatible(package.protocol_level) {
         tracing::warn!(
             coral.run.id = safe::id(run),
@@ -450,7 +450,7 @@ fn load(
     stream: HeldRunStream,
 ) -> Option<Program> {
     let trace = RunTrace::parse(&package.traceparent).ok();
-    let value_limits = on_trace(trace.as_ref(), || checked(&package, run))?;
+    let value_limits = on_trace(trace.as_ref(), || checked_value_limits(&package, run))?;
     let linked = package
         .linked_snapshots
         .into_iter()

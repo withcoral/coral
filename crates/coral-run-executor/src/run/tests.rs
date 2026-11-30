@@ -762,15 +762,14 @@ type Breaks = fn(&mut RunPackage);
 /// stream that keeps its unit, or a warning off the Run's trace.
 #[tokio::test]
 async fn a_package_that_breaks_the_protocol_closes_the_stream() {
-    use tracing_subscriber::layer::SubscriberExt as _;
     let logs = coral_telemetry::testing::ExportCapture::default();
-    let _subscriber =
-        tracing::subscriber::set_default(tracing_subscriber::registry().with(logs.log_layer()));
+    let _subscriber = tracing::subscriber::set_default(logs.log_subscriber());
     let trace_id = "4bf92f3577b34da6a3ce929d0e0e4736";
     let on_the_run_trace = || {
-        logs.log_records()
+        let records = logs.log_records_with("closing the Run stream");
+        records
             .iter()
-            .filter(|record| record.contains("closing the Run stream") && record.contains(trace_id))
+            .filter(|record| record.contains(trace_id))
             .count()
     };
     let (mut coral, mut call, _retire) = linked(APPLIED_CAP_BYTES).await;

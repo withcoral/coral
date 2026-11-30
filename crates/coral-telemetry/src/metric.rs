@@ -1208,6 +1208,14 @@ struct Room {
     free: Option<u32>,
     /// The most Runs it holds at once.
     limit: u32,
+    /// It retires, and has no room whatever it reported last.
+    retired: bool,
+}
+
+impl Room {
+    fn free(self) -> Option<u32> {
+        if self.retired { Some(0) } else { self.free }
+    }
 }
 
 /// The Run Executor's room gauges, which report its last report.
@@ -1244,7 +1252,7 @@ impl RunExecutorRoomGauges {
             gauge(
                 "coral.run_executor.room.free",
                 "The Runs this Run Executor could take at its last report to Coral, none while it retires. Absent before its first report.",
-                |room| room.free,
+                Room::free,
             ),
             gauge(
                 "coral.run_executor.room.limit",
@@ -1262,43 +1270,56 @@ impl RunExecutorRoomGauges {
 /// This Run Executor's room on its gauges, which read only the value its
 /// reports store.
 #[derive(Debug)]
-pub struct RunExecutorRoom {
-    metrics: Option<Metrics>,
-    kind: RunExecutorKind,
-    limit: u32,
-}
+pub struct RunExecutorRoom(Option<Metrics>);
 
 /// Reports this process as a Run Executor of `kind` that holds at most
-/// `limit` Runs. Its free room shows from its first report.
+/// `limit` Runs. Its free room shows from its first report. A process holds
+/// one: a second replaces the first.
 #[must_use = "the free room shows through the reports of the returned room"]
 pub fn run_executor_room(kind: RunExecutorKind, limit: u32) -> RunExecutorRoom {
-    let room = RunExecutorRoom {
-        metrics: current(),
-        kind,
-        limit,
-    };
-    room.store(None);
+    let room = RunExecutorRoom(current());
+    room.change(|last| {
+        *last = Some(Room {
+            kind,
+            free: None,
+            limit,
+            retired: false,
+        });
+    });
     room
 }
 
 impl RunExecutorRoom {
-    /// Shows `free`, the room this Run Executor just reported to Coral.
+    /// Shows `free`, the room this Run Executor just reported to Coral,
+    /// unless it retires.
     pub fn reported(&self, free: u32) {
-        self.store(Some(free));
+        self.change(|last| {
+            if let Some(room) = last {
+                room.free = Some(free);
+            }
+        });
     }
 
-    fn store(&self, free: Option<u32>) {
-        if let Some(metrics) = &self.metrics {
-            *metrics
-                .0
-                .run_executor_room
-                .last
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Room {
-                kind: self.kind,
-                free,
-                limit: self.limit,
-            });
+    /// Shows no free room from here on, whatever it reports, as it
+    /// retires.
+    pub fn retired(&self) {
+        self.change(|last| {
+            if let Some(room) = last {
+                room.retired = true;
+            }
+        });
+    }
+
+    fn change(&self, change: impl FnOnce(&mut Option<Room>)) {
+        if let Some(metrics) = &self.0 {
+            change(
+                &mut metrics
+                    .0
+                    .run_executor_room
+                    .last
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            );
         }
     }
 }

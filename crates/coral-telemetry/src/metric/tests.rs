@@ -553,10 +553,11 @@ fn a_failed_queue_read_reports_nothing_until_the_next_reading() {
     assert_eq!(reported(), [vec![1.0], vec![1.5], vec![3.0]]);
 }
 
-/// Catches: a free room reported before the Run Executor reported any, or
-/// a report that leaves the earlier value on the gauge.
+/// Catches: a free room reported before the Run Executor reported any, a
+/// report that leaves the earlier value on the gauge, or one that a retired
+/// Run Executor shows after it retired, as one that crossed the retire.
 #[test]
-fn the_free_room_is_absent_until_the_first_report_and_follows_each_one() {
+fn the_free_room_is_absent_until_the_first_report_and_none_once_retired() {
     let capture = MetricCapture::default();
     let _measured = tracing::subscriber::set_default(capture.subscriber());
     let reported = || {
@@ -571,6 +572,9 @@ fn the_free_room_is_absent_until_the_first_report_and_follows_each_one() {
     room.reported(4);
     room.reported(1);
     assert_eq!(reported(), [vec![1.0], vec![4.0]]);
+    room.retired();
+    room.reported(3);
+    assert_eq!(reported(), [vec![0.0], vec![4.0]]);
 }
 
 #[test]

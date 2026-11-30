@@ -156,20 +156,11 @@ pub async fn run(
         link.runs.order_to_retire();
         pending::<std::convert::Infallible>().await
     };
-    // A Run Executor that retires has no room, though its link is down and
-    // reports nothing: every later report is none too.
-    let no_room = async {
-        let mut holding = link.runs.holding.subscribe();
-        if holding.wait_for(|holding| holding.retiring).await.is_ok() {
-            link.room.reported(0);
-        }
-        pending::<std::convert::Infallible>().await
-    };
     tokio::select! {
         held = link.hold() => held,
         result = health => result.map_err(RunError::Health),
         never = retire => match never {},
-        never = no_room => match never {},
+        never = link.retired_room() => match never {},
     }
 }
 
@@ -273,13 +264,16 @@ pub(crate) enum End {
 struct Link {
     endpoint: Endpoint,
     token: Token,
-    local_child: bool,
+    kind: Kind,
     hello: Hello,
     compiler: Arc<dyn CompilerClient>,
     /// Whether a pull stream Coral welcomed is open.
     linked: watch::Sender<bool>,
     /// A dial or a pull stream failed, and no stream was welcomed since.
     down: AtomicBool,
+    /// A Welcome two levels apart was logged, and no stream was welcomed
+    /// since.
+    level_logged: AtomicBool,
     /// The room it reported last, on its gauges.
     room: RunExecutorRoom,
     /// Told after each `Compile` is queued, so a test can wait for one.
@@ -430,11 +424,12 @@ impl Link {
         Self {
             endpoint,
             token: config.token,
-            local_child: config.local_child,
+            kind,
             hello,
             compiler,
             linked,
             down: AtomicBool::new(false),
+            level_logged: AtomicBool::new(false),
             room: metric::run_executor_room(kind.metric(), config.max_runs_held),
             isolates: Arc::new(run::Isolates::new(config.run_limits, config.max_runs_held)),
             runs: Arc::default(),
@@ -467,6 +462,16 @@ impl Link {
         Ok(())
     }
 
+    /// Shows no free room once the Run Executor retires, though its link is
+    /// down and reports nothing.
+    async fn retired_room(&self) -> std::convert::Infallible {
+        let mut holding = self.runs.holding.subscribe();
+        if holding.wait_for(|holding| holding.retiring).await.is_ok() {
+            self.room.retired();
+        }
+        pending().await
+    }
+
     /// Opens the pull stream again each time it ends, until it has retired,
     /// or until a retired local child's parent is gone.
     async fn hold(&self) -> Result<(), RunError> {
@@ -490,7 +495,9 @@ impl Link {
                     self.runs.drained().await;
                     return Err(RunError::Refused);
                 }
-                End::Unreachable if self.local_child && self.runs.holding.borrow().ordered => {
+                End::Unreachable
+                    if self.kind == Kind::Local && self.runs.holding.borrow().ordered =>
+                {
                     // Its stdin closed and nothing listens at its parent's
                     // address: no Coral is left to end its Runs here.
                     tracing::warn!("the Coral that started this Run Executor is gone; exiting");
@@ -527,6 +534,7 @@ impl Link {
         if self.down.swap(false, Ordering::Relaxed) {
             tracing::info!("the link to Coral is back");
         }
+        self.level_logged.store(false, Ordering::Relaxed);
         self.linked.send_replace(true);
         self.current
             .send_replace(Connection::Welcomed(client.clone()));
@@ -568,11 +576,14 @@ impl Link {
         if outbound.try_send(hello).is_err() {
             return Err(End::Failed);
         }
-        self.room.reported(free);
         // Coral may take Runs on a Hello it read: its answer is awaited, so a
         // retire reads them on the close.
         match client.pull(ReceiverStream::new(requests)).await {
-            Ok(response) => Ok((client, outbound, response.into_inner())),
+            Ok(response) => {
+                // Coral read the Hello before it answered.
+                self.room.reported(free);
+                Ok((client, outbound, response.into_inner()))
+            }
             Err(status) if status.code() == Code::Unauthenticated => Err(End::Refused),
             Err(_) => Err(End::Failed),
         }
@@ -678,12 +689,17 @@ impl Link {
                         message: Some(pull_response::Message::Welcome(welcome)),
                     })) if !welcomed => {
                         if !compatible(welcome.protocol_level) {
-                            tracing::warn!(
-                                coral.run_executor.protocol_level = safe::number(PROTOCOL_LEVEL),
-                                coral.run_executor.peer_protocol_level =
-                                    safe::number(welcome.protocol_level),
-                                "Coral's protocol level is more than one apart; closing the pull stream"
-                            );
+                            // Once in each outage.
+                            if !self.level_logged.swap(true, Ordering::Relaxed) {
+                                tracing::warn!(
+                                    coral.run_executor.protocol_level =
+                                        safe::number(PROTOCOL_LEVEL),
+                                    coral.run_executor.peer_protocol_level =
+                                        safe::number(welcome.protocol_level),
+                                    "Coral's protocol level is more than one apart; closing the \
+                                     pull stream"
+                                );
+                            }
                             return End::Failed;
                         }
                         self.welcomed(&client);
