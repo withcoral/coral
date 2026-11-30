@@ -26,7 +26,7 @@ fn form(xml: &str, apex: &str, omitted: Option<&str>, list: &str) -> Result<Stri
     canonical_form(
         named(apex),
         omitted.map(named),
-        &InclusivePrefixes::parse(list),
+        &InclusivePrefixes::parse(list).expect("a prefix list"),
     )
 }
 
@@ -109,10 +109,10 @@ fn writes_each_rule() {
             r#"<a xmlns:q="urn:1"><b xmlns:q="urn:2"></b></a>"#,
         ),
         (
-            "a listed prefix or token that is not in scope writes nothing",
+            "a listed prefix that is not in scope writes nothing",
             "<a/>",
             "a",
-            " q #default xml xmlns a:b #other ",
+            " q #default ",
             "<a></a>",
         ),
         (

@@ -380,11 +380,56 @@ async fn refuses_each_sign_in_while_community() {
     }
 }
 
+/// The enveloped signature of the element whose `ID` is `$id`, of the one
+/// form that Coral accepts, written as Okta writes it. Its values are
+/// [`DIGEST_VALUE`] and [`SIGNATURE_VALUE`], which no test computes.
+macro_rules! signature {
+    ($id:literal) => {
+        concat!(
+            r##"<ds:Signature xmlns:ds="http://www.w3.org/2000/09/xmldsig#">
+    <ds:SignedInfo>
+      <ds:CanonicalizationMethod Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/>
+      <ds:SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"/>
+      <ds:Reference URI="#"##,
+            $id,
+            r#"">
+        <ds:Transforms>
+          <ds:Transform Algorithm="http://www.w3.org/2000/09/xmldsig#enveloped-signature"/>
+          <ds:Transform Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"><ec:InclusiveNamespaces xmlns:ec="http://www.w3.org/2001/10/xml-exc-c14n#" PrefixList="xs"/></ds:Transform>
+        </ds:Transforms>
+        <ds:DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/>
+        <ds:DigestValue>AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=</ds:DigestValue>
+      </ds:Reference>
+    </ds:SignedInfo>
+    <ds:SignatureValue>c2lnbmF0dXJl</ds:SignatureValue>
+    <ds:KeyInfo><ds:X509Data><ds:X509Certificate>MIIC</ds:X509Certificate></ds:X509Data></ds:KeyInfo>
+  </ds:Signature>"#
+        )
+    };
+}
+
+/// The `DigestValue` of [`signature!`]: 32 bytes, as SHA-256 writes.
+const DIGEST_VALUE: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+
+/// The `SignatureValue` of [`signature!`].
+const SIGNATURE_VALUE: &str = "c2lnbmF0dXJl";
+
+/// The signature of the `Response` of [`response`].
+const RESPONSE_SIGNATURE: &str = signature!("_response");
+
+/// The signature of the `Assertion` of [`response`].
+const ASSERTION_SIGNATURE: &str = signature!("_assertion");
+
 /// The `Assertion` of [`response`].
-const ASSERTION_XML: &str = r#"<saml:Assertion ID="_assertion" Version="2.0" IssueInstant="2026-11-25T10:15:42Z">
+const ASSERTION_XML: &str = concat!(
+    r#"<saml:Assertion ID="_assertion" Version="2.0" IssueInstant="2026-11-25T10:15:42Z">
     <saml:Issuer>http://idp.example.test/exk1</saml:Issuer>
+    "#,
+    signature!("_assertion"),
+    r#"
     <saml:Subject><saml:NameID>00u1abcd</saml:NameID></saml:Subject>
-  </saml:Assertion>"#;
+  </saml:Assertion>"#
+);
 
 /// The `Status` of [`response`].
 const STATUS_XML: &str = r#"<samlp:Status>
@@ -397,6 +442,7 @@ const ENCRYPTED_XML: &str = r#"<saml:EncryptedAssertion>
   </saml:EncryptedAssertion>"#;
 
 /// A response of the right shape to the sign-in [`SIGN_IN`], written by hand.
+/// Its `Response` and its `Assertion` are signed, as Okta signs them.
 fn response() -> String {
     format!(
         r#"<samlp:Response xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol"
@@ -404,6 +450,7 @@ fn response() -> String {
     ID="_response" Version="2.0" IssueInstant="2026-11-25T10:15:42Z"
     Destination="https://coral.example.test/auth/saml/acs" InResponseTo="_{SIGN_IN}">
   <saml:Issuer>http://idp.example.test/exk1</saml:Issuer>
+  {RESPONSE_SIGNATURE}
   {STATUS_XML}
   {ASSERTION_XML}
 </samlp:Response>"#
@@ -422,14 +469,53 @@ fn form(xml: impl AsRef<[u8]>) -> String {
     field(&base64::engine::general_purpose::STANDARD.encode(xml))
 }
 
+/// `text` with every occurrence of each `from` replaced by its `to`, one
+/// pair after the other.
+fn changed(text: &str, edits: &[(&str, &str)]) -> String {
+    let mut text = text.to_owned();
+    for (from, to) in edits {
+        assert!(text.contains(from), "{from}");
+        text = text.replace(from, to);
+    }
+    text
+}
+
 /// The form of [`response`] with each `(from, to)` replaced in turn.
 fn edited(edits: &[(&str, &str)]) -> String {
-    let mut xml = response();
-    for (from, to) in edits {
-        assert!(xml.contains(from), "{from}");
-        xml = xml.replace(from, to);
-    }
-    form(xml)
+    form(changed(&response(), edits))
+}
+
+/// The algorithm of the digest of [`signature!`], SHA-256.
+const SHA256: &str = "http://www.w3.org/2001/04/xmlenc#sha256";
+
+/// SHA-1, a digest that Coral does not accept.
+const SHA1: &str = "http://www.w3.org/2000/09/xmldsig#sha1";
+
+/// Exclusive XML Canonicalization 1.0, without comments.
+const EXCLUSIVE: &str = "http://www.w3.org/2001/10/xml-exc-c14n#";
+
+/// The enveloped signature transform of [`signature!`].
+const ENVELOPED_TRANSFORM: &str =
+    r#"<ds:Transform Algorithm="http://www.w3.org/2000/09/xmldsig#enveloped-signature"/>"#;
+
+/// The prefix list of the canonicalization transform of [`signature!`].
+const PREFIX_LIST: &str = r#"<ec:InclusiveNamespaces xmlns:ec="http://www.w3.org/2001/10/xml-exc-c14n#" PrefixList="xs"/>"#;
+
+/// The form of [`response`] whose `Assertion` signature names a SHA-1
+/// digest, with each `(from, to)` then replaced in turn. Coral reads the
+/// whole form of each signature in document order before it names its
+/// digest, and the `Assertion`'s comes last. So a response of this form
+/// that gets `saml_signature` was refused for a fault of its own, and one
+/// of no other fault gets `saml_signature_algorithm`.
+fn probed(edits: &[(&str, &str)]) -> String {
+    let sha1 = changed(ASSERTION_SIGNATURE, &[(SHA256, SHA1)]);
+    edited(&[&[(ASSERTION_SIGNATURE, sha1.as_str())], edits].concat())
+}
+
+/// [`probed`], with each `(from, to)` replaced in turn in the signature of
+/// the `Response` alone.
+fn response_signed(edits: &[(&str, &str)]) -> String {
+    probed(&[(RESPONSE_SIGNATURE, &changed(RESPONSE_SIGNATURE, edits))])
 }
 
 /// A POST of `body` at the URL that receives the response.
@@ -439,6 +525,10 @@ fn request(body: &str) -> ModeRequest<'_> {
         body: body.as_bytes(),
     }
 }
+
+/// A row of a fault of a response's signature: its name, the edits of the
+/// `Response`'s signature (see `response_signed`), and where it ends.
+type SignatureCase<'a> = (&'a str, &'a [(&'a str, &'a str)], Outcome);
 
 /// Where a response's check of its shape ends.
 #[derive(Clone, Copy, Debug)]
@@ -454,8 +544,8 @@ enum Outcome {
 
 /// Each fault of a response's shape refuses it with its exact code, where
 /// spec 3.4 answers it: checks 1 to 3 before any client is known, checks 4
-/// and 5 to the client. A response of the right shape is still refused: the
-/// signature, check 6, is not read yet.
+/// to 6 to the client. Check 6 reads where each signature is and its form.
+/// No key is checked yet, so a response of the right shape is refused too.
 #[tokio::test]
 #[expect(clippy::too_many_lines, reason = "one row for each fault")]
 async fn refuses_each_fault_of_shape() {
@@ -466,8 +556,22 @@ async fn refuses_each_fault_of_shape() {
     const STATUS: &str = "saml_status";
     const ENCRYPTED: &str = "saml_encrypted";
     const SIGNATURE: &str = "saml_signature";
+    const ALGORITHM: &str = "saml_signature_algorithm";
+    // A row of a fault of a signature (see `probed`): refused for it, or of
+    // a form that Coral accepts.
+    const REFUSED: Outcome = Checked(SIGNATURE);
+    const ACCEPTED: Outcome = Checked(ALGORITHM);
 
     let clock = ManualClock::starting_at(instant());
+    let exclusive_transform =
+        format!("<ds:Transform Algorithm=\"{EXCLUSIVE}\">{PREFIX_LIST}</ds:Transform>");
+    let canonicalization = format!("<ds:CanonicalizationMethod Algorithm=\"{EXCLUSIVE}\"/>");
+    let signature_value = format!("<ds:SignatureValue>{SIGNATURE_VALUE}</ds:SignatureValue>");
+    let (digest_start, digest_end) = DIGEST_VALUE.split_at(20);
+    let exclusive_open = format!("Algorithm=\"{EXCLUSIVE}\">");
+    let sha512_value = format!("{}==", "A".repeat(86));
+    let key = "<ds:KeyInfo><ds:X509Data><ds:X509Certificate>MIIC</ds:X509Certificate>\
+               </ds:X509Data></ds:KeyInfo>";
     let mode = build(
         &settings_toml(&[certificate_ending(2030, 1, 1)], ""),
         enterprise(),
@@ -491,11 +595,11 @@ async fn refuses_each_fault_of_shape() {
     // The form of [`response`] whose `InResponseTo` is `value`.
     let answering =
         |value: &str| edited(&[(&in_response_to, &format!("InResponseTo=\"{value}\""))]);
-    // The form of [`response`] whose root declares `count - 2` more
-    // namespaces, so that its declarations write `xmlns` `count` times,
-    // and whose root also holds the attributes `extra`.
+    // The form of [`response`] whose root declares more namespaces, so
+    // that the response writes `xmlns` `count` times, and whose root also
+    // holds the attributes `extra`.
     let declaring = |count: usize, extra: &str| {
-        let declarations = (2..count)
+        let declarations = (response().matches("xmlns").count()..count)
             .map(|index| format!("xmlns:n{index}=\"urn:example:{index}\" "))
             .collect::<Vec<_>>()
             .concat();
@@ -708,10 +812,416 @@ async fn refuses_each_fault_of_shape() {
             )]),
             Checked(ENCRYPTED),
         ),
-        // Check 6 is not read yet.
+        // Check 6, rule 1: a signature only as a child of the `Response` or
+        // of the `Assertion`, one at most for each, one at least in all.
+        ("both signed, as Okta signs", probed(&[]), ACCEPTED),
+        (
+            "the response alone signed",
+            edited(&[(ASSERTION_SIGNATURE, ""), (SHA256, SHA1)]),
+            ACCEPTED,
+        ),
+        (
+            "the assertion alone signed",
+            probed(&[(RESPONSE_SIGNATURE, "")]),
+            ACCEPTED,
+        ),
+        (
+            "no signature",
+            edited(&[(RESPONSE_SIGNATURE, ""), (ASSERTION_SIGNATURE, "")]),
+            REFUSED,
+        ),
+        (
+            "a second signature on the response",
+            probed(&[(RESPONSE_SIGNATURE, &RESPONSE_SIGNATURE.repeat(2))]),
+            REFUSED,
+        ),
+        (
+            "a signature in the response's extensions",
+            probed(&[(
+                STATUS_XML,
+                &format!("<samlp:Extensions>{RESPONSE_SIGNATURE}</samlp:Extensions>{STATUS_XML}"),
+            )]),
+            REFUSED,
+        ),
+        (
+            "a signature inside the subject",
+            probed(&[(
+                "<saml:Subject>",
+                &format!("<saml:Subject>{RESPONSE_SIGNATURE}"),
+            )]),
+            REFUSED,
+        ),
+        (
+            "the assertion's reference names the response",
+            probed(&[("URI=\"#_assertion\"", "URI=\"#_response\"")]),
+            REFUSED,
+        ),
+        (
+            "an empty ID, and a reference of `#`",
+            probed(&[
+                ("ID=\"_response\"", "ID=\"\""),
+                ("URI=\"#_response\"", "URI=\"#\""),
+            ]),
+            REFUSED,
+        ),
+        (
+            "a response with no ID",
+            probed(&[("ID=\"_response\" ", "")]),
+            REFUSED,
+        ),
+        // Rule 3: each signature's digest is SHA-256, SHA-384 or SHA-512.
+        (
+            "a SHA-1 digest",
+            edited(&[(SHA256, SHA1)]),
+            Checked(ALGORITHM),
+        ),
+        (
+            "a SHA-224 digest",
+            edited(&[(SHA256, "http://www.w3.org/2001/04/xmldsig-more#sha224")]),
+            Checked(ALGORITHM),
+        ),
+        (
+            "an unknown digest",
+            edited(&[(SHA256, "urn:example:digest")]),
+            Checked(ALGORITHM),
+        ),
+        // No key is checked yet, so the right shape is refused too.
         ("the right shape", good.clone(), Checked(SIGNATURE)),
     ];
-    for (row, body, outcome) in cases {
+    // Check 6, rules 2, 3 and 7: each row edits the `Response`'s signature
+    // alone (see `response_signed`).
+    let in_signature: &[SignatureCase<'_>] = &[
+        // Its one `Reference` names the element that holds it.
+        (
+            "the reference names the assertion",
+            &[("#_response", "#_assertion")],
+            REFUSED,
+        ),
+        (
+            "a reference with no URI",
+            &[(" URI=\"#_response\"", "")],
+            REFUSED,
+        ),
+        (
+            "a reference to the whole document",
+            &[("\"#_response\"", "\"\"")],
+            REFUSED,
+        ),
+        (
+            "a reference by XPointer",
+            &[("#_response", "#xpointer(id('_response'))")],
+            REFUSED,
+        ),
+        (
+            "a reference to another document",
+            &[("#_response", "https://idp.example.test/r.xml#_response")],
+            REFUSED,
+        ),
+        (
+            "a reference with a type",
+            &[("URI=", "Type=\"urn:example:t\" URI=")],
+            REFUSED,
+        ),
+        // The elements of its schema, in their order, and nothing else.
+        (
+            "an `Id` on each element that may hold one",
+            &[
+                ("<ds:Signature ", "<ds:Signature Id=\"s\" "),
+                ("<ds:SignedInfo>", "<ds:SignedInfo Id=\"i\">"),
+                ("URI=", "Id=\"r\" URI="),
+                ("<ds:SignatureValue>", "<ds:SignatureValue Id=\"v\">"),
+            ],
+            ACCEPTED,
+        ),
+        (
+            "a signature in another namespace",
+            &[
+                ("<ds:Signature ", "<o:Signature xmlns:o=\"urn:example:o\" "),
+                ("</ds:Signature>", "</o:Signature>"),
+            ],
+            REFUSED,
+        ),
+        (
+            "another attribute",
+            &[("<ds:Signature ", "<ds:Signature Note=\"a\" ")],
+            REFUSED,
+        ),
+        (
+            "the default namespace",
+            &[("xmlns:ds=", "xmlns="), ("ds:", "")],
+            ACCEPTED,
+        ),
+        (
+            "a signature inside its key",
+            &[("<ds:KeyInfo>", &format!("<ds:KeyInfo>{RESPONSE_SIGNATURE}"))],
+            REFUSED,
+        ),
+        ("no key", &[(key, "")], ACCEPTED),
+        (
+            "an object in place of the key",
+            &[(key, "<ds:Object/>")],
+            REFUSED,
+        ),
+        (
+            "an object",
+            &[("</ds:Signature>", "<ds:Object/></ds:Signature>")],
+            REFUSED,
+        ),
+        (
+            "two references",
+            &[(
+                "</ds:Reference>",
+                "</ds:Reference><ds:Reference URI=\"#_response\"/>",
+            )],
+            REFUSED,
+        ),
+        (
+            "a manifest in place of the reference",
+            &[
+                ("<ds:Reference ", "<ds:Manifest "),
+                ("</ds:Reference>", "</ds:Manifest>"),
+            ],
+            REFUSED,
+        ),
+        (
+            "two `SignedInfo`",
+            &[("</ds:SignedInfo>", "</ds:SignedInfo><ds:SignedInfo/>")],
+            REFUSED,
+        ),
+        (
+            "text in `SignedInfo`",
+            &[("<ds:SignedInfo>", "<ds:SignedInfo>text")],
+            REFUSED,
+        ),
+        (
+            "a comment in `SignedInfo`",
+            &[("<ds:SignedInfo>", "<ds:SignedInfo><!---->")],
+            REFUSED,
+        ),
+        ("no signature value", &[(&signature_value, "")], REFUSED),
+        (
+            "the key before the signature value",
+            &[
+                (&signature_value, ""),
+                ("</ds:KeyInfo>", &format!("</ds:KeyInfo>{signature_value}")),
+            ],
+            REFUSED,
+        ),
+        (
+            "a signature method with a child",
+            &[(
+                "rsa-sha256\"/>",
+                "rsa-sha256\"><ds:HMACOutputLength>128</ds:HMACOutputLength></ds:SignatureMethod>",
+            )],
+            REFUSED,
+        ),
+        (
+            "a signature method with no algorithm",
+            &[(
+                "SignatureMethod Algorithm=\"http://www.w3.org/2001/04/xmldsig-more#rsa-sha256\"",
+                "SignatureMethod",
+            )],
+            REFUSED,
+        ),
+        // The enveloped signature, then exclusive canonicalization.
+        (
+            "no transforms",
+            &[
+                ("<ds:Transforms>", ""),
+                ("</ds:Transforms>", ""),
+                (ENVELOPED_TRANSFORM, ""),
+                (&exclusive_transform, ""),
+            ],
+            REFUSED,
+        ),
+        (
+            "the enveloped signature transform alone",
+            &[(&exclusive_transform, "")],
+            REFUSED,
+        ),
+        (
+            "the canonicalization transform alone",
+            &[(ENVELOPED_TRANSFORM, "")],
+            REFUSED,
+        ),
+        (
+            "another transform in place of the enveloped signature",
+            &[(
+                ENVELOPED_TRANSFORM,
+                "<ds:Transform Algorithm=\"http://www.w3.org/2000/09/xmldsig#base64\"/>",
+            )],
+            REFUSED,
+        ),
+        (
+            "the two transforms in the other order",
+            &[
+                (ENVELOPED_TRANSFORM, ""),
+                (
+                    "</ds:Transforms>",
+                    &format!("{ENVELOPED_TRANSFORM}</ds:Transforms>"),
+                ),
+            ],
+            REFUSED,
+        ),
+        (
+            "a third transform",
+            &[(
+                "</ds:Transforms>",
+                "<ds:Transform Algorithm=\"http://www.w3.org/TR/1999/REC-xpath-19991116\">\
+                 <ds:XPath>1</ds:XPath></ds:Transform></ds:Transforms>",
+            )],
+            REFUSED,
+        ),
+        (
+            "inclusive canonicalization as the transform",
+            &[(
+                &exclusive_open,
+                "Algorithm=\"http://www.w3.org/TR/2001/REC-xml-c14n-20010315\">",
+            )],
+            REFUSED,
+        ),
+        (
+            "canonicalization with comments as the transform",
+            &[(
+                &exclusive_open,
+                &format!("Algorithm=\"{EXCLUSIVE}WithComments\">"),
+            )],
+            REFUSED,
+        ),
+        (
+            "a canonicalization method that is not exclusive",
+            &[(
+                &canonicalization,
+                &canonicalization.replace(EXCLUSIVE, "http://www.w3.org/2006/12/xml-c14n11"),
+            )],
+            REFUSED,
+        ),
+        (
+            "a canonicalization method with comments",
+            &[(
+                &canonicalization,
+                &canonicalization.replace(EXCLUSIVE, &format!("{EXCLUSIVE}WithComments")),
+            )],
+            REFUSED,
+        ),
+        // One prefix list, which Coral follows.
+        (
+            "a prefix list for `SignedInfo`",
+            &[(
+                &canonicalization,
+                &format!(
+                    "<ds:CanonicalizationMethod Algorithm=\"{EXCLUSIVE}\">{}</ds:CanonicalizationMethod>",
+                    PREFIX_LIST.replace("\"xs\"", "\"#default xs\"")
+                ),
+            )],
+            ACCEPTED,
+        ),
+        ("no prefix list", &[(PREFIX_LIST, "")], ACCEPTED),
+        ("an empty prefix list", &[("\"xs\"", "\"\"")], ACCEPTED),
+        (
+            "two prefix lists",
+            &[(PREFIX_LIST, &PREFIX_LIST.repeat(2))],
+            REFUSED,
+        ),
+        (
+            "a prefix list in another namespace",
+            &[(
+                &format!("xmlns:ec=\"{EXCLUSIVE}\""),
+                "xmlns:ec=\"urn:example:o\"",
+            )],
+            REFUSED,
+        ),
+        (
+            "an inclusive namespaces element with no list",
+            &[(" PrefixList=\"xs\"", "")],
+            REFUSED,
+        ),
+        (
+            "a prefix with `:` on the list",
+            &[("\"xs\"", "\"xs saml:xs\"")],
+            REFUSED,
+        ),
+        (
+            "a token with `#` on the list",
+            &[("\"xs\"", "\"#other\"")],
+            REFUSED,
+        ),
+        ("`xmlns` on the list", &[("\"xs\"", "\"xmlns\"")], REFUSED),
+        // Rule 3: SHA-256, SHA-384 or SHA-512.
+        (
+            "a SHA-384 digest",
+            &[
+                (SHA256, "http://www.w3.org/2001/04/xmldsig-more#sha384"),
+                (DIGEST_VALUE, &"A".repeat(64)),
+            ],
+            ACCEPTED,
+        ),
+        (
+            "a SHA-512 digest",
+            &[
+                (SHA256, "http://www.w3.org/2001/04/xmlenc#sha512"),
+                (DIGEST_VALUE, &sha512_value),
+            ],
+            ACCEPTED,
+        ),
+        (
+            "a digest method with no algorithm",
+            &[(&format!(" Algorithm=\"{SHA256}\""), "")],
+            REFUSED,
+        ),
+        // Rule 7: a base64 value holds text alone, read whole.
+        (
+            "the values in lines, and in CDATA",
+            &[
+                (
+                    DIGEST_VALUE,
+                    &format!("<![CDATA[{digest_start}]]>&#13;\n  {digest_end}\n"),
+                ),
+                (SIGNATURE_VALUE, "c2ln\r\n bmF0dXJl\t"),
+            ],
+            ACCEPTED,
+        ),
+        (
+            "a comment in the digest value",
+            &[(DIGEST_VALUE, &format!("{digest_start}<!---->{digest_end}"))],
+            REFUSED,
+        ),
+        (
+            "a comment in the signature value",
+            &[(SIGNATURE_VALUE, "c2ln<!---->bmF0dXJl")],
+            REFUSED,
+        ),
+        (
+            "an element in the digest value",
+            &[("<ds:DigestValue>", "<ds:DigestValue><ds:P/>")],
+            REFUSED,
+        ),
+        (
+            "a digest value not in base64",
+            &[(DIGEST_VALUE, "not*base64")],
+            REFUSED,
+        ),
+        ("an empty digest value", &[(DIGEST_VALUE, "")], REFUSED),
+        (
+            "a digest value of SHA-512 under SHA-256",
+            &[(DIGEST_VALUE, &sha512_value)],
+            REFUSED,
+        ),
+        (
+            "a signature value not in base64",
+            &[(SIGNATURE_VALUE, "not*base64")],
+            REFUSED,
+        ),
+        (
+            "an empty signature value",
+            &[(SIGNATURE_VALUE, "")],
+            REFUSED,
+        ),
+    ];
+    let signature_cases = in_signature
+        .iter()
+        .map(|&(row, edits, outcome)| (row, response_signed(edits), outcome));
+    for (row, body, outcome) in cases.into_iter().chain(signature_cases) {
         let named = mode.names(&request(&body), clock.now());
         let (refusal, code) = match (named, outcome) {
             (Named::Refused(refusal), Refused(code)) => (refusal, code),

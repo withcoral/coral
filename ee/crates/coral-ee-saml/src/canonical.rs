@@ -46,18 +46,24 @@ pub(crate) struct InclusivePrefixes<'a> {
 
 impl<'a> InclusivePrefixes<'a> {
     /// The prefixes of a `PrefixList` value: separated by whitespace, with
-    /// `#default` for the default namespace. A token that names no prefix
-    /// in scope never matches, so it is ignored.
-    pub(crate) fn parse(list: &'a str) -> Self {
+    /// `#default` for the default namespace. `None` when a token can name
+    /// no prefix: it holds `:`, begins with `#`, or is `xml` or `xmlns`. A
+    /// prefix that is not in scope never matches, so it is ignored.
+    pub(crate) fn parse(list: &'a str) -> Option<Self> {
         let mut inclusive = Self::default();
         for token in list.split_ascii_whitespace() {
             if token == "#default" {
                 inclusive.default = true;
+            } else if token.contains(':')
+                || token.starts_with('#')
+                || matches!(token, "xml" | "xmlns")
+            {
+                return None;
             } else {
                 inclusive.prefixes.insert(token);
             }
         }
-        inclusive
+        Some(inclusive)
     }
 
     /// The prefix, `None` for the default namespace, is listed.

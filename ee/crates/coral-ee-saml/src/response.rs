@@ -26,10 +26,16 @@ pub(crate) fn xml(body: &[u8]) -> Result<String, &'static str> {
     let fields = url::form_urlencoded::parse(body)
         .filter(|(key, _)| key == "SAMLResponse")
         .map(|(_, value)| value);
-    let mut value = only(fields).ok_or(MALFORMED)?.into_owned();
-    value.retain(|character| !character.is_ascii_whitespace());
-    let xml = STANDARD.decode(value).map_err(|_error| MALFORMED)?;
+    let value = only(fields).ok_or(MALFORMED)?.into_owned();
+    let xml = base64(value).ok_or(MALFORMED)?;
     String::from_utf8(xml).map_err(|_error| MALFORMED)
+}
+
+/// The bytes that `text` writes in base64, with its ASCII whitespace
+/// skipped. `None` when it is not base64.
+pub(crate) fn base64(mut text: String) -> Option<Vec<u8>> {
+    text.retain(|character| !character.is_ascii_whitespace());
+    STANDARD.decode(text).ok()
 }
 
 /// A response whose XML passed check 2.
