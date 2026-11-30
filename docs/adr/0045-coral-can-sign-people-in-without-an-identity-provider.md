@@ -7,9 +7,10 @@ status: accepted
 A shared Coral server needed an OIDC identity provider before the first person could sign in. That is a large first
 step for a small team, and some teams have no identity provider at all. A deployment can now use **Built-in Sign-in**
 instead, in which Coral holds a **Sign-in Credential** for each User and checks it itself. Built-in Sign-in is a
-sign-in mode that every build has, in every Edition, and a team can run with it for good. Coral is not its own identity
-provider: a User in such a deployment has no issuer and no subject, and a User is still one kind of thing, whatever it
-signs in with (#3463).
+sign-in mode that every build has, in every Edition, and a team can run with it for good.
+
+A User in such a deployment is an ordinary User. Only the proof differs: the person types a password that Coral holds,
+where another deployment asks its identity provider (#3463).
 
 ## A single way to sign in at a time
 
