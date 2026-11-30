@@ -45,9 +45,10 @@ Profile as it was, in which an email was never unique and never found a User.
 
 ## A password, and nothing else
 
-A Sign-in Credential is a password, and a User holds none or one. There is no passkey, because a passkey needs `https`
-and a domain name that does not change, and there is no second factor. The rules for a password are fixed and have no
-setting. A team that needs more uses an identity provider (#3466).
+A Sign-in Credential is a password, and a User holds none or one. Coral keeps a one-way hash of the password, never the
+password. There is no passkey, because a passkey needs `https` and a domain name that does not change, and there is no
+second factor. The rules for a password are fixed and have no setting. A team that needs more uses an identity provider
+(#3466).
 
 ## The authorization server takes the password
 
