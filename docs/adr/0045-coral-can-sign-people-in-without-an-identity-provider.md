@@ -68,9 +68,9 @@ What joins them depends on what that User holds (#3468).
   once, and a correct password joins the sign-in to the User. The email only chooses which User Coral asks about, so
   Coral does not ask whether the identity provider verified it.
 - **A User who holds none** has never signed in, and joins on the email alone. Such a User holds only what an Owner gave
-  to that email: the Organization Membership and Workspace Memberships. The identity provider must state that the email
-  is verified. A SAML sign-in carries no such statement, and its email counts. The operator can tell Coral to trust the
-  emails of an OIDC provider that sends none.
+  to that email: the Organization Membership and Workspace Memberships. Under OIDC, the identity provider must state
+  that the email is verified, unless the operator told Coral to trust the emails of a provider that sends no such
+  statement. A SAML sign-in carries no such statement, and its email counts.
 
 Coral deletes the Sign-in Credential with the join. The User ID does not change, so the person keeps their Workspace
 Memberships, their Provider Accounts and their records. The join happens once for a User, and from then on only the
@@ -101,6 +101,8 @@ identity provider.
   among the products surveyed (#3459).
 - **A way past the page that asks for the password**, for a person who forgot it. Rejected: the person would be a new
   User, and nothing merges two Users.
+- **An invite with the email of a removed User brings that User back.** Rejected: Coral does not check who holds an
+  address, so it cannot know that the person is the same one.
 - **A way back to Built-in Sign-in.** Rejected: it would need a new password for every User and a second rule for
   joining them. When an identity provider is gone for good, the operator sets up another, and each person is a new User.
 - **Reef renders the pages that take a password.** Rejected: a password would be typed at two origins, and an MCP
@@ -120,4 +122,5 @@ identity provider.
 - A person who uses Reef and an MCP client types the password once for each, and again when each Refresh Grant ends.
 - At a move to an identity provider, each person who set a password types it once more, at their first sign-in through
   the identity provider. A person who forgot it waits for an Organization Owner.
-- An invite with the email of a removed User brings that User back, with the same User ID.
+- An invite always creates a new User. The email of a removed User finds nobody, so a person who returns starts again,
+  and past actions keep the name of the person who did them.
