@@ -97,9 +97,8 @@ sign-in, and a refresh cannot change them.
 Each refresh spends one single-use refresh token and returns its successor. Presenting a spent token ends the grant. A
 refresh rechecks enabled Organization Membership and, for a Workspace-scoped grant, Workspace Membership. It never
 consults the upstream identity provider. Removing either Membership ends the grants that it supported, and rejoining
-revives none. With Built-in Sign-in, a new Sign-in Credential ends every grant of the User, except the grant of the Web
-Session in which the person changed it. Ending a grant stops only refresh: access tokens already issued keep their
-expiry.
+revives none. A new Sign-in Credential ends every grant of the User, except the grant of the Web Session from which the
+person changed their password. Ending a grant stops only refresh: access tokens already issued keep their expiry.
 
 _Avoid_: session, offline access, sliding expiry
 _In Reef_: never named
@@ -109,8 +108,8 @@ browser's Reef session cookie carries that handle. Reef resolves the handle into
 request, so the session outlives its access tokens. Resolving changes nothing, so any number of requests and Reef
 processes share one session. A Web Session ends at the earlier of its own maximum age and its grant's absolute expiry,
 and never extends. Signing out ends the session and its grant. So do revocation, replay of its spent refresh token,
-Membership removal, and a new Sign-in Credential for the User that the person did not set in that session. Only a Reef
-grant can back one. _Avoid_: session token, browser session, refresh cookie
+Membership removal, and a new Sign-in Credential for the User, unless the person changed their password from that
+session. Only a Reef grant can back one. _Avoid_: session token, browser session, refresh cookie
 _In Reef_: never named
 
 **User Profile**: A User's mutable name and email. A name is never guaranteed unique, and an email is unique only with
@@ -119,23 +118,26 @@ Conflicting emails do not merge Users or transfer access. Workspace Owners can s
 and Agent-creator views. Members can see their own profile and the names and emails of the designated Owners, but not
 the profiles or private work of other Members. Organization Owners can see the designated Owners of every Workspace.
 
-With Built-in Sign-in, an Organization Owner sets the email when they invite the person, and Coral does not check that
-the person holds it. The email is what a person types to sign in, so no two Users whose Organization Membership is not
-removed hold the same one. The User sets their own name.
+With Built-in Sign-in, the first Organization Owner sets their own email when they claim the deployment, and an
+Organization Owner sets the email of every other person when they invite them. Only an Organization Owner changes one,
+and Coral does not check that the person holds it. The email is what a person types to sign in, so no two Users with a
+current Organization Membership, enabled or disabled, hold the same one. Coral compares emails without regard to case.
+The User sets their own name.
 
 When a person first signs in through an identity provider, the email of that sign-in can find a User who has not joined
 yet. A User who never signed in joins on it, if the email counts as verified: an OIDC provider states so or the
 operator trusts its emails, and a SAML email always counts. A User who holds a Sign-in Credential joins once the person
-types the password. An email never finds a User who holds an identifier from an identity provider, and an invite never
-finds a removed User: it creates a new one.
+types that User's email and password. An email never finds a User who holds an identifier from an identity provider, and
+an invite never finds a removed User: it creates a new one.
 
 _Avoid_: Email as identity, authentication record, Organization-wide directory access through Workspace Membership
 
 **Built-in Sign-in**: A way of signing in where Coral checks a Sign-in Credential itself, with no identity provider. A
-deployment has one way of signing in at a time, so one that uses Built-in Sign-in has no identity provider.
+deployment that signs people in has one way of signing in at a time, so one that uses Built-in Sign-in has no identity
+provider.
 _Avoid_: local sign-in, local accounts
 
-**Sign-in Credential**: A password that Coral holds for one User and checks itself when the User signs in. Coral keeps a
+**Sign-in Credential**: A password that one User sets and that Coral checks itself when the User signs in. Coral keeps a
 one-way hash of the password, never the password. Only Built-in Sign-in signs a User in with one, and a User there holds
 none or one. After a deployment moves to an identity provider, a Sign-in Credential signs nobody in. The person types
 the password once more, to join their User to their first sign-in through the identity provider, and Coral then deletes
@@ -143,11 +145,14 @@ it. It is distinct from a Provider Account's credentials and from an Agent Regis
 authority: the Organization Membership and the Workspace Memberships do. Removing the Organization Membership deletes
 it, and User Disablement keeps it.
 _Avoid_: local account, user account, login
+_In Reef_: "password"
 
 **Credential Link**: A link that lets one User set a Sign-in Credential, once. An Organization Owner makes it for a
 person they invite or for a person who lost their password, and hands it to the person, because Coral sends no email.
-When no Organization Owner can sign in, the operator makes one for an Organization Owner, from the host. It works for a
-limited time, and a User has one live link. _Avoid_: invite link, reset link, magic link
+When no Organization Owner can sign in, the operator makes one for an Organization Owner, from the host. Coral shows the
+link once, when it is made. It works for a limited time, and a User has one live link. A password that the User already
+has works until the link is used.
+_Avoid_: invite link, reset link, magic link
 
 **Workspace**: The ownership root, confidentiality boundary, and execution boundary for Coral data and agent work within
 one Organization. It has one immutable identity and a mutable display name. Authority inside a Workspace comes only from
