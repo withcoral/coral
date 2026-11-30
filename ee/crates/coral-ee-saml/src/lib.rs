@@ -13,8 +13,8 @@
 //!
 //! A sign-in begins with an unsigned `AuthnRequest` sent by the
 //! HTTP-Redirect binding, with no `RelayState`, whose ID is `_` and the
-//! sign-in's random value. Coral's metadata document answers a GET at
-//! `/auth/saml/metadata`, its entity ID, with no sign-in. At startup the
+//! sign-in's random value. Coral's metadata is a static asset that answers a
+//! GET at `/auth/saml/metadata`, its entity ID, with no sign-in. At startup the
 //! mode warns while the Edition is Community, and of a certificate past its
 //! last day or ending within 30 days.
 
@@ -23,9 +23,9 @@ use std::sync::Arc;
 use coral_db::{Clock, UnixNanos};
 use coral_edition::{EditionCheck, EnterpriseFeature, EnterpriseFeatureId};
 use coral_sign_in::{
-    ModeDocument, ModeEnvironment, ModeName, ModeRequest, ModeSettings, ModeUrl, Named,
-    PersonIdentifier, ProvenPerson, Refusal, SameSite, SettingError, SignInMode, SignInModeFactory,
-    SignInValue,
+    ModeEnvironment, ModeName, ModeRequest, ModeSettings, ModeUrl, Named, PersonIdentifier,
+    ProvenPerson, Refusal, SameSite, SettingError, SignInMode, SignInModeFactory, SignInValue,
+    StaticAsset,
 };
 use url::Url;
 
@@ -50,8 +50,7 @@ const NAME: ModeName = match ModeName::new("saml") {
     Err(_) => panic!("`saml` has the form of a mode's name"),
 };
 
-/// The segment of Coral's metadata document, whose URL is Coral's entity
-/// ID.
+/// The segment of Coral's metadata, whose URL is Coral's entity ID.
 const METADATA: &str = "metadata";
 
 /// The URL that receives the response: a form of at most 256 KiB.
@@ -95,7 +94,7 @@ impl SignInModeFactory for SamlModeFactory {
         let settings = Settings::check(settings)?;
         let coral_entity_id = coral_url_at(&environment.coral_url, ModeUrl::get(METADATA));
         let acs_url = coral_url_at(&environment.coral_url, ACS);
-        let metadata = ModeDocument::new(
+        let metadata = StaticAsset::new(
             METADATA,
             metadata::MEDIA_TYPE,
             metadata::document(&coral_entity_id, &acs_url),
@@ -127,8 +126,8 @@ struct SamlMode {
     coral_entity_id: String,
     /// Coral's URL that receives the response.
     acs_url: String,
-    /// Coral's metadata document.
-    metadata: ModeDocument,
+    /// Coral's metadata, a static asset.
+    metadata: StaticAsset,
 }
 
 #[async_trait::async_trait]
@@ -139,9 +138,9 @@ impl SignInMode for SamlMode {
         Vec::new()
     }
 
-    /// The metadata document, at Coral's entity ID. It answers with no
+    /// Coral's metadata, at its entity ID. It answers with no
     /// sign-in, in every Edition.
-    fn documents(&self) -> Vec<ModeDocument> {
+    fn static_assets(&self) -> Vec<StaticAsset> {
         vec![self.metadata.clone()]
     }
 

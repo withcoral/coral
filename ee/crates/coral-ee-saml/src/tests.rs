@@ -373,24 +373,24 @@ async fn refuses_each_sign_in_while_community() {
     }
 }
 
-/// The metadata document names Coral's entity ID and the URL that receives
+/// Coral's metadata names Coral's entity ID and the URL that receives
 /// the response, at the URL that is the entity ID, in either Edition.
 #[test]
-fn serves_the_metadata_document() {
+fn serves_the_metadata() {
     for edition in [Edition::Community, Edition::Enterprise] {
         let mode = build(
             &settings_toml(&[certificate_ending(2030, 1, 1)], ""),
             EditionCheck::new(Arc::new(edition)),
         )
         .expect("the mode");
-        let documents = mode.documents();
-        let [document] = documents.as_slice() else {
-            panic!("{edition:?}: one document");
+        let assets = mode.static_assets();
+        let [asset] = assets.as_slice() else {
+            panic!("{edition:?}: one static asset");
         };
-        assert_eq!(document.path(super::NAME), "/auth/saml/metadata");
-        assert_eq!(document.media_type(), "application/samlmetadata+xml");
+        assert_eq!(asset.path(super::NAME), "/auth/saml/metadata");
+        assert_eq!(asset.media_type(), "application/samlmetadata+xml");
         assert_eq!(
-            document.body(),
+            asset.body(),
             "<md:EntityDescriptor xmlns:md=\"urn:oasis:names:tc:SAML:2.0:metadata\" \
              entityID=\"https://coral.example.test/auth/saml/metadata\">\
              <md:SPSSODescriptor \

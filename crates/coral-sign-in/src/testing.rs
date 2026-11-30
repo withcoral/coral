@@ -10,7 +10,7 @@
 //! `sign_in` and its person by `person`, in the query or a form body. A
 //! request that names no sign-in is refused, where core answers it, with
 //! `test_not_requested`, and one whose cookie core lacks with
-//! `test_no_sign_in`. It serves the document `about`, which names Coral's
+//! `test_no_sign_in`. It serves the static asset `about`, which names Coral's
 //! URL, and logs one line when the server starts.
 
 use std::borrow::Cow;
@@ -21,15 +21,15 @@ use serde::Deserialize;
 use url::Url;
 
 use crate::{
-    ModeDocument, ModeEnvironment, ModeName, ModeRequest, ModeSettings, ModeUrl, Named,
-    PersonIdentifier, ProvenPerson, Refusal, SameSite, SettingError, SignInMode, SignInModeFactory,
-    SignInValue,
+    ModeEnvironment, ModeName, ModeRequest, ModeSettings, ModeUrl, Named, PersonIdentifier,
+    ProvenPerson, Refusal, SameSite, SettingError, SignInMode, SignInModeFactory, SignInValue,
+    StaticAsset,
 };
 
 /// The most bytes of body the test mode's POST reads.
 pub const BODY_LIMIT: usize = 1024;
 
-/// The media type of the test mode's document `about`.
+/// The media type of the test mode's static asset `about`.
 pub const ABOUT_MEDIA_TYPE: &str = "text/plain; charset=utf-8";
 
 /// Builds the test mode, named `test`, a mode of every Edition.
@@ -113,8 +113,8 @@ impl SignInMode for TestMode {
         vec![ModeUrl::get("answer"), ModeUrl::post("answer", BODY_LIMIT)]
     }
 
-    fn documents(&self) -> Vec<ModeDocument> {
-        vec![ModeDocument::new(
+    fn static_assets(&self) -> Vec<StaticAsset> {
+        vec![StaticAsset::new(
             "about",
             ABOUT_MEDIA_TYPE,
             format!("the test sign-in mode of {}", self.coral_url),

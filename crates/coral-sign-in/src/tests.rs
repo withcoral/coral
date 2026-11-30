@@ -283,15 +283,15 @@ fn debug_prints_no_value() {
     }
 }
 
-/// A mode's URLs and documents stay below `/auth/{name}/`, and each segment
-/// answers each method once; a document is a GET.
+/// A mode's URLs and static assets stay below `/auth/{name}/`, and each segment
+/// answers each method once; a static asset is a GET.
 #[test]
 fn a_modes_urls_stay_below_its_name() {
     let name = ModeName::new("test").expect("name");
     assert_eq!(ModeUrl::get("answer").path(name), "/auth/test/answer");
-    let document = |segment| ModeDocument::new(segment, "text/plain", String::new());
-    assert_eq!(document("about").path(name), "/auth/test/about");
-    for (urls, documents, checked) in [
+    let asset = |segment| StaticAsset::new(segment, "text/plain", String::new());
+    assert_eq!(asset("about").path(name), "/auth/test/about");
+    for (urls, assets, checked) in [
         (vec![], vec![], Ok(())),
         (
             vec![ModeUrl::get("answer"), ModeUrl::post("answer", 1)],
@@ -305,7 +305,7 @@ fn a_modes_urls_stay_below_its_name() {
         ),
         (
             vec![ModeUrl::post("answer", 1)],
-            vec![document("answer"), document("about")],
+            vec![asset("answer"), asset("about")],
             Ok(()),
         ),
         (vec![ModeUrl::get("")], vec![], Err(InvalidUrl::Segment)),
@@ -316,7 +316,7 @@ fn a_modes_urls_stay_below_its_name() {
             vec![],
             Err(InvalidUrl::Segment),
         ),
-        (vec![], vec![document("a/b")], Err(InvalidUrl::Segment)),
+        (vec![], vec![asset("a/b")], Err(InvalidUrl::Segment)),
         (
             vec![ModeUrl::get("answer"), ModeUrl::get("answer")],
             vec![],
@@ -329,29 +329,29 @@ fn a_modes_urls_stay_below_its_name() {
         ),
         (
             vec![ModeUrl::get("answer")],
-            vec![document("answer")],
+            vec![asset("answer")],
             Err(InvalidUrl::Repeated),
         ),
         (
             vec![],
-            vec![document("about"), document("about")],
+            vec![asset("about"), asset("about")],
             Err(InvalidUrl::Repeated),
         ),
         (
             vec![],
-            vec![ModeDocument::new("about", "", String::new())],
+            vec![StaticAsset::new("about", "", String::new())],
             Err(InvalidUrl::MediaType),
         ),
         (
             vec![],
-            vec![ModeDocument::new("about", "text/plain\n", String::new())],
+            vec![StaticAsset::new("about", "text/plain\n", String::new())],
             Err(InvalidUrl::MediaType),
         ),
     ] {
         assert_eq!(
-            ModeUrl::check_all(&urls, &documents),
+            ModeUrl::check_all(&urls, &assets),
             checked,
-            "{urls:?} {documents:?}"
+            "{urls:?} {assets:?}"
         );
     }
 }
@@ -371,8 +371,8 @@ async fn the_test_mode_declares_its_urls_and_cookie() {
     );
     assert_eq!(lax.same_site(), SameSite::Lax);
     assert_eq!(
-        lax.documents(),
-        [ModeDocument::new(
+        lax.static_assets(),
+        [StaticAsset::new(
             "about",
             super::testing::ABOUT_MEDIA_TYPE,
             "the test sign-in mode of https://coral.example.test/".to_owned()

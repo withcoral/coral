@@ -299,18 +299,16 @@ fn auth_router(state: AuthorizationServerHttpState) -> Router {
                 post(callback::mode_post.layer(DefaultBodyLimit::max(body_limit))),
             ),
         });
-    // A document needs no sign-in, so it reads nothing of the request.
-    let router =
-        state
-            .sign_in_documents
-            .iter()
-            .cloned()
-            .fold(router, |router, (path, media_type, body)| {
-                router.route(
-                    &path,
-                    get(move || async move { ([(header::CONTENT_TYPE, media_type)], body) }),
-                )
-            });
+    // A static asset needs no sign-in, so it reads nothing of the request.
+    let router = state.sign_in_static_assets.iter().cloned().fold(
+        router,
+        |router, (path, media_type, body)| {
+            router.route(
+                &path,
+                get(move || async move { ([(header::CONTENT_TYPE, media_type)], body) }),
+            )
+        },
+    );
     router.with_state(state)
 }
 
@@ -439,8 +437,8 @@ struct AuthorizationServerHttpState {
     /// and checked.
     sign_in_routes: Arc<[(String, ModeMethod)]>,
     /// The path, `Content-Type` and body of each of the sign-in mode's
-    /// documents, read once and checked.
-    sign_in_documents: Arc<[(String, header::HeaderValue, axum::body::Bytes)]>,
+    /// static assets, read once and checked.
+    sign_in_static_assets: Arc<[(String, header::HeaderValue, axum::body::Bytes)]>,
     authorization_resources: Arc<BTreeSet<String>>,
     workspace_resource_family: Option<Arc<WorkspaceMcpUrls>>,
     client_metadata_resolver: Arc<dyn ClientMetadataResolver>,
@@ -480,8 +478,8 @@ impl AuthorizationServerHttpState {
         clock: Arc<dyn coral_db::Clock>,
     ) -> Result<Self, AuthServerError> {
         let urls = sign_in_mode.urls();
-        let documents = sign_in_mode.documents();
-        coral_sign_in::ModeUrl::check_all(&urls, &documents).map_err(|error| {
+        let assets = sign_in_mode.static_assets();
+        coral_sign_in::ModeUrl::check_all(&urls, &assets).map_err(|error| {
             AuthServerError::Config(format!(
                 "sign-in mode `{}` cannot serve its URLs: {error}",
                 sign_in_name.as_str()
@@ -492,13 +490,13 @@ impl AuthorizationServerHttpState {
             .map(|url| (url.path(sign_in_name), url.method()))
             .collect();
         // `check_all` refused a media type that is not a header value.
-        let sign_in_documents = documents
+        let sign_in_static_assets = assets
             .into_iter()
-            .map(|document| {
+            .map(|asset| {
                 (
-                    document.path(sign_in_name),
-                    header::HeaderValue::from_static(document.media_type()),
-                    axum::body::Bytes::from(document.body().to_owned()),
+                    asset.path(sign_in_name),
+                    header::HeaderValue::from_static(asset.media_type()),
+                    axum::body::Bytes::from(asset.body().to_owned()),
                 )
             })
             .collect();
@@ -545,7 +543,7 @@ impl AuthorizationServerHttpState {
             tokens,
             sign_in_mode,
             sign_in_routes,
-            sign_in_documents,
+            sign_in_static_assets,
             authorization_resources,
             workspace_resource_family: workspace_resource_family.map(Arc::new),
             client_metadata_resolver: Arc::new(clients.clone()),
@@ -1455,10 +1453,10 @@ mod tests {
         running.shutdown().await.expect("shutdown");
     }
 
-    /// A mode's document answers a GET with its media type and body, with
-    /// no sign-in and no cookie.
+    /// A mode's static asset answers a GET with its media type and body,
+    /// with no sign-in and no cookie.
     #[tokio::test]
-    async fn serves_a_modes_document_with_no_sign_in() {
+    async fn serves_a_modes_static_asset_with_no_sign_in() {
         let fixture = database().await;
         let (running, _logs) = started_with_the_test_mode(&fixture).await;
         let http = reqwest::Client::new();
