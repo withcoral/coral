@@ -440,7 +440,8 @@ export const MinimapAndHeaderStackingChecks: Story = {
     const start = minimap.getAttribute('aria-valuenow')
     await press('{ArrowRight}')
     await waitFor(() => expect(minimap.getAttribute('aria-valuenow')).not.toBe(start))
-    expect(table.scrollTop).toBe(0)
+    // Revealing the first row can align its border by one CSS pixel.
+    expect(table.scrollTop).toBeLessThanOrEqual(1)
     await press('{Shift>}{ArrowRight}{/Shift}')
     await waitFor(() => expect(table.scrollTop).toBeGreaterThan(0))
   },

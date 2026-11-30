@@ -59,6 +59,15 @@ describe('Table Row with a link', () => {
 })
 
 describe('Table Row tooltip refs', () => {
+  it('keeps the status accessible while its summary is closed', () => {
+    render(
+      <Row status={{ tone: 'warning', label: 'result unknown' }} tooltip="Loaded summary facts">
+        <Cell>Lookup</Cell>
+      </Row>,
+    )
+    expect(screen.getByRole('row', { name: 'Lookup', description: 'result unknown' })).toBeVisible()
+  })
+
   it.each(['callback', 'object'] as const)(
     'preserves a %s measurement ref when adding an anchor and tooltip',
     (kind) => {

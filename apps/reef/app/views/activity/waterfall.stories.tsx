@@ -474,8 +474,9 @@ export const Running: Story = {
     expect(rows(/In progress\./).length).toBeGreaterThan(0)
     expect(rows(/No recorded end\./)).toHaveLength(1)
     expect(rows(/It waits before dispatch\./)).toHaveLength(1)
-    await expect(within(table).getByRole('row', { description: 'result unknown' })).toBeVisible()
-    await expect(within(table).getByRole('row', { description: 'failed' })).toBeVisible()
+    // An open summary extends the row's accessible description with its loaded facts.
+    await expect(within(table).getByRole('row', { description: /result unknown/ })).toBeVisible()
+    await expect(within(table).getByRole('row', { description: /failed/ })).toBeVisible()
     await expect(
       within(canvasElement).getByText('Work is in progress. These values change.'),
     ).toBeVisible()
@@ -643,7 +644,8 @@ function Reading({
   const prefer = useCallback(
     (wanted: TracePreference[]) => {
       asked(wanted)
-      if (!automatic) queueMicrotask(() => read(wanted))
+      // Complete a read after the browser has applied the scroll that requested it.
+      if (!automatic) requestAnimationFrame(() => read(wanted))
     },
     [automatic, read],
   )

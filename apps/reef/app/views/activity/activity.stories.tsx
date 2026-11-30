@@ -611,13 +611,14 @@ export const ProviderTools: Story = {
   ],
   play: async ({ canvas }) => {
     const table = canvas.getByRole('table', { name: 'Activity records' })
-    // A call of a provider the workspace has: its logo and tool, its full Call Path on hover.
+    // A call of a provider the workspace has: its logo and tool, with a compact summary.
     await expect(within(table).getByRole('link', { name: 'Linear listIssues' })).toBeVisible()
     const link = within(table).getByRole('link', { name: 'Linear listIssues' })
     if (await hover(link)) {
-      await expect(await within(document.body).findByRole('tooltip')).toHaveTextContent(
-        'coral.providers.linear.listIssues',
-      )
+      const summary = await within(document.body).findByRole('tooltip')
+      await expect(summary).toHaveTextContent('listIssues')
+      await expect(summary).toHaveTextContent('completed')
+      await expect(summary).not.toHaveTextContent('coral.providers.linear.listIssues')
       await unhover(link)
     }
     // A call whose provider is gone: its kind and its full Call Path.

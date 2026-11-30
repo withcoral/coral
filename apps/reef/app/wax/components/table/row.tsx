@@ -1,7 +1,6 @@
 import classNames from 'classnames'
 import {
   useCallback,
-  useId,
   useRef,
   type CSSProperties,
   type MouseEvent,
@@ -23,7 +22,7 @@ export type RowProps = PropsWithChildren<{
   'aria-level'?: number
   /** Indicates the row whose exact detail is open. */
   selected?: boolean
-  /** Marks the row the keyboard cursor rests on, which then takes focus. It reads apart from `selected`. */
+  /** Marks the keyboard cursor independently of selection; the table's controller owns focus. */
   active?: boolean
   /** Stable identity for reading-position preservation, never an authority grant. */
   recordKey?: string
@@ -101,7 +100,6 @@ function RowElement({
   'data-index': index,
   'data-pinned-heading': pinnedHeading,
 }: Omit<RowProps, 'to' | 'preventScrollReset'>) {
-  const tooltipId = useId()
   const rowRef = useRef<HTMLDivElement>(null)
   const composedRef = useComposedRefs(ref, rowRef)
   const anchor = useCallback(() => {
@@ -128,13 +126,13 @@ function RowElement({
       aria-selected={selected || undefined}
       data-status={status?.tone}
       data-active={active || undefined}
-      // The cursor row takes focus, so the keys reach it wherever focus was.
+      // A row can take programmatic focus without adding another Tab stop.
       tabIndex={active || tooltip ? -1 : undefined}
       data-record-key={recordKey}
       data-index={index}
       data-pinned-heading={pinnedHeading}
       aria-description={status?.label}
-      aria-describedby={tooltip ? tooltipId : undefined}
+
       title={!tooltip && statusTooltip ? status?.label : undefined}
     >
       {children}
@@ -144,11 +142,7 @@ function RowElement({
     <Tooltip
       anchor={tooltipAnchor ? anchor : undefined}
       align={tooltipAnchor ? 'start' : 'center'}
-      content={
-        <div role="tooltip" id={tooltipId}>
-          {tooltip}
-        </div>
-      }
+      content={<div role="tooltip">{tooltip}</div>}
       maxWidth={420}
       side="bottom"
     >
