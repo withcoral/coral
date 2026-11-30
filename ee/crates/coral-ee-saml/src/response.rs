@@ -14,6 +14,10 @@ use crate::{ASSERTION, ENCRYPTED, MALFORMED, PROTOCOL, STATUS};
 /// The `StatusCode` value of a response that succeeded.
 const SUCCESS: &str = "urn:oasis:names:tc:SAML:2.0:status:Success";
 
+/// The most times a response's XML may write `xmlns`, in a namespace
+/// declaration or anywhere else. A response declares about 20 namespaces.
+const MAX_XMLNS: usize = 256;
+
 /// Check 1: the XML of the response that `body`, a form, posts as its one
 /// `SAMLResponse` field in base64. Other fields, such as `RelayState`, are
 /// ignored. ASCII whitespace in the value is skipped, since an Identity
@@ -45,9 +49,13 @@ pub(crate) enum Request<'a> {
 }
 
 impl<'input> Response<'input> {
-    /// Check 2: `xml` parses with no DTD, its root is a `Response` of
-    /// version 2.0, and no `ID` occurs twice.
+    /// Check 2: `xml` writes `xmlns` at most [`MAX_XMLNS`] times, parses
+    /// with no DTD, its root is a `Response` of version 2.0, and no `ID`
+    /// occurs twice.
     pub(crate) fn parse(xml: &'input str) -> Result<Self, &'static str> {
+        if xml.matches("xmlns").nth(MAX_XMLNS).is_some() {
+            return Err(MALFORMED);
+        }
         let options = ParsingOptions {
             allow_dtd: false,
             ..ParsingOptions::default()

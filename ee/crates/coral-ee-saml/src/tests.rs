@@ -491,6 +491,18 @@ async fn refuses_each_fault_of_shape() {
     // The form of [`response`] whose `InResponseTo` is `value`.
     let answering =
         |value: &str| edited(&[(&in_response_to, &format!("InResponseTo=\"{value}\""))]);
+    // The form of [`response`] with `xmlns` written `count` times: its
+    // root declares `count - 2` more namespaces.
+    let declaring = |count: usize| {
+        let declarations = (2..count)
+            .map(|index| format!("xmlns:n{index}=\"urn:example:{index}\" "))
+            .collect::<Vec<_>>()
+            .concat();
+        edited(&[(
+            "ID=\"_response\"",
+            &format!("{declarations}ID=\"_response\""),
+        )])
+    };
     let cases = [
         // Check 1: the form and its one field, from base64.
         ("no field", String::new(), Refused(MALFORMED)),
@@ -546,6 +558,8 @@ async fn refuses_each_fault_of_shape() {
             edited(&[("ID=\"_assertion\"", "ID=\"_response\"")]),
             Refused(MALFORMED),
         ),
+        ("`xmlns` 256 times", declaring(256), Checked(SIGNATURE)),
+        ("`xmlns` 257 times", declaring(257), Refused(MALFORMED)),
         // Check 3: the request it answers.
         ("no request", edited(&[(&in_response_to, "")]), NotRequested),
         ("an empty request", answering(""), Refused(NO_SIGN_IN)),
