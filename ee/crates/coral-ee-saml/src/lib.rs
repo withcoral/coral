@@ -33,7 +33,6 @@ mod certificate;
 mod metadata;
 mod request;
 mod settings;
-mod xml;
 
 use request::RequestTarget;
 use settings::Settings;
