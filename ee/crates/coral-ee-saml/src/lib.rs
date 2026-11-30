@@ -43,10 +43,6 @@ use coral_sign_in::{
 };
 use url::Url;
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the check of the signature calls it")
-)]
 mod canonical;
 mod certificate;
 mod metadata;
@@ -252,8 +248,8 @@ impl SignInMode for SamlMode {
     }
 
     /// Reads the response again, as [`Self::names`] did, then runs checks 4
-    /// and 5, the status and the one assertion, and reads where each
-    /// signature is and its form. No key is checked yet, so a response of
+    /// and 5, the status and the one assertion, then where each signature
+    /// is, its form, and its digest. No key is checked yet, so a response of
     /// the right shape is refused too.
     async fn check(
         &self,
@@ -277,7 +273,9 @@ impl SignInMode for SamlMode {
         }
         response.status().map_err(refused)?;
         let assertion = response.assertion().map_err(refused)?;
-        let _signatures = Signatures::read(assertion).map_err(refused)?;
+        // Every refusal of a signature's form comes before any digest.
+        let signatures = Signatures::read(assertion).map_err(refused)?;
+        signatures.digests_hold().map_err(refused)?;
         Err(refused(SIGNATURE))
     }
 

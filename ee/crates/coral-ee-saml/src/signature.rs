@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: LicenseRef-Coral-Enterprise
 
 //! The signatures of a response: where each may be, its one form, and its
-//! digest algorithm. Rules 1, 2 and 7 of the signature in spec 3.4, and the
-//! digest's part of rule 3.
+//! digest. Rules 1, 2 and 7 of the signature in spec 3.4, and the digest's
+//! part of rule 3.
 //!
 //! - A `Signature` is accepted only as a child of the `Response` or of the
 //!   `Assertion`: one at most for each, and one at least in all. A
@@ -17,18 +17,21 @@
 //!   in the order of its schema. They hold no other element, no comment,
 //!   and no text but whitespace. `KeyInfo` may follow `SignatureValue`, and
 //!   is never read.
-//! - A base64 value holds text alone, read whole, with its whitespace
-//!   removed.
+//! - A base64 value is the whole text of its element, which holds no
+//!   comment, with its whitespace removed.
 //! - The digest is SHA-256, SHA-384 or SHA-512. Each signature's form is
-//!   read whole, in document order, before its digest algorithm is named.
+//!   read whole, in document order, before its digest algorithm is named,
+//!   and every form before any digest is computed. The digest is that of
+//!   the canonical form of the element the signature covers, less the
+//!   signature.
 //!
 //! The signature method and the signature value are read here, and not
 //! checked.
 
 use aws_lc_rs::digest;
-use roxmltree::Node;
+use roxmltree::{Node, NodeType};
 
-use crate::canonical::InclusivePrefixes;
+use crate::canonical::{InclusivePrefixes, canonical_form};
 use crate::response;
 use crate::{SIGNATURE, SIGNATURE_ALGORITHM};
 
@@ -48,11 +51,10 @@ const SHA384: &str = "http://www.w3.org/2001/04/xmldsig-more#sha384";
 const SHA512: &str = "http://www.w3.org/2001/04/xmlenc#sha512";
 
 /// The signatures of a response, in document order, each of the one form.
-#[expect(dead_code, reason = "the digest reads them")]
 pub(crate) struct Signatures<'a, 'input>(Vec<Signature<'a, 'input>>);
 
 /// One signature, of the one form.
-#[expect(dead_code, reason = "the digest and the key check read them")]
+#[expect(dead_code, reason = "the key check reads them")]
 struct Signature<'a, 'input> {
     /// The element that it covers: the `Response` or the `Assertion`.
     covers: Node<'a, 'input>,
@@ -108,6 +110,26 @@ impl<'a, 'input> Signatures<'a, 'input> {
             .map(|(element, covers)| Signature::read(element, covers))
             .collect::<Result<_, _>>()
             .map(Self)
+    }
+
+    /// The digest of each signature holds: that of the canonical form of
+    /// the element it covers, less the signature.
+    ///
+    /// # Errors
+    /// `saml_signature`.
+    pub(crate) fn digests_hold(&self) -> Result<(), &'static str> {
+        for signature in &self.0 {
+            let form = canonical_form(
+                signature.covers,
+                Some(signature.element),
+                &signature.reference_prefixes,
+            )?;
+            if digest::digest(signature.digest, form.as_bytes()).as_ref() != signature.digest_value
+            {
+                return Err(SIGNATURE);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -279,18 +301,30 @@ fn exclusive<'a>(element: Node<'a, '_>) -> Result<InclusivePrefixes<'a>, &'stati
         .ok_or(SIGNATURE)
 }
 
-/// The value of `element`, which holds base64 text alone.
+/// The value of `element`, which holds base64 text and no comment.
 fn base64_value(element: Node<'_, '_>) -> Result<Vec<u8>, &'static str> {
-    if !element.children().all(|child| child.is_text()) {
+    if element.children().any(|child| child.is_comment()) {
         return Err(SIGNATURE);
     }
-    let text = element
-        .children()
-        .filter_map(|child| child.text())
-        .collect::<String>();
-    response::base64(text)
+    whole_text(element)
+        .and_then(response::base64)
         .filter(|value| !value.is_empty())
         .ok_or(SIGNATURE)
+}
+
+/// The whole text of `element`: each of its text children, joined, with its
+/// comments skipped. `None` when it holds an element or a processing
+/// instruction.
+fn whole_text(element: Node<'_, '_>) -> Option<String> {
+    let mut text = String::new();
+    for child in element.children() {
+        match child.node_type() {
+            NodeType::Text => text.push_str(child.text().unwrap_or_default()),
+            NodeType::Comment => {}
+            NodeType::Root | NodeType::Element | NodeType::PI => return None,
+        }
+    }
+    Some(text)
 }
 
 /// The digest that XML Signature names `uri`, among those Coral accepts.
@@ -302,3 +336,6 @@ fn digest_named(uri: &str) -> Option<&'static digest::Algorithm> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+mod tests;

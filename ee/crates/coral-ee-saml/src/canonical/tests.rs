@@ -269,6 +269,30 @@ fn fails_on_a_namespace_it_cannot_write() {
     }
 }
 
+/// A form of 1 MiB is written, and a longer one fails, whether its text or
+/// a start tag passes the size.
+#[test]
+fn fails_past_one_mebibyte() {
+    const MAX: usize = 1024 * 1024;
+    // `<a>`, the text, and `</a>`: 7 bytes beside the text.
+    let text = |length: usize| format!("<a>{}</a>", "x".repeat(length));
+    let tag = |length: usize| format!("<a v=\"{}\"/>", "x".repeat(length));
+    let cases = [
+        ("text, at the size", text(MAX - 7), true),
+        ("text, a byte over", text(MAX - 6), false),
+        ("a start tag, at the size", tag(MAX - 12), true),
+        ("a start tag, a byte over", tag(MAX - 11), false),
+    ];
+    for (case, xml, written) in cases {
+        let form = form(&xml, "a", None, "");
+        assert_eq!(
+            form.as_ref().map(String::len),
+            if written { Ok(MAX) } else { Err(&SIGNATURE) },
+            "{case}"
+        );
+    }
+}
+
 /// The examples of the recommendations, and the node the form leaves out:
 /// `(case, xml, apex, omitted, form)`. An example that needs a DTD keeps
 /// only its parts without one, since check 2 refuses a DTD.

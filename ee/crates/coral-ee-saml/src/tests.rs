@@ -382,7 +382,8 @@ async fn refuses_each_sign_in_while_community() {
 
 /// The enveloped signature of the element whose `ID` is `$id`, of the one
 /// form that Coral accepts, written as Okta writes it. Its values are
-/// [`DIGEST_VALUE`] and [`SIGNATURE_VALUE`], which no test computes.
+/// [`DIGEST_VALUE`] and [`SIGNATURE_VALUE`]. The tests of the digest put a
+/// computed digest in place of the first.
 macro_rules! signature {
     ($id:literal) => {
         concat!(
@@ -412,7 +413,7 @@ macro_rules! signature {
 const DIGEST_VALUE: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
 
 /// The `SignatureValue` of [`signature!`].
-const SIGNATURE_VALUE: &str = "c2lnbmF0dXJl";
+pub(crate) const SIGNATURE_VALUE: &str = "c2lnbmF0dXJl";
 
 /// The signature of the `Response` of [`response`].
 const RESPONSE_SIGNATURE: &str = signature!("_response");
@@ -443,7 +444,7 @@ const ENCRYPTED_XML: &str = r#"<saml:EncryptedAssertion>
 
 /// A response of the right shape to the sign-in [`SIGN_IN`], written by hand.
 /// Its `Response` and its `Assertion` are signed, as Okta signs them.
-fn response() -> String {
+pub(crate) fn response() -> String {
     format!(
         r#"<samlp:Response xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol"
     xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion"
@@ -568,6 +569,13 @@ async fn refuses_each_fault_of_shape() {
     let canonicalization = format!("<ds:CanonicalizationMethod Algorithm=\"{EXCLUSIVE}\"/>");
     let signature_value = format!("<ds:SignatureValue>{SIGNATURE_VALUE}</ds:SignatureValue>");
     let (digest_start, digest_end) = DIGEST_VALUE.split_at(20);
+    // A `PrefixList` value of `count` prefixes, in quotes.
+    let prefixes = |count: usize| {
+        let list = (0..count)
+            .map(|index| format!("p{index}"))
+            .collect::<Vec<_>>();
+        format!("\"{}\"", list.join(" "))
+    };
     let exclusive_open = format!("Algorithm=\"{EXCLUSIVE}\">");
     let sha512_value = format!("{}==", "A".repeat(86));
     let key = "<ds:KeyInfo><ds:X509Data><ds:X509Certificate>MIIC</ds:X509Certificate>\
@@ -1147,6 +1155,16 @@ async fn refuses_each_fault_of_shape() {
             REFUSED,
         ),
         ("`xmlns` on the list", &[("\"xs\"", "\"xmlns\"")], REFUSED),
+        (
+            "a prefix list of 256 tokens",
+            &[("\"xs\"", &prefixes(256))],
+            ACCEPTED,
+        ),
+        (
+            "a prefix list of 257 tokens",
+            &[("\"xs\"", &prefixes(257))],
+            REFUSED,
+        ),
         // Rule 3: SHA-256, SHA-384 or SHA-512.
         (
             "a SHA-384 digest",
@@ -1169,7 +1187,8 @@ async fn refuses_each_fault_of_shape() {
             &[(&format!(" Algorithm=\"{SHA256}\""), "")],
             REFUSED,
         ),
-        // Rule 7: a base64 value holds text alone, read whole.
+        // Rule 7: a base64 value is the whole text of its element, which
+        // holds no comment.
         (
             "the values in lines, and in CDATA",
             &[
