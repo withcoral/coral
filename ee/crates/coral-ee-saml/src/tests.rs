@@ -19,7 +19,7 @@ use super::settings::Settings;
 
 const CORAL_URL: &str = "https://coral.example.test/";
 const SIGN_IN_URL: &str = "https://idp.example.test/app/coral/sso/saml";
-/// 43 characters, as a sign-in's random value has.
+/// A sign-in's random value of the form core makes: 43 characters of base64url.
 const SIGN_IN: &str = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_abcde";
 
 /// The start of the day `(year, month, day)` in UTC.
@@ -81,12 +81,13 @@ fn build(toml: &str, edition: EditionCheck) -> Result<Arc<dyn SignInMode>, Setti
 }
 
 /// Asserts that `refusal` is `access_denied`, described as `code` and the
-/// time of [`instant`].
-fn assert_refused(refusal: &coral_sign_in::Refusal, code: &str) {
-    assert_eq!(refusal.error(), RefusalError::AccessDenied, "{code}");
+/// time of [`instant`]. A failure names `case`.
+fn assert_refused(refusal: &coral_sign_in::Refusal, code: &str, case: &str) {
+    assert_eq!(refusal.error(), RefusalError::AccessDenied, "{case}");
     assert_eq!(
         refusal.description(),
-        format!("{code} 2026-11-25T10:15:42Z")
+        format!("{code} 2026-11-25T10:15:42Z"),
+        "{case}"
     );
 }
 
@@ -250,7 +251,11 @@ fn builds_with_the_defaults() {
     assert_eq!(mode.first_owner(), None);
     assert_eq!(mode.same_site(), SameSite::None);
     assert_eq!(mode.urls(), [super::ACS]);
-    assert_refused(&mode.no_sign_in_cookie(instant()), "saml_no_sign_in");
+    assert_refused(
+        &mode.no_sign_in_cookie(instant()),
+        "saml_no_sign_in",
+        "no cookie",
+    );
 
     // Each value is kept without the whitespace around it.
     let owner = build(
@@ -358,17 +363,18 @@ async fn refuses_each_sign_in_while_community() {
         let Named::Refused(named) = named else {
             panic!("{edition:?}: the mode names no sign-in: {named:?}");
         };
+        let case = format!("{edition:?}");
         match begun {
             Err(refusal) => {
-                assert!(refused, "{edition:?}");
-                assert_refused(&refusal, "saml_needs_enterprise");
-                assert_refused(&named, "saml_needs_enterprise");
-                assert_refused(&checked, "saml_needs_enterprise");
+                assert!(refused, "{case}");
+                assert_refused(&refusal, "saml_needs_enterprise", &case);
+                assert_refused(&named, "saml_needs_enterprise", &case);
+                assert_refused(&checked, "saml_needs_enterprise", &case);
             }
             Ok(url) => {
-                assert!(!refused, "{edition:?}: {url}");
-                assert_refused(&named, "saml_malformed");
-                assert_refused(&checked, "saml_signature");
+                assert!(!refused, "{case}: {url}");
+                assert_refused(&named, "saml_malformed", &case);
+                assert_refused(&checked, "saml_signature", &case);
             }
         }
     }
@@ -549,13 +555,8 @@ async fn refuses_each_fault_of_shape() {
             Refused(NO_SIGN_IN),
         ),
         (
-            "a request too long",
-            answering(&format!("_{SIGN_IN}x")),
-            Refused(NO_SIGN_IN),
-        ),
-        (
-            "a request out of base64url",
-            answering(&format!("_{}", SIGN_IN.replacen('A', "+", 1))),
+            "a request of `_` alone",
+            answering("_"),
             Refused(NO_SIGN_IN),
         ),
         // Check 4: the status.
@@ -568,6 +569,15 @@ async fn refuses_each_fault_of_shape() {
         (
             "two statuses",
             edited(&[(STATUS_XML, &format!("{STATUS_XML}{STATUS_XML}"))]),
+            Checked(STATUS),
+        ),
+        (
+            "a second status code",
+            edited(&[(
+                "status:Success\"/>",
+                "status:Success\"/>\
+                 <samlp:StatusCode Value=\"urn:oasis:names:tc:SAML:2.0:status:Requester\"/>",
+            )]),
             Checked(STATUS),
         ),
         (
@@ -598,6 +608,30 @@ async fn refuses_each_fault_of_shape() {
             "an assertion inside the assertion",
             edited(&[("<saml:Subject>", &in_advice)]),
             Checked(MALFORMED),
+        ),
+        (
+            "an assertion in another namespace",
+            edited(&[(ASSERTION_XML, &saml_1_element("Assertion", "_assertion"))]),
+            Checked(MALFORMED),
+        ),
+        (
+            "a second assertion in another namespace",
+            edited(&[(
+                ASSERTION_XML,
+                &format!("{ASSERTION_XML}{}", saml_1_element("Assertion", "_second")),
+            )]),
+            Checked(MALFORMED),
+        ),
+        (
+            "an encrypted assertion in another namespace",
+            edited(&[(
+                ASSERTION_XML,
+                &format!(
+                    "{ASSERTION_XML}{}",
+                    saml_1_element("EncryptedAssertion", "_encrypted")
+                ),
+            )]),
+            Checked(ENCRYPTED),
         ),
         (
             "an encrypted assertion",
@@ -634,12 +668,7 @@ async fn refuses_each_fault_of_shape() {
             }
             (named, outcome) => panic!("{row}: {named:?}, not {outcome:?}"),
         };
-        assert_eq!(refusal.error(), RefusalError::AccessDenied, "{row}");
-        assert_eq!(
-            refusal.description(),
-            format!("{code} 2026-11-25T10:15:42Z"),
-            "{row}"
-        );
+        assert_refused(&refusal, code, row);
     }
 
     // Only the body counts: a response in the query is no response.
@@ -650,7 +679,14 @@ async fn refuses_each_fault_of_shape() {
     let Named::Refused(refusal) = mode.names(&in_query, clock.now()) else {
         panic!("a response in the query is refused");
     };
-    assert_refused(&refusal, MALFORMED);
+    assert_refused(&refusal, MALFORMED, "a response in the query");
+
+    // Any value after `_` names a sign-in. Core finds no cookie for one that
+    // is not a live sign-in's, and refuses it with `saml_no_sign_in`.
+    let Named::SignIn(named) = mode.names(&request(&answering("_unknown")), clock.now()) else {
+        panic!("a request of another form names its sign-in");
+    };
+    assert_eq!(named, SignInValue::new("unknown".to_owned()));
 
     // `check` reads the request again, and finds the same sign-in that
     // `names` gave core.
@@ -658,7 +694,13 @@ async fn refuses_each_fault_of_shape() {
     let Err(refusal) = mode.check(&request(&good), &other, &clock).await else {
         panic!("another sign-in proves no person");
     };
-    assert_refused(&refusal, NO_SIGN_IN);
+    assert_refused(&refusal, NO_SIGN_IN, "another sign-in");
+}
+
+/// An empty element `name` with the ID `id`, in the namespace of SAML 1.0
+/// assertions.
+fn saml_1_element(name: &str, id: &str) -> String {
+    format!("<saml1:{name} xmlns:saml1=\"urn:oasis:names:tc:SAML:1.0:assertion\" ID=\"{id}\"/>")
 }
 
 /// Coral's metadata names Coral's entity ID and the URL that receives

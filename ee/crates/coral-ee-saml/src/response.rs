@@ -9,34 +9,21 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use roxmltree::{Document, Node, ParsingOptions};
 
-use crate::{ENCRYPTED, MALFORMED, STATUS};
+use crate::{ASSERTION, ENCRYPTED, MALFORMED, PROTOCOL, STATUS};
 
-/// The namespace of the SAML protocol, which holds the `Response`.
-const PROTOCOL: &str = "urn:oasis:names:tc:SAML:2.0:protocol";
-
-/// The namespace of SAML assertions.
-const ASSERTION: &str = "urn:oasis:names:tc:SAML:2.0:assertion";
-
-/// The status of a response that signs a person in.
+/// The `StatusCode` value of a response that succeeded.
 const SUCCESS: &str = "urn:oasis:names:tc:SAML:2.0:status:Success";
-
-/// The length of a sign-in's random value: 32 bytes in base64url with no
-/// padding.
-const SIGN_IN_LEN: usize = 43;
 
 /// Check 1: the XML of the response that `body`, a form, posts as its one
 /// `SAMLResponse` field in base64. Other fields, such as `RelayState`, are
 /// ignored. ASCII whitespace in the value is skipped, since an Identity
 /// Provider may break it into lines.
 pub(crate) fn xml(body: &[u8]) -> Result<String, &'static str> {
-    let mut fields = url::form_urlencoded::parse(body)
+    let fields = url::form_urlencoded::parse(body)
         .filter(|(key, _)| key == "SAMLResponse")
         .map(|(_, value)| value);
-    let (Some(value), None) = (fields.next(), fields.next()) else {
-        return Err(MALFORMED);
-    };
-    let mut value = value.into_owned();
-    value.retain(|char| !char.is_ascii_whitespace());
+    let mut value = only(fields).ok_or(MALFORMED)?.into_owned();
+    value.retain(|character| !character.is_ascii_whitespace());
     let xml = STANDARD.decode(value).map_err(|_error| MALFORMED)?;
     String::from_utf8(xml).map_err(|_error| MALFORMED)
 }
@@ -44,15 +31,16 @@ pub(crate) fn xml(body: &[u8]) -> Result<String, &'static str> {
 /// A response whose XML passed check 2.
 pub(crate) struct Response<'input>(Document<'input>);
 
-/// The request a response answers: check 3.
-#[derive(Debug, PartialEq, Eq)]
+/// The request a response answers: check 3. No `Debug`, since it holds a
+/// sign-in's value, which `SignInValue` keeps out of logs.
+#[derive(PartialEq, Eq)]
 pub(crate) enum Request<'a> {
     /// The `Response` has no `InResponseTo`, so Coral did not ask for it.
     Unasked,
-    /// The sign-in whose random value is this: the `InResponseTo` is `_`
-    /// and the value.
+    /// The sign-in that the `InResponseTo` names: `_` and this value. Core
+    /// finds no cookie for a value that is not a live sign-in's.
     SignIn(&'a str),
-    /// An `InResponseTo` that is no request of Coral's.
+    /// An `InResponseTo` that is not `_` followed by a value.
     Unknown,
 }
 
@@ -91,28 +79,15 @@ impl<'input> Response<'input> {
             return Request::Unasked;
         };
         id.strip_prefix('_')
-            .filter(|value| {
-                value.len() == SIGN_IN_LEN
-                    && value
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-            })
+            .filter(|value| !value.is_empty())
             .map_or(Request::Unknown, Request::SignIn)
     }
 
-    /// Check 4: the `Response` has one `Status`, whose `StatusCode` is
-    /// `Success`.
+    /// Check 4: the `Response` has one `Status`, which has one
+    /// `StatusCode`, whose value is `Success`.
     pub(crate) fn status(&self) -> Result<(), &'static str> {
-        let mut statuses = self
-            .root()
-            .children()
-            .filter(|node| node.has_tag_name((PROTOCOL, "Status")));
-        let (Some(status), None) = (statuses.next(), statuses.next()) else {
-            return Err(STATUS);
-        };
-        let value = status
-            .children()
-            .find(|node| node.has_tag_name((PROTOCOL, "StatusCode")))
+        let value = only_child(self.root(), "Status")
+            .and_then(|status| only_child(status, "StatusCode"))
             .and_then(|code| code.attribute("Value"));
         if value == Some(SUCCESS) {
             Ok(())
@@ -122,24 +97,43 @@ impl<'input> Response<'input> {
     }
 
     /// Check 5: the one `Assertion` of the document, which must be a child
-    /// of the `Response`. No `EncryptedAssertion` may occur anywhere.
+    /// of the `Response` in the SAML 2.0 namespace. No `EncryptedAssertion`
+    /// may occur anywhere. Both count in any namespace (a name with no
+    /// namespace matches the local name), so the assertion that the later
+    /// checks read is the document's only one.
     pub(crate) fn assertion(&self) -> Result<Node<'_, 'input>, &'static str> {
         if self
             .0
             .descendants()
-            .any(|node| node.has_tag_name((ASSERTION, "EncryptedAssertion")))
+            .any(|node| node.has_tag_name("EncryptedAssertion"))
         {
             return Err(ENCRYPTED);
         }
-        let mut assertions = self
-            .0
-            .descendants()
-            .filter(|node| node.has_tag_name((ASSERTION, "Assertion")));
-        match (assertions.next(), assertions.next()) {
-            (Some(assertion), None) if assertion.parent_element() == Some(self.root()) => {
-                Ok(assertion)
-            }
-            _ => Err(MALFORMED),
-        }
+        only(
+            self.0
+                .descendants()
+                .filter(|node| node.has_tag_name("Assertion")),
+        )
+        .filter(|assertion| {
+            assertion.has_tag_name((ASSERTION, "Assertion"))
+                && assertion.parent_element() == Some(self.root())
+        })
+        .ok_or(MALFORMED)
     }
+}
+
+/// The one child of `parent` named `name` in the protocol's namespace, or
+/// `None` when it has none or more than one.
+fn only_child<'a, 'input>(parent: Node<'a, 'input>, name: &str) -> Option<Node<'a, 'input>> {
+    only(
+        parent
+            .children()
+            .filter(|node| node.has_tag_name((PROTOCOL, name))),
+    )
+}
+
+/// The one item of `items`, or `None` when it has none or more than one.
+fn only<T>(mut items: impl Iterator<Item = T>) -> Option<T> {
+    let item = items.next()?;
+    items.next().is_none().then_some(item)
 }

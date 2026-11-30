@@ -9,7 +9,8 @@
 //! asks the Edition at each use. While the Edition is Community it ends each
 //! sign-in before the browser leaves Coral, refuses each response before it
 //! reads it, both with `saml_needs_enterprise`, and its metadata answers 404
-//! Not Found. Nothing is deleted, and with a License all of them work.
+//! Not Found. Nothing is deleted. With a License the mode begins sign-ins,
+//! checks the shape of each response and serves its metadata again.
 //!
 //! A sign-in begins with an unsigned `AuthnRequest` sent by the
 //! HTTP-Redirect binding, with no `RelayState`, whose ID is `_` and the
@@ -67,10 +68,22 @@ const METADATA: &str = "metadata";
 /// The URL that receives the response: a form of at most 256 KiB.
 const ACS: ModeUrl = ModeUrl::post("acs", 256 * 1024);
 
+/// The namespace of the SAML 2.0 protocol, which holds requests and
+/// responses.
+const PROTOCOL: &str = "urn:oasis:names:tc:SAML:2.0:protocol";
+
+/// The namespace of SAML 2.0 assertions.
+const ASSERTION: &str = "urn:oasis:names:tc:SAML:2.0:assertion";
+
+/// The binding by which the Identity Provider posts its response.
+const POST_BINDING: &str = "urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST";
+
 /// The code of a sign-in that the Community Edition refuses.
 const NEEDS_ENTERPRISE: &str = "saml_needs_enterprise";
 
-/// The code of a response whose sign-in cookie the browser lacks.
+/// The code of a response that names no sign-in of this browser: its
+/// `InResponseTo` is not `_` followed by a value, or the browser has no live
+/// sign-in cookie for that value.
 const NO_SIGN_IN: &str = "saml_no_sign_in";
 
 /// The code of a response that Coral cannot read.
@@ -239,10 +252,12 @@ impl SignInMode for SamlMode {
         if !self.edition.is_enterprise() {
             return Err(refused(NEEDS_ENTERPRISE));
         }
+        // Core hands `check` the request that `names` accepted, with the
+        // sign-in that it named, so checks 1 to 3 and the comparison below
+        // pass again here. Their refusals would reach the client only if core
+        // handed another request.
         let xml = response::xml(request.body).map_err(refused)?;
         let response = Response::parse(&xml).map_err(refused)?;
-        // Core found the cookie by the value that `names` read from the same
-        // body; this refuses a body that names another sign-in.
         if response.request() != Request::SignIn(sign_in.as_str()) {
             return Err(refused(NO_SIGN_IN));
         }

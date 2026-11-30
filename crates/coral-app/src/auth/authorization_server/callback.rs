@@ -2019,7 +2019,8 @@ mod tests {
 
     /// Once core finds the sign-in's cookie, every answer clears it: a
     /// refusal of the check, and a cookie that does not open because it
-    /// expired or holds no sealed sign-in. None of them issues a code.
+    /// expired or holds no sealed sign-in. None of them issues a code or
+    /// writes a User or a User Identifier.
     #[tokio::test]
     async fn once_found_the_sign_in_cookie_is_cleared_with_every_answer() {
         let database = database().await;
@@ -2062,7 +2063,9 @@ mod tests {
             let mut headers = HeaderMap::new();
             headers.append(header::COOKIE, cookie);
             let answer = format!("sign_in={sign_in}&person=00u1");
+            let before = sign_in_rows(&database).await;
             let response = mode_get(State(app), RawQuery(Some(answer.clone())), headers).await;
+            assert_eq!(sign_in_rows(&database).await, before, "{held:?}");
             assert_eq!(response.status(), status, "{held:?}");
             assert!(
                 response
