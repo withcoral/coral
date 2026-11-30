@@ -6,17 +6,17 @@
 //!
 //! [`SamlModeFactory`] builds the mode from `[auth.provider]` with
 //! `mode = "saml"`. The mode is the Enterprise Feature [`SAML_SIGN_IN`]: it
-//! asks the Edition at each sign-in, and while the Edition is Community it
-//! ends the sign-in before the browser leaves Coral, with
-//! `saml_needs_enterprise`. Nothing is deleted, and with a License the
-//! sign-in begins.
+//! asks the Edition at each use. While the Edition is Community it ends each
+//! sign-in before the browser leaves Coral, with `saml_needs_enterprise`,
+//! and its metadata answers 404 Not Found. Nothing is deleted, and with a
+//! License both work.
 //!
 //! A sign-in begins with an unsigned `AuthnRequest` sent by the
 //! HTTP-Redirect binding, with no `RelayState`, whose ID is `_` and the
 //! sign-in's random value. Coral's metadata is a static asset that answers a
-//! GET at `/auth/saml/metadata`, its entity ID, with no sign-in. At startup the
-//! mode warns while the Edition is Community, and of a certificate past its
-//! last day or ending within 30 days.
+//! GET at `/auth/saml/metadata`, its entity ID, with no sign-in. At startup
+//! the mode warns while the Edition is Community, and of a certificate past
+//! its last day or ending within 30 days.
 
 use std::sync::Arc;
 
@@ -137,10 +137,14 @@ impl SignInMode for SamlMode {
         Vec::new()
     }
 
-    /// Coral's metadata, at its entity ID. It answers with no
-    /// sign-in, in every Edition.
+    /// Coral's metadata, at its entity ID. It answers with no sign-in.
     fn static_assets(&self) -> Vec<StaticAsset> {
         vec![self.metadata.clone()]
+    }
+
+    /// While the Edition is Enterprise, asked at each request.
+    fn serves_static_assets(&self) -> bool {
+        self.edition.is_enterprise()
     }
 
     /// Warns, while the Edition is Community, that each sign-in is refused,

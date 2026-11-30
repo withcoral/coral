@@ -19,7 +19,8 @@
 //!
 //! Core does not know the Edition. A mode that is an Enterprise Feature
 //! checks it itself, at each use, and never keeps the answer: while the
-//! Edition is Community, the mode refuses each sign-in and warns in
+//! Edition is Community, the mode refuses each sign-in, serves no static
+//! asset ([`SignInMode::serves_static_assets`]) and warns in
 //! [`SignInMode::started`].
 //!
 //! No error here repeats a configured value, since an operator can paste a
@@ -478,6 +479,13 @@ pub trait SignInMode: Send + Sync {
     /// server starts.
     fn static_assets(&self) -> Vec<StaticAsset> {
         Vec::new()
+    }
+
+    /// Whether the mode serves its static assets now. Core asks at each
+    /// request for one and never keeps the answer. While the mode says no,
+    /// core answers 404 Not Found, as if the assets did not exist.
+    fn serves_static_assets(&self) -> bool {
+        true
     }
 
     /// Core calls this once when the server starts, after telemetry starts

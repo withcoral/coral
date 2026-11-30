@@ -300,12 +300,20 @@ fn auth_router(state: AuthorizationServerHttpState) -> Router {
             ),
         });
     // A static asset needs no sign-in, so it reads nothing of the request.
+    // The mode says at each request whether it serves its assets.
     let router = state.sign_in_static_assets.iter().cloned().fold(
         router,
         |router, (path, media_type, body)| {
             router.route(
                 &path,
-                get(move || async move { ([(header::CONTENT_TYPE, media_type)], body) }),
+                get(
+                    move |State(state): State<AuthorizationServerHttpState>| async move {
+                        if !state.sign_in_mode.serves_static_assets() {
+                            return axum::http::StatusCode::NOT_FOUND.into_response();
+                        }
+                        ([(header::CONTENT_TYPE, media_type)], body).into_response()
+                    },
+                ),
             )
         },
     );
@@ -1403,16 +1411,18 @@ mod tests {
         local.shutdown().await.unwrap();
     }
 
-    /// A server over `database`, configured for the test mode and started,
-    /// with what its start exported to the operator's log.
+    /// A server over `database`, configured for the test mode with `extra`
+    /// settings and started, with what its start exported to the operator's
+    /// log.
     async fn started_with_the_test_mode(
         database: &coral_test_support::TestDatabase,
+        extra: &str,
     ) -> (super::RunningCoralAuthorizationServer, String) {
         use tracing_subscriber::layer::SubscriberExt as _;
 
         let dir = config(&format!(
             "{AUTHORIZATION_SERVER}\n[auth.provider]\nmode = 'test'\n\
-             sign_in_url = 'https://idp.example.test/start'\n"
+             sign_in_url = 'https://idp.example.test/start'\n{extra}"
         ));
         let config_path = dir.path().join("config.toml");
         let raw = fs::read_to_string(&config_path).expect("config snapshot");
@@ -1444,7 +1454,7 @@ mod tests {
     #[tokio::test]
     async fn tells_the_mode_once_that_it_started() {
         let fixture = database().await;
-        let (running, logs) = started_with_the_test_mode(&fixture).await;
+        let (running, logs) = started_with_the_test_mode(&fixture, "").await;
         assert_eq!(
             logs.matches("the test sign-in mode started").count(),
             1,
@@ -1454,34 +1464,34 @@ mod tests {
     }
 
     /// A mode's static asset answers a GET with its media type and body,
-    /// with no sign-in and no cookie.
+    /// with no sign-in and no cookie, while the mode serves its assets, and
+    /// 404 Not Found while it does not.
     #[tokio::test]
     async fn serves_a_modes_static_asset_with_no_sign_in() {
-        let fixture = database().await;
-        let (running, _logs) = started_with_the_test_mode(&fixture).await;
-        let http = reqwest::Client::new();
-        let response = http
-            .get(format!("{}/auth/test/about", running.endpoint_uri()))
-            .send()
-            .await
-            .expect("GET");
-        assert_eq!(response.status(), 200);
-        assert_eq!(
-            response.headers().get(reqwest::header::CONTENT_TYPE),
-            Some(&reqwest::header::HeaderValue::from_static(
-                coral_sign_in::testing::ABOUT_MEDIA_TYPE
-            ))
-        );
-        assert!(
-            response
-                .headers()
-                .get(reqwest::header::SET_COOKIE)
-                .is_none()
-        );
-        assert_eq!(
-            response.text().await.expect("body"),
-            "the test sign-in mode of http://localhost:9080/"
-        );
-        running.shutdown().await.expect("shutdown");
+        use reqwest::header::{CONTENT_TYPE, HeaderValue, SET_COOKIE};
+
+        let about = HeaderValue::from_static(coral_sign_in::testing::ABOUT_MEDIA_TYPE);
+        for (extra, status, media_type, body) in [
+            (
+                "",
+                200,
+                Some(&about),
+                "the test sign-in mode of http://localhost:9080/",
+            ),
+            ("hide_static_assets = true\n", 404, None, ""),
+        ] {
+            let fixture = database().await;
+            let (running, _logs) = started_with_the_test_mode(&fixture, extra).await;
+            let response = reqwest::Client::new()
+                .get(format!("{}/auth/test/about", running.endpoint_uri()))
+                .send()
+                .await
+                .expect("GET");
+            assert_eq!(response.status(), status, "{extra}");
+            assert_eq!(response.headers().get(CONTENT_TYPE), media_type, "{extra}");
+            assert!(response.headers().get(SET_COOKIE).is_none(), "{extra}");
+            assert_eq!(response.text().await.expect("body"), body, "{extra}");
+            running.shutdown().await.expect("shutdown");
+        }
     }
 }

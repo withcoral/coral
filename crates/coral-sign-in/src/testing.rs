@@ -3,7 +3,8 @@
 //!
 //! Its settings are `sign_in_url`, which must be `https`; `refuse`, which
 //! refuses every check with `test_refused`; `first_owner`, the `NameID` of
-//! the first Owner; and `same_site`, `"lax"` (the default) or `"none"`. Its
+//! the first Owner; `same_site`, `"lax"` (the default) or `"none"`; and
+//! `hide_static_assets`, which makes it serve no static asset. Its
 //! begin URL is `sign_in_url` with the sign-in's value as `sign_in` and
 //! Coral's URL as `return_to`. It answers a GET and a POST at `answer`, the
 //! POST's body at most [`BODY_LIMIT`] bytes. A request names its sign-in by
@@ -60,6 +61,8 @@ struct Settings {
     first_owner: Option<String>,
     #[serde(default)]
     same_site: TestSameSite,
+    #[serde(default)]
+    hide_static_assets: bool,
 }
 
 #[derive(Default, Deserialize)]
@@ -75,6 +78,7 @@ struct TestMode {
     refuse: bool,
     first_owner: Option<String>,
     same_site: SameSite,
+    hide_static_assets: bool,
     coral_url: Url,
 }
 
@@ -102,6 +106,7 @@ impl SignInModeFactory for TestModeFactory {
                 TestSameSite::Lax => SameSite::Lax,
                 TestSameSite::None => SameSite::None,
             },
+            hide_static_assets: settings.hide_static_assets,
             coral_url: environment.coral_url.clone(),
         }))
     }
@@ -119,6 +124,10 @@ impl SignInMode for TestMode {
             ABOUT_MEDIA_TYPE,
             format!("the test sign-in mode of {}", self.coral_url),
         )]
+    }
+
+    fn serves_static_assets(&self) -> bool {
+        !self.hide_static_assets
     }
 
     fn started(&self, _now: UnixNanos) {

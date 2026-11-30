@@ -327,9 +327,10 @@ async fn begin_sends_an_unsigned_request_by_redirect() {
 }
 
 /// While the Edition is Community, each sign-in ends before the browser
-/// leaves Coral with `saml_needs_enterprise`. The mode asks at each use,
-/// so a License makes it work, and its loss stops it again. In either
-/// Edition it accepts no response: it reads none yet.
+/// leaves Coral with `saml_needs_enterprise`, and the mode serves no static
+/// asset. The mode asks at each use, so a License makes it work, and its
+/// loss stops it again. In either Edition it accepts no response: it reads
+/// none yet.
 #[tokio::test]
 async fn refuses_each_sign_in_while_community() {
     let clock = ManualClock::starting_at(instant());
@@ -350,6 +351,7 @@ async fn refuses_each_sign_in_while_community() {
         (Edition::Community, true),
     ] {
         source.set(edition);
+        assert_eq!(mode.serves_static_assets(), !refused, "{edition:?}");
         let begun = mode.begin(&sign_in, clock.now()).await;
         let Err(checked) = mode.check(&answer, &sign_in, &clock).await else {
             panic!("{edition:?}: the mode proves no person");
@@ -373,35 +375,33 @@ async fn refuses_each_sign_in_while_community() {
 }
 
 /// Coral's metadata names Coral's entity ID and the URL that receives
-/// the response, at the URL that is the entity ID, in either Edition.
+/// the response, at the URL that is the entity ID.
 #[test]
 fn serves_the_metadata() {
-    for edition in [Edition::Community, Edition::Enterprise] {
-        let mode = build(
-            &settings_toml(&[certificate_ending(2030, 1, 1)], ""),
-            EditionCheck::new(Arc::new(edition)),
-        )
-        .expect("the mode");
-        let assets = mode.static_assets();
-        let [asset] = assets.as_slice() else {
-            panic!("{edition:?}: one static asset");
-        };
-        assert_eq!(asset.path(super::NAME), "/auth/saml/metadata");
-        assert_eq!(asset.media_type(), "application/samlmetadata+xml");
-        assert_eq!(
-            asset.body(),
-            "<md:EntityDescriptor xmlns:md=\"urn:oasis:names:tc:SAML:2.0:metadata\" \
-             entityID=\"https://coral.example.test/auth/saml/metadata\">\
-             <md:SPSSODescriptor \
-             protocolSupportEnumeration=\"urn:oasis:names:tc:SAML:2.0:protocol\" \
-             AuthnRequestsSigned=\"false\" WantAssertionsSigned=\"true\">\
-             <md:AssertionConsumerService \
-             Binding=\"urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST\" \
-             Location=\"https://coral.example.test/auth/saml/acs\" index=\"0\" isDefault=\"true\"/>\
-             </md:SPSSODescriptor>\
-             </md:EntityDescriptor>"
-        );
-    }
+    let mode = build(
+        &settings_toml(&[certificate_ending(2030, 1, 1)], ""),
+        enterprise(),
+    )
+    .expect("the mode");
+    let assets = mode.static_assets();
+    let [asset] = assets.as_slice() else {
+        panic!("one static asset");
+    };
+    assert_eq!(asset.path(super::NAME), "/auth/saml/metadata");
+    assert_eq!(asset.media_type(), "application/samlmetadata+xml");
+    assert_eq!(
+        asset.body(),
+        "<md:EntityDescriptor xmlns:md=\"urn:oasis:names:tc:SAML:2.0:metadata\" \
+         entityID=\"https://coral.example.test/auth/saml/metadata\">\
+         <md:SPSSODescriptor \
+         protocolSupportEnumeration=\"urn:oasis:names:tc:SAML:2.0:protocol\" \
+         AuthnRequestsSigned=\"false\" WantAssertionsSigned=\"true\">\
+         <md:AssertionConsumerService \
+         Binding=\"urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST\" \
+         Location=\"https://coral.example.test/auth/saml/acs\" index=\"0\" isDefault=\"true\"/>\
+         </md:SPSSODescriptor>\
+         </md:EntityDescriptor>"
+    );
 }
 
 /// At startup the mode warns once for each certificate past its last
