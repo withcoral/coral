@@ -13,7 +13,7 @@ use crate::certificate::Certificate;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawSettings {
-    entity_id: String,
+    idp_entity_id: String,
     sign_in_url: String,
     certificates: Vec<String>,
     #[serde(default = "default_email_attribute")]
@@ -34,12 +34,13 @@ fn default_name_attribute() -> String {
 
 /// The checked settings.
 pub(crate) struct Settings {
-    /// The Identity Provider's entity ID.
+    /// The Identity Provider's entity ID, the `Issuer` of its responses.
+    /// Coral's own entity ID is no setting: it is the metadata URL.
     #[cfg_attr(
         not(test),
         expect(dead_code, reason = "the check of a response reads it")
     )]
-    pub(crate) entity_id: String,
+    pub(crate) idp_entity_id: String,
     /// Where Coral sends the request: `https` only.
     pub(crate) sign_in_url: Url,
     /// One or two certificates that sign the Identity Provider's responses.
@@ -67,7 +68,7 @@ impl Settings {
     /// Returns the setting that is unusable and why, never its value.
     pub(crate) fn check(settings: &ModeSettings) -> Result<Self, SettingError> {
         let raw: RawSettings = settings.decode()?;
-        let entity_id = filled("entity_id", &raw.entity_id)?;
+        let idp_entity_id = filled("idp_entity_id", &raw.idp_entity_id)?;
         let sign_in_url = filled("sign_in_url", &raw.sign_in_url)?;
         let email_attribute = filled("email_attribute", &raw.email_attribute)?;
         let name_attribute = filled("name_attribute", &raw.name_attribute)?;
@@ -112,7 +113,7 @@ impl Settings {
             })
             .collect::<Result<_, _>>()?;
         Ok(Self {
-            entity_id,
+            idp_entity_id,
             sign_in_url,
             certificates,
             email_attribute,

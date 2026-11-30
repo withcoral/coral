@@ -59,7 +59,7 @@ fn settings_toml(certificates: &[String], extra: &str) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     format!(
-        "entity_id = 'http://idp.example.test/exk1'\n\
+        "idp_entity_id = 'http://idp.example.test/exk1'\n\
          sign_in_url = '{SIGN_IN_URL}'\n\
          certificates = [{certificates}]\n\
          {extra}\n"
@@ -114,8 +114,8 @@ fn refuses_to_start() {
     let with = |extra: &str| settings_toml(std::slice::from_ref(&one), extra);
     let cases = [
         (
-            good.replace("entity_id = 'http://idp.example.test/exk1'\n", ""),
-            "missing field `entity_id`",
+            good.replace("idp_entity_id = 'http://idp.example.test/exk1'\n", ""),
+            "missing field `idp_entity_id`",
             false,
         ),
         (
@@ -130,7 +130,7 @@ fn refuses_to_start() {
         ),
         (
             good.replace("'http://idp.example.test/exk1'", "' '"),
-            "entity_id: must not be empty",
+            "idp_entity_id: must not be empty",
             false,
         ),
         (
@@ -241,7 +241,7 @@ fn builds_with_the_defaults() {
         ),
     ];
     let settings = Settings::check(&mode_settings(&settings_toml(&pems, ""))).expect("settings");
-    assert_eq!(settings.entity_id, "http://idp.example.test/exk1");
+    assert_eq!(settings.idp_entity_id, "http://idp.example.test/exk1");
     assert_eq!(settings.email_attribute, "email");
     assert_eq!(settings.name_attribute, "name");
     assert_eq!(settings.certificates.len(), 2);
