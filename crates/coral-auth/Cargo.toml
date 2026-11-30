@@ -9,6 +9,10 @@ publish = false
 [lints]
 workspace = true
 
+[features]
+# Test-only token minting without a User row. Transport tests enable this; production crates never do.
+test-support = []
+
 [dependencies]
 async-trait.workspace = true
 serde_json.workspace = true

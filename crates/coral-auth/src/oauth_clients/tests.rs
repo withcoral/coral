@@ -270,10 +270,11 @@ async fn a_client_authenticates_only_by_its_registered_method() {
 
     // A sign-in through the confidential client: one code spent into a
     // Refresh Grant, one code left unspent.
-    let user = coral_test_support::provision_user(
+    let user_id = crate::tests::provision_oidc(
         fixture.database(),
-        "0199f7a2-6a6e-7c3d-9a51-2f4e8b7d1c05",
-        coral_workspace::OrganizationRole::Member,
+        "https://idp.example.test",
+        "member-subject",
+        1,
     )
     .await;
     let issuer = crate::SessionTokenIssuer::new(
@@ -287,7 +288,7 @@ async fn a_client_authenticates_only_by_its_registered_method() {
     let now = 1_800_000_000_000_000_000;
     for code in ["spent", "unspent"] {
         let grant = AuthorizationGrant {
-            user_id: user.user_id().to_string(),
+            user_id: user_id.to_string(),
             client_id: confidential.clone(),
             redirect_uri: REDIRECT.into(),
             code_challenge: "challenge".into(),

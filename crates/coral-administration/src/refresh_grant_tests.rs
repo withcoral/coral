@@ -3,17 +3,20 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::AccessLifecycleModule;
-use coral_auth::SessionTokenIssuer;
 use coral_auth::authorization_codes::{AuthorizationCodes, AuthorizationGrant, CodeRedemption};
 use coral_auth::oauth_clients::{
     AuthenticatedClient, ClientMetadataError, ClientMetadataResolver, OAuthClientRegistration,
     OAuthClients, PresentedCredential,
 };
 use coral_auth::user_tokens::{AccessTarget, RefreshRequest, TokenRefusal, UserTokens};
-use coral_test_support::{TestDatabase, provision_user};
+use coral_auth::{
+    LoginProvisioning, SessionTokenIssuer, UserDirectory, UserIdentifier, UserIdentifierKind,
+    VerifiedLogin,
+};
+use coral_test_support::TestDatabase;
 use coral_workspace::{
-    AuthenticatedUser, ChangeContext, IfMatch, OrganizationModule, OrganizationRole,
-    WorkspaceDisplayName, WorkspaceId, WorkspaceModule, WorkspaceRole,
+    AuthenticatedUser, ChangeContext, IfMatch, OrganizationModule, WorkspaceDisplayName,
+    WorkspaceId, WorkspaceModule, WorkspaceRole,
 };
 
 const NOW: i64 = 1_800_000_000_000_000_000;
@@ -60,8 +63,28 @@ impl Fixture {
         )
         .unwrap();
         let workspaces = WorkspaceModule::new(db.clone());
-        let owner = provision_user(db.clone(), "user:owner", OrganizationRole::Owner).await;
-        let member = provision_user(db.clone(), "user:member", OrganizationRole::Member).await;
+        let organization = OrganizationModule::new(db.clone());
+        let directory = UserDirectory::new(db.clone()).with_bootstrap_owner(UserIdentifier::new(
+            UserIdentifierKind::Subject,
+            "owner-sub",
+        ));
+        let provision = async |subject, at| match directory
+            .provision_login(VerifiedLogin::oidc(
+                "https://idp.example.test",
+                subject,
+                None,
+                coral_db::UnixNanos::new(at),
+            ))
+            .await
+            .unwrap()
+        {
+            LoginProvisioning::Provisioned(user_id) => {
+                organization.resolve_user_authority(&user_id).await.unwrap()
+            }
+            other => panic!("expected provisioned User, got {other:?}"),
+        };
+        let owner = provision("owner-sub", 1).await;
+        let member = provision("member-sub", 2).await;
         let workspace = workspaces
             .create(
                 &change(&owner),
@@ -79,7 +102,7 @@ impl Fixture {
             client,
             tokens: UserTokens::new(db.clone(), issuer.clone()),
             issuer,
-            organization: OrganizationModule::new(db.clone()),
+            organization,
             administration: AccessLifecycleModule::new(db, workspaces.clone()),
             workspaces,
             owner,

@@ -1,10 +1,11 @@
 //! Authentication directory persistence, joining the provisioning transaction.
 //!
-//! `users` keeps the issuer and the Subject of an OIDC User, because the
-//! release before this one finds a User there. The store for User Identifiers
-//! finds every User in this release.
+//! `users` keeps the issuer and the Subject of an OIDC User: User access
+//! tokens read them for `idp_iss` and `idp_sub`, and the release before this
+//! one also finds a User there. The store for User Identifiers finds every User
+//! at sign-in in this release.
 
-use coral_db::{RowLock, Transaction};
+use coral_db::{QueryExecutor, RowLock, Transaction};
 use sea_query::{Expr, ExprTrait as _, Iden, Query};
 
 use crate::user_identifiers::repository::UserIdentifiers;
@@ -18,6 +19,30 @@ struct UserIdRow {
 #[derive(sqlx::FromRow)]
 struct IssuerRow {
     issuer: Option<String>,
+}
+
+#[derive(sqlx::FromRow)]
+struct UpstreamSubjectRow {
+    issuer: Option<String>,
+    subject: Option<String>,
+}
+
+/// The identity provider's issuer and Subject stored on a User's `users` row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct UpstreamSubject {
+    pub(crate) issuer: String,
+    pub(crate) subject: String,
+}
+
+/// What `users` holds for a User's upstream issuer and Subject.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum StoredUpstreamSubject {
+    /// Both columns are set, as an OIDC login writes them.
+    Present(UpstreamSubject),
+    /// Both columns are empty, as a login without a Subject writes them.
+    Absent,
+    /// `users` lacks the User's row or holds only one of the two columns.
+    Corrupt,
 }
 
 #[derive(Iden)]
@@ -126,6 +151,43 @@ pub(super) async fn issuer(
             )
         })?;
     Ok(row.issuer)
+}
+
+/// Reads the identity provider's issuer and Subject stored for `user_id`.
+pub(crate) async fn upstream_subject(
+    executor: impl QueryExecutor,
+    user_id: &UserId,
+) -> Result<StoredUpstreamSubject, coral_db::Error> {
+    let row: Option<UpstreamSubjectRow> = executor
+        .fetch_optional(
+            Query::select()
+                .columns([Users::Issuer, Users::Subject])
+                .from(Users::Table)
+                .and_where(Expr::col(Users::UserId).eq(user_id.as_str()))
+                .to_owned(),
+        )
+        .await?;
+    Ok(match row {
+        Some(UpstreamSubjectRow {
+            issuer: Some(issuer),
+            subject: Some(subject),
+        }) => StoredUpstreamSubject::Present(UpstreamSubject { issuer, subject }),
+        Some(UpstreamSubjectRow {
+            issuer: None,
+            subject: None,
+        }) => StoredUpstreamSubject::Absent,
+        None
+        | Some(
+            UpstreamSubjectRow {
+                issuer: Some(_),
+                subject: None,
+            }
+            | UpstreamSubjectRow {
+                issuer: None,
+                subject: Some(_),
+            },
+        ) => StoredUpstreamSubject::Corrupt,
+    })
 }
 
 /// Records a later login of a User. An older completion cannot replace newer

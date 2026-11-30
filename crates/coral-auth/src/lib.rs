@@ -12,7 +12,8 @@
 //!
 //! - [`UserDirectory::provision_login`] creates or refreshes one verified login
 //!   and returns its stable Coral User identity.
-//! - [`SessionTokenIssuer`] issues User credentials from resolved configuration.
+//! - [`SessionTokenIssuer`] holds resolved signing and verification material;
+//!   [`user_tokens::UserTokens`] issues User access tokens and Refresh Grants.
 //! - [`PrincipalAuthentication::authenticate`] verifies a presented credential for
 //!   an exact caller-supplied audience and Workspace, returning canonical evidence
 //!   with current Organization or Agent Registration authority. JWT machinery is
@@ -32,7 +33,10 @@
 //! provisioning commits no directory or Membership change. Only the explicitly
 //! configured bootstrap identifier selects an initial Owner; ordinary login
 //! provisions a Member and cannot reset a current role or disabled state.
-//! Issuer, subject, and display name remain private authentication data.
+//! User access tokens carry `idp_iss` and `idp_sub` when the User's sign-in
+//! recorded them, while `display_name` remains private authentication data.
+//! Coral never authenticates on an upstream identifier: authentication uses
+//! `sub` alone.
 //! Authentication never grants Workspace or resource access: domain Modules still
 //! authorize each operation and recheck authority in their transactions. Missing,
 //! invalid, expired, or disabled credentials fail closed with bounded errors;
@@ -97,7 +101,8 @@ fn database_failure<R>(error: &coral_db::Error, refusal: R) -> R {
 pub struct VerifiedLogin<'a> {
     identifier: UserIdentifier<'a>,
     /// The verified issuer of an OIDC login. Its User keeps it and the Subject
-    /// in `users`, because the release before this one reads them there.
+    /// in `users` for User access-token `idp_iss` and `idp_sub` claims, and so
+    /// the release before this one can read them there.
     oidc_issuer: Option<&'a str>,
     display_name: Option<&'a str>,
     profile: coral_workspace::VerifiedUserProfile<'a>,
@@ -144,8 +149,9 @@ impl<'a> VerifiedLogin<'a> {
     }
 
     /// The issuer and the Subject that a new User of this login keeps in
-    /// `users`. An OIDC login keeps both, because the release before this one
-    /// reads them there. Any other login keeps neither.
+    /// `users`. An OIDC login keeps both, for User access-token `idp_iss` and
+    /// `idp_sub` claims and for the release before this one. Any other login
+    /// keeps neither.
     fn kept_columns(&self) -> Option<(&'a str, &'a str)> {
         self.oidc_issuer
             .map(|issuer| (issuer, self.identifier.value()))
@@ -338,7 +344,7 @@ fn holder_after_link(outcome: LinkOutcome, user_id: &UserId) -> Result<UserId, E
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::{LoginProvisioning, UserDirectory, UserId, VerifiedLogin};
     use crate::user_identifiers::tests::{
         ISSUER, assert_holders, insert_user_as_the_release_before, name_id, subject,
@@ -844,7 +850,21 @@ mod tests {
         )
     }
 
-    fn provisioned(outcome: LoginProvisioning) -> super::UserId {
+    pub(crate) async fn provision_oidc(
+        database: std::sync::Arc<coral_db::Database>,
+        issuer: &str,
+        subject: &str,
+        occurred_at_unix_nanos: i64,
+    ) -> super::UserId {
+        provisioned(
+            UserDirectory::new(database)
+                .provision_login(login(issuer, subject, None, occurred_at_unix_nanos))
+                .await
+                .unwrap(),
+        )
+    }
+
+    pub(crate) fn provisioned(outcome: LoginProvisioning) -> super::UserId {
         match outcome {
             LoginProvisioning::Provisioned(user_id) => user_id,
             LoginProvisioning::IssuerMismatch | LoginProvisioning::Disabled => {

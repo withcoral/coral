@@ -17,11 +17,15 @@ use crate::authorization_codes::{
 };
 use crate::oauth_clients::AuthenticatedClient;
 use crate::oauth_clients::test_support::authenticated;
-use crate::{PrincipalAuthentication, PrivateAudience, SessionTokenIssuer};
+use crate::{
+    PrincipalAuthentication, PrivateAudience, SessionTokenIssuer, UserDirectory, VerifiedLogin,
+};
 
 pub(super) const NOW: i64 = 1_800_000_000_000_000_000;
 pub(super) const SECOND: i64 = 1_000_000_000;
 
+pub(super) const IDP_ISSUER: &str = "https://idp.example.test";
+pub(super) const IDP_SUBJECT: &str = "person-at-idp";
 pub(super) const CLIENT: &str = "https://client.example.test/oauth/client.json";
 const REDIRECT: &str = "http://127.0.0.1:14554/callback";
 pub(super) const REEF: &str = "https://reef.example.test";
@@ -60,12 +64,12 @@ impl Fixture {
             access_token_ttl,
         )
         .unwrap();
-        let user = provision_user(
-            database.database(),
-            "0199f7a2-6a6e-7c3d-9a51-2f4e8b7d1c05",
-            OrganizationRole::Member,
-        )
-        .await;
+        let user_id =
+            crate::tests::provision_oidc(database.database(), IDP_ISSUER, IDP_SUBJECT, 1).await;
+        let user = OrganizationModule::new(database.database())
+            .resolve_user_authority(&user_id)
+            .await
+            .unwrap();
         let workspace = WorkspaceModule::new(database.database())
             .create(
                 &coral_test_support::change(user.clone(), 1, '1'),
@@ -973,6 +977,146 @@ async fn a_redemption_that_fails_leaves_the_code_redeemable() {
             .await
             .expect("the issuance failure spent no code");
         assert_eq!(issued.refresh_token.is_some(), refresh_eligible);
+    }
+}
+
+#[tokio::test]
+async fn an_access_token_for_every_target_and_a_refresh_carry_the_stored_issuer_and_subject() {
+    let fixture = Fixture::new().await;
+    let workspace_resource = fixture.workspace_resource();
+    let targets = [
+        (
+            "registered resource",
+            "https://app.example.test",
+            AccessTarget::Resource,
+        ),
+        (
+            "Workspace MCP endpoint",
+            workspace_resource.as_str(),
+            AccessTarget::WorkspaceResource(fixture.workspace.clone()),
+        ),
+        (
+            "Organization MCP Endpoint",
+            "https://mcp.example.test/mcp",
+            AccessTarget::PickedWorkspace,
+        ),
+        (
+            "private MCP audience",
+            workspace_resource.as_str(),
+            AccessTarget::PrivateMcp(fixture.workspace.clone()),
+        ),
+        ("Reef private audience", REEF, AccessTarget::Reef),
+    ];
+
+    for (case, resource, target) in targets {
+        let initial = fixture
+            .sign_in_at(resource, target, true, NOW)
+            .await
+            .unwrap();
+        let refreshed = fixture
+            .refresh(&refresh_token(&initial), NOW + SECOND)
+            .await
+            .unwrap();
+        for (stage, token) in [
+            ("redeemed code", &initial.access_token.access_token),
+            ("refreshed grant", &refreshed.access_token.access_token),
+        ] {
+            let decoded = jsonwebtoken::dangerous::insecure_decode::<serde_json::Value>(token)
+                .unwrap()
+                .claims;
+            assert_eq!(
+                decoded["sub"],
+                fixture.user.user_id().as_str(),
+                "{case} ({stage})"
+            );
+            assert_eq!(decoded["idp_iss"], IDP_ISSUER, "{case} ({stage})");
+            assert_eq!(decoded["idp_sub"], IDP_SUBJECT, "{case} ({stage})");
+        }
+    }
+}
+
+/// A User signed in by `NameID` holds neither column in `users`: every token
+/// omits both claims and still authenticates as that User.
+#[tokio::test]
+async fn a_user_without_stored_subject_omits_upstream_claims() {
+    let fixture = Fixture::new().await;
+    let name_id_user = crate::tests::provisioned(
+        UserDirectory::new(fixture.database.database())
+            .provision_login(VerifiedLogin::name_id(
+                "name-id-person",
+                None,
+                coral_db::UnixNanos::new(2),
+            ))
+            .await
+            .unwrap(),
+    );
+    fixture
+        .codes
+        .issue(
+            "name-id-code",
+            "name-id-sign-in",
+            &AuthorizationGrant {
+                user_id: name_id_user.to_string(),
+                client_id: CLIENT.into(),
+                redirect_uri: REDIRECT.into(),
+                code_challenge: "challenge".into(),
+                resource: REEF.into(),
+                workspace_id: None,
+                refresh_eligible: true,
+            },
+            coral_db::UnixNanos::new(NOW),
+        )
+        .await
+        .unwrap();
+    let initial = fixture
+        .redeem("name-id-code", CLIENT, REEF, AccessTarget::Reef, NOW + 1)
+        .await
+        .unwrap();
+    let refreshed = fixture
+        .refresh(&refresh_token(&initial), NOW + SECOND)
+        .await
+        .unwrap();
+    let session_handle = fixture
+        .tokens
+        .start_web_session(
+            &refresh_token(&refreshed),
+            &fixture.client,
+            Duration::from_hours(1),
+            coral_db::UnixNanos::new(NOW + 2 * SECOND),
+        )
+        .await
+        .unwrap()
+        .handle;
+    let session_minted = fixture
+        .tokens
+        .web_session_token(
+            session_handle.expose(),
+            &fixture.client,
+            coral_db::UnixNanos::new(NOW + 3 * SECOND),
+        )
+        .await
+        .unwrap();
+    for (stage, token) in [
+        ("redeemed", &initial.access_token.access_token),
+        ("refreshed", &refreshed.access_token.access_token),
+        ("web session", &session_minted.access_token.access_token),
+    ] {
+        let decoded = jsonwebtoken::dangerous::insecure_decode::<serde_json::Value>(token)
+            .unwrap()
+            .claims;
+        assert_eq!(decoded["sub"], name_id_user.as_str(), "{stage}");
+        assert!(decoded.get("idp_iss").is_none(), "{stage}");
+        assert!(decoded.get("idp_sub").is_none(), "{stage}");
+        let (principal, _now) = fixture
+            .authentication()
+            .authenticate_user(Some(token), "reef")
+            .await
+            .unwrap();
+        assert_eq!(
+            principal.principal().id().as_str(),
+            name_id_user.as_str(),
+            "{stage}"
+        );
     }
 }
 
