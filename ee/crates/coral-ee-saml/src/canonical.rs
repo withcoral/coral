@@ -175,7 +175,8 @@ impl<'a, 'input: 'a> Canonicalizer<'a, 'input, '_> {
             );
         }
         // A prefix used twice comes twice with one value, and the second is
-        // already declared. One element never declares a prefix twice.
+        // already declared. An element that gives one prefix two values
+        // fails.
         used.sort_unstable();
         if used.windows(2).any(|pair| {
             matches!(pair, [(prefix, value), (next, next_value)] if prefix == next && value != next_value)
