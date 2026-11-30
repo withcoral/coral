@@ -389,8 +389,10 @@ Second line</text>
    <norm attr=\" '    &#xD;&#xA;&#x9;   ' \"></norm>
 </doc>",
         ),
-        // Canonical XML 3.6: the form is UTF-8, so `&#169;` is the bytes C2
-        // A9. Coral reads a response as UTF-8, so only the reference is kept.
+        // Canonical XML 3.6: the form is UTF-8. The example's input also
+        // declares ISO-8859-1. Coral reads a response as UTF-8, so this row
+        // keeps only its element, `<doc>&#169;</doc>`. The form writes the
+        // character the reference names, as the bytes C2 A9.
         (
             "canonical 3.6, UTF-8",
             "<doc>&#169;</doc>".to_owned(),

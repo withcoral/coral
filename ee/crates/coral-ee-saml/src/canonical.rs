@@ -28,7 +28,7 @@
 //! The form fails where it would write a relative namespace URI, a prefix
 //! bound to no namespace, or one prefix with two values on one element.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use roxmltree::{NS_XML_URI, Node, NodeType};
 
@@ -40,7 +40,7 @@ use crate::SIGNATURE;
 pub(crate) struct InclusivePrefixes<'a> {
     /// `#default` is listed.
     default: bool,
-    prefixes: Vec<&'a str>,
+    prefixes: HashSet<&'a str>,
 }
 
 impl<'a> InclusivePrefixes<'a> {
@@ -53,7 +53,7 @@ impl<'a> InclusivePrefixes<'a> {
             if token == "#default" {
                 inclusive.default = true;
             } else {
-                inclusive.prefixes.push(token);
+                inclusive.prefixes.insert(token);
             }
         }
         inclusive
