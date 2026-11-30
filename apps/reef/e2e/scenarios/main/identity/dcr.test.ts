@@ -129,6 +129,7 @@ test('URL-only MCP client registers, obtains consent, signs in, and uses the exa
       await step('Exchange the code with the SDK and access Workspace MCP', async () => {
         const result = new URL(page.url())
         expect(result.searchParams.get('state')).toBe(client.state)
+        const iss = result.searchParams.get('iss') ?? undefined
         const code = result.searchParams.get('code')
         expect(code).toBeTruthy()
         const correct = {
@@ -155,9 +156,9 @@ test('URL-only MCP client registers, obtains consent, signs in, and uses the exa
           expect(await rejected.json()).toMatchObject({ error })
         }
         // Rejected bindings do not consume the code; the one correct exchange does.
-        expect(await auth(client.provider, { serverUrl: resource, authorizationCode: code! })).toBe(
-          'AUTHORIZED',
-        )
+        expect(
+          await auth(client.provider, { serverUrl: resource, authorizationCode: code!, iss }),
+        ).toBe('AUTHORIZED')
         const tokens = await client.provider.tokens()
         expect(tokens?.refresh_token).toMatch(/^coral_rt_/)
         const claims = JSON.parse(
@@ -266,10 +267,11 @@ test('URL-only MCP client connects at /mcp, picks a workspace, and acts only the
       await step('The token carries the picked workspace and works only at /mcp', async () => {
         const result = new URL(page.url())
         expect(result.searchParams.get('state')).toBe(client.state)
+        const iss = result.searchParams.get('iss') ?? undefined
         const code = result.searchParams.get('code')!
-        expect(await auth(client.provider, { serverUrl: resource, authorizationCode: code })).toBe(
-          'AUTHORIZED',
-        )
+        expect(
+          await auth(client.provider, { serverUrl: resource, authorizationCode: code, iss }),
+        ).toBe('AUTHORIZED')
         accessToken = (await client.provider.tokens())!.access_token
         const claims = JSON.parse(Buffer.from(accessToken.split('.')[1], 'base64url').toString())
         expect(claims).toMatchObject({

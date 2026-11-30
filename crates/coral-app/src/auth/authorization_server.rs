@@ -582,13 +582,32 @@ impl AuthorizationServerHttpState {
             .then_some(AuthorizationResource::Registered)
     }
 
+    /// The authorization server's `issuer` URL.
+    pub(super) fn issuer(&self) -> &str {
+        self.settings.authorization_server().issuer()
+    }
+
+    /// Rebuilds the client callback sealed in `request` with this server's
+    /// `iss`.
+    ///
+    /// `redirect_uri` is only ever sealed after `authorize`'s
+    /// `registered_redirect` matched it against a registered URI and parsed it
+    /// under [`BrowserRedirect`](coral_outbound::BrowserRedirect).
+    pub(super) fn sealed_redirect(
+        &self,
+        request: &super::sealed_handshake::ClientRequest,
+    ) -> Option<response::TrustedRedirect<'_>> {
+        response::TrustedRedirect::parse(
+            &request.redirect_uri,
+            request.client_state.clone(),
+            self.issuer(),
+        )
+    }
+
     /// Whether the browser cookies this server sets carry `Secure` and the
     /// `__Host-` prefix, which only an HTTPS issuer can use.
     pub(super) fn secure_cookies(&self) -> bool {
-        self.settings
-            .authorization_server()
-            .issuer()
-            .starts_with("https://")
+        self.issuer().starts_with("https://")
     }
 
     /// The attributes of every sign-in cookie: this server's, with the
@@ -782,6 +801,28 @@ mod test_state {
         .expect("authorization server state")
     }
 
+    /// Extracts the sealed `ticket` hidden input from an approval or picker page.
+    pub(super) fn ticket_from_page(page: &str) -> String {
+        page.split("name=\"ticket\" value=\"")
+            .nth(1)
+            .and_then(|tail| tail.split('"').next())
+            .expect("approval ticket")
+            .to_owned()
+    }
+
+    /// The first `name=value` pair a response sets whose name starts with `prefix`.
+    pub(super) fn cookie_pair(response: &reqwest::Response, prefix: &str) -> String {
+        response
+            .headers()
+            .get_all(reqwest::header::SET_COOKIE)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .filter_map(|value| value.split(';').next())
+            .find(|pair| pair.starts_with(prefix))
+            .expect("cookie")
+            .to_owned()
+    }
+
     /// `coral-sign-in`'s test mode at `https://idp.example.test/start`,
     /// with `settings` beside it.
     pub(super) fn test_mode(settings: &str) -> Arc<dyn coral_sign_in::SignInMode> {
@@ -860,6 +901,7 @@ async fn authorization_server_metadata(
         "code_challenge_methods_supported": ["S256"],
         "token_endpoint_auth_methods_supported": ["none", "client_secret_post"],
         "client_id_metadata_document_supported": true,
+        "authorization_response_iss_parameter_supported": true,
     }))
 }
 
@@ -1170,6 +1212,7 @@ mod tests {
                 "code_challenge_methods_supported": ["S256"],
                 "token_endpoint_auth_methods_supported": ["none", "client_secret_post"],
                 "client_id_metadata_document_supported": true,
+                "authorization_response_iss_parameter_supported": true,
             })
         );
         let response = client
@@ -1487,5 +1530,336 @@ mod tests {
             assert_eq!(response.text().await.expect("body"), body, "{extra}");
             running.shutdown().await.expect("shutdown");
         }
+    }
+
+    #[derive(Clone, Copy)]
+    enum RedirectOutcome {
+        Code,
+        Error(&'static str),
+    }
+
+    /// Asserts that `response` redirects to `http://127.0.0.1:55555/callback`
+    /// with `tenant=one`, `state`, `outcome`, and `iss` equal to `issuer`
+    /// exactly once.
+    fn assert_client_redirect(
+        response: &reqwest::Response,
+        issuer: &str,
+        state: &str,
+        outcome: RedirectOutcome,
+        case: &str,
+    ) {
+        use reqwest::header::LOCATION;
+
+        assert_eq!(response.status(), reqwest::StatusCode::FOUND, "{case}");
+        let url = url::Url::parse(
+            response
+                .headers()
+                .get(LOCATION)
+                .expect("location")
+                .to_str()
+                .expect("ASCII location"),
+        )
+        .expect("redirect URL");
+        assert_eq!(
+            (url.scheme(), url.host_str(), url.port(), url.path()),
+            ("http", Some("127.0.0.1"), Some(55555), "/callback"),
+            "{case}"
+        );
+        let pairs = url.query_pairs().into_owned().collect::<Vec<_>>();
+        assert!(
+            pairs.contains(&("tenant".into(), "one".into())),
+            "{case}: {pairs:?}"
+        );
+        match outcome {
+            RedirectOutcome::Code => {
+                assert!(
+                    pairs
+                        .iter()
+                        .any(|(key, value)| key == "code" && !value.is_empty()),
+                    "{case}: expected `code` in {pairs:?}"
+                );
+                assert!(
+                    !pairs.iter().any(|(key, _)| key == "error"),
+                    "{case}: unexpected `error` in {pairs:?}"
+                );
+            }
+            RedirectOutcome::Error(expected) => {
+                assert!(
+                    pairs.contains(&("error".into(), expected.into())),
+                    "{case}: expected `error={expected}` in {pairs:?}"
+                );
+                assert!(
+                    !pairs.iter().any(|(key, _)| key == "code"),
+                    "{case}: unexpected `code` in {pairs:?}"
+                );
+            }
+        }
+        assert_eq!(
+            pairs
+                .iter()
+                .filter(|(key, _)| key == "iss")
+                .map(|(_, value)| value.as_str())
+                .collect::<Vec<_>>(),
+            vec![issuer],
+            "{case}: {pairs:?}"
+        );
+        assert!(
+            pairs.contains(&("state".into(), state.into())),
+            "{case}: {pairs:?}"
+        );
+    }
+
+    fn sign_in_from_redirect(response: &reqwest::Response) -> (String, String) {
+        let sign_in = url::Url::parse(
+            response
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .expect("location")
+                .to_str()
+                .unwrap(),
+        )
+        .unwrap()
+        .query_pairs()
+        .find(|(key, _)| key == "sign_in")
+        .expect("sign_in")
+        .1
+        .into_owned();
+        (
+            sign_in,
+            super::test_state::cookie_pair(response, "__Host-coral_oauth_signin_"),
+        )
+    }
+
+    async fn provision_workspace_for_test_person(
+        db: Arc<Database>,
+        person: &str,
+        now: coral_db::UnixNanos,
+    ) -> String {
+        let provisioned = coral_auth::UserDirectory::new(db.clone())
+            .provision_login(coral_auth::VerifiedLogin::name_id(person, None, now))
+            .await
+            .expect("provisioned");
+        let coral_auth::LoginProvisioning::Provisioned(user_id) = provisioned else {
+            panic!("expected provisioned {person}");
+        };
+        let actor = coral_workspace::OrganizationModule::new(db.clone())
+            .resolve_user_authority(&user_id)
+            .await
+            .expect("authority");
+        coral_workspace::WorkspaceModule::new(db)
+            .create(
+                &coral_workspace::ChangeContext::new(
+                    actor,
+                    now,
+                    coral_workspace::TraceId::current_or_new(),
+                ),
+                coral_workspace::WorkspaceDisplayName::parse("Team").unwrap(),
+            )
+            .await
+            .expect("workspace")
+            .id()
+            .to_string()
+    }
+
+    /// Every redirect back to an OAuth Client — on success and on error, across
+    /// the authorize request, the approval decision, the identity provider's
+    /// callback and the Workspace choice — carries `iss` once, equal to the
+    /// `issuer` advertised in the authorization-server metadata (RFC 9207).
+    #[tokio::test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "walks one registered client through every step that redirects to it"
+    )]
+    async fn every_client_redirect_carries_the_issuer_once() {
+        use super::test_state::{cookie_pair, ticket_from_page};
+        use crate::oauth_resource::CanonicalOauthUrl;
+        use crate::workspace_mcp_urls::WorkspaceMcpUrls;
+        use coral_db::Clock as _;
+        use reqwest::header::{CONTENT_TYPE, COOKIE, ORIGIN};
+
+        const CALLBACK: &str = "http://127.0.0.1:55555/callback?tenant=one";
+        const RESOURCE: &str = "https://resource.example.test";
+        const ORGANIZATION_MCP: &str = "https://mcp.example.test/mcp";
+        const CHALLENGE: &str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ";
+        const STATE: &str = "client-state";
+
+        let fixture = database().await;
+        let clock = Arc::new(coral_test_support::ManualClock::starting_now());
+        let now = clock.now();
+        let workspace_id =
+            provision_workspace_for_test_person(fixture.database(), "alice", now).await;
+        let mut state = super::test_state::test_mode_state(&fixture, "", "", &[RESOURCE]);
+        state.clock = clock;
+        state.workspace_resource_family = Some(Arc::new(
+            WorkspaceMcpUrls::new(CanonicalOauthUrl::parse("https://mcp.example.test").unwrap())
+                .unwrap(),
+        ));
+        let server = super::test_state::serve(state).await;
+        let endpoint = server.endpoint_uri().to_owned();
+        let browser = super::test_state::browser();
+
+        let metadata = json(
+            &browser,
+            format!("{endpoint}/.well-known/oauth-authorization-server"),
+        )
+        .await;
+        let issuer = metadata
+            .get("issuer")
+            .and_then(Value::as_str)
+            .expect("issuer");
+        assert_eq!(issuer, crate::auth::test_config::AUTH_ISSUER);
+        assert_eq!(
+            metadata.get("authorization_response_iss_parameter_supported"),
+            Some(&json!(true))
+        );
+
+        let registered: Value = browser
+            .post(format!("{endpoint}/oauth/register"))
+            .json(&json!({ "redirect_uris": [CALLBACK] }))
+            .send()
+            .await
+            .expect("register")
+            .json()
+            .await
+            .expect("registered client");
+        let client_id = registered
+            .get("client_id")
+            .and_then(Value::as_str)
+            .expect("client_id");
+        let authorize_fields = |resource: &'static str| {
+            vec![
+                ("client_id", client_id),
+                ("redirect_uri", CALLBACK),
+                ("response_type", "code"),
+                ("code_challenge_method", "S256"),
+                ("code_challenge", CHALLENGE),
+                ("resource", resource),
+                ("state", STATE),
+            ]
+        };
+
+        // 1. Authorize request: protocol error redirects to the client.
+        let mut with_scope = authorize_fields(RESOURCE);
+        with_scope.push(("scope", "unsupported"));
+        let authorize_error = browser
+            .get(format!("{endpoint}/oauth/authorize"))
+            .query(&with_scope)
+            .send()
+            .await
+            .expect("authorize error");
+        assert_client_redirect(
+            &authorize_error,
+            issuer,
+            STATE,
+            RedirectOutcome::Error("invalid_scope"),
+            "authorize request error",
+        );
+
+        // 2. Approval decision: Cancel redirects to the client with an error.
+        let page = browser
+            .get(format!("{endpoint}/oauth/authorize"))
+            .query(&authorize_fields(RESOURCE))
+            .send()
+            .await
+            .expect("consent page");
+        let approval_cookie = cookie_pair(&page, "__Host-coral_oauth_approval=");
+        let approval_ticket = ticket_from_page(&page.text().await.expect("HTML"));
+        let submit_approval = |decision: &str| {
+            browser
+                .post(format!("{endpoint}/oauth/authorize"))
+                .header(ORIGIN, issuer)
+                .header(COOKIE, &approval_cookie)
+                .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(format!("ticket={approval_ticket}&decision={decision}"))
+                .send()
+        };
+        let cancelled = submit_approval("cancel").await.expect("approval cancel");
+        assert_client_redirect(
+            &cancelled,
+            issuer,
+            STATE,
+            RedirectOutcome::Error("access_denied"),
+            "approval cancel",
+        );
+
+        // 3. Identity provider's callback: error and success both carry `iss`.
+        for (case, query, outcome) in [
+            (
+                "callback error",
+                vec![],
+                RedirectOutcome::Error("access_denied"),
+            ),
+            (
+                "callback success",
+                vec![("person", "alice")],
+                RedirectOutcome::Code,
+            ),
+        ] {
+            let (sign_in, cookie) =
+                sign_in_from_redirect(&submit_approval("continue").await.expect("begin"));
+            let mut params = vec![("sign_in", sign_in.as_str())];
+            params.extend(query);
+            let response = browser
+                .get(format!("{endpoint}/auth/test/answer"))
+                .header(COOKIE, cookie)
+                .query(&params)
+                .send()
+                .await
+                .expect(case);
+            assert_client_redirect(&response, issuer, STATE, outcome, case);
+        }
+
+        // 4. Workspace choice: error, cancel and success all carry `iss`.
+        let org_authorize = browser
+            .get(format!("{endpoint}/oauth/authorize"))
+            .query(&authorize_fields(ORGANIZATION_MCP))
+            .send()
+            .await
+            .expect("org authorize");
+        let (org_sign_in, org_cookie) = sign_in_from_redirect(&org_authorize);
+        let picker = browser
+            .get(format!("{endpoint}/auth/test/answer"))
+            .header(COOKIE, org_cookie)
+            .query(&[("sign_in", org_sign_in.as_str()), ("person", "alice")])
+            .send()
+            .await
+            .expect("picker");
+        let picker_cookie = cookie_pair(&picker, "__Host-coral_oauth_approval=");
+        let picker_ticket = ticket_from_page(&picker.text().await.expect("picker HTML"));
+        for (case, decision, choice, outcome) in [
+            (
+                "workspace choice unavailable",
+                "continue",
+                "not-an-id",
+                RedirectOutcome::Error("access_denied"),
+            ),
+            (
+                "workspace choice cancel",
+                "cancel",
+                workspace_id.as_str(),
+                RedirectOutcome::Error("access_denied"),
+            ),
+            (
+                "workspace choice success",
+                "continue",
+                workspace_id.as_str(),
+                RedirectOutcome::Code,
+            ),
+        ] {
+            let response = browser
+                .post(format!("{endpoint}/oauth/workspace"))
+                .header(ORIGIN, issuer)
+                .header(COOKIE, &picker_cookie)
+                .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(format!(
+                    "ticket={picker_ticket}&decision={decision}&workspace={choice}"
+                ))
+                .send()
+                .await
+                .expect(case);
+            assert_client_redirect(&response, issuer, STATE, outcome, case);
+        }
+
+        server.shutdown().await.expect("shutdown");
     }
 }

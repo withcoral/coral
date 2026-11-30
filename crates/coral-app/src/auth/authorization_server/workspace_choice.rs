@@ -37,7 +37,7 @@ const UNNAMED_CLIENT: &str = "Unnamed OAuth client";
 pub(super) async fn offer(
     state: &AuthorizationServerHttpState,
     headers: &HeaderMap,
-    trusted: &TrustedRedirect,
+    trusted: &TrustedRedirect<'_>,
     sign_in: &str,
     user_id: UserId,
     signed_in_as: Option<&str>,
@@ -74,12 +74,8 @@ pub(super) async fn oauth_workspace_post(
     State(state): State<AuthorizationServerHttpState>,
     request: Request,
 ) -> Response {
-    let Ok(submission) = approval_page::parse_submission(
-        request,
-        state.settings.authorization_server().issuer(),
-        state.secure_cookies(),
-    )
-    .await
+    let Ok(submission) =
+        approval_page::parse_submission(request, state.issuer(), state.secure_cookies()).await
     else {
         return choice_error();
     };
@@ -94,10 +90,7 @@ pub(super) async fn oauth_workspace_post(
     ) else {
         return choice_error();
     };
-    let Some(trusted) = TrustedRedirect::parse(
-        &pending.request.redirect_uri,
-        pending.request.client_state.clone(),
-    ) else {
+    let Some(trusted) = state.sealed_redirect(&pending.request) else {
         return direct_error("server_error", "authorization failed");
     };
     let workspace = match (submission.decision, submission.workspace) {
@@ -134,7 +127,7 @@ enum ChoiceFailure {
 }
 
 impl ChoiceFailure {
-    fn into_error(self, trusted: &TrustedRedirect) -> Response {
+    fn into_error(self, trusted: &TrustedRedirect<'_>) -> Response {
         match self {
             Self::Denied => trusted.error("access_denied", "access is disabled"),
             Self::NotAvailable => trusted.error("access_denied", "the workspace is not available"),

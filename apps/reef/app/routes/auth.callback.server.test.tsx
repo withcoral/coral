@@ -16,6 +16,7 @@ import AuthCallback, { ErrorBoundary, loader } from './auth.callback'
 const config = requiredAuthConfig
 const metadata = {
   authorization_endpoint: `${config.issuer}/authorize`,
+  authorization_response_iss_parameter_supported: true,
   coral_web_session_endpoint: `${config.issuer}/oauth/session`,
   issuer: config.issuer,
   token_endpoint: `${config.issuer}/token`,
@@ -263,7 +264,7 @@ async function callbackRequest({
     config,
   )
   const issued = new URL(login.headers.get('location')!).searchParams.get('state')!
-  const query = new URLSearchParams({ state: state ?? issued })
+  const query = new URLSearchParams({ iss: config.issuer, state: state ?? issued })
   if (error) query.set('error', error)
   if (description) query.set('error_description', description)
   if (!error) query.set('code', 'authorization-code')
