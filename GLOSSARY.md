@@ -18,17 +18,18 @@ _Avoid_: Mutable Organization resource, inherited Workspace authority, Organizat
 private work
 
 **Organization Membership**: The Coral-owned relationship that gives a User an `owner` or `member` role and an `enabled`
-or `disabled` state in one Organization. An eligible first sign-in makes the User an enabled Member. Later sign-ins do
-not overwrite the current role and do not re-enable a disabled Membership. Organization Owners manage roles and
+or `disabled` state in one Organization. An eligible first sign-in makes the User an enabled Member. With Built-in
+Sign-in, an Organization Owner's invite makes the User an enabled Member before any sign-in. Later sign-ins do not
+overwrite the current role and do not re-enable a disabled Membership. Organization Owners manage roles and
 disablement, and Coral protects the last enabled Organization Owner. Workspace authority needs an enabled Membership,
 but the Membership never grants that authority. The `owner` role adds only Organization administration and Workspace
 governance.
 
 Removing a Membership removes the User's Workspace Memberships, stored Provider Account credentials, and current Private
-Tools from every Workspace in the Organization. It does not delete Administrative Lifecycle Events, retained Run
-snapshots, or historical attribution. When the User is the sole designated Owner of a Workspace, removal needs a
-transfer target. The target is one enabled Organization Member, who becomes the designated Owner of every such Workspace
-in the same change.
+Tools from every Workspace in the Organization, and the User's Sign-in Credential. It does not delete Administrative
+Lifecycle Events, retained Run snapshots, or historical attribution. When the User is the sole designated Owner of a
+Workspace, removal needs a transfer target. The target is one enabled Organization Member, who becomes the designated
+Owner of every such Workspace in the same change.
 
 _Avoid_: Workspace Membership, administrator, inherited Workspace authority, role inferred from login metadata
 
@@ -113,8 +114,28 @@ _In Reef_: never named
 User identity and never grants authority. Conflicting emails do not merge Users or transfer access. Workspace Owners can
 see names and emails in authorized people and Agent-creator views. Members can see their own profile and the names and
 emails of the designated Owners, but not the profiles or private work of other Members. Organization Owners can see the
-designated Owners of every Workspace. _Avoid_: Email as identity, authentication record, Organization-wide directory
-access through Workspace Membership
+designated Owners of every Workspace.
+
+With Built-in Sign-in, an Organization Owner sets the email when they invite the person, and Coral treats it as
+verified. No two current members hold the same email there, because the email is what a person types to sign in. The
+User sets their own name. When such a deployment moves to an identity provider, a verified email joins a person's first
+sign-in to their User, once. That is the one case in which an email finds a User.
+
+_Avoid_: Email as identity, authentication record, Organization-wide directory access through Workspace Membership
+
+**Built-in Sign-in**: The way of signing in in which Coral checks a Sign-in Credential itself, with no identity
+provider. A deployment signs people in through its identity provider or by Built-in Sign-in, never both.
+_Avoid_: local sign-in, local accounts
+
+**Sign-in Credential**: A password that Coral holds for one User and checks itself when the User signs in. Only a
+deployment with Built-in Sign-in holds them, and a User there holds none or one. It is distinct from a Provider
+Account's credentials and from an Agent Registration's credential. It grants no authority: the Organization Membership
+and the Workspace Memberships do. Removing the Organization Membership deletes it, and User Disablement keeps it.
+_Avoid_: local account, user account, login
+
+**Credential Link**: A link that lets one User set a Sign-in Credential, once. An Organization Owner makes it for a
+person they invite or for a person who lost their password, and hands it to the person, because Coral sends no email.
+It works for a limited time, and a User has one live link. _Avoid_: invite link, reset link, magic link
 
 **Workspace**: The ownership root, confidentiality boundary, and execution boundary for Coral data and agent work within
 one Organization. It has one immutable identity and a mutable display name. Authority inside a Workspace comes only from

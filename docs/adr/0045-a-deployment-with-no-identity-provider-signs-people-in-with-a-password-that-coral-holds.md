@@ -1,0 +1,101 @@
+---
+status: accepted
+---
+
+# A deployment with no identity provider signs people in with a password that Coral holds
+
+A shared Coral server needed an OIDC identity provider before the first person could sign in. That is a large first
+step for a small team, and some teams have no identity provider at all. A deployment now signs people in one of two
+ways: through its identity provider, or by **Built-in Sign-in**, in which Coral holds a **Sign-in Credential** for each
+User and checks it itself. Built-in Sign-in is a sign-in mode that every build has, in every Edition, and a team can
+run with it for good. Coral is not its own identity provider: a User in such a deployment has no issuer and no
+subject, and a User is still one kind of thing, whatever it signs in with (#3463).
+
+## One way to sign in
+
+A deployment never has both. With an identity provider, no User holds a Sign-in Credential, the sign-in page offers no
+choice, and no Organization Owner keeps a separate way in (#3464). The identity provider's settings are in the config
+file, so the operator corrects a wrong value with no sign-in. While the identity provider is down, only new sign-ins
+stop. A second way in would be a second thing to protect and to explain, for a case that the config file already
+covers.
+
+## Coral sends no email
+
+Coral has no mail server, and Built-in Sign-in does not add one. Three rules follow.
+
+- **The first Organization Owner claims the deployment.** While the Organization has no Owner, Coral prints a claim link
+  when it starts. The person who opens it sets their email, their name and a password, and is the first User and an
+  Organization Owner. Coral stores nothing for the claim, and it never opens again once an Owner exists (#3462).
+- **An Organization Owner admits each other person.** The Owner writes the person's email, and Coral creates the User at
+  once, as a Member with no Sign-in Credential. So a User can exist before any sign-in. Coral gives the Owner a
+  **Credential Link**, which lets that one User set a password, once. The Owner hands it to the person (#3465).
+- **A person does not recover by themselves.** A person who lost their password asks an Organization Owner, who makes a
+  new Credential Link. When no Organization Owner can sign in, the operator runs a command on the host that prints a
+  Credential Link for one Owner. Access to the host and the database is already authority over the deployment (#3467).
+
+## The email names the person
+
+The person types their email and their password. So, with Built-in Sign-in, an email belongs to at most one current
+member: Coral refuses an invite or a change of email that would give two current members the same one. An Organization
+Owner writes the email and is the only one who changes it, and Coral treats it as verified. This departs from the User
+Profile as it was, in which an email was never unique and never found a User.
+
+## A password, and nothing else
+
+A Sign-in Credential is a password, and a User holds none or one. There is no passkey, because a passkey needs `https`
+and a domain name that does not change, and there is no second factor. The rules for a password are fixed and have no
+setting. A team that needs more uses an identity provider (#3466).
+
+## The authorization server takes the password
+
+Every sign-in already begins at the authorization server. It renders each page that takes a password: the sign-in, the
+page behind a Credential Link, the claim, and the change of a password. Reef never receives a password, and an MCP
+client's sign-in never passes through Reef. The authorization server keeps no session, so each sign-in of each client
+asks for the password (#3469).
+
+## The move to an identity provider keeps each User, and has no way back
+
+A deployment that starts with Built-in Sign-in can set an identity provider later. Each person then signs in through
+it. When that sign-in finds no User, Coral joins it to the one current member who has the same verified email and
+still holds a Sign-in Credential, and deletes the credential. The User ID does not change, so the person keeps their
+Workspace Memberships, their Provider Accounts and their records. The join happens once for a User, and from then on
+only the identity provider's own identifier finds that User (#3468).
+
+This is the one moment at which an email from an identity provider finds a User. It is limited to a User who holds a
+Sign-in Credential, so only a person who accepted their Credential Link, and has signed in with that email, joins by
+it.
+
+A deployment does not go back. Coral does not start with Built-in Sign-in while a User holds an identifier from an
+identity provider.
+
+## Considered options
+
+- **Built-in Sign-in beside an identity provider**, or a separate way in for one Organization Owner. Rejected: see "One
+  way to sign in".
+- **A passkey, or a passkey and a password.** Rejected for now: a first deployment often has no domain name, and a
+  change of host name loses every passkey. Nothing rules one out later.
+- **Recovery by the person**, with recovery codes or with email. Rejected: Coral cannot reach the person, and a code is
+  a second credential to keep.
+- **At the move, the person types their old password once**, so that the person proves both identities in one browser.
+  This is what most products do. Rejected: it asks a step of every person, and the Organization Owner already wrote
+  each email. The join by email is limited instead.
+- **A way back to Built-in Sign-in.** Rejected: it would need a new password for every User and a second rule for
+  joining them, and no deployment has asked for it. When an identity provider is gone for good, the operator sets up
+  another, and each person is a new User.
+- **Reef renders the pages that take a password.** Rejected: a password would be typed at two origins, and an MCP
+  client's sign-in would pass through Reef.
+- **Sign-in through GitHub** with an app that Coral registers. Out of this design: Built-in Sign-in already removes the
+  first step, and GitHub would be one more identity provider with its own rules (#3471).
+
+## Consequences
+
+- An Organization Membership can begin with an invite, not only with a first sign-in.
+- With Built-in Sign-in, the Organization Owner is the person who claimed the deployment. This design adds no way to
+  change a role. An Owner who leaves hands the User over: a change of its email, and a new Credential Link for the next
+  person (#3473).
+- A new password ends the User's Refresh Grants, so each client that the person connected signs in again.
+- A person who uses Reef and an MCP client types the password once for each, and again when each Refresh Grant ends.
+- An invite with the email of a removed User brings that User back, with the same User ID.
+- Built-in Sign-in is in core and runs through the same contract as every other sign-in mode. The contract gains what
+  the mode needs: a person named by Coral's own User, and a page that the mode renders.
+- The whole design arrives in one build. No build accepts the mode before the change that completes it (#3473).
