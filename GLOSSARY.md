@@ -127,10 +127,12 @@ _Avoid_: Email as identity, authentication record, Organization-wide directory a
 provider. A deployment has one way of signing in at a time, so one that uses Built-in Sign-in has no identity provider.
 _Avoid_: local sign-in, local accounts
 
-**Sign-in Credential**: A password that Coral holds for one User and checks itself when the User signs in. Only a
-deployment with Built-in Sign-in holds them, and a User there holds none or one. It is distinct from a Provider
-Account's credentials and from an Agent Registration's credential. It grants no authority: the Organization Membership
-and the Workspace Memberships do. Removing the Organization Membership deletes it, and User Disablement keeps it.
+**Sign-in Credential**: A password that Coral holds for one User and checks itself when the User signs in. Coral keeps a
+one-way hash of the password, never the password. Only Built-in Sign-in checks one, and a User there holds none or one.
+After a deployment moves to an identity provider, a Sign-in Credential that remains is never checked: it marks a User
+who has not joined yet. It is distinct from a Provider Account's credentials and from an Agent Registration's
+credential. It grants no authority: the Organization Membership and the Workspace Memberships do. Removing the
+Organization Membership deletes it, and User Disablement keeps it.
 _Avoid_: local account, user account, login
 
 **Credential Link**: A link that lets one User set a Sign-in Credential, once. An Organization Owner makes it for a

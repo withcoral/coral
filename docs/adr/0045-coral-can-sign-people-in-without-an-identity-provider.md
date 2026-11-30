@@ -4,17 +4,17 @@ status: accepted
 
 # Coral can sign people in without an identity provider
 
-A shared Coral server needed an OIDC identity provider before the first person could sign in. That is a large first
-step for a small team, and some teams have no identity provider at all. A deployment can now use **Built-in Sign-in**
-instead, in which Coral holds a **Sign-in Credential** for each User and checks it itself. Built-in Sign-in is a
-sign-in mode that every build has, in every Edition, and a team can run with it for good.
+A shared Coral server needed an OIDC identity provider before the first person could sign in. That is a large first step
+for a small team, and some teams have no identity provider at all. A deployment can now use **Built-in Sign-in**
+instead, in which a User signs in with a **Sign-in Credential** that Coral holds and checks itself. Built-in Sign-in is
+a sign-in mode that every build has, in every Edition, and a team can run with it for good.
 
 A User in such a deployment is an ordinary User. Only the proof differs: the person types a password that Coral holds,
 where another deployment asks its identity provider (#3463).
 
 ## A single way to sign in at a time
 
-A deployment has one sign-in mode at a time. With an identity provider, no User holds a Sign-in Credential, the sign-in
+A deployment has one sign-in mode at a time. With an identity provider, Coral checks no Sign-in Credential, the sign-in
 page offers no choice, and no Organization Owner keeps a separate way in (#3464).
 
 A separate way in would serve two cases, and neither needs it. When the identity provider's settings are wrong, the
@@ -67,6 +67,10 @@ only the identity provider's own identifier finds that User (#3468).
 This is the one moment at which an email from an identity provider finds a User. It is limited to a User who holds a
 Sign-in Credential, so only a person who accepted their Credential Link, and has signed in with that email, joins by
 it.
+
+A person who was invited and never accepted does not join. Their first sign-in through the identity provider makes a new
+User, and an Organization Owner removes the User that the invite made. After the move, Coral checks no Sign-in
+Credential: one that remains only marks a User who has not joined yet.
 
 A deployment does not go back. Coral does not start with Built-in Sign-in while a User holds an identifier from an
 identity provider.
