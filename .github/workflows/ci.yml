@@ -89,12 +89,38 @@ jobs:
               - '{.github/**,charts/**,crates/coral-db/migrations/**,**/*.proto,apps/reef/e2e/**}'
               - '!apps/reef/e2e/scenarios/!(helm-install)/**'
 
+  rust-build:
+    name: Rust / Build tests
+    needs: changes
+    if: ${{ needs.changes.outputs.rust != 'false' }}
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-key: ci-rust-archive
+      - uses: taiki-e/install-action@5f57d6cb7cd20b14a8a27f522884c4bc8a187458 # v2.75.19
+        with:
+          tool: nextest
+      - run: cargo nextest archive --workspace --all-targets --locked --archive-file nextest-archive.tar.zst
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: rust-nextest-archive
+          path: nextest-archive.tar.zst
+          # Already zstd-compressed by nextest, and needed only by this run.
+          compression-level: 0
+          retention-days: 1
+          overwrite: true
+
   rust:
     name: Rust / Checks
     needs: changes
     if: ${{ needs.changes.outputs.rust != 'false' }}
     runs-on: blacksmith-8vcpu-ubuntu-2404
-    timeout-minutes: 45
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -108,12 +134,35 @@ jobs:
       - uses: taiki-e/install-action@5f57d6cb7cd20b14a8a27f522884c4bc8a187458 # v2.75.19
         with:
           tool: nextest,cargo-deny
-      # make rust-checks installs Squawk and Buf from npm.
+      # lint-migrations and lint-proto install Squawk and Buf from npm.
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version-file: apps/reef/.node-version
           package-manager-cache: false
-      - run: make rust-checks
+      - run: make rust-lint
+      # trybuild invokes cargo/rustc against workspace metadata, so run it here
+      # rather than from the extracted nextest archive.
+      - run: cargo nextest run --locked -p coral-outbound --features transport --test compile_fail
+
+  rust-sqlite:
+    name: Rust / SQLite tests
+    needs: [changes, rust-build]
+    if: ${{ needs.changes.outputs.rust != 'false' }}
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@5f57d6cb7cd20b14a8a27f522884c4bc8a187458 # v2.75.19
+        with:
+          tool: nextest
+      - timeout-minutes: 5
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: rust-nextest-archive
+      # Extract into the workspace root so compile-time CARGO_BIN_EXE_* paths match.
+      - run: cargo nextest run --archive-file nextest-archive.tar.zst --workspace-remap . --extract-to . --extract-overwrite --no-fail-fast -E 'not binary(compile_fail)'
 
   # Runs on every change, apps and docs included: besides the Cargo checks,
   # it keeps the enterprise licence header out of every file outside ee/.
@@ -145,21 +194,26 @@ jobs:
       - run: npm run check --prefix crates/coral-v8
 
   postgres:
-    name: Rust / Postgres tests
-    needs: changes
+    name: Rust / Postgres tests (${{ matrix.shard }}/2)
+    needs: [changes, rust-build]
     if: ${{ needs.changes.outputs.rust != 'false' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     runs-on: blacksmith-8vcpu-ubuntu-2404
-    timeout-minutes: 45
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup-rust
-        with:
-          cache-key: ci-postgres
       - uses: taiki-e/install-action@5f57d6cb7cd20b14a8a27f522884c4bc8a187458 # v2.75.19
         with:
           tool: nextest
+      - timeout-minutes: 5
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: rust-nextest-archive
       # The gate's script is TypeScript that Node runs directly. It has no
       # packages to install.
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
@@ -167,7 +221,7 @@ jobs:
           node-version-file: apps/reef/.node-version
           package-manager-cache: false
       # scripts/postgres.ts starts Postgres in a container, as it does locally.
-      - run: make postgres-tests
+      - run: node scripts/postgres-tests.mjs cargo nextest run --archive-file nextest-archive.tar.zst --workspace-remap . --extract-to . --extract-overwrite --no-fail-fast --profile postgres --partition count:${{ matrix.shard }}/2 -E 'not binary(compile_fail)'
 
   # The crates that touch the filesystem, credentials and process lifecycle,
   # where Windows differs most. Desktop / Windows install builds the release
@@ -246,9 +300,9 @@ jobs:
         with:
           packages: apps/reef
       # npm test runs every story's play function in Chromium.
-      - name: Install Playwright's Chromium
-        working-directory: apps/reef
-        run: npx playwright install --with-deps chromium
+      - uses: ./.github/actions/playwright-chromium
+        with:
+          directory: apps/reef
       - run: npm run check --prefix apps/reef
       - run: npm run typecheck --prefix apps/reef
       - run: npm test --prefix apps/reef
@@ -382,7 +436,7 @@ jobs:
   # requiring the gates one by one would also pass when `changes` fails.
   required:
     name: Required
-    needs: [changes, chart, rust, ee-boundary, rust-embedded-js, postgres, rust-windows, reef, images, dev, desktop, reel-desktop, reel-main, reel-local-mode, reel-multi-instance, reel-helm-install]
+    needs: [changes, chart, rust-build, rust, rust-sqlite, ee-boundary, rust-embedded-js, postgres, rust-windows, reef, images, dev, desktop, reel-desktop, reel-main, reel-local-mode, reel-multi-instance, reel-helm-install]
     if: ${{ always() }}
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 5
