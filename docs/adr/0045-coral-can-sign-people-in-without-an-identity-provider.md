@@ -31,8 +31,8 @@ Coral has no mail server, and Built-in Sign-in does not add one. Three rules fol
 - **The first Organization Owner claims the deployment.** While the Organization has no Owner, Coral prints a claim link
   when it starts. The person who opens it sets their email, their name and a password, and is the first User and an
   Organization Owner. Coral stores nothing for the claim: the link lives in the memory of the Coral Instance that
-  printed it. So a restart replaces the link, and a deployment with several Coral Instances opens it on the one that
-  printed it. The claim never opens again once an Owner exists.
+  printed it. So a restart replaces the link. Each Coral Instance prints its own link and accepts only its own, so the
+  operator runs one Coral Instance for the claim. The claim never opens again once an Owner exists.
 - **An Organization Owner admits every other person.** The Owner writes the person's email, and Coral creates the User
   at once, as a Member with no Sign-in Credential. Coral gives the Owner a **Credential Link**, which lets that one User
   set a password, once. The Owner hands it to the person.
@@ -131,7 +131,7 @@ identity provider.
   Owner can sign in, the operator issues a Credential Link for an existing Organization Owner from the host. The claim
   does not open again.
 - With Built-in Sign-in, an Organization Owner is the authority for every Sign-in Credential: a Credential Link that
-  they make replaces a User's password. With an identity provider, only the identity provider signs a person in.
+  they make sets or replaces a User's password. With an identity provider, only the identity provider signs a person in.
 - A new password ends the User's Refresh Grants, so each client that the person connected signs in again. The Web
   Session in which the person changed it stays.
 - A person who uses Reef and an MCP client types the password once for each, and again when each Refresh Grant ends.

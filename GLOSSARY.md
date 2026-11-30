@@ -124,11 +124,11 @@ and Coral does not check that the person holds it. The email is what a person ty
 current Organization Membership, enabled or disabled, hold the same one. Coral compares emails without regard to case.
 The User sets their own name.
 
-When a person first signs in through an identity provider, the email of that sign-in can find a User who has not joined
-yet. A User who never signed in joins on it, if the email counts as verified: an OIDC provider states so or the
-operator trusts its emails, and a SAML email always counts. A User who holds a Sign-in Credential joins once the person
-types that User's email and password. An email never finds a User who holds an identifier from an identity provider, and
-an invite never finds a removed User: it creates a new one.
+When a person first signs in through an identity provider, the email of that sign-in can find a User with a current
+Organization Membership who has not joined yet. A User who never signed in joins on it, if the email counts as verified:
+an OIDC provider states so or the operator trusts its emails, and a SAML email always counts. A User who holds a Sign-in
+Credential joins once the person types that User's email and password. An email never finds a User who holds an
+identifier from an identity provider, and it never finds a removed User: an invite creates a new one.
 
 _Avoid_: Email as identity, authentication record, Organization-wide directory access through Workspace Membership
 
