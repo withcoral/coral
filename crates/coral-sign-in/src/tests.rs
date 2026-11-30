@@ -1,20 +1,14 @@
-use coral_edition::EnterpriseFeatureId;
-
 use super::testing::TestModeFactory;
 use super::*;
 
 const SECRET: &str = "sk-live-0123456789abcdef";
 const CORAL_URL: &str = "https://coral.example.test/";
 
-struct Stub(&'static str, Option<EnterpriseFeature>);
+struct Stub(&'static str);
 
 impl SignInModeFactory for Stub {
     fn name(&self) -> ModeName {
         ModeName(self.0)
-    }
-
-    fn feature(&self) -> Option<EnterpriseFeature> {
-        self.1.clone()
     }
 
     fn build(
@@ -38,15 +32,16 @@ fn settings(raw: &str) -> (ModeSettings, ModeEnvironment) {
 /// registered under its name.
 #[test]
 fn a_later_mode_replaces_one_of_the_same_name() {
-    let feature = EnterpriseFeature::new(EnterpriseFeatureId::new("later"), "Later");
+    let later: Arc<dyn SignInModeFactory> = Arc::new(Stub("test"));
     let modes = SignInModes::default()
-        .with(Arc::new(Stub("test", None)))
-        .with(Arc::new(Stub("other", None)))
-        .with(Arc::new(Stub("test", Some(feature.clone()))));
+        .with(Arc::new(Stub("test")))
+        .with(Arc::new(Stub("other")))
+        .with(Arc::clone(&later));
     assert_eq!(modes.names().collect::<Vec<_>>(), ["other", "test"]);
-    assert_eq!(
-        modes.get("test").and_then(|mode| mode.feature()),
-        Some(feature)
+    assert!(
+        modes
+            .get("test")
+            .is_some_and(|mode| Arc::ptr_eq(mode, &later))
     );
     assert!(modes.get("missing").is_none());
 }

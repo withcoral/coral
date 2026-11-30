@@ -17,7 +17,6 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use coral_db::{Clock, UnixNanos};
-use coral_edition::{EnterpriseFeature, EnterpriseFeatureId};
 use serde::Deserialize;
 use url::Url;
 
@@ -33,34 +32,8 @@ pub const BODY_LIMIT: usize = 1024;
 /// The media type of the test mode's document `about`.
 pub const ABOUT_MEDIA_TYPE: &str = "text/plain; charset=utf-8";
 
-/// The Enterprise Feature that [`EnterpriseTestModeFactory`]'s mode is.
-pub const TEST_FEATURE: EnterpriseFeature =
-    EnterpriseFeature::new(EnterpriseFeatureId::new("test-sign-in"), "Test sign-in");
-
 /// Builds the test mode, named `test`, a mode of every Edition.
 pub struct TestModeFactory;
-
-/// Builds the test mode, named `test`, as the Enterprise Feature
-/// [`TEST_FEATURE`]. Its mode does not check the Edition.
-pub struct EnterpriseTestModeFactory;
-
-impl SignInModeFactory for EnterpriseTestModeFactory {
-    fn name(&self) -> ModeName {
-        TestModeFactory.name()
-    }
-
-    fn feature(&self) -> Option<EnterpriseFeature> {
-        Some(TEST_FEATURE)
-    }
-
-    fn build(
-        &self,
-        settings: &ModeSettings,
-        environment: &ModeEnvironment,
-    ) -> Result<Arc<dyn SignInMode>, SettingError> {
-        TestModeFactory.build(settings, environment)
-    }
-}
 
 /// The test mode of `settings`, a TOML table, for a Coral at
 /// `https://coral.example.test/`.
@@ -108,10 +81,6 @@ struct TestMode {
 impl SignInModeFactory for TestModeFactory {
     fn name(&self) -> ModeName {
         ModeName("test")
-    }
-
-    fn feature(&self) -> Option<EnterpriseFeature> {
-        None
     }
 
     fn build(

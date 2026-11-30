@@ -17,6 +17,11 @@
 //! an operator must know ([`SignInMode::started`]). Core does the rest: the
 //! sign-in cookie, the User, the code and the tokens.
 //!
+//! Core does not know the Edition. A mode that is an Enterprise Feature
+//! checks it itself, at each use, and never keeps the answer: while the
+//! Edition is Community, the mode refuses each sign-in and warns in
+//! [`SignInMode::started`].
+//!
 //! No error here repeats a configured value, since an operator can paste a
 //! secret under the wrong key.
 
@@ -25,7 +30,6 @@ use std::fmt;
 use std::sync::Arc;
 
 use coral_db::{Clock, UnixNanos};
-use coral_edition::EnterpriseFeature;
 use serde::de::DeserializeOwned;
 use url::Url;
 
@@ -247,12 +251,6 @@ impl ModeEnvironment {
 pub trait SignInModeFactory: Send + Sync {
     /// The name this factory builds a mode for.
     fn name(&self) -> ModeName;
-
-    /// The Enterprise Feature that the mode is, or `None` for a mode of
-    /// every Edition. While the Edition is Community, core logs one warning
-    /// when the server starts, and the mode refuses each sign-in itself: it
-    /// checks the Edition at each use and never keeps the answer.
-    fn feature(&self) -> Option<EnterpriseFeature>;
 
     /// Checks `settings` and builds the mode. Sends nothing.
     ///

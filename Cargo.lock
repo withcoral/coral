@@ -1773,7 +1773,6 @@ dependencies = [
  "async-trait",
  "chrono",
  "coral-db",
- "coral-edition",
  "serde",
  "serde_path_to_error",
  "thiserror",

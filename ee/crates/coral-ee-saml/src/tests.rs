@@ -411,8 +411,6 @@ fn serves_the_metadata_document() {
 /// `started` returns nothing to stop it with.
 #[test]
 fn warns_at_start_by_last_day() {
-    use tracing_subscriber::layer::SubscriberExt as _;
-
     const FIRST_PAST: &str = "the first SAML signing certificate in auth.provider.certificates \
                               is past its last day, so each response it signs is refused";
     const FIRST_ENDING: &str =
@@ -457,26 +455,52 @@ fn warns_at_start_by_last_day() {
             vec![FIRST_ENDING, SECOND_PAST],
         ),
     ] {
-        let clock = ManualClock::starting_at(now);
         let mode = build(&settings_toml(&certificates, ""), enterprise()).expect("the mode");
-        let exported = coral_telemetry::testing::ExportCapture::default();
-        {
-            let _subscriber = tracing::subscriber::set_default(
-                tracing_subscriber::registry().with(exported.log_layer()),
-            );
-            mode.started(clock.now());
-        }
-        let records = exported.log_records();
-        assert_eq!(records.len(), warnings.len(), "{now:?}: {records:?}");
-        for warning in warnings {
-            assert_eq!(
-                records
-                    .iter()
-                    .filter(|record| record.contains(warning) && record.contains("Warn"))
-                    .count(),
-                1,
-                "{now:?}: {warning}: {records:?}"
-            );
-        }
+        assert_warns(mode.as_ref(), now, &warnings);
+    }
+}
+
+/// While the Edition is Community, the mode warns once at startup that each
+/// sign-in is refused; with a License it does not.
+#[test]
+fn warns_at_start_while_community() {
+    const NEEDS_ENTERPRISE: &str =
+        "SAML sign-in needs the Enterprise Edition, so each sign-in is refused";
+    for (edition, warnings) in [
+        (Edition::Community, vec![NEEDS_ENTERPRISE]),
+        (Edition::Enterprise, vec![]),
+    ] {
+        let mode = build(
+            &settings_toml(&[certificate_ending(2030, 1, 1)], ""),
+            EditionCheck::new(Arc::new(edition)),
+        )
+        .expect("the mode");
+        assert_warns(mode.as_ref(), instant(), &warnings);
+    }
+}
+
+/// Asserts that `mode`, told at `now` that it started, exports exactly one
+/// warning for each of `warnings` and nothing else.
+fn assert_warns(mode: &dyn SignInMode, now: UnixNanos, warnings: &[&str]) {
+    use tracing_subscriber::layer::SubscriberExt as _;
+
+    let exported = coral_telemetry::testing::ExportCapture::default();
+    {
+        let _subscriber = tracing::subscriber::set_default(
+            tracing_subscriber::registry().with(exported.log_layer()),
+        );
+        mode.started(now);
+    }
+    let records = exported.log_records();
+    assert_eq!(records.len(), warnings.len(), "{now:?}: {records:?}");
+    for warning in warnings {
+        assert_eq!(
+            records
+                .iter()
+                .filter(|record| record.contains(warning) && record.contains("Warn"))
+                .count(),
+            1,
+            "{now:?}: {warning}: {records:?}"
+        );
     }
 }

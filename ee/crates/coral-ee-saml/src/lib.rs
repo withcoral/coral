@@ -15,7 +15,8 @@
 //! HTTP-Redirect binding, with no `RelayState`, whose ID is `_` and the
 //! sign-in's random value. Coral's metadata document answers a GET at
 //! `/auth/saml/metadata`, its entity ID, with no sign-in. At startup the
-//! mode warns of a certificate past its last day or ending within 30 days.
+//! mode warns while the Edition is Community, and of a certificate past its
+//! last day or ending within 30 days.
 
 use std::sync::Arc;
 
@@ -37,7 +38,9 @@ mod xml;
 use request::RequestTarget;
 use settings::Settings;
 
-/// The Enterprise Feature that signs people in by SAML 2.0.
+/// The Enterprise Feature that signs people in by SAML 2.0, for a launching
+/// binary to register among its Enterprise Features. The mode asks the
+/// Edition itself and does not read this value.
 pub const SAML_SIGN_IN: EnterpriseFeature =
     EnterpriseFeature::new(EnterpriseFeatureId::new("saml-sign-in"), "SAML sign-in");
 
@@ -82,10 +85,6 @@ impl SamlModeFactory {
 impl SignInModeFactory for SamlModeFactory {
     fn name(&self) -> ModeName {
         NAME
-    }
-
-    fn feature(&self) -> Option<EnterpriseFeature> {
-        Some(SAML_SIGN_IN)
     }
 
     fn build(
@@ -146,7 +145,12 @@ impl SignInMode for SamlMode {
         vec![self.metadata.clone()]
     }
 
+    /// Warns, while the Edition is Community, that each sign-in is refused,
+    /// then of each certificate past its last day or ending soon.
     fn started(&self, now: UnixNanos) {
+        if !self.edition.is_enterprise() {
+            tracing::warn!("SAML sign-in needs the Enterprise Edition, so each sign-in is refused");
+        }
         certificate::warn_at_start(&self.settings.certificates, now);
     }
 
