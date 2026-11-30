@@ -14,8 +14,8 @@ where another deployment asks its identity provider (#3463).
 
 ## A single way to sign in at a time
 
-A deployment has one sign-in mode at a time. With an identity provider, Coral checks no Sign-in Credential, the sign-in
-page offers no choice, and no Organization Owner keeps a separate way in (#3464).
+A deployment has one sign-in mode at a time. With an identity provider, no Sign-in Credential signs anyone in, the
+sign-in page offers no choice, and no Organization Owner keeps a separate way in (#3464).
 
 A separate way in would serve two cases, and neither needs it. When the identity provider's settings are wrong, the
 operator corrects the config file and restarts Coral, which takes no sign-in. When the identity provider is down, a
@@ -41,8 +41,8 @@ Coral has no mail server, and Built-in Sign-in does not add one. Three rules fol
 The person types their email and their password. So, with Built-in Sign-in, an email belongs to at most one current
 member: a User whose Organization Membership is not removed, whether it is enabled or disabled. Coral refuses an invite
 or a change of email that would give two current members the same one. An Organization Owner writes the email and is the
-only one who changes it, and Coral treats it as verified. This departs from the User Profile as it was, in which an
-email was never unique and never found a User.
+only one who changes it. Coral does not check that the person holds it. This departs from the User Profile as it was, in
+which an email was never unique and never found a User.
 
 ## A password, and nothing else
 
@@ -54,24 +54,35 @@ password are fixed and have no setting. A team that needs more uses an identity 
 ## The authorization server takes the password
 
 Every sign-in already begins at the authorization server. It renders each page that takes a password: the sign-in, the
-page behind a Credential Link, the claim, and the change of a password. Reef never receives a password, and an MCP
-client's sign-in never passes through Reef. The authorization server keeps no session, so each sign-in of each client
-asks for the password (#3469).
+page behind a Credential Link, the claim, the change of a password, and the join after a move to an identity provider.
+Reef never receives a password, and an MCP client's sign-in never passes through Reef. The authorization server keeps no
+session, so each sign-in of each client asks for the password (#3469).
 
 ## The move to an identity provider keeps each User, and has no way back
 
 A deployment that starts with Built-in Sign-in can set an identity provider later. Each person then signs in through it.
-When that sign-in finds no User, Coral joins it to the one current member who has the same verified email and still
-holds a Sign-in Credential, and deletes the credential. The User ID does not change, so the person keeps their Workspace
+When that sign-in finds no User, Coral looks for the one current member who has the same email and has not joined yet.
+What joins them depends on what that User holds (#3468).
+
+- **A User who holds a Sign-in Credential** joins with the password. The authorization server asks the person for it,
+  once, and a correct password joins the sign-in to the User. The email only chooses which User Coral asks about, so
+  Coral does not ask whether the identity provider verified it.
+- **A User who holds none** has never signed in, and joins on the email alone. Such a User holds only what an Owner gave
+  to that email: the Organization Membership and Workspace Memberships. The identity provider must state that the email
+  is verified. A SAML sign-in carries no such statement, and its email counts. The operator can tell Coral to trust the
+  emails of an OIDC provider that sends none.
+
+Coral deletes the Sign-in Credential with the join. The User ID does not change, so the person keeps their Workspace
 Memberships, their Provider Accounts and their records. The join happens once for a User, and from then on only the
-identity provider's own identifier finds that User (#3468).
+identity provider's own identifier finds that User.
 
-This is the one moment at which an email from an identity provider finds a User, and only a person who has set a
-password joins by it.
+The page that asks for the password has no way past it. Nothing merges two Users, so a person who went on as a new User
+would lose the old one for good. A person who forgot the password asks an Organization Owner for a Credential Link, sets
+a new password, and joins. When the page names a User that is not the person's, an Organization Owner corrects that
+User's email. So after the move a Sign-in Credential only joins a User and never signs one in, and an Organization Owner
+can still make a Credential Link and change the email for a User who holds one and has not joined.
 
-A person the email does not find becomes a new User, as at any first sign-in, and nothing merges two Users. That
-includes a person who was invited and never accepted: an Organization Owner removes the User that the invite made. After
-the move, Coral checks no Sign-in Credential: one that remains only marks a User who has not joined yet.
+A person whose email finds no such User becomes a new User, as at any first sign-in.
 
 A deployment does not go back. Coral does not start with Built-in Sign-in while a User holds an identifier from an
 identity provider.
@@ -84,9 +95,12 @@ identity provider.
   change of host name loses every passkey. Nothing rules one out later.
 - **Recovery by the person**, with recovery codes or with email. Rejected: Coral cannot reach the person, and a code is
   a second credential to keep.
-- **At the move, the person types their old password once**, so that the person proves both identities in one browser.
-  It is the most common approach among the products surveyed (#3459). Rejected: it asks a step of every person, and the
-  Organization Owner already wrote each email. The join by email is limited instead.
+- **At the move, an equal email alone joins every User**, with no step for the person. Rejected for a User who holds a
+  Sign-in Credential: Coral does not check that a person holds the email that an Organization Owner wrote, and that
+  User has Provider Accounts and records. The person types the password once, which is also the most common approach
+  among the products surveyed (#3459).
+- **A way past the page that asks for the password**, for a person who forgot it. Rejected: the person would be a new
+  User, and nothing merges two Users.
 - **A way back to Built-in Sign-in.** Rejected: it would need a new password for every User and a second rule for
   joining them. When an identity provider is gone for good, the operator sets up another, and each person is a new User.
 - **Reef renders the pages that take a password.** Rejected: a password would be typed at two origins, and an MCP
@@ -104,4 +118,6 @@ identity provider.
 - A new password ends the User's Refresh Grants, so each client that the person connected signs in again. The Web
   Session in which the person changed it stays (#3467).
 - A person who uses Reef and an MCP client types the password once for each, and again when each Refresh Grant ends.
+- At a move to an identity provider, each person who set a password types it once more, at their first sign-in through
+  the identity provider. A person who forgot it waits for an Organization Owner.
 - An invite with the email of a removed User brings that User back, with the same User ID.

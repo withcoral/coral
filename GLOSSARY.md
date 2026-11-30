@@ -119,11 +119,13 @@ Conflicting emails do not merge Users or transfer access. Workspace Owners can s
 and Agent-creator views. Members can see their own profile and the names and emails of the designated Owners, but not
 the profiles or private work of other Members. Organization Owners can see the designated Owners of every Workspace.
 
-With Built-in Sign-in, an Organization Owner sets the email when they invite the person, and Coral treats it as
-verified. The email is what a person types to sign in, so no two Users whose Organization Membership is not removed hold
-the same one. The User sets their own name. When such a deployment moves to an identity provider, a verified email from
-the identity provider joins a person's first sign-in to their User, once. No other email from an identity provider finds
-a User.
+With Built-in Sign-in, an Organization Owner sets the email when they invite the person, and Coral does not check that
+the person holds it. The email is what a person types to sign in, so no two Users whose Organization Membership is not
+removed hold the same one. The User sets their own name.
+
+When a person first signs in through an identity provider, the email of that sign-in can find a User who has not joined
+yet. A User who never signed in joins on it. A User who holds a Sign-in Credential joins once the person types the
+password. An email never finds a User who holds an identifier from an identity provider.
 
 _Avoid_: Email as identity, authentication record, Organization-wide directory access through Workspace Membership
 
@@ -132,11 +134,12 @@ deployment has one way of signing in at a time, so one that uses Built-in Sign-i
 _Avoid_: local sign-in, local accounts
 
 **Sign-in Credential**: A password that Coral holds for one User and checks itself when the User signs in. Coral keeps a
-one-way hash of the password, never the password. Only Built-in Sign-in checks one, and a User there holds none or one.
-After a deployment moves to an identity provider, a Sign-in Credential that remains is never checked: it marks a User
-who has not joined yet. It is distinct from a Provider Account's credentials and from an Agent Registration's
-credential. It grants no authority: the Organization Membership and the Workspace Memberships do. Removing the
-Organization Membership deletes it, and User Disablement keeps it.
+one-way hash of the password, never the password. Only Built-in Sign-in signs a User in with one, and a User there holds
+none or one. After a deployment moves to an identity provider, a Sign-in Credential signs nobody in. The person types
+the password once more, to join their User to their first sign-in through the identity provider, and Coral then deletes
+it. It is distinct from a Provider Account's credentials and from an Agent Registration's credential. It grants no
+authority: the Organization Membership and the Workspace Memberships do. Removing the Organization Membership deletes
+it, and User Disablement keeps it.
 _Avoid_: local account, user account, login
 
 **Credential Link**: A link that lets one User set a Sign-in Credential, once. An Organization Owner makes it for a
