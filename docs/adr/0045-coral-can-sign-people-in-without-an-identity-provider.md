@@ -2,22 +2,24 @@
 status: accepted
 ---
 
-# A deployment with no identity provider signs people in with a password that Coral holds
+# Coral can sign people in without an identity provider
 
 A shared Coral server needed an OIDC identity provider before the first person could sign in. That is a large first
-step for a small team, and some teams have no identity provider at all. A deployment now signs people in one of two
-ways: through its identity provider, or by **Built-in Sign-in**, in which Coral holds a **Sign-in Credential** for each
-User and checks it itself. Built-in Sign-in is a sign-in mode that every build has, in every Edition, and a team can
-run with it for good. Coral is not its own identity provider: a User in such a deployment has no issuer and no
-subject, and a User is still one kind of thing, whatever it signs in with (#3463).
+step for a small team, and some teams have no identity provider at all. A deployment can now use **Built-in Sign-in**
+instead, in which Coral holds a **Sign-in Credential** for each User and checks it itself. Built-in Sign-in is a
+sign-in mode that every build has, in every Edition, and a team can run with it for good. Coral is not its own identity
+provider: a User in such a deployment has no issuer and no subject, and a User is still one kind of thing, whatever it
+signs in with (#3463).
 
-## One way to sign in
+## A single way to sign in at a time
 
-A deployment never has both. With an identity provider, no User holds a Sign-in Credential, the sign-in page offers no
-choice, and no Organization Owner keeps a separate way in (#3464). The identity provider's settings are in the config
-file, so the operator corrects a wrong value with no sign-in. While the identity provider is down, only new sign-ins
-stop. A second way in would be a second thing to protect and to explain, for a case that the config file already
-covers.
+A deployment has one sign-in mode at a time. With an identity provider, no User holds a Sign-in Credential, the sign-in
+page offers no choice, and no Organization Owner keeps a separate way in (#3464).
+
+A separate way in would serve two cases, and neither needs it. When the identity provider's settings are wrong, the
+operator corrects the config file and restarts Coral, which takes no sign-in. When the identity provider is down, a
+person who is signed in keeps working, because Coral renews their session without it. Only a person who signs in anew
+must wait for it.
 
 ## Coral sends no email
 
@@ -26,9 +28,9 @@ Coral has no mail server, and Built-in Sign-in does not add one. Three rules fol
 - **The first Organization Owner claims the deployment.** While the Organization has no Owner, Coral prints a claim link
   when it starts. The person who opens it sets their email, their name and a password, and is the first User and an
   Organization Owner. Coral stores nothing for the claim, and it never opens again once an Owner exists (#3462).
-- **An Organization Owner admits each other person.** The Owner writes the person's email, and Coral creates the User at
-  once, as a Member with no Sign-in Credential. So a User can exist before any sign-in. Coral gives the Owner a
-  **Credential Link**, which lets that one User set a password, once. The Owner hands it to the person (#3465).
+- **An Organization Owner admits every other person.** The Owner writes the person's email, and Coral creates the User
+  at once, as a Member with no Sign-in Credential. Coral gives the Owner a **Credential Link**, which lets that one User
+  set a password, once. The Owner hands it to the person (#3465).
 - **A person does not recover by themselves.** A person who lost their password asks an Organization Owner, who makes a
   new Credential Link. When no Organization Owner can sign in, the operator runs a command on the host that prints a
   Credential Link for one Owner. Access to the host and the database is already authority over the deployment (#3467).
@@ -70,8 +72,8 @@ identity provider.
 
 ## Considered options
 
-- **Built-in Sign-in beside an identity provider**, or a separate way in for one Organization Owner. Rejected: see "One
-  way to sign in".
+- **Built-in Sign-in beside an identity provider**, or a separate way in for one Organization Owner. Rejected: see "A
+  single way to sign in at a time".
 - **A passkey, or a passkey and a password.** Rejected for now: a first deployment often has no domain name, and a
   change of host name loses every passkey. Nothing rules one out later.
 - **Recovery by the person**, with recovery codes or with email. Rejected: Coral cannot reach the person, and a code is

@@ -124,7 +124,7 @@ sign-in to their User, once. That is the one case in which an email finds a User
 _Avoid_: Email as identity, authentication record, Organization-wide directory access through Workspace Membership
 
 **Built-in Sign-in**: The way of signing in in which Coral checks a Sign-in Credential itself, with no identity
-provider. A deployment signs people in through its identity provider or by Built-in Sign-in, never both.
+provider. A deployment has one way of signing in at a time, so one that uses Built-in Sign-in has no identity provider.
 _Avoid_: local sign-in, local accounts
 
 **Sign-in Credential**: A password that Coral holds for one User and checks itself when the User signs in. Only a
