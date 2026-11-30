@@ -150,6 +150,25 @@ async fn a_link_that_drops_logs_one_warning_and_one_line_when_it_is_back() {
     );
 }
 
+/// Catches: a Run Executor that retires while its link is down and keeps
+/// showing the free room it last reported.
+#[tokio::test]
+async fn a_run_executor_that_retires_while_its_link_is_down_shows_no_free_room() {
+    let metrics = coral_telemetry::testing::MetricCapture::default();
+    let _subscriber = tracing::subscriber::set_default(metrics.subscriber());
+    let free = || metrics.values("coral.run_executor.room.free");
+    let mut coral = ScriptedCoral::start([Answer::Welcome(PROTOCOL_LEVEL)]).await;
+    let (retire, task) = spawn_run_executor(&coral, 8, RunLimits::default(), None);
+    drop(coral.next_call().await);
+    assert_eq!(free(), [8.0], "Hello reports its room");
+    // The held stream fails, and each redial after the script is refused.
+    coral.release();
+    drop(coral.next_call().await);
+    drop(retire);
+    retired(task).await;
+    assert_eq!(free(), [0.0]);
+}
+
 #[test]
 fn the_backoff_doubles_to_five_seconds_skips_a_move_and_resets() {
     let mut backoff = Backoff::default();

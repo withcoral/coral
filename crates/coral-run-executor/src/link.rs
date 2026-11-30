@@ -156,10 +156,20 @@ pub async fn run(
         link.runs.order_to_retire();
         pending::<std::convert::Infallible>().await
     };
+    // A Run Executor that retires has no room, though its link is down and
+    // reports nothing: every later report is none too.
+    let no_room = async {
+        let mut holding = link.runs.holding.subscribe();
+        if holding.wait_for(|holding| holding.retiring).await.is_ok() {
+            link.room.reported(0);
+        }
+        pending::<std::convert::Infallible>().await
+    };
     tokio::select! {
         held = link.hold() => held,
         result = health => result.map_err(RunError::Health),
         never = retire => match never {},
+        never = no_room => match never {},
     }
 }
 
@@ -507,7 +517,7 @@ impl Link {
         }
         tracing::warn!(
             error.type = safe::kind(failure),
-            "the link to Coral is down; redialing with back-off"
+            "the link to Coral is down"
         );
     }
 
