@@ -34,7 +34,6 @@ import { RecordLabel, recordIcon, rowDuration, rowLabel, rowStatus } from './rec
 import { RecordTooltip } from './record-tooltip'
 import {
   agentPauses,
-  compressedTime,
   overview,
   pendingWaitReason,
   recordFailed,
@@ -208,10 +207,7 @@ function recordRow({ record, parents, context, selected, mark, active, bands }: 
     active,
     status: rowStatus(row),
     tooltip: <RecordTooltip row={row} parents={parents} />,
-    tooltipAnchor:
-      row.kind === 'task'
-        ? ':scope > [role=cell]:nth-child(3)'
-        : ':scope > [role=cell]:first-child',
+    tooltipAnchor: '[data-record-tooltip-anchor]',
     onClick: (event: MouseEvent<HTMLDivElement>) => {
       if (event.defaultPrevented || window.getSelection()?.toString()) return
       if ((event.target as HTMLElement).closest('a,button,input,select')) return
@@ -279,7 +275,8 @@ const RecordCells = memo(function RecordCells({
   const failed = recordFailed(row)
   return (
     <>
-      <Table.Cell>
+      <Table.Cell className={styles.nameCell}>
+        <span className={styles.tooltipAnchor} data-record-tooltip-anchor="" aria-hidden />
         <Table.Record
           depth={record.depth}
           // The table is one Tab stop; its keys reach the records.
@@ -492,15 +489,7 @@ function GapRow({
 function RangeLabel({ controller }: { controller: Timeline.TimelineController }) {
   const { scale, view } = Timeline.useTimelineView(controller)
   const [from, to] = [scale.toTime(view.from), scale.toTime(view.to)]
-  const folds = Timeline.foldsIn(scale, view)
-  const hidden = compressedTime(folds, from, to)
-  return (
-    <Typography.BodySmall className={styles.range}>
-      {rangeText(from, to)}
-      {folds.length > 0 &&
-        ` · ${folds.length === 1 ? '1 gap' : `${folds.length} gaps`} compressed (${preciseDuration(hidden)})`}
-    </Typography.BodySmall>
-  )
+  return <Typography.BodySmall className={styles.range}>{rangeText(from, to)}</Typography.BodySmall>
 }
 
 /** "14:00:01.200 – 14:00:09.800 UTC · 8.60s". */

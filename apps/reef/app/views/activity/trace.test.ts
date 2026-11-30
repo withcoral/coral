@@ -13,7 +13,6 @@ import {
 import type { ActivityRow } from './types'
 import {
   agentPauses,
-  compressedTime,
   enclosingRecords,
   isOngoing,
   overview,
@@ -729,19 +728,4 @@ describe('the overview', () => {
     // An axis that draws the same calls far apart keeps each one.
     expect(overview(rows, 10_000, 60, (time) => time * 10).spans).toHaveLength(80)
   })
-})
-
-// Catches: a range label that says more time is compressed than the range it states holds,
-// because it counts the whole of a gap that the view only cuts.
-it('counts only the part of a compressed gap that the shown range holds', () => {
-  const hour = 3_600_000
-  const folds = [
-    { from: 1_000, to: 1_000 + hour },
-    { from: 2 * hour, to: 3 * hour },
-  ]
-  // The view starts half way through the first gap and ends before the second.
-  expect(compressedTime(folds, 1_000 + hour / 2, 1_000 + hour + 50_000)).toBe(hour / 2)
-  // Both gaps whole.
-  expect(compressedTime(folds, 0, 4 * hour)).toBe(2 * hour)
-  expect(compressedTime(folds, 0, 500)).toBe(0)
 })

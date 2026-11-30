@@ -215,6 +215,10 @@ export const RowSummaries: Story = {
     const table = await records(canvasElement)
     const row = table.querySelector<HTMLElement>('[data-record-key$="/invocations/list"]')!
     const body = within(canvasElement.ownerDocument.body)
+    const nameMidpoint = (record: HTMLElement) => {
+      const name = within(record).getAllByRole('cell')[0]!.getBoundingClientRect()
+      return name.left + name.width / 2
+    }
     for (const cell of within(row).getAllByRole('cell')) {
       await hover(cell)
       const tooltip = await body.findByRole('tooltip')
@@ -227,12 +231,7 @@ export const RowSummaries: Story = {
       await expect(tooltip).not.toHaveTextContent('Admitted')
       await expect(tooltip.querySelector('dl')).toHaveStyle({ display: 'grid' })
       await waitFor(() =>
-        expect(
-          Math.abs(
-            tooltip.getBoundingClientRect().left -
-              within(row).getAllByRole('cell')[0]!.getBoundingClientRect().left,
-          ),
-        ).toBeLessThan(16),
+        expect(Math.abs(tooltip.getBoundingClientRect().left - nameMidpoint(row))).toBeLessThan(16),
       )
       await expect(row.querySelector('[title]:not([title=""])')).toBeNull()
       await unhover(cell)
@@ -242,6 +241,11 @@ export const RowSummaries: Story = {
     const heading = table.querySelector<HTMLElement>('[data-record-key$="/runs/short"]')!
     await hover(within(heading).getAllByRole('cell')[2]!)
     await expect(await body.findByRole('tooltip')).toHaveTextContent('Run short')
+    await waitFor(() =>
+      expect(
+        Math.abs(body.getByRole('tooltip').getBoundingClientRect().left - nameMidpoint(heading)),
+      ).toBeLessThan(16),
+    )
     await unhover(heading)
     await waitFor(() => expect(body.queryByRole('tooltip')).not.toBeInTheDocument())
     const roots = within(canvasElement).getByRole('table', { name: 'Tasks and runs' })
@@ -345,7 +349,7 @@ export const LongWithGaps: Story = {
     expect(
       canvas.queryByText('Call time compresses long gaps between records.', { exact: true }),
     ).not.toBeInTheDocument()
-    await expect(range(canvasElement)).toHaveTextContent(/gaps compressed/)
+    await expect(range(canvasElement)).not.toHaveTextContent(/gaps? compressed/)
     // The compressed axis still states the true range.
     await expect(range(canvasElement)).toHaveTextContent('14:00:00.000 – 14:25:00.000 UTC')
     // No search or describe outside a Run took time, so its part does not show.

@@ -319,16 +319,6 @@ export function agentPauses(rows: readonly WaterfallRow[]): Map<string, Interval
   return pauses
 }
 
-/**
- * How much of the time from `from` to `to` the `folds` compress. A fold that the range
- * only cuts counts for the part inside it, so the sum never exceeds the range.
- */
-export const compressedTime = (folds: readonly Interval[], from: number, to: number) =>
-  folds.reduce(
-    (sum, fold) => sum + Math.max(0, Math.min(fold.to, to) - Math.max(fold.from, from)),
-    0,
-  )
-
 /** A stretch of one lane of the overview in which records of one kind worked. */
 export interface OverviewSpan {
   lane: number

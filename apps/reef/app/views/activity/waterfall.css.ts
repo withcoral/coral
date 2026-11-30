@@ -26,6 +26,14 @@ export const toolbar = style({
 })
 export const zoom = style({ display: 'inline-flex', alignItems: 'center', gap: 2 })
 export const range = style({ marginInlineStart: 'auto', minWidth: 0, textAlign: 'end' })
+export const nameCell = style({ position: 'relative' })
+export const tooltipAnchor = style({
+  position: 'absolute',
+  insetBlock: 0,
+  left: '50%',
+  width: 0,
+  pointerEvents: 'none',
+})
 /**
  * The time breakdown is as tall as what it says, so the controls sit right under it. Its
  * parts and notes keep their places while values load or a note goes, so the table under
