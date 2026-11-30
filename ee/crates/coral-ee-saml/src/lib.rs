@@ -40,6 +40,11 @@ use coral_sign_in::{
 };
 use url::Url;
 
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the check of the signature calls it")
+)]
+mod canonical;
 mod certificate;
 mod metadata;
 mod request;
