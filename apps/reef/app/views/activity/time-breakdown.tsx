@@ -30,7 +30,7 @@ const timeParts = [
 
 /** What the Agent model part can and cannot say, from the info control beside its name. */
 const agentModelLimits =
-  'This is the time that no recorded activity covers. It is not a direct measurement of the model. It can also include time that Coral did not record, such as client work, network delay or idle time.'
+  'This is time with no recorded activity. It is not a direct measurement of the model. It can include client work, network delay or idle time.'
 type TimePart = (typeof timeParts)[number]
 
 /**

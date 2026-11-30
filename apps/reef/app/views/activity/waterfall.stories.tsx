@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
-import { createRoutesStub } from 'react-router'
+import { createRoutesStub, useLocation } from 'react-router'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { expect, fn, userEvent, waitFor, within } from 'storybook/test'
 import {
@@ -14,6 +14,7 @@ import {
 import type { ActivityTraceReader } from '@/lib/activity-trace-reader'
 import { coral } from '@/lib/activity-trace.test-support'
 import { PageLayout } from '@/wax/components/page-layout'
+import { visuallyHidden } from '@/wax/components/visually-hidden.css'
 import { trail } from '@/views/management/layout'
 import { click, hover, press, resizeViewport, unhover } from '@/wax/storybook/browser'
 import { Activity } from './activity'
@@ -191,6 +192,17 @@ export const ShortTask: Story = {
 /** Every part of a record's row opens one summary, including a pinned group heading. */
 export const RowSummaries: Story = {
   args: { page: tracePage(task, shortChildren()) },
+  render: function Render(args) {
+    const { search } = useLocation()
+    return (
+      <>
+        <Activity {...args} />
+        <output className={visuallyHidden} aria-label="Selected record route">
+          {new URLSearchParams(search).get('record')}
+        </output>
+      </>
+    )
+  },
   decorators: [
     (Story) => (
       <ProviderMarksContext value={[{ callRoot: 'coral.providers.linear', displayName: 'Linear' }]}>
@@ -208,11 +220,20 @@ export const RowSummaries: Story = {
       const tooltip = await body.findByRole('tooltip')
       await expect(tooltip).toHaveTextContent('listIssues')
       await expect(tooltip).toHaveTextContent('Run short')
-      await expect(tooltip).toHaveTextContent(task.intent)
+      await expect(tooltip).not.toHaveTextContent(task.intent)
       await expect(tooltip).toHaveTextContent('completed')
       await expect(tooltip).toHaveTextContent('−3.2 kB')
-      await expect(tooltip).toHaveTextContent('14:00:02.300 UTC')
+      await expect(tooltip).toHaveTextContent('2.5s')
+      await expect(tooltip).not.toHaveTextContent('Admitted')
       await expect(tooltip.querySelector('dl')).toHaveStyle({ display: 'grid' })
+      await waitFor(() =>
+        expect(
+          Math.abs(
+            tooltip.getBoundingClientRect().left -
+              within(row).getAllByRole('cell')[0]!.getBoundingClientRect().left,
+          ),
+        ).toBeLessThan(16),
+      )
       await expect(row.querySelector('[title]:not([title=""])')).toBeNull()
       await unhover(cell)
       await waitFor(() => expect(body.queryByRole('tooltip')).not.toBeInTheDocument())
@@ -227,18 +248,58 @@ export const RowSummaries: Story = {
     const taskRow = roots.querySelector<HTMLElement>('[data-record-key]')!
     await hover(within(taskRow).getAllByRole('cell')[0]!)
     await expect(await body.findByRole('tooltip')).toHaveTextContent(task.intent)
-    await expect(body.getByRole('tooltip')).toHaveTextContent('14:00:00.000 UTC')
+    await expect(body.getByRole('tooltip')).toHaveTextContent(
+      '2026-09-18 · 14:00:00 – 14:01:00 UTC',
+    )
+    await waitFor(() =>
+      expect(
+        Math.abs(
+          body.getByRole('tooltip').getBoundingClientRect().left -
+            within(taskRow).getAllByRole('cell')[2]!.getBoundingClientRect().left,
+        ),
+      ).toBeLessThan(16),
+    )
     await unhover(taskRow)
     await waitFor(() => expect(body.queryByRole('tooltip')).not.toBeInTheDocument())
     // Opening a summary does not add a Tab stop or intercept a row's existing action.
     expect(row.tabIndex).toBe(-1)
     await click(within(row).getAllByRole('cell')[2]!)
+    // This static fixture does not reload selected evidence; observe its actual route instead.
     await waitFor(() =>
-      expect(canvasElement.querySelector('[data-record-key$="/invocations/list"]')).toHaveAttribute(
-        'aria-selected',
-        'true',
-      ),
+      expect(
+        within(canvasElement).getByRole('status', { name: 'Selected record route' }),
+      ).toHaveTextContent(row.dataset.recordKey!),
     )
+  },
+}
+
+/** All four arrows keep the waterfall's existing table-owned keyboard cursor. */
+export const KeyboardRowNavigation: Story = {
+  ...RowSummaries,
+  parameters: { chromatic: { disableSnapshot: true } },
+  play: async ({ canvasElement }) => {
+    if (!(await resizeViewport(1440, 900))) return
+    const table = await records(canvasElement)
+    const first = table.querySelector<HTMLElement>('[data-record-key$="/interactions/search"]')!
+    const run = table.querySelector<HTMLElement>('[data-record-key$="/runs/short"]')!
+    const cursorOn = async (row: HTMLElement) => {
+      await waitFor(() => expect(row).toHaveAttribute('data-active', 'true'))
+      await expect(table).toHaveFocus()
+    }
+    table.focus()
+    await press('{ArrowDown}')
+    await cursorOn(first)
+    // A row is programmatically focusable for its summary. A key still returns
+    // ownership to the table, including after a hot update of the old focus code.
+    first.focus({ preventScroll: true })
+    await press('{ArrowRight}')
+    await cursorOn(run)
+    await press('{ArrowLeft}')
+    await cursorOn(first)
+    await press('{ArrowDown}')
+    await cursorOn(run)
+    await press('{ArrowUp}')
+    await cursorOn(first)
   },
 }
 
@@ -277,6 +338,13 @@ export const LongWithGaps: Story = {
     const folds = () => canvasElement.querySelectorAll('[data-timeline-fold]')
     await expect(canvas.getByRole('radio', { name: 'Call time' })).toBeChecked()
     await waitFor(() => expect(folds().length).toBeGreaterThan(0))
+    const minimap = canvas.getByRole('slider', { name: 'Visible time range' }).parentElement!
+    const header = canvas.getByRole('columnheader', { name: 'Timeline' })
+    expect(within(minimap).getAllByRole('img', { name: /compressed$/ }).length).toBeGreaterThan(0)
+    expect(within(header).getAllByRole('img', { name: /compressed$/ }).length).toBeGreaterThan(0)
+    expect(
+      canvas.queryByText('Call time compresses long gaps between records.', { exact: true }),
+    ).not.toBeInTheDocument()
     await expect(range(canvasElement)).toHaveTextContent(/gaps compressed/)
     // The compressed axis still states the true range.
     await expect(range(canvasElement)).toHaveTextContent('14:00:00.000 – 14:25:00.000 UTC')
@@ -571,7 +639,7 @@ function Reading({
   const prefer = useCallback(
     (wanted: TracePreference[]) => {
       asked(wanted)
-      if (!automatic) setTimeout(() => read(wanted), 20)
+      if (!automatic) queueMicrotask(() => read(wanted))
     },
     [automatic, read],
   )
@@ -627,7 +695,9 @@ export const LoadsBesideTheReader: Story = {
     table.scrollTop = table.scrollHeight
     await waitFor(() => expect(asked).toHaveBeenLastCalledWith([{ parent: longRun.name, at: 700 }]))
     await waitFor(() =>
-      expect(within(canvasElement).getByText(/Loading records… 30[01] of 1,00[01]/)).toBeVisible(),
+      expect(
+        within(canvasElement).getByText(/Loading records… 30[01] of 1,00[01]/),
+      ).toBeInTheDocument(),
     )
   },
 }
@@ -655,7 +725,9 @@ export const SelectedRecordArrives: Story = {
     readNext()
     readNext()
     await waitFor(() =>
-      expect(within(canvasElement).getByText(/Loading records… 30[01] of 1,00[01]/)).toBeVisible(),
+      expect(
+        within(canvasElement).getByText(/Loading records… 30[01] of 1,00[01]/),
+      ).toBeInTheDocument(),
     )
     expect(longRow(table, 650)).toBeFalsy()
     expect(Math.abs(first() - before)).toBeLessThanOrEqual(1)
@@ -730,7 +802,7 @@ export const BreakdownKeepsItsRoom: Story = {
     const loading = rows()
     for (let read = 0; read < 5 && busy(canvasElement); read++) {
       readNext()
-      await new Promise((resolve) => setTimeout(resolve, 50))
+      await new Promise(requestAnimationFrame)
     }
     await waitFor(() => expect(busy(canvasElement)).toBe(false))
     await expect(timeParts(canvasElement)).toContain('Search and describe')
@@ -915,7 +987,7 @@ export const AgentModelInfo: Story = {
     await press('{Enter}')
     await waitFor(() => expect(explanation()).toBeVisible())
     await expect(explanation()).toHaveTextContent(
-      'It is not a direct measurement of the model. It can also include time that Coral did not record',
+      'It is not a direct measurement of the model. It can include client work, network delay or idle time.',
     )
     await press('{Escape}')
     await waitFor(() => expect(explanation()).toBeNull())

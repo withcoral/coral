@@ -1,6 +1,7 @@
 /** @vitest-environment happy-dom */
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { createRef } from 'react'
 import { createRoutesStub } from 'react-router'
 import { describe, expect, it, vi } from 'vitest'
 
@@ -55,6 +56,40 @@ describe('Table Row with a link', () => {
     expect(onButton).toHaveBeenCalledOnce()
     expect(screen.queryByRole('heading', { name: 'Detail' })).not.toBeInTheDocument()
   })
+})
+
+describe('Table Row tooltip refs', () => {
+  it.each(['callback', 'object'] as const)(
+    'preserves a %s measurement ref when adding an anchor and tooltip',
+    (kind) => {
+      const callback = vi.fn()
+      const object = createRef<HTMLDivElement>()
+      const ref = kind === 'callback' ? callback : object
+      const { rerender, unmount } = render(
+        <Row ref={ref} tooltip="Summary" tooltipAnchor="[data-anchor]" data-index={7}>
+          <Cell>
+            <span data-anchor>Measured record</span>
+          </Cell>
+        </Row>,
+      )
+      const row = screen.getByRole('row', { name: 'Measured record' })
+      const measured = () =>
+        kind === 'callback' ? callback.mock.calls.at(-1)?.[0] : object.current
+      expect(measured()).toBe(row)
+      expect(row).toHaveAttribute('data-index', '7')
+      rerender(
+        <Row ref={ref} tooltip="Updated summary" tooltipAnchor="[data-other-anchor]" data-index={8}>
+          <Cell>
+            <span data-other-anchor>Measured record</span>
+          </Cell>
+        </Row>,
+      )
+      expect(measured()).toBe(row)
+      expect(row).toHaveAttribute('data-index', '8')
+      unmount()
+      expect(measured()).toBeNull()
+    },
+  )
 })
 
 function CursorTable() {

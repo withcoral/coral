@@ -413,33 +413,31 @@ export const mark = styleVariants({
   ],
 })
 
-/** Compressed time in a track of its own: what the band hides, on a plate over the ticks. */
+/** One compressed gap, shared by the overview and visible axis. */
 export const fold = style({
   position: 'absolute',
   insetBlock: 0,
-  left,
-  width,
-  minWidth: 14,
+  transform: 'translateX(-50%)',
+  minWidth: 24,
   display: 'flex',
   alignItems: 'center',
   justifyContent: 'center',
-  containerType: 'inline-size',
+  gap: 3,
+  color: theme.content.tertiary,
+  selectors: {
+    '&::before, &::after': {
+      content: '""',
+      flex: '1 1 0',
+      minWidth: 2,
+      borderBlockStart: '2px dotted currentColor',
+    },
+  },
 })
-export const foldPlate = style({
+export const foldCenter = style({
   display: 'inline-flex',
-  alignItems: 'center',
-  gap: 2,
-  paddingInline: 3,
-  borderRadius: 4,
-  whiteSpace: 'nowrap',
-  color: theme.content.primary,
+  flexShrink: 0,
   backgroundColor: theme.surface.mainContent,
-  border: `1px solid ${theme.stroke.secondary}`,
-})
-/** The band's own text shows only where the band has room for it. */
-export const foldText = style({
-  display: 'none',
-  '@container': { '(min-width: 72px)': { display: 'inline' } },
+  borderRadius: '50%',
 })
 
 export const axis = style({

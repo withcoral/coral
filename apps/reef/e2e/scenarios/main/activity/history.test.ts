@@ -161,38 +161,40 @@ test('Activity keeps one hierarchy, exact retained evidence, and narrow-screen r
             'DUR',
             'CONTEXT',
           ])
-          // The newest goal's waterfall shows beside the list, on one time axis.
+          // The newest goal heads its waterfall beside the list, on one time axis.
           await page
-            .getByRole('table', { name: 'Activity records', exact: true })
-            .getByRole('link', { name: intent, exact: true })
+            .getByRole('region', { name: 'Task', exact: true })
+            .getByRole('heading', { name: intent, exact: true })
             .waitFor()
           await page.getByRole('radio', { name: 'Call time', exact: true }).waitFor()
           expect(await page.content()).not.toContain('historical-source-249')
           expect(await page.content()).not.toContain('replacement-source-249')
-          expect(await page.content()).not.toContain('No invoice export tool')
+          expect(
+            await page.getByRole('table', { name: 'Activity records', exact: true }).innerText(),
+          ).not.toContain('No invoice export tool')
           await page.goto(`/workspaces/${second}/activity`)
           await breadcrumb(page, 'Activity').waitFor()
           expect(await roots.getByRole('link', { name: intent, exact: true }).count()).toBe(1)
           expect(await page.content()).not.toContain('historical-source-249')
         },
       )
-      await step('Read completion feedback only in exact goal detail', async () => {
-        await page.goto(
-          `/workspaces/${first}/activity?record=${encodeURIComponent(`workspaces/${first}/tasks/${task}`)}`,
-        )
-        await page.getByText('No invoice export tool 🪸', { exact: true }).waitFor()
-        await page
-          .getByRole('dialog')
-          .locator('header')
-          .getByText('failure', { exact: true })
-          .waitFor()
-        expect(await page.content()).not.toContain('Must not replace feedback')
-        expect(
-          await page
-            .getByRole('table', { name: 'Activity records', includeHidden: true })
-            .innerText(),
-        ).not.toContain('No invoice export tool')
-      })
+      await step(
+        'Read completion feedback in the exact goal header, not the waterfall',
+        async () => {
+          await page.goto(
+            `/workspaces/${first}/activity?record=${encodeURIComponent(`workspaces/${first}/tasks/${task}`)}`,
+          )
+          const taskHeader = page.getByRole('region', { name: 'Task', exact: true })
+          await taskHeader.getByText('No invoice export tool 🪸', { exact: true }).waitFor()
+          await taskHeader.locator('header').getByText('failure', { exact: true }).waitFor()
+          expect(await page.content()).not.toContain('Must not replace feedback')
+          expect(
+            await page
+              .getByRole('table', { name: 'Activity records', includeHidden: true })
+              .innerText(),
+          ).not.toContain('No invoice export tool')
+        },
+      )
       await step('Inspect the recorded description instead of today’s private tool', async () => {
         await page.goto(
           `/workspaces/${first}/activity?${new URLSearchParams({ expand: `workspaces/${first}/tasks/${task}` })}`,
@@ -410,9 +412,21 @@ test('Activity keeps one hierarchy, exact retained evidence, and narrow-screen r
           })
         const table = page.getByRole('table', { name: 'Activity records', exact: true })
         // The Run returns only the failure code, so its context is that code's JSON: on the
-        // Task and the Run, and on no row of its own.
+        // Task in the root list and its header, and the Run, and on no row of its own.
         const added = `${JSON.stringify('tool_disabled').length} B added`
-        expect(await table.getByLabel(added, { exact: true }).count()).toBe(2)
+        expect(
+          await page
+            .getByRole('table', { name: 'Tasks and runs', exact: true })
+            .getByLabel(added, { exact: true })
+            .count(),
+        ).toBe(1)
+        expect(
+          await page
+            .getByRole('region', { name: 'Task', exact: true })
+            .getByLabel(added, { exact: true })
+            .count(),
+        ).toBe(1)
+        expect(await table.getByLabel(added, { exact: true }).count()).toBe(1)
         expect(await table.getByLabel('No net context change', { exact: true }).count()).toBe(1)
         await toolLink.click()
         // The one scalar argument shows under its own field, with its exact JSON spelling.

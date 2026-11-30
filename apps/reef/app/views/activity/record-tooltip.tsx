@@ -1,4 +1,5 @@
 import { useContext } from 'react'
+import * as DescriptionList from '@/wax/components/description-list'
 import { Icon } from '@/wax/components/icon'
 import { Typography } from '@/wax/components/typography'
 import { ProviderMarksContext } from './call-tool'
@@ -115,22 +116,20 @@ export function RecordTooltip({
           <Name row={parent} />
         </div>
       )}
-      <dl className={styles.grid}>
-        <dt>Context impact</dt>
-        <dd>
-          {row.contextImpactBytes !== undefined ? (
-            <>
-              <ContextImpact bytes={row.contextImpactBytes} partial={partial} showTitle={false} />
-              {partial && <span className={styles.secondary}> so far</span>}
-            </>
-          ) : (
-            'Unavailable'
-          )}
-        </dd>
-        {row.kind !== 'output' && (
-          <>
-            <dt>Duration</dt>
-            <dd>
+      <div className={styles.grid}>
+        <DescriptionList.List density="dense">
+          <DescriptionList.Row label="Context impact">
+            {row.contextImpactBytes !== undefined ? (
+              <>
+                <ContextImpact bytes={row.contextImpactBytes} partial={partial} showTitle={false} />
+                {partial && <span className={styles.secondary}> so far</span>}
+              </>
+            ) : (
+              'Unavailable'
+            )}
+          </DescriptionList.Row>
+          {row.kind !== 'output' && (
+            <DescriptionList.Row label="Duration">
               {ongoing ? (
                 nanos !== undefined ? (
                   <ElapsedDuration milliseconds={Number(nanos) / 1_000_000} running />
@@ -145,50 +144,41 @@ export function RecordTooltip({
               {ongoing && nanos !== undefined && (
                 <span className={styles.secondary}> · in progress</span>
               )}
-            </dd>
-          </>
-        )}
-        {row.kind === 'invocation' && (waiting || BigInt(row.waitingNanos) > 0n) && (
-          <>
-            <dt>Waiting</dt>
-            <dd>
+            </DescriptionList.Row>
+          )}
+          {row.kind === 'invocation' && (waiting || BigInt(row.waitingNanos) > 0n) && (
+            <DescriptionList.Row label="Waiting">
               <ElapsedDuration
                 milliseconds={Number(row.waitingNanos) / 1_000_000}
                 running={waiting}
               />
-            </dd>
-          </>
-        )}
-        {row.kind === 'output' && (
-          <>
-            <dt>Occurred</dt>
-            <dd>
+            </DescriptionList.Row>
+          )}
+          {row.kind === 'output' && (
+            <DescriptionList.Row label="Occurred">
               <Timestamp value={row.startedAt} />
-            </dd>
-          </>
-        )}
-        {row.kind === 'task' && (
-          <>
-            <dt>When</dt>
-            <dd>
+            </DescriptionList.Row>
+          )}
+          {row.kind === 'task' && (
+            <DescriptionList.Row label="When">
               <Timestamp value={row.startedAt} compact />
-              {' – '}
               {end ? (
-                <Timestamp
-                  value={end}
-                  compact
-                  omitDate={row.startedAt.slice(0, 10) === end.slice(0, 10)}
-                />
-              ) : ongoing ? (
-                'In progress'
+                <>
+                  {' – '}
+                  <Timestamp
+                    value={end}
+                    compact
+                    omitDate={row.startedAt.slice(0, 10) === end.slice(0, 10)}
+                  />
+                  {' UTC'}
+                </>
               ) : (
-                'No recorded end'
+                <> UTC · {ongoing ? 'In progress' : 'No recorded end'}</>
               )}
-              {' UTC'}
-            </dd>
-          </>
-        )}
-      </dl>
+            </DescriptionList.Row>
+          )}
+        </DescriptionList.List>
+      </div>
     </div>
   )
 }

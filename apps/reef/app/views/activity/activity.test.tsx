@@ -1,5 +1,5 @@
 /** @vitest-environment happy-dom */
-import { act, screen, within } from '@testing-library/react'
+import { act, fireEvent, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { markupRoute, renderLivePage, renderRoute } from '@/test-support/route'
@@ -104,7 +104,8 @@ it.each<[string, ActivityRow, string]>([
 ])('marks %s with its exact accessible state', (_name, row, label) => {
   const markup = render(row)
   expect(markup).toContain(`aria-description="${label}"`)
-  expect(markup).toContain(`title="${label}"`)
+  expect(markup).not.toContain(`title="${label}"`)
+  expect(markup).toContain('aria-describedby=')
   expect(markup).not.toContain('>STATE<')
 })
 
@@ -638,6 +639,33 @@ it('shows a selected record alone when Coral returns no top-level record for it'
 
 const reader = (store: ActivityTraceStore) => ({ store, retry: vi.fn(), prefer: vi.fn() })
 
+// Catches: the click after selecting ordinary waterfall text also opening its detail.
+it('keeps a text selection in the waterfall without opening the record', async () => {
+  const page = activityPage({
+    rows: [goal],
+    expanded: [goal.name, run.name],
+    branches: {
+      [goal.name]: { rows: [run], total: '1', next: '', unavailable: false },
+      [run.name]: { rows: [invocation], total: '1', next: '', unavailable: false },
+    },
+  })
+  const { router } = renderRoute(
+    <Activity page={page} trace={reader(absorbPage(openTrace(goal.name), page))} />,
+    { entry: '/activity' },
+  )
+  const row = within(records()).getByRole('row', { name: /listIssues/ })
+  const durationCell = within(row).getAllByRole('cell')[2]!
+  const selection = window.getSelection()!
+  onTestFinished(() => selection.removeAllRanges())
+  selection.selectAllChildren(durationCell)
+  expect(selection.toString()).not.toBe('')
+  await act(async () => fireEvent.click(durationCell))
+  expect(router.state.location.search).toBe('')
+  selection.removeAllRanges()
+  await act(async () => fireEvent.click(durationCell))
+  expect(new URLSearchParams(router.state.location.search).get('record')).toBe(invocation.name)
+})
+
 // Catches: "unavailable" said of a history that only has not loaded yet, such as a record
 // whose Task is not on the list's page, or a value from a read that failed.
 it('says a history loads until Coral answers, and that it did not load when a read fails', async () => {
@@ -701,7 +729,9 @@ it('stops ↑ and ↓ at children that are not loaded and asks for the ones besi
   renderRoute(<Activity page={page} trace={trace} />, { entry: '/activity' })
   const cursor = () =>
     records().querySelector('[role=row][data-active]')?.getAttribute('data-record-key')
-  expect(within(records()).getByText('Loading 248 records…')).toBeVisible()
+  const gap = within(records()).getByText('Loading 248 records…')
+  expect(gap).toBeInTheDocument()
+  expect(within(gap.closest('[role="row"]') as HTMLElement).getAllByRole('cell')).toHaveLength(4)
   act(() => records().focus())
   // The Run under the Task's header, then the two calls before the gap.
   await user.keyboard('{ArrowDown}{ArrowDown}{ArrowDown}')

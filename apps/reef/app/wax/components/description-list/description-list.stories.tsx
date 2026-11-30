@@ -49,6 +49,27 @@ export const Compact: Story = {
     </DescriptionList.List>
   ),
 }
+/** Text-only summaries keep wrapping values top-aligned beside shared labels. */
+export const Dense: Story = {
+  parameters: { chromatic: { viewports: [390, 1280] } },
+  render: () => (
+    <div style={{ display: 'grid', gap: 24, maxWidth: 360 }}>
+      <DescriptionList.List title="Summary" heading="h3" density="dense">
+        <DescriptionList.Row label="Context impact">12.4 kB</DescriptionList.Row>
+        <DescriptionList.Row label="Duration">1.2 s</DescriptionList.Row>
+        <DescriptionList.Row label="Details">
+          The response contains overdue invoices and the billing contact for each customer.
+        </DescriptionList.Row>
+      </DescriptionList.List>
+      <DescriptionList.List density="dense">
+        <DescriptionList.Row label="Workspace">workspaces/finance</DescriptionList.Row>
+        <DescriptionList.Row label="Reference">
+          invoice_reminder_for_customers_with_overdue_balances
+        </DescriptionList.Row>
+      </DescriptionList.List>
+    </div>
+  ),
+}
 /** Amounts that add up: the total row closes the sum. */
 export const Total: Story = {
   render: () => (

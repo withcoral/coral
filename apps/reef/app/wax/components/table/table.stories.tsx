@@ -7,7 +7,7 @@ import { darkTheme } from '@/wax/theme/theme-dark.css'
 import { lightTheme } from '@/wax/theme/theme-light.css'
 import { theme } from '@/wax/theme/theme.css'
 
-import { hover, paintedPixels, unhover } from '@/wax/storybook/browser'
+import { hover, paintedPixels, press, unhover } from '@/wax/storybook/browser'
 import { AddRow } from './add-row'
 import { Body } from './body'
 import { Cell } from './cell'
@@ -70,6 +70,183 @@ function ExampleTable({ density }: { density: TableDensity }) {
     </Container>
   )
 }
+
+/** The same selector resolves within each row, including a pinned record heading. */
+export const RowTooltipAnchors: Story = {
+  render: () => (
+    <div style={{ display: 'flex', height: 240 }}>
+      <Container
+        ariaLabel="Anchored records"
+        layout="scroll"
+        columns={[
+          { label: 'Record', width: 'minmax(200px, 1fr)' },
+          { label: 'Duration', width: 160 },
+        ]}
+      >
+        <Head />
+        <Body>
+          <Row tooltip="First summary" tooltipAnchor="[data-summary-anchor]">
+            <Cell>First record</Cell>
+            <Cell>
+              <span data-summary-anchor>First duration</span>
+            </Cell>
+          </Row>
+          <Group
+            label="Pinned record"
+            heading={
+              <>
+                <Cell>Pinned record</Cell>
+                <Cell>
+                  <span data-summary-anchor>Pinned duration</span>
+                </Cell>
+              </>
+            }
+            headingRow={{
+              recordKey: 'pinned',
+              tooltip: 'Pinned summary',
+              tooltipAnchor: '[data-summary-anchor]',
+            }}
+          >
+            {recordRows('Child', 20)}
+          </Group>
+        </Body>
+      </Container>
+    </div>
+  ),
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    const table = canvas.getByRole('table', { name: 'Anchored records' })
+    const check = async (name: string, summary: string) => {
+      const nameCell = canvas.getByRole('cell', { name })
+      const row = nameCell.closest<HTMLElement>('[role="row"]')!
+      const cells = within(row).getAllByRole('cell')
+      // Hover either end of the row, not merely the positioning anchor.
+      for (const cell of cells) {
+        if (!(await hover(cell))) return
+        await waitFor(() => {
+          const popup = within(document.body).getByText(summary)
+          expect(popup).toBeVisible()
+          const box = popup.closest('[data-open]')!.getBoundingClientRect()
+          const anchor = row.querySelector('[data-summary-anchor]')!.getBoundingClientRect()
+          expect(Math.abs(box.left - anchor.left)).toBeLessThan(2)
+          expect(box.top).toBeGreaterThanOrEqual(anchor.bottom)
+          expect(box.left).toBeGreaterThan(nameCell.getBoundingClientRect().left + 100)
+        })
+        await unhover(cell)
+        await waitFor(() =>
+          expect(within(document.body).queryByText(summary)).not.toBeInTheDocument(),
+        )
+      }
+      await press('{Tab}')
+      row.focus()
+      await waitFor(() => expect(within(document.body).getByText(summary)).toBeVisible())
+      expect(row).toHaveAccessibleDescription(summary)
+      row.blur()
+      await waitFor(() =>
+        expect(within(document.body).queryByText(summary)).not.toBeInTheDocument(),
+      )
+    }
+    await check('First record', 'First summary')
+    table.scrollTop = 200
+    await waitFor(() =>
+      expect(canvas.getByText('Pinned record').getBoundingClientRect().top).toBeLessThan(
+        canvas.getByText('Child 10').getBoundingClientRect().top,
+      ),
+    )
+    await check('Pinned record', 'Pinned summary')
+  },
+}
+
+function FocusExample({ scroll }: { scroll: boolean }) {
+  const [state, setState] = useState<'rest' | 'selected' | 'active'>('rest')
+  const [cursor, setCursor] = useState(0)
+  const [opened, setOpened] = useState('none')
+  return (
+    <div
+      onKeyDown={(event) => {
+        if (event.key === 'ArrowDown') {
+          event.preventDefault()
+          setCursor((value) => Math.min(value + 1, 1))
+          setState('active')
+        }
+        if (event.key === 'Enter' && state === 'active') setOpened(`Record ${cursor + 1}`)
+      }}
+    >
+      <button type="button" onClick={() => setState('rest')}>
+        Rest
+      </button>
+      <button type="button" onClick={() => setState('selected')}>
+        Select
+      </button>
+      <output aria-label="Opened record">{opened}</output>
+      <div style={{ display: 'flex', height: 200 }}>
+        <Container
+          ariaLabel="Focus records"
+          focusable
+          {...(scroll ? { layout: 'scroll' as const } : { layout: 'fixed' as const })}
+          columns={[{ label: 'Record', width: 'fill' }]}
+        >
+          <Head />
+          <Body>
+            {[0, 1].map((index) => (
+              <Row
+                key={index}
+                active={state === 'active' && index === cursor}
+                selected={state === 'selected' && index === 0}
+              >
+                <Cell>Record {index + 1}</Cell>
+              </Row>
+            ))}
+          </Body>
+        </Container>
+      </div>
+    </div>
+  )
+}
+
+function focusRingStory(scroll: boolean): Story {
+  return {
+    render: () => <FocusExample scroll={scroll} />,
+    play: async ({ canvasElement }) => {
+      const canvas = within(canvasElement)
+      const table = canvas.getByRole('table', { name: 'Focus records' })
+      const surfaces = scroll ? [table, table.parentElement!] : [table]
+      const focus = async () => {
+        if (!(await press('{Tab}'))) return false
+        table.focus()
+        expect(table).toHaveFocus()
+        expect(table.matches(':focus-visible')).toBe(true)
+        return true
+      }
+      if (!(await focus())) return
+      // No row indicator yet: keyboard users still need the outer ring.
+      for (const surface of surfaces)
+        expect(getComputedStyle(surface).outlineStyle).not.toBe('none')
+      await userEvent.click(canvas.getByRole('button', { name: 'Select' }))
+      await focus()
+      const selected = canvas.getByRole('row', { name: 'Record 1' })
+      expect(selected).toHaveAttribute('aria-selected', 'true')
+      expect(getComputedStyle(selected).boxShadow).not.toBe('none')
+      for (const surface of surfaces) expect(getComputedStyle(surface).outlineStyle).toBe('none')
+      // Suppressing a duplicate ring never disables the caller's arrow/Enter cursor.
+      await press('{ArrowDown}')
+      const active = canvas.getByRole('row', { name: 'Record 2' })
+      await waitFor(() => expect(active).toHaveAttribute('data-active', 'true'))
+      expect(getComputedStyle(active).boxShadow).not.toBe('none')
+      for (const surface of surfaces) expect(getComputedStyle(surface).outlineStyle).toBe('none')
+      expect(table).toHaveFocus()
+      await press('{Enter}')
+      expect(canvas.getByLabelText('Opened record')).toHaveTextContent('Record 2')
+      await userEvent.click(canvas.getByRole('button', { name: 'Rest' }))
+      await focus()
+      for (const surface of surfaces)
+        expect(getComputedStyle(surface).outlineStyle).not.toBe('none')
+    },
+  }
+}
+
+export const FixedTableRowFocus = focusRingStory(false)
+export const ScrollTableRowFocus = focusRingStory(true)
 
 export const Grouped: Story = {
   render: () => (

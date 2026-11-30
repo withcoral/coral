@@ -1,8 +1,9 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { expect, userEvent, waitFor, within } from 'storybook/test'
 
-import { drag, press, resizeViewport } from '@/wax/storybook/browser'
+import { click, drag, hover, press, resizeViewport } from '@/wax/storybook/browser'
+import { Icon } from '@/wax/components/icon'
 import * as Timeline from './index'
 
 interface Span {
@@ -65,12 +66,19 @@ function Demo({ spans, end, folded }: { spans: Span[]; end: number; folded: bool
             flagged={span.color === 'red'}
           />
         ))}
+        <Timeline.Folds
+          controller={controller}
+          overview
+          center={<Icon name="BrainCog" size="14" color="secondary" />}
+          label={(fold) => `${seconds(fold.to - fold.from)} compressed`}
+        />
       </Timeline.Minimap>
       <div style={{ height: 24 }}>
         <Timeline.Track>
           <Timeline.Axis controller={controller} format={seconds} />
           <Timeline.Folds
             controller={controller}
+            center={<Icon name="BrainCog" size="14" color="secondary" />}
             label={(fold) => `${seconds(fold.to - fold.from)} compressed`}
           />
         </Timeline.Track>
@@ -256,6 +264,115 @@ export const DragWithoutTextSelection: Story = {
   },
 }
 
+function GestureDemo() {
+  const scale = useMemo(() => Timeline.wallScale({ from: 0, to: 10_000 }), [])
+  const controller = Timeline.useTimeline(scale)
+  const { view } = Timeline.useTimelineView(controller)
+  const [commits, setCommits] = useState<string[]>([])
+  return (
+    <Timeline.Root controller={controller} style={{ padding: 24 }}>
+      <button type="button" onClick={() => controller.zoom(0.5)}>
+        Zoom in
+      </button>
+      <output aria-label="Gesture commits">{JSON.stringify(commits)}</output>
+      <output aria-label="Gesture view">{JSON.stringify(view)}</output>
+      <Timeline.Minimap
+        controller={controller}
+        label="Gesture window"
+        valueText={`${view.from} to ${view.to}`}
+        onPanCommit={(state, interaction) =>
+          setCommits((previous) => [
+            ...previous,
+            `${interaction}:${state.view.from}:${state.view.to}`,
+          ])
+        }
+      />
+    </Timeline.Root>
+  )
+}
+
+/** A commit says what the reader did, even when no horizontal movement was possible. */
+export const MinimapGestureCommits: Story = {
+  args: { spans, end: 10_000, folded: false },
+  render: () => <GestureDemo />,
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    const slider = canvas.getByRole('slider', { name: 'Gesture window' })
+    const commits = () =>
+      JSON.parse(canvas.getByLabelText('Gesture commits').textContent!) as string[]
+    const view = () =>
+      JSON.parse(canvas.getByLabelText('Gesture view').textContent!) as Timeline.Interval
+    const center = () => {
+      const box = slider.getBoundingClientRect()
+      return { x: box.left + box.width / 2, y: box.top + box.height / 2 }
+    }
+    // A full window cannot pan, but a click must still activate it, exactly once.
+    if (!(await click(slider))) return
+    await waitFor(() => expect(commits()).toEqual(['click:0:10000']))
+    for (const key of ['{Enter}', ' ']) {
+      await press(key)
+      await waitFor(() => expect(commits().at(-1)).toBe('click:0:10000'))
+    }
+    expect(commits()).toHaveLength(3)
+    await click(canvas.getByRole('button', { name: 'Zoom in' }))
+    const initial = view()
+    const point = center()
+    // Exactly four pixels is click jitter, not a pan or a drag.
+    await drag(point, { x: point.x + 4, y: point.y })
+    await waitFor(() => expect(commits()).toHaveLength(4))
+    expect(view()).toEqual(initial)
+    expect(commits().at(-1)).toBe(`click:${initial.from}:${initial.to}`)
+    // Crossing the threshold vertically is still a drag, even with an unchanged time window.
+    await drag(point, { x: point.x, y: point.y + 5 })
+    await waitFor(() => expect(commits()).toHaveLength(5))
+    expect(view()).toEqual(initial)
+    expect(commits().at(-1)).toBe(`drag:${initial.from}:${initial.to}`)
+    await drag(point, { x: point.x + 40, y: point.y })
+    await waitFor(() => expect(commits()).toHaveLength(6))
+    expect(view().from).toBeGreaterThan(initial.from)
+    expect(commits().at(-1)).toBe(`drag:${view().from}:${view().to}`)
+    await expect(slider).toHaveFocus()
+    // Arrow panning is distinct from the Enter/Space activation above.
+    await press('{ArrowLeft}')
+    await waitFor(() => expect(commits()).toHaveLength(7))
+    expect(commits().at(-1)).toBe(`keyboard:${view().from}:${view().to}`)
+    // A press on the strip outside the window recenters, and reports a click, not a drag.
+    const strip = slider.parentElement!.getBoundingClientRect()
+    const outside = { x: strip.left + 2, y: strip.top + strip.height / 2 }
+    await drag(outside, outside)
+    await waitFor(() => expect(commits()).toHaveLength(8))
+    expect(view().from).toBe(0)
+    expect(commits().at(-1)).toBe(`click:${view().from}:${view().to}`)
+    const unchanged = view()
+    // Activation also works without changing a zoomed window, not only at Fit.
+    for (const key of ['{Enter}', ' ']) await press(key)
+    await waitFor(() => expect(commits()).toHaveLength(10))
+    expect(commits().slice(-2)).toEqual([
+      `click:${unchanged.from}:${unchanged.to}`,
+      `click:${unchanged.from}:${unchanged.to}`,
+    ])
+    expect(view()).toEqual(unchanged)
+  },
+}
+
+/** Timing uses the same popup as other Wax hints, never a native title. */
+export const BarTooltip: Story = {
+  args: {
+    spans: [{ label: 'Exact timing: 500ms to 2500ms', from: 500, to: 2500 }],
+    end: 10_000,
+    folded: false,
+  },
+  play: async ({ canvasElement }) => {
+    const bar = canvasElement.querySelector('[data-timeline-bar]')!
+    expect(bar).not.toHaveAttribute('title')
+    expect(bar).toHaveAttribute('aria-description', 'Exact timing: 500ms to 2500ms')
+    if (!(await hover(bar))) return
+    await waitFor(() =>
+      expect(within(document.body).getByText('Exact timing: 500ms to 2500ms')).toBeVisible(),
+    )
+  },
+}
+
 /** A long gap folds to a band that says what it hides. The label still reads true time. */
 export const Folded: Story = {
   args: {
@@ -268,12 +385,12 @@ export const Folded: Story = {
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
-    const fold = await waitFor(() => {
-      const element = canvasElement.querySelector('[data-timeline-fold]')
-      expect(element).not.toBeNull()
-      return element!
+    const folds = await waitFor(() => {
+      const elements = canvas.getAllByRole('img', { name: '592.00s compressed' })
+      expect(elements).toHaveLength(2)
+      return elements
     })
-    expect(fold).toHaveAttribute('title', '592.00s compressed')
+    for (const fold of folds) expect(fold).not.toHaveAttribute('title')
     await expect(range(canvasElement)).toHaveTextContent('0.00s – 600.00s')
     // Both bars keep their length: each is 4 s of the 8 s the axis spends on work.
     const early = barShares(canvas.getByRole('group', { name: 'Early' }))

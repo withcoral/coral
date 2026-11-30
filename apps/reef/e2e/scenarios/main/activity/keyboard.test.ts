@@ -74,6 +74,8 @@ test('The keyboard drives the workspace Activity waterfall, its marks and the ra
       await runner.exec('for (let i = 0; i < 230; i++) await coral.emit({ i }); return "done";'),
     )
     const run = `${workspace.name}/runs/${observed.update.run_id}`
+    const roots = page.getByRole('table', { name: 'Tasks and runs', exact: true })
+    const taskHeader = page.getByRole('region', { name: 'Task', exact: true })
     const table = page.locator(TABLE)
     const marks = table.locator(`[data-record-key="${run}"] [data-timeline-mark]`)
     /** The mark the rail shows, which the waterfall draws as the current one. */
@@ -82,11 +84,13 @@ test('The keyboard drives the workspace Activity waterfall, its marks and the ra
 
     await step('The newest goal opens beside the list, and ↓ enters its waterfall', async () => {
       await page.goto(`/workspaces/${id}/activity`)
-      await table.getByRole('link', { name: 'Keyboard goal', exact: true }).waitFor()
+      await roots.getByRole('link', { name: 'Keyboard goal', exact: true }).waitFor()
+      await taskHeader.getByRole('heading', { name: 'Keyboard goal', exact: true }).waitFor()
+      await table.locator(`[data-record-key="${run}"]`).waitFor()
       await toBackground(page)
       await page.keyboard.press('ArrowDown')
       expect(await tableFocused(page)).toBe(true)
-      expect((await cursor(page))?.label).toBe('Keyboard goal')
+      expect(await cursor(page)).toMatchObject({ key: run, inView: true })
     })
 
     await step('The waterfall reads every window of the Run without scrolling', async () => {
@@ -143,30 +147,29 @@ test('The keyboard drives the workspace Activity waterfall, its marks and the ra
       )
     })
 
-    await step(
-      'Space closes the goal around the Run and opens it again; Enter opens the Run',
-      async () => {
-        const row = table.locator(`[data-record-key="${run}"]`)
-        // The Run holds only marks, so Space closes the record around it: the goal.
-        await page.keyboard.press('Space')
-        await row.waitFor({ state: 'detached' })
-        expect((await cursor(page))?.label).toBe('Keyboard goal')
-        expect(await tableFocused(page)).toBe(true)
-        await page.keyboard.press('Space')
-        await row.waitFor()
-        await page.keyboard.press('ArrowDown')
-        expect(await cursor(page)).toMatchObject({ key: run, inView: true })
-        await page.keyboard.press('Enter')
-        const rail = page.getByRole('dialog', { name: 'Activity details' })
-        await rail.waitFor()
-        await page.waitForURL(() => record(page) === run)
-        expect(await tableFocused(page)).toBe(true)
-        await page.keyboard.press('Escape')
-        await rail.waitFor({ state: 'hidden' })
-        await page.waitForURL(() => record(page) === null)
-        expect((await cursor(page))?.key).toBe(run)
-      },
-    )
+    await step('Space keeps the root goal open; Enter opens the Run', async () => {
+      const row = table.locator(`[data-record-key="${run}"]`)
+      // The Run holds only marks, and its root Task is a header that never closes.
+      await page.keyboard.press('Space')
+      await row.waitFor()
+      await taskHeader.getByRole('heading', { name: 'Keyboard goal', exact: true }).waitFor()
+      expect(await cursor(page)).toMatchObject({ key: run, inView: true })
+      expect(await tableFocused(page)).toBe(true)
+      await page.keyboard.press('Space')
+      await row.waitFor()
+      // ↑ cannot enter the Task header above the first record.
+      await page.keyboard.press('ArrowUp')
+      expect(await cursor(page)).toMatchObject({ key: run, inView: true })
+      await page.keyboard.press('Enter')
+      const rail = page.getByRole('dialog', { name: 'Activity details' })
+      await rail.waitFor()
+      await page.waitForURL(() => record(page) === run)
+      expect(await tableFocused(page)).toBe(true)
+      await page.keyboard.press('Escape')
+      await rail.waitFor({ state: 'hidden' })
+      await page.waitForURL(() => record(page) === null)
+      expect((await cursor(page))?.key).toBe(run)
+    })
 
     // Hold every read of the other goal's last child window, so the cursor reaches the
     // records that are not loaded before they arrive. The read before it, of the second
@@ -187,19 +190,13 @@ test('The keyboard drives the workspace Activity waterfall, its marks and the ra
     )
 
     await step('The list opens another goal, its details, and its waterfall', async () => {
-      await page
-        .getByRole('table', { name: 'Tasks and runs', exact: true })
-        .getByRole('link', { name: 'Other goal', exact: true })
-        .click()
-      await table.getByRole('link', { name: 'Other goal', exact: true }).waitFor()
-      expect(await table.getByRole('link', { name: 'Keyboard goal', exact: true }).count()).toBe(0)
+      await roots.getByRole('link', { name: 'Other goal', exact: true }).click()
+      await taskHeader.getByRole('heading', { name: 'Other goal', exact: true }).waitFor()
+      expect(await table.locator(`[data-record-key="${run}"]`).count()).toBe(0)
       const rail = page.getByRole('dialog', { name: 'Activity details' })
-      await rail.getByRole('heading', { name: 'Other goal', exact: true, level: 2 }).waitFor()
-      expect(record(page)).toBe(otherTask)
-      // Closing the details keeps the goal's waterfall open for the keys below.
-      await page.keyboard.press('Escape')
       await rail.waitFor({ state: 'hidden' })
-      await page.waitForURL(() => record(page) === null)
+      expect(record(page)).toBe(otherTask)
+      // The Task's details are in its header; its waterfall is ready for the keys below.
       // Until a read returns the records of the goal's Run, a line under the Run says that
       // they load, and ↓ stops there. Vitest covers that stop; this journey waits for them.
       await expect
@@ -280,34 +277,43 @@ test('The keyboard drives Agent Activity', async (context) => {
     })
     const observed = await observeRun(runner, await runner.exec('return 2;'))
     const run = `${workspace.name}/runs/${observed.update.run_id}`
+    // The Task is a header, so a second Run keeps the rail's ↓ a real record step.
+    const next = await observeRun(runner, await runner.exec('return 3;'))
+    const nextRun = `${workspace.name}/runs/${next.update.run_id}`
+    const roots = page.getByRole('table', { name: 'Tasks and runs', exact: true })
+    const taskHeader = page.getByRole('region', { name: 'Task', exact: true })
     const table = page.locator(TABLE)
 
     await step("The Agent's complete Activity takes the same keys", async () => {
       await page.goto(
         `/${issued.agent!.name.split('/').map(encodeURIComponent).join('/')}?view=activity`,
       )
-      await table.getByRole('link', { name: 'Agent goal', exact: true }).waitFor()
+      await roots.getByRole('link', { name: 'Agent goal', exact: true }).waitFor()
+      await taskHeader.getByRole('heading', { name: 'Agent goal', exact: true }).waitFor()
+      await table.locator(`[data-record-key="${run}"]`).waitFor()
       await toBackground(page)
       await page.keyboard.press('ArrowDown')
       expect(await tableFocused(page)).toBe(true)
-      expect((await cursor(page))?.label).toBe('Agent goal')
-      // The Agent's own scope reads the goal's Run into the waterfall.
-      await table.locator(`[data-record-key="${run}"]`).waitFor()
+      expect(await cursor(page)).toMatchObject({ key: run, inView: true })
+      // The Agent's own scope reads both Runs into the waterfall.
+      await table.locator(`[data-record-key="${nextRun}"]`).waitFor()
       await page.keyboard.press('Enter')
       const rail = page.getByRole('dialog', { name: 'Activity details' })
       await rail.waitFor()
       expect(await tableFocused(page)).toBe(true)
-      await page.keyboard.press('ArrowDown')
       await page.waitForURL(() => record(page) === run)
-      // The address changes before the rail renders the step, and Escape in that gap
-      // closes onto the Task the rail still shows. Vitest covers the gap; this journey
-      // lets the step render first.
       await table.locator(`[data-record-key="${run}"][aria-selected="true"]`).waitFor()
-      expect((await cursor(page))?.key).toBe(run)
+      await page.keyboard.press('ArrowDown')
+      await page.waitForURL(() => record(page) === nextRun)
+      // The address changes before the rail renders the step, and Escape in that gap
+      // closes onto the record the rail still shows. Vitest covers the gap; this journey
+      // lets the step render first.
+      await table.locator(`[data-record-key="${nextRun}"][aria-selected="true"]`).waitFor()
+      expect((await cursor(page))?.key).toBe(nextRun)
       await page.keyboard.press('Escape')
       await rail.waitFor({ state: 'hidden' })
       expect(await tableFocused(page)).toBe(true)
-      expect((await cursor(page))?.key).toBe(run)
+      expect((await cursor(page))?.key).toBe(nextRun)
     })
   })
 })

@@ -428,33 +428,48 @@ export function Mark({
   )
 }
 
-/**
- * The compressed time in view, as one band each. Every `Track` already shades it; put this
- * in one more track, such as the heading's, to say with `label` what each band hides.
- */
+/** Compressed gaps, on the visible axis or the full overview, with one shared hover hint. */
 export function Folds({
   controller,
   label,
+  center,
+  overview = false,
 }: {
   controller: TimelineController
-  /** What a band hides, such as how long it is. It shows where the band has room. */
+  /** What the compressed gap represents, in the caller's terms. */
   label: (fold: Fold) => string
+  /** The glyph between the dotted lines; it carries no meaning apart from `label`. */
+  center: ReactNode
+  /** Shows every fold on the full scale rather than only those in the current view. */
+  overview?: boolean
 }) {
   const { scale, view } = useTimelineView(controller)
-  return foldsIn(scale, view).map((fold) => (
-    <div
-      key={fold.from}
-      className={styles.fold}
-      style={place(fold.at, fold.width)}
-      title={label(fold)}
-      data-timeline-fold=""
-    >
-      <Typography.BodySmall className={styles.foldPlate}>
-        <span aria-hidden>⋯</span>
-        <span className={styles.foldText}>{label(fold)}</span>
-      </Typography.BodySmall>
-    </div>
-  ))
+  const range = overview ? { from: 0, to: scale.extent } : view
+  const span = range.to - range.from
+  if (!(span > 0)) return null
+  return foldsIn(scale, range).map((fold) => {
+    const from = Math.max(range.from, fold.at)
+    const to = Math.min(range.to, fold.at + fold.width)
+    const text = label(fold)
+    return (
+      <Tooltip key={fold.from} content={text}>
+        <span
+          role="img"
+          aria-label={text}
+          data-timeline-fold=""
+          className={styles.fold}
+          style={{
+            left: `${(((from + to) / 2 - range.from) / span) * 100}%`,
+            width: `${((to - from) / span) * 100}%`,
+          }}
+        >
+          <span className={styles.foldCenter} aria-hidden>
+            {center}
+          </span>
+        </span>
+      </Tooltip>
+    )
+  })
 }
 
 /** Tick labels across the view. Each reads the time at its own position. */

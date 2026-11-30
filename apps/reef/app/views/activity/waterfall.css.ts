@@ -73,33 +73,7 @@ export const pauseRow = style({
   selectors: { '&&&': { minHeight: 20, paddingBlock: 0, borderBlockWidth: 0 } },
 })
 export const headTrack = style({ height: 20, width: '100%' })
-
-/** A compressed gap: the same dotted-line and centre icon treatment as an agent pause. */
-export const compressedGap = style({
-  position: 'absolute',
-  insetBlock: 0,
-  transform: 'translateX(-50%)',
-  minWidth: 24,
-  display: 'flex',
-  alignItems: 'center',
-  justifyContent: 'center',
-  gap: 3,
-  color: theme.content.tertiary,
-  selectors: {
-    '&::before, &::after': {
-      content: '""',
-      flex: '1 1 0',
-      minWidth: 2,
-      borderBlockStart: '2px dotted currentColor',
-    },
-  },
-})
-export const compressedGapIcon = style({
-  display: 'inline-flex',
-  flexShrink: 0,
-  backgroundColor: theme.surface.mainContent,
-  borderRadius: '50%',
-})
+export const loadingSkeleton = style({ display: 'block', width: '100%' })
 
 export const minimapHintDuration = 2400
 const minimapClick = keyframes({

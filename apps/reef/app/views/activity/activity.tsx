@@ -791,17 +791,20 @@ export function Activity({
         '[role="dialog"][aria-modal="true"], [role="alertdialog"]',
       )
       if (dialog && dialog !== rail) return
-      // Activity acts only on the table itself, the rail itself, and the page
+      // Activity acts on the table and its cursor row, the rail itself, and the page
       // background. Every other control keeps its keys.
       const owner =
         rail && target === rail
           ? 'rail'
-          : target === table
+          : target === table ||
+              (table.contains(target) && target.matches('[role="row"][data-record-key]'))
             ? 'table'
             : target === document.body || target === document.documentElement
               ? 'page'
               : null
       if (!owner) return
+      // Keep one keyboard owner even if focus landed directly on a summary's row.
+      if (owner === 'table' && target !== table) table.focus({ preventScroll: true })
       const current = latest.current
       const step = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0
       if (step) {

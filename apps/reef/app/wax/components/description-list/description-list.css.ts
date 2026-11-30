@@ -13,6 +13,13 @@ export const compactList = style({
   gridTemplateColumns: 'max-content minmax(0, 1fr)',
   rowGap: 4,
 })
+// Text-only facts share content-width labels, without a control-sized row height.
+export const denseList = style({
+  columnGap: 16,
+  display: 'grid',
+  gridTemplateColumns: 'max-content minmax(0, 1fr)',
+  rowGap: 8,
+})
 // The facts side by side, each label over its value, wrapping where the room ends.
 export const inlineList = style({
   columnGap: 24,
@@ -41,9 +48,20 @@ export const row = style({
       minHeight: 32,
       paddingBlock: 0,
     },
+    [`${denseList} > &`]: {
+      columnGap: 'normal',
+      gridColumn: '1 / -1',
+      gridTemplateColumns: 'subgrid',
+      paddingBlock: 0,
+    },
   },
 })
-export const label = style({ overflowWrap: 'anywhere' })
+export const label = style({
+  overflowWrap: 'anywhere',
+  selectors: {
+    [`${denseList} > ${row} > &`]: { color: theme.content.tertiary },
+  },
+})
 export const value = style({
   margin: 0,
   minWidth: 0,

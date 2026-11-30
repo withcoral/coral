@@ -1,4 +1,4 @@
-import { globalStyle, style } from '@/wax/css'
+import { style } from '@/wax/css'
 import { theme } from '@/wax/theme/theme.css'
 
 export const card = style({
@@ -51,16 +51,8 @@ export const parent = style({
   gap: 4,
 })
 export const grid = style({
-  display: 'grid',
-  gridTemplateColumns: 'max-content minmax(0, 1fr)',
-  columnGap: 16,
-  rowGap: 8,
-  margin: 0,
   paddingTop: 10,
   borderTop: `1px solid ${theme.stroke.primary}`,
-  alignItems: 'start',
 })
-globalStyle(`${grid} > dt`, { color: theme.content.tertiary })
-globalStyle(`${grid} > dd`, { margin: 0, minWidth: 0, color: theme.content.primary })
 
 export const timestamp = style({ display: 'grid', fontVariantNumeric: 'tabular-nums' })

@@ -11,7 +11,7 @@ export function AgentPause({
   scale: Timeline.TimeScale
 }) {
   const duration = pause.to - pause.from
-  const label = `Coral was waiting for your agent. ${preciseDuration(duration)}.`
+  const label = `No recorded activity. ${preciseDuration(duration)}.`
   return (
     <>
       <span className={visuallyHidden}>{label}</span>

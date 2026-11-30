@@ -85,7 +85,8 @@ test('Activity and the Overview summary reconcile discovery costs and saved tool
         const query = new URLSearchParams()
         await page.goto(`/workspaces/${workspace}/activity`)
         const table = page.getByRole('table', { name: 'Activity records', exact: true })
-        const root = table
+        const root = page
+          .getByRole('table', { name: 'Tasks and runs', exact: true })
           .getByRole('row')
           .filter({ has: page.getByRole('link', { name: intent, exact: true }) })
         const total = await root.getByRole('cell').last().innerText()
@@ -94,11 +95,18 @@ test('Activity and the Overview summary reconcile discovery costs and saved tool
         query.append('expand', run)
         await page.goto(`/workspaces/${workspace}/activity?${query}`)
         expect(await root.getByRole('cell').last().innerText()).toBe(total)
-        // The waterfall reads every Run of the Task: the Task, both Runs, and each Run's
-        // one tool call.
+        // The root list keeps the Task total; the waterfall reads both Runs and each Run's
+        // one tool call, without repeating the Task as a row.
+        expect(await root.locator('[aria-label$="B saved"]').count()).toBe(1)
+        expect(
+          await page
+            .getByRole('region', { name: 'Task', exact: true })
+            .locator('[aria-label$="B saved"]')
+            .count(),
+        ).toBe(1)
         await expect
           .poll(() => table.locator('[aria-label$="B saved"]').count(), { timeout: 15_000 })
-          .toBe(5)
+          .toBe(4)
         // The log and the emission are marks on their Run; the return value is the Run's
         // own, on its panel.
         expect(await table.locator('[data-timeline-mark][title$="B added"]').count()).toBe(2)

@@ -18,6 +18,7 @@ import { openTrace, traceProgress, traceRuns, type ActivityTraceStore } from '@/
 import { Button, Typography } from '@/wax/components'
 import { Icon } from '@/wax/components/icon'
 import { SegmentedControl } from '@/wax/components/segmented-control'
+import { SkeletonText } from '@/wax/components/skeleton'
 import { Tooltip } from '@/wax/components/tooltip'
 import * as Table from '@/wax/components/table'
 import * as Timeline from '@/wax/components/timeline'
@@ -212,6 +213,7 @@ function recordRow({ record, parents, context, selected, mark, active, bands }: 
         ? ':scope > [role=cell]:nth-child(3)'
         : ':scope > [role=cell]:first-child',
     onClick: (event: MouseEvent<HTMLDivElement>) => {
+      if (event.defaultPrevented || window.getSelection()?.toString()) return
       if ((event.target as HTMLElement).closest('a,button,input,select')) return
       // Focus rests on the clicked row, as a click on its link leaves it.
       event.currentTarget.querySelector<HTMLElement>('a[href]')?.focus({ preventScroll: true })
@@ -431,16 +433,20 @@ function GapRow({
     return () => observer.disconnect()
   }, [prefer, port, parent, from, to, reason])
   const count = to - from
+  const loading = Boolean(reader) && reason === 'unloaded'
   return (
     <Table.Row aria-level={gap.depth + 1} data-index={index} ref={measure}>
-      <Table.Cell fullWidth ref={cell}>
+      <Table.Cell fullWidth={!loading} ref={cell}>
         <Table.Record depth={gap.depth}>
           {reason === 'unavailable' ? (
             'This history is unavailable.'
           ) : (
             // The line above the table says that records load. A record whose children no
             // read has counted yet says it again only to a reader of its rows.
-            <span role={reader && count > 0 ? 'status' : undefined}>
+            <span
+              className={loading ? visuallyHidden : undefined}
+              role={reader && count > 0 ? 'status' : undefined}
+            >
               {reader
                 ? count === 0
                   ? 'Loading records…'
@@ -452,8 +458,32 @@ function GapRow({
                   : `Not loaded: ${count === 1 ? '1 record' : `${count.toLocaleString('en-US')} records`}.`}
             </span>
           )}
+          {loading && (
+            <span className={styles.loadingSkeleton} aria-hidden>
+              <SkeletonText variant="bodySmall" width="min(180px, 100%)" />
+            </span>
+          )}
         </Table.Record>
       </Table.Cell>
+      {loading && (
+        <>
+          <Table.Cell>
+            <span className={styles.loadingSkeleton} aria-hidden>
+              <SkeletonText variant="bodySmall" width="70%" />
+            </span>
+          </Table.Cell>
+          <Table.Cell>
+            <span className={styles.loadingSkeleton} aria-hidden>
+              <SkeletonText variant="bodySmall" width="40px" />
+            </span>
+          </Table.Cell>
+          <Table.Cell>
+            <span className={styles.loadingSkeleton} aria-hidden>
+              <SkeletonText variant="bodySmall" width="48px" />
+            </span>
+          </Table.Cell>
+        </>
+      )}
     </Table.Row>
   )
 }
@@ -652,6 +682,7 @@ export function Waterfall({
     paused,
     estimateSize: estimateRowHeight,
   })
+
   const [minimapHint, setMinimapHint] = useState<{ id: number; root: string } | null>(null)
   const hintNumber = useRef(0)
   useEffect(() => {
@@ -880,11 +911,16 @@ export function Waterfall({
           {store.failed ? (
             <ReadFailed retry={reader?.retry} />
           ) : loadingShown ? (
-            <Typography.BodySmall role="status" variant="secondary">
-              {progress.total
-                ? `Loading records… ${progress.loaded.toLocaleString('en-US')} of ${Math.max(progress.total, progress.loaded).toLocaleString('en-US')}`
-                : 'Loading records…'}
-            </Typography.BodySmall>
+            <div role="status">
+              <span className={visuallyHidden}>
+                {progress.total
+                  ? `Loading records… ${progress.loaded.toLocaleString('en-US')} of ${Math.max(progress.total, progress.loaded).toLocaleString('en-US')}`
+                  : 'Loading records…'}
+              </span>
+              <span aria-hidden>
+                <SkeletonText variant="bodySmall" width="160px" />
+              </span>
+            </div>
           ) : null}
         </div>
       )}

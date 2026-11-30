@@ -328,12 +328,15 @@ export async function liveActions(context: TestContext) {
     })
 
     await step('A Task that arrives while the followed Run runs waits until it ends', async () => {
-      await readDeep()
+      // This Task has only one Run and one call, so it need not overflow. Keep its
+      // actual reading position; the long-trace steps above still require a deep scroll.
+      const position = await table.evaluate((port) => port.scrollTop)
       const later = await startHeldTask('Later live task')
       // The followed Run still holds live mode. routes/activity-live.test.tsx proves it
       // holds through the snapshot of the arrival; here the arrival moves nothing at once.
       expect(address().get('record')).toBe(next.call)
-      expect(await table.evaluate((port) => port.scrollTop)).toBeGreaterThan(1)
+      expect(await table.evaluate((port) => port.scrollTop)).toBe(position)
+      await selects(next.call)
       // The followed Run ends: live mode moves to the later Task's Run, which runs.
       release(next.gate)
       await selects(later.call)

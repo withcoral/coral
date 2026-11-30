@@ -70,19 +70,44 @@ test('The waterfall of a Task of many Runs reads every Run in bounded reads', as
     let reading = 0
     await step('Open the Task: every Run gets its row, and its records are read', async () => {
       const opened = Date.now()
-      await page.goto(`/workspaces/${id}/activity?tree=1&expand=${encodeURIComponent(task)}`)
-      // Each Run Coral lists gets a row once the trace reads it.
-      const shown = () =>
-        table
-          .locator('[data-record-key*="/runs/"]')
-          .evaluateAll((rows) => rows.map((row) => row.getAttribute('data-record-key')!))
-      await expect
-        .poll(async () => new Set(await shown()), { timeout: 40_000 })
-        .toEqual(new Set(runs))
+      const response = await page.goto(
+        `/workspaces/${id}/activity?tree=1&expand=${encodeURIComponent(task)}`,
+      )
+      expect(response?.status()).toBe(200)
       await page.getByText(/^Loading records… \d/).waitFor({ state: 'detached', timeout: 40_000 })
       // The time breakdown states a value only once the trace holds every record.
       await page.getByText('Agent model', { exact: true }).waitFor({ timeout: 40_000 })
       reading = Date.now() - opened
+      // The waterfall virtualizes long histories: prove each Run gets a row by collecting
+      // names across overlapping viewports, not by requiring every row to stay mounted.
+      await table.evaluate((port) => {
+        port.scrollTop = 0
+      })
+      const seen = new Set<string>()
+      await expect
+        .poll(
+          async () => {
+            const shown = await table
+              .locator('[data-record-key*="/runs/"]')
+              .evaluateAll((rows) =>
+                rows
+                  .map((row) => row.getAttribute('data-record-key')!)
+                  .filter((name) => /\/runs\/[^/]+$/.test(name)),
+              )
+            for (const name of shown) seen.add(name)
+            if (!runs.every((name) => seen.has(name)))
+              await table.evaluate(async (port) => {
+                port.scrollTop += port.clientHeight / 2
+                // Let the virtualizer mount the next window before collecting its names.
+                await new Promise<void>((resolve) =>
+                  requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+                )
+              })
+            return new Set(seen)
+          },
+          { timeout: 40_000 },
+        )
+        .toEqual(new Set(runs))
       // No row says that records under it still load.
       expect(await table.getByText(/^(Loading|Not loaded)/).count()).toBe(0)
       expect(await page.getByText(/^Loading records…/).count()).toBe(0)
@@ -90,7 +115,9 @@ test('The waterfall of a Task of many Runs reads every Run in bounded reads', as
 
     // What the page asked Coral for. The list's own page already holds the Task's first
     // window; the trace reads the rest.
-    const windows = reads.filter((query) => !query.has('record'))
+    // A request can read both windows and the root Task's feedback. Count its windows
+    // against the same budget as every other request, even when it also selects a record.
+    const windows = reads.filter((query) => !query.has('record') || query.has('expand'))
     const details = reads.filter((query) => query.has('record'))
     const asked = new Set(
       windows.flatMap((query) => query.getAll('expand')).filter((name) => name.includes('/runs/')),
@@ -103,9 +130,16 @@ test('The waterfall of a Task of many Runs reads every Run in bounded reads', as
     expect(answers).toEqual(reads.map(() => 200))
     // Every Run's window was asked for, each in a request that names its Task too.
     expect(asked).toEqual(new Set(runs))
+    for (const query of windows) {
+      expect(query.get('anchor')).toBe(task)
+      expect(query.getAll('expand')).toContain(task)
+    }
     // One request for each batch of Run windows, a few for the windows that follow a first
-    // one, and no read of a record's detail.
+    // one, including the request that also reads the root Task's feedback.
     expect(windows.length).toBeLessThanOrEqual(Math.ceil(runs.length / WINDOWS_PER_REQUEST) + 6)
-    expect(details).toHaveLength(0)
+    // Only the Task header reads detail: once, for this exact root, never for each Run.
+    expect(details).toHaveLength(1)
+    expect(details[0]!.getAll('record')).toEqual([task])
+    expect(details[0]!.get('anchor')).toBe(task)
   })
 })

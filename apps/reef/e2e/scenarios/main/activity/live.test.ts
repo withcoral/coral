@@ -152,21 +152,27 @@ test('Activity automatically streams new rows and reads a long Task in full with
       async () => {
         const chosen = records().nth(-3)
         const name = (await chosen.getAttribute('data-record-key'))!
+        const title = await chosen.getByRole('link').first().innerText()
         await chosen.scrollIntoViewIfNeeded()
         // The URL anchors at the first record on screen, even one partly hidden.
         const anchor = (await (await onScreen(true)).getAttribute('data-record-key'))!
-        // A Task of the list opens its waterfall beside the list, and its details.
+        // A Task of the list opens its waterfall and persistent header beside the list.
         expect(name).toContain('/tasks/')
         await chosen.getByRole('link').first().click()
         await page.waitForURL((url) => url.searchParams.getAll('expand').includes(name))
         expect(new URL(page.url()).searchParams.get('record')).toBe(name)
-        await page.getByRole('dialog', { name: 'Activity details' }).waitFor()
+        const taskHeader = page.getByRole('region', { name: 'Task', exact: true })
+        const taskHeading = taskHeader.getByRole('heading', { name: title, exact: true })
+        await taskHeading.waitFor()
+        expect(await page.getByRole('dialog').count()).toBe(0)
         expect(new URL(page.url()).searchParams.get('anchor')).toBe(anchor)
-        await trace.locator(`[data-record-key="${name}"]`).waitFor()
+        await trace.locator('[data-record-key]').first().waitFor()
         await page.reload()
         const anchored = table.locator(`[data-record-key="${anchor}"]`)
         await anchored.waitFor()
-        await trace.locator(`[data-record-key="${name}"]`).waitFor()
+        await taskHeading.waitFor()
+        await trace.locator('[data-record-key]').first().waitFor()
+        expect(new URL(page.url()).searchParams.get('record')).toBe(name)
         const offset = async () =>
           (await anchored.boundingBox())!.y - (await table.boundingBox())!.y
         const opening = await offset()
@@ -531,7 +537,7 @@ test('Current Run and tool actions settle live while exact review stays selected
           })
           .first()
           .waitFor()
-        // The call sits one level under its Run, and the Run one level under its Task.
+        // The call sits one level under its Run; the Task heads the waterfall separately.
         const level = (name: string) =>
           history
             .getByRole('row', { includeHidden: true })
@@ -540,7 +546,15 @@ test('Current Run and tool actions settle live while exact review stays selected
             .getAttribute('aria-level')
             .then(Number)
         expect(await level('Live gate lookup')).toBe((await level('Call one Tool')) + 1)
-        expect(await level('Call one Tool')).toBe((await level(`Concurrent ${scope} actions`)) + 1)
+        await page
+          .getByRole('region', { name: 'Task', exact: true, includeHidden: true })
+          .getByRole('heading', {
+            name: `Concurrent ${scope} actions`,
+            exact: true,
+            includeHidden: true,
+          })
+          .waitFor()
+        expect(await level('Call one Tool')).toBe(1)
         expect(
           await page.getByText('Outside this workspace or page:', { exact: true }).count(),
         ).toBe(0)
@@ -718,7 +732,7 @@ test('Navigation never restores revoked workspace summaries while observation is
           })
           // The stalled observation still shows the old row; navigating must not restore it.
           await page
-            .getByRole('table', { name: 'Activity records', exact: true })
+            .getByRole('table', { name: 'Tasks and runs', exact: true })
             .getByRole('link', { name: 'Revoked private goal', exact: true })
             .click()
           await page.waitForURL((url) => url.searchParams.has('record'))

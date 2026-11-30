@@ -10,7 +10,14 @@ import { trail } from '@/views/management/layout'
 import { coral } from '@/lib/activity-trace.test-support'
 import linearIcon from '../../../recipes/linear/logo.svg'
 import linearDarkIcon from '../../../recipes/linear/logo-dark.svg'
-import { inTestBrowser, press, recordAnimations, resizeViewport } from '@/wax/storybook/browser'
+import {
+  click,
+  drag,
+  inTestBrowser,
+  press,
+  recordAnimations,
+  resizeViewport,
+} from '@/wax/storybook/browser'
 import { workspace } from './fixtures'
 import { instant, traceCall, traceEvent, traceRun, traceTask } from './trace-fixtures'
 import { programAt } from './side-panel-fixtures'
@@ -438,6 +445,46 @@ export const MinimapAndHeaderStackingChecks: Story = {
     await waitFor(() => expect(table.scrollTop).toBeGreaterThan(0))
   },
 }
+/** A pointer pan changes time, not the reader's vertical position; a click opts into the jump. */
+export const MinimapPointerNavigationChecks: Story = {
+  args: {
+    initialEntry: `/workspaces/finance/activity?tree=1&record=${encodeURIComponent(audit.name)}&expand=${encodeURIComponent(audit.name)}`,
+  },
+  play: async ({ canvasElement, userEvent }) => {
+    if (!(await inTestBrowser())) return
+    await resizeViewport(1512, 982)
+    const canvas = within(canvasElement)
+    const table = await canvas.findByRole('table', { name: 'Activity records' })
+    await within(table).findAllByRole('link')
+    for (let step = 0; step < 3; step++)
+      await userEvent.click(canvas.getByRole('button', { name: 'Zoom in' }))
+    const minimap = canvas.getByRole('slider', { name: 'Visible time range' })
+    minimap.focus({ preventScroll: true })
+    table.scrollTop = 0
+    const top = table.scrollTop
+    const strip = minimap.parentElement!.getBoundingClientRect()
+    const window = minimap.getBoundingClientRect()
+    await drag(
+      { x: window.left + window.width / 2, y: window.top + window.height / 2 },
+      { x: strip.right - 8, y: window.top + window.height / 2 },
+    )
+    await expect(table.scrollTop).toBe(top)
+    await waitFor(() =>
+      expect(canvasElement.querySelector('[data-minimap-click-hint]')).toBeInTheDocument(),
+    )
+    await waitFor(
+      () =>
+        expect(canvasElement.querySelector('[data-minimap-click-hint]')).not.toBeInTheDocument(),
+      { timeout: 3000 },
+    )
+    await click(minimap)
+    await waitFor(() => expect(table.scrollTop).toBeGreaterThan(top))
+    await waitFor(() =>
+      expect(canvasElement.querySelector('[data-minimap-click-hint]')).not.toBeInTheDocument(),
+    )
+  },
+}
+
 /** Browser checks live separately so the named preview opens untouched. */
 export const OneLineTableChecks: Story = {
   args: {
