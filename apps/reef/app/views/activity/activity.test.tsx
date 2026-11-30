@@ -150,7 +150,9 @@ it.each([
     { entry: '/activity' },
   )
   expect(screen.getByRole('link', { name })).toBeInTheDocument()
-  expect(screen.getByTitle(invocation.callPath)).toBeInTheDocument()
+  expect(screen.getByRole('link', { name }).closest('[role="row"]')).toHaveAttribute(
+    'aria-describedby',
+  )
   expect(screen.queryAllByRole('img', { name: 'tool' })).toHaveLength(kindShown ? 1 : 0)
 })
 
@@ -438,7 +440,7 @@ const dayRecords = (label: string) =>
 
 // The clock never decides a heading: a record started "today" still shows its date.
 // The midnight split itself is checked in the browser (DayBoundary story).
-it('labels a day by its UTC date, even today, and shows the full instant on hover', () => {
+it('labels a day by its UTC date, even today, and retains the full instant for the row summary', () => {
   vi.useFakeTimers({ toFake: ['Date'] })
   onTestFinished(() => {
     vi.useRealTimers()
@@ -453,7 +455,8 @@ it('labels a day by its UTC date, even today, and shows the full instant on hove
     { entry: '/activity' },
   )
   expect(dayRecords('Wed 30 Sep 2026')).toEqual([goal.intent])
-  expect(screen.getByText('00:04:00')).toHaveAttribute('title', '2026-09-30 00:04:00 UTC')
+  expect(screen.getByText('00:04:00')).toHaveAttribute('datetime', '2026-09-30T00:04:00.000Z')
+  expect(screen.getByText('00:04:00')).not.toHaveAttribute('title')
 })
 
 it('names the day of an open record that sits outside every day group', () => {

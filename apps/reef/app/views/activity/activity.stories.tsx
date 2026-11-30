@@ -3,7 +3,7 @@ import { createRoutesStub, useSearchParams } from 'react-router'
 import { expect, fn, waitFor, within } from 'storybook/test'
 import { PageLayout } from '@/wax/components/page-layout'
 import { trail } from '@/views/management/layout'
-import { resizeViewport } from '@/wax/storybook/browser'
+import { hover, resizeViewport, unhover } from '@/wax/storybook/browser'
 import { Activity } from './activity'
 import { ProviderMarksContext } from './call-tool'
 import { ActionReviewSession } from '../actions/review'
@@ -613,7 +613,13 @@ export const ProviderTools: Story = {
     const table = canvas.getByRole('table', { name: 'Activity records' })
     // A call of a provider the workspace has: its logo and tool, its full Call Path on hover.
     await expect(within(table).getByRole('link', { name: 'Linear listIssues' })).toBeVisible()
-    await expect(within(table).getByTitle('coral.providers.linear.listIssues')).toBeVisible()
+    const link = within(table).getByRole('link', { name: 'Linear listIssues' })
+    if (await hover(link)) {
+      await expect(await within(document.body).findByRole('tooltip')).toHaveTextContent(
+        'coral.providers.linear.listIssues',
+      )
+      await unhover(link)
+    }
     // A call whose provider is gone: its kind and its full Call Path.
     await expect(
       within(table).getByRole('link', { name: 'coral.providers.retired.lookup' }),

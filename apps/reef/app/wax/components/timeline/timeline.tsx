@@ -15,6 +15,7 @@ import {
   type Ref,
 } from 'react'
 import { Typography } from '@/wax/components/typography'
+import { Tooltip } from '@/wax/components/tooltip'
 import { visuallyHidden } from '@/wax/components/visually-hidden.css'
 import {
   clampView,
@@ -318,7 +319,7 @@ export interface BarProps {
   center?: ReactNode
   /** Shows after the bar's end, such as the sign of a failure. */
   after?: ReactNode
-  /** The exact timing, shown on hover. */
+  /** The exact timing, shown with the shared tooltip's standard hover delay. */
   title?: string
 }
 
@@ -338,32 +339,35 @@ export function Bar({
   title,
 }: BarProps) {
   const position = place(from, Math.max(to - from, 0))
+  const bar = (
+    <div
+      className={classNames(
+        styles.bar[end],
+        wait ? styles.waitBar : styles.barColor[color],
+        thin && styles.thinBar,
+        shape && styles.barShape[shape],
+        enclosure ? styles.enclosure : selected && styles.selectedBar,
+      )}
+      style={position}
+      aria-description={title}
+      data-timeline-bar={wait ? 'wait' : end}
+      data-timeline-shape={shape}
+      data-timeline-enclosure={enclosure}
+    >
+      {wait && <span className={styles.waitFill} data-timeline-wait-fill aria-hidden />}
+      {shape === 'dotted' && (
+        <span className={styles.dottedStroke} data-timeline-dotted-line aria-hidden />
+      )}
+      {center && (
+        <span className={shape === 'dotted' ? styles.dottedCenter : styles.barCenter} aria-hidden>
+          {center}
+        </span>
+      )}
+    </div>
+  )
   return (
     <>
-      <div
-        className={classNames(
-          styles.bar[end],
-          wait ? styles.waitBar : styles.barColor[color],
-          thin && styles.thinBar,
-          shape && styles.barShape[shape],
-          enclosure ? styles.enclosure : selected && styles.selectedBar,
-        )}
-        style={position}
-        title={title}
-        data-timeline-bar={wait ? 'wait' : end}
-        data-timeline-shape={shape}
-        data-timeline-enclosure={enclosure}
-      >
-        {wait && <span className={styles.waitFill} data-timeline-wait-fill aria-hidden />}
-        {shape === 'dotted' && (
-          <span className={styles.dottedStroke} data-timeline-dotted-line aria-hidden />
-        )}
-        {center && (
-          <span className={shape === 'dotted' ? styles.dottedCenter : styles.barCenter} aria-hidden>
-            {center}
-          </span>
-        )}
-      </div>
+      {title ? <Tooltip content={title}>{bar}</Tooltip> : bar}
       {after && (
         <span className={end === 'ongoing' ? styles.afterOpen : styles.after} style={position}>
           {after}
@@ -528,6 +532,9 @@ export function MinimapSpan({
   )
 }
 
+/** How the reader completed a minimap gesture; a click can activate an unchanged window. */
+export type MinimapInteraction = 'click' | 'drag' | 'keyboard'
+
 /**
  * The whole axis in a strip, with a window over the part the timeline shows. Drag the
  * window, or press on the strip, to move the view. With focus on the window, ← and → pan,
@@ -540,6 +547,7 @@ export function Minimap({
   valueText,
   description,
   onPanCommit,
+  windowContent,
   children,
 }: {
   controller: TimelineController
@@ -549,16 +557,22 @@ export function Minimap({
   valueText: string
   /** What the strip draws, in words, for a reader who cannot see its lines. */
   description?: string
-  /** Reports a completed pointer or keyboard pan, after the window moved. */
-  onPanCommit?: (state: TimelineView) => void
+  /** Reports a completed gesture. A click or Enter/Space activates even an unchanged window. */
+  onPanCommit?: (state: TimelineView, interaction: MinimapInteraction) => void
+  /** Noninteractive content drawn inside the visible-range rectangle, such as a hint. */
+  windowContent?: ReactNode
   children?: ReactNode
 }) {
   const describedBy = useId()
   const { scale, view, full } = useTimelineView(controller)
   const strip = useRef<HTMLDivElement>(null)
-  const drag = useRef<{ pointer: number; x: number; from: number; initialFrom: number } | null>(
-    null,
-  )
+  const drag = useRef<{
+    pointer: number
+    x: number
+    y: number
+    from: number
+    moved: boolean
+  } | null>(null)
   const span = view.to - view.from
   const toAxis = (clientX: number) => {
     const box = strip.current?.getBoundingClientRect()
@@ -566,6 +580,8 @@ export function Minimap({
   }
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0 || drag.current) return
+    event.preventDefault()
+    strip.current?.querySelector<HTMLElement>('[role=slider]')?.focus({ preventScroll: true })
     const onWindow = (event.target as Element).closest('[role=slider]')
     // A press outside the window centres the view there, then drags it.
     const from = onWindow ? view.from : toAxis(event.clientX) - span / 2
@@ -573,8 +589,9 @@ export function Minimap({
     drag.current = {
       pointer: event.pointerId,
       x: event.clientX,
+      y: event.clientY,
       from: controller.get().view.from,
-      initialFrom: view.from,
+      moved: false,
     }
     event.currentTarget.setPointerCapture?.(event.pointerId)
   }
@@ -582,6 +599,9 @@ export function Minimap({
     const start = drag.current
     const box = strip.current?.getBoundingClientRect()
     if (!start || start.pointer !== event.pointerId || !box?.width) return
+    // Ignore click jitter. Crossing the threshold stays a drag even if it returns to its start.
+    if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > 4) start.moved = true
+    if (!start.moved) return
     const from = start.from + ((event.clientX - start.x) / box.width) * scale.extent
     controller.setView({ from, to: from + span })
   }
@@ -590,10 +610,16 @@ export function Minimap({
     if (!start || start.pointer !== event.pointerId) return
     drag.current = null
     const state = controller.get()
-    if (commit && state.view.from !== start.initialFrom) onPanCommit?.(state)
+    if (commit) onPanCommit?.(state, start.moved ? 'drag' : 'click')
   }
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.altKey || event.ctrlKey || event.metaKey) return
+    if (event.key === 'Enter' || event.key === ' ') {
+      onPanCommit?.(controller.get(), 'click')
+      event.preventDefault()
+      event.stopPropagation()
+      return
+    }
     const step = event.shiftKey ? 0.5 : 0.1
     const initialFrom = controller.get().view.from
     if (event.key === 'ArrowLeft') controller.pan(-step)
@@ -604,7 +630,7 @@ export function Minimap({
     else return
     if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
       const state = controller.get()
-      if (state.view.from !== initialFrom) onPanCommit?.(state)
+      if (state.view.from !== initialFrom) onPanCommit?.(state, 'keyboard')
     }
     event.preventDefault()
     event.stopPropagation()
@@ -643,7 +669,9 @@ export function Minimap({
           width: `${(span / scale.extent) * 100}%`,
         }}
         onKeyDown={onKeyDown}
-      />
+      >
+        {windowContent}
+      </div>
     </div>
   )
 }

@@ -33,6 +33,8 @@ export interface VirtualRowsHandle {
    * head and its `depth` pinned group headings. A row already in view stays put.
    */
   revealIndex: (index: number, options?: { depth?: number }) => void
+  /** Whether any of the row is visible below the table head and its pinned group headings. */
+  isIndexVisible: (index: number, options?: { depth?: number }) => boolean
   /** The height, in pixels, that the rows from `first` to `last` inclusive take. */
   extent: (first: number, last: number) => number
   /** Goes on every mounted row with `data-index`, so its real height replaces the estimate. */
@@ -126,8 +128,15 @@ export function useVirtualRows({
         paintedBottom: box.bottom - edge,
       }
     }
+    const isVisible = (mounted: ReturnType<typeof laidOut>, depth: number) =>
+      Boolean(
+        mounted &&
+        mounted.paintedBottom > pinnedHeight(depth) &&
+        mounted.paintedTop < mounted.port.clientHeight,
+      )
     return {
       range,
+      isIndexVisible: (index, { depth = 0 } = {}) => isVisible(laidOut(index), depth),
       scrollToIndex: (index, { depth = 0, align = 'start', keepVisible = false } = {}) => {
         const pinned = pinnedHeight(depth)
         const desiredTop = (port: HTMLDivElement, height: number) =>
@@ -141,13 +150,7 @@ export function useVirtualRows({
         // correct against the target's real position as those rows measure.
         cancelAnimationFrame(settling.current)
         // For a pinned heading, use its painted position rather than the start of its group.
-        if (
-          keepVisible &&
-          mounted &&
-          mounted.paintedBottom > pinned &&
-          mounted.paintedTop < mounted.port.clientHeight
-        )
-          return
+        if (keepVisible && isVisible(mounted, depth)) return
         if (mounted) {
           const { port, top, bottom } = mounted
           port.scrollTop += top - desiredTop(port, bottom - top)

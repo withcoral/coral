@@ -1,6 +1,18 @@
 import classNames from 'classnames'
-import type { CSSProperties, MouseEvent, MouseEventHandler, PropsWithChildren, Ref } from 'react'
+import {
+  useCallback,
+  useId,
+  useRef,
+  type CSSProperties,
+  type MouseEvent,
+  type MouseEventHandler,
+  type PropsWithChildren,
+  type ReactNode,
+  type Ref,
+} from 'react'
 import { useHref, useNavigate } from 'react-router'
+import { Tooltip } from '@/wax/components/tooltip'
+import { useComposedRefs } from '@/wax/utils/compose-refs'
 
 import { ROW_CONTROLS } from './constants'
 import * as styles from './table.css'
@@ -19,6 +31,10 @@ export type RowProps = PropsWithChildren<{
   status?: { tone: 'success' | 'error' | 'warning' | 'neutral'; label: string }
   /** Suppress the native status tooltip when the row supplies its own hover card. */
   statusTooltip?: boolean
+  /** One rich summary on hover or focus anywhere in the row, without an extra DOM wrapper. */
+  tooltip?: ReactNode
+  /** A selector within this row to position its tooltip against; hover still covers the row. */
+  tooltipAnchor?: string
   /** Opens the row's detail; the row shows a pointer. */
   onClick?: MouseEventHandler<HTMLDivElement>
   /** A second action on the row, such as fitting a chart to it. It never replaces `onClick`. */
@@ -76,6 +92,8 @@ function RowElement({
   recordKey,
   status,
   statusTooltip = true,
+  tooltip,
+  tooltipAnchor,
   onClick,
   onDoubleClick,
   'aria-busy': busy,
@@ -83,7 +101,14 @@ function RowElement({
   'data-index': index,
   'data-pinned-heading': pinnedHeading,
 }: Omit<RowProps, 'to' | 'preventScrollReset'>) {
-  return (
+  const tooltipId = useId()
+  const rowRef = useRef<HTMLDivElement>(null)
+  const composedRef = useComposedRefs(ref, rowRef)
+  const anchor = useCallback(() => {
+    const row = rowRef.current
+    return (tooltipAnchor ? row?.querySelector<HTMLElement>(tooltipAnchor) : null) ?? row
+  }, [tooltipAnchor])
+  const element = (
     <div
       className={classNames(
         styles.row,
@@ -93,7 +118,7 @@ function RowElement({
         status && styles.markedRow,
         className,
       )}
-      ref={ref}
+      ref={composedRef}
       role="row"
       aria-busy={busy}
       aria-level={level}
@@ -104,14 +129,32 @@ function RowElement({
       data-status={status?.tone}
       data-active={active || undefined}
       // The cursor row takes focus, so the keys reach it wherever focus was.
-      tabIndex={active ? -1 : undefined}
+      tabIndex={active || tooltip ? -1 : undefined}
       data-record-key={recordKey}
       data-index={index}
       data-pinned-heading={pinnedHeading}
       aria-description={status?.label}
-      title={statusTooltip ? status?.label : undefined}
+      aria-describedby={tooltip ? tooltipId : undefined}
+      title={!tooltip && statusTooltip ? status?.label : undefined}
     >
       {children}
     </div>
+  )
+  return tooltip ? (
+    <Tooltip
+      anchor={tooltipAnchor ? anchor : undefined}
+      align={tooltipAnchor ? 'start' : 'center'}
+      content={
+        <div role="tooltip" id={tooltipId}>
+          {tooltip}
+        </div>
+      }
+      maxWidth={420}
+      side="bottom"
+    >
+      {element}
+    </Tooltip>
+  ) : (
+    element
   )
 }

@@ -1,4 +1,5 @@
 import {
+  MousePointerClick,
   Activity,
   BrainCog,
   ChartNoAxesColumn,
@@ -43,6 +44,7 @@ import {
  * To use another icon, import it above and add it to this map.
  */
 export const lucideIcons = {
+  MousePointerClick,
   Activity,
   BrainCog,
   ChartNoAxesColumn,

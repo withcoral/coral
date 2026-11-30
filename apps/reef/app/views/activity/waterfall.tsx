@@ -23,12 +23,14 @@ import * as Table from '@/wax/components/table'
 import * as Timeline from '@/wax/components/timeline'
 import { visuallyHidden } from '@/wax/components/visually-hidden.css'
 import { AgentPause } from './agent-pause'
+import { CompressedGaps } from './compressed-gaps'
 import { ProviderMarksContext } from './call-tool'
 import { ContextImpact, describeContextImpact } from './context-impact'
 import { contextColumn } from './task-activity.css'
 import { preciseDuration } from './duration'
 import { TimeBreakdown, useTaskTools, useTimeSummary } from './time-breakdown'
 import { RecordLabel, recordIcon, rowDuration, rowLabel, rowStatus } from './record'
+import { RecordTooltip } from './record-tooltip'
 import {
   agentPauses,
   compressedTime,
@@ -136,6 +138,7 @@ type BranchBand = ComponentProps<typeof Timeline.BranchBand> & { name: string }
 
 interface RecordRowProps {
   record: WaterfallRecord
+  parents: readonly ActivityRow[]
   context: RowContext
   scale: Timeline.TimeScale
   /** Where the record's bar starts and ends on the axis. */
@@ -166,6 +169,8 @@ interface VirtualPlace {
 function sameRecordRow(a: RecordRowProps, b: RecordRowProps) {
   const [before, after] = [a.record, b.record]
   if (
+    a.parents.length !== b.parents.length ||
+    a.parents.some((parent, index) => parent !== b.parents[index]) ||
     before.row !== after.row ||
     before.depth !== after.depth ||
     before.expandable !== after.expandable ||
@@ -192,7 +197,7 @@ function sameRecordRow(a: RecordRowProps, b: RecordRowProps) {
 }
 
 /** What a record's row is, whether it is a plain row or heads the records under it. */
-function recordRow({ record, context, selected, mark, active, bands }: RecordRowProps) {
+function recordRow({ record, parents, context, selected, mark, active, bands }: RecordRowProps) {
   const { row } = record
   return {
     className: bands?.some((band) => !band.outlineOnly) ? styles.enclosureRow : undefined,
@@ -201,6 +206,11 @@ function recordRow({ record, context, selected, mark, active, bands }: RecordRow
     selected: selected || mark !== null,
     active,
     status: rowStatus(row),
+    tooltip: <RecordTooltip row={row} parents={parents} />,
+    tooltipAnchor:
+      row.kind === 'task'
+        ? ':scope > [role=cell]:nth-child(3)'
+        : ':scope > [role=cell]:first-child',
     onClick: (event: MouseEvent<HTMLDivElement>) => {
       if ((event.target as HTMLElement).closest('a,button,input,select')) return
       // Focus rests on the clicked row, as a click on its link leaves it.
@@ -294,7 +304,7 @@ const RecordCells = memo(function RecordCells({
               open.select(row)
             }}
           >
-            <RecordLabel row={row} />
+            <RecordLabel row={row} showTitle={false} />
           </Link>
         </Table.Record>
       </Table.Cell>
@@ -312,7 +322,6 @@ const RecordCells = memo(function RecordCells({
             color={failed ? 'red' : end.kind === 'unknown' ? 'amber' : barColors[row.kind]}
             thin={row.kind === 'task'}
             selected={selected}
-            title={timingTitle(record)}
             after={
               (failed || end.kind === 'unknown' || reason || wait?.to === null) && (
                 <>
@@ -336,7 +345,6 @@ const RecordCells = memo(function RecordCells({
               from={scale.toAxis(wait.from)}
               to={wait.to === null ? scale.extent : scale.toAxis(wait.to)}
               end={wait.to === null ? 'ongoing' : 'ended'}
-              title={timingTitle(record)}
             />
           )}
           {record.marks.map((mark) => {
@@ -354,7 +362,8 @@ const RecordCells = memo(function RecordCells({
                       : 'triangle'
                 }
                 label={mark.row.label}
-                title={markTitle(mark.row, mark.at)}
+                title=""
+                description={markTitle(mark.row, mark.at)}
                 current={current}
                 href={open.href(mark.row)}
                 onClick={(event) => {
@@ -373,6 +382,7 @@ const RecordCells = memo(function RecordCells({
         <ContextImpact
           bytes={row.contextImpactBytes}
           partial={row.kind === 'task' && row.contextImpactPartial}
+          showTitle={false}
         />
       </Table.Cell>
     </>
@@ -520,6 +530,15 @@ export function Waterfall({
   const now = useNow(ticking)
   // Every record counts for the axis, also the ones a collapsed record hides.
   const timing = useMemo(() => waterfall(store, NONE, now), [store, now])
+  const recordsByName = useMemo(
+    () =>
+      new Map(
+        timing.rows.flatMap((record) =>
+          record.kind === 'record' ? [[record.row.name, record.row] as const] : [],
+        ),
+      ),
+    [timing.rows],
+  )
   if (timing.ongoing !== ticking) setTicking(timing.ongoing)
   // The axis only grows during a visit, so no bar jumps when a window loads.
   const [bounds, setBounds] = useState({ root: store.root, from: timing.from, to: timing.to })
@@ -624,7 +643,7 @@ export function Waterfall({
   // A Task at the root heads the waterfall from the header above it.
   const taskHeads = Boolean(header) && store.rootRow?.kind === 'task'
   // Only the rows near the view mount. A call that heads others mounts while any of them do.
-  const { items, virtual, scrollToRecord } = useVirtualWaterfall({
+  const { items, virtual, scrollToRecord, isRecordVisible } = useVirtualWaterfall({
     rows,
     taskHeads,
     pauses,
@@ -633,7 +652,20 @@ export function Waterfall({
     paused,
     estimateSize: estimateRowHeight,
   })
-  const scrollToTime = ({ scale: viewScale, view }: Timeline.TimelineView) => {
+  const [minimapHint, setMinimapHint] = useState<{ id: number; root: string } | null>(null)
+  const hintNumber = useRef(0)
+  useEffect(() => {
+    if (!minimapHint) return
+    const dismiss = () => setMinimapHint(null)
+    const timer = setTimeout(dismiss, styles.minimapHintDuration)
+    const element = port.current
+    element?.addEventListener('scroll', dismiss, { passive: true })
+    return () => {
+      clearTimeout(timer)
+      element?.removeEventListener('scroll', dismiss)
+    }
+  }, [minimapHint])
+  const recordAtTime = ({ scale: viewScale, view }: Timeline.TimelineView) => {
     let covering: WaterfallRecord | undefined
     let upcoming: WaterfallRecord | undefined
     let previous: WaterfallRecord | undefined
@@ -649,8 +681,22 @@ export function Waterfall({
           covering = record
       } else if (!upcoming || record.start < upcoming.start) upcoming = record
     }
-    const anchor = covering ?? upcoming ?? previous
-    if (anchor) scrollToRecord(anchor.row.name, { keepVisible: true })
+    return covering ?? upcoming ?? previous
+  }
+  const onMinimapCommit = (
+    state: Timeline.TimelineView,
+    interaction: Timeline.MinimapInteraction,
+  ) => {
+    setMinimapHint(null)
+    const anchor = recordAtTime(state)
+    if (!anchor) return
+    if (interaction === 'drag') {
+      // Panning time never moves the reader's vertical position, including on release.
+      if (!isRecordVisible(anchor.row.name))
+        setMinimapHint({ id: ++hintNumber.current, root: store.root })
+      return
+    }
+    scrollToRecord(anchor.row.name, { keepVisible: true })
   }
   const renderItem = (item: VirtualWaterfallItem): ReactNode => {
     const { row, pause } = item
@@ -677,6 +723,10 @@ export function Waterfall({
       )
     const props = {
       record: row,
+      parents: row.parents.flatMap((name) => {
+        const parent = recordsByName.get(name)
+        return parent ? [parent] : []
+      }),
       context,
       scale,
       from: scale.toAxis(row.start),
@@ -806,7 +856,22 @@ export function Waterfall({
           rows={timing.rows}
           scale={scale}
           folded={mode === 'call' && scale.folds.length > 0}
-          onPanCommit={scrollToTime}
+          onPanCommit={onMinimapCommit}
+          windowContent={
+            minimapHint?.root === store.root && (
+              <span
+                key={minimapHint.id}
+                className={styles.minimapClickHint}
+                data-minimap-click-hint=""
+                aria-hidden
+                onAnimationEnd={() =>
+                  setMinimapHint((current) => (current?.id === minimapHint.id ? null : current))
+                }
+              >
+                <Icon name="MousePointerClick" size="20" />
+              </span>
+            )
+          }
         />
       )}
       {/* Always one line, so the table never moves when a read ends or a gap folds. */}
@@ -820,14 +885,7 @@ export function Waterfall({
                 ? `Loading records… ${progress.loaded.toLocaleString('en-US')} of ${Math.max(progress.total, progress.loaded).toLocaleString('en-US')}`
                 : 'Loading records…'}
             </Typography.BodySmall>
-          ) : (
-            mode === 'call' &&
-            scale.folds.length > 0 && (
-              <Typography.BodySmall variant="secondary" truncate>
-                Call time compresses long gaps between records.
-              </Typography.BodySmall>
-            )
-          )}
+          ) : null}
         </div>
       )}
       <div className={styles.table} key="table">
@@ -853,10 +911,7 @@ export function Waterfall({
                     controller={controller}
                     format={(time) => `+${preciseDuration(time - scale.from)}`}
                   />
-                  <Timeline.Folds
-                    controller={controller}
-                    label={(fold) => `${preciseDuration(fold.to - fold.from)} compressed`}
-                  />
+                  <CompressedGaps controller={controller} />
                 </Timeline.Track>
               ),
             },
@@ -920,13 +975,15 @@ function MinimapStrip({
   scale,
   folded,
   onPanCommit,
+  windowContent,
 }: {
   controller: Timeline.TimelineController
   rows: readonly WaterfallRow[]
   scale: Timeline.TimeScale
   /** The axis compresses long gaps, which the strip says to a reader of the page. */
   folded: boolean
-  onPanCommit: (state: Timeline.TimelineView) => void
+  onPanCommit: (state: Timeline.TimelineView, interaction: Timeline.MinimapInteraction) => void
+  windowContent?: ReactNode
 }) {
   const { view } = Timeline.useTimelineView(controller)
   // Spans closer than the strip can tell apart show as one.
@@ -941,11 +998,14 @@ function MinimapStrip({
       valueText={rangeText(scale.toTime(view.from), scale.toTime(view.to))}
       description={[
         overviewText(counts),
-        folded && 'Call time compresses long gaps between records. A shaded band marks each gap.',
+        folded &&
+          'Call time compresses long gaps between records. Dotted markers identify each gap.',
+        'Click the window, or press Enter or Space, to scroll to its activity.',
       ]
         .filter(Boolean)
         .join(' ')}
       onPanCommit={onPanCommit}
+      windowContent={windowContent}
     >
       {spans.map((span, index) => (
         <Timeline.MinimapSpan
@@ -959,6 +1019,7 @@ function MinimapStrip({
           flagged={span.failed}
         />
       ))}
+      <CompressedGaps controller={controller} overview />
     </Timeline.Minimap>
   )
 }

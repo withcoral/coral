@@ -138,6 +138,10 @@ export function useVirtualWaterfall({
   return {
     items,
     virtual,
+    isRecordVisible: (name: string) => {
+      const item = records.get(name)
+      return item ? virtual.isIndexVisible(item.index, { depth: item.depth }) : false
+    },
     scrollToRecord: (
       name: string,
       options?: { align?: 'start' | 'center'; keepVisible?: boolean },

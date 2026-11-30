@@ -27,6 +27,23 @@ const icons: Record<IconPlateTone, IconName> = {
   gray: 'Circle',
 }
 
+/** One retained state's label and colour, shared by detail panels and hover summaries. */
+export function StatusPill({
+  state,
+  label = state.replaceAll('_', ' '),
+  size = 'default',
+}: {
+  state: string
+  label?: string
+  size?: 'small' | 'default'
+}) {
+  return (
+    <Pill color={tones[state] ?? 'gray'} size={size}>
+      {label}
+    </Pill>
+  )
+}
+
 /** A retained record's header: its exact state picks the icon and tone, never colour alone. */
 export function DetailHeader({
   title,
@@ -66,7 +83,7 @@ export function DetailHeader({
       details={meta}
       status={
         <>
-          {showStatus && <Pill color={tone}>{label}</Pill>}
+          {showStatus && <StatusPill state={status} label={label} />}
           {actions}
         </>
       }
@@ -78,8 +95,6 @@ export function DetailHeader({
  * panel's own: "program run: failed". Text carries the meaning; the colour repeats it. */
 export function StateBadge({ entity, state }: { entity: string; state: string }) {
   return (
-    <Pill color={tones[state] ?? 'gray'} size="small">
-      {`${entity}: ${state.replaceAll('_', ' ')}`}
-    </Pill>
+    <StatusPill state={state} label={`${entity}: ${state.replaceAll('_', ' ')}`} size="small" />
   )
 }

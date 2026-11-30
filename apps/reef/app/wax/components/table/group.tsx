@@ -80,6 +80,8 @@ export function Group({
     | 'active'
     | 'status'
     | 'statusTooltip'
+    | 'tooltip'
+    | 'tooltipAnchor'
     | 'onClick'
     | 'onDoubleClick'
     | 'aria-level'

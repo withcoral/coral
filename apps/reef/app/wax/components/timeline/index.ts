@@ -20,6 +20,7 @@ export type {
   EnclosureHighlight,
   MarkProps,
   MarkShape,
+  MinimapInteraction,
   TimelineController,
   TimelineView,
 } from './timeline'

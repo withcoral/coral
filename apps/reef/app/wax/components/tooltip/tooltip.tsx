@@ -12,6 +12,9 @@ const DEFAULT_MAX_WIDTH = 300
 
 interface TooltipBaseProps {
   children: React.ReactElement<Record<string, unknown>>
+  /** Positions against this element while the child remains the hover/focus trigger. */
+  anchor?: BaseTooltip.Positioner.Props['anchor']
+  align?: 'start' | 'center' | 'end'
   className?: string
   content: React.ReactNode
   delay?: number
@@ -37,6 +40,8 @@ export type TooltipProps = TooltipBaseProps &
 
 export function Tooltip({
   children,
+  anchor,
+  align = 'center',
   className,
   content,
   delay = 400,
@@ -49,6 +54,8 @@ export function Tooltip({
   if (openOnTap)
     return (
       <TapTooltip
+        anchor={anchor}
+        align={align}
         className={className}
         content={content}
         delay={delay}
@@ -61,6 +68,8 @@ export function Tooltip({
     )
   return (
     <HoverTooltip
+      anchor={anchor}
+      align={align}
       className={className}
       content={content}
       delay={delay}
@@ -80,13 +89,16 @@ export function Tooltip({
  */
 function TapTooltip({
   children,
+  anchor,
+  align,
   className,
   content,
   delay,
   maxWidth,
   side,
   sideOffset,
-}: Required<Omit<TooltipBaseProps, 'className'>> & { className?: string }) {
+}: Required<Omit<TooltipBaseProps, 'className' | 'anchor'>> &
+  Pick<TooltipBaseProps, 'className' | 'anchor'>) {
   const [open, setOpen] = useState(false)
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
@@ -101,7 +113,13 @@ function TapTooltip({
         render={children}
       />
       <Popover.Portal>
-        <Popover.Positioner className={styles.positioner} side={side} sideOffset={sideOffset}>
+        <Popover.Positioner
+          anchor={anchor}
+          align={align}
+          className={styles.positioner}
+          side={side}
+          sideOffset={sideOffset}
+        >
           <Popover.Popup
             className={classNames(styles.popup, className)}
             initialFocus={false}
@@ -120,6 +138,8 @@ function TapTooltip({
 /** The tooltip that opens on hover and focus only. */
 function HoverTooltip({
   children,
+  anchor,
+  align,
   className,
   content,
   delay,
@@ -127,9 +147,8 @@ function HoverTooltip({
   showOnlyWhenTruncated,
   side,
   sideOffset,
-}: Required<Omit<TooltipBaseProps, 'className'> & { showOnlyWhenTruncated: boolean }> & {
-  className?: string
-}) {
+}: Required<Omit<TooltipBaseProps, 'className' | 'anchor'> & { showOnlyWhenTruncated: boolean }> &
+  Pick<TooltipBaseProps, 'className' | 'anchor'>) {
   const [trigger, setTrigger] = useState<HTMLElement | null>(null)
   const isTruncated = useTruncationDetection(trigger, showOnlyWhenTruncated)
   const disabled = showOnlyWhenTruncated && !isTruncated
@@ -147,7 +166,13 @@ function HoverTooltip({
           render={children as React.ReactElement<Record<string, unknown>>}
         />
         <BaseTooltip.Portal>
-          <BaseTooltip.Positioner className={styles.positioner} side={side} sideOffset={sideOffset}>
+          <BaseTooltip.Positioner
+            anchor={anchor}
+            align={align}
+            className={styles.positioner}
+            side={side}
+            sideOffset={sideOffset}
+          >
             <BaseTooltip.Popup
               className={classNames(styles.popup, className)}
               style={{ maxWidth: maxWidth }}

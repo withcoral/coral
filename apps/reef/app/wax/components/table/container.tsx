@@ -42,7 +42,7 @@ interface ContainerBaseProps {
   density?: TableDensity
   /**
    * The table itself is a Tab stop, for a caller that moves a keyboard cursor
-   * (`Table.Row active`) through it. It draws no outline while a cursor row shows.
+   * (`Table.Row active`) through it. It draws no outer outline while a cursor or selected row shows.
    */
   focusable?: boolean
   /**

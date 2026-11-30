@@ -1,4 +1,4 @@
-import { globalStyle, style } from '@vanilla-extract/css'
+import { globalStyle, keyframes, style } from '@vanilla-extract/css'
 import { theme } from '@/wax/theme/theme.css'
 import { SINGLE_PANE_MAX_WIDTH } from './breakpoint'
 
@@ -73,3 +73,61 @@ export const pauseRow = style({
   selectors: { '&&&': { minHeight: 20, paddingBlock: 0, borderBlockWidth: 0 } },
 })
 export const headTrack = style({ height: 20, width: '100%' })
+
+/** A compressed gap: the same dotted-line and centre icon treatment as an agent pause. */
+export const compressedGap = style({
+  position: 'absolute',
+  insetBlock: 0,
+  transform: 'translateX(-50%)',
+  minWidth: 24,
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  gap: 3,
+  color: theme.content.tertiary,
+  selectors: {
+    '&::before, &::after': {
+      content: '""',
+      flex: '1 1 0',
+      minWidth: 2,
+      borderBlockStart: '2px dotted currentColor',
+    },
+  },
+})
+export const compressedGapIcon = style({
+  display: 'inline-flex',
+  flexShrink: 0,
+  backgroundColor: theme.surface.mainContent,
+  borderRadius: '50%',
+})
+
+export const minimapHintDuration = 2400
+const minimapClick = keyframes({
+  '0%': { opacity: 0, transform: 'scale(0.8) rotate(-12deg)' },
+  '15%': { opacity: 1, transform: 'scale(1) rotate(-12deg)' },
+  '40%': { opacity: 1, transform: 'scale(1) rotate(10deg)' },
+  '65%': { opacity: 1, transform: 'scale(1) rotate(-6deg)' },
+  '85%': { opacity: 1, transform: 'scale(1) rotate(0deg)' },
+  '100%': { opacity: 0, transform: 'scale(0.9) rotate(0deg)' },
+})
+const minimapClickFade = keyframes({
+  '0%': { opacity: 0 },
+  '15%': { opacity: 1 },
+  '85%': { opacity: 1 },
+  '100%': { opacity: 0 },
+})
+export const minimapClickHint = style({
+  position: 'absolute',
+  inset: 0,
+  margin: 'auto',
+  width: 24,
+  height: 24,
+  display: 'grid',
+  placeItems: 'center',
+  pointerEvents: 'none',
+  color: theme.content.primary,
+  backgroundColor: `color-mix(in srgb, ${theme.surface.floating} 60%, transparent)`,
+  borderRadius: '50%',
+  animation: `${minimapClick} ${minimapHintDuration}ms ease-in-out both`,
+  '@media': { '(prefers-reduced-motion: reduce)': { animationName: minimapClickFade } },
+})

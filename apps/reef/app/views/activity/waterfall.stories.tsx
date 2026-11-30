@@ -15,8 +15,9 @@ import type { ActivityTraceReader } from '@/lib/activity-trace-reader'
 import { coral } from '@/lib/activity-trace.test-support'
 import { PageLayout } from '@/wax/components/page-layout'
 import { trail } from '@/views/management/layout'
-import { click, press, resizeViewport } from '@/wax/storybook/browser'
+import { click, hover, press, resizeViewport, unhover } from '@/wax/storybook/browser'
 import { Activity } from './activity'
+import { ProviderMarksContext } from './call-tool'
 import { ActionReviewSession } from '../actions/review'
 import { workspace } from './fixtures'
 import { freezeStoryClock, storyNow } from './story-clock'
@@ -184,6 +185,60 @@ export const ShortTask: Story = {
       canvas.getByRole('slider', { name: 'Visible time range' }),
       // Then, in Call time, what its shaded bands mean.
     ).toHaveAccessibleDescription(/^1 run and 3 tool calls\. Call time compresses long gaps/)
+  },
+}
+
+/** Every part of a record's row opens one summary, including a pinned group heading. */
+export const RowSummaries: Story = {
+  args: { page: tracePage(task, shortChildren()) },
+  decorators: [
+    (Story) => (
+      <ProviderMarksContext value={[{ callRoot: 'coral.providers.linear', displayName: 'Linear' }]}>
+        <Story />
+      </ProviderMarksContext>
+    ),
+  ],
+  play: async ({ canvasElement }) => {
+    if (!(await resizeViewport(1440, 900))) return
+    const table = await records(canvasElement)
+    const row = table.querySelector<HTMLElement>('[data-record-key$="/invocations/list"]')!
+    const body = within(canvasElement.ownerDocument.body)
+    for (const cell of within(row).getAllByRole('cell')) {
+      await hover(cell)
+      const tooltip = await body.findByRole('tooltip')
+      await expect(tooltip).toHaveTextContent('listIssues')
+      await expect(tooltip).toHaveTextContent('Run short')
+      await expect(tooltip).toHaveTextContent(task.intent)
+      await expect(tooltip).toHaveTextContent('completed')
+      await expect(tooltip).toHaveTextContent('−3.2 kB')
+      await expect(tooltip).toHaveTextContent('14:00:02.300 UTC')
+      await expect(tooltip.querySelector('dl')).toHaveStyle({ display: 'grid' })
+      await expect(row.querySelector('[title]:not([title=""])')).toBeNull()
+      await unhover(cell)
+      await waitFor(() => expect(body.queryByRole('tooltip')).not.toBeInTheDocument())
+    }
+    // A heading owns the same summary, not its entire group's descendant rows.
+    const heading = table.querySelector<HTMLElement>('[data-record-key$="/runs/short"]')!
+    await hover(within(heading).getAllByRole('cell')[2]!)
+    await expect(await body.findByRole('tooltip')).toHaveTextContent('Run short')
+    await unhover(heading)
+    await waitFor(() => expect(body.queryByRole('tooltip')).not.toBeInTheDocument())
+    const roots = within(canvasElement).getByRole('table', { name: 'Tasks and runs' })
+    const taskRow = roots.querySelector<HTMLElement>('[data-record-key]')!
+    await hover(within(taskRow).getAllByRole('cell')[0]!)
+    await expect(await body.findByRole('tooltip')).toHaveTextContent(task.intent)
+    await expect(body.getByRole('tooltip')).toHaveTextContent('14:00:00.000 UTC')
+    await unhover(taskRow)
+    await waitFor(() => expect(body.queryByRole('tooltip')).not.toBeInTheDocument())
+    // Opening a summary does not add a Tab stop or intercept a row's existing action.
+    expect(row.tabIndex).toBe(-1)
+    await click(within(row).getAllByRole('cell')[2]!)
+    await waitFor(() =>
+      expect(canvasElement.querySelector('[data-record-key$="/invocations/list"]')).toHaveAttribute(
+        'aria-selected',
+        'true',
+      ),
+    )
   },
 }
 

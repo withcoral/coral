@@ -55,6 +55,7 @@ import { ContextImpact } from './context-impact'
 import { absorbPage, loneTrace, openTrace } from '@/lib/activity-trace'
 import { activityDays, utcDay } from '@/lib/activity-list'
 import { dayLabel, UtcTime } from './instant'
+import { RecordTooltip } from './record-tooltip'
 import { ProviderMarksContext } from './call-tool'
 import { visuallyHidden } from '@/wax/components/visually-hidden.css'
 import * as styles from './task-activity.css'
@@ -169,16 +170,22 @@ const RootRow = memo(function RootRow({ row, scope }: { row: ActivityRow; scope:
       recordKey={row.name}
       selected={row.name === scope.open}
       status={rowStatus(row)}
+      tooltip={<RecordTooltip row={row} />}
+      tooltipAnchor={
+        row.kind === 'task'
+          ? ':scope > [role=cell]:nth-child(3)'
+          : ':scope > [role=cell]:nth-child(2)'
+      }
       to={to}
       preventScrollReset={!scope.glimpse}
     >
       <Table.Cell mono>
-        <UtcTime value={row.startedAt} />
+        <UtcTime value={row.startedAt} showTitle={false} />
       </Table.Cell>
       <Table.Cell>
         <Table.Record icon={recordIcon(row, providers)}>
           <Table.RowLink to={to}>
-            <RecordLabel row={row} />
+            <RecordLabel row={row} showTitle={false} />
           </Table.RowLink>
         </Table.Record>
       </Table.Cell>
@@ -187,6 +194,7 @@ const RootRow = memo(function RootRow({ row, scope }: { row: ActivityRow; scope:
         <ContextImpact
           bytes={row.contextImpactBytes}
           partial={row.kind === 'task' && row.contextImpactPartial}
+          showTitle={false}
         />
       </Table.Cell>
     </Table.Row>
@@ -1226,11 +1234,17 @@ export function Activity({
               recordKey={outside.name}
               selected
               status={rowStatus(outside)}
+              tooltip={<RecordTooltip row={outside} />}
+              tooltipAnchor={
+                outside.kind === 'task'
+                  ? ':scope > [role=cell]:nth-child(3)'
+                  : ':scope > [role=cell]:nth-child(2)'
+              }
               to={scope.href(outside)}
               preventScrollReset
             >
               <Table.Cell mono>
-                <UtcTime value={outside.startedAt} />
+                <UtcTime value={outside.startedAt} showTitle={false} />
               </Table.Cell>
               <Table.Cell>
                 <Table.Record
@@ -1244,7 +1258,7 @@ export function Activity({
                   }
                 >
                   <Table.RowLink to={scope.href(outside)}>
-                    <RecordLabel row={outside} />
+                    <RecordLabel row={outside} showTitle={false} />
                   </Table.RowLink>
                 </Table.Record>
               </Table.Cell>
@@ -1253,6 +1267,7 @@ export function Activity({
                 <ContextImpact
                   bytes={outside.contextImpactBytes}
                   partial={outside.kind === 'task' && outside.contextImpactPartial}
+                  showTitle={false}
                 />
               </Table.Cell>
             </Table.Row>

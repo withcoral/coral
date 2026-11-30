@@ -51,9 +51,9 @@ export function dayLabel(day: string) {
 
 /** The UTC time of `value` alone, for a column under a day heading. The full instant is
  * on hover. */
-export function UtcTime({ value }: { value: string }) {
+export function UtcTime({ value, showTitle = true }: { value: string; showTitle?: boolean }) {
   return (
-    <time dateTime={value} title={`${utcDay(value)} ${utcTime(value)} UTC`}>
+    <time dateTime={value} title={showTitle ? `${utcDay(value)} ${utcTime(value)} UTC` : undefined}>
       {utcTime(value)}
     </time>
   )
