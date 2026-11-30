@@ -1,0 +1,55 @@
+name: Install Playwright Chromium
+description: >-
+  Installs Playwright's Chromium browser and its system dependencies for one
+  app, caching the browser binary across runs. Pull requests restore the cache
+  but never save it, so untrusted code cannot poison what later runs restore.
+
+inputs:
+  directory:
+    description: >-
+      The app directory, from the repository root. Its package-lock.json sets
+      the Playwright version for the cache key.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Read the Playwright version
+      id: playwright
+      shell: bash
+      env:
+        DIRECTORY: ${{ inputs.directory }}
+      run: |
+        version=$(node -e '
+          const lock = JSON.parse(require("node:fs").readFileSync(process.env.DIRECTORY + "/package-lock.json", "utf8"));
+          const v = lock.packages["node_modules/playwright-core"]?.version;
+          if (!v) throw new Error("playwright-core not found in package-lock.json");
+          process.stdout.write(v);
+        ')
+        echo "version=$version" >> "$GITHUB_OUTPUT"
+
+    - name: Restore Playwright Chromium cache
+      id: cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/ms-playwright
+        key: playwright-chromium-${{ runner.os }}-${{ steps.playwright.outputs.version }}
+
+    - name: Install Playwright system dependencies
+      if: ${{ steps.cache.outputs.cache-hit == 'true' }}
+      shell: bash
+      working-directory: ${{ inputs.directory }}
+      run: npx playwright install-deps chromium
+
+    - name: Install Playwright Chromium and system dependencies
+      if: ${{ steps.cache.outputs.cache-hit != 'true' }}
+      shell: bash
+      working-directory: ${{ inputs.directory }}
+      run: npx playwright install --with-deps chromium
+
+    - name: Save Playwright Chromium cache
+      if: ${{ steps.cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request' }}
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/ms-playwright
+        key: playwright-chromium-${{ runner.os }}-${{ steps.playwright.outputs.version }}
