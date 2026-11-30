@@ -56,11 +56,8 @@ impl<'input> Response<'input> {
         if xml.matches("xmlns").nth(MAX_XMLNS).is_some() {
             return Err(MALFORMED);
         }
-        let options = ParsingOptions {
-            allow_dtd: false,
-            ..ParsingOptions::default()
-        };
-        let document = Document::parse_with_options(xml, options).map_err(|_error| MALFORMED)?;
+        let document =
+            Document::parse_with_options(xml, parsing_options()).map_err(|_error| MALFORMED)?;
         let root = document.root_element();
         if !root.has_tag_name((PROTOCOL, "Response")) || root.attribute("Version") != Some("2.0") {
             return Err(MALFORMED);
@@ -127,6 +124,14 @@ impl<'input> Response<'input> {
                 && assertion.parent_element() == Some(self.root())
         })
         .ok_or(MALFORMED)
+    }
+}
+
+/// The options of check 2's parse: no DTD.
+pub(crate) fn parsing_options<'input>() -> ParsingOptions<'input> {
+    ParsingOptions {
+        allow_dtd: false,
+        ..ParsingOptions::default()
     }
 }
 

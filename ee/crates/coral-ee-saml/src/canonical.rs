@@ -15,18 +15,18 @@
 //!   wrote it, and whitespace inside tags normalized.
 //! - A namespace declaration is written on an element that uses its prefix,
 //!   in its own name or an attribute's, unless an open element already
-//!   wrote that prefix with that value. A prefix inside an attribute value
+//!   declared that prefix with that value. A prefix inside an attribute value
 //!   is no use. A prefix on the `InclusiveNamespaces` list is written where
 //!   it is in scope, used or not, and `#default` lists the default
-//!   namespace. `xmlns=""` ends a default that an open element wrote. The
+//!   namespace. `xmlns=""` ends a default that an open element declared. The
 //!   `xml` prefix is never declared.
 //! - Declarations sort by prefix, the default first; attributes then sort
 //!   by namespace, then name, with no namespace first.
 //! - An `xml:` attribute is written only where the element holds it.
 //! - Values and text are escaped as the rules say; comments are dropped.
 //!
-//! The form fails where it would write a relative namespace URI, which
-//! Canonical XML refuses, or a prefix bound to no namespace.
+//! The form fails where it would write a relative namespace URI, a prefix
+//! bound to no namespace, or one prefix with two values on one element.
 
 use std::collections::HashMap;
 
@@ -74,56 +74,57 @@ impl<'a> InclusivePrefixes<'a> {
 /// `Signature`; the form of a `SignedInfo` omits nothing.
 ///
 /// # Errors
-/// `saml_signature`, where the form would write a relative namespace URI
-/// or a prefix bound to no namespace.
+/// `saml_signature`, where the form would write a relative namespace URI,
+/// a prefix bound to no namespace, or one prefix with two values on one
+/// element.
 pub(crate) fn canonical_form(
     element: Node<'_, '_>,
     omitted: Option<Node<'_, '_>>,
     inclusive: &InclusivePrefixes<'_>,
 ) -> Result<String, &'static str> {
-    let mut form = Form {
+    let mut canonicalizer = Canonicalizer {
         source: element.document().input_text(),
         inclusive,
         text: String::with_capacity(element.range().len()),
         // The default namespace starts empty, and the `xml` prefix is bound
         // from the start, so it is never declared.
-        written: HashMap::from([(None, ""), (Some("xml"), NS_XML_URI)]),
-        replaced: Vec::new(),
+        declared: HashMap::from([(None, ""), (Some("xml"), NS_XML_URI)]),
+        undo: Vec::new(),
         open: Vec::new(),
     };
-    form.start(element)?;
+    canonicalizer.start(element)?;
     let mut next = element.first_child();
-    while !form.open.is_empty() {
+    while !canonicalizer.open.is_empty() {
         next = match next {
             Some(node) if Some(node) == omitted => node.next_sibling(),
             Some(node) if node.is_element() => {
-                form.start(node)?;
+                canonicalizer.start(node)?;
                 node.first_child()
             }
             Some(node) => {
-                form.leaf(node);
+                canonicalizer.leaf(node);
                 node.next_sibling()
             }
             // The last child of the open element is done: close it, and go
             // on after it. The loop ends once `element` is closed.
-            None => form.end().and_then(|closed| closed.next_sibling()),
+            None => canonicalizer.end().and_then(|closed| closed.next_sibling()),
         };
     }
-    Ok(form.text)
+    Ok(canonicalizer.text)
 }
 
-/// The form as it is written.
-struct Form<'a, 'input, 'list> {
+/// Writes the canonical form, one node at a time.
+struct Canonicalizer<'a, 'input, 'list> {
     /// The input, from which each name is read as it was written.
     source: &'input str,
     inclusive: &'list InclusivePrefixes<'list>,
     text: String,
-    /// The value that open elements last wrote for each prefix, `None` for
-    /// the default namespace.
-    written: HashMap<Option<&'a str>, &'a str>,
-    /// Each change to `written` with the value it replaced, to undo when
-    /// the element that made it closes.
-    replaced: Vec<(Option<&'a str>, Option<&'a str>)>,
+    /// The value that open elements last declared for each prefix, `None`
+    /// for the default namespace.
+    declared: HashMap<Option<&'a str>, &'a str>,
+    /// Each change to `declared` with the value it replaced, to restore
+    /// when the element that made it closes.
+    undo: Vec<(Option<&'a str>, Option<&'a str>)>,
     open: Vec<Open<'a, 'input>>,
 }
 
@@ -132,7 +133,7 @@ struct Open<'a, 'input> {
     element: Node<'a, 'input>,
     /// Its name as written.
     name: &'input str,
-    /// The length of `replaced` before its start tag.
+    /// The length of `undo` before its start tag.
     mark: usize,
 }
 
@@ -146,7 +147,7 @@ struct Attribute<'a, 'input> {
     value: &'a str,
 }
 
-impl<'a, 'input: 'a> Form<'a, 'input, '_> {
+impl<'a, 'input: 'a> Canonicalizer<'a, 'input, '_> {
     /// Writes the start tag of `element` and opens it.
     fn start(&mut self, element: Node<'a, 'input>) -> Result<(), &'static str> {
         let name = written_name(self.source, element.range().start + 1)?;
@@ -173,20 +174,25 @@ impl<'a, 'input: 'a> Form<'a, 'input, '_> {
                     .map(|namespace| (namespace.name(), namespace.uri())),
             );
         }
-        // A prefix used twice comes twice, with one value: the second is
-        // already written.
+        // A prefix used twice comes twice with one value, and the second is
+        // already declared. One element never declares a prefix twice.
         used.sort_unstable();
+        if used.windows(2).any(|pair| {
+            matches!(pair, [(prefix, value), (next, next_value)] if prefix == next && value != next_value)
+        }) {
+            return Err(SIGNATURE);
+        }
         attributes.sort_unstable_by_key(|attribute| (attribute.namespace, attribute.local));
 
         self.open.push(Open {
             element,
             name,
-            mark: self.replaced.len(),
+            mark: self.undo.len(),
         });
         self.text.push('<');
         self.text.push_str(name);
         for (prefix, value) in used {
-            if self.written.get(&prefix) == Some(&value) {
+            if self.declared.get(&prefix) == Some(&value) {
                 continue;
             }
             // Only the default may be empty: that is `xmlns=""`.
@@ -199,8 +205,8 @@ impl<'a, 'input: 'a> Form<'a, 'input, '_> {
                 self.text.push_str(prefix);
             }
             self.attribute_value(value);
-            let previous = self.written.insert(prefix, value);
-            self.replaced.push((prefix, previous));
+            let previous = self.declared.insert(prefix, value);
+            self.undo.push((prefix, previous));
         }
         for attribute in attributes {
             self.text.push(' ');
@@ -218,12 +224,12 @@ impl<'a, 'input: 'a> Form<'a, 'input, '_> {
         self.text.push_str("</");
         self.text.push_str(open.name);
         self.text.push('>');
-        while self.replaced.len() > open.mark
-            && let Some((prefix, previous)) = self.replaced.pop()
+        while self.undo.len() > open.mark
+            && let Some((prefix, previous)) = self.undo.pop()
         {
             match previous {
-                Some(value) => self.written.insert(prefix, value),
-                None => self.written.remove(&prefix),
+                Some(value) => self.declared.insert(prefix, value),
+                None => self.declared.remove(&prefix),
             };
         }
         Some(open.element)

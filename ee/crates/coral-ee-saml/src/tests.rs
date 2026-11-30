@@ -491,16 +491,17 @@ async fn refuses_each_fault_of_shape() {
     // The form of [`response`] whose `InResponseTo` is `value`.
     let answering =
         |value: &str| edited(&[(&in_response_to, &format!("InResponseTo=\"{value}\""))]);
-    // The form of [`response`] with `xmlns` written `count` times: its
-    // root declares `count - 2` more namespaces.
-    let declaring = |count: usize| {
+    // The form of [`response`] whose root declares `count - 2` more
+    // namespaces, so that its declarations write `xmlns` `count` times,
+    // and whose root also holds the attributes `extra`.
+    let declaring = |count: usize, extra: &str| {
         let declarations = (2..count)
             .map(|index| format!("xmlns:n{index}=\"urn:example:{index}\" "))
             .collect::<Vec<_>>()
             .concat();
         edited(&[(
             "ID=\"_response\"",
-            &format!("{declarations}ID=\"_response\""),
+            &format!("{declarations}{extra}ID=\"_response\""),
         )])
     };
     let cases = [
@@ -558,8 +559,13 @@ async fn refuses_each_fault_of_shape() {
             edited(&[("ID=\"_assertion\"", "ID=\"_response\"")]),
             Refused(MALFORMED),
         ),
-        ("`xmlns` 256 times", declaring(256), Checked(SIGNATURE)),
-        ("`xmlns` 257 times", declaring(257), Refused(MALFORMED)),
+        ("`xmlns` 256 times", declaring(256, ""), Checked(SIGNATURE)),
+        ("`xmlns` 257 times", declaring(257, ""), Refused(MALFORMED)),
+        (
+            "`xmlns` 257 times, once in a value",
+            declaring(256, "Consent=\"xmlns\" "),
+            Refused(MALFORMED),
+        ),
         // Check 3: the request it answers.
         ("no request", edited(&[(&in_response_to, "")]), NotRequested),
         ("an empty request", answering(""), Refused(NO_SIGN_IN)),

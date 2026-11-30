@@ -1,18 +1,16 @@
 // SPDX-License-Identifier: LicenseRef-Coral-Enterprise
 
-use roxmltree::{Document, ParsingOptions};
+use roxmltree::Document;
 
 use super::{InclusivePrefixes, canonical_form};
+use crate::response::parsing_options;
 
 const SIGNATURE: &str = "saml_signature";
 
-/// Parses `xml` as check 2 does, with no DTD.
+/// Parses `xml` with check 2's options. The test's documents are no
+/// responses, so the rest of check 2 does not apply.
 fn parse(xml: &str) -> Document<'_> {
-    let options = ParsingOptions {
-        allow_dtd: false,
-        ..ParsingOptions::default()
-    };
-    Document::parse_with_options(xml, options).expect("the test's XML parses")
+    Document::parse_with_options(xml, parsing_options()).expect("the test's XML parses")
 }
 
 /// The canonical form of the first element named `apex` in `xml`, less the
@@ -102,6 +100,13 @@ fn writes_each_rule() {
             "a",
             "q",
             r#"<a xmlns:q="urn:q"><b></b></a>"#,
+        ),
+        (
+            "a listed prefix declared again below with another value",
+            r#"<r xmlns:q="urn:1"><a><b xmlns:q="urn:2"/></a></r>"#,
+            "a",
+            "q",
+            r#"<a xmlns:q="urn:1"><b xmlns:q="urn:2"></b></a>"#,
         ),
         (
             "a listed prefix or token that is not in scope writes nothing",
@@ -236,26 +241,8 @@ fn writes_each_rule() {
     }
 }
 
-/// The form leaves out the one node it is given and all it holds, and
-/// nothing else.
-#[test]
-fn leaves_out_the_signature_it_is_given() {
-    let xml = r#"<a xmlns:ds="http://www.w3.org/2000/09/xmldsig#"><b/><ds:Signature><ds:SignedInfo/></ds:Signature><c><ds:Signature/></c></a>"#;
-    assert_eq!(
-        form(xml, "a", Some("Signature"), "").as_deref(),
-        Ok(
-            r#"<a><b></b><c><ds:Signature xmlns:ds="http://www.w3.org/2000/09/xmldsig#"></ds:Signature></c></a>"#
-        )
-    );
-    let last = "<a><b/><Signature><c/></Signature></a>";
-    assert_eq!(
-        form(last, "a", Some("Signature"), "").as_deref(),
-        Ok("<a><b></b></a>")
-    );
-}
-
-/// The form fails where it would write a namespace that Canonical XML
-/// cannot: a relative namespace URI, or a prefix bound to no namespace.
+/// The form fails where it would write a relative namespace URI, a prefix
+/// bound to no namespace, or one prefix with two values on one element.
 #[test]
 fn fails_on_a_namespace_it_cannot_write() {
     let cases = [
@@ -268,56 +255,83 @@ fn fails_on_a_namespace_it_cannot_write() {
         ),
         ("a listed relative prefix", r#"<a xmlns:p="rel"/>"#, "p"),
         ("a listed empty prefix", r#"<a xmlns:p=""/>"#, "p"),
+        (
+            "a listed default declared twice",
+            r#"<a xmlns="urn:1" xmlns="urn:2"/>"#,
+            "#default",
+        ),
+        (
+            "a listed default declared twice, once with a prefix",
+            r#"<a xmlns="urn:1" p:xmlns="urn:2" xmlns:p="urn:p"/>"#,
+            "#default",
+        ),
     ];
     for (case, xml, list) in cases {
         assert_eq!(form(xml, "a", None, list), Err(SIGNATURE), "{case}");
     }
 }
 
-/// Exclusive XML Canonicalization 1.0, section 2.1 (W3C Recommendation,
-/// 18 July 2002, <https://www.w3.org/TR/xml-exc-c14n/>): the namespace of
-/// an enveloping element does not reach the form.
+/// The examples of the recommendations, and the node the form leaves out:
+/// `(case, xml, apex, omitted, form)`. An example that needs a DTD keeps
+/// only its parts without one, since check 2 refuses a DTD.
+///
+/// - Exclusive XML Canonicalization 1.0 (W3C Recommendation, 18 July 2002,
+///   <https://www.w3.org/TR/xml-exc-c14n/>), sections 2.1 and 2.2, with its
+///   erratum E01 (`xml:space="preserve"`). Line wrapping is removed from the
+///   forms the recommendation shows.
+/// - Canonical XML 1.0 (W3C Recommendation, 15 March 2001,
+///   <https://www.w3.org/TR/xml-c14n10/>), sections 3.2, 3.3, 3.4 and 3.6.
 #[test]
-fn writes_the_exclusive_example_of_one_envelope() {
-    let alone = "<n1:elem1 xmlns:n1=\"http://b.example\">\n    content\n</n1:elem1>";
-    let enveloped = "<n0:pdu xmlns:n0=\"http://a.example\">\n<n1:elem1 xmlns:n1=\"http://b.example\">\n    content\n</n1:elem1>\n</n0:pdu>";
-    assert_eq!(form(alone, "elem1", None, "").as_deref(), Ok(alone));
-    assert_eq!(form(enveloped, "elem1", None, "").as_deref(), Ok(alone));
-}
-
-/// Exclusive XML Canonicalization 1.0, section 2.2, with its erratum E01
-/// (`xml:space="preserve"`): `elem2` gives the same form in both
-/// envelopes, the one the recommendation shows without its line wrapping.
-#[test]
-fn writes_the_exclusive_example_of_two_envelopes() {
+#[expect(clippy::too_many_lines, reason = "one row for each example")]
+fn writes_the_examples() {
+    let elem1 = "<n1:elem1 xmlns:n1=\"http://b.example\">\n    content\n</n1:elem1>";
     let elem2 = "<n1:elem2 xmlns:n1=\"http://example.net\"\n             xml:lang=\"en\">\n      <n3:stuff xmlns:n3=\"ftp://example.org\"/>\n   </n1:elem2>";
-    let first = format!(
-        "<n0:local xmlns:n0=\"foo:bar\"\n          xmlns:n3=\"ftp://example.org\">\n   {elem2}\n</n0:local>"
-    );
-    let second = format!(
-        "<n2:pdu xmlns:n1=\"http://example.com\"\n        xmlns:n2=\"http://foo.example\"\n        xml:lang=\"fr\"\n        xml:space=\"preserve\">\n   {elem2}\n</n2:pdu>"
-    );
-    let expected = "<n1:elem2 xmlns:n1=\"http://example.net\" xml:lang=\"en\">\n      <n3:stuff xmlns:n3=\"ftp://example.org\"></n3:stuff>\n   </n1:elem2>";
-    for envelope in [&first, &second] {
-        assert_eq!(form(envelope, "elem2", None, "").as_deref(), Ok(expected));
-    }
-}
-
-/// Canonical XML 1.0, section 3.2 (W3C Recommendation, 15 March 2001,
-/// <https://www.w3.org/TR/xml-c14n10/>): all whitespace in content is kept,
-/// so the form is the document itself.
-#[test]
-fn writes_the_example_of_whitespace_in_content() {
-    let xml = "<doc>\n   <clean>   </clean>\n   <dirty>   A   B   </dirty>\n   <mixed>\n      A\n      <clean>   </clean>\n      B\n      <dirty>   A   B   </dirty>\n      C\n   </mixed>\n</doc>";
-    assert_eq!(form(xml, "doc", None, "").as_deref(), Ok(xml));
-}
-
-/// Canonical XML 1.0, section 3.3, without its DTD, so `e9` gets no
-/// default attribute. The exclusive form also leaves out the unused
-/// `xmlns:a` of `e6` and `e9`; the rest is the recommendation's form.
-#[test]
-fn writes_the_example_of_start_and_end_tags() {
-    let xml = "<doc>
+    let elem2_form = "<n1:elem2 xmlns:n1=\"http://example.net\" xml:lang=\"en\">\n      <n3:stuff xmlns:n3=\"ftp://example.org\"></n3:stuff>\n   </n1:elem2>";
+    let whitespace = "<doc>\n   <clean>   </clean>\n   <dirty>   A   B   </dirty>\n   <mixed>\n      A\n      <clean>   </clean>\n      B\n      <dirty>   A   B   </dirty>\n      C\n   </mixed>\n</doc>";
+    let cases = [
+        // Exclusive 2.1: the namespace of an enveloping element does not
+        // reach the form.
+        ("exclusive 2.1, alone", elem1.to_owned(), "elem1", None, elem1),
+        (
+            "exclusive 2.1, enveloped",
+            format!("<n0:pdu xmlns:n0=\"http://a.example\">\n{elem1}\n</n0:pdu>"),
+            "elem1",
+            None,
+            elem1,
+        ),
+        // Exclusive 2.2: `elem2` gives the same form in both envelopes.
+        (
+            "exclusive 2.2, first envelope",
+            format!(
+                "<n0:local xmlns:n0=\"foo:bar\"\n          xmlns:n3=\"ftp://example.org\">\n   {elem2}\n</n0:local>"
+            ),
+            "elem2",
+            None,
+            elem2_form,
+        ),
+        (
+            "exclusive 2.2, second envelope",
+            format!(
+                "<n2:pdu xmlns:n1=\"http://example.com\"\n        xmlns:n2=\"http://foo.example\"\n        xml:lang=\"fr\"\n        xml:space=\"preserve\">\n   {elem2}\n</n2:pdu>"
+            ),
+            "elem2",
+            None,
+            elem2_form,
+        ),
+        // Canonical XML 3.2: all whitespace in content is kept.
+        (
+            "canonical 3.2, whitespace in content",
+            whitespace.to_owned(),
+            "doc",
+            None,
+            whitespace,
+        ),
+        // Canonical XML 3.3, without its DTD, so `e9` gets no default
+        // attribute. The exclusive form also leaves out the unused
+        // `xmlns:a` of `e6` and `e9`.
+        (
+            "canonical 3.3, start and end tags",
+            "<doc>
    <e1   />
    <e2   ></e2>
    <e3   name = \"elem3\"   id=\"elem3\"   />
@@ -333,8 +347,11 @@ fn writes_the_example_of_start_and_end_tags() {
          </e8>
       </e7>
    </e6>
-</doc>";
-    let expected = "<doc>
+</doc>"
+                .to_owned(),
+            "doc",
+            None,
+            "<doc>
    <e1></e1>
    <e2></e2>
    <e3 id=\"elem3\" name=\"elem3\"></e3>
@@ -347,38 +364,65 @@ fn writes_the_example_of_start_and_end_tags() {
          </e8>
       </e7>
    </e6>
-</doc>";
-    assert_eq!(form(xml, "doc", None, "").as_deref(), Ok(expected));
-}
-
-/// Canonical XML 1.0, section 3.4, without its DTD: the lines whose
-/// attributes need no declared type.
-#[test]
-fn writes_the_example_of_character_references() {
-    let xml = "<doc>
+</doc>",
+        ),
+        // Canonical XML 3.4, without its DTD: the lines whose attributes
+        // need no declared type.
+        (
+            "canonical 3.4, character references",
+            "<doc>
    <text>First line&#x0d;&#10;Second line</text>
    <value>&#x32;</value>
    <compute><![CDATA[value>\"0\" && value<\"10\" ?\"valid\":\"error\"]]></compute>
    <compute expr='value>\"0\" &amp;&amp; value&lt;\"10\" ?\"valid\":\"error\"'>valid</compute>
    <norm attr=' &apos;   &#x20;&#13;&#xa;&#9;   &apos; '/>
-</doc>";
-    let expected = "<doc>
+</doc>"
+                .to_owned(),
+            "doc",
+            None,
+            "<doc>
    <text>First line&#xD;
 Second line</text>
    <value>2</value>
    <compute>value&gt;\"0\" &amp;&amp; value&lt;\"10\" ?\"valid\":\"error\"</compute>
    <compute expr=\"value>&quot;0&quot; &amp;&amp; value&lt;&quot;10&quot; ?&quot;valid&quot;:&quot;error&quot;\">valid</compute>
    <norm attr=\" '    &#xD;&#xA;&#x9;   ' \"></norm>
-</doc>";
-    assert_eq!(form(xml, "doc", None, "").as_deref(), Ok(expected));
-}
-
-/// Canonical XML 1.0, section 3.6: the form is UTF-8. Coral reads a
-/// response as UTF-8, so only the character reference is kept.
-#[test]
-fn writes_the_example_of_utf8() {
-    let form = form("<doc>&#169;</doc>", "doc", None, "").expect("the form");
-    assert_eq!(form.as_bytes(), b"<doc>\xC2\xA9</doc>");
+</doc>",
+        ),
+        // Canonical XML 3.6: the form is UTF-8, so `&#169;` is the bytes C2
+        // A9. Coral reads a response as UTF-8, so only the reference is kept.
+        (
+            "canonical 3.6, UTF-8",
+            "<doc>&#169;</doc>".to_owned(),
+            "doc",
+            None,
+            "<doc>\u{a9}</doc>",
+        ),
+        // The form leaves out the one node it is given and all it holds,
+        // and nothing else.
+        (
+            "the signature it is given, and not another",
+            r#"<a xmlns:ds="http://www.w3.org/2000/09/xmldsig#"><b/><ds:Signature><ds:SignedInfo/></ds:Signature><c><ds:Signature/></c></a>"#
+                .to_owned(),
+            "a",
+            Some("Signature"),
+            r#"<a><b></b><c><ds:Signature xmlns:ds="http://www.w3.org/2000/09/xmldsig#"></ds:Signature></c></a>"#,
+        ),
+        (
+            "the signature as the last child",
+            "<a><b/><Signature><c/></Signature></a>".to_owned(),
+            "a",
+            Some("Signature"),
+            "<a><b></b></a>",
+        ),
+    ];
+    for (case, xml, apex, omitted, expected) in cases {
+        assert_eq!(
+            form(&xml, apex, omitted, "").as_deref(),
+            Ok(expected),
+            "{case}"
+        );
+    }
 }
 
 /// The form of a document nested far deeper than a response can be,
