@@ -370,8 +370,8 @@ impl ModeUrl {
     /// Checks that each of `urls` and `assets` stays below `/auth/{name}/`:
     /// its segment has the form of a mode's name ([`ModeName::is_name`]),
     /// and no segment is declared twice with the same method. A static asset
-    /// is a GET, and its media type is visible ASCII, as a header value must
-    /// be.
+    /// is a GET, and its media type is not empty and holds only visible
+    /// ASCII and spaces, as a header value must.
     ///
     /// # Errors
     /// Returns the first rule that `urls` and `assets` break.
@@ -457,8 +457,11 @@ pub enum InvalidUrl {
     /// One segment declared twice with the same method.
     #[error("a sign-in mode declares one URL segment twice with the same method")]
     Repeated,
-    /// A static asset whose media type is not visible ASCII.
-    #[error("a sign-in mode's static asset has a media type that is not visible ASCII")]
+    /// A static asset whose media type is empty, or holds a character other
+    /// than visible ASCII and spaces.
+    #[error(
+        "a sign-in mode's static asset has a media type that is empty or holds a character other than visible ASCII and spaces"
+    )]
     MediaType,
 }
 
