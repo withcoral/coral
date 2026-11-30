@@ -1,20 +1,14 @@
-use coral_edition::EnterpriseFeatureId;
-
 use super::testing::TestModeFactory;
 use super::*;
 
 const SECRET: &str = "sk-live-0123456789abcdef";
 const CORAL_URL: &str = "https://coral.example.test/";
 
-struct Stub(&'static str, Option<EnterpriseFeature>);
+struct Stub(&'static str);
 
 impl SignInModeFactory for Stub {
     fn name(&self) -> ModeName {
         ModeName(self.0)
-    }
-
-    fn feature(&self) -> Option<EnterpriseFeature> {
-        self.1.clone()
     }
 
     fn build(
@@ -38,15 +32,16 @@ fn settings(raw: &str) -> (ModeSettings, ModeEnvironment) {
 /// registered under its name.
 #[test]
 fn a_later_mode_replaces_one_of_the_same_name() {
-    let feature = EnterpriseFeature::new(EnterpriseFeatureId::new("later"), "Later");
+    let later: Arc<dyn SignInModeFactory> = Arc::new(Stub("test"));
     let modes = SignInModes::default()
-        .with(Arc::new(Stub("test", None)))
-        .with(Arc::new(Stub("other", None)))
-        .with(Arc::new(Stub("test", Some(feature.clone()))));
+        .with(Arc::new(Stub("test")))
+        .with(Arc::new(Stub("other")))
+        .with(Arc::clone(&later));
     assert_eq!(modes.names().collect::<Vec<_>>(), ["other", "test"]);
-    assert_eq!(
-        modes.get("test").and_then(|mode| mode.feature()),
-        Some(feature)
+    assert!(
+        modes
+            .get("test")
+            .is_some_and(|mode| Arc::ptr_eq(mode, &later))
     );
     assert!(modes.get("missing").is_none());
 }
@@ -288,36 +283,76 @@ fn debug_prints_no_value() {
     }
 }
 
-/// A mode's URLs stay below `/auth/{name}/`, and each segment answers each
-/// method once.
+/// A mode's URLs and static assets stay below `/auth/{name}/`, and each segment
+/// answers each method once; a static asset is a GET.
 #[test]
 fn a_modes_urls_stay_below_its_name() {
     let name = ModeName::new("test").expect("name");
     assert_eq!(ModeUrl::get("answer").path(name), "/auth/test/answer");
-    for (urls, checked) in [
-        (vec![], Ok(())),
+    let asset = |segment| StaticAsset::new(segment, "text/plain", String::new());
+    assert_eq!(asset("about").path(name), "/auth/test/about");
+    for (urls, assets, checked) in [
+        (vec![], vec![], Ok(())),
         (
             vec![ModeUrl::get("answer"), ModeUrl::post("answer", 1)],
+            vec![],
             Ok(()),
         ),
         (
             vec![ModeUrl::post("a-b_9", 0), ModeUrl::get("metadata")],
+            vec![],
             Ok(()),
         ),
-        (vec![ModeUrl::get("")], Err(InvalidUrl::Segment)),
-        (vec![ModeUrl::get("a/b")], Err(InvalidUrl::Segment)),
-        (vec![ModeUrl::get("..")], Err(InvalidUrl::Segment)),
-        (vec![ModeUrl::post("Answer", 1)], Err(InvalidUrl::Segment)),
+        (
+            vec![ModeUrl::post("answer", 1)],
+            vec![asset("answer"), asset("about")],
+            Ok(()),
+        ),
+        (vec![ModeUrl::get("")], vec![], Err(InvalidUrl::Segment)),
+        (vec![ModeUrl::get("a/b")], vec![], Err(InvalidUrl::Segment)),
+        (vec![ModeUrl::get("..")], vec![], Err(InvalidUrl::Segment)),
+        (
+            vec![ModeUrl::post("Answer", 1)],
+            vec![],
+            Err(InvalidUrl::Segment),
+        ),
+        (vec![], vec![asset("a/b")], Err(InvalidUrl::Segment)),
         (
             vec![ModeUrl::get("answer"), ModeUrl::get("answer")],
+            vec![],
             Err(InvalidUrl::Repeated),
         ),
         (
             vec![ModeUrl::post("answer", 1), ModeUrl::post("answer", 2)],
+            vec![],
             Err(InvalidUrl::Repeated),
         ),
+        (
+            vec![ModeUrl::get("answer")],
+            vec![asset("answer")],
+            Err(InvalidUrl::Repeated),
+        ),
+        (
+            vec![],
+            vec![asset("about"), asset("about")],
+            Err(InvalidUrl::Repeated),
+        ),
+        (
+            vec![],
+            vec![StaticAsset::new("about", "", String::new())],
+            Err(InvalidUrl::MediaType),
+        ),
+        (
+            vec![],
+            vec![StaticAsset::new("about", "text/plain\n", String::new())],
+            Err(InvalidUrl::MediaType),
+        ),
     ] {
-        assert_eq!(ModeUrl::check_all(&urls), checked, "{urls:?}");
+        assert_eq!(
+            ModeUrl::check_all(&urls, &assets),
+            checked,
+            "{urls:?} {assets:?}"
+        );
     }
 }
 
@@ -335,6 +370,14 @@ async fn the_test_mode_declares_its_urls_and_cookie() {
         ]
     );
     assert_eq!(lax.same_site(), SameSite::Lax);
+    assert_eq!(
+        lax.static_assets(),
+        [StaticAsset::new(
+            "about",
+            super::testing::ABOUT_MEDIA_TYPE,
+            "the test sign-in mode of https://coral.example.test/".to_owned()
+        )]
+    );
     let none =
         super::testing::mode("sign_in_url = 'https://idp.example.test/start'\nsame_site = 'none'");
     assert_eq!(none.same_site(), SameSite::None);

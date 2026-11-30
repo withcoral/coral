@@ -233,6 +233,10 @@ impl CoralAuthorizationServer {
     /// and advertised relative to `listeners.auth.public_url`, which must
     /// mount at the root, so a proxy that adds a path prefix strands discovery,
     /// the authorize route, and the sign-in mode's URLs.
+    ///
+    /// Telemetry has started and the License is applied by now, so this is
+    /// where the server tells the sign-in mode it started, for what the mode
+    /// logs.
     /// # Errors
     /// Returns an error when the listener cannot start.
     pub async fn start(self) -> Result<RunningCoralAuthorizationServer, AuthServerError> {
@@ -249,6 +253,7 @@ impl CoralAuthorizationServer {
             self.providers,
             self.clock,
         )?;
+        state.sign_in_mode.started(state.clock.now());
         start_listener(
             bind_addr,
             health_routes(
@@ -294,6 +299,24 @@ fn auth_router(state: AuthorizationServerHttpState) -> Router {
                 post(callback::mode_post.layer(DefaultBodyLimit::max(body_limit))),
             ),
         });
+    // A static asset needs no sign-in, so it reads nothing of the request.
+    // The mode says at each request whether it serves its assets.
+    let router = state.sign_in_static_assets.iter().cloned().fold(
+        router,
+        |router, (path, media_type, body)| {
+            router.route(
+                &path,
+                get(
+                    move |State(state): State<AuthorizationServerHttpState>| async move {
+                        if !state.sign_in_mode.serves_static_assets() {
+                            return axum::http::StatusCode::NOT_FOUND.into_response();
+                        }
+                        ([(header::CONTENT_TYPE, media_type)], body).into_response()
+                    },
+                ),
+            )
+        },
+    );
     router.with_state(state)
 }
 
@@ -421,6 +444,9 @@ struct AuthorizationServerHttpState {
     /// The path and method of each of the sign-in mode's URLs, read once
     /// and checked.
     sign_in_routes: Arc<[(String, ModeMethod)]>,
+    /// The path, `Content-Type` and body of each of the sign-in mode's
+    /// static assets, read once and checked.
+    sign_in_static_assets: Arc<[(String, header::HeaderValue, axum::body::Bytes)]>,
     authorization_resources: Arc<BTreeSet<String>>,
     workspace_resource_family: Option<Arc<WorkspaceMcpUrls>>,
     client_metadata_resolver: Arc<dyn ClientMetadataResolver>,
@@ -460,7 +486,8 @@ impl AuthorizationServerHttpState {
         clock: Arc<dyn coral_db::Clock>,
     ) -> Result<Self, AuthServerError> {
         let urls = sign_in_mode.urls();
-        coral_sign_in::ModeUrl::check_all(&urls).map_err(|error| {
+        let assets = sign_in_mode.static_assets();
+        coral_sign_in::ModeUrl::check_all(&urls, &assets).map_err(|error| {
             AuthServerError::Config(format!(
                 "sign-in mode `{}` cannot serve its URLs: {error}",
                 sign_in_name.as_str()
@@ -469,6 +496,17 @@ impl AuthorizationServerHttpState {
         let sign_in_routes = urls
             .into_iter()
             .map(|url| (url.path(sign_in_name), url.method()))
+            .collect();
+        // `check_all` refused a media type that is not a header value.
+        let sign_in_static_assets = assets
+            .into_iter()
+            .map(|asset| {
+                (
+                    asset.path(sign_in_name),
+                    header::HeaderValue::from_static(asset.media_type()),
+                    axum::body::Bytes::from(asset.body().to_owned()),
+                )
+            })
             .collect();
         // Preserve local MCP client-ID derivation, but never treat an HTTPS
         // MCP base as an operator-registered Reef metadata destination. Only
@@ -513,6 +551,7 @@ impl AuthorizationServerHttpState {
             tokens,
             sign_in_mode,
             sign_in_routes,
+            sign_in_static_assets,
             authorization_resources,
             workspace_resource_family: workspace_resource_family.map(Arc::new),
             client_metadata_resolver: Arc::new(clients.clone()),
@@ -1370,5 +1409,89 @@ mod tests {
             404
         );
         local.shutdown().await.unwrap();
+    }
+
+    /// A server over `database`, configured for the test mode with `extra`
+    /// settings and started, with what its start exported to the operator's
+    /// log.
+    async fn started_with_the_test_mode(
+        database: &coral_test_support::TestDatabase,
+        extra: &str,
+    ) -> (super::RunningCoralAuthorizationServer, String) {
+        use tracing_subscriber::layer::SubscriberExt as _;
+
+        let dir = config(&format!(
+            "{AUTHORIZATION_SERVER}\n[auth.provider]\nmode = 'test'\n\
+             sign_in_url = 'https://idp.example.test/start'\n{extra}"
+        ));
+        let config_path = dir.path().join("config.toml");
+        let raw = fs::read_to_string(&config_path).expect("config snapshot");
+        let modes = coral_sign_in::SignInModes::default()
+            .with(Arc::new(coral_sign_in::testing::TestModeFactory));
+        let settings = crate::bootstrap::auth_settings_with(&raw, &modes)
+            .expect("valid config")
+            .expect("auth settings");
+        let server = CoralAuthorizationServer::from_settings(
+            &config_path,
+            settings,
+            loopback_policy(),
+            database.database(),
+            Arc::new(coral_test_support::ManualClock::starting_now()),
+        )
+        .expect("valid server dependencies");
+        let logs = coral_telemetry::testing::ExportCapture::default();
+        let running = {
+            let _subscriber = tracing::subscriber::set_default(
+                tracing_subscriber::registry().with(logs.log_layer()),
+            );
+            server.start().await.expect("the server starts")
+        };
+        (running, logs.text())
+    }
+
+    /// The server tells the sign-in mode once that it started, after
+    /// telemetry starts, so what the mode logs reaches the operator.
+    #[tokio::test]
+    async fn tells_the_mode_once_that_it_started() {
+        let fixture = database().await;
+        let (running, logs) = started_with_the_test_mode(&fixture, "").await;
+        assert_eq!(
+            logs.matches("the test sign-in mode started").count(),
+            1,
+            "{logs}"
+        );
+        running.shutdown().await.expect("shutdown");
+    }
+
+    /// A mode's static asset answers a GET with its media type and body,
+    /// with no sign-in and no cookie, while the mode serves its assets, and
+    /// 404 Not Found while it does not.
+    #[tokio::test]
+    async fn serves_a_modes_static_asset_with_no_sign_in() {
+        use reqwest::header::{CONTENT_TYPE, HeaderValue, SET_COOKIE};
+
+        let about = HeaderValue::from_static(coral_sign_in::testing::ABOUT_MEDIA_TYPE);
+        for (extra, status, media_type, body) in [
+            (
+                "",
+                200,
+                Some(&about),
+                "the test sign-in mode of http://localhost:9080/",
+            ),
+            ("hide_static_assets = true\n", 404, None, ""),
+        ] {
+            let fixture = database().await;
+            let (running, _logs) = started_with_the_test_mode(&fixture, extra).await;
+            let response = reqwest::Client::new()
+                .get(format!("{}/auth/test/about", running.endpoint_uri()))
+                .send()
+                .await
+                .expect("GET");
+            assert_eq!(response.status(), status, "{extra}");
+            assert_eq!(response.headers().get(CONTENT_TYPE), media_type, "{extra}");
+            assert!(response.headers().get(SET_COOKIE).is_none(), "{extra}");
+            assert_eq!(response.text().await.expect("body"), body, "{extra}");
+            running.shutdown().await.expect("shutdown");
+        }
     }
 }

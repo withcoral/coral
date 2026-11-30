@@ -3,32 +3,37 @@
 //!
 //! Its settings are `sign_in_url`, which must be `https`; `refuse`, which
 //! refuses every check with `test_refused`; `first_owner`, the `NameID` of
-//! the first Owner; and `same_site`, `"lax"` (the default) or `"none"`. Its
+//! the first Owner; `same_site`, `"lax"` (the default) or `"none"`; and
+//! `hide_static_assets`, which makes it serve no static asset. Its
 //! begin URL is `sign_in_url` with the sign-in's value as `sign_in` and
 //! Coral's URL as `return_to`. It answers a GET and a POST at `answer`, the
 //! POST's body at most [`BODY_LIMIT`] bytes. A request names its sign-in by
 //! `sign_in` and its person by `person`, in the query or a form body. A
 //! request that names no sign-in is refused, where core answers it, with
 //! `test_not_requested`, and one whose cookie core lacks with
-//! `test_no_sign_in`.
+//! `test_no_sign_in`. It serves the static asset `about`, which names Coral's
+//! URL, and logs one line when the server starts.
 
 use std::borrow::Cow;
 use std::sync::Arc;
 
 use coral_db::{Clock, UnixNanos};
-use coral_edition::EnterpriseFeature;
 use serde::Deserialize;
 use url::Url;
 
 use crate::{
     ModeEnvironment, ModeName, ModeRequest, ModeSettings, ModeUrl, Named, PersonIdentifier,
     ProvenPerson, Refusal, SameSite, SettingError, SignInMode, SignInModeFactory, SignInValue,
+    StaticAsset,
 };
 
 /// The most bytes of body the test mode's POST reads.
 pub const BODY_LIMIT: usize = 1024;
 
-/// Builds the test mode, named `test`.
+/// The media type of the test mode's static asset `about`.
+pub const ABOUT_MEDIA_TYPE: &str = "text/plain; charset=utf-8";
+
+/// Builds the test mode, named `test`, a mode of every Edition.
 pub struct TestModeFactory;
 
 /// The test mode of `settings`, a TOML table, for a Coral at
@@ -56,6 +61,8 @@ struct Settings {
     first_owner: Option<String>,
     #[serde(default)]
     same_site: TestSameSite,
+    #[serde(default)]
+    hide_static_assets: bool,
 }
 
 #[derive(Default, Deserialize)]
@@ -71,16 +78,13 @@ struct TestMode {
     refuse: bool,
     first_owner: Option<String>,
     same_site: SameSite,
+    hide_static_assets: bool,
     coral_url: Url,
 }
 
 impl SignInModeFactory for TestModeFactory {
     fn name(&self) -> ModeName {
         ModeName("test")
-    }
-
-    fn feature(&self) -> Option<EnterpriseFeature> {
-        None
     }
 
     fn build(
@@ -102,6 +106,7 @@ impl SignInModeFactory for TestModeFactory {
                 TestSameSite::Lax => SameSite::Lax,
                 TestSameSite::None => SameSite::None,
             },
+            hide_static_assets: settings.hide_static_assets,
             coral_url: environment.coral_url.clone(),
         }))
     }
@@ -111,6 +116,22 @@ impl SignInModeFactory for TestModeFactory {
 impl SignInMode for TestMode {
     fn urls(&self) -> Vec<ModeUrl> {
         vec![ModeUrl::get("answer"), ModeUrl::post("answer", BODY_LIMIT)]
+    }
+
+    fn static_assets(&self) -> Vec<StaticAsset> {
+        vec![StaticAsset::new(
+            "about",
+            ABOUT_MEDIA_TYPE,
+            format!("the test sign-in mode of {}", self.coral_url),
+        )]
+    }
+
+    fn serves_static_assets(&self) -> bool {
+        !self.hide_static_assets
+    }
+
+    fn started(&self, _now: UnixNanos) {
+        tracing::info!("the test sign-in mode started");
     }
 
     fn same_site(&self) -> SameSite {

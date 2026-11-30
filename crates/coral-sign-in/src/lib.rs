@@ -12,8 +12,16 @@
 //! begins it, the URLs where its answer arrives ([`ModeUrl`]), the
 //! `SameSite` of the sign-in cookie that answer needs ([`SameSite`]), which
 //! sign-in a request at those URLs names, and the check of that request,
-//! which ends in a [`ProvenPerson`] or a [`Refusal`]. Core does the rest:
+//! which ends in a [`ProvenPerson`] or a [`Refusal`]. It can also serve
+//! static assets that need no sign-in ([`StaticAsset`]), and say at startup
+//! what an operator must know ([`SignInMode::started`]). Core does the rest:
 //! the sign-in cookie, the User, the code and the tokens.
+//!
+//! Core does not know the Edition. A mode that is an Enterprise Feature
+//! checks it itself, at each use, and never keeps the answer: while the
+//! Edition is Community, the mode refuses each sign-in, serves no static
+//! asset ([`SignInMode::serves_static_assets`]) and warns in
+//! [`SignInMode::started`].
 //!
 //! No error here repeats a configured value, since an operator can paste a
 //! secret under the wrong key.
@@ -23,7 +31,6 @@ use std::fmt;
 use std::sync::Arc;
 
 use coral_db::{Clock, UnixNanos};
-use coral_edition::EnterpriseFeature;
 use serde::de::DeserializeOwned;
 use url::Url;
 
@@ -246,11 +253,6 @@ pub trait SignInModeFactory: Send + Sync {
     /// The name this factory builds a mode for.
     fn name(&self) -> ModeName;
 
-    /// The Enterprise Feature that the mode is, or `None` for a mode of
-    /// every Edition. A mode that is one checks the Edition at each use
-    /// itself, and refuses while it is Community.
-    fn feature(&self) -> Option<EnterpriseFeature>;
-
     /// Checks `settings` and builds the mode. Sends nothing.
     ///
     /// # Errors
@@ -366,14 +368,30 @@ impl ModeUrl {
         format!("/auth/{}/{}", name.as_str(), self.segment)
     }
 
-    /// Checks that each of `urls` stays below `/auth/{name}/`: its segment
-    /// has the form of a mode's name ([`ModeName::is_name`]), and no segment
-    /// is declared twice with the same method.
+    /// Checks that each of `urls` and `assets` stays below `/auth/{name}/`:
+    /// its segment has the form of a mode's name ([`ModeName::is_name`]),
+    /// and no segment is declared twice with the same method. A static asset
+    /// is a GET, and its media type is not empty and holds only visible
+    /// ASCII and spaces, as a header value must.
     ///
     /// # Errors
-    /// Returns the first rule that `urls` breaks.
-    pub fn check_all(urls: &[Self]) -> Result<(), InvalidUrl> {
-        for (index, url) in urls.iter().enumerate() {
+    /// Returns the first rule that `urls` and `assets` break.
+    pub fn check_all(urls: &[Self], assets: &[StaticAsset]) -> Result<(), InvalidUrl> {
+        let header_value = |value: &str| {
+            !value.is_empty()
+                && value
+                    .bytes()
+                    .all(|byte| byte == b' ' || byte.is_ascii_graphic())
+        };
+        if !assets.iter().all(|asset| header_value(asset.media_type)) {
+            return Err(InvalidUrl::MediaType);
+        }
+        let all: Vec<Self> = urls
+            .iter()
+            .copied()
+            .chain(assets.iter().map(|asset| asset.url))
+            .collect();
+        for (index, url) in all.iter().enumerate() {
             if !ModeName::is_name(url.segment) {
                 return Err(InvalidUrl::Segment);
             }
@@ -381,11 +399,51 @@ impl ModeUrl {
                 other.segment == url.segment
                     && std::mem::discriminant(&other.method) == std::mem::discriminant(&url.method)
             };
-            if urls.iter().skip(index + 1).any(same) {
+            if all.iter().skip(index + 1).any(same) {
                 return Err(InvalidUrl::Repeated);
             }
         }
         Ok(())
+    }
+}
+
+/// A static asset of a mode: a fixed body that core serves to a GET at
+/// `/auth/{name}/{segment}` of Coral's URL, with no sign-in and no cookie.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StaticAsset {
+    url: ModeUrl,
+    media_type: &'static str,
+    body: String,
+}
+
+impl StaticAsset {
+    /// The static asset `body`, of the media type `media_type`, at
+    /// `segment`.
+    #[must_use]
+    pub const fn new(segment: &'static str, media_type: &'static str, body: String) -> Self {
+        Self {
+            url: ModeUrl::get(segment),
+            media_type,
+            body,
+        }
+    }
+
+    /// The static asset's path below Coral's URL, for the mode `name`.
+    #[must_use]
+    pub fn path(&self, name: ModeName) -> String {
+        self.url.path(name)
+    }
+
+    /// The media type that core sends as the `Content-Type`.
+    #[must_use]
+    pub const fn media_type(&self) -> &'static str {
+        self.media_type
+    }
+
+    /// The body that core sends.
+    #[must_use]
+    pub fn body(&self) -> &str {
+        &self.body
     }
 }
 
@@ -400,6 +458,12 @@ pub enum InvalidUrl {
     /// One segment declared twice with the same method.
     #[error("a sign-in mode declares one URL segment twice with the same method")]
     Repeated,
+    /// A static asset whose media type is empty, or holds a character other
+    /// than visible ASCII and spaces.
+    #[error(
+        "a sign-in mode's static asset has a media type that is empty or holds a character other than visible ASCII and spaces"
+    )]
+    MediaType,
 }
 
 /// One mode of signing people in, built from a deployment's settings.
@@ -409,6 +473,26 @@ pub trait SignInMode: Send + Sync {
     /// `/auth/{name}/`. Core reads them once, when the server starts, and
     /// refuses to start when [`ModeUrl::check_all`] refuses them.
     fn urls(&self) -> Vec<ModeUrl>;
+
+    /// The static assets the mode serves with no sign-in, below
+    /// `/auth/{name}/` beside its URLs. Core reads them once, when the
+    /// server starts.
+    fn static_assets(&self) -> Vec<StaticAsset> {
+        Vec::new()
+    }
+
+    /// Whether the mode serves its static assets now. Core asks at each
+    /// request for one and never keeps the answer. While the mode says no,
+    /// core answers 404 Not Found, as if the assets did not exist.
+    fn serves_static_assets(&self) -> bool {
+        true
+    }
+
+    /// Core calls this once when the server starts, after telemetry starts
+    /// and the License is applied, with `now` read from the deployment's
+    /// clock. A mode logs here what an operator must know at startup; the
+    /// start goes on whatever it logs.
+    fn started(&self, _now: UnixNanos) {}
 
     /// The `SameSite` value of the mode's sign-in cookie. A mode whose
     /// answer arrives as a POST from another site needs [`SameSite::None`].
