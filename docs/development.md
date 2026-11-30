@@ -55,7 +55,7 @@ The same private ports are used on every developer's own machine:
 | Surface | Loopback address | Tailnet HTTPS |
 | --- | --- | --- |
 | Coral MCP | `127.0.0.1:14556` | `https://<machine>.<tailnet>.ts.net/mcp` |
-| Coral auth | `127.0.0.1:9080` | same origin: `/.well-known/oauth-authorization-server`, `/oauth/…`, `/auth/oidc/…` |
+| Coral auth | `127.0.0.1:9080` | same origin: `/.well-known/oauth-authorization-server`, `/.well-known/jwks.json`, `/oauth/…`, `/auth/oidc/…` |
 | Reef | `127.0.0.1:5173` | same hostname, port `8443` |
 | Private gRPC | `127.0.0.1:14555` | not exposed |
 

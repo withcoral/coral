@@ -180,8 +180,8 @@ fn redirect_with(status: StatusCode, location: &str) -> Response {
         .into_response()
 }
 
-/// Headers every authorization-server response except the discovery document
-/// carries.
+/// Headers carried by every authorization-server response except the discovery
+/// and JWKS documents.
 ///
 /// Authorization codes travel in URLs, so `no-store`/`no-cache` keep one out of
 /// a shared cache and `no-referrer` keeps one out of the `Referer` a client's
@@ -190,8 +190,8 @@ fn redirect_with(status: StatusCode, location: &str) -> Response {
 /// whichever handler happened to need it first. Handlers compose these with
 /// that `content-type` rather than listing them again, so a header added here
 /// reaches every response that carries a code, a token, an error, or the
-/// approval page. The discovery metadata document is deliberately not among
-/// them: it is public and meant to be cached.
+/// approval page. The discovery metadata and JWKS documents are deliberately
+/// not among them: they are public and meant to be cached.
 ///
 /// The approval page uses [`approval_page_security_headers`] instead, because
 /// `no-referrer` breaks the form it serves.

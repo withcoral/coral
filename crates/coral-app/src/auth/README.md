@@ -205,6 +205,17 @@ loopback and cannot advertise a public OAuth URL. Authentication policy remains
 under `[auth]`, `[auth.session]`, and `[auth.provider]`; manual client-consent
 exceptions are `auth.trusted_clients`.
 
+Every `[auth]` deployment publishes the public part of the ES256 signing key
+that signs Coral User access tokens, with no setting:
+
+- `GET /.well-known/jwks.json` on the auth listener returns the JWK Set
+  (RFC 7517) holding that one public P-256 key (`alg = "ES256"`, `use = "sig"`),
+  whose `kid` is the RFC 7638 SHA-256 thumbprint carried in each access token's
+  header.
+- Authorization-server metadata at `/.well-known/oauth-authorization-server`
+  carries `jwks_uri` set to `{listeners.auth.public_url}/.well-known/jwks.json`.
+- Auth-disabled local mode has no signing key and serves neither endpoint.
+
 ## Hosted web interface
 
 Declare the operator-controlled web interface once in Coral's configuration:

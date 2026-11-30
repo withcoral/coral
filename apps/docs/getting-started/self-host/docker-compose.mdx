@@ -329,7 +329,7 @@ Your reverse proxy must send the auth server's paths to the auth listener, and e
 	email ops@example.com
 }
 <coral-host> {
-	@auth path /oauth/* /auth/oidc/* /.well-known/oauth-authorization-server
+	@auth path /oauth/* /auth/oidc/* /.well-known/oauth-authorization-server /.well-known/jwks.json
 	reverse_proxy @auth coral:8779
 	reverse_proxy coral:14556
 }

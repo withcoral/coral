@@ -429,8 +429,10 @@ pub(super) mod tests {
 
     pub(in crate::auth::authorization_server) const CLIENT: &str =
         "https://client.example.test/oauth/client.json";
-    const REDIRECT: &str = "http://127.0.0.1:14554/oauth/callback";
-    const VERIFIER: &str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ";
+    pub(in crate::auth::authorization_server) const REDIRECT: &str =
+        "http://127.0.0.1:14554/oauth/callback";
+    pub(in crate::auth::authorization_server) const VERIFIER: &str =
+        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ";
     const RESOURCE: &str = "https://api.example.test/mcp";
 
     /// The token route's state over a fresh database of authorization codes.
