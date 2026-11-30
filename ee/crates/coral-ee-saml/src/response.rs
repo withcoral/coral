@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-Coral-Enterprise
 
-//! The shape of a SAML response: checks 1 to 3 of spec 3.4. Each check
+//! The shape of a SAML response: checks 1 to 5 of spec 3.4. Each check
 //! fails with the code of its refusal.
 
 use std::collections::HashSet;
@@ -9,10 +9,16 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use roxmltree::{Document, Node, ParsingOptions};
 
-use crate::MALFORMED;
+use crate::{ENCRYPTED, MALFORMED, STATUS};
 
 /// The namespace of the SAML protocol, which holds the `Response`.
 const PROTOCOL: &str = "urn:oasis:names:tc:SAML:2.0:protocol";
+
+/// The namespace of SAML assertions.
+const ASSERTION: &str = "urn:oasis:names:tc:SAML:2.0:assertion";
+
+/// The status of a response that signs a person in.
+const SUCCESS: &str = "urn:oasis:names:tc:SAML:2.0:status:Success";
 
 /// The length of a sign-in's random value: 32 bytes in base64url with no
 /// padding.
@@ -92,5 +98,48 @@ impl<'input> Response<'input> {
                         .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
             })
             .map_or(Request::Unknown, Request::SignIn)
+    }
+
+    /// Check 4: the `Response` has one `Status`, whose `StatusCode` is
+    /// `Success`.
+    pub(crate) fn status(&self) -> Result<(), &'static str> {
+        let mut statuses = self
+            .root()
+            .children()
+            .filter(|node| node.has_tag_name((PROTOCOL, "Status")));
+        let (Some(status), None) = (statuses.next(), statuses.next()) else {
+            return Err(STATUS);
+        };
+        let value = status
+            .children()
+            .find(|node| node.has_tag_name((PROTOCOL, "StatusCode")))
+            .and_then(|code| code.attribute("Value"));
+        if value == Some(SUCCESS) {
+            Ok(())
+        } else {
+            Err(STATUS)
+        }
+    }
+
+    /// Check 5: the one `Assertion` of the document, which must be a child
+    /// of the `Response`. No `EncryptedAssertion` may occur anywhere.
+    pub(crate) fn assertion(&self) -> Result<Node<'_, 'input>, &'static str> {
+        if self
+            .0
+            .descendants()
+            .any(|node| node.has_tag_name((ASSERTION, "EncryptedAssertion")))
+        {
+            return Err(ENCRYPTED);
+        }
+        let mut assertions = self
+            .0
+            .descendants()
+            .filter(|node| node.has_tag_name((ASSERTION, "Assertion")));
+        match (assertions.next(), assertions.next()) {
+            (Some(assertion), None) if assertion.parent_element() == Some(self.root()) => {
+                Ok(assertion)
+            }
+            _ => Err(MALFORMED),
+        }
     }
 }

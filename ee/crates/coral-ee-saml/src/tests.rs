@@ -385,6 +385,11 @@ const STATUS_XML: &str = r#"<samlp:Status>
     <samlp:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:Success"/>
   </samlp:Status>"#;
 
+/// An `EncryptedAssertion`, whose content Coral never reads.
+const ENCRYPTED_XML: &str = r#"<saml:EncryptedAssertion>
+    <xenc:EncryptedData xmlns:xenc="http://www.w3.org/2001/04/xmlenc#"/>
+  </saml:EncryptedAssertion>"#;
+
 /// A response of the right shape to the sign-in [`SIGN_IN`], written by hand.
 fn response() -> String {
     format!(
@@ -442,9 +447,9 @@ enum Outcome {
 }
 
 /// Each fault of a response's shape refuses it with its exact code, where
-/// spec 3.4 answers it: checks 1 to 3 before any client is known. A
-/// response of the right shape is still refused: the signature, check 6, is
-/// not read yet.
+/// spec 3.4 answers it: checks 1 to 3 before any client is known, checks 4
+/// and 5 to the client. A response of the right shape is still refused: the
+/// signature, check 6, is not read yet.
 #[tokio::test]
 #[expect(clippy::too_many_lines, reason = "one row for each fault")]
 async fn refuses_each_fault_of_shape() {
@@ -452,6 +457,8 @@ async fn refuses_each_fault_of_shape() {
     const MALFORMED: &str = "saml_malformed";
     const NO_SIGN_IN: &str = "saml_no_sign_in";
     const NOT_REQUESTED: &str = "saml_not_requested";
+    const STATUS: &str = "saml_status";
+    const ENCRYPTED: &str = "saml_encrypted";
     const SIGNATURE: &str = "saml_signature";
 
     let clock = ManualClock::starting_at(instant());
@@ -469,6 +476,11 @@ async fn refuses_each_fault_of_shape() {
         .map(|line| std::str::from_utf8(line).expect("base64"))
         .collect::<Vec<_>>()
         .join("\r\n");
+    let second = ASSERTION_XML.replace("_assertion", "_second");
+    let in_advice = format!(
+        "<saml:Advice>{}</saml:Advice><saml:Subject>",
+        ASSERTION_XML.replace("_assertion", "_advice")
+    );
     let in_response_to = format!("InResponseTo=\"_{SIGN_IN}\"");
     // The form of [`response`] whose `InResponseTo` is `value`.
     let answering =
@@ -545,6 +557,65 @@ async fn refuses_each_fault_of_shape() {
             "a request out of base64url",
             answering(&format!("_{}", SIGN_IN.replacen('A', "+", 1))),
             Refused(NO_SIGN_IN),
+        ),
+        // Check 4: the status.
+        (
+            "a failed status",
+            edited(&[("status:Success", "status:Requester")]),
+            Checked(STATUS),
+        ),
+        ("no status", edited(&[(STATUS_XML, "")]), Checked(STATUS)),
+        (
+            "two statuses",
+            edited(&[(STATUS_XML, &format!("{STATUS_XML}{STATUS_XML}"))]),
+            Checked(STATUS),
+        ),
+        (
+            "a failed status and no assertion",
+            edited(&[("status:Success", "status:Requester"), (ASSERTION_XML, "")]),
+            Checked(STATUS),
+        ),
+        // Check 5: exactly one assertion, as the response's child.
+        (
+            "no assertion",
+            edited(&[(ASSERTION_XML, "")]),
+            Checked(MALFORMED),
+        ),
+        (
+            "two assertions",
+            edited(&[(ASSERTION_XML, &format!("{ASSERTION_XML}{second}"))]),
+            Checked(MALFORMED),
+        ),
+        (
+            "an assertion deeper",
+            edited(&[(
+                ASSERTION_XML,
+                &format!("<samlp:Extensions>{ASSERTION_XML}</samlp:Extensions>"),
+            )]),
+            Checked(MALFORMED),
+        ),
+        (
+            "an assertion inside the assertion",
+            edited(&[("<saml:Subject>", &in_advice)]),
+            Checked(MALFORMED),
+        ),
+        (
+            "an encrypted assertion",
+            edited(&[(ASSERTION_XML, ENCRYPTED_XML)]),
+            Checked(ENCRYPTED),
+        ),
+        (
+            "an encrypted assertion beside one",
+            edited(&[(ASSERTION_XML, &format!("{ASSERTION_XML}{ENCRYPTED_XML}"))]),
+            Checked(ENCRYPTED),
+        ),
+        (
+            "an encrypted assertion inside the assertion",
+            edited(&[(
+                "<saml:Subject>",
+                &format!("<saml:Advice>{ENCRYPTED_XML}</saml:Advice><saml:Subject>"),
+            )]),
+            Checked(ENCRYPTED),
         ),
         // Check 6 is not read yet.
         ("the right shape", good.clone(), Checked(SIGNATURE)),

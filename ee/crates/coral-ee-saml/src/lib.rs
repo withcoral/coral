@@ -24,8 +24,9 @@
 //! 400: the form and its one `SAMLResponse` in base64, the XML with no DTD,
 //! and the request that its `InResponseTo` names. A response that names no
 //! request is one that Coral did not ask for: core begins an ordinary
-//! sign-in in its place. Once core has found the sign-in's cookie, a
-//! refusal goes back to the client.
+//! sign-in in its place. The status and the one `Assertion` are checked
+//! once core has found the sign-in's cookie, so their refusals go back to
+//! the client.
 
 use std::sync::Arc;
 
@@ -78,6 +79,12 @@ const MALFORMED: &str = "saml_malformed";
 /// The code of a response that Coral did not ask for, in a deployment with
 /// no web interface to begin a sign-in.
 const NOT_REQUESTED: &str = "saml_not_requested";
+
+/// The code of a response whose status is not `Success`.
+const STATUS: &str = "saml_status";
+
+/// The code of a response that holds an encrypted assertion.
+const ENCRYPTED: &str = "saml_encrypted";
 
 /// The code of a response whose signature does not hold. No signature is
 /// checked yet, so every response of the right shape gets it.
@@ -218,8 +225,9 @@ impl SignInMode for SamlMode {
         Refusal::new(NO_SIGN_IN, now)
     }
 
-    /// Reads the response again, as [`Self::names`] did. No signature is
-    /// checked yet, so a response of the right shape is refused too.
+    /// Reads the response again, as [`Self::names`] did, then runs checks 4
+    /// and 5: the status, and the one assertion. No signature is checked
+    /// yet, so a response of the right shape is refused too.
     async fn check(
         &self,
         request: &ModeRequest<'_>,
@@ -238,6 +246,8 @@ impl SignInMode for SamlMode {
         if response.request() != Request::SignIn(sign_in.as_str()) {
             return Err(refused(NO_SIGN_IN));
         }
+        response.status().map_err(refused)?;
+        response.assertion().map_err(refused)?;
         Err(refused(SIGNATURE))
     }
 
