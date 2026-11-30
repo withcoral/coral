@@ -49,15 +49,24 @@ pub(crate) enum Request<'a> {
 }
 
 impl<'input> Response<'input> {
-    /// Check 2: `xml` writes `xmlns` at most [`MAX_XMLNS`] times, parses
-    /// with no DTD, its root is a `Response` of version 2.0, and no `ID`
-    /// occurs twice.
+    /// Check 2: `xml` writes `xmlns` at most [`MAX_XMLNS`] times and never
+    /// `:xmlns` before an `=`, parses with no DTD, no element declares the
+    /// default namespace twice, its root is a `Response` of version 2.0,
+    /// and no `ID` occurs twice.
     pub(crate) fn parse(xml: &'input str) -> Result<Self, &'static str> {
-        if xml.matches("xmlns").nth(MAX_XMLNS).is_some() {
+        if xml.matches("xmlns").nth(MAX_XMLNS).is_some() || names_prefixed_xmlns(xml) {
             return Err(MALFORMED);
         }
         let document =
             Document::parse_with_options(xml, parsing_options()).map_err(|_error| MALFORMED)?;
+        if document.descendants().any(|node| {
+            node.namespaces()
+                .filter(|namespace| namespace.name().is_none())
+                .nth(1)
+                .is_some()
+        }) {
+            return Err(MALFORMED);
+        }
         let root = document.root_element();
         if !root.has_tag_name((PROTOCOL, "Response")) || root.attribute("Version") != Some("2.0") {
             return Err(MALFORMED);
@@ -125,6 +134,17 @@ impl<'input> Response<'input> {
         })
         .ok_or(MALFORMED)
     }
+}
+
+/// `xml` writes `:xmlns`, then whitespace or none, then `=`, anywhere in
+/// its text: as an attribute named `xmlns` with a prefix, or in a value.
+fn names_prefixed_xmlns(xml: &str) -> bool {
+    xml.match_indices(":xmlns").any(|(at, found)| {
+        xml.get(at + found.len()..).is_some_and(|rest| {
+            rest.trim_start_matches(|character: char| character.is_ascii_whitespace())
+                .starts_with('=')
+        })
+    })
 }
 
 /// The options of check 2's parse: no DTD.

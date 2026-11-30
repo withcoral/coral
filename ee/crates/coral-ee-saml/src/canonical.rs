@@ -26,7 +26,8 @@
 //! - Values and text are escaped as the rules say; comments are dropped.
 //!
 //! The form fails where it would write a relative namespace URI, a prefix
-//! bound to no namespace, or one prefix with two values on one element.
+//! bound to no namespace, one prefix with two values on one element, or a
+//! name with an empty prefix.
 
 use std::collections::{HashMap, HashSet};
 
@@ -75,8 +76,8 @@ impl<'a> InclusivePrefixes<'a> {
 ///
 /// # Errors
 /// `saml_signature`, where the form would write a relative namespace URI,
-/// a prefix bound to no namespace, or one prefix with two values on one
-/// element.
+/// a prefix bound to no namespace, one prefix with two values on one
+/// element, or a name with an empty prefix.
 pub(crate) fn canonical_form(
     element: Node<'_, '_>,
     omitted: Option<Node<'_, '_>>,

@@ -566,6 +566,43 @@ async fn refuses_each_fault_of_shape() {
             declaring(256, "Consent=\"xmlns\" "),
             Refused(MALFORMED),
         ),
+        (
+            "an attribute named `xmlns` with a prefix",
+            edited(&[(
+                "ID=\"_response\"",
+                "xmlns:p=\"urn:p\" p:xmlns=\"urn:2\" ID=\"_response\"",
+            )]),
+            Refused(MALFORMED),
+        ),
+        (
+            "an attribute named `xmlns` with a prefix, spaced before `=`",
+            edited(&[(
+                "ID=\"_response\"",
+                "xmlns:p=\"urn:p\" p:xmlns\n  =\"urn:2\" ID=\"_response\"",
+            )]),
+            Refused(MALFORMED),
+        ),
+        (
+            "`:xmlns=` inside a value",
+            edited(&[("ID=\"_response\"", "Consent=\"a:xmlns=b\" ID=\"_response\"")]),
+            Refused(MALFORMED),
+        ),
+        (
+            "the default namespace declared below, and ended",
+            edited(&[(
+                "<saml:Subject>",
+                "<saml:Subject xmlns=\"urn:example:a\"><Note xmlns=\"\"/>",
+            )]),
+            Checked(SIGNATURE),
+        ),
+        (
+            "the default namespace declared twice on one element",
+            edited(&[(
+                "<saml:Assertion ID=",
+                "<saml:Assertion xmlns=\"urn:1\" xmlns=\"urn:2\" ID=",
+            )]),
+            Refused(MALFORMED),
+        ),
         // Check 3: the request it answers.
         ("no request", edited(&[(&in_response_to, "")]), NotRequested),
         ("an empty request", answering(""), Refused(NO_SIGN_IN)),
