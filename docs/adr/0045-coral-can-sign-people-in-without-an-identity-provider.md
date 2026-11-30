@@ -98,10 +98,10 @@ identity provider.
 
 - An Organization Membership can begin with an invite, not only with a first sign-in.
 - With Built-in Sign-in, the Organization Owner is the person who claimed the deployment. This design adds no way to
-  change a role. An Owner who leaves hands the User over: they change its email and its name to the next person's, and
-  make a new Credential Link for that person. When the only Owner has already left, the operator does the same, after
-  the command on the host lets them in (#3467, #3473).
-- A new password ends the User's Refresh Grants, so each client that the person connected signs in again. The Reef
-  session in which the person changed it stays (#3467).
+  change a role. An Owner who leaves hands their User over. Signed in as that User, they change its email and its name
+  to the next person's, and make a new Credential Link for that person. When the only Owner has already left, the
+  operator does the same, after the command on the host lets them in (#3467, #3473).
+- A new password ends the User's Refresh Grants, so each client that the person connected signs in again. The Web
+  Session in which the person changed it stays (#3467).
 - A person who uses Reef and an MCP client types the password once for each, and again when each Refresh Grant ends.
 - An invite with the email of a removed User brings that User back, with the same User ID.
