@@ -1213,8 +1213,10 @@ struct Room {
 }
 
 impl Room {
+    /// What it reported, or none once it retires; absent before its first
+    /// report.
     fn free(self) -> Option<u32> {
-        if self.retired { Some(0) } else { self.free }
+        self.free.map(|free| if self.retired { 0 } else { free })
     }
 }
 
