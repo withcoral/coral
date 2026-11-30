@@ -27,13 +27,13 @@ pub(crate) fn xml(body: &[u8]) -> Result<String, &'static str> {
         .filter(|(key, _)| key == "SAMLResponse")
         .map(|(_, value)| value);
     let value = only(fields).ok_or(MALFORMED)?.into_owned();
-    let xml = base64(value).ok_or(MALFORMED)?;
+    let xml = decode_base64(value).ok_or(MALFORMED)?;
     String::from_utf8(xml).map_err(|_error| MALFORMED)
 }
 
 /// The bytes that `text` writes in base64, with its ASCII whitespace
 /// skipped. `None` when it is not base64.
-pub(crate) fn base64(mut text: String) -> Option<Vec<u8>> {
+pub(crate) fn decode_base64(mut text: String) -> Option<Vec<u8>> {
     text.retain(|character| !character.is_ascii_whitespace());
     STANDARD.decode(text).ok()
 }
@@ -58,7 +58,7 @@ impl<'input> Response<'input> {
     /// Check 2: `xml` writes `xmlns` at most [`MAX_XMLNS`] times and never
     /// `:xmlns` before an `=`, parses with no DTD, no element declares the
     /// default namespace twice, its root is a `Response` of version 2.0,
-    /// and no `ID` occurs twice.
+    /// and no two elements share an [`id`].
     pub(crate) fn parse(xml: &'input str) -> Result<Self, &'static str> {
         if xml.matches("xmlns").nth(MAX_XMLNS).is_some() || names_prefixed_xmlns(xml) {
             return Err(MALFORMED);
@@ -81,7 +81,7 @@ impl<'input> Response<'input> {
         let mut ids = HashSet::new();
         if !document
             .descendants()
-            .filter_map(|node| node.attribute("ID"))
+            .filter_map(id)
             .all(|id| ids.insert(id))
         {
             return Err(MALFORMED);
@@ -151,6 +151,13 @@ fn names_prefixed_xmlns(xml: &str) -> bool {
                 .starts_with('=')
         })
     })
+}
+
+/// The `ID` of `node`: its attribute named `ID` with no namespace.
+pub(crate) fn id<'a>(node: Node<'a, '_>) -> Option<&'a str> {
+    node.attributes()
+        .find(|attribute| attribute.namespace().is_none() && attribute.name() == "ID")
+        .map(|attribute| attribute.value())
 }
 
 /// The options of check 2's parse: no DTD.

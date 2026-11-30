@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: LicenseRef-Coral-Enterprise
 
-use aws_lc_rs::digest;
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
 use roxmltree::Document;
 
-use super::{DSIG, Signatures, whole_text};
+use super::{Signatures, whole_text};
 use crate::SIGNATURE;
-use crate::canonical::{InclusivePrefixes, canonical_form};
 use crate::response::{Response, parsing_options};
-use crate::tests::{SIGNATURE_VALUE, response};
+use crate::tests::{SIGNATURE_VALUE, changed_once, signed_response};
 
 /// A value is the whole text of its element: a comment does not cut it
 /// short, and an element or a processing instruction inside it has none.
@@ -41,44 +37,13 @@ fn reads_the_whole_text() {
     }
 }
 
-/// The test's response with the digest of each signature computed: the
-/// `Assertion`'s first, since the `Response`'s covers it.
-fn signed() -> String {
-    let mut xml = response();
-    for id in ["_assertion", "_response"] {
-        let (range, digest) = {
-            let document = Document::parse_with_options(&xml, parsing_options()).expect("XML");
-            let covers = document
-                .descendants()
-                .find(|node| node.attribute("ID") == Some(id))
-                .expect("the signed element");
-            let signature = covers
-                .children()
-                .find(|node| node.has_tag_name((DSIG, "Signature")))
-                .expect("its signature");
-            let value = signature
-                .descendants()
-                .find(|node| node.has_tag_name((DSIG, "DigestValue")))
-                .and_then(|value| value.first_child())
-                .expect("its digest value");
-            // The prefix list of `signature!`'s canonicalization transform.
-            let prefixes = InclusivePrefixes::parse("xs").expect("a prefix list");
-            let form = canonical_form(covers, Some(signature), &prefixes).expect("its form");
-            let digest = digest::digest(&digest::SHA256, form.as_bytes());
-            (value.range(), STANDARD.encode(digest))
-        };
-        xml.replace_range(range, &digest);
-    }
-    xml
-}
-
 /// Each digest holds over the element its signature covers, less that
 /// signature, read whole: a change to what a signature covers refuses the
 /// response, and a comment or a namespace that the form does not write
 /// does not. Each edit replaces the first `from` in the document.
 #[test]
 fn digests_hold_over_what_each_signature_covers() {
-    let signed = signed();
+    let signed = signed_response();
     let signature_value = format!("<ds:SignatureValue>{SIGNATURE_VALUE}</ds:SignatureValue>");
     let cases = [
         ("as signed", Vec::new(), Ok(())),
@@ -130,11 +95,7 @@ fn digests_hold_over_what_each_signature_covers() {
         ),
     ];
     for (case, edits, digests) in cases {
-        let mut xml = signed.clone();
-        for (from, to) in edits {
-            assert!(xml.contains(from), "{case}: {from}");
-            xml = xml.replacen(from, to, 1);
-        }
+        let xml = changed_once(&signed, &edits);
         let response = Response::parse(&xml).expect("a response of the right shape");
         let assertion = response.assertion().expect("its assertion");
         let signatures = Signatures::read(assertion).expect("signatures of the one form");

@@ -8,7 +8,8 @@
 //!   `Assertion`: one at most for each, and one at least in all. A
 //!   `Signature` anywhere else, in any namespace, refuses the response.
 //! - Each holds one `SignedInfo` with one `Reference`, whose `URI` is `#`
-//!   and the `ID` of the element that holds the signature. Its transforms
+//!   and the `ID`, with no namespace, of the element that holds the
+//!   signature. Its transforms
 //!   are the enveloped signature and exclusive canonicalization, in that
 //!   order. Exclusive canonicalization, there and as the canonicalization
 //!   method, may list prefixes in one `InclusiveNamespaces`, in the
@@ -154,8 +155,7 @@ impl<'a, 'input> Signature<'a, 'input> {
         let signature_method = leaf_algorithm(signature_method)?;
 
         attributes(reference, &["URI", "Id"])?;
-        let id = covers
-            .attribute("ID")
+        let id = response::id(covers)
             .filter(|id| !id.is_empty())
             .ok_or(SIGNATURE)?;
         if reference
@@ -307,7 +307,7 @@ fn base64_value(element: Node<'_, '_>) -> Result<Vec<u8>, &'static str> {
         return Err(SIGNATURE);
     }
     whole_text(element)
-        .and_then(response::base64)
+        .and_then(response::decode_base64)
         .filter(|value| !value.is_empty())
         .ok_or(SIGNATURE)
 }

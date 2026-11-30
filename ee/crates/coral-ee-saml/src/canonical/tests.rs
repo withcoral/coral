@@ -269,6 +269,35 @@ fn fails_on_a_namespace_it_cannot_write() {
     }
 }
 
+/// A prefix list holds at most 256 tokens, each `#default` or a prefix
+/// with no `:` that is not `xml` or `xmlns`.
+#[test]
+fn reads_a_prefix_list() {
+    let prefixes = |count: usize| {
+        (0..count)
+            .map(|index| format!("p{index}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let cases = [
+        ("empty", String::new(), true),
+        (
+            "prefixes and the default",
+            " xs  #default\tsaml ".to_owned(),
+            true,
+        ),
+        ("256 prefixes", prefixes(256), true),
+        ("257 prefixes", prefixes(257), false),
+        ("a name with `:`", "xs saml:xs".to_owned(), false),
+        ("a token that begins with `#`", "#other".to_owned(), false),
+        ("`xml`", "xml".to_owned(), false),
+        ("`xmlns`", "xmlns".to_owned(), false),
+    ];
+    for (case, list, read) in cases {
+        assert_eq!(InclusivePrefixes::parse(&list).is_some(), read, "{case}");
+    }
+}
+
 /// A form of 1 MiB is written, and a longer one fails, whether its text or
 /// a start tag passes the size.
 #[test]
