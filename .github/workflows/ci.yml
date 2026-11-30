@@ -155,6 +155,8 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
+      # trybuild compile-fail tests invoke cargo/rustc from rust-toolchain.toml.
+      - run: rustup show
       - uses: taiki-e/install-action@5f57d6cb7cd20b14a8a27f522884c4bc8a187458 # v2.75.19
         with:
           tool: nextest
@@ -162,7 +164,8 @@ jobs:
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
           name: rust-nextest-archive
-      - run: cargo nextest run --archive-file nextest-archive.tar.zst --workspace-remap . --no-fail-fast
+      # Extract into the workspace root so compile-time CARGO_BIN_EXE_* paths match.
+      - run: cargo nextest run --archive-file nextest-archive.tar.zst --workspace-remap . --extract-to . --extract-overwrite --no-fail-fast
 
   # Runs on every change, apps and docs included: besides the Cargo checks,
   # it keeps the enterprise licence header out of every file outside ee/.
@@ -201,12 +204,14 @@ jobs:
       fail-fast: false
       matrix:
         shard: [1, 2]
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: blacksmith-8vcpu-ubuntu-2404
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
+      # trybuild compile-fail tests invoke cargo/rustc from rust-toolchain.toml.
+      - run: rustup show
       - uses: taiki-e/install-action@5f57d6cb7cd20b14a8a27f522884c4bc8a187458 # v2.75.19
         with:
           tool: nextest
@@ -221,7 +226,7 @@ jobs:
           node-version-file: apps/reef/.node-version
           package-manager-cache: false
       # scripts/postgres.ts starts Postgres in a container, as it does locally.
-      - run: node scripts/postgres-tests.mjs cargo nextest run --archive-file nextest-archive.tar.zst --workspace-remap . --no-fail-fast --profile postgres --partition count:${{ matrix.shard }}/2
+      - run: node scripts/postgres-tests.mjs cargo nextest run --archive-file nextest-archive.tar.zst --workspace-remap . --extract-to . --extract-overwrite --no-fail-fast --profile postgres --partition count:${{ matrix.shard }}/2
 
   # The crates that touch the filesystem, credentials and process lifecycle,
   # where Windows differs most. Desktop / Windows install builds the release
