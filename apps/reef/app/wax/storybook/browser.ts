@@ -73,6 +73,35 @@ export async function click(element: Element) {
   return true
 }
 
+/** Drags with the real mouse, including the browser's native text-selection behavior. */
+export async function drag(from: { x: number; y: number }, to: { x: number; y: number }) {
+  const context = await browser()
+  if (!context) return false
+  const cdp = context.cdp()
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...from })
+  await cdp.send('Input.dispatchMouseEvent', {
+    type: 'mousePressed',
+    button: 'left',
+    buttons: 1,
+    clickCount: 1,
+    ...from,
+  })
+  try {
+    for (let step = 1; step <= 10; step++) {
+      await cdp.send('Input.dispatchMouseEvent', {
+        type: 'mouseMoved',
+        button: 'left',
+        buttons: 1,
+        x: from.x + ((to.x - from.x) * step) / 10,
+        y: from.y + ((to.y - from.y) * step) / 10,
+      })
+    }
+  } finally {
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', ...to })
+  }
+  return true
+}
+
 /** Moves the test browser's own mouse onto an element, so CSS `:hover` applies to it. */
 export async function hover(element: Element) {
   const context = await browser()

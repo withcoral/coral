@@ -24,7 +24,10 @@ export interface VirtualRowsHandle {
    * `depth` group headings pinned above it (0 for a top-level heading, 1 for a
    * row directly in a top-level group, and so on).
    */
-  scrollToIndex: (index: number, options?: { depth?: number }) => void
+  scrollToIndex: (
+    index: number,
+    options?: { depth?: number; align?: 'start' | 'center'; keepVisible?: boolean },
+  ) => void
   /**
    * Scrolls the least distance that shows the whole row at `index` below the
    * head and its `depth` pinned group headings. A row already in view stays put.
@@ -56,6 +59,8 @@ export function useVirtualRows({
   density = 'default',
   estimateSize,
   scrollRef,
+  getItemKey,
+  enabled = true,
   overscan = 16,
 }: {
   /** Rows in the flat list, headings included. */
@@ -66,12 +71,16 @@ export function useVirtualRows({
   estimateSize: (index: number) => number
   /** The `Table.Container` that scrolls. */
   scrollRef: RefObject<HTMLDivElement | null>
+  getItemKey?: (index: number) => string | number
+  enabled?: boolean
   overscan?: number
 }): VirtualRowsHandle {
   // oxlint-disable-next-line react/incompatible-library -- TanStack Virtual owns scroll measurements; the handle below is what crosses the compiler boundary.
   const virtualizer = useVirtualizer({
     count,
+    enabled,
     estimateSize,
+    ...(getItemKey ? { getItemKey } : {}),
     getScrollElement: () => scrollRef.current,
     initialRect: { width: 1000, height: 720 },
     overscan,
@@ -105,27 +114,54 @@ export function useVirtualRows({
       const row = port.querySelector<HTMLElement>(`[data-index="${index}"]`)
       // A pinned heading reports where it sticks; its group starts where it lies.
       const anchor = row?.hasAttribute('data-pinned-heading') ? row.parentElement : row
-      if (!anchor) return undefined
-      const top =
-        anchor.getBoundingClientRect().top - port.getBoundingClientRect().top - port.clientTop
-      return { port, top, bottom: top + row!.getBoundingClientRect().height }
+      if (!row || !anchor) return undefined
+      const box = row.getBoundingClientRect()
+      const edge = port.getBoundingClientRect().top + port.clientTop
+      const top = (anchor === row ? box.top : anchor.getBoundingClientRect().top) - edge
+      return {
+        port,
+        top,
+        bottom: top + box.height,
+        paintedTop: box.top - edge,
+        paintedBottom: box.bottom - edge,
+      }
     }
     return {
       range,
-      scrollToIndex: (index, { depth = 0 } = {}) => {
+      scrollToIndex: (index, { depth = 0, align = 'start', keepVisible = false } = {}) => {
         const pinned = pinnedHeight(depth)
+        const desiredTop = (port: HTMLDivElement, height: number) =>
+          align === 'center'
+            ? pinned + Math.max(0, (port.clientHeight - pinned - height) / 2)
+            : pinned
+        const mounted = laidOut(index)
         const start = virtualizer.measurementsCache[index]?.start
-        if (start === undefined) return
+        if (!mounted && start === undefined) return
         // The estimate mounts the rows around the target; the frames after it
         // correct against the target's real position as those rows measure.
         cancelAnimationFrame(settling.current)
-        virtualizer.scrollToOffset(Math.max(0, inPort(start) - pinned), { align: 'start' })
+        // For a pinned heading, use its painted position rather than the start of its group.
+        if (
+          keepVisible &&
+          mounted &&
+          mounted.paintedBottom > pinned &&
+          mounted.paintedTop < mounted.port.clientHeight
+        )
+          return
+        if (mounted) {
+          const { port, top, bottom } = mounted
+          port.scrollTop += top - desiredTop(port, bottom - top)
+        } else {
+          const port = scrollRef.current
+          const offset = port ? desiredTop(port, estimateSize(index)) : pinned
+          virtualizer.scrollToOffset(Math.max(0, inPort(start!) - offset), { align: 'start' })
+        }
         let frames = 12
         let steady = 0
         const settle = () => {
           const row = laidOut(index)
           if (row) {
-            const delta = row.top - pinned
+            const delta = row.top - desiredTop(row.port, row.bottom - row.top)
             if (Math.abs(delta) < 1) steady++
             else {
               steady = 0
@@ -163,7 +199,7 @@ export function useVirtualRows({
       measureRow: virtualizer.measureElement,
       totalSize,
     } satisfies VirtualRowsHandle
-  }, [density, range, scrollRef, totalSize, virtualizer])
+  }, [density, estimateSize, range, scrollRef, totalSize, virtualizer])
 }
 
 /**

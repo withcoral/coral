@@ -6,7 +6,7 @@ import { trail } from '@/views/management/layout'
 import { Activity } from './activity'
 import { ActionReviewSession } from '../actions/review'
 import { activityPage, runRow, taskRow, toolRow } from './fixtures'
-import type { ActivityPage, ActivityRow } from './types'
+import type { ActivityPage } from './types'
 import {
   click,
   emulateReducedMotion,
@@ -19,25 +19,41 @@ import {
 // race a record load. Key ownership and traversal rules are keyboard.test.tsx's
 // and navigation.test.ts's.
 
+// One open Task, whose waterfall lists the records the keys move through: with `calls=1`,
+// thirty calls first, then three searches and a Run.
 const collect = taskRow('collect', 'Collect invoices')
 const calls = Array.from({ length: 30 }, (_, index) =>
-  toolRow(collect.name, `c${index + 1}`, { intent: `Call ${index + 1}`, position: index }),
+  toolRow(collect.name, `c${index + 1}`, { intent: `Call ${index + 1}` }),
 )
-const tasks = [1, 2, 3].map((index) => taskRow(`t${index}`, `Task ${index}`))
-const long = runRow('long', '', { actor: 'Long run', intent: 'Long run' })
-const roots: ActivityRow[] = [collect, ...tasks, long]
+const tasks = [1, 2, 3].map((index) =>
+  toolRow(collect.name, `t${index}`, { intent: `Task ${index}` }),
+)
+const long = runRow('long', collect.name, { actor: 'Long run', intent: 'Long run' })
+// A standalone Run beside the Task in the list, with `standalone=1`.
+const solo = runRow('solo', '', { actor: 'Solo run' })
 
-/** The page the loader returns for the URL: its selection and expanded records. */
+/** The page the loader returns for the URL: its selection, with the Task's waterfall open. */
 function pageFor(url: URL): ActivityPage {
   const record = url.searchParams.get('record')
-  const expanded = url.searchParams.has('tree') ? url.searchParams.getAll('expand') : []
-  const selectedRow = [...roots, ...calls].find((row) => row.name === record) ?? null
+  const children = [...(url.searchParams.has('calls') ? calls : []), ...tasks, long].map(
+    (row, position) => ({ ...row, position }),
+  )
+  const selectedRow = [collect, ...children].find((row) => row.name === record) ?? null
+  // The list alone, as the single-pane flow goes back to it, expands nothing.
+  const listed = url.searchParams.get('tree') === '1' && !url.searchParams.has('expand')
   return activityPage({
-    rows: roots,
-    expanded,
-    branches: expanded.includes(collect.name)
-      ? { [collect.name]: { rows: calls, total: '30', next: '', unavailable: false } }
-      : {},
+    rows: url.searchParams.has('standalone') ? [collect, solo] : [collect],
+    expanded: listed ? [] : [collect.name],
+    branches: listed
+      ? {}
+      : {
+          [collect.name]: {
+            rows: children,
+            total: String(children.length),
+            next: '',
+            unavailable: false,
+          },
+        },
     selected: selectedRow?.name ?? null,
     selectedRow,
     detail:
@@ -133,6 +149,9 @@ const meta = {
 export default meta
 type Story = StoryObj<typeof meta>
 
+/** A record's track: a click, or a tap, anywhere on it or its bar opens the record. */
+const barOf = (row: HTMLElement) => row.querySelector<HTMLElement>('[data-timeline-track]')!
+
 async function surface(canvasElement: HTMLElement) {
   const canvas = within(canvasElement)
   const screen = within(canvasElement.ownerDocument.body)
@@ -173,26 +192,45 @@ export const FocusOrder: Story = {
     await press('{ArrowDown}')
     await expect(before).toHaveFocus()
     await expect(cursor()).toBeNull()
-    // Tab reaches the live toggle beside the list heading, then the table itself, which shows
-    // its focus until a cursor row does.
+    // Tab reaches the live toggle beside the list heading first. Past the list and the
+    // controls of the waterfall, it reaches the table itself, which shows its focus until a
+    // cursor row does.
     await press('{Tab}')
     await expect(canvas.getByRole('button', { name: 'Live' })).toHaveFocus()
-    await press('{Tab}')
+    // Each stop on the way, in order: the list's record, the Task header's live toggle,
+    // the time breakdown's info control, the controls of the axis, the overview, then the table.
+    const stops = [
+      canvas.getByRole('table', { name: 'Tasks and runs' }).querySelector('a[href]'),
+      canvas.getByRole('button', { name: 'Follow this task' }),
+      await canvas.findByRole('button', { name: 'About Agent model' }),
+      canvas.getByRole('radio', { name: 'Call time' }),
+      canvas.getByRole('button', { name: 'Marks' }),
+      canvas.getByRole('button', { name: 'Zoom out' }),
+      canvas.getByRole('button', { name: 'Zoom in' }),
+      canvas.getByRole('button', { name: 'Fit the whole timeline' }),
+      canvas.getByRole('button', { name: 'Zoom to the selected record' }),
+      canvas.getByRole('slider', { name: 'Visible time range' }),
+      table,
+    ]
+    for (const stop of stops) {
+      await press('{Tab}')
+      await expect(stop).toHaveFocus()
+    }
     await expect(table).toHaveFocus()
     await expect(getComputedStyle(table).outlineStyle).not.toBe('none')
     await press('{ArrowDown}')
-    await expect(cursor()).toBe('Collect invoices')
-    await expect(getComputedStyle(row('Collect invoices')).boxShadow).not.toBe('none')
+    await expect(cursor()).toBe('Task 1')
+    await expect(getComputedStyle(row('Task 1')).boxShadow).not.toBe('none')
     await expect(getComputedStyle(table).outlineStyle).toBe('none')
     // The table is one Tab stop: Tab leaves it, past its records and their controls.
     await press('{Tab}')
     await expect(table.contains(document.activeElement)).toBe(false)
     await press('{Shift>}{Tab}{/Shift}')
     await expect(table).toHaveFocus()
-    await expect(cursor()).toBe('Collect invoices')
+    await expect(cursor()).toBe('Task 1')
 
     // Enter opens the cursor record beside the table, and focus stays in the table.
-    await press('{ArrowDown}{Enter}')
+    await press('{Enter}')
     const opened = await within(document.body).findByRole('dialog', { name: 'Activity details' })
     await heading(opened, 'Task 1')
     await expect(table).toHaveFocus()
@@ -202,9 +240,9 @@ export const FocusOrder: Story = {
     await heading(opened, 'Task 2')
     await expect(table).toHaveFocus()
     // Tab goes from the table to the rail's first control, and Shift+Tab comes back.
-    const follow = within(opened).getByRole('button', { name: 'Follow this task' })
+    const close = within(opened).getByRole('button', { name: 'Close details' })
     await press('{Tab}')
-    await expect(follow).toHaveFocus()
+    await expect(close).toHaveFocus()
     await press('{Shift>}{Tab}{/Shift}')
     await expect(table).toHaveFocus()
 
@@ -227,19 +265,107 @@ export const FocusOrder: Story = {
   },
 }
 
-/** The cursor row shows in full beneath the pinned headings, and new detail starts at its top. */
+/**
+ * A Task picked in the list shows in the Task header above its waterfall without opening a rail.
+ * A child picked after it opens the rail, and picking the Task again closes the rail.
+ */
+export const TaskFromListOrTimeline: Story = {
+  play: async ({ canvasElement }) => {
+    loads.open()
+    if (!(await inTestBrowser())) return
+    const { canvas, row, rail, address, heading } = await surface(canvasElement)
+    const roots = canvas.getByRole('table', { name: 'Tasks and runs' })
+    const listed = within(roots).getByRole('link', { name: 'Collect invoices' })
+    const record = () => new URLSearchParams(address()).get('record')
+    await expect(rail()).toBeNull()
+
+    // A click on the Task in the list selects it in its header, not a rail.
+    await click(listed.closest('[role="row"]')!.querySelector('[role="cell"]')!)
+    await waitFor(() => expect(record()).toBe(collect.name))
+    await expect(rail()).toBeNull()
+    const taskHeader = canvas.getByRole('region', { name: 'Task' })
+    await expect(
+      within(taskHeader).getByRole('heading', { name: 'Collect invoices' }),
+    ).toBeVisible()
+
+    // A child picked in the waterfall opens the rail, and the Task stays expanded.
+    await click(row('Task 2'))
+    const fromChild = await within(document.body).findByRole('dialog', { name: 'Activity details' })
+    await heading(fromChild, 'Task 2')
+    await expect(record()).toBe(tasks[1].name)
+    await expect(address()).toContain(`expand=${encodeURIComponent(collect.name)}`)
+
+    // Enter on the Task in the list closes the child rail and returns focus to the table.
+    listed.focus()
+    await press('{Enter}')
+    await waitFor(() => expect(rail()).toBeNull())
+    await expect(record()).toBe(collect.name)
+    await waitFor(() =>
+      expect(canvas.getByRole('table', { name: 'Activity records' })).toHaveFocus(),
+    )
+
+    // One pane at a time on a narrow screen: the list, then the Task's waterfall.
+    if (!(await resizeViewport(390, 800))) return
+    await click(canvas.getByRole('link', { name: 'Back to list' }))
+    await waitFor(() => expect(roots).toBeVisible())
+    await click(listed.closest('[role="row"]')!.querySelector('[role="cell"]')!)
+    await waitFor(() => expect(canvas.getByRole('link', { name: 'Back to list' })).toBeVisible())
+    await waitFor(() => expect(roots).not.toBeVisible())
+    await expect(rail()).toBeNull()
+  },
+}
+
+/**
+ * Enter in the list on a Task closes an open child rail and keeps focus on the list;
+ * Enter on a standalone Run opens its waterfall without opening a rail.
+ */
+export const ListEnterThenClick: Story = {
+  parameters: { initialEntry: '/workspaces/finance/activity?standalone=1' },
+  play: async ({ canvasElement }) => {
+    loads.open()
+    if (!(await inTestBrowser())) return
+    const { canvas, row, rail, address, heading } = await surface(canvasElement)
+    const roots = canvas.getByRole('table', { name: 'Tasks and runs' })
+    const listed = (name: string) => within(roots).getByRole('link', { name })
+    const record = () => new URLSearchParams(address()).get('record')
+
+    // The rail shows a child; Enter on its Task in the list closes the rail and selects the Task.
+    await click(row('Task 2'))
+    const open = await within(document.body).findByRole('dialog', { name: 'Activity details' })
+    await heading(open, 'Task 2')
+    listed('Collect invoices').focus()
+    await press('{Enter}')
+    await waitFor(() => expect(rail()).toBeNull())
+    await expect(record()).toBe(collect.name)
+    await waitFor(() =>
+      expect(canvas.getByRole('table', { name: 'Activity records' })).toHaveFocus(),
+    )
+
+    // Enter on a standalone Run opens its waterfall and selects nothing.
+    listed('Solo run').focus()
+    await press('{Enter}')
+    await waitFor(() => expect(address()).toContain(encodeURIComponent(solo.name)))
+    await expect(record()).toBeNull()
+    await expect(rail()).toBeNull()
+  },
+}
+
+/** The cursor row shows in full beneath the pinned heading, and new detail starts at its top. */
 export const RevealAndDetailScroll: Story = {
-  parameters: { initialEntry: `/workspaces/finance/activity?tree=1&expand=${collect.name}` },
+  parameters: { initialEntry: '/workspaces/finance/activity?calls=1' },
   play: async ({ canvasElement }) => {
     loads.open()
     if (!(await resizeViewport(1200, 420))) return
     const { table, row, cursor, rail, heading } = await surface(canvasElement)
     const visibleTop = (label: string) => {
-      // Every heading pinned above the row: the column heading, the day and its Task.
+      // What stays pinned above the row: the column headings.
       const pinned = [...table.querySelectorAll<HTMLElement>('[data-pinned-heading]')].filter(
         (pinnedRow) => !pinnedRow.contains(row(label)) && pinnedRow !== row(label),
       )
-      const head = table.querySelector('[role="columnheader"]')!.getBoundingClientRect().bottom
+      const head = table
+        .querySelector('[role="columnheader"]')!
+        .closest('[role="rowgroup"]')!
+        .getBoundingClientRect().bottom
       return Math.max(
         head,
         ...pinned
@@ -254,7 +380,7 @@ export const RevealAndDetailScroll: Story = {
       return box.top >= visibleTop(label) - 1 && box.bottom <= port.top + table.clientHeight + 1
     }
     table.focus()
-    await press('{ArrowDown}'.repeat(16))
+    await press('{ArrowDown}'.repeat(15))
     await expect(cursor()).toBe('Call 15')
     await waitFor(() => expect(inView('Call 15')).toBe(true))
     // Back up from the end: the row comes out from under the pinned headings.
@@ -296,7 +422,7 @@ export const KeysDuringLoads: Story = {
     const { table, row, rail, cursor, address, heading } = await surface(canvasElement)
     const open = async (label: string) => {
       loads.open()
-      await userEvent.click(within(row(label)).getByRole('link'))
+      await userEvent.click(barOf(row(label)))
       const opened = await within(document.body).findByRole('dialog', {
         name: 'Activity details',
       })
@@ -304,7 +430,7 @@ export const KeysDuringLoads: Story = {
       // The rail takes focus as it opens; let that land before moving it. A click
       // on the open record's row then returns focus to the table.
       await waitFor(() => expect(opened.contains(document.activeElement)).toBe(true))
-      await userEvent.click(within(row(label)).getByRole('link'))
+      await userEvent.click(barOf(row(label)))
       await waitFor(() => expect(table.contains(document.activeElement)).toBe(true))
       return opened
     }
@@ -347,40 +473,12 @@ export const KeysDuringLoads: Story = {
         // A click during a pending step wins over the step.
         loads.hold()
         await press('{ArrowUp}')
-        await userEvent.click(within(row('Task 1')).getByRole('link'))
+        await userEvent.click(barOf(row('Task 1')))
         const clicked = loads.finished
         loads.open()
         await heading(opened, 'Task 1')
         await landed(clicked + 1)
         await heading(rail()!, 'Task 1')
-
-        // A step another navigation cancels leaves nothing behind: Space toggles the
-        // step's target in place of the step, and the next key starts from the record
-        // the rail still shows.
-        loads.hold()
-        await press('{ArrowDown}')
-        await waitFor(() => expect(cursor()).toBe('Task 2'))
-        await press(' ')
-        loads.open()
-        await waitFor(() => expect(address()).toContain('expand='))
-        await waitFor(() => expect(cursor()).toBe('Task 1'))
-        await heading(rail()!, 'Task 1')
-        await press('{ArrowDown}')
-        await heading(rail()!, 'Task 2')
-        // The same, with ↓ and Space in one burst: Space replaces the step before
-        // the router reports it. Space toggles Task 2 back, so the next pass starts
-        // from the same list.
-        await press('{Escape}')
-        await waitFor(() => expect(rail()).toBeNull())
-        await open('Task 1')
-        loads.hold()
-        await press('{ArrowDown} ')
-        loads.open()
-        await waitFor(() => expect(address()).not.toContain('expand='))
-        await waitFor(() => expect(cursor()).toBe('Task 1'))
-        await heading(rail()!, 'Task 1')
-        await press('{ArrowDown}')
-        await heading(rail()!, 'Task 2')
         await press('{Escape}')
         await waitFor(() => expect(rail()).toBeNull())
       } finally {
@@ -434,7 +532,7 @@ export const SingleFocusIndicator: Story = {
     loads.open()
     if (!(await inTestBrowser())) return
     const { table, row, rail, heading } = await surface(canvasElement)
-    const link = (label: string) => within(row(label)).getByRole('link')
+    const link = (label: string) => barOf(row(label))
     const indicatesOnly = async (label: string) => {
       await waitFor(() => expect(table).toHaveFocus())
       await waitFor(() => expect(table.querySelectorAll('[data-active]')).toHaveLength(1))

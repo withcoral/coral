@@ -26,12 +26,20 @@ export function useToolOwner(callPath: string) {
  * tool's path inside that provider. A call whose provider is gone shows its full Call Path.
  * The full Call Path is on hover either way.
  */
-export function CallTool({ callPath, size }: { callPath: string; size?: 'default' | 'small' }) {
+export function CallTool({
+  callPath,
+  size,
+  showTitle = true,
+}: {
+  callPath: string
+  size?: 'default' | 'small'
+  showTitle?: boolean
+}) {
   const owner = useToolOwner(callPath)
   return (
     <ToolName
       size={size}
-      title={callPath}
+      title={showTitle ? callPath : undefined}
       provider={
         owner ? { name: owner.provider.displayName, icons: owner.provider.icons } : undefined
       }
