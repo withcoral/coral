@@ -1640,12 +1640,33 @@ mod tests {
         }
     }
 
+    /// How many rows each table that a sign-in writes holds: Users, User
+    /// Identifiers and authorization codes.
+    async fn sign_in_rows(database: &TestDatabase) -> Vec<(&'static str, i64)> {
+        let db = database.database();
+        let mut transaction = db.begin_read_snapshot().await.expect("snapshot");
+        let mut counts = Vec::new();
+        for table in ["users", "user_identifiers", "oauth_authorization_codes"] {
+            let rows: Vec<(i64,)> = transaction
+                .fetch_all_sql(
+                    &format!("SELECT COUNT(*) FROM {table}"),
+                    sea_query::Values(Vec::new()),
+                )
+                .await
+                .expect("count");
+            counts.extend(rows.into_iter().map(|(count,)| (table, count)));
+        }
+        transaction.rollback().await.expect("rollback");
+        counts
+    }
+
     /// Core sends each refusal of a mode with its OAuth error and a text that
     /// is fixed or in the checked form, and logs one the mode described. A
     /// refusal of the check ends the sign-in. A request that the mode refuses
     /// before it names a sign-in, one that names none in a deployment with no
     /// web interface, and one whose sign-in has no cookie in this browser
     /// each get the mode's refusal directly, and leave the browser's sign-in.
+    /// No refusal writes a User, a User Identifier or a code.
     #[tokio::test]
     async fn each_refusal_of_a_mode_gets_its_answer() {
         let database = database().await;
@@ -1675,7 +1696,9 @@ mod tests {
                 &database,
                 Arc::new(super::super::test_state::Refusing(refusal)),
             );
+            let before = sign_in_rows(&database).await;
             let (response, logs) = mode_answer(app, "value-1", "value-1").await;
+            assert_eq!(sign_in_rows(&database).await, before, "{description}");
             let values = redirect_query(&response);
             assert!(
                 values.contains(&("error".into(), error.into())),
@@ -1715,7 +1738,9 @@ mod tests {
                 Some("test_no_sign_in"),
             ),
         ] {
+            let before = sign_in_rows(&database).await;
             let (response, logs) = mode_answer(app.clone(), "value-1", raw).await;
+            assert_eq!(sign_in_rows(&database).await, before, "{raw}");
             assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{raw}");
             assert!(!response.headers().contains_key(header::LOCATION), "{raw}");
             assert!(!clears_sign_in_cookie(&response), "{raw}");
