@@ -95,6 +95,12 @@ jobs:
     if: ${{ needs.changes.outputs.rust != 'false' }}
     runs-on: blacksmith-8vcpu-ubuntu-2404
     timeout-minutes: 30
+    # Three test jobs download this archive, at about 15 MB/s each. Debug info
+    # made up about 70% of the test binaries' bytes, and no CI job reads it: a
+    # panic message names its file and line without it. Every unit of a test
+    # build uses the test profile, the coral binary included.
+    env:
+      CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -105,12 +111,18 @@ jobs:
       - uses: taiki-e/install-action@5f57d6cb7cd20b14a8a27f522884c4bc8a187458 # v2.75.19
         with:
           tool: nextest
-      - run: cargo nextest archive --workspace --all-targets --locked --archive-file nextest-archive.tar.zst
+      - run: cargo nextest archive --workspace --all-targets --locked --zstd-level 1 --archive-file "$RUNNER_TEMP/nextest-archive.tar.zst"
+      # Each test binary links the same dependencies, V8 among them.
+      # Long-distance matching finds repeats that the default window misses.
+      # 2^27 bytes is the largest window that nextest reads without a flag.
+      # A named shell adds pipefail, so a failed decompression fails the step.
+      - shell: bash
+        run: zstd -dc "$RUNNER_TEMP/nextest-archive.tar.zst" | zstd -9 --long=27 -T0 -o nextest-archive.tar.zst
       - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
         with:
           name: rust-nextest-archive
           path: nextest-archive.tar.zst
-          # Already zstd-compressed by nextest, and needed only by this run.
+          # Already zstd-compressed, and needed only by this run.
           compression-level: 0
           retention-days: 1
           overwrite: true
