@@ -82,7 +82,10 @@ pub(super) mod test_server {
 #[cfg(test)]
 pub(super) mod test_config {
     use std::path::Path;
+    use std::sync::LazyLock;
 
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
     use coral_auth::SessionTokenIssuer;
 
     use super::config::ResolvedAuthSettings;
@@ -104,25 +107,8 @@ pub(super) mod test_config {
     }
 
     /// One session signing key for every test server, as every process of
-    /// one deployment shares its key. The key is fixed, so that a test can
-    /// write the cookie names that carry [`SIGNING_KEY_TAG`].
-    const SIGNING_KEY: &str = coral_test_support::P256_TEST_PRIVATE_KEY_DER;
-    /// The tag of the signing key in every cookie name of a test server: the
-    /// first six bytes of the key's RFC 7638 thumbprint, in hex.
-    pub(crate) const SIGNING_KEY_TAG: &str = "65c6325a33dd";
-    /// The tag of another deployment's signing key.
-    pub(crate) const OTHER_KEY_TAG: &str = "0123456789ab";
-
-    /// The queries the address of an approval submission can carry: the one
-    /// the form names, none, another key's, and an empty one.
-    pub(crate) fn key_queries() -> [String; 4] {
-        [
-            format!("?key={SIGNING_KEY_TAG}"),
-            String::new(),
-            format!("?key={OTHER_KEY_TAG}"),
-            "?key=".to_owned(),
-        ]
-    }
+    /// one deployment shares its key.
+    static SIGNING_KEY: LazyLock<Vec<u8>> = LazyLock::new(coral_test_support::p256_pkcs8);
 
     /// Resolves settings for an authorization server at [`AUTH_ISSUER`] whose
     /// upstream provider is `provider_issuer`, with the shared test signing key.
@@ -173,9 +159,10 @@ pub(super) mod test_config {
         )
         .expect("valid auth config")
         .expect("auth settings");
+        let signing_key = STANDARD.encode(&*SIGNING_KEY);
         settings
             .resolve_runtime_dependencies(Path::new("config.toml"), &|name| {
-                Ok((name == "CORAL_SESSION_SIGNING_KEY").then(|| SIGNING_KEY.to_owned()))
+                Ok((name == "CORAL_SESSION_SIGNING_KEY").then(|| signing_key.clone()))
             })
             .expect("resolved runtime dependencies")
     }

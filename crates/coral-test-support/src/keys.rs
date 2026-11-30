@@ -14,12 +14,6 @@ pub fn p256_pkcs8() -> Vec<u8> {
         .to_vec()
 }
 
-/// A fixed P-256 signing key: PKCS#8 DER, base64. A test that pins a value
-/// derived from the key, such as its RFC 7638 thumbprint
-/// `ZcYyWjPdGPncgOI2jJ8PQ9PpCZ_Z8khKAw3teSd36qo`, uses it in place of
-/// [`p256_pkcs8`].
-pub const P256_TEST_PRIVATE_KEY_DER: &str = "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgAeG8yUHvaspV/7IOgZfxoSfFOFmeKbt5/WVwNXNLZJihRANCAAR0JZ90A8NZmvgiS+uNzRVXXSqFvR9BsTe9d+XpnbBBuQ698QplYVetAtH9kxJMGTGcfsdlmpQYicRLCVKqVYf4";
-
 /// A fixed RS256 test key's public modulus, base64url, for a JWK whose
 /// exponent is `AQAB`. Upstream OIDC fixtures sign ID tokens with it.
 pub const RSA_TEST_PUBLIC_MODULUS: &str = "yRE6rHuNR0QbHO3H3Kt2pOKGVhQqGZXInOduQNxXzuKlvQTLUTv4l4sggh5_CYYi_cvI-SXVT9kPWSKXxJXBXd_4LkvcPuUakBoAkfh-eiFVMh2VrUyWyj3MFl0HTVF9KwRXLAcwkREiS3npThHRyIxuy0ZMeZfxVL5arMhw1SRELB8HoGfG_AtH89BIE9jDBHZ9dLelK9a184zAf8LwoPLxvJb3Il5nncqPcSfKDDodMFBIMc4lQzDKL5gvmiXLXB1AGLm8KBjfE8s3L5xqi-yUod-j8MtvIj812dkS4QMiRVN_by2h3ZY8LYVGrqZXZTcgn2ujn8uKjXLZVD5TdQ";

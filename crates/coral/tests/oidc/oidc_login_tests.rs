@@ -23,8 +23,6 @@ const RESOURCE: &str =
     "https://mcp.example.test/workspaces/01234567-89ab-4cde-8fab-0123456789ab/mcp";
 const ORGANIZATION_RESOURCE: &str = "https://mcp.example.test/mcp";
 pub(super) const VERIFIER: &str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ";
-/// The start of the approval cookie's name. The signing key's tag follows.
-const APPROVAL_COOKIE: &str = "__Host-coral_oauth_approval_";
 
 pub(super) fn location(response: &reqwest::Response) -> Url {
     let location = response
@@ -234,31 +232,24 @@ pub(super) async fn sign_in(
         .unwrap();
     // At `/mcp` the person approves after sign-in, where they pick the
     // Workspace, so the request goes straight to the provider.
-    let (sign_in_cookie_stem, approved) = if resource == ORGANIZATION_RESOURCE {
+    let approved = if resource == ORGANIZATION_RESOURCE {
         assert_eq!(page.status(), 302, "no approval page before sign-in");
-        ("__Host-coral_oauth_signin_".to_owned(), page)
+        page
     } else {
         assert_eq!(page.status(), 200);
-        let cookie = cookie_pair(&page, APPROVAL_COOKIE);
-        let html = page.text().await.unwrap();
-        // Each browser step names the signing key: the approval cookie, the
-        // address the form posts to, and then the sign-in cookie.
-        let key = key_tag(&cookie).to_owned();
-        let action = form_action(&html);
-        assert_eq!(action, format!("/oauth/authorize?key={key}"));
-        let approved = http
-            .post(format!("{endpoint}{action}"))
+        let cookie = cookie_pair(&page, "__Host-coral_oauth_approval=");
+        let ticket = ticket(&page.text().await.unwrap());
+        http.post(format!("{endpoint}/oauth/authorize"))
             .header(ORIGIN, AUTH_ISSUER)
             .header(COOKIE, cookie)
             .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
-            .body(format!("ticket={}&decision=continue", ticket(&html)))
+            .body(format!("ticket={ticket}&decision=continue"))
             .send()
             .await
-            .unwrap();
-        (format!("__Host-coral_oauth_signin_{key}_"), approved)
+            .unwrap()
     };
     let upstream = location(&approved);
-    let sign_in_cookie = cookie_pair(&approved, &sign_in_cookie_stem);
+    let sign_in_cookie = cookie_pair(&approved, "__Host-coral_oauth_signin_");
     mount_token(provider, "upstream-subject", &param(&upstream, "nonce")).await;
 
     let returned = http
@@ -317,33 +308,6 @@ pub(super) fn cookie_pair(response: &reqwest::Response, prefix: &str) -> String 
         .filter_map(|value| value.split(';').next())
         .find(|pair| pair.starts_with(prefix))
         .expect("cookie")
-        .to_owned()
-}
-
-/// The tag of the signing key in the name of the approval cookie `pair`: 12
-/// lowercase hex characters.
-fn key_tag(pair: &str) -> &str {
-    let tag = pair
-        .strip_prefix(APPROVAL_COOKIE)
-        .and_then(|rest| rest.split('=').next())
-        .expect("an approval cookie");
-    assert!(
-        tag.len() == 12
-            && tag
-                .bytes()
-                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')),
-        "{tag}"
-    );
-    tag
-}
-
-/// The address the approval page's form posts to.
-fn form_action(html: &str) -> String {
-    html.split("<form ")
-        .nth(1)
-        .and_then(|form| form.split("action=\"").nth(1))
-        .and_then(|tail| tail.split('"').next())
-        .expect("form action")
         .to_owned()
 }
 
@@ -420,14 +384,11 @@ async fn composed_server_issues_an_organization_token_for_the_picked_workspace()
 
     let (client_id, picker) = composed.sign_in(ORGANIZATION_RESOURCE).await;
     assert_eq!(picker.status(), 200, "the approval comes before any code");
-    let cookie = cookie_pair(&picker, APPROVAL_COOKIE);
-    let html = picker.text().await.unwrap();
-    let action = form_action(&html);
-    assert_eq!(action, format!("/oauth/workspace?key={}", key_tag(&cookie)));
-    let ticket = ticket(&html);
+    let cookie = cookie_pair(&picker, "__Host-coral_oauth_approval=");
+    let ticket = ticket(&picker.text().await.unwrap());
     let chosen = composed
         .http
-        .post(format!("{}{action}", composed.endpoint))
+        .post(format!("{}/oauth/workspace", composed.endpoint))
         .header(ORIGIN, AUTH_ISSUER)
         .header(COOKIE, cookie)
         .header(CONTENT_TYPE, "application/x-www-form-urlencoded")

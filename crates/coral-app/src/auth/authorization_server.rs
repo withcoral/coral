@@ -465,8 +465,6 @@ struct AuthorizationServerHttpState {
     /// The deployment's one clock. A handler reads it once and passes that
     /// instant to everything the request decides.
     clock: Arc<dyn coral_db::Clock>,
-    /// The tag of the session signing key, which every cookie name carries.
-    key_tag: cookies::KeyTag,
 }
 
 impl AuthorizationServerHttpState {
@@ -542,7 +540,6 @@ impl AuthorizationServerHttpState {
         let user_directory = user_directory(database.clone(), sign_in_mode.as_ref());
         let workspaces = coral_workspace::WorkspaceModule::new(database.clone());
         let organization = coral_workspace::OrganizationModule::new(database.clone());
-        let key_tag = cookies::KeyTag::of(session_tokens.signing_key_thumbprint());
         let tokens = coral_auth::user_tokens::UserTokens::new(database.clone(), session_tokens)
             .with_refresh_grant_lifetime(settings.refresh_token_ttl());
         Ok(Self {
@@ -561,7 +558,6 @@ impl AuthorizationServerHttpState {
             organization,
             providers,
             clock,
-            key_tag,
         })
     }
 
@@ -586,21 +582,19 @@ impl AuthorizationServerHttpState {
             .then_some(AuthorizationResource::Registered)
     }
 
-    /// The names of the browser cookies this server sets and reads. Only an
-    /// HTTPS issuer's cookies carry `Secure` and the `__Host-` prefix.
-    pub(super) fn cookie_names(&self) -> cookies::Names {
-        let https = self
-            .settings
+    /// Whether the browser cookies this server sets carry `Secure` and the
+    /// `__Host-` prefix, which only an HTTPS issuer can use.
+    pub(super) fn secure_cookies(&self) -> bool {
+        self.settings
             .authorization_server()
             .issuer()
-            .starts_with("https://");
-        cookies::Names::new(https, self.key_tag)
+            .starts_with("https://")
     }
 
     /// The attributes of every sign-in cookie: this server's, with the
     /// sign-in mode's `SameSite`.
     pub(super) fn sign_in_cookie_attributes(&self) -> sign_in_cookie::Attributes {
-        sign_in_cookie::Attributes::new(self.cookie_names(), self.sign_in_mode.same_site())
+        sign_in_cookie::Attributes::new(self.secure_cookies(), self.sign_in_mode.same_site())
     }
 }
 
