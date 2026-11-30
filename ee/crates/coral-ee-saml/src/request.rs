@@ -11,6 +11,7 @@ use coral_db::UnixNanos;
 use coral_sign_in::SignInValue;
 use flate2::Compression;
 use flate2::write::DeflateEncoder;
+use quick_xml::events::BytesText;
 use url::Url;
 
 use crate::xml;
@@ -51,19 +52,30 @@ impl RequestTarget<'_> {
         // UTC, to the second.
         let instant = chrono::DateTime::from_timestamp_nanos(now.get())
             .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-        format!(
-            "<samlp:AuthnRequest xmlns:samlp=\"urn:oasis:names:tc:SAML:2.0:protocol\" \
-             xmlns:saml=\"urn:oasis:names:tc:SAML:2.0:assertion\" \
-             ID=\"_{id}\" Version=\"2.0\" IssueInstant=\"{instant}\" \
-             Destination=\"{destination}\" \
-             ProtocolBinding=\"urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST\" \
-             AssertionConsumerServiceURL=\"{acs}\">\
-             <saml:Issuer>{issuer}</saml:Issuer>\
-             </samlp:AuthnRequest>",
-            id = xml::escape(sign_in.as_str()),
-            destination = xml::escape(self.sign_in_url.as_str()),
-            acs = xml::escape(self.acs_url),
-            issuer = xml::escape(self.coral_entity_id),
-        )
+        let id = format!("_{}", sign_in.as_str());
+        xml::write(|writer| {
+            writer
+                .create_element("samlp:AuthnRequest")
+                .with_attributes([
+                    ("xmlns:samlp", "urn:oasis:names:tc:SAML:2.0:protocol"),
+                    ("xmlns:saml", "urn:oasis:names:tc:SAML:2.0:assertion"),
+                    ("ID", id.as_str()),
+                    ("Version", "2.0"),
+                    ("IssueInstant", instant.as_str()),
+                    ("Destination", self.sign_in_url.as_str()),
+                    (
+                        "ProtocolBinding",
+                        "urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST",
+                    ),
+                    ("AssertionConsumerServiceURL", self.acs_url),
+                ])
+                .write_inner_content(|writer| {
+                    writer
+                        .create_element("saml:Issuer")
+                        .write_text_content(BytesText::new(self.coral_entity_id))
+                        .map(drop)
+                })
+                .map(drop)
+        })
     }
 }

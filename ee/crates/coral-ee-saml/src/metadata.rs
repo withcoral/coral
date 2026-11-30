@@ -13,18 +13,38 @@ pub(crate) const MEDIA_TYPE: &str = "application/samlmetadata+xml";
 /// logout service, no signature and no end date. `WantAssertionsSigned`
 /// states a wish, not a rule.
 pub(crate) fn document(entity_id: &str, acs_url: &str) -> String {
-    format!(
-        "<md:EntityDescriptor xmlns:md=\"urn:oasis:names:tc:SAML:2.0:metadata\" \
-         entityID=\"{entity_id}\">\
-         <md:SPSSODescriptor \
-         protocolSupportEnumeration=\"urn:oasis:names:tc:SAML:2.0:protocol\" \
-         AuthnRequestsSigned=\"false\" WantAssertionsSigned=\"true\">\
-         <md:AssertionConsumerService \
-         Binding=\"urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST\" \
-         Location=\"{acs_url}\" index=\"0\" isDefault=\"true\"/>\
-         </md:SPSSODescriptor>\
-         </md:EntityDescriptor>",
-        entity_id = xml::escape(entity_id),
-        acs_url = xml::escape(acs_url),
-    )
+    xml::write(|writer| {
+        writer
+            .create_element("md:EntityDescriptor")
+            .with_attributes([
+                ("xmlns:md", "urn:oasis:names:tc:SAML:2.0:metadata"),
+                ("entityID", entity_id),
+            ])
+            .write_inner_content(|writer| {
+                writer
+                    .create_element("md:SPSSODescriptor")
+                    .with_attributes([
+                        (
+                            "protocolSupportEnumeration",
+                            "urn:oasis:names:tc:SAML:2.0:protocol",
+                        ),
+                        ("AuthnRequestsSigned", "false"),
+                        ("WantAssertionsSigned", "true"),
+                    ])
+                    .write_inner_content(|writer| {
+                        writer
+                            .create_element("md:AssertionConsumerService")
+                            .with_attributes([
+                                ("Binding", "urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST"),
+                                ("Location", acs_url),
+                                ("index", "0"),
+                                ("isDefault", "true"),
+                            ])
+                            .write_empty()
+                            .map(drop)
+                    })
+                    .map(drop)
+            })
+            .map(drop)
+    })
 }

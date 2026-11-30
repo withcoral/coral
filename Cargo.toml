@@ -96,6 +96,7 @@ opentelemetry_sdk = "0.33.1"
 # PASETO v4.public with PASERK key ids, for Licenses (ADR 0038). No `std`: it
 # would bring a claims validator that compares `exp` with the clock.
 pasetors = { version = "0.8.1", default-features = false, features = ["v4", "paserk"] }
+quick-xml = "0.42"
 # Test certificates only, made with AWS-LC: rcgen's `ring` backend is off.
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "charset", "form", "http2", "json", "query", "rustls", "system-proxy"] }
