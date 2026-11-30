@@ -133,7 +133,7 @@ jobs:
           cache-key: ci-rust
       - uses: taiki-e/install-action@5f57d6cb7cd20b14a8a27f522884c4bc8a187458 # v2.75.19
         with:
-          tool: cargo-deny
+          tool: nextest,cargo-deny
       # lint-migrations and lint-proto install Squawk and Buf from npm.
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
@@ -144,6 +144,9 @@ jobs:
       - run: cargo check --locked
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # trybuild invokes cargo/rustc against workspace metadata, so run it here
+      # rather than from the extracted nextest archive.
+      - run: cargo nextest run --locked -p coral-outbound --features transport --test compile_fail
 
   rust-sqlite:
     name: Rust / SQLite tests
@@ -155,8 +158,6 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
-      # trybuild compile-fail tests invoke cargo/rustc from rust-toolchain.toml.
-      - run: rustup show
       - uses: taiki-e/install-action@5f57d6cb7cd20b14a8a27f522884c4bc8a187458 # v2.75.19
         with:
           tool: nextest
@@ -165,7 +166,7 @@ jobs:
         with:
           name: rust-nextest-archive
       # Extract into the workspace root so compile-time CARGO_BIN_EXE_* paths match.
-      - run: cargo nextest run --archive-file nextest-archive.tar.zst --workspace-remap . --extract-to . --extract-overwrite --no-fail-fast
+      - run: cargo nextest run --archive-file nextest-archive.tar.zst --workspace-remap . --extract-to . --extract-overwrite --no-fail-fast -E 'not binary(compile_fail)'
 
   # Runs on every change, apps and docs included: besides the Cargo checks,
   # it keeps the enterprise licence header out of every file outside ee/.
@@ -210,8 +211,6 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
-      # trybuild compile-fail tests invoke cargo/rustc from rust-toolchain.toml.
-      - run: rustup show
       - uses: taiki-e/install-action@5f57d6cb7cd20b14a8a27f522884c4bc8a187458 # v2.75.19
         with:
           tool: nextest
@@ -226,7 +225,7 @@ jobs:
           node-version-file: apps/reef/.node-version
           package-manager-cache: false
       # scripts/postgres.ts starts Postgres in a container, as it does locally.
-      - run: node scripts/postgres-tests.mjs cargo nextest run --archive-file nextest-archive.tar.zst --workspace-remap . --extract-to . --extract-overwrite --no-fail-fast --profile postgres --partition count:${{ matrix.shard }}/2
+      - run: node scripts/postgres-tests.mjs cargo nextest run --archive-file nextest-archive.tar.zst --workspace-remap . --extract-to . --extract-overwrite --no-fail-fast --profile postgres --partition count:${{ matrix.shard }}/2 -E 'not binary(compile_fail)'
 
   # The crates that touch the filesystem, credentials and process lifecycle,
   # where Windows differs most. Desktop / Windows install builds the release
