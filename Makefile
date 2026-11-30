@@ -1,4 +1,4 @@
-.PHONY: install docker-build reef-docker-build docker-test rust-checks
+.PHONY: install docker-build reef-docker-build docker-test rust-lint rust-checks
 .PHONY: postgres-start postgres-url postgres-stop postgres-clean postgres-tests load-test
 .PHONY: dependency-check advisory-check lint-migrations lint-proto protocol-level reef-image-checks ee-boundary
 .PHONY: chart-checks
@@ -75,13 +75,15 @@ docker-test: docker-build reef-docker-build
 	CONTAINER_ENGINE="$(CONTAINER_ENGINE)" CORAL_IMAGE="$(DOCKER_IMAGE)" \
 	  CORAL_WEB_IMAGE="$(CORAL_WEB_DOCKER_IMAGE)" docker/image-test.sh
 
-rust-checks: lint-migrations lint-proto protocol-level dependency-check ee-boundary
+rust-lint: lint-migrations lint-proto protocol-level dependency-check ee-boundary
 	scripts/check-migrations.sh
 	# A plain build at the root builds only the Apache-2.0 crates; prove they
 	# stand alone without ee/ (ADR 0033).
 	cargo check --locked
 	cargo fmt --all -- --check
 	cargo clippy --workspace --all-targets --locked -- -D warnings
+
+rust-checks: rust-lint
 	$(RUST_WORKSPACE_TESTS)
 	# RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 

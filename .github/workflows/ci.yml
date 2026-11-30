@@ -139,11 +139,7 @@ jobs:
         with:
           node-version-file: apps/reef/.node-version
           package-manager-cache: false
-      - run: make lint-migrations lint-proto protocol-level dependency-check ee-boundary
-      - run: scripts/check-migrations.sh
-      - run: cargo check --locked
-      - run: cargo fmt --all -- --check
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: make rust-lint
       # trybuild invokes cargo/rustc against workspace metadata, so run it here
       # rather than from the extracted nextest archive.
       - run: cargo nextest run --locked -p coral-outbound --features transport --test compile_fail
