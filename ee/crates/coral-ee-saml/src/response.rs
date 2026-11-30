@@ -74,7 +74,7 @@ impl<'input> Response<'input> {
             return Err(MALFORMED);
         }
         let root = document.root_element();
-        if !root.has_tag_name((PROTOCOL, "Response")) || root.attribute("Version") != Some("2.0") {
+        if !root.has_tag_name((PROTOCOL, "Response")) || attribute(root, "Version") != Some("2.0") {
             return Err(MALFORMED);
         }
         // A signature names the element it covers by this `ID`.
@@ -95,7 +95,7 @@ impl<'input> Response<'input> {
 
     /// Check 3: the request that the `Response`'s `InResponseTo` names.
     pub(crate) fn request(&self) -> Request<'_> {
-        let Some(id) = self.root().attribute("InResponseTo") else {
+        let Some(id) = attribute(self.root(), "InResponseTo") else {
             return Request::Unasked;
         };
         id.strip_prefix('_')
@@ -108,7 +108,7 @@ impl<'input> Response<'input> {
     pub(crate) fn status(&self) -> Result<(), &'static str> {
         let value = only_child(self.root(), "Status")
             .and_then(|status| only_child(status, "StatusCode"))
-            .and_then(|code| code.attribute("Value"));
+            .and_then(|code| attribute(code, "Value"));
         if value == Some(SUCCESS) {
             Ok(())
         } else {
@@ -153,11 +153,18 @@ fn names_prefixed_xmlns(xml: &str) -> bool {
     })
 }
 
-/// The `ID` of `node`: its attribute named `ID` with no namespace.
-pub(crate) fn id<'a>(node: Node<'a, '_>) -> Option<&'a str> {
+/// The value of `node`'s attribute `name` with no namespace. An attribute
+/// of that name in another namespace is another attribute. Use it in place
+/// of `Node::attribute`, whose bare name matches any namespace.
+pub(crate) fn attribute<'a>(node: Node<'a, '_>, name: &str) -> Option<&'a str> {
     node.attributes()
-        .find(|attribute| attribute.namespace().is_none() && attribute.name() == "ID")
+        .find(|attribute| attribute.namespace().is_none() && attribute.name() == name)
         .map(|attribute| attribute.value())
+}
+
+/// The `ID` of `node`: its attribute `ID` with no namespace.
+pub(crate) fn id<'a>(node: Node<'a, '_>) -> Option<&'a str> {
+    attribute(node, "ID")
 }
 
 /// The options of check 2's parse: no DTD.

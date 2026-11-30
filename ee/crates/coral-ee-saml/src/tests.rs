@@ -704,6 +704,22 @@ async fn refuses_each_fault_of_shape() {
             Refused(MALFORMED),
         ),
         (
+            "a version in another namespace before the response's own",
+            edited(&[(
+                "ID=\"_response\" Version=\"2.0\"",
+                "ID=\"_response\" xmlns:x=\"urn:example:x\" x:Version=\"1.1\" Version=\"2.0\"",
+            )]),
+            Checked(SIGNATURE),
+        ),
+        (
+            "a version only in another namespace",
+            edited(&[(
+                "ID=\"_response\" Version=\"2.0\"",
+                "ID=\"_response\" xmlns:x=\"urn:example:x\" x:Version=\"2.0\"",
+            )]),
+            Refused(MALFORMED),
+        ),
+        (
             "version 1.1",
             edited(&[(
                 "ID=\"_response\" Version=\"2.0\"",
@@ -772,6 +788,22 @@ async fn refuses_each_fault_of_shape() {
         ("no request", edited(&[(&in_response_to, "")]), NotRequested),
         ("an empty request", answering(""), Refused(NO_SIGN_IN)),
         (
+            "a request in another namespace before the response's own",
+            edited(&[(
+                &in_response_to,
+                &format!("xmlns:x=\"urn:example:x\" x:InResponseTo=\"_other\" {in_response_to}"),
+            )]),
+            Checked(SIGNATURE),
+        ),
+        (
+            "a request only in another namespace",
+            edited(&[(
+                &in_response_to,
+                &format!("xmlns:x=\"urn:example:x\" x:{in_response_to}"),
+            )]),
+            NotRequested,
+        ),
+        (
             "a request with no `_`",
             answering(SIGN_IN),
             Refused(NO_SIGN_IN),
@@ -788,6 +820,23 @@ async fn refuses_each_fault_of_shape() {
             Checked(STATUS),
         ),
         ("no status", edited(&[(STATUS_XML, "")]), Checked(STATUS)),
+        (
+            "a status code value in another namespace before its own",
+            edited(&[(
+                "<samlp:StatusCode Value=",
+                "<samlp:StatusCode xmlns:x=\"urn:example:x\" \
+                 x:Value=\"urn:oasis:names:tc:SAML:2.0:status:Requester\" Value=",
+            )]),
+            Checked(SIGNATURE),
+        ),
+        (
+            "a status code value only in another namespace",
+            edited(&[(
+                "<samlp:StatusCode Value=",
+                "<samlp:StatusCode xmlns:x=\"urn:example:x\" x:Value=",
+            )]),
+            Checked(STATUS),
+        ),
         (
             "two statuses",
             edited(&[(STATUS_XML, &format!("{STATUS_XML}{STATUS_XML}"))]),

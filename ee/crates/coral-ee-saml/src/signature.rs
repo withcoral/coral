@@ -158,11 +158,7 @@ impl<'a, 'input> Signature<'a, 'input> {
         let id = response::id(covers)
             .filter(|id| !id.is_empty())
             .ok_or(SIGNATURE)?;
-        if reference
-            .attribute("URI")
-            .and_then(|uri| uri.strip_prefix('#'))
-            != Some(id)
-        {
+        if response::attribute(reference, "URI").and_then(|uri| uri.strip_prefix('#')) != Some(id) {
             return Err(SIGNATURE);
         }
         let [transforms, digest_method, digest_value] =
@@ -265,7 +261,7 @@ fn attributes(element: Node<'_, '_>, allowed: &[&str]) -> Result<(), &'static st
 /// The `Algorithm` of `element`, which holds no other attribute.
 fn algorithm<'a>(element: Node<'a, '_>) -> Result<&'a str, &'static str> {
     attributes(element, &["Algorithm"])?;
-    element.attribute("Algorithm").ok_or(SIGNATURE)
+    response::attribute(element, "Algorithm").ok_or(SIGNATURE)
 }
 
 /// The `Algorithm` of `element`, which holds no other attribute and no
@@ -296,7 +292,7 @@ fn exclusive<'a>(element: Node<'a, '_>) -> Result<InclusivePrefixes<'a>, &'stati
         return Err(SIGNATURE);
     }
     attributes(list, &["PrefixList"])?;
-    list.attribute("PrefixList")
+    response::attribute(list, "PrefixList")
         .and_then(InclusivePrefixes::parse)
         .ok_or(SIGNATURE)
 }
