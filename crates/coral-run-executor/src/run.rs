@@ -7,7 +7,7 @@ mod warm;
 use std::sync::Arc;
 use std::time::Duration;
 
-use coral_telemetry::safe;
+use coral_telemetry::{RunTrace, safe};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio_stream::wrappers::UnboundedReceiverStream;
 
@@ -132,6 +132,8 @@ struct Program {
     stopped: tokio::task::JoinHandle<Option<HeldRunStream>>,
     /// The loaded package's digest.
     sha256: Vec<u8>,
+    /// The Run's trace, when its package carried one.
+    trace: Option<RunTrace>,
 }
 
 /// One Run Coral took for this Run Executor.
@@ -213,6 +215,15 @@ pub(crate) async fn hold(
     }
 }
 
+/// Writes `log`, an event about one Run, on the Run's `trace` when its
+/// package carried one. No span opens.
+fn on_trace<T>(trace: Option<&RunTrace>, log: impl FnOnce() -> T) -> T {
+    match trace {
+        Some(trace) => trace.in_scope(log),
+        None => log(),
+    }
+}
+
 /// Waits until the Program's thread has discarded its isolate, and gives
 /// back the Run's `stream`. When it has not `grace` after the Program was
 /// stopped, the Run Executor retires and no longer waits for this Run.
@@ -222,6 +233,7 @@ async fn watch_stop(
     grace: Duration,
     stream: HeldRunStream,
     run: RunId,
+    trace: Option<RunTrace>,
 ) -> Option<HeldRunStream> {
     let mut exited = std::pin::pin!(exited);
     tokio::select! {
@@ -232,10 +244,13 @@ async fn watch_stop(
     if tokio::time::timeout(grace, &mut exited).await.is_ok() {
         return Some(stream);
     }
-    tracing::warn!(
-        coral.run.id = safe::id(&run),
-        "a stopped Program's isolate is still running past its grace; retiring the Run Executor"
-    );
+    on_trace(trace.as_ref(), || {
+        tracing::warn!(
+            coral.run.id = safe::id(&run),
+            "a stopped Program's isolate is still running past its grace; retiring the Run \
+             Executor"
+        );
+    });
     stream.abandon();
     None
 }
@@ -333,11 +348,13 @@ impl Run {
                     && package.sha256 == program.sha256
                     && program.host.reconnect(outbound, &Reconnect::Package);
                 if !reconnected {
-                    tracing::warn!(
-                        coral.run.id = safe::id(&self.id),
-                        "a reopened Run stream sent a package that does not fit the loaded \
-                         Program; closing it"
-                    );
+                    on_trace(program.trace.as_ref(), || {
+                        tracing::warn!(
+                            coral.run.id = safe::id(&self.id),
+                            "a reopened Run stream sent a package that does not fit the loaded \
+                             Program; closing it"
+                        );
+                    });
                 }
                 reconnected
             }
@@ -380,18 +397,9 @@ impl Drop for StopsOnDrop {
     }
 }
 
-/// Checks `package` and starts its Program in an isolate, which loads it and
-/// holds `unit` until its isolate is gone, and the task that watches its
-/// stop with `stream`. `None` when the package breaks the protocol: the
-/// stream closes, with no reopen.
-fn load(
-    package: RunPackage,
-    outbound: mpsc::UnboundedSender<RunRequest>,
-    isolates: &Isolates,
-    unit: HeldUnit,
-    run: &RunId,
-    stream: HeldRunStream,
-) -> Option<Program> {
+/// The value limits of `package`, once it keeps the protocol; `None`, with
+/// a warning, when it breaks it.
+fn checked_value_limits(package: &RunPackage, run: &RunId) -> Option<coral_value::ValueLimits> {
     if !compatible(package.protocol_level) {
         tracing::warn!(
             coral.run.id = safe::id(run),
@@ -419,20 +427,37 @@ fn load(
         );
         return None;
     }
-    let Some(value_limits) = package.value_limits.as_ref().and_then(value_limits) else {
+    let value_limits = package.value_limits.as_ref().and_then(value_limits);
+    if value_limits.is_none() {
         tracing::warn!(
             coral.run.id = safe::id(run),
             "the package's value limits are missing or invalid; closing the Run stream"
         );
-        return None;
-    };
+    }
+    value_limits
+}
+
+/// Checks `package` and starts its Program in an isolate, which loads it and
+/// holds `unit` until its isolate is gone, and the task that watches its
+/// stop with `stream`. `None` when the package breaks the protocol: the
+/// stream closes, with no reopen. Its warnings carry the Run's trace.
+fn load(
+    package: RunPackage,
+    outbound: mpsc::UnboundedSender<RunRequest>,
+    isolates: &Isolates,
+    unit: HeldUnit,
+    run: &RunId,
+    stream: HeldRunStream,
+) -> Option<Program> {
+    let trace = RunTrace::parse(&package.traceparent).ok();
+    let value_limits = on_trace(trace.as_ref(), || checked_value_limits(&package, run))?;
     let linked = package
         .linked_snapshots
         .into_iter()
         .map(|snapshot| ((snapshot.root(), snapshot.path), snapshot.tool_id))
         .collect();
-    let trace_id = coral_telemetry::RunTrace::parse(&package.traceparent)
-        .ok()
+    let trace_id = trace
+        .as_ref()
         .map(|trace| trace.trace_id().as_str().to_owned());
     let host = Arc::new(RunHost::new(
         outbound,
@@ -444,19 +469,23 @@ fn load(
     let sha256 = package.sha256;
     let program = coral_v8::CompiledProgram::restore(package.script, package.source_map);
     let Ok(exited) = host.spawn(program, isolates, unit) else {
-        tracing::warn!(
-            coral.run.id = safe::id(run),
-            "the Run's thread could not start; closing the Run stream"
-        );
+        on_trace(trace.as_ref(), || {
+            tracing::warn!(
+                coral.run.id = safe::id(run),
+                "the Run's thread could not start; closing the Run stream"
+            );
+        });
         return None;
     };
     let stopping = host.stopping.subscribe();
     let grace = isolates.limits().stop_grace;
-    let stopped = tokio::spawn(watch_stop(stopping, exited, grace, stream, run.clone()));
+    let watched = watch_stop(stopping, exited, grace, stream, run.clone(), trace.clone());
+    let stopped = tokio::spawn(watched);
     Some(Program {
         host: StopsOnDrop(host),
         stopped,
         sha256,
+        trace,
     })
 }
 

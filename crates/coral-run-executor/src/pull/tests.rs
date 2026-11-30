@@ -444,14 +444,12 @@ async fn the_credential_admits_both_operator_tokens_and_a_live_local_child_by_ki
 /// The refusals `logs` holds: those with `credential`, then those with
 /// `hello`.
 fn refusals(logs: &coral_telemetry::testing::ExportCapture) -> (usize, usize) {
-    let records = logs.log_records();
+    let records = logs.log_records_with("coral.run_executor.refusal");
     let with = |reason: &str| {
         let value = format!("{reason:?}");
         records
             .iter()
-            .filter(|record| {
-                record.contains("coral.run_executor.refusal") && record.contains(&value)
-            })
+            .filter(|record| record.contains(&value))
             .count()
     };
     (with("credential"), with("hello"))
@@ -461,11 +459,9 @@ fn refusals(logs: &coral_telemetry::testing::ExportCapture) -> (usize, usize) {
 /// reason or more than one, or names the credential it refused.
 #[tokio::test]
 async fn each_refused_dial_logs_one_warning_with_its_reason() {
-    use tracing_subscriber::layer::SubscriberExt as _;
     // Records leave through the export filter, which keeps allowlisted keys.
     let logs = coral_telemetry::testing::ExportCapture::default();
-    let _subscriber =
-        tracing::subscriber::set_default(tracing_subscriber::registry().with(logs.log_layer()));
+    let _subscriber = tracing::subscriber::set_default(logs.log_subscriber());
     let link = start(Timing::default()).await;
     let channel = link.connect().await;
     let unknown = "an-unknown-token-of-at-least-32-characters";

@@ -195,6 +195,13 @@ impl ExportCapture {
         OpenTelemetryTracingBridge::new(&self.logger)
     }
 
+    /// A subscriber that sends every event through the log export filter,
+    /// for a test that needs no other layer.
+    #[must_use]
+    pub fn log_subscriber(&self) -> impl tracing::Subscriber + Send + Sync + use<> {
+        tracing_subscriber::Registry::default().with(self.log_layer())
+    }
+
     /// Everything that has left so far, as text to search.
     ///
     /// # Panics
@@ -237,6 +244,15 @@ impl ExportCapture {
             .expect("read exported logs")
             .iter()
             .map(|record| format!("{record:?}"))
+            .collect()
+    }
+
+    /// The log records that have left so far whose text holds `text`.
+    #[must_use]
+    pub fn log_records_with(&self, text: &str) -> Vec<String> {
+        self.log_records()
+            .into_iter()
+            .filter(|record| record.contains(text))
             .collect()
     }
 }

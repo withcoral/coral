@@ -6,7 +6,6 @@ use std::time::Duration;
 use coral_telemetry::testing::ExportCapture;
 use tokio::sync::mpsc;
 use tokio::time::{Instant, sleep};
-use tracing_subscriber::layer::SubscriberExt as _;
 
 use super::{LocalChild, LocalRunExecutors, ProcessStarter};
 use crate::link::Token;
@@ -293,8 +292,7 @@ async fn a_stop_closes_each_childs_stdin_and_wins_over_a_request_that_waits_besi
 #[tokio::test(start_paused = true)]
 async fn a_request_for_room_at_the_limit_starts_nothing_and_is_logged_once_a_minute() {
     let logs = ExportCapture::default();
-    let _subscriber =
-        tracing::subscriber::set_default(tracing_subscriber::registry().with(logs.log_layer()));
+    let _subscriber = tracing::subscriber::set_default(logs.log_subscriber());
     let warnings = || {
         logs.text()
             .matches("local_run_executor_limit is reached")

@@ -100,6 +100,100 @@ async fn every_other_end_redials_with_the_backoff() {
     }
 }
 
+/// Catches: a link that logs each failed redial, logs no warning when it
+/// goes down, or nothing when it comes back, and a protocol level two apart
+/// that it logs at each redial, or not at all after another failure.
+#[tokio::test]
+async fn a_link_that_drops_logs_one_warning_and_one_line_when_it_is_back() {
+    // Records leave through the export filter, which keeps allowlisted keys.
+    let logs = coral_telemetry::testing::ExportCapture::default();
+    let _subscriber = tracing::subscriber::set_default(logs.log_subscriber());
+    let messages = [
+        "the link to Coral is down",
+        "the link to Coral is back",
+        "protocol level is more than one apart",
+    ];
+    let logged = || messages.map(|message| logs.log_records_with(message).len());
+    let (welcome, apart) = (
+        Answer::Welcome(PROTOCOL_LEVEL),
+        Answer::Welcome(PROTOCOL_LEVEL + 2),
+    );
+    let refused = Answer::Refuse(Code::Unavailable);
+    // Each Run Executor stays linked, so it logs nothing during a later case.
+    let mut linked = Vec::new();
+    for (case, script, release, levels) in [
+        (
+            "a held stream that fails",
+            [welcome, refused, refused, refused, welcome],
+            true,
+            0,
+        ),
+        (
+            "Welcomes two levels apart",
+            [apart, apart, apart, apart, welcome],
+            false,
+            1,
+        ),
+        (
+            "a refusal, then Welcomes two levels apart",
+            [refused, apart, apart, apart, welcome],
+            false,
+            1,
+        ),
+    ] {
+        let before = logged();
+        let mut coral = ScriptedCoral::start(script).await;
+        let retire = start(&coral, None);
+        drop(coral.next_call().await);
+        if release {
+            coral.release();
+        }
+        for _ in 0..4 {
+            drop(coral.next_call().await);
+        }
+        // A Run stream opens only once the stream is welcomed, after the line.
+        coral.take("run-1", "claim-1");
+        let run = coral.next_run().await;
+        let deltas = logged()
+            .into_iter()
+            .zip(before)
+            .map(|(after, before)| after - before);
+        assert_eq!(
+            deltas.collect::<Vec<_>>(),
+            [1, 1, levels],
+            "{case}: one warning for the failure and its three redials, one line when it is back"
+        );
+        let warnings = logs.log_records_with(messages[0]);
+        let warning = warnings.last().expect("the warning");
+        assert!(warning.contains("stream_failed"), "{case}: {warning}");
+        // Held only so that each Run Executor stays linked.
+        linked.push((coral, retire, run));
+    }
+}
+
+/// Catches: a Run Executor that retires while its link is down and keeps
+/// showing the free room it last reported.
+#[tokio::test]
+async fn a_run_executor_that_retires_while_its_link_is_down_shows_no_free_room() {
+    let metrics = coral_telemetry::testing::MetricCapture::default();
+    let _subscriber = tracing::subscriber::set_default(metrics.subscriber());
+    let free = || metrics.values("coral.run_executor.room.free");
+    let mut coral = ScriptedCoral::start([Answer::Welcome(PROTOCOL_LEVEL)]).await;
+    let (retire, task) = spawn_run_executor(&coral, 8, RunLimits::default(), None);
+    drop(coral.next_call().await);
+    // The held stream fails, and each redial after the script is refused.
+    coral.release();
+    drop(coral.next_call().await);
+    assert_eq!(
+        free(),
+        [8.0],
+        "the Hello that Coral answered reports its room"
+    );
+    drop(retire);
+    retired(task).await;
+    assert_eq!(free(), [0.0]);
+}
+
 #[test]
 fn the_backoff_doubles_to_five_seconds_skips_a_move_and_resets() {
     let mut backoff = Backoff::default();

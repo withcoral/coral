@@ -108,6 +108,7 @@ struct Catalog {
     run_active: Level,
     run_queue: RunQueueGauges,
     run_executor_linked: LabeledLevel<RunExecutorKind>,
+    run_executor_room: RunExecutorRoomGauges,
     invocation_started: Counter<u64>,
     invocation_ended: Counter<u64>,
     invocation_duration: Histogram<f64>,
@@ -471,6 +472,7 @@ impl Metrics {
                 "Pull streams of Run Executors that this Coral Instance holds, by the credential that admitted them. A stream that closes at its connection age counts until it ends, so a Run Executor that redials here counts twice for a moment.",
                 |kind: RunExecutorKind| vec![KeyValue::new("run_executor.kind", kind.as_str())],
             ),
+            run_executor_room: RunExecutorRoomGauges::new(&meter),
             invocation_started: counter(
                 "coral.invocation.started",
                 "{invocation}",
@@ -1196,6 +1198,132 @@ pub fn run_queue_read(queue: Option<RunQueue>) {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = queue;
     });
+}
+
+/// A Run Executor's room, as its gauges report it.
+#[derive(Debug, Clone, Copy)]
+struct Room {
+    kind: RunExecutorKind,
+    /// The Runs it could take at its last report; `None` before its first.
+    free: Option<u32>,
+    /// The most Runs it holds at once.
+    limit: u32,
+    /// It retires, and has no room whatever it reported last.
+    retired: bool,
+}
+
+impl Room {
+    /// What it reported, or none once it retires; absent before its first
+    /// report.
+    fn free(self) -> Option<u32> {
+        self.free.map(|free| if self.retired { 0 } else { free })
+    }
+}
+
+/// The Run Executor's room gauges, which report its last report.
+#[derive(Debug)]
+struct RunExecutorRoomGauges {
+    last: Arc<Mutex<Option<Room>>>,
+    _gauges: (ObservableGauge<u64>, ObservableGauge<u64>),
+}
+
+impl RunExecutorRoomGauges {
+    fn new(meter: &Meter) -> Self {
+        let last = Arc::<Mutex<Option<Room>>>::default();
+        let gauge =
+            |name: &'static str, description: &'static str, value: fn(Room) -> Option<u32>| {
+                let last = Arc::clone(&last);
+                meter
+                    .u64_observable_gauge(name)
+                    .with_unit("{run}")
+                    .with_description(description)
+                    .with_callback(move |gauge| {
+                        let room = *last
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        if let Some(room) = room
+                            && let Some(value) = value(room)
+                        {
+                            let kind = KeyValue::new("run_executor.kind", room.kind.as_str());
+                            gauge.observe(u64::from(value), &[kind]);
+                        }
+                    })
+                    .build()
+            };
+        let gauges = (
+            gauge(
+                "coral.run_executor.room.free",
+                "The Runs this Run Executor could take at its last report to Coral, none while it retires. Absent before its first report.",
+                Room::free,
+            ),
+            gauge(
+                "coral.run_executor.room.limit",
+                "The most Runs this Run Executor holds at once, its --max-runs-held. Sum it across Run Executors for the fleet's room.",
+                |room| Some(room.limit),
+            ),
+        );
+        Self {
+            last,
+            _gauges: gauges,
+        }
+    }
+}
+
+/// This Run Executor's room on its gauges, which read only the value its
+/// reports store.
+#[derive(Debug)]
+pub struct RunExecutorRoom(Option<Metrics>);
+
+/// Reports this process as a Run Executor of `kind` that holds at most
+/// `limit` Runs. Its free room shows from its first report. A process holds
+/// one: a second replaces the first.
+#[must_use = "the free room shows through the reports of the returned room"]
+pub fn run_executor_room(kind: RunExecutorKind, limit: u32) -> RunExecutorRoom {
+    let room = RunExecutorRoom(current());
+    room.change(|last| {
+        *last = Some(Room {
+            kind,
+            free: None,
+            limit,
+            retired: false,
+        });
+    });
+    room
+}
+
+impl RunExecutorRoom {
+    /// Shows `free`, the room this Run Executor just reported to Coral,
+    /// unless it retires.
+    pub fn reported(&self, free: u32) {
+        self.change(|last| {
+            if let Some(room) = last {
+                room.free = Some(free);
+            }
+        });
+    }
+
+    /// Shows no free room from here on, whatever it reports, as it
+    /// retires.
+    pub fn retired(&self) {
+        self.change(|last| {
+            if let Some(room) = last {
+                room.retired = true;
+            }
+        });
+    }
+
+    fn change(&self, change: impl FnOnce(&mut Option<Room>)) {
+        if let Some(metrics) = &self.0 {
+            change(
+                &mut metrics
+                    .0
+                    .run_executor_room
+                    .last
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            );
+        }
+    }
 }
 
 /// Counts one pull stream of a Run Executor of `kind` that this Coral
