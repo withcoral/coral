@@ -5,6 +5,7 @@ mod engine;
 mod env;
 mod error;
 mod health;
+pub(crate) mod lifecycle;
 mod periodic;
 mod runtime;
 mod search_model;
@@ -15,6 +16,7 @@ mod sub_agent;
 
 pub use error::{AppError, StateRefusal};
 pub use health::EngineReadiness as ListenerReadiness;
+pub use lifecycle::LifecycleServerError;
 pub use runtime::{
     Extensions, Launch, McpStartError, MigrationProgress, MigrationReport, RunningRuntime,
     RuntimeError, ShutdownFailures, start_runtime,

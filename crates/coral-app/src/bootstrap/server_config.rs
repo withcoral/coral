@@ -8,6 +8,7 @@ use serde::de::IgnoredAny;
 use zeroize::Zeroizing;
 
 use super::env::AppEnvironment;
+use super::lifecycle::{LifecycleCredentials, LifecycleListener};
 use super::secret_store_config::SecretStoreDefinitions;
 use super::sub_agent::SubAgentToolsFactory;
 use super::{AppError, is_loopback_ip};
@@ -233,6 +234,10 @@ impl LoadedServerConfig {
             }
         };
         let run_executor = listeners.run_executor.validate()?;
+        let lifecycle = listeners
+            .lifecycle
+            .map(|settings| settings.validate(session_auth.is_some()))
+            .transpose()?;
         let human_interface = human_interface(
             listeners.web,
             session_auth.is_some(),
@@ -245,6 +250,7 @@ impl LoadedServerConfig {
             auth_bind_addr,
             human_interface,
             run_executor,
+            lifecycle,
             local_run_executors,
             runtime_limits,
             outbound,
@@ -278,6 +284,7 @@ pub(crate) struct DeploymentConfig {
     auth_bind_addr: SocketAddr,
     human_interface: coral_mcp::HumanInterfaceUrl,
     run_executor: RunExecutorListenerConfig,
+    lifecycle: Option<LifecycleListenerConfig>,
     local_run_executors: Option<LocalRunExecutorSettings>,
     runtime_limits: coral_run::RuntimeLimits,
     outbound: OutboundSettings,
@@ -514,6 +521,18 @@ impl DeploymentConfig {
         self.run_executor.resolve(env)
     }
 
+    /// The optional lifecycle listener of `[listeners.lifecycle]`, reading each
+    /// operator token through `env`.
+    pub(crate) fn lifecycle_listener(
+        &self,
+        env: &dyn Fn(&str, &str) -> Result<String, AppError>,
+    ) -> Result<Option<LifecycleListener>, AppError> {
+        self.lifecycle
+            .as_ref()
+            .map(|config| config.resolve(env))
+            .transpose()
+    }
+
     /// The settings of the mandatory MCP listener and of OIDC authentication
     /// when `[auth]` is configured, whose signing key and provider secret
     /// this reads from their sources.
@@ -532,6 +551,7 @@ impl DeploymentConfig {
             sub_agent_factory: self.sub_agent_factory.clone(),
             auth_bind_addr: self.auth_bind_addr,
             session_auth: self.resolve_session_auth()?,
+            lifecycle: self.lifecycle_listener(&AppEnvironment::required_env_var)?,
             human_interface: self.human_interface.clone(),
         })
     }
@@ -956,6 +976,7 @@ struct ListenerSettings {
     auth: AuthListenerSettings,
     web: Option<WebSettings>,
     run_executor: RunExecutorListenerSettings,
+    lifecycle: Option<LifecycleListenerSettings>,
 }
 
 /// The shortest operator token the Run Executor listener accepts.
@@ -1070,6 +1091,84 @@ impl RunExecutorListenerConfig {
             bind: self.bind,
             tokens,
         })
+    }
+}
+
+/// `[listeners.lifecycle]`: optional HTTP listener for inbound identity-provider
+/// suspension sync and Organization Owner recovery.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LifecycleListenerSettings {
+    bind: SocketAddr,
+    token_env: Option<TokenEnv>,
+}
+
+struct LifecycleListenerConfig {
+    bind: SocketAddr,
+    token_env: Vec<String>,
+}
+
+const LIFECYCLE_TOKEN_ENV: &str = "listeners.lifecycle.token_env";
+
+impl LifecycleListenerSettings {
+    fn validate(self, authenticated: bool) -> Result<LifecycleListenerConfig, AppError> {
+        const SECTION: &str = "listeners.lifecycle";
+        const BIND: &str = "listeners.lifecycle.bind";
+        const SETTING: &str = LIFECYCLE_TOKEN_ENV;
+        if !authenticated {
+            return Err(refused_without_auth(SECTION, "requires [auth]"));
+        }
+        let names = match self.token_env {
+            None => Vec::new(),
+            Some(TokenEnv::One(name)) => vec![name],
+            Some(TokenEnv::Rotation(names)) if (1..=2).contains(&names.len()) => names,
+            Some(TokenEnv::Rotation(_)) => {
+                return Err(refused(
+                    SETTING,
+                    "must name one environment variable, or two during a rotation",
+                ));
+            }
+        };
+        if !is_loopback_ip(self.bind.ip()) && names.is_empty() {
+            return Err(refused(
+                BIND,
+                format_args!("off loopback requires {SETTING}"),
+            ));
+        }
+        let token_env = names
+            .iter()
+            .map(|configured| {
+                super::env_var_name(SETTING, configured)
+                    .map_err(|message| AppError::config(SETTING, message))
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(LifecycleListenerConfig {
+            bind: self.bind,
+            token_env,
+        })
+    }
+}
+
+impl LifecycleListenerConfig {
+    fn resolve(
+        &self,
+        env: &dyn Fn(&str, &str) -> Result<String, AppError>,
+    ) -> Result<LifecycleListener, AppError> {
+        const SETTING: &str = LIFECYCLE_TOKEN_ENV;
+        let mut raw_tokens = Vec::with_capacity(self.token_env.len());
+        for name in &self.token_env {
+            raw_tokens.push(Zeroizing::new(env(SETTING, name)?));
+        }
+        let credentials =
+            LifecycleCredentials::from_tokens(raw_tokens).map_err(|(index, invalid)| {
+                let name = self.token_env.get(index).map_or("", String::as_str);
+                AppError::invalid_secret(
+                    SETTING,
+                    name,
+                    format!("{SETTING} names `{name}`, whose value {invalid}"),
+                )
+            })?;
+        Ok(LifecycleListener::new(self.bind, credentials))
     }
 }
 
@@ -1189,6 +1288,7 @@ pub struct ServeSettings {
     pub(super) sub_agent_factory: Option<std::sync::Arc<dyn SubAgentToolsFactory>>,
     auth_bind_addr: SocketAddr,
     pub(super) session_auth: Option<SessionAuthSettings>,
+    pub(super) lifecycle: Option<LifecycleListener>,
     human_interface: coral_mcp::HumanInterfaceUrl,
 }
 
@@ -1227,6 +1327,11 @@ impl ServeSettings {
     #[must_use]
     pub fn take_session_auth(&mut self) -> Option<SessionAuthSettings> {
         self.session_auth.take()
+    }
+
+    /// Takes the resolved lifecycle listener, when `[listeners.lifecycle]` is configured.
+    pub(crate) fn take_lifecycle_listener(&mut self) -> Option<LifecycleListener> {
+        self.lifecycle.take()
     }
 }
 
@@ -2791,5 +2896,162 @@ client_secret = 'test-secret'
             };
             assert_refused(&error, refusal, &raw);
         }
+    }
+
+    fn lifecycle_listener(
+        raw: &str,
+        env: &[(&str, &str)],
+    ) -> Result<Option<crate::bootstrap::lifecycle::LifecycleListener>, AppError> {
+        let config = if raw.contains("[listeners.web]") {
+            validated(raw)
+        } else {
+            section(raw)
+        }?;
+        config.lifecycle_listener(&|setting, name| {
+            let value = env.iter().find(|(key, _)| *key == name);
+            value
+                .map(|(_, value)| (*value).to_owned())
+                .ok_or_else(|| AppError::MissingSecret {
+                    setting: setting.to_owned(),
+                    variable: name.to_owned(),
+                })
+        })
+    }
+
+    #[test]
+    fn the_lifecycle_listener_is_off_by_default_and_admits_loopback_or_rotated_tokens_without_leaking_secrets()
+     {
+        let canary_a = "canary-lifecycle-secret-alpha-0123456789";
+        let canary_b = "canary-lifecycle-secret-bravo-0123456789";
+        let env = [("LC_A", canary_a), ("LC_B", canary_b)];
+
+        assert!(lifecycle_listener("", &env).unwrap().is_none());
+        assert!(
+            lifecycle_listener(&authenticated(MCP, ""), &env)
+                .unwrap()
+                .is_none()
+        );
+
+        let loopback = SocketAddr::from((Ipv4Addr::LOCALHOST, 9082));
+        let public = SocketAddr::from((Ipv4Addr::UNSPECIFIED, 9082));
+        for (extra, expected_bind, expected_tokens) in [
+            (
+                "[listeners.lifecycle]\nbind = '127.0.0.1:9082'\n",
+                loopback,
+                0,
+            ),
+            (
+                "[listeners.lifecycle]\nbind = '127.0.0.1:9082'\ntoken_env = 'LC_A'\n",
+                loopback,
+                1,
+            ),
+            (
+                "[listeners.lifecycle]\nbind = '127.0.0.1:9082'\ntoken_env = ['LC_A', 'LC_B']\n",
+                loopback,
+                2,
+            ),
+            (
+                "[listeners.lifecycle]\nbind = '0.0.0.0:9082'\ntoken_env = 'LC_A'\n",
+                public,
+                1,
+            ),
+        ] {
+            let raw = authenticated(&format!("{MCP}{extra}"), "");
+            let listener = lifecycle_listener(&raw, &env)
+                .expect(&raw)
+                .expect("configured lifecycle listener");
+            assert_eq!(listener.bind(), expected_bind, "{raw}");
+            assert_eq!(listener.credentials().len(), expected_tokens, "{raw}");
+            let debug_text = format!("{listener:?} {:?}", listener.credentials());
+            assert!(
+                !debug_text.contains(canary_a),
+                "Debug leaked secret A: {debug_text}"
+            );
+            assert!(
+                !debug_text.contains(canary_b),
+                "Debug leaked secret B: {debug_text}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_lifecycle_listener_refuses_auth_disabled_public_unauthenticated_and_unusable_tokens() {
+        let short = "canary-short-secret";
+        let spaced = "canary-spaced-secret-with-a-space 0123456789";
+        let env = [("SHORT", short), ("SPACED", spaced)];
+
+        for (raw, refusal) in [
+            (
+                "[listeners.lifecycle]\nbind = '127.0.0.1:9082'\n".to_owned(),
+                Refused::Setting("listeners.lifecycle"),
+            ),
+            (
+                authenticated(
+                    &format!("{MCP}[listeners.lifecycle]\nbind = '0.0.0.0:9082'\n"),
+                    "",
+                ),
+                Refused::Setting("listeners.lifecycle.bind"),
+            ),
+            (
+                authenticated(
+                    &format!(
+                        "{MCP}[listeners.lifecycle]\nbind = '127.0.0.1:9082'\ntoken_env = 'SHORT'\n"
+                    ),
+                    "",
+                ),
+                Refused::Secret("SHORT"),
+            ),
+            (
+                authenticated(
+                    &format!(
+                        "{MCP}[listeners.lifecycle]\nbind = '127.0.0.1:9082'\ntoken_env = 'SPACED'\n"
+                    ),
+                    "",
+                ),
+                Refused::Secret("SPACED"),
+            ),
+            (
+                authenticated(
+                    &format!(
+                        "{MCP}[listeners.lifecycle]\nbind = '127.0.0.1:9082'\ntoken_env = []\n"
+                    ),
+                    "",
+                ),
+                Refused::Setting("listeners.lifecycle.token_env"),
+            ),
+            (
+                authenticated(
+                    &format!(
+                        "{MCP}[listeners.lifecycle]\nbind = '127.0.0.1:9082'\ntoken_env = ['SHORT', 'SPACED', 'MISSING']\n"
+                    ),
+                    "",
+                ),
+                Refused::Setting("listeners.lifecycle.token_env"),
+            ),
+        ] {
+            let Err(error) = lifecycle_listener(&raw, &env) else {
+                panic!("{raw}: lifecycle listener must not resolve");
+            };
+            let rendered = format!("{error} {error:?}");
+            assert!(
+                !rendered.contains(short),
+                "error leaked short secret: {rendered}"
+            );
+            assert!(
+                !rendered.contains(spaced),
+                "error leaked spaced secret: {rendered}"
+            );
+            assert_refused(&error, refusal, &raw);
+        }
+
+        let inline_secret = authenticated(
+            &format!(
+                "{MCP}[listeners.lifecycle]\nbind = '127.0.0.1:9082'\ntoken = 'inline-canary-secret'\n"
+            ),
+            "",
+        );
+        let err = validated(&inline_secret).unwrap_err();
+        let rendered = format!("{err} {err:?}");
+        assert!(!rendered.contains("inline-canary-secret"));
     }
 }

@@ -20,8 +20,10 @@ private work
 **Organization Membership**: The Coral-owned relationship that gives a User an `owner` or `member` role and an `enabled`
 or `disabled` state in one Organization. An eligible first sign-in makes the User an enabled Member. With Built-in
 Sign-in, an Organization Owner's invite makes the User an enabled Member before any sign-in. Later sign-ins do not
-overwrite the current role and do not re-enable a disabled Membership. Organization Owners manage roles and
-disablement, and Coral protects the last enabled Organization Owner. Workspace authority needs an enabled Membership,
+overwrite the current role and do not re-enable a disabled Membership. Organization Owners manage roles and manual
+disablement, and Coral protects the last enabled Organization Owner from manual demotion, disablement, and removal. An
+upstream identity directory can also suspend a Membership, including the last enabled Owner's, and an operator or
+external control plane can designate an Organization Owner to recover. Workspace authority needs an enabled Membership,
 but the Membership never grants that authority. The `owner` role adds only Organization administration and Workspace
 governance.
 
@@ -33,12 +35,15 @@ Owner of every such Workspace in the same change.
 
 _Avoid_: Workspace Membership, administrator, inherited Workspace authority, role inferred from login metadata
 
-**User Disablement**: An Organization Owner's suspension of a User's Organization Membership. It prevents new
-authenticated requests and later upstream dispatches by that User, including those from already accepted Runs. It does
-not delete the User's stable identity, Workspace Memberships, current Private Tools, or retained history. A disabled
-designated Owner is still the Owner on record. Disablement is distinct from Membership removal, and signing in again
-cannot undo it. It does not disable a Workspace-owned Agent merely because the User created the Agent or provisioned its
-Provider Accounts. _Avoid_: User deletion, automatic session-based reactivation, Agent disablement
+**User Disablement**: The suspension of a User's Organization Membership, either manually by an Organization Owner or
+from an upstream identity directory. A Membership is enabled only while neither holds: reactivating upstream does not
+clear a manual disablement, and enabling in Reef does not clear an upstream suspension. Disablement prevents new
+authenticated requests and later upstream dispatches by that User, including those from already accepted Runs; upstream
+suspension also ends the User's Refresh Grants. It does not delete the User's stable identity, Workspace Memberships,
+current Private Tools, or retained history. A disabled designated Owner is still the Owner on record. Disablement is
+distinct from Membership removal, and signing in again cannot undo it. It does not disable a Workspace-owned Agent
+merely because the User created the Agent or provisioned its Provider Accounts. _Avoid_: User deletion, automatic
+session-based reactivation, Agent disablement
 
 **Usage Report**: The anonymous JSON that a self-hosted Coral deployment sends once for each UTC day, while sharing is
 on. It holds only dates, counts and values from fixed lists. A process that an environment variable or a source build
@@ -96,9 +101,10 @@ sign-in, and a refresh cannot change them.
 
 Each refresh spends one single-use refresh token and returns its successor. Presenting a spent token ends the grant. A
 refresh rechecks enabled Organization Membership and, for a Workspace-scoped grant, Workspace Membership. It never
-consults the upstream identity provider. Removing either Membership ends the grants that it supported, and rejoining
-revives none. A new Sign-in Credential ends every grant of the User, except the grant of the Web Session from which the
-person changed their password. Ending a grant stops only refresh: access tokens already issued keep their expiry.
+consults the upstream identity provider. Removing either Membership or suspending the User upstream ends the grants that
+it supported, and rejoining or reactivating revives none. A new Sign-in Credential ends every grant of the User, except
+the grant of the Web Session from which the person changed their password. Ending a grant stops only refresh: access
+tokens already issued keep their expiry.
 
 _Avoid_: session, offline access, sliding expiry
 _In Reef_: never named
@@ -108,8 +114,8 @@ browser's Reef session cookie carries that handle. Reef resolves the handle into
 request, so the session outlives its access tokens. Resolving changes nothing, so any number of requests and Reef
 processes share one session. A Web Session ends at the earlier of its own maximum age and its grant's absolute expiry,
 and never extends. Signing out ends the session and its grant. So do revocation, replay of its spent refresh token,
-Membership removal, and a new Sign-in Credential for the User, unless the person changed their password from that
-session. Only a Reef grant can back one. _Avoid_: session token, browser session, refresh cookie
+Membership removal, upstream suspension, and a new Sign-in Credential for the User, unless the person changed their
+password from that session. Only a Reef grant can back one. _Avoid_: session token, browser session, refresh cookie
 _In Reef_: never named
 
 **User Profile**: A User's mutable name and email. A name is never guaranteed unique, and an email is unique only with

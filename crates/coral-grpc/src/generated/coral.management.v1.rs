@@ -13022,12 +13022,19 @@ pub struct OrganizationMembership {
     /// Current Organization role, independent of Workspace designation.
     #[prost(enumeration = "OrganizationRole", tag = "3")]
     pub role: i32,
-    /// Whether the User can authenticate and exercise ordinary Workspace authority.
+    /// Whether the User can authenticate and exercise ordinary Workspace authority
+    /// (`!manually_disabled && !upstream_disabled`).
     #[prost(bool, tag = "4")]
     pub enabled: bool,
     /// Opaque exact revision; removal/rejoin never reuses it.
     #[prost(string, tag = "5")]
     pub etag: ::prost::alloc::string::String,
+    /// Whether the upstream identity directory suspended this Membership.
+    #[prost(bool, optional, tag = "6")]
+    pub upstream_disabled: ::core::option::Option<bool>,
+    /// Whether an Organization Owner manually disabled this Membership.
+    #[prost(bool, optional, tag = "7")]
+    pub manually_disabled: ::core::option::Option<bool>,
 }
 /// Inspects the authenticated User's own current Membership and profile.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]

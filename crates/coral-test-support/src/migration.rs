@@ -44,10 +44,15 @@ pub fn edited_migration_plan(edit: impl Fn(Vec<Migration>) -> Vec<Migration>) ->
     )
 }
 
-/// Each column that the resource version step adds: its table, its name and
-/// its definition. The Workspace Module names every one of them: in each
-/// Membership write, and in each Agent and Registration write.
-const RESOURCE_VERSION_COLUMNS: [(&str, &str, &str); 7] = [
+/// Columns added after an older upgrade test's starting schema (migration 80's
+/// resource versions plus migration 93's `upstream_disabled`) that the current
+/// Workspace and Organization Modules read or write when arranging fixtures.
+const POST_SNAPSHOT_FIXTURE_COLUMNS: [(&str, &str, &str); 8] = [
+    (
+        "organization_authority_records",
+        "upstream_disabled",
+        "BIGINT NOT NULL DEFAULT 0",
+    ),
     (
         "workspace_memberships",
         "version",
@@ -75,7 +80,7 @@ const RESOURCE_VERSION_COLUMNS: [(&str, &str, &str); 7] = [
 ///
 /// Panics when a statement fails, such as on a database that has the columns.
 pub async fn add_resource_version_columns(fixture: &TestDatabase) {
-    for (table, column, definition) in RESOURCE_VERSION_COLUMNS {
+    for (table, column, definition) in POST_SNAPSHOT_FIXTURE_COLUMNS {
         fixture
             .execute_fixture_sql(&format!(
                 "ALTER TABLE {table} ADD COLUMN {column} {definition}"
@@ -93,7 +98,7 @@ pub async fn add_resource_version_columns(fixture: &TestDatabase) {
 ///
 /// Panics when a statement fails.
 pub async fn drop_resource_version_columns(fixture: &TestDatabase) {
-    for (table, column, _definition) in RESOURCE_VERSION_COLUMNS {
+    for (table, column, _definition) in POST_SNAPSHOT_FIXTURE_COLUMNS {
         fixture
             .execute_fixture_sql(&format!("ALTER TABLE {table} DROP COLUMN {column}"))
             .await

@@ -69,10 +69,10 @@ use coral_workspace::{
 };
 use user_identifiers::LinkOutcome;
 
-/// External credentials may identify a User, but never the implicit local Owner.
+/// External credentials may identify a User, but never an internal Coral actor.
 fn external_user_id(value: &str) -> Result<UserId, ()> {
     let id = UserId::parse(value).map_err(|_error| ())?;
-    if &id == coral_workspace::local_organization_owner().user_id() {
+    if id.is_internal() {
         return Err(());
     }
     Ok(id)
@@ -182,6 +182,66 @@ impl<'a> VerifiedLogin<'a> {
     }
 }
 
+/// Verified upstream identity-provider identifier for inbound directory sync
+/// and Organization Owner recovery.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpstreamIdentity<'a> {
+    /// An OIDC `(issuer, subject)` pair.
+    Oidc {
+        /// Upstream OIDC issuer URL.
+        issuer: &'a str,
+        /// Upstream OIDC `sub` claim.
+        subject: &'a str,
+    },
+    /// A SAML `NameID` value.
+    NameId(&'a str),
+}
+
+impl<'a> UpstreamIdentity<'a> {
+    const fn identifier(self) -> UserIdentifier<'a> {
+        match self {
+            Self::Oidc { subject, .. } => UserIdentifier::new(UserIdentifierKind::Subject, subject),
+            Self::NameId(value) => UserIdentifier::new(UserIdentifierKind::NameId, value),
+        }
+    }
+
+    const fn oidc_issuer(self) -> Option<&'a str> {
+        match self {
+            Self::Oidc { issuer, .. } => Some(issuer),
+            Self::NameId(_) => None,
+        }
+    }
+
+    const fn kept_columns(self) -> Option<(&'a str, &'a str)> {
+        match self {
+            Self::Oidc { issuer, subject } => Some((issuer, subject)),
+            Self::NameId(_) => None,
+        }
+    }
+}
+
+/// Result of resolving an [`UpstreamIdentity`] in the directory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpstreamLookup {
+    /// The Coral User holding this upstream identity.
+    Found(UserId),
+    /// No Coral User holds this upstream identity.
+    NotFound,
+    /// The subject is already bound to another OIDC issuer.
+    IssuerMismatch,
+}
+
+/// Result of resolving a current Organization Member by email.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EmailMemberLookup {
+    /// Exactly one eligible current Organization Member matched.
+    Found(UserId),
+    /// No eligible current Organization Member matched.
+    NotFound,
+    /// More than one eligible current Organization Member matched.
+    Ambiguous,
+}
+
 /// Result of provisioning one verified login.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LoginProvisioning {
@@ -252,9 +312,9 @@ pub enum Error {
 }
 
 impl Error {
-    /// Returns the underlying database error when persistence failed.
+    /// The database error behind this one, if any.
     #[must_use]
-    pub fn database_error(&self) -> Option<&coral_db::Error> {
+    pub const fn database_error(&self) -> Option<&coral_db::Error> {
         match self {
             Self::Database(error) => Some(error),
             Self::Organization(error) => error.database_error(),
@@ -262,11 +322,12 @@ impl Error {
         }
     }
 
-    /// Consumes the failure and returns the underlying database error.
+    /// The database error behind this one, by value, or this error back when
+    /// it holds none. [`Self::database_error`] says which it is.
     ///
     /// # Errors
     ///
-    /// Returns `self` when no database error is behind it.
+    /// Returns the error itself when no database error is behind it.
     pub fn into_database_error(self) -> Result<coral_db::Error, Self> {
         match self {
             Self::Database(error) => Ok(error),
@@ -275,9 +336,9 @@ impl Error {
         }
     }
 
-    /// Returns the Workspace refusal wrapped by this failure, if any.
+    /// The Workspace refusal this error wraps, if any.
     #[must_use]
-    pub fn workspace_refusal(&self) -> Option<coral_workspace::AuthorityRefusal> {
+    pub const fn workspace_refusal(&self) -> Option<coral_workspace::AuthorityRefusal> {
         match self {
             Self::Organization(error) => error.refusal(),
             Self::Database(_) | Self::CorruptData(_) => None,
@@ -352,10 +413,7 @@ impl UserDirectory {
         let user_id = match locate_user(transaction, &login).await? {
             Located::Created(user_id) => user_id,
             Located::Existing(user_id) => {
-                let stored_issuer = repository::issuer(transaction, &user_id).await?;
-                if let (Some(stored), Some(issuer)) = (stored_issuer, login.oidc_issuer)
-                    && stored != issuer
-                {
+                if issuer_conflicts(transaction, &user_id, login.oidc_issuer).await? {
                     return Ok(TransactionLogin::IssuerMismatch);
                 }
                 repository::record_login(transaction, &user_id, &login).await?;
@@ -397,6 +455,173 @@ impl UserDirectory {
             bootstrap_owner,
         })
     }
+
+    /// Finds the Coral User holding `identity` in `tx`, linking a legacy
+    /// unlinked `users.subject` row if needed, and checks OIDC issuer affinity.
+    ///
+    /// The caller must hold [`OrganizationModule::hold_profile_updates_in_transaction`].
+    ///
+    /// # Errors
+    ///
+    /// Returns a persistence or corrupt-data error.
+    pub async fn find_by_upstream_identity_in_transaction(
+        tx: &mut Transaction<'_>,
+        identity: UpstreamIdentity<'_>,
+        occurred_at: UnixNanos,
+    ) -> Result<UpstreamLookup, Error> {
+        let Some(user_id) = find_or_link_identifier(tx, identity.identifier(), occurred_at).await?
+        else {
+            return Ok(UpstreamLookup::NotFound);
+        };
+        if issuer_conflicts(tx, &user_id, identity.oidc_issuer()).await? {
+            return Ok(UpstreamLookup::IssuerMismatch);
+        }
+        Ok(UpstreamLookup::Found(user_id))
+    }
+
+    /// Finds the current unjoined Organization Member (holding no upstream
+    /// identifier) matching `email`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a persistence or corrupt-data error.
+    pub async fn find_unjoined_member_by_email_in_transaction(
+        tx: &mut Transaction<'_>,
+        email: &str,
+    ) -> Result<EmailMemberLookup, Error> {
+        let mut matched = None;
+        for (candidate, _verified) in
+            OrganizationModule::current_members_by_email_in_transaction(tx, email).await?
+        {
+            if !Self::has_upstream_identity_in_transaction(tx, &candidate).await? {
+                if matched.is_some() {
+                    return Ok(EmailMemberLookup::Ambiguous);
+                }
+                matched = Some(candidate);
+            }
+        }
+        Ok(matched.map_or(EmailMemberLookup::NotFound, EmailMemberLookup::Found))
+    }
+
+    /// Finds the current Organization Member eligible for Owner designation by
+    /// `email`: a verified email (`Some(true)`), an unjoined pre-provisioned
+    /// Member, or a joined SAML (`NameID`) Member whose assertion carried no
+    /// OIDC `email_verified` boolean.
+    ///
+    /// # Errors
+    ///
+    /// Returns a persistence or corrupt-data error.
+    pub async fn find_owner_designation_member_by_email_in_transaction(
+        tx: &mut Transaction<'_>,
+        email: &str,
+    ) -> Result<EmailMemberLookup, Error> {
+        let mut matched = None;
+        for (candidate, verified) in
+            OrganizationModule::current_members_by_email_in_transaction(tx, email).await?
+        {
+            let eligible = verified == Some(true)
+                || !Self::has_upstream_identity_in_transaction(tx, &candidate).await?
+                || (verified.is_none()
+                    && user_identifiers::has_kind(
+                        &mut *tx,
+                        &candidate,
+                        UserIdentifierKind::NameId,
+                    )
+                    .await?);
+            if eligible {
+                if matched.is_some() {
+                    return Ok(EmailMemberLookup::Ambiguous);
+                }
+                matched = Some(candidate);
+            }
+        }
+        Ok(matched.map_or(EmailMemberLookup::NotFound, EmailMemberLookup::Found))
+    }
+
+    /// Whether `user_id` already holds an upstream identity-provider identifier.
+    /// An unjoined email-provisioned User returns `false`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a persistence or corrupt-data error.
+    pub async fn has_upstream_identity_in_transaction(
+        tx: &mut Transaction<'_>,
+        user_id: &UserId,
+    ) -> Result<bool, Error> {
+        if user_identifiers::has_any(&mut *tx, user_id).await? {
+            return Ok(true);
+        }
+        repository::has_subject(&mut *tx, user_id).await
+    }
+
+    /// Creates a pre-provisioned User row with no upstream identifier yet.
+    ///
+    /// The caller must hold [`OrganizationModule::hold_profile_updates_in_transaction`].
+    ///
+    /// # Errors
+    ///
+    /// Returns a persistence error.
+    pub async fn create_preprovisioned_user_in_transaction(
+        tx: &mut Transaction<'_>,
+        display_name: Option<&str>,
+        occurred_at: UnixNanos,
+    ) -> Result<UserId, Error> {
+        let user_id = UserId::parse(&uuid::Uuid::new_v4().to_string())?;
+        repository::insert_user_columns(tx, &user_id, None, None, display_name, occurred_at)
+            .await?;
+        Ok(user_id)
+    }
+
+    /// Creates a User row bound to `identity`.
+    ///
+    /// The caller must hold [`OrganizationModule::hold_profile_updates_in_transaction`].
+    ///
+    /// # Errors
+    ///
+    /// Returns a persistence or corrupt-data error.
+    pub async fn create_upstream_user_in_transaction(
+        tx: &mut Transaction<'_>,
+        identity: UpstreamIdentity<'_>,
+        display_name: Option<&str>,
+        occurred_at: UnixNanos,
+    ) -> Result<UserId, Error> {
+        let candidate = UserId::parse(&uuid::Uuid::new_v4().to_string())?;
+        let outcome =
+            user_identifiers::link(tx, identity.identifier(), &candidate, occurred_at).await?;
+        let holder = holder_after_link(outcome, &candidate)?;
+        if holder != candidate {
+            return Ok(holder);
+        }
+        let (issuer, subject) = identity.kept_columns().unzip();
+        repository::insert_user_columns(tx, &candidate, issuer, subject, display_name, occurred_at)
+            .await?;
+        Ok(candidate)
+    }
+
+    /// Binds `identity` to an existing unjoined pre-provisioned User.
+    ///
+    /// The caller must hold [`OrganizationModule::hold_profile_updates_in_transaction`].
+    ///
+    /// # Errors
+    ///
+    /// Returns a persistence or corrupt-data error.
+    pub async fn bind_upstream_identity_in_transaction(
+        tx: &mut Transaction<'_>,
+        user_id: &UserId,
+        identity: UpstreamIdentity<'_>,
+        display_name: Option<&str>,
+        occurred_at: UnixNanos,
+    ) -> Result<(), Error> {
+        bind_unjoined_user(
+            tx,
+            user_id,
+            identity.identifier(),
+            identity.oidc_issuer(),
+            display_name,
+            occurred_at,
+        )
+        .await
+    }
 }
 
 /// The User of a login, and whether this login made it.
@@ -414,21 +639,61 @@ enum Located {
 /// A first login links the identifier to a new Coral User ID, then `users`
 /// gains the User's row. The link inserts with `ON CONFLICT DO NOTHING` and
 /// reads again, so a login of the same person that linked first wins.
-async fn locate_user(
+async fn find_or_link_identifier(
     transaction: &mut Transaction<'_>,
-    login: &VerifiedLogin<'_>,
-) -> Result<Located, Error> {
-    let identifier = login.identifier;
+    identifier: UserIdentifier<'_>,
+    occurred_at: UnixNanos,
+) -> Result<Option<UserId>, Error> {
     if let Some(user_id) = user_identifiers::find(&mut *transaction, identifier).await? {
-        return Ok(Located::Existing(user_id));
+        return Ok(Some(user_id));
     }
     if identifier.kind() == UserIdentifierKind::Subject
         && let Some(user_id) =
             repository::find_unlinked_subject(transaction, identifier.value()).await?
     {
         let outcome =
-            user_identifiers::link(transaction, identifier, &user_id, login.occurred_at).await?;
-        return holder_after_link(outcome, &user_id).map(Located::Existing);
+            user_identifiers::link(transaction, identifier, &user_id, occurred_at).await?;
+        return holder_after_link(outcome, &user_id).map(Some);
+    }
+    Ok(None)
+}
+
+async fn issuer_conflicts(
+    transaction: &mut Transaction<'_>,
+    user_id: &UserId,
+    oidc_issuer: Option<&str>,
+) -> Result<bool, Error> {
+    let stored_issuer = repository::issuer(transaction, user_id).await?;
+    Ok(matches!(
+        (stored_issuer, oidc_issuer),
+        (Some(stored), Some(issuer)) if stored != issuer
+    ))
+}
+
+async fn locate_user(
+    transaction: &mut Transaction<'_>,
+    login: &VerifiedLogin<'_>,
+) -> Result<Located, Error> {
+    let identifier = login.identifier;
+    if let Some(user_id) =
+        find_or_link_identifier(transaction, identifier, login.occurred_at).await?
+    {
+        return Ok(Located::Existing(user_id));
+    }
+    if let Some(email) = verified_login_email(login)
+        && let EmailMemberLookup::Found(user_id) =
+            UserDirectory::find_unjoined_member_by_email_in_transaction(transaction, email).await?
+    {
+        bind_unjoined_user(
+            transaction,
+            &user_id,
+            identifier,
+            login.oidc_issuer,
+            login.display_name,
+            login.occurred_at,
+        )
+        .await?;
+        return Ok(Located::Existing(user_id));
     }
     let candidate = UserId::parse(&uuid::Uuid::new_v4().to_string())?;
     let outcome =
@@ -451,6 +716,44 @@ fn holder_after_link(outcome: LinkOutcome, user_id: &UserId) -> Result<UserId, E
             "the store refused a link for a User that held no identifier of its kind".to_string(),
         )),
     }
+}
+
+fn verified_login_email<'a>(login: &VerifiedLogin<'a>) -> Option<&'a str> {
+    let email = login.profile.email()?;
+    match login.identifier.kind() {
+        UserIdentifierKind::Subject => {
+            (login.profile.email_verified() == Some(true)).then_some(email)
+        }
+        UserIdentifierKind::NameId => Some(email),
+    }
+}
+
+async fn bind_unjoined_user(
+    transaction: &mut Transaction<'_>,
+    user_id: &UserId,
+    identifier: UserIdentifier<'_>,
+    oidc_issuer: Option<&str>,
+    display_name: Option<&str>,
+    occurred_at: UnixNanos,
+) -> Result<(), Error> {
+    let outcome = user_identifiers::link(transaction, identifier, user_id, occurred_at).await?;
+    let holder = holder_after_link(outcome, user_id)?;
+    if &holder != user_id {
+        return Err(Error::CorruptData(
+            "upstream identifier already belongs to another User".to_string(),
+        ));
+    }
+    if let Some(issuer) = oidc_issuer {
+        repository::bind_oidc_subject(
+            transaction,
+            user_id,
+            issuer,
+            identifier.value(),
+            display_name,
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

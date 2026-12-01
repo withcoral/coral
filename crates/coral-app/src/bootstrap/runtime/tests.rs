@@ -626,3 +626,307 @@ async fn the_configured_owner_limits_reach_the_shared_run_module() {
     client.cancel().await.expect("close MCP client");
     server.shutdown().await.expect("stop composed server");
 }
+
+// Catches: exposing lifecycle routes when `[listeners.lifecycle]` is omitted,
+// or failing to start and wire the loopback lifecycle listener when configured.
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "end-to-end composed server check for unconfigured and loopback lifecycle listeners"
+)]
+async fn lifecycle_listener_is_unexposed_by_default_and_serves_when_configured() {
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+    // 1. Default `[auth]` deployment: no lifecycle listener, and neither MCP nor
+    // Auth exposes `/lifecycle/*` routes.
+    let unconfigured = TempDir::new().unwrap();
+    write_authenticated_config(unconfigured.path());
+    let server = start(ServerBuilder::new().with_config_dir(unconfigured.path()))
+        .await
+        .unwrap();
+    assert_eq!(server.lifecycle_http_addr(), None);
+    let mcp_addr = server.mcp_http_addr();
+    let auth_addr = server.auth_http_addr().unwrap();
+    for (addr, host) in [(mcp_addr, Some("mcp.example.test")), (auth_addr, None)] {
+        let mut req = client
+            .post(format!("http://{addr}/lifecycle/v1/members/sync"))
+            .json(&serde_json::json!({
+                "idp_iss": "https://accounts.example.test",
+                "idp_sub": "user-1",
+                "upstream_disabled": true
+            }));
+        if let Some(host) = host {
+            req = req.header("Host", host);
+        }
+        let status = req.send().await.unwrap().status();
+        assert_eq!(status, 404, "unexpected lifecycle route on {addr}");
+    }
+    server.shutdown().await.unwrap();
+
+    // 2. Configured loopback `[listeners.lifecycle]`: binds, reports health,
+    // designates an Owner, and suspends/reactivates them.
+    let configured = TempDir::new().unwrap();
+    write_authenticated_config(configured.path());
+    let existing = std::fs::read_to_string(configured.path().join("config.toml")).unwrap();
+    std::fs::write(
+        configured.path().join("config.toml"),
+        format!("{existing}\n[listeners.lifecycle]\nbind = '127.0.0.1:0'\n"),
+    )
+    .unwrap();
+    let server = start(ServerBuilder::new().with_config_dir(configured.path()))
+        .await
+        .unwrap();
+    let addr = server
+        .lifecycle_http_addr()
+        .expect("configured lifecycle listener");
+    let base = format!("http://{addr}");
+
+    assert_eq!(
+        client
+            .get(format!("{base}/healthz"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    assert_eq!(
+        client
+            .get(format!("{base}/readyz"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+
+    let designated: serde_json::Value = client
+        .post(format!("{base}/lifecycle/v1/owners/designate"))
+        .json(&serde_json::json!({
+            "idp_iss": "https://accounts.example.test",
+            "idp_sub": "owner-1",
+            "email": "owner@example.test",
+            "name": "Owner One"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        designated
+            .get("outcome")
+            .and_then(serde_json::Value::as_str),
+        Some("created")
+    );
+    assert_eq!(
+        designated
+            .get("created")
+            .and_then(serde_json::Value::as_bool),
+        Some(true)
+    );
+    assert_eq!(
+        designated
+            .get("enabled")
+            .and_then(serde_json::Value::as_bool),
+        Some(true)
+    );
+    let user_id = designated
+        .get("user_id")
+        .and_then(serde_json::Value::as_str)
+        .unwrap()
+        .to_owned();
+
+    let suspended: serde_json::Value = client
+        .post(format!("{base}/lifecycle/v1/members/sync"))
+        .json(&serde_json::json!({
+            "idp_iss": "https://accounts.example.test",
+            "idp_sub": "owner-1",
+            "upstream_disabled": true
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        suspended,
+        serde_json::json!({
+            "outcome": "updated",
+            "user_id": user_id,
+            "enabled": false
+        })
+    );
+
+    server.shutdown().await.unwrap();
+}
+
+// Catches: bearer verification accepting missing/wrong tokens, rejecting a
+// rotated secondary token, reflecting malformed payload values in error bodies,
+// or mishandling HTTP status codes across sync and owner designation.
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "HTTP contract test covering bearer rotation, redaction, and status mapping"
+)]
+async fn lifecycle_http_bearer_authentication_rotation_and_status_mapping() {
+    use crate::bootstrap::health::EngineReadiness;
+    use crate::bootstrap::lifecycle::{LifecycleCredentials, LifecycleListener};
+    use std::net::{Ipv4Addr, SocketAddr};
+    use std::sync::Arc;
+    use zeroize::Zeroizing;
+
+    let db = coral_test_support::TestDatabase::new(coral_db::migration_plan())
+        .await
+        .unwrap();
+    let database = db.database();
+    let readiness = EngineReadiness::from_database(Arc::clone(&database));
+    let clock: Arc<dyn coral_db::Clock> = Arc::new(coral_test_support::ManualClock::starting_at(
+        coral_db::UnixNanos::new(1_800_000_000_000_000_000),
+    ));
+
+    let token_primary = "primary-lifecycle-bearer-token-0123456789";
+    let token_rotated = "rotated-lifecycle-bearer-token-0123456789";
+    let credentials = LifecycleCredentials::from_tokens([
+        Zeroizing::new(token_primary.to_owned()),
+        Zeroizing::new(token_rotated.to_owned()),
+    ])
+    .unwrap();
+    let listener = LifecycleListener::new(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)), credentials)
+        .start(database, readiness, clock)
+        .await
+        .unwrap();
+    let base = format!("http://{}", listener.local_addr());
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+    // Unauthenticated, wrong-scheme, and wrong-token calls return 401 with WWW-Authenticate.
+    for header_val in [
+        None,
+        Some("Basic dXNlcjpwYXNz"),
+        Some("Bearer wrong-lifecycle-bearer-token-0123456789"),
+    ] {
+        let mut req = client
+            .post(format!("{base}/lifecycle/v1/members/sync"))
+            .json(&serde_json::json!({
+                "idp_iss": "https://idp.example.test",
+                "idp_sub": "sub-1",
+                "upstream_disabled": true
+            }));
+        if let Some(val) = header_val {
+            req = req.header("Authorization", val);
+        }
+        let resp = req.send().await.unwrap();
+        assert_eq!(resp.status(), 401, "{header_val:?}");
+        assert_eq!(
+            resp.headers()
+                .get("www-authenticate")
+                .and_then(|v| v.to_str().ok()),
+            Some("Bearer")
+        );
+    }
+
+    // Both primary and rotated tokens are admitted.
+    let created: serde_json::Value = client
+        .post(format!("{base}/lifecycle/v1/owners/designate"))
+        .bearer_auth(token_primary)
+        .json(&serde_json::json!({
+            "email": "invited-owner@example.test",
+            "name": "Invited Owner"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        created.get("outcome").and_then(serde_json::Value::as_str),
+        Some("created")
+    );
+    let invited_id = created
+        .get("user_id")
+        .and_then(serde_json::Value::as_str)
+        .unwrap()
+        .to_owned();
+
+    let removed_invite: serde_json::Value = client
+        .post(format!("{base}/lifecycle/v1/members/sync"))
+        .bearer_auth(token_rotated)
+        .json(&serde_json::json!({
+            "email": "invited-owner@example.test",
+            "upstream_disabled": true,
+            "removed": true
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        removed_invite,
+        serde_json::json!({
+            "outcome": "invitation_removed",
+            "user_id": invited_id
+        })
+    );
+
+    let not_found: serde_json::Value = client
+        .post(format!("{base}/lifecycle/v1/members/sync"))
+        .bearer_auth(token_primary)
+        .json(&serde_json::json!({
+            "idp_iss": "https://idp.example.test",
+            "idp_sub": "nobody",
+            "upstream_disabled": true
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(not_found, serde_json::json!({ "outcome": "not_found" }));
+
+    // Malformed JSON / unknown field returns 400 without reflecting payload secrets.
+    let bad_resp = client
+        .post(format!("{base}/lifecycle/v1/owners/designate"))
+        .bearer_auth(token_primary)
+        .header("content-type", "application/json")
+        .body("{\"unexpected_secret\":\"canary-body-secret\"}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_resp.status(), 400);
+    let bad_body = bad_resp.text().await.unwrap();
+    assert!(!bad_body.contains("canary-body-secret"));
+
+    // Issuer mismatch maps to 409 Conflict.
+    client
+        .post(format!("{base}/lifecycle/v1/owners/designate"))
+        .bearer_auth(token_primary)
+        .json(&serde_json::json!({
+            "idp_iss": "https://idp-one.example.test",
+            "idp_sub": "bound-sub"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let conflict = client
+        .post(format!("{base}/lifecycle/v1/members/sync"))
+        .bearer_auth(token_primary)
+        .json(&serde_json::json!({
+            "idp_iss": "https://idp-two.example.test",
+            "idp_sub": "bound-sub",
+            "upstream_disabled": true
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(conflict.status(), 409);
+
+    listener.shutdown().await.unwrap();
+}

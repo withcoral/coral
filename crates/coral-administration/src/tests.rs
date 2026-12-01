@@ -11,6 +11,7 @@ mod setup;
 mod shared_tools;
 mod sub_agent_model;
 mod tool_removal;
+mod upstream_lifecycle;
 mod workspaces;
 
 use super::*;
@@ -93,6 +94,16 @@ impl RemovalAttempt {
                     lifecycle
                         .delete_agent(&context, workspace, agent, if_match)
                         .await
+                }
+                AccessRemovalTarget::UnjoinedInvitation { .. } => {
+                    let mut tx = database.begin().await.unwrap();
+                    let result = lifecycle
+                        .apply_in_transaction(&mut tx, &context, target)
+                        .await;
+                    if result.is_ok() {
+                        tx.commit().await.unwrap();
+                    }
+                    result
                 }
             }
         } else {

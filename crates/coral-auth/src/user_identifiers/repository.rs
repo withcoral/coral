@@ -55,6 +55,41 @@ pub(super) async fn find(
     .transpose()
 }
 
+/// Whether `user_id` holds any identifier in the store.
+pub(super) async fn has_any(executor: impl QueryExecutor, user_id: &UserId) -> Result<bool, Error> {
+    let row: Option<(i64,)> = executor
+        .fetch_optional(
+            Query::select()
+                .expr(Expr::val(1_i64))
+                .from(UserIdentifiers::Table)
+                .and_where(Expr::col(UserIdentifiers::UserId).eq(user_id.as_str()))
+                .limit(1)
+                .to_owned(),
+        )
+        .await?;
+    Ok(row.is_some())
+}
+
+/// Whether `user_id` holds an identifier of `kind` in the store.
+pub(super) async fn has_kind(
+    executor: impl QueryExecutor,
+    user_id: &UserId,
+    kind: UserIdentifierKind,
+) -> Result<bool, Error> {
+    let row: Option<(i64,)> = executor
+        .fetch_optional(
+            Query::select()
+                .expr(Expr::val(1_i64))
+                .from(UserIdentifiers::Table)
+                .and_where(Expr::col(UserIdentifiers::UserId).eq(user_id.as_str()))
+                .and_where(Expr::col(UserIdentifiers::Kind).eq(kind_name(kind)))
+                .limit(1)
+                .to_owned(),
+        )
+        .await?;
+    Ok(row.is_some())
+}
+
 /// Stores `identifier` for `user_id` unless a row of either uniqueness rule
 /// exists, and reports whether it did. An insert that meets a row that another
 /// transaction has not committed yet waits for that transaction.

@@ -25,10 +25,10 @@ pub use auth::{
     WorkspaceAuthentication,
 };
 pub use bootstrap::{
-    AppError, Extensions, LOCAL_OUTBOUND_DEFAULTS, Launch, ListenerReadiness, McpHttpServeConfig,
-    McpStartError, MigrationProgress, MigrationReport, PreparedServerBuilder, RunningRuntime,
-    RunningServer, RuntimeError, SearchModel, SearchModelState, SearchModelStop, ServeSettings,
-    ServerBuilder, ServerMode, SessionAuthSettings, ShutdownFailures, StateRefusal,
+    AppError, Extensions, LOCAL_OUTBOUND_DEFAULTS, Launch, LifecycleServerError, ListenerReadiness,
+    McpHttpServeConfig, McpStartError, MigrationProgress, MigrationReport, PreparedServerBuilder,
+    RunningRuntime, RunningServer, RuntimeError, SearchModel, SearchModelState, SearchModelStop,
+    ServeSettings, ServerBuilder, ServerMode, SessionAuthSettings, ShutdownFailures, StateRefusal,
     SubAgentDependencies, SubAgentToolsFactory, start_runtime,
 };
 pub use config_toml::ConfigDecodeError;

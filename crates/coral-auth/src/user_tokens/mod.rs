@@ -735,6 +735,19 @@ impl UserTokens {
     }
 }
 
+/// Ends every Refresh Grant (and cascading Web Session) that `user` holds, in
+/// the caller's transaction, such as when upstream suspends the User.
+///
+/// # Errors
+///
+/// Returns a persistence failure; any failure requires rollback.
+pub async fn retire_user_grants_in_transaction(
+    tx: &mut Transaction<'_>,
+    user: &UserId,
+) -> Result<(), coral_db::Error> {
+    repository::delete_user_grants(tx, user).await
+}
+
 /// Ends the Refresh Grants that an access removal takes away, in its
 /// transaction: a departing Organization Member's every grant, and a User's
 /// grants scoped to each Workspace where their access ends.

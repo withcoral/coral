@@ -2547,11 +2547,12 @@ async fn upgrade_renames_the_tools_a_setup_cached() {
         database.clone(),
         workspaces.clone(),
     );
+    // This version writes the columns added after the fixture's schema when it
+    // provisions the Organization Membership and creates the Workspace. The
+    // fixture holds them until the upgrade.
+    coral_test_support::add_resource_version_columns(&db).await;
     let actor = organization_user(database.clone(), "user:upgrade", OrganizationRole::Member).await;
     let context = change_context(actor.clone(), 10, '1');
-    // This version writes the columns of the resource version step when it
-    // creates the Workspace. The fixture holds them until the upgrade.
-    coral_test_support::add_resource_version_columns(&db).await;
     let workspace = workspaces
         .create(
             &context,

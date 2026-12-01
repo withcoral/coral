@@ -26,6 +26,13 @@ pub enum AccessRemovalTarget<'a> {
         /// New designated Owner, required when the User solely owns a Workspace.
         transfer_to: Option<&'a UserId>,
     },
+    /// Remove an unjoined email invitation whose upstream directory invitation
+    /// was removed. Requires [`OrganizationModule::upstream_lifecycle_context`]
+    /// and refuses to orphan a Workspace whose sole designated Owner is `user`.
+    UnjoinedInvitation {
+        /// Invited User with no upstream identifier.
+        user: &'a UserId,
+    },
 }
 
 enum PreparedTarget {
@@ -216,6 +223,32 @@ impl WorkspaceModule {
                     PreparedTarget::OrganizationMember {
                         user: user.clone(),
                         transfer,
+                    },
+                    AuthoritySource::OrganizationOwner,
+                )
+            }
+            AccessRemovalTarget::UnjoinedInvitation { user } => {
+                crate::organization::prepare_unjoined_invitation_removal(tx, context, user).await?;
+                for workspace in crate::repository::all_workspace_ids(tx).await? {
+                    crate::repository::hold_workspace(tx, &workspace).await?;
+                    lost.push(LostWorkspaceAccess {
+                        workspace,
+                        principal: Principal::from_parts(
+                            PrincipalId::parse(user.as_str())?,
+                            PrincipalKind::User,
+                        ),
+                    });
+                }
+                if !crate::repository::sole_owner_workspace_ids(tx, user)
+                    .await?
+                    .is_empty()
+                {
+                    return Err(Error::OwnerTransferRequired);
+                }
+                (
+                    PreparedTarget::OrganizationMember {
+                        user: user.clone(),
+                        transfer: None,
                     },
                     AuthoritySource::OrganizationOwner,
                 )

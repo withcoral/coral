@@ -26,7 +26,13 @@ Workspace automatically when its last Owner leaves, which would stop every Agent
 
 ## Identity-provider deprovisioning
 
-When Coral adds SCIM or a similar feed, deprovisioning disables the User and never removes the Organization Membership,
-even on a hard delete. Removal deletes credentials and Saved Functions and can need a transfer target, so a person
-decides it. A manual disablement stays in force when the identity provider later reports the User as active.
-Deprovisioning the last enabled Organization Owner fails.
+Deprovisioning from an identity provider suspends a joined User, ends their Refresh Grants, and never removes the
+Organization Membership, even on a hard delete ([#3619](https://github.com/withcoral/coral/issues/3619)). Removal
+deletes credentials and Private Tools and can need a transfer target, so a person decides it. Only an unjoined
+invitation—a User created from an email who holds no identifier from an identity provider and is not the sole designated
+Owner of a Workspace—is removed when removed upstream.
+
+Upstream suspension and manual disablement by an Organization Owner are independent: a manual disablement stays in force
+when the identity provider later reports the User as active, and enabling a User in Reef does not lift an upstream
+suspension. Unlike manual disablement, upstream suspension may suspend the last enabled Organization Owner, because the
+directory or operator sits above the deployment and can designate a replacement Organization Owner to recover.

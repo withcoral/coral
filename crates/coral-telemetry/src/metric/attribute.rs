@@ -35,6 +35,8 @@ attribute! {
         Grpc => "grpc",
         /// The authorization server and Provider callbacks.
         Auth => "auth",
+        /// The internal directory-lifecycle listener.
+        Lifecycle => "lifecycle",
     }
 }
 

@@ -49,6 +49,18 @@ impl<'a> VerifiedUserProfile<'a> {
             hosted_domain,
         }
     }
+
+    /// The upstream profile email claim, when present.
+    #[must_use]
+    pub const fn email(&self) -> Option<&'a str> {
+        self.email
+    }
+
+    /// Whether the upstream identity provider verified [`Self::email`].
+    #[must_use]
+    pub const fn email_verified(&self) -> Option<bool> {
+        self.email_verified
+    }
 }
 
 impl OrganizationModule {
@@ -80,6 +92,24 @@ impl OrganizationModule {
             observed_at,
         )
         .await
+    }
+
+    /// Current Organization Members (enabled or disabled, never removed) whose
+    /// normalized profile email equals `email`, paired with the stored
+    /// `email_verified` state.
+    ///
+    /// # Errors
+    ///
+    /// Returns persistence or corrupt-data failures; never commits independently.
+    pub async fn current_members_by_email_in_transaction(
+        tx: &mut Transaction<'_>,
+        email: &str,
+    ) -> Result<Vec<(UserId, Option<bool>)>, Error> {
+        let key = email_key(email);
+        if key.is_empty() || key.len() > 320 {
+            return Ok(Vec::new());
+        }
+        repository::current_members_by_email(tx, &key).await
     }
 }
 

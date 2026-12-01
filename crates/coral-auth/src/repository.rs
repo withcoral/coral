@@ -102,6 +102,25 @@ pub(super) async fn insert_user(
     login: &VerifiedLogin<'_>,
 ) -> Result<(), Error> {
     let (issuer, subject) = login.kept_columns().unzip();
+    insert_user_columns(
+        transaction,
+        user_id,
+        issuer,
+        subject,
+        login.display_name,
+        login.occurred_at,
+    )
+    .await
+}
+
+pub(super) async fn insert_user_columns(
+    transaction: &mut Transaction<'_>,
+    user_id: &UserId,
+    issuer: Option<&str>,
+    subject: Option<&str>,
+    display_name: Option<&str>,
+    occurred_at: coral_db::UnixNanos,
+) -> Result<(), Error> {
     transaction
         .execute(
             Query::insert()
@@ -118,14 +137,57 @@ pub(super) async fn insert_user(
                     Expr::val(user_id.as_str()),
                     Expr::val(issuer.map(ToString::to_string)),
                     Expr::val(subject.map(ToString::to_string)),
-                    Expr::val(login.display_name.map(ToString::to_string)),
-                    Expr::val(login.occurred_at),
-                    Expr::val(login.occurred_at),
+                    Expr::val(display_name.map(ToString::to_string)),
+                    Expr::val(occurred_at),
+                    Expr::val(occurred_at),
                 ])
                 .to_owned(),
         )
         .await?;
     Ok(())
+}
+
+/// Records `issuer` and `subject` on an unjoined `users` row when an OIDC
+/// identity is bound to it.
+pub(super) async fn bind_oidc_subject(
+    transaction: &mut Transaction<'_>,
+    user_id: &UserId,
+    issuer: &str,
+    subject: &str,
+    display_name: Option<&str>,
+) -> Result<(), Error> {
+    let mut update = Query::update();
+    update
+        .table(Users::Table)
+        .values([
+            (Users::Issuer, Expr::val(Some(issuer.to_string()))),
+            (Users::Subject, Expr::val(Some(subject.to_string()))),
+        ])
+        .and_where(Expr::col(Users::UserId).eq(user_id.as_str()))
+        .and_where(Expr::col(Users::Issuer).is_null())
+        .and_where(Expr::col(Users::Subject).is_null());
+    if let Some(name) = display_name {
+        update.value(Users::DisplayName, Expr::val(Some(name.to_string())));
+    }
+    transaction.execute(update).await?;
+    Ok(())
+}
+
+/// Whether `users` holds a legacy or OIDC `subject` for `user_id`.
+pub(super) async fn has_subject(
+    executor: impl QueryExecutor,
+    user_id: &UserId,
+) -> Result<bool, Error> {
+    let row: Option<(Option<String>,)> = executor
+        .fetch_optional(
+            Query::select()
+                .column(Users::Subject)
+                .from(Users::Table)
+                .and_where(Expr::col(Users::UserId).eq(user_id.as_str()))
+                .to_owned(),
+        )
+        .await?;
+    Ok(row.is_some_and(|(subject,)| subject.is_some()))
 }
 
 /// The issuer that the User's row keeps, or `None` when it keeps none. The row

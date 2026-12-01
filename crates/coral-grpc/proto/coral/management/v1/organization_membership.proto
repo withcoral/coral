@@ -36,10 +36,15 @@ message OrganizationMembership {
   UserProfile profile = 2;
   // Current Organization role, independent of Workspace designation.
   OrganizationRole role = 3;
-  // Whether the User can authenticate and exercise ordinary Workspace authority.
+  // Whether the User can authenticate and exercise ordinary Workspace authority
+  // (`!manually_disabled && !upstream_disabled`).
   bool enabled = 4;
   // Opaque exact revision; removal/rejoin never reuses it.
   string etag = 5;
+  // Whether the upstream identity directory suspended this Membership.
+  optional bool upstream_disabled = 6;
+  // Whether an Organization Owner manually disabled this Membership.
+  optional bool manually_disabled = 7;
 }
 
 // Inspects the authenticated User's own current Membership and profile.
