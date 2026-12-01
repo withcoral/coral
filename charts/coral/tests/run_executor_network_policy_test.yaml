@@ -67,7 +67,7 @@ tests:
             matchExpressions:
               - key: app
                 operator: In
-                values: [coredns, node-local-dns]
+                values: [coredns, kube-dns]
     asserts:
       - equal:
           path: spec.egress[1].to
@@ -79,11 +79,9 @@ tests:
                 matchExpressions:
                   - key: app
                     operator: In
-                    values: [coredns, node-local-dns]
+                    values: [coredns, kube-dns]
 
-
-  # A Run Executor sends its telemetry straight to the Collector.
-  - it: adds the egress rules you give it after its own
+  - it: adds the egress rules you give it, such as one for a Collector
     set:
       runExecutors.networkPolicy:
         enabled: true

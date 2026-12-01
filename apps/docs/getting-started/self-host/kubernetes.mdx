@@ -410,7 +410,7 @@ A Run Executor stops when an upgrade rolls it, a node drain moves it, or the aut
 
 ### Limit Run Executor egress
 
-A Run Executor needs to reach only `coral` and DNS. To block all else, turn on the Run Executors' egress NetworkPolicy. Then a program that escapes its sandbox cannot reach your database, your other Services or the cloud's metadata address.
+A Run Executor needs to reach only `coral` and DNS. To block everything else, turn on the Run Executors' egress NetworkPolicy. Then a program that escapes its sandbox cannot reach your database, your other Services or the cloud's metadata address.
 
 ```yaml
 runExecutors:
@@ -424,13 +424,13 @@ Your cluster's network plugin must enforce NetworkPolicy. Without one, the polic
 
 #### Your DNS labels
 
-By default, the policy allows DNS to pods labelled `k8s-app: kube-dns` in the `kube-system` namespace. Most clusters label CoreDNS this way. To find your DNS pods' labels, read the selector of your DNS Service:
+By default, the policy allows DNS to pods labeled `k8s-app: kube-dns` in the `kube-system` namespace. Most clusters label CoreDNS this way. To find your DNS pods' labels, read the selector of your DNS Service:
 
 ```shell
 kubectl get service kube-dns --namespace kube-system -o wide
 ```
 
-If your labels differ, set them. A selector you set replaces its default whole.
+If your labels differ, set them. If you set a selector, it replaces the default.
 
 ```yaml
 runExecutors:
@@ -444,6 +444,8 @@ runExecutors:
         matchLabels:
           <label>: <value>
 ```
+
+If your cluster runs NodeLocal DNSCache, pods send DNS to an address on their node, which no pod selector matches. Allow that address with an `ipBlock` in `extraEgress`, such as `169.254.20.10/32` on port 53, over UDP and TCP.
 
 #### Telemetry
 
