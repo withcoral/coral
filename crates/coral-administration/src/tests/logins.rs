@@ -12,8 +12,9 @@ use coral_search::SearchIndex;
 use coral_search::test_fixtures::indexed_tools;
 use coral_test_support::TestDatabase;
 use coral_workspace::{
-    AuthenticatedUser, AuthoritySource, IfMatch, OrganizationModule, OrganizationRole, UserId,
-    WorkspaceDisplayName, WorkspaceModule, WorkspaceRole, WorkspaceState,
+    AuthenticatedUser, AuthoritySource, ChangeContext, IfMatch, OrganizationModule,
+    OrganizationRole, RequestId, TraceId, UserId, WorkspaceDisplayName, WorkspaceModule,
+    WorkspaceRole, WorkspaceState,
 };
 
 const ISSUER: &str = "https://issuer.example.test";
@@ -485,6 +486,91 @@ async fn concurrent_bootstrap_owner_first_sign_ins_create_general_once() {
         f.index.stop();
         f.index.stopped().await;
     }
+}
+
+#[tokio::test]
+async fn in_flight_workspace_creation_serializes_with_bootstrap_owner_sign_in() {
+    coral_test_support::database_only!(Postgres);
+    let f = Fixture::new().await;
+    let member = coral_test_support::provision_user(
+        f.db.database(),
+        "member-before-owner",
+        OrganizationRole::Member,
+    )
+    .await;
+
+    let create_db = Arc::new(f.db.connect_peer().await.unwrap());
+    let create_workspaces = WorkspaceModule::new(create_db.clone());
+    let mut create_tx = create_db.begin().await.unwrap();
+    create_workspaces
+        .create_in_transaction(
+            &mut create_tx,
+            &ChangeContext::new(member, UnixNanos::new(10), TraceId::current_or_new()),
+            &RequestId::generate(),
+            WorkspaceDisplayName::parse("Research").unwrap(),
+        )
+        .await
+        .unwrap();
+
+    let login_db = Arc::new(f.db.connect_peer().await.unwrap());
+    let login_workflow = peer_workflow(
+        login_db,
+        UserIdentifier::new(UserIdentifierKind::Subject, "owner-sub"),
+    );
+    let login_task = tokio::spawn(async move {
+        login_workflow
+            .provision_login(subject_login("owner-sub", 20))
+            .await
+    });
+
+    let database = f.db.database();
+    loop {
+        assert!(
+            !login_task.is_finished(),
+            "bootstrap Owner sign-in must wait for in-flight Workspace creation"
+        );
+        let mut snapshot = database.begin_read_snapshot().await.unwrap();
+        let [(waiting,)]: [(i64,); 1] = snapshot
+            .fetch_all_sql(
+                "SELECT count(*) FROM pg_locks waiter \
+                 JOIN pg_locks rel ON rel.pid = waiter.pid \
+                 WHERE NOT waiter.granted \
+                   AND rel.database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+                   AND rel.relation = 'organization_authority_guard'::regclass",
+                sea_query::Values(Vec::new()),
+            )
+            .await
+            .unwrap()
+            .try_into()
+            .unwrap();
+        snapshot.rollback().await.unwrap();
+        if waiting > 0 {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+
+    create_tx.commit().await.unwrap();
+    let LoginProvisioning::Provisioned(owner_id) = login_task.await.unwrap().unwrap() else {
+        panic!("expected provisioned bootstrap Owner");
+    };
+    let owner = f
+        .organization
+        .resolve_user_authority(&owner_id)
+        .await
+        .unwrap();
+    let all = f
+        .workspaces
+        .list_organization_workspaces(&owner)
+        .await
+        .unwrap();
+    let [only] = all.as_slice() else {
+        panic!("expected only Research after serialized creation, got {all:?}");
+    };
+    assert_eq!(only.workspace.display_name().as_str(), "Research");
+
+    f.index.stop();
+    f.index.stopped().await;
 }
 
 #[tokio::test]
