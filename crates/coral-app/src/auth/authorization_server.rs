@@ -1260,6 +1260,21 @@ mod tests {
             .expect("listener released after shutdown");
     }
 
+    /// A User who signed in by OIDC. A token carries the issuer and the Subject
+    /// of its User's `users` row, so a code names a User who has one.
+    async fn provisioned_oidc_user(db: Arc<Database>, now: coral_db::UnixNanos) -> String {
+        let login =
+            coral_auth::VerifiedLogin::oidc("https://accounts.example.test", "subject", None, now);
+        let provisioned = coral_auth::UserDirectory::new(db)
+            .provision_login(login)
+            .await
+            .expect("provision test User");
+        let coral_auth::LoginProvisioning::Provisioned(user_id) = provisioned else {
+            panic!("expected provisioned test User");
+        };
+        user_id.to_string()
+    }
+
     #[tokio::test]
     async fn publishes_public_jwks_that_verifies_issued_access_tokens() {
         use super::token::tests::{CLIENT, REDIRECT, VERIFIER};
@@ -1278,7 +1293,7 @@ mod tests {
             .await
             .expect("start");
 
-        let user_id = uuid::Uuid::new_v4().to_string();
+        let user_id = provisioned_oidc_user(fixture.database(), NOW).await;
         AuthorizationCodes::new(fixture.database())
             .issue(
                 "jwks-code",
