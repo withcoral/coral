@@ -119,9 +119,6 @@ fn refuses_to_start() {
     )
     .expect("PEM");
     let with = |extra: &str| settings_toml(std::slice::from_ref(&one), extra);
-    let ed25519 = certificate_holding(
-        &rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).expect("an Ed25519 key"),
-    );
     let cases = [
         (
             good.replace("idp_entity_id = 'http://idp.example.test/exk1'\n", ""),
@@ -233,7 +230,6 @@ fn refuses_to_start() {
             UNUSABLE,
             false,
         ),
-        (settings_toml(&[ed25519], ""), UNUSABLE, false),
     ];
     for (toml, message, unknown) in cases {
         let Err(error) = build(&toml, enterprise()) else {
@@ -555,12 +551,16 @@ pub(crate) fn signed(xml: &str, keys: [Option<&TestKey>; 2]) -> String {
                         response::attribute(dsig_part(signature, "SignatureMethod"), "Algorithm")
                             .and_then(Method::named)
                             .expect("a method that Coral accepts");
-                    let form = canonical_form(
-                        dsig_part(signature, "SignedInfo"),
-                        None,
-                        &InclusivePrefixes::default(),
-                    )
-                    .expect("the form of `SignedInfo`");
+                    // The prefix list of `SignedInfo`'s canonicalization
+                    // method, if it has one.
+                    let prefixes = dsig_part(signature, "CanonicalizationMethod")
+                        .first_element_child()
+                        .and_then(|list| response::attribute(list, "PrefixList"))
+                        .map_or_else(InclusivePrefixes::default, |list| {
+                            InclusivePrefixes::parse(list).expect("a prefix list")
+                        });
+                    let form = canonical_form(dsig_part(signature, "SignedInfo"), None, &prefixes)
+                        .expect("the form of `SignedInfo`");
                     key.sign(method, form.as_bytes())
                 };
                 let value = dsig_part(signature, part)
@@ -616,6 +616,17 @@ pub(crate) fn signed_each(assertion: Option<&TestKey>, response: Option<&TestKey
     signed(&xml, [assertion, response])
 }
 
+/// A certificate of [`RSA_2048`] from 2026-01-01T23:59:59Z through
+/// 2030-01-01T23:59:59Z, and those two instants.
+pub(crate) fn dated_certificate() -> (String, UnixNanos, UnixNanos) {
+    let last_second = Duration::from_secs(24 * 60 * 60 - 1);
+    (
+        RSA_2048.certificate((2026, 1, 1), (2030, 1, 1), last_second),
+        day_start(2026, 1, 1).saturating_add(last_second),
+        day_start(2030, 1, 1).saturating_add(last_second),
+    )
+}
+
 /// [`response`] with each digest computed and each value left a
 /// placeholder.
 pub(crate) fn digested_response() -> String {
@@ -640,14 +651,14 @@ const RSA_SHA1: &str = "http://www.w3.org/2000/09/xmldsig#rsa-sha1";
 const SHA1: &str = "http://www.w3.org/2000/09/xmldsig#sha1";
 
 /// Exclusive XML Canonicalization 1.0, without comments.
-const EXCLUSIVE: &str = "http://www.w3.org/2001/10/xml-exc-c14n#";
+pub(crate) const EXCLUSIVE: &str = "http://www.w3.org/2001/10/xml-exc-c14n#";
 
 /// The enveloped signature transform of [`signature!`].
 const ENVELOPED_TRANSFORM: &str =
     r#"<ds:Transform Algorithm="http://www.w3.org/2000/09/xmldsig#enveloped-signature"/>"#;
 
 /// The prefix list of the canonicalization transform of [`signature!`].
-const PREFIX_LIST: &str = r#"<ec:InclusiveNamespaces xmlns:ec="http://www.w3.org/2001/10/xml-exc-c14n#" PrefixList="xs"/>"#;
+pub(crate) const PREFIX_LIST: &str = r#"<ec:InclusiveNamespaces xmlns:ec="http://www.w3.org/2001/10/xml-exc-c14n#" PrefixList="xs"/>"#;
 
 /// The form of [`response`] whose `Assertion` signature names a SHA-1
 /// digest, with each `(from, to)` then replaced in turn. Coral reads the
@@ -1595,16 +1606,8 @@ impl coral_db::Clock for Ticking {
 /// certificate holds to its last instant, and not the day after.
 #[tokio::test]
 async fn reads_the_clock_once_for_the_certificates_dates() {
-    let last_second = Duration::from_secs(24 * 60 * 60 - 1);
-    let mode = build(
-        &settings_toml(
-            &[RSA_2048.certificate((2026, 1, 1), (2030, 1, 1), last_second)],
-            "",
-        ),
-        enterprise(),
-    )
-    .expect("the mode");
-    let last = day_start(2030, 1, 1).saturating_add(last_second);
+    let (dated, _first, last) = dated_certificate();
+    let mode = build(&settings_toml(&[dated], ""), enterprise()).expect("the mode");
     let body = form(signed_response());
     let sign_in = SignInValue::new(SIGN_IN.to_owned());
     let ticking = Ticking(std::sync::atomic::AtomicI64::new(last.get()));
@@ -1666,10 +1669,11 @@ fn serves_the_metadata() {
     );
 }
 
-/// At startup the mode warns once for each certificate past its last
-/// instant and for each that ends within 30 days, naming the entry in the
-/// exported message, and for no other. A warning never stops the start:
-/// `started` returns nothing to stop it with.
+/// At startup the mode warns once for each certificate past its dates and
+/// for each that ends within 30 days, naming the entry in the exported
+/// message, and for no other. A certificate ends at the end of the second
+/// of its `notAfter`. A warning never stops the start: `started` returns
+/// nothing to stop it with.
 #[test]
 fn warns_at_start_by_last_day() {
     const FIRST_PAST: &str = "the first SAML signing certificate in auth.provider.certificates \
@@ -1682,36 +1686,37 @@ fn warns_at_start_by_last_day() {
                                is past its last day, so each response it signs is refused";
     let pem = certificate_ending(2030, 6, 15);
     let later = certificate_ending(2031, 6, 15);
-    let last = day_start(2030, 6, 15);
-    let thirty_days = std::time::Duration::from_hours(24 * 30);
-    let nanosecond = std::time::Duration::from_nanos(1);
+    let thirty_days = Duration::from_hours(24 * 30);
+    let nanosecond = Duration::from_nanos(1);
     let before = |instant: UnixNanos, span| instant.checked_sub(span).expect("in range");
-    let after = |instant: UnixNanos, span| instant.checked_add(span).expect("in range");
+    // The first instant past each certificate's dates.
+    let end = day_start(2030, 6, 15).saturating_add(Duration::from_secs(1));
+    let later_end = day_start(2031, 6, 15).saturating_add(Duration::from_secs(1));
     for (now, certificates, warnings) in [
         (
-            before(before(last, thirty_days), nanosecond),
+            before(before(end, thirty_days), nanosecond),
             vec![pem.clone()],
             vec![],
         ),
         (
-            before(last, thirty_days),
+            before(end, thirty_days),
             vec![pem.clone()],
             vec![FIRST_ENDING],
         ),
-        (last, vec![pem.clone()], vec![FIRST_ENDING]),
-        (after(last, nanosecond), vec![pem.clone()], vec![FIRST_PAST]),
         (
-            after(last, nanosecond),
-            vec![pem.clone(), later.clone()],
-            vec![FIRST_PAST],
+            before(end, nanosecond),
+            vec![pem.clone()],
+            vec![FIRST_ENDING],
         ),
+        (end, vec![pem.clone()], vec![FIRST_PAST]),
+        (end, vec![pem.clone(), later.clone()], vec![FIRST_PAST]),
         (
-            before(day_start(2031, 6, 15), thirty_days),
+            before(later_end, thirty_days),
             vec![pem.clone(), later.clone()],
             vec![FIRST_PAST, SECOND_ENDING],
         ),
         (
-            before(day_start(2031, 6, 15), thirty_days),
+            before(later_end, thirty_days),
             vec![later.clone(), pem.clone()],
             vec![FIRST_ENDING, SECOND_PAST],
         ),

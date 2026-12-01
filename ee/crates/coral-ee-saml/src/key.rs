@@ -62,8 +62,8 @@ impl Method {
 pub(crate) struct PublicKey(Vec<(Method, ParsedPublicKey)>);
 
 impl PublicKey {
-    /// The key that `info` holds. `None` when it is not RSA of 2048 to
-    /// 8192 bits, or EC on P-256, P-384 or P-521.
+    /// The key that `info` holds. `None` unless it is a valid key of a kind
+    /// and a size that this module names.
     pub(crate) fn read(info: &SubjectPublicKeyInfoOwned) -> Option<Self> {
         let curve = info
             .algorithm

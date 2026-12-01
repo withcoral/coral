@@ -67,7 +67,8 @@ pub(crate) struct Signatures<'a, 'input> {
 /// The assertion of a response whose every signature holds: its key, its
 /// certificate's dates and its digest. Only [`Signatures::verify`] builds
 /// one, so the checks of the assertion read only an assertion that a
-/// signature covers.
+/// signature covers. They read each value with [`response::whole_text`],
+/// along exact paths of children, and nothing outside this node.
 pub(crate) struct VerifiedAssertion<'a, 'input> {
     assertion: Node<'a, 'input>,
 }
@@ -246,8 +247,8 @@ impl<'a, 'input> Signature<'a, 'input> {
     }
 
     /// A certificate in `certificates` whose key made this signature's
-    /// value is inside its dates at `now`. The certificates are tried in
-    /// their order, and a good one that verifies wins.
+    /// value is inside its dates at `now`. A good one that verifies wins,
+    /// whichever their order.
     ///
     /// # Errors
     /// `saml_certificate_expired` when only a certificate outside its dates

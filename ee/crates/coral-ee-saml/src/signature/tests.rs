@@ -7,10 +7,10 @@ use coral_db::UnixNanos;
 use super::Signatures;
 use crate::certificate::Certificate;
 use crate::response::Response;
-use crate::tests::keys::{OTHER_RSA_2048, P521, RSA_2048, TestKey};
+use crate::tests::keys::{OTHER_RSA_2048, P256, P384, P521, RSA_2048, RSA_3072, TestKey};
 use crate::tests::{
-    SIGNATURE_VALUE, changed, changed_once, day_start, digested_response, instant, signed,
-    signed_by, signed_each, signed_response,
+    EXCLUSIVE, PREFIX_LIST, SIGNATURE_VALUE, changed, changed_once, dated_certificate, day_start,
+    digested_response, instant, signed, signed_by, signed_each, signed_response,
 };
 use crate::{CERTIFICATE_EXPIRED, SIGNATURE};
 
@@ -115,22 +115,23 @@ fn assert_verifies(
     );
 }
 
-/// A response that an RSA key or an EC key signs, by a method other than
-/// RSA-SHA256, holds against that key's certificate, and against no other.
-/// `key.rs`'s tests check each method of each kind of key.
+/// A response that a key of each kind signs, by a method it makes, holds
+/// against that key's certificate, and against no other. `key.rs`'s tests
+/// check each method of each kind of key.
 #[test]
 fn verifies_with_each_kind_of_key() {
-    let cases: [(&TestKey, &str); 2] = [
-        (
-            &RSA_2048,
-            "http://www.w3.org/2001/04/xmldsig-more#rsa-sha384",
-        ),
-        (&P521, "http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha512"),
+    const MORE: &str = "http://www.w3.org/2001/04/xmldsig-more#";
+    let cases: [(&TestKey, String); 5] = [
+        (&RSA_2048, format!("{MORE}rsa-sha384")),
+        (&RSA_3072, format!("{MORE}rsa-sha512")),
+        (&P256, format!("{MORE}ecdsa-sha256")),
+        (&P384, format!("{MORE}ecdsa-sha384")),
+        (&P521, format!("{MORE}ecdsa-sha512")),
     ];
     let other = OTHER_RSA_2048.good_certificate();
     for (key, method) in cases {
-        let xml = signed_by(key, method);
-        assert_verifies(&xml, &[key.good_certificate()], instant(), Ok(()), method);
+        let xml = signed_by(key, &method);
+        assert_verifies(&xml, &[key.good_certificate()], instant(), Ok(()), &method);
         assert_verifies(
             &xml,
             std::slice::from_ref(&other),
@@ -147,7 +148,10 @@ fn verifies_with_each_kind_of_key() {
 /// checked after its key.
 #[test]
 fn verifies_each_signature_that_exists() {
-    const RSA_SHA256: &str = "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256";
+    let canonicalization = format!(r#"<ds:CanonicalizationMethod Algorithm="{EXCLUSIVE}"/>"#);
+    let with_prefix_list = format!(
+        r#"<ds:CanonicalizationMethod Algorithm="{EXCLUSIVE}">{PREFIX_LIST}</ds:CanonicalizationMethod>"#
+    );
     let mine = RSA_2048.good_certificate();
     let other = OTHER_RSA_2048.good_certificate();
     // The other key's certificate as `KeyInfo` carries it: DER in base64.
@@ -188,12 +192,24 @@ fn verifies_each_signature_that_exists() {
         ),
         (
             "signed by a key not in the settings, whose certificate is in KeyInfo",
-            changed(
-                &signed_by(&OTHER_RSA_2048, RSA_SHA256),
-                &[("MIIC", &other_in_key_info)],
+            signed(
+                &changed(&digested_response(), &[("MIIC", &other_in_key_info)]),
+                [Some(&OTHER_RSA_2048), Some(&OTHER_RSA_2048)],
             ),
             vec![mine.clone()],
             Err(SIGNATURE),
+        ),
+        (
+            "SignedInfo canonicalized with a prefix list, which the assertion's form writes",
+            signed(
+                &changed(
+                    &digested_response(),
+                    &[(canonicalization.as_str(), with_prefix_list.as_str())],
+                ),
+                [Some(&RSA_2048), Some(&RSA_2048)],
+            ),
+            vec![mine.clone()],
+            Ok(()),
         ),
         (
             "SignedInfo changed after signing",
@@ -230,11 +246,7 @@ fn verifies_each_signature_that_exists() {
 /// that a good one made holds.
 #[test]
 fn holds_inside_the_certificates_dates() {
-    // From 2026-01-01T23:59:59Z through 2030-01-01T23:59:59Z.
-    let last_second = Duration::from_secs(24 * 60 * 60 - 1);
-    let dated = RSA_2048.certificate((2026, 1, 1), (2030, 1, 1), last_second);
-    let first = day_start(2026, 1, 1).saturating_add(last_second);
-    let last = day_start(2030, 1, 1).saturating_add(last_second);
+    let (dated, first, last) = dated_certificate();
     let expired = RSA_2048.certificate((2020, 1, 1), (2025, 1, 1), Duration::ZERO);
     let good = RSA_2048.good_certificate();
     let other_good = OTHER_RSA_2048.good_certificate();
@@ -257,7 +269,13 @@ fn holds_inside_the_certificates_dates() {
         ),
         ("at its last instant", vec![dated.clone()], last, Ok(())),
         (
-            "the day after its last day",
+            "half a second into the second of its last instant",
+            vec![dated.clone()],
+            last.saturating_add(Duration::from_millis(500)),
+            Ok(()),
+        ),
+        (
+            "the day after its last day: a second past its last instant",
             vec![dated],
             day_start(2030, 1, 2),
             Err(CERTIFICATE_EXPIRED),

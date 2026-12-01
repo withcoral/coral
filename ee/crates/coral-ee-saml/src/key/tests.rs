@@ -183,8 +183,10 @@ fn checks_the_methods_of_its_kind() {
 }
 
 /// A value of another length than the key's does not verify, though its
-/// number is the same: one with a zero byte before it, or an ECDSA value
-/// written in DER, as XML Signature does not write it.
+/// number is the same: one with a zero byte before it, one whose leading
+/// zero byte is dropped, or an ECDSA value written in DER, as XML Signature
+/// does not write it. RSA writes its value at the modulus's length, and
+/// ECDSA each half at the curve's width.
 #[test]
 fn refuses_a_value_of_another_length() {
     let rsa = read(&RSA_2048.public_key_info()).expect("its key");
@@ -193,27 +195,65 @@ fn refuses_a_value_of_another_length() {
     let ec_value = P256.sign(Method::EcdsaSha256, MESSAGE);
     assert!(rsa.verifies(Method::RsaSha256, MESSAGE, &rsa_value));
     assert!(ec.verifies(Method::EcdsaSha256, MESSAGE, &ec_value));
+    let (rsa_message, rsa_short) = leading_zero_dropped(&RSA_2048, Method::RsaSha256);
+    let (ec_message, ec_short) = leading_zero_dropped(&P256, Method::EcdsaSha256);
     let cases = [
         (
             "RSA, a zero before it",
             &rsa,
             Method::RsaSha256,
+            MESSAGE.to_vec(),
             [&[0], rsa_value.as_slice()].concat(),
+        ),
+        (
+            "RSA, its leading zero dropped",
+            &rsa,
+            Method::RsaSha256,
+            rsa_message,
+            rsa_short,
         ),
         (
             "ECDSA, a zero before it",
             &ec,
             Method::EcdsaSha256,
+            MESSAGE.to_vec(),
             [&[0], ec_value.as_slice()].concat(),
+        ),
+        (
+            "ECDSA, the leading zero of its r dropped",
+            &ec,
+            Method::EcdsaSha256,
+            ec_message,
+            ec_short,
         ),
         (
             "ECDSA, in DER",
             &ec,
             Method::EcdsaSha256,
+            MESSAGE.to_vec(),
             P256.sign_in_der(MESSAGE),
         ),
     ];
-    for (case, key, method, value) in cases {
-        assert!(!key.verifies(method, MESSAGE, &value), "{case}");
+    for (case, key, method, message, value) in cases {
+        assert!(!key.verifies(method, &message, &value), "{case}");
     }
+}
+
+/// A message, and a value that `key` signs over it by `method` and that
+/// begins with a zero byte, less that byte. About one value in 256 begins
+/// with a zero byte; RSA PKCS#1 v1.5 gives one value for a message, so each
+/// try signs another.
+fn leading_zero_dropped(key: &TestKey, method: Method) -> (Vec<u8>, Vec<u8>) {
+    let public = read(&key.public_key_info()).expect("its key");
+    let (message, value) = (0..10_000_u32)
+        .map(|count| {
+            let message = format!("message {count}").into_bytes();
+            let value = key.sign(method, &message);
+            (message, value)
+        })
+        .find(|(_, value)| value.first() == Some(&0))
+        .expect("a value that begins with a zero byte");
+    assert!(public.verifies(method, &message, &value), "the whole value");
+    let short = value.split_first().expect("a value").1.to_vec();
+    (message, short)
 }

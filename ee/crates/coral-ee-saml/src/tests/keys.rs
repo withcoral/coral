@@ -85,12 +85,15 @@ impl TestKey {
         }
     }
 
+    /// The key, as `rcgen` holds it.
+    fn rcgen_key(&self) -> rcgen::KeyPair {
+        rcgen::KeyPair::try_from(self.pkcs8().as_slice()).expect("the key, for rcgen")
+    }
+
     /// The public key, as a certificate holds it: its `SubjectPublicKeyInfo`.
     pub(crate) fn public_key_info(&self) -> Vec<u8> {
         use rcgen::PublicKeyData as _;
-        rcgen::KeyPair::try_from(self.pkcs8().as_slice())
-            .expect("the key, for rcgen")
-            .subject_public_key_info()
+        self.rcgen_key().subject_public_key_info()
     }
 
     /// A self-signed certificate of this key, in PEM, valid from `first`
@@ -102,7 +105,7 @@ impl TestKey {
         last: (i32, u8, u8),
         then: Duration,
     ) -> String {
-        let key = rcgen::KeyPair::try_from(self.pkcs8().as_slice()).expect("the key, for rcgen");
+        let key = self.rcgen_key();
         let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("parameters");
         params.not_before = rcgen::date_time_ymd(first.0, first.1, first.2) + then;
         params.not_after = rcgen::date_time_ymd(last.0, last.1, last.2) + then;
