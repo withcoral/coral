@@ -110,7 +110,7 @@ mod error;
 mod organization;
 pub use organization::{
     OrganizationLifecycleAction, OrganizationLifecycleEvent, OrganizationMembership,
-    OrganizationModule,
+    OrganizationModule, OwnerDesignationChange, UpstreamSyncState,
 };
 #[cfg(test)]
 mod organization_tests;

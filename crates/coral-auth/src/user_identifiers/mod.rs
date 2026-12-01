@@ -76,6 +76,20 @@ pub(crate) async fn find(
     repository::find(executor, identifier).await
 }
 
+/// Whether `user_id` holds any User Identifier in the store.
+pub(crate) async fn has_any(executor: impl QueryExecutor, user_id: &UserId) -> Result<bool, Error> {
+    repository::has_any(executor, user_id).await
+}
+
+/// Whether `user_id` holds an identifier of `kind` in the store.
+pub(crate) async fn has_kind(
+    executor: impl QueryExecutor,
+    user_id: &UserId,
+    kind: UserIdentifierKind,
+) -> Result<bool, Error> {
+    repository::has_kind(executor, user_id, kind).await
+}
+
 /// Links `identifier` to `user_id` unless either uniqueness rule refuses it,
 /// and says which case it met.
 pub(crate) async fn link(

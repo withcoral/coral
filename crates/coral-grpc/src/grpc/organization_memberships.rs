@@ -28,6 +28,8 @@ fn membership(
         .into(),
         enabled: membership.enabled(),
         etag: membership.version().to_string(),
+        upstream_disabled: Some(membership.upstream_disabled()),
+        manually_disabled: Some(membership.manually_disabled()),
     }
 }
 

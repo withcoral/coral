@@ -73,6 +73,7 @@ mod secret_stores;
 mod shared_tools;
 mod sub_agent_model;
 mod tool_rules;
+mod upstream_lifecycle;
 mod workspaces;
 
 pub use logins::LoginWorkflow;
@@ -83,6 +84,10 @@ pub use secret_stores::{
 };
 pub use shared_tools::SharedToolWorkflow;
 pub use sub_agent_model::SubAgentModelWorkflow;
+pub use upstream_lifecycle::{
+    DesignateOwner, DesignatedOwner, LifecycleError, LifecycleTarget, MemberSyncOutcome,
+    SyncMember, UpstreamLifecycleWorkflow,
+};
 pub use workspaces::WorkspaceWorkflow;
 
 use coral_db::{Database, Transaction};
@@ -263,9 +268,9 @@ pub enum Error {
 }
 
 impl Error {
-    /// Returns the underlying database error when persistence failed.
+    /// The database error behind this failure, if any.
     #[must_use]
-    pub fn database_error(&self) -> Option<&coral_db::Error> {
+    pub const fn database_error(&self) -> Option<&coral_db::Error> {
         match self {
             Self::Database(error) => Some(error),
             Self::Workspace(error) => error.database_error(),
@@ -277,11 +282,12 @@ impl Error {
         }
     }
 
-    /// Consumes the failure and returns the underlying database error.
+    /// The database error behind this failure, by value, or this error back
+    /// when it holds none. [`Self::database_error`] says which it is.
     ///
     /// # Errors
     ///
-    /// Returns `self` when no database error is behind it.
+    /// Returns the error itself when no database error is behind it.
     pub fn into_database_error(self) -> Result<coral_db::Error, Self> {
         match self {
             Self::Database(error) => Ok(error),
@@ -290,13 +296,14 @@ impl Error {
             Self::Tools(error) => error.into_database_error().map_err(Self::Tools),
             Self::Policy(error) => error.into_database_error().map_err(Self::Policy),
             Self::Auth(error) => error.into_database_error().map_err(Self::Auth),
-            Self::UndefinedSecretStore => Err(Self::UndefinedSecretStore),
+            Self::UndefinedSecretStore => Err(self),
         }
     }
 
-    /// Returns the Workspace refusal wrapped by this failure, if any.
+    /// The Workspace refusal this error wraps, directly or through another
+    /// module's error.
     #[must_use]
-    pub fn workspace_refusal(&self) -> Option<coral_workspace::AuthorityRefusal> {
+    pub const fn workspace_refusal(&self) -> Option<coral_workspace::AuthorityRefusal> {
         match self {
             Self::Workspace(error) => error.refusal(),
             Self::Provider(error) => error.workspace_refusal(),
