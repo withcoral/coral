@@ -1783,6 +1783,14 @@ async fn checks_each_fault() {
             Checked(NAME_ID),
         ),
         (
+            "a base ID beside the NameID",
+            signed_edited(&[(
+                &name_id,
+                &format!("<saml:BaseID NameQualifier=\"urn:other\"/>{name_id}"),
+            )]),
+            Checked(NAME_ID),
+        ),
+        (
             "a NameID in another namespace",
             signed_edited(&[
                 (NAME_ID_OPEN, "<x:NameID xmlns:x=\"urn:example:x\">"),
@@ -2269,6 +2277,45 @@ fn codes_of_lib() -> std::collections::BTreeSet<&'static str> {
                     .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
         })
         .collect()
+}
+
+/// The name and the email come from the attributes that the settings name,
+/// and from no other.
+#[tokio::test]
+async fn reads_the_configured_attributes() {
+    let mode = build(
+        &settings_toml(
+            &[RSA_2048.good_certificate()],
+            "email_attribute = 'mail'\nname_attribute = 'displayName'",
+        ),
+        enterprise(),
+    )
+    .expect("the mode");
+    let clock = ManualClock::starting_at(instant());
+    let sign_in = SignInValue::new(SIGN_IN.to_owned());
+    let renamed = signed_edited(&[
+        ("Name=\"email\"", "Name=\"mail\""),
+        ("Name=\"name\"", "Name=\"displayName\""),
+    ]);
+    let cases = [
+        ("the attributes the settings name", renamed, ADA),
+        (
+            "the default attributes only",
+            form(signed_response()),
+            Person {
+                name: None,
+                email: None,
+                ..ADA
+            },
+        ),
+    ];
+    for (case, body, person) in cases {
+        assert_proven(
+            mode.check(&request(&body), &sign_in, &clock).await,
+            person,
+            case,
+        );
+    }
 }
 
 /// Coral's clock may be up to 60 seconds outside each bound of the
