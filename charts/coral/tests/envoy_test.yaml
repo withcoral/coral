@@ -122,6 +122,22 @@ tests:
           path: data["envoy.yaml"]
           pattern: "response_flags: \"%RESPONSE_FLAGS%\""
 
+  # A coral pod that has gone still has an address until Envoy reads DNS
+  # again. A call to it must fail fast and retry elsewhere, every one of a
+  # page's calls at once (#3631).
+  - it: retries a call to a gone coral pod fast, on another pod
+    template: templates/envoy.yaml
+    asserts:
+      - matchRegex:
+          path: data["envoy.yaml"]
+          pattern: "- name: coral\n(.*\n)*? *connect_timeout: 1s\n"
+      - matchRegex:
+          path: data["envoy.yaml"]
+          pattern: "max_requests: 100000\n *max_retries: 100000\n"
+      - matchRegex:
+          path: data["envoy.yaml"]
+          pattern: "num_retries: 2\n *retry_host_predicate:\n *- name: envoy.retry_host_predicates.previous_hosts\n"
+
   # The health listener is open to the cluster: a flood of connections must
   # not take Envoy past its memory limit.
   - it: caps the connections Envoy accepts

@@ -353,10 +353,17 @@ static_resources:
                             cluster: coral
                             timeout: 0s
                             # Only failures before coral sees the request, so
-                            # a retry never runs a call twice.
+                            # a retry never runs a call twice. A retry goes to
+                            # another coral pod: the one that failed may have
+                            # gone.
                             retry_policy:
                               retry_on: connect-failure,refused-stream,reset-before-request
                               num_retries: 2
+                              retry_host_predicate:
+                                - name: envoy.retry_host_predicates.previous_hosts
+                                  typed_config:
+                                    "@type": type.googleapis.com/envoy.extensions.retry.host.previous_hosts.v3.PreviousHostsPredicate
+                              host_selection_retry_max_attempts: 3
                 http_filters:
                   - name: envoy.filters.http.router
                     typed_config:
@@ -413,14 +420,21 @@ static_resources:
           dns_lookup_family: V4_PREFERRED
           # How soon a new coral pod takes requests, and a gone one stops.
           dns_refresh_rate: 5s
+      # A coral pod answers a connect within milliseconds. One that has gone
+      # keeps its address until the next DNS read, and a connect to it gets
+      # no answer: Envoy's default of 5 s would hold every call to it.
+      connect_timeout: 1s
       lb_policy: ROUND_ROBIN
       # Every open stream counts, and each browser tab holds one: Envoy's
-      # default of 1,024 would refuse requests long before coral is busy.
+      # default of 1,024 would refuse requests long before coral is busy. Its
+      # default of 3 retries at once fails the rest of a page's calls to a
+      # gone coral pod; the route bounds each call's retries itself.
       circuit_breakers:
         thresholds:
           - max_connections: 100000
             max_pending_requests: 100000
             max_requests: 100000
+            max_retries: 100000
       typed_extension_protocol_options:
         envoy.extensions.upstreams.http.v3.HttpProtocolOptions:
           "@type": type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions
