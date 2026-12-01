@@ -1,5 +1,6 @@
 # Every hook and both CA bundles on, Run Executor autoscaling and network
-# policy on, and Usage Reports off. CI renders and validates the chart with it.
+# policy on, telemetry on, and Usage Reports off. CI renders and validates the
+# chart with it.
 host: coral.example.com
 config:
   auth:
@@ -8,6 +9,14 @@ config:
       client_id: coral
 usageReports:
   enabled: false
+otel:
+  endpoint: http://otel-collector.observability:4318
+  headersSecret:
+    secretName: otel-collector-auth
+    key: OTEL_EXPORTER_OTLP_HEADERS
+  samplingRatio: 0.2
+  resourceAttributes:
+    deployment.environment.name: production
 database:
   tls:
     caBundle:

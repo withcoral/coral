@@ -466,7 +466,7 @@ runExecutors:
 
 #### Telemetry
 
-The policy blocks the Run Executors' telemetry. Each Run Executor sends it straight to your Collector, not through `coral`. If you send telemetry to a Collector, allow it in `extraEgress`, or the Run Executors' telemetry is lost with no error. Select the Collector's pods and port, not its Service's address: most network plugins check the policy after they resolve the Service. Coral sends telemetry over OTLP over HTTP, on port 4318 by default.
+The policy blocks the Run Executors' telemetry. Each Run Executor sends it straight to your Collector, not through `coral`. If you set `otel.endpoint`, allow your Collector in `extraEgress`, or the Run Executors' telemetry is lost with no error. Select the Collector's pods and port, not its Service's address: most network plugins check the policy after they resolve the Service. Coral sends telemetry over OTLP over HTTP, on port 4318 by default.
 
 ```yaml
 runExecutors:
@@ -580,6 +580,97 @@ Read [Upgrade Coral](/getting-started/self-host#upgrade-coral) first, and the re
 
 A change to your values rolls the pods when you run `helm upgrade`. To pick up a changed Secret, see [Rotate a secret](#rotate-a-secret).
 
+## Observability
+
+### Send telemetry to your Collector
+
+Coral sends traces, metrics and logs to an [OpenTelemetry Collector](https://opentelemetry.io/docs/collector/) that you run. Telemetry is off until you set an endpoint, and goes only to that endpoint. Set the `otel` values once, and the chart configures every component:
+
+```yaml
+otel:
+  endpoint: http://otel-collector.observability:4318
+  samplingRatio: 0.2
+  resourceAttributes:
+    deployment.environment.name: production
+```
+
+- `endpoint` is the base URL of your Collector's OTLP/HTTP receiver. Each component sends to `/v1/traces`, `/v1/metrics` and `/v1/logs` under it. The components support only OTLP over HTTP, not gRPC.
+- `samplingRatio` is the share of traces that `coral` and `coral-web` start and export, from 0 to 1. The default is 1. A trace that a caller starts follows the caller's choice. Coral never samples metrics.
+- `resourceAttributes` adds attributes to everything that each component sends. Keys and values cannot contain `,`, `=` or `%`.
+- Each component names itself in `service.name`: `coral`, `coral-web` and `coral-run-executor`. You cannot change these names.
+
+If your Collector needs headers, such as a token, add them to a Secret as `name=value,name=value`. Percent-encode any space or comma in a value, such as `authorization=Bearer%20<token>`. Then set `otel.headersSecret`:
+
+```yaml
+otel:
+  headersSecret:
+    secretName: otel-collector-auth
+    key: OTEL_EXPORTER_OTLP_HEADERS
+```
+
+An empty `secretName` means the release's Secret. Run Executors never send these headers, because their pods hold no secret but their token. If your Collector refuses telemetry without them, run a Collector in the cluster that accepts it without headers, and point `otel.endpoint` at that Collector.
+
+To set other `[otel]` keys, such as `trace_filter` or `log_filter`, use `config.otel`. See [`[otel]`](/reference/configuration#otel). The chart sets `endpoint`, `headers`, `service_name` and `trace_sample_ratio`, and refuses them in `config`.
+
+If you turn on the Run Executors' egress NetworkPolicy, allow your Collector in it. See [Telemetry](#telemetry).
+
+### Expose metrics to Prometheus
+
+Prometheus can scrape Coral's metrics from your Collector. This Collector config uses the `prometheus` exporter, which is in the [contrib distribution](https://github.com/open-telemetry/opentelemetry-collector-releases/tree/main/distributions/otelcol-contrib), `otel/opentelemetry-collector-contrib`:
+
+```yaml
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+processors:
+  batch: {}
+exporters:
+  prometheus:
+    endpoint: 0.0.0.0:8889
+service:
+  pipelines:
+    metrics:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [prometheus]
+```
+
+Prometheus then scrapes port 8889 of the Collector. Each series has a `job` label with the component's `service.name`, and an `instance` label with the pod's `service.instance.id`. The exporter replaces dots with underscores and adds the unit. For example, `coral.request.duration` becomes `coral_request_duration_seconds`, and a counter such as `coral.run.ended` becomes `coral_run_ended_total`.
+
+### Signals to watch
+
+Use these signals to build your dashboards and alerts. The thresholds are starting points. Tune them to your load.
+
+| Signal                                                      | What it shows                                                                                             | Starting threshold                                 |
+| ----------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
+| `coral.request.duration`, by `interface` and `outcome`      | Requests to `coral` over MCP, gRPC and sign-in. `outcome` is `ok`, `client_error` or `server_error`.      | `server_error` above 1% of requests for 10 minutes |
+| `coral.run.waiting.age`                                     | How long the oldest run waited for a Run Executor. Take the highest value across `coral` pods.            | Above 30 seconds for 5 minutes                     |
+| `coral.run_executor.room.free`, summed across Run Executors | How many more runs the Run Executors can take now.                                                        | 0 for 10 minutes                                   |
+| `coral.run_executor.linked`, summed across `coral` pods     | Run Executors connected to Coral.                                                                         | Below `runExecutors.replicas` for 5 minutes        |
+| `coral.run.ended`, by `run.status`                          | Runs that ended. `interrupted` means a started run was lost, such as when its Run Executor stopped.       | Any `interrupted`                                  |
+| `coral.persistence.acquisition.waiters`                     | Requests that wait for a database connection. Each `coral` pod has 11.                                    | Above 0 for 5 minutes                              |
+| `coral.persistence.transaction.failures`                    | Database transactions that failed to start or commit.                                                     | Above 0 for 5 minutes                              |
+| `coral.search.index.first_visibility.age`                   | How long the oldest new catalog has waited to become searchable.                                          | Above 15 minutes                                   |
+| `coral.telemetry.dropped`, by `drop.reason`                 | Telemetry that Coral could not send, such as when your Collector is down.                                 | Above 0 for 10 minutes                             |
+| Container restarts and `OOMKilled`, from Kubernetes         | Pods that crash or run out of memory. For Run Executors, see [Run Executor memory](#run-executor-memory). | Any                                                |
+
+### Probes
+
+The chart always sets these probes. To change their timings, set `periodSeconds`, `timeoutSeconds` and `failureThreshold` under `coral.probes`, `web.probes` or `runExecutors.probes`.
+
+| Component     | Probe     | Check                                                                                                                                   |
+| ------------- | --------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `coral`       | Startup   | gRPC health on port 14555. `coral` listens only after it updates the database, so the chart allows 15 minutes. See [Upgrade](#upgrade). |
+| `coral`       | Readiness | gRPC health of the `coral.readiness` service, on port 14555                                                                             |
+| `coral`       | Liveness  | gRPC health on port 14555                                                                                                               |
+| `coral-web`   | Readiness | `GET /readyz`. It fails while `coral-web` cannot reach a ready `coral`.                                                                 |
+| `coral-web`   | Liveness  | `GET /healthz`                                                                                                                          |
+| Envoy sidecar | Startup   | `GET /ready` on port 14560                                                                                                              |
+| Run Executors | Readiness | gRPC health of the `coral.readiness` service, on port 14558                                                                             |
+| Run Executors | Liveness  | gRPC health on port 14558                                                                                                               |
+
 ## Air-gapped and restricted egress
 
 You can run Coral in a cluster that cannot reach the internet. Pull the images from your own registry. Then allow only the destinations in [What needs outside access](#what-needs-outside-access) that you use.
@@ -639,7 +730,7 @@ You can run Coral in a cluster that cannot reach the internet. Pull the images f
 | An MCP client's client ID URL                                | `coral`                | When an MCP client that names itself by a URL signs in. Coral reads the client's metadata document from that URL.    |
 | Your [secret stores](/reference/configuration#secret_stores) | `coral`                | When a provider reads a credential from a store                                                                       |
 | AWS STS, and the pod's AWS credential address                | `coral`                | When `coral` uses AWS, such as for AWS Secrets Manager, with EKS Pod Identity or IRSA                                 |
-| Your OpenTelemetry Collector                                 | Every component        | Only if you send telemetry to it. Telemetry is off by default.                                                        |
+| Your OpenTelemetry Collector                                 | Every component        | Only if you set `otel.endpoint`. Telemetry is off by default.                                                         |
 | `telemetry.withcoral.com`, port 443                          | `coral`                | Once a day, for [usage reports](/reference/configuration#usage-data). Set `usageReports.enabled: false` to stop them. |
 | `api.github.com`, port 443                                   | `coral`                | Only if you set `updates.check: true` under `config`. The check is off by default.                                    |
 

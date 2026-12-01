@@ -235,6 +235,41 @@
         }
       }
     },
+    "otel": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "endpoint",
+        "headersSecret",
+        "samplingRatio",
+        "resourceAttributes"
+      ],
+      "properties": {
+        "endpoint": {
+          "type": "string",
+          "pattern": "^(|https?://[^\\s]+)$"
+        },
+        "headersSecret": {
+          "$ref": "#/definitions/secret"
+        },
+        "samplingRatio": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "resourceAttributes": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[^,=%\\s]+$"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^[^,=%]*$",
+            "maxLength": 255
+          }
+        }
+      }
+    },
     "config": {
       "type": "object",
       "description": "Coral's config.toml, merged on top of the chart's settings.",
