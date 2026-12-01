@@ -56,8 +56,13 @@ async fn hello_carries_the_token_and_a_move_reopens_on_a_fresh_connection() {
         fixed: None,
     };
     assert_eq!(
-        (hello.protocol_level, hello.free, hello.limits),
-        (2, 8, Some(limits))
+        (
+            hello.protocol_level,
+            hello.free,
+            hello.limits,
+            hello.retiring
+        ),
+        (3, 8, Some(limits), false)
     );
     let mut previous = None;
     // Three moves, then the fourth stream Coral holds.
@@ -293,6 +298,60 @@ async fn a_retiring_run_executor_reports_no_room_and_exits_after_its_last_run() 
         None,
         "no more room is reported, and the stream closes after the last Run"
     );
+}
+
+/// Catches: a retiring Run Executor that Coral still sends compiles while
+/// it waits for its Runs, so that steady compiles hold off its exit.
+#[tokio::test]
+async fn a_retiring_run_executor_takes_no_compile_while_its_run_finishes() {
+    let mut coral = ScriptedCoral::start([Answer::Welcome(PROTOCOL_LEVEL)]).await;
+    let (retire, task) = spawn_run_executor(&coral, 8, RunLimits::default(), None);
+    let mut call = coral.next_call().await;
+    coral.take("run-1", "claim-1");
+    let run = coral.next_run().await;
+
+    drop(retire);
+    assert_eq!(call.rooms.recv().await, Some(0), "retiring reports zero");
+    let compiled = call
+        .compiler
+        .compile(
+            TEST_COMPILATION_TIMEOUT,
+            "return 1;",
+            &[],
+            &BuiltinTools::default(),
+            None,
+        )
+        .await;
+    assert!(
+        matches!(
+            compiled,
+            Err(CompileError::Unavailable(crate::Unavailable::Busy))
+        ),
+        "Coral sends the retiring Run Executor no compile: {compiled:?}"
+    );
+    run.send(ended()).await;
+    retired(task).await;
+}
+
+/// Catches: a retiring Run Executor that redials for its Run and says hello
+/// as one that takes compiles.
+#[tokio::test]
+async fn a_retiring_run_executor_says_so_when_it_redials() {
+    let mut coral = ScriptedCoral::start([
+        Answer::Welcome(PROTOCOL_LEVEL),
+        Answer::Welcome(PROTOCOL_LEVEL),
+    ])
+    .await;
+    let (retire, _task) = spawn_run_executor(&coral, 8, RunLimits::default(), None);
+    let mut call = coral.next_call().await;
+    coral.take("run-1", "claim-1");
+    let _run = coral.next_run().await;
+    drop(retire);
+    assert_eq!(call.rooms.recv().await, Some(0), "retiring reports zero");
+
+    coral.release();
+    let hello = coral.next_call().await.hello.unwrap();
+    assert_eq!((hello.free, hello.retiring), (0, true));
 }
 
 /// Catches: a Run Executor that holds nothing and keeps its stream, or

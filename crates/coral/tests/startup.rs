@@ -899,6 +899,7 @@ fn the_listeners_protocol_level_refusal_reaches_the_collector() {
             protocol_level: coral_run_executor::PROTOCOL_LEVEL + 2,
             free: 1,
             limits: None,
+            retiring: false,
         })),
     };
     let refused = block_on(async {

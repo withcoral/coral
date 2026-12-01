@@ -9,8 +9,9 @@ use tokio::time::{Instant, sleep};
 
 use super::{LocalChild, LocalRunExecutors, ProcessStarter};
 use crate::link::Token;
+use crate::pull::tests::room;
 use crate::pull::{Credentials, PullStreams, StreamId};
-use crate::wire::v1::{PullRequest, Room, TakenRun, pull_request};
+use crate::wire::v1::{PullRequest, TakenRun, pull_request};
 
 const LIMIT: usize = 4;
 const MAX_RUNS_HELD: u32 = 8;
@@ -159,7 +160,7 @@ impl Harness {
         self.credentials
             .said_hello(admitted.1, &Self::run_executor_id(index));
         self.streams
-            .insert(Self::run_executor_id(index), admitted, free, outbound)
+            .insert(Self::run_executor_id(index), admitted, room(free), outbound)
     }
 
     fn run_executor_id(index: usize) -> String {
@@ -242,7 +243,7 @@ async fn a_child_idle_for_five_minutes_retires_and_its_verifier_is_forgotten() {
 
     // One Run ends; the one it took first still keeps it.
     let report = |free| PullRequest {
-        message: Some(pull_request::Message::Room(Room { free })),
+        message: Some(pull_request::Message::Room(room(free))),
     };
     harness
         .streams

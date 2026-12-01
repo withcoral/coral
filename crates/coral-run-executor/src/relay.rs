@@ -290,7 +290,7 @@ impl CompileRelay {
                 // rather than hand each unit to the next place.
                 places.leave();
             }
-            if !streams.has_open_stream() {
+            if !streams.has_stream_for_compiles() {
                 places.leave();
             } else if !streams.has_compile_room()
                 && let Some(rows) = self.rows_waiting().await

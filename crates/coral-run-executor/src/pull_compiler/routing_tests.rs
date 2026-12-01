@@ -10,9 +10,9 @@ use tokio::task::JoinHandle;
 
 use super::{COMPILE_WAIT, PullStreamCompiler, ROOM_WAIT_RESERVE};
 use crate::local::tests::FakeStarter;
-use crate::pull::tests::{Sent, busy_stream, compiled, dialed_stream as open, in_line, up};
+use crate::pull::tests::{Sent, busy_stream, compiled, dialed_stream as open, in_line, room, up};
 use crate::pull::{COMPILE_ROOM, Credentials};
-use crate::wire::v1::{PullRequest, PullResponse, Room, pull_request, pull_response};
+use crate::wire::v1::{PullRequest, PullResponse, pull_request, pull_response};
 use crate::{CompileError, CompilerClient, LocalRunExecutors, PullStreams, StreamId, Unavailable};
 
 /// Answers the next `Compile` sent on `stream`, as a Run Executor does,
@@ -29,7 +29,7 @@ async fn answer(streams: &PullStreams, stream: StreamId, sent: &mut Sent, free: 
         .unwrap();
     if let Some(free) = free {
         let room = PullRequest {
-            message: Some(pull_request::Message::Room(Room { free })),
+            message: Some(pull_request::Message::Room(room(free))),
         };
         streams.receive(stream, room).unwrap();
     }
@@ -294,7 +294,12 @@ async fn a_call_with_no_room_starts_a_local_child_that_serves_it() {
     };
     let (outbound, mut sent) = mpsc::unbounded_channel();
     let admitted = credentials.admit(Some(&bearer)).expect("the child's token");
-    let child = streams.insert(uuid::Uuid::new_v4().to_string(), admitted, 1, outbound);
+    let child = streams.insert(
+        uuid::Uuid::new_v4().to_string(),
+        admitted,
+        room(1),
+        outbound,
+    );
     let calling = compiling(waiting.await.unwrap());
     answer(&streams, child, &mut sent, Some(1)).await;
     assert_eq!(calling.await.unwrap().as_deref(), Ok("42"));

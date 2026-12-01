@@ -48,7 +48,7 @@ type Outbound = mpsc::Sender<PullRequest>;
 
 /// The level of the link's messages and the Program Runtime Surface. A
 /// release that changes either raises it by exactly one.
-pub const PROTOCOL_LEVEL: u32 = 2;
+pub const PROTOCOL_LEVEL: u32 = 3;
 /// The largest message either side of the link sends or accepts: the Run
 /// Executor's client and Coral's listener, [`crate::LinkServer`], both set
 /// it. It holds a compile's TypeScript, at most 512 KiB in all, and a
@@ -156,12 +156,17 @@ pub async fn run(
         link.runs.order_to_retire();
         pending::<std::convert::Infallible>().await
     };
-    tokio::select! {
+    let ended = tokio::select! {
         held = link.hold() => held,
         result = health => result.map_err(RunError::Health),
         never = retire => match never {},
         never = link.retired_room() => match never {},
+    };
+    // `hold` can end on the retire before `retired_room` reads it.
+    if link.runs.holding.borrow().retiring {
+        link.room.retired();
     }
+    ended
 }
 
 /// Coral's one address: `http://` only for now.
@@ -415,6 +420,7 @@ impl Link {
                 max_run_duration_seconds: MAX_RUN_DURATION_SECONDS,
                 fixed: None,
             }),
+            retiring: false,
         };
         let kind = if config.local_child {
             Kind::Local
@@ -451,11 +457,19 @@ impl Link {
         self.hello.free.saturating_sub(holding.held)
     }
 
-    /// Reports `free` room to Coral, and puts it on the room gauges once
-    /// it is sent.
+    /// Whether the Run Executor retires: it takes no Run and no compile.
+    fn is_retiring(&self) -> bool {
+        self.runs.holding.borrow().retiring
+    }
+
+    /// Reports `free` room to Coral, and whether it retires, and puts the
+    /// room on the room gauges once it is sent.
     async fn report(&self, outbound: &Outbound, free: u32) -> Result<(), End> {
         let room = PullRequest {
-            message: Some(pull_request::Message::Room(Room { free })),
+            message: Some(pull_request::Message::Room(Room {
+                free,
+                retiring: self.is_retiring(),
+            })),
         };
         outbound.send(room).await.map_err(|_closed| End::Failed)?;
         self.room.reported(free);
@@ -570,6 +584,7 @@ impl Link {
         let hello = PullRequest {
             message: Some(pull_request::Message::Hello(Hello {
                 free,
+                retiring: self.is_retiring(),
                 ..self.hello.clone()
             })),
         };
