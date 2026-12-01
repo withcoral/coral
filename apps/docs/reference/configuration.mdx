@@ -651,7 +651,7 @@ The image's Docker health check asks Coral's gRPC listener whether Coral is read
 
 ## Run executors
 
-Run executors run programs. By default, Coral starts its own. To run them apart from Coral, for example in their own containers, set `local_run_executors = false` under [`[runtime]`](#runtime). Then start each run executor with `coral run-executor`. It connects to Coral's [`[listeners.run_executor]`](#listenersrun_executor).
+Run executors run programs. By default, Coral starts its own. To run them apart from Coral, for example in their own containers, set `local_run_executors = false` under [`[runtime]`](#runtime). Then start each run executor with `coral run-executor`. It connects to Coral's [`[listeners.run_executor]`](#listeners-run_executor).
 
 Each flag below also reads an environment variable. A run executor does not start when a value is not valid. Coral passes `--token-stdin` to the run executors that it starts itself. Do not use it.
 

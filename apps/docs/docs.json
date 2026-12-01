@@ -152,6 +152,16 @@
       "source": "/guides/query-databases",
       "destination": "/guides/providers/databases",
       "permanent": true
+    },
+    {
+      "source": "/guides/database-providers",
+      "destination": "/guides/providers/databases",
+      "permanent": true
+    },
+    {
+      "source": "/reference/usage-data",
+      "destination": "/reference/configuration#usage-data",
+      "permanent": true
     }
   ],
   "errors": {
