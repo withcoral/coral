@@ -4,7 +4,8 @@
 # back must still read what this checkout sends and call what it served.
 # Runs `buf breaking` with the rules in each module's buf.yaml, for every
 # crate that has one. A module the release lacks is new, and has no peer to
-# break. Needs Buf on PATH (`make lint-proto` installs it).
+# break; a module this checkout lacks fails. Needs Buf on PATH
+# (`make lint-proto` installs it).
 #
 #   scripts/check-proto-compat.sh [release-tag]   # default: the newest release
 set -euo pipefail
@@ -20,10 +21,23 @@ if [ -z "$release" ]; then
   exit 1
 fi
 
+if ! git rev-parse --verify --quiet "$release^{commit}" >/dev/null; then
+  echo "check-proto-compat: $release names no commit; fetch the tags or name a release" >&2
+  exit 1
+fi
+
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
 failed=()
+# A module the release has and this checkout lacks removes every method an
+# older peer calls on it.
+for module in $(git ls-tree --name-only "$release" crates/); do
+  if git cat-file -e "$release:$module/buf.yaml" 2>/dev/null && [ ! -f "$module/buf.yaml" ]; then
+    failed+=("$module, which this checkout removes")
+  fi
+done
+
 for config in crates/*/buf.yaml; do
   module="$(dirname "$config")"
   if ! git cat-file -e "$release:$config" 2>/dev/null; then

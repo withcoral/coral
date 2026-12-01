@@ -38,15 +38,24 @@ git -C "$repo" tag v9.9.9
 failures=0
 
 in_repo() { (cd "$repo" && "$@"); }
-# edit FILE PERL: rewrites FILE in the throwaway repository.
-edit() { in_repo perl -0pi -e "$2" "$1"; }
+# edit FILE PERL: rewrites FILE in the throwaway repository, and stops the
+# test when PERL changes nothing, so a case cannot pass vacuously.
+edit() {
+  local before
+  before="$(in_repo cat "$1")"
+  in_repo perl -0pi -e "$2" "$1"
+  if [[ "$(in_repo cat "$1")" == "$before" ]]; then
+    echo "edit: no change to $1" >&2
+    exit 1
+  fi
+}
 
-# expect NAME TEXT: the checker fails and prints TEXT. An empty TEXT expects
-# a clean pass.
+# expect NAME TEXT [RELEASE]: the checker, given RELEASE when set, fails and
+# prints TEXT. An empty TEXT expects a clean pass.
 expect() {
   local name="$1" text="$2" out status
   set +e
-  out="$(cd "$repo" && bash "$checker" 2>&1)"
+  out="$(cd "$repo" && bash "$checker" ${3:+"$3"} 2>&1)"
   status=$?
   set -e
   if [[ -z "$text" && $status -eq 0 ]] || [[ -n "$text" && $status -ne 0 && "$out" == *"$text"* ]]; then
@@ -61,6 +70,8 @@ expect() {
 }
 
 expect 'nothing changed' ''
+
+expect 'a release that names no commit' 'v9.9.8 names no commit' v9.9.8
 
 edit "$workspace_proto" 's/^(  string display_name = 2;\n)/$1  \/\/ A field the test adds.\n  uint32 test_only = 9999;\n/m'
 expect 'a new field' ''
@@ -89,6 +100,9 @@ expect 'a service removed' 'PACKAGE_SERVICE_NO_DELETE'
 
 edit "$link_proto" 's/^  uint32 free = 1;\n//m'
 expect 'a link field removed without its number reserved' "$link"
+
+in_repo rm -rf "$link"
+expect 'a module removed' "$link, which this checkout removes"
 
 in_repo git rm --quiet -r "$link"
 commit 'no link'

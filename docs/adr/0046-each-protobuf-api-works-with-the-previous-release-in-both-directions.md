@@ -12,7 +12,8 @@ private management interface that Reef calls and the Run Executor link, works wi
 **The wire.** A change never deletes a method or a service, never changes the wire type of a field, and reserves the
 number of a field or an enum value it removes. CI compares each module with the newest release and fails on any of
 these ([#3433](https://github.com/withcoral/coral/issues/3433)). A field or an enum value may change its name, since
-Reef speaks binary gRPC and that name is not on the wire; a method, a service or a package may not.
+Reef speaks binary gRPC and that name is not on the wire. A method or a service may not change its name or its
+package, since both are in its gRPC path.
 
 **The meaning.** Buf cannot see what a peer relies on, so each change also follows these rules:
 

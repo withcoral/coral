@@ -56,7 +56,8 @@
   ([ADR 0046](docs/adr/0046-each-protobuf-api-works-with-the-previous-release-in-both-directions.md)).
   A method or field that Reef or a Coral Instance relies on ships one release
   before it relies on it, unless the side that relies on it works without it.
-  `scripts/check-proto-compat.sh` checks only the wire.
+  `scripts/check-proto-compat.sh` checks the wire and keeps every method and
+  service; it cannot see what a peer relies on.
 - Read process environment only at process bootstrap. Pass explicit values to
   domain code. The `env` Secret Store is the one exception: bootstrap hands it
   a reader, and it reads only under its guarded prefix (ADR 0036).
