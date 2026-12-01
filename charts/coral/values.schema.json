@@ -543,6 +543,7 @@
         "autoscaling",
         "maxRunsHeld",
         "terminationGracePeriodSeconds",
+        "networkPolicy",
         "token",
         "previousToken",
         "resources",
@@ -593,6 +594,61 @@
         "terminationGracePeriodSeconds": {
           "type": "integer",
           "minimum": 0
+        },
+        "networkPolicy": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "enabled",
+            "dns",
+            "extraEgress"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "dns": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "namespaceSelector",
+                "podSelector"
+              ],
+              "properties": {
+                "namespaceSelector": {
+                  "$ref": "#/definitions/labelSelector"
+                },
+                "podSelector": {
+                  "$ref": "#/definitions/labelSelector"
+                }
+              }
+            },
+            "extraEgress": {
+              "type": "array",
+              "description": "NetworkPolicy egress rules, added after the chart's own. Each rule needs a non-empty to or ports list, since an empty rule allows all egress.",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "minProperties": 1,
+                "properties": {
+                  "to": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "object"
+                    }
+                  },
+                  "ports": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "object"
+                    }
+                  }
+                }
+              }
+            }
+          }
         },
         "token": {
           "$ref": "#/definitions/secret"
@@ -868,6 +924,50 @@
         ]
       },
       "description": "Replaces the chart's soft spread across nodes and zones; [] turns it off. Strings may use {{ .Release.Name }}."
+    },
+    "labelSelector": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "A Kubernetes label selector.",
+      "properties": {
+        "matchLabels": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "matchExpressions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "key",
+              "operator"
+            ],
+            "properties": {
+              "key": {
+                "type": "string",
+                "minLength": 1
+              },
+              "operator": {
+                "enum": [
+                  "In",
+                  "NotIn",
+                  "Exists",
+                  "DoesNotExist"
+                ]
+              },
+              "values": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   }
 }

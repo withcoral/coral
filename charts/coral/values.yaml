@@ -299,6 +299,22 @@ runExecutors:
   # no annotation hook, since an annotation can make a webhook inject a secret
   # or a volume.
   extraEnv: []
+  # An egress NetworkPolicy for the pods. Off by default. When on, a pod
+  # reaches only coral's Run Executor port, DNS and extraEgress. DNS stays a
+  # path out. Needs a network plugin that enforces NetworkPolicy.
+  networkPolicy:
+    enabled: false
+    # Where your cluster's DNS pods run, as Kubernetes label selectors. Empty
+    # means the default: namespace kube-system, pods labeled k8s-app: kube-dns.
+    # If you set a selector, it replaces the default. NodeLocal DNSCache needs
+    # ipBlock rules in extraEgress instead: see the Kubernetes guide.
+    dns:
+      namespaceSelector: {}
+      podSelector: {}
+    # More egress rules, as Kubernetes writes them. If you send the Run
+    # Executors' telemetry to a Collector, allow it here: the policy blocks it
+    # otherwise, and the telemetry is lost with no error.
+    extraEgress: []
   # Required. At least 32 characters. Coral and every Run Executor read it.
   token:
     secretName: ""

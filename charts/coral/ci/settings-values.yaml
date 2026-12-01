@@ -1,5 +1,5 @@
-# Every hook and both CA bundles on, Run Executor autoscaling on, and Usage
-# Reports off. CI renders and validates the chart with it.
+# Every hook and both CA bundles on, Run Executor autoscaling and network
+# policy on, and Usage Reports off. CI renders and validates the chart with it.
 host: coral.example.com
 config:
   auth:
@@ -69,3 +69,13 @@ runExecutors:
   extraEnv:
     - name: TZ
       value: UTC
+  networkPolicy:
+    enabled: true
+    extraEgress:
+      - to:
+          - namespaceSelector:
+              matchLabels:
+                kubernetes.io/metadata.name: observability
+        ports:
+          - protocol: TCP
+            port: 4318
