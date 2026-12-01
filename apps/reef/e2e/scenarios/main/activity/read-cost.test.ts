@@ -76,7 +76,12 @@ test('The waterfall of a Task of many Runs reads every Run in bounded reads', as
       expect(response?.status()).toBe(200)
       await page.getByText(/^Loading records… \d/).waitFor({ state: 'detached', timeout: 40_000 })
       // The time breakdown states a value only once the trace holds every record.
-      await page.getByText('Agent model', { exact: true }).waitFor({ timeout: 40_000 })
+      await expect
+        .poll(
+          () => page.getByRole('group', { name: 'Time breakdown chart' }).getAttribute('aria-busy'),
+          { timeout: 40_000 },
+        )
+        .toBeNull()
       reading = Date.now() - opened
       // The waterfall virtualizes long histories: prove each Run gets a row by collecting
       // names across overlapping viewports, not by requiring every row to stay mounted.

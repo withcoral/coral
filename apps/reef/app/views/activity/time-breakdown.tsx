@@ -1,10 +1,12 @@
 import { useMemo, useState } from 'react'
 import { traceChildren, type ActivityTraceStore } from '@/lib/activity-trace'
 import { Typography } from '@/wax/components'
-import { Meter } from '@/wax/components/charts/meter'
-import { Skeleton, SkeletonText } from '@/wax/components/skeleton'
+import { Donut } from '@/wax/components/charts/donut/donut'
+import { Icon } from '@/wax/components/icon'
+import { SkeletonText } from '@/wax/components/skeleton'
 import { InfoTip } from '@/wax/components/tooltip'
 import { visuallyHidden } from '@/wax/components/visually-hidden.css'
+import { theme } from '@/wax/theme/theme.css'
 import { preciseDuration } from './duration'
 import { share } from './summary/format'
 import { isOngoing } from './trace'
@@ -12,82 +14,88 @@ import { timeSummary, type TimeSummary } from './trace-summary'
 import type { ActivityRow } from './types'
 import * as styles from './time-breakdown.css'
 
-const timeParts = [
-  ['calls', 'Tool calls', 'From the dispatch of each provider call to its end.'],
-  ['waiting', 'Waiting', 'A call waits before dispatch, such as for an approval.'],
-  [
-    'programs',
-    'Programs',
-    'A program or the code of a tool runs with no provider call in progress.',
-  ],
-  ['discovery', 'Search and describe', 'A task tool call that is not a run.'],
-  [
-    'agentModel',
-    'Agent model',
-    'The time that no recorded activity covers. It is not a direct measurement of the model.',
-  ],
-] as const
-
-/** What the Agent model part can and cannot say, from the info control beside its name. */
-const agentModelLimits =
-  'This is time with no recorded activity. It is not a direct measurement of the model. It can include client work, network delay or idle time.'
-type TimePart = (typeof timeParts)[number]
-
-/**
- * The parts that show. A search or describe outside a Run is rare, so its part shows only
- * for a Task that has one. The Task's own records say so before the rest loads.
- */
-const shownParts = (taskTools: boolean) =>
-  timeParts.filter(([key]) => key !== 'discovery' || taskTools)
-
-/**
- * One part: its name, its value, its share, and a bar of that share. Without a value, a
- * placeholder stands in each place, which no screen reader reads as a number.
- */
-function Part({
-  part: [key, label, meaning],
-  value,
-  total,
-}: {
-  part: TimePart
-  value?: number
-  total?: number
-}) {
+/** Presentation groups only: the summary already counts overlapping intervals once. */
+function TimeChart({ summary }: { summary: TimeSummary }) {
+  const ready = summary.state === 'ready' ? summary : undefined
+  const parts = [
+    {
+      label: 'Programs',
+      // The Run kind uses this same Wax icon in record.tsx.
+      icon: 'Play',
+      color: theme.chart.red.fill,
+      time: ready && ready.programs + ready.discovery,
+      explanation:
+        'Programs, tool code, search and describe with no provider call or pre-dispatch wait in progress.',
+    },
+    {
+      label: 'Provider calls',
+      icon: 'Server',
+      color: theme.chart.green.fill,
+      time: ready?.calls,
+      explanation:
+        'From the dispatch of each provider call to its end. Overlapping calls count once.',
+    },
+    {
+      label: 'Outside Coral',
+      icon: 'Clock',
+      color: theme.chart.neutral.fill,
+      time: ready && ready.waiting + ready.agentModel,
+      explanation:
+        'Time waiting before calls start, or with no recorded Coral activity. This can include approvals, agent or client work, network delays, or idle time.',
+    },
+  ] as const
   return (
-    <li className={styles.part}>
-      {key === 'agentModel' ? (
-        // Its limits open from a button that Tab, a click or a touch reaches.
-        <span className={styles.label}>
-          <Typography.BodySmall>{label}</Typography.BodySmall>
-          <InfoTip ariaLabel="About Agent model">{agentModelLimits}</InfoTip>
-        </span>
-      ) : (
-        <Typography.BodySmall>{label}</Typography.BodySmall>
-      )}
-      {value === undefined || total === undefined ? (
-        <>
-          <span className={styles.pendingNumber} aria-hidden>
-            <SkeletonText variant="bodySmall" width="48px" />
+    <div
+      className={styles.chart}
+      role="group"
+      aria-label="Time breakdown chart"
+      aria-busy={!ready || undefined}
+    >
+      <Donut
+        total={ready?.total ?? 0}
+        loading={!ready}
+        parts={
+          ready
+            ? parts.map((part) => ({
+                label: part.label,
+                value: part.time ?? 0,
+                color: part.color,
+                badge: <Icon name={part.icon} size="14" />,
+                description: `${part.label} · ${preciseDuration(part.time ?? 0)} · ${share(part.time ?? 0, ready.total)}`,
+              }))
+            : []
+        }
+      >
+        {ready ? (
+          <Typography.BodySmallStrong>{preciseDuration(ready.total)}</Typography.BodySmallStrong>
+        ) : (
+          <span aria-hidden>
+            <SkeletonText variant="bodySmallStrong" width="42px" />
           </span>
-          <span className={styles.pendingNumber} aria-hidden>
-            <SkeletonText variant="bodySmall" width="28px" />
-          </span>
-          <Skeleton height={4} width="100%" borderRadius={4} />
-        </>
-      ) : (
-        <>
-          <Typography.CodeSmallInline variant="primary" className={styles.number}>
-            {preciseDuration(value)}
-          </Typography.CodeSmallInline>
-          <Typography.CodeSmallInline variant="tertiary" className={styles.number}>
-            {share(value, total)}
-          </Typography.CodeSmallInline>
-          <Meter value={value} max={total} size="small" />
-        </>
-      )}
-      {/* What the part measures, for screen readers. No visible control shows it. */}
-      <span className={visuallyHidden}>{meaning}</span>
-    </li>
+        )}
+        <Typography.BodySmall variant="secondary">Total time</Typography.BodySmall>
+      </Donut>
+      <ul className={styles.parts} aria-label="Time by part" aria-busy={!ready || undefined}>
+        {parts.map(({ label, icon, color, time, explanation }) => (
+          <li className={styles.part} key={label}>
+            <span className={styles.icon} style={{ color }} aria-hidden>
+              <Icon name={icon} color="inherit" size="16" />
+            </span>
+            <span className={styles.label}>
+              <Typography.BodySmall>{label}</Typography.BodySmall>
+              <InfoTip ariaLabel={`About ${label}`}>{explanation}</InfoTip>
+            </span>
+            <span className={styles.number} aria-hidden={time === undefined || undefined}>
+              {time === undefined ? (
+                <SkeletonText variant="codeSmallInline" width="40px" />
+              ) : (
+                <Typography.CodeSmallInline>{preciseDuration(time)}</Typography.CodeSmallInline>
+              )}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
   )
 }
 
@@ -95,14 +103,14 @@ const ongoingNote = 'Work is in progress. These values change.'
 
 /**
  * What `count` records with no recorded end mean for the parts. Each counts up to its last
- * recorded activity. Only an ended Task's time goes on after that, and Agent model can then
+ * recorded activity. Only an ended Task's time goes on after that, and Outside Coral can then
  * hold it; under any other root the time measured stops there too.
  */
 const noEndNote = (count: number, endedTask: boolean) => {
   const one = count === 1
   const records = one ? '1 record has' : `${count} records have`
   return endedTask
-    ? `${records} no recorded end. Agent model can include time after ${one ? 'its' : 'their'} last recorded activity.`
+    ? `${records} no recorded end. Outside Coral can include time after ${one ? 'its' : 'their'} last recorded activity.`
     : `${records} no recorded end. ${one ? 'It counts' : 'They count'} up to ${one ? 'its' : 'their'} last recorded activity.`
 }
 
@@ -123,14 +131,13 @@ const HeldNote = ({ text }: { text: string }) => (
 export function TimeBreakdown({
   root,
   summary,
-  taskTools,
   rootRow,
   announced,
 }: {
   /** The root the breakdown is of. The places of its notes hold while it shows. */
   root: string
   summary: TimeSummary
-  /** Whether the root is a Task with a tool call of its own, outside its Runs. */
+  /** Kept for callers; search and describe now always share the Programs group. */
   taskTools: boolean
   /** The root's own record: whether it goes on, and whether it is a Task that ended. */
   rootRow?: ActivityRow
@@ -152,7 +159,7 @@ export function TimeBreakdown({
   }
   if (notes.root !== held.root || notes.ongoing !== held.ongoing || notes.noEnd !== held.noEnd)
     setHeld(notes)
-  const parts = shownParts(taskTools)
+
   if (summary.state === 'failed' || summary.state === 'unavailable')
     return (
       <div className={styles.content}>
@@ -165,19 +172,7 @@ export function TimeBreakdown({
     )
   return (
     <div className={styles.content}>
-      {summary.state === 'ready' ? (
-        <ul className={styles.parts} aria-label="Time by part">
-          {parts.map((part) => (
-            <Part key={part[0]} part={part} value={summary[part[0]]} total={summary.total} />
-          ))}
-        </ul>
-      ) : (
-        <ul className={styles.parts} aria-label="Time by part" aria-busy>
-          {parts.map((part) => (
-            <Part key={part[0]} part={part} />
-          ))}
-        </ul>
-      )}
+      <TimeChart summary={summary} />
       {summary.state === 'ready' && summary.ongoing ? (
         <Typography.BodySmall role="status">{ongoingNote}</Typography.BodySmall>
       ) : (

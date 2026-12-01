@@ -21,6 +21,11 @@ import {
 import { workspace } from './fixtures'
 import { instant, traceCall, traceEvent, traceRun, traceTask } from './trace-fixtures'
 import { programAt } from './side-panel-fixtures'
+import {
+  approvalStats,
+  freezeApprovalStatsClock,
+  type ApprovalStatsState,
+} from './approval-stats.story-support'
 import type { ActivityPage, ActivityRow, RunDetail } from './types'
 import type { ProviderMark } from './call-tool'
 
@@ -323,30 +328,45 @@ function Route() {
     </PageLayout>
   )
 }
-const Stub = createRoutesStub([
-  {
-    path: '/',
-    Component: Shell,
-    children: [
-      {
-        path: 'workspaces/finance/activity',
-        loader: ({ request }) => ({
-          ...load(request),
-          workspace: fixtureWorkspace,
-        }),
-        Component: Route,
-      },
-    ],
-  },
-])
+const activityStub = (loader: typeof load) =>
+  createRoutesStub([
+    {
+      path: '/',
+      Component: Shell,
+      children: [
+        {
+          path: 'workspaces/finance/activity',
+          loader: ({ request }) => ({
+            ...loader(request),
+            workspace: fixtureWorkspace,
+          }),
+          Component: Route,
+        },
+      ],
+    },
+  ])
+const Stub = activityStub(load)
+const approvalExamples = {
+  pending: approvalStats('pending'),
+  declined: approvalStats('declined'),
+  approved: approvalStats('approved'),
+}
+const approvalStubs = {
+  pending: activityStub(approvalExamples.pending.load),
+  declined: activityStub(approvalExamples.declined.load),
+  approved: activityStub(approvalExamples.approved.load),
+}
 function ActivityFullPage({
   initialEntry = '/workspaces/finance/activity',
+  approvalState,
 }: {
   initialEntry?: string
+  approvalState?: ApprovalStatsState
 }) {
+  const Routes = approvalState ? approvalStubs[approvalState] : Stub
   return (
     <div style={{ height: '100vh', display: 'flex', flexDirection: 'column' }}>
-      <Stub initialEntries={[initialEntry]} />
+      <Routes initialEntries={[initialEntry]} />
     </div>
   )
 }
@@ -381,6 +401,72 @@ const meta = {
 export default meta
 type Story = StoryObj<typeof meta>
 export const Representative: Story = {}
+/** The current Activity page, opened on the completed task for stats design review. */
+export const DonutStats: Story = {
+  args: {
+    initialEntry: `/workspaces/finance/activity?tree=1&record=${encodeURIComponent(completed.name)}&expand=${encodeURIComponent(completed.name)}`,
+  },
+}
+/** Current full-page review, with a fixed clock and the exact recorded approval selected. */
+function approvalStatsStory(state: ApprovalStatsState): Story {
+  const example = approvalExamples[state]
+  return {
+    beforeEach: freezeApprovalStatsClock,
+    args: { approvalState: state, initialEntry: example.initialEntry },
+    parameters: {
+      docs: {
+        description: {
+          story:
+            state === 'pending'
+              ? 'Pending at the fixed clock: 10s pre-dispatch wait, no provider dispatch.'
+              : state === 'declined'
+                ? 'Denied after an 8s pre-dispatch wait. The call never dispatches.'
+                : 'Approved after an 8s pre-dispatch wait, then a separately recorded 1.5s successful provider call.',
+        },
+      },
+    },
+    play: async ({ canvasElement }) => {
+      const canvas = within(canvasElement)
+      const chart = await canvas.findByRole('group', { name: 'Time breakdown chart' })
+      await waitFor(() => expect(chart).not.toHaveAttribute('aria-busy', 'true'))
+      const parts = within(chart).getByRole('list', { name: 'Time by part' })
+      const times =
+        state === 'pending'
+          ? ['1.00s', '0ms', '11.0s']
+          : state === 'declined'
+            ? ['2.00s', '0ms', '10.0s']
+            : ['1.50s', '1.50s', '9.00s']
+      for (const [index, label] of ['Programs', 'Provider calls', 'Outside Coral'].entries())
+        await expect(within(parts).getByText(label).closest('li')).toHaveTextContent(times[index]!)
+      await expect(within(chart).getByText('12.0s')).toBeVisible()
+      const review = await within(canvasElement.ownerDocument.body).findByRole('region', {
+        name: /^Review /,
+      })
+      await waitFor(() => expect(review).toBeVisible())
+      await expect(
+        within(review.querySelector('header')!).getByText(
+          state === 'pending'
+            ? 'Approval required'
+            : state === 'declined'
+              ? 'Declined'
+              : 'Approved',
+        ),
+      ).toBeVisible()
+      if (state !== 'pending') await expect(review).toHaveTextContent(example.request.comment!)
+      if (state === 'pending')
+        await expect(canvas.getByText('Work is in progress. These values change.')).toBeVisible()
+    },
+  }
+}
+export const ApprovalPending: Story = { ...approvalStatsStory('pending'), name: 'Approval pending' }
+export const ApprovalDeniedAfterWait: Story = {
+  ...approvalStatsStory('declined'),
+  name: 'Approval denied after 8s',
+}
+export const ApprovalApprovedAfterWait: Story = {
+  ...approvalStatsStory('approved'),
+  name: 'Approval approved after 8s',
+}
 export const VirtualizedTimelineChecks: Story = {
   args: {
     initialEntry: `/workspaces/finance/activity?tree=1&record=${encodeURIComponent(audit.name)}&expand=${encodeURIComponent(audit.name)}`,

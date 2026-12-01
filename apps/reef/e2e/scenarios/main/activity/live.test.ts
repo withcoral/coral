@@ -290,7 +290,13 @@ test('Activity automatically streams new rows and reads a long Task in full with
           await page.getByRole('link', { name: /^(Next|Previous|First) records$/ }).count(),
         ).toBe(0)
         // The time breakdown states a value only now, from the whole Task.
-        await page.getByText('Agent model', { exact: true }).waitFor()
+        await expect
+          .poll(
+            () =>
+              page.getByRole('group', { name: 'Time breakdown chart' }).getAttribute('aria-busy'),
+            { timeout: 5_000 },
+          )
+          .toBeNull()
         // Only the rows near the view mount. A click on the Run's line in the strip brings
         // its row into view; the Task's first record is the succeeded one before it.
         const holder = trace.locator(`[data-record-key="${run}"]`)

@@ -107,14 +107,13 @@ const rowNames = (table: HTMLElement) =>
 const timeParts = (canvasElement: HTMLElement) =>
   within(within(canvasElement).getByRole('list', { name: 'Time by part' }))
     .getAllByRole('listitem')
-    .map((item) => item.firstElementChild?.textContent)
+    .map((item) => item.children[1]?.firstElementChild?.textContent)
 /**
- * How far below the breakdown's last part the timeline controls start. The breakdown is as
- * tall as its parts, so no blank band parts them.
+ * How far below the chart the timeline controls start, without a blank band between them.
  */
 const gapUnderBreakdown = (canvasElement: HTMLElement) => {
   const canvas = within(canvasElement)
-  const parts = canvas.getByRole('list', { name: 'Time by part' }).getBoundingClientRect()
+  const parts = canvas.getByRole('group', { name: 'Time breakdown chart' }).getBoundingClientRect()
   const controls = canvas.getByRole('group', { name: 'Timeline controls' }).getBoundingClientRect()
   return controls.top - parts.bottom
 }
@@ -153,30 +152,22 @@ export const ShortTask: Story = {
     await records(canvasElement)
     // The range label states the range the axis shows.
     await expect(range(canvasElement)).toHaveTextContent('14:00:00.000 – 14:01:00.000 UTC')
-    // The breakdown reads the whole root: where its time went, part by part. A search outside
-    // a Run took time, so its part shows.
-    await expect(timeParts(canvasElement)).toEqual([
-      'Tool calls',
-      'Waiting',
-      'Programs',
-      'Search and describe',
-      'Agent model',
-    ])
+    // The breakdown groups the whole root, including search outside a Run.
+    await expect(timeParts(canvasElement)).toEqual(['Programs', 'Provider calls', 'Outside Coral'])
     // Each part reads as its value, with what it measures; no title replaces them.
     for (const item of within(canvas.getByRole('list', { name: 'Time by part' })).getAllByRole(
       'listitem',
     ))
       await expect(item).toHaveAccessibleName('')
-    const model = canvas.getByText('Agent model').closest('li')!
-    await expect(model).toHaveTextContent(/^Agent model\S+\d+%/)
-    await expect(model).toHaveTextContent(/It is not a direct measurement of the model\.$/)
-    // Each part is one row: its name, value and share side by side, its values in one column.
-    const [label, value, part] = [...model.children].map((cell) => cell.getBoundingClientRect())
+    const model = canvas.getByText('Outside Coral').closest('li')!
+    await expect(model).toHaveTextContent(/^Outside Coral\S+/)
+    // Each part is one row: its icon, name and value side by side, its values in one column.
+    const [icon, label, value] = [...model.children].map((cell) => cell.getBoundingClientRect())
     await expect(Math.abs(label!.top - value!.top)).toBeLessThan(4)
     await expect(value!.left).toBeGreaterThan(label!.right)
-    await expect(part!.left).toBeGreaterThan(value!.right)
+    await expect(label!.left).toBeGreaterThan(icon!.right)
     const ends = [...canvas.getByRole('list', { name: 'Time by part' }).children].map(
-      (item) => item.children[1]!.getBoundingClientRect().right,
+      (item) => item.children[2]!.getBoundingClientRect().right,
     )
     await expect(new Set(ends).size).toBe(1)
     await expect(gapUnderBreakdown(canvasElement)).toBeLessThan(24)
@@ -384,13 +375,8 @@ export const LongWithGaps: Story = {
     await expect(range(canvasElement)).not.toHaveTextContent(/gaps? compressed/)
     // The compressed axis still states the true range.
     await expect(range(canvasElement)).toHaveTextContent('14:00:00.000 – 14:25:00.000 UTC')
-    // No search or describe outside a Run took time, so its part does not show.
-    await expect(timeParts(canvasElement)).toEqual([
-      'Tool calls',
-      'Waiting',
-      'Programs',
-      'Agent model',
-    ])
+    // The same three groups show even without search or describe evidence.
+    await expect(timeParts(canvasElement)).toEqual(['Programs', 'Provider calls', 'Outside Coral'])
     await expect(gapUnderBreakdown(canvasElement)).toBeLessThan(24)
     await userEvent.click(canvas.getByRole('radio', { name: 'Wall time' }))
     // Wall time draws the gaps to scale: the last Run starts at its share of the clock.
@@ -778,7 +764,7 @@ export const UnloadedAndUnavailable: Story = {
       within(canvasElement).getByText('Time is unavailable. Some records are unavailable.'),
     ).toBeVisible()
     // Nothing more loads, so no room waits for the parts.
-    await expect(within(canvasElement).queryByText('Agent model')).toBeNull()
+    await expect(within(canvasElement).queryByText('Outside Coral')).toBeNull()
     await expect(gapUnderBreakdownLine(canvasElement)).toBeLessThan(24)
   },
 }
@@ -797,7 +783,7 @@ export const NarrowWaterfall: Story = {
     const controls = canvas.getByRole('group', { name: 'Timeline controls' })
     await expect(controls).toBeVisible()
     await expect(controls.getBoundingClientRect().right).toBeLessThanOrEqual(390)
-    await expect(canvas.getByText('Agent model')).toBeVisible()
+    await expect(canvas.getByText('Outside Coral')).toBeVisible()
     await expect(gapUnderBreakdown(canvasElement)).toBeLessThan(24)
   },
 }
@@ -974,13 +960,7 @@ export const BreakdownKeepsItsRoom: Story = {
     // no number a screen reader would read, and one status that says the records load.
     const parts = canvas.getByRole('list', { name: 'Time by part' })
     await expect(parts).toHaveAttribute('aria-busy', 'true')
-    await expect(timeParts(canvasElement)).toEqual([
-      'Tool calls',
-      'Waiting',
-      'Programs',
-      'Search and describe',
-      'Agent model',
-    ])
+    await expect(timeParts(canvasElement)).toEqual(['Programs', 'Provider calls', 'Outside Coral'])
     await expect(parts.textContent).not.toMatch(/\d/)
     await expect(
       canvas
@@ -996,7 +976,7 @@ export const BreakdownKeepsItsRoom: Story = {
       await new Promise(requestAnimationFrame)
     }
     await waitFor(() => expect(busy(canvasElement)).toBe(false))
-    await expect(timeParts(canvasElement)).toContain('Search and describe')
+    await expect(timeParts(canvasElement)).toContain('Programs')
     // Each part's name stays where it was.
     await expect(rows()).toEqual(loading)
     await expect(Math.abs(table.getBoundingClientRect().top - top)).toBeLessThanOrEqual(1)
@@ -1045,7 +1025,7 @@ async function holdsTheTable(
     await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
     const table = await records(canvasElement)
     await waitFor(() => expect(busy(canvasElement)).toBe(false))
-    const row = canvas.getByText('Agent model').getBoundingClientRect().height
+    const row = canvas.getByText('Outside Coral').getBoundingClientRect().height
     let top = table.getBoundingClientRect().top
     const scrolled = table.scrollTop
     for (const [index, { reached, moves = 0, arrived }] of states.entries()) {
@@ -1121,8 +1101,7 @@ export const LiveRunEnds: Story = {
 }
 
 /**
- * A live Task makes its first search of its own, and later a Run ends. The search's part
- * then shows, so the table moves down once by that part, and stays there.
+ * A live Task makes its first search, and later a Run ends. The Programs group keeps its place.
  */
 export const LiveTaskSearches: Story = {
   beforeEach: atLiveEnd,
@@ -1148,7 +1127,7 @@ export const LiveTaskSearches: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
     await holdsTheTable(canvasElement, [
-      { reached: () => expect(canvas.getByText('Search and describe')).toBeVisible(), moves: 1 },
+      { reached: () => expect(canvas.getByText('Programs')).toBeVisible() },
       { reached: () => expect(busy(canvasElement)).toBe(true) },
       { reached: () => expect(inProgress(canvasElement)).toBe(false) },
     ])
@@ -1156,21 +1135,21 @@ export const LiveTaskSearches: Story = {
 }
 
 /**
- * The Agent model part explains its limits from an info control beside its name: a
+ * The Outside Coral part explains its limits from an info control beside its name: a
  * button that Tab reaches and Enter, a click or a touch opens. Its values still read.
  */
-export const AgentModelInfo: Story = {
+export const OutsideCoralInfo: Story = {
   args: { page: tracePage(task, shortChildren()) },
   play: async ({ canvasElement }) => {
     await resizeViewport(1440, 900)
     const canvas = within(canvasElement)
     await waitFor(() => expect(busy(canvasElement)).toBe(false))
-    const model = canvas.getByText('Agent model').closest('li')!
-    const info = within(model).getByRole('button', { name: 'About Agent model' })
-    // The part still reads as its name, its value and its share.
-    await expect(model).toHaveTextContent(/^Agent model\S+\d+%/)
+    const model = canvas.getByText('Outside Coral').closest('li')!
+    const info = within(model).getByRole('button', { name: 'About Outside Coral' })
+    // The legend keeps its name and precise value beside the explanation control.
+    await expect(model).toHaveTextContent(/^Outside Coral\S+/)
     const explanation = () =>
-      within(document.body).queryByRole('dialog', { name: 'About Agent model' })
+      within(document.body).queryByRole('dialog', { name: 'About Outside Coral' })
 
     // The keyboard reaches it, opens it and closes it, and focus comes back.
     info.focus()
@@ -1178,7 +1157,7 @@ export const AgentModelInfo: Story = {
     await press('{Enter}')
     await waitFor(() => expect(explanation()).toBeVisible())
     await expect(explanation()).toHaveTextContent(
-      'It is not a direct measurement of the model. It can include client work, network delay or idle time.',
+      'Time waiting before calls start, or with no recorded Coral activity. This can include approvals, agent or client work, network delays, or idle time.',
     )
     await press('{Escape}')
     await waitFor(() => expect(explanation()).toBeNull())
@@ -1198,8 +1177,8 @@ export const AgentModelInfo: Story = {
 
 /**
  * A live Task's first search of its own arrives while it still runs: Coral records the
- * search before its end. Its part and the note that a record has no recorded end show
- * at once, so the table moves down once by that part and that note, which wraps on a
+ * search before its end. The note that a record has no recorded end shows, so the table
+ * moves down once by that note, which wraps on a
  * narrow screen, and then stays put while the search ends and a Run ends.
  */
 export const LiveSearchInProgress: Story = {
@@ -1234,7 +1213,7 @@ export const LiveSearchInProgress: Story = {
     await holdsTheTable(canvasElement, [
       {
         reached: () => expect(canvas.getByText(/^1 record has no recorded end\./)).toBeVisible(),
-        moves: 2,
+        moves: 1,
         arrived: () => canvas.getByText(/^1 record has no recorded end\./),
       },
       {

@@ -8,22 +8,30 @@ export const content = style({
   minWidth: 0,
   paddingBlock: 8,
 })
-/** One line per part: its name, its value, its share, and a bar of that share. */
+export const chart = style({
+  display: 'flex',
+  alignItems: 'center',
+  flexWrap: 'wrap',
+  gap: 12,
+})
+/** Compact legend beside the ring; it wraps below when space is limited. */
 export const parts = style({
   display: 'grid',
-  gridTemplateColumns: 'minmax(120px, max-content) max-content max-content minmax(40px, 1fr)',
-  columnGap: 16,
-  rowGap: 4,
+  gap: 5,
   alignItems: 'center',
   margin: 0,
   padding: 0,
   listStyle: 'none',
 })
-export const part = style({ display: 'contents' })
+export const part = style({
+  display: 'grid',
+  gridTemplateColumns: 'max-content 1fr minmax(52px, max-content)',
+  gap: 8,
+  alignItems: 'center',
+})
+export const icon = style({ display: 'flex', alignItems: 'center' })
 /** A part's name with the control that explains it. */
 export const label = style({ display: 'inline-flex', alignItems: 'center', gap: 4 })
 /** A line that holds its room, unseen, until it shows. */
 export const placeholder = style({ visibility: 'hidden' })
 export const number = style({ textAlign: 'end', fontVariantNumeric: 'tabular-nums' })
-/** A value's placeholder: as tall as the value, at its end of the column. */
-export const pendingNumber = style({ display: 'flex', justifyContent: 'flex-end' })

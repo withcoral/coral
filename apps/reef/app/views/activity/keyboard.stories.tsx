@@ -203,7 +203,9 @@ export const FocusOrder: Story = {
     const stops = [
       canvas.getByRole('table', { name: 'Tasks and runs' }).querySelector('a[href]'),
       canvas.getByRole('button', { name: 'Follow this task' }),
-      await canvas.findByRole('button', { name: 'About Agent model' }),
+      ...within(await canvas.findByRole('group', { name: 'Time breakdown chart' })).getAllByRole(
+        'button',
+      ),
       canvas.getByRole('radio', { name: 'Call time' }),
       canvas.getByRole('button', { name: 'Marks' }),
       canvas.getByRole('button', { name: 'Zoom out' }),

@@ -100,7 +100,12 @@ test('The keyboard drives the workspace Activity waterfall, its marks and the ra
       expect(await table.getByRole('row').count()).toBeLessThan(10)
       await page.getByText(/^Loading records… \d/).waitFor({ state: 'detached' })
       // The time breakdown states a value only now that the whole Task is read.
-      await page.getByText('Agent model', { exact: true }).waitFor()
+      await expect
+        .poll(
+          () => page.getByRole('group', { name: 'Time breakdown chart' }).getAttribute('aria-busy'),
+          { timeout: 5_000 },
+        )
+        .toBeNull()
     })
 
     await step('↓ reaches the Run, Enter opens it, and ↓ and ↑ step its marks', async () => {
