@@ -68,17 +68,14 @@ pub(crate) struct Signatures<'a, 'input> {
 /// certificate's dates and its digest. Only [`Signatures::verify`] builds
 /// one, so the checks of the assertion read only an assertion that a
 /// signature covers. They read each value with [`response::whole_text`],
-/// along exact paths of children, and nothing outside this node.
+/// along exact paths of children. Outside this node they read only the
+/// `Response`'s own `Issuer` and `Destination`, which can only refuse.
 pub(crate) struct VerifiedAssertion<'a, 'input> {
     assertion: Node<'a, 'input>,
 }
 
 impl<'a, 'input> VerifiedAssertion<'a, 'input> {
     /// The `Assertion`.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the checks of the assertion read it")
-    )]
     pub(crate) fn node(&self) -> Node<'a, 'input> {
         self.assertion
     }

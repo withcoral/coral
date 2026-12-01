@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: LicenseRef-Coral-Enterprise
 
 //! The released Coral binary. Without a License it runs exactly like the
-//! `coral` binary, apart from the Secret Store kinds it can build, whose reads
-//! fail closed until a License sets the Edition to Enterprise. A configured
-//! License that fails the check refuses the start, and an Evaluation License
-//! stops Coral when it ends (ADR 0038).
+//! `coral` binary, apart from the Secret Store kinds and the sign-in mode
+//! `saml` it can build: their use fails closed until a License sets the
+//! Edition to Enterprise. A configured License that fails the check refuses
+//! the start, and an Evaluation License stops Coral when it ends (ADR 0038).
 
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -25,18 +25,26 @@ fn extensions(edition: coral_edition::EditionCheck) -> coral_app::Extensions {
         .with(Arc::new(
             coral_ee_secret_stores::AwsSecretsManagerKind::new(edition.clone()),
         ));
+    let sign_in_modes = coral_sign_in::SignInModes::default().with(Arc::new(
+        coral_ee_saml::SamlModeFactory::new(edition.clone()),
+    ));
     let enterprise_features = coral_edition::EnterpriseFeatures::default()
-        .with(coral_ee_secret_stores::EXTERNAL_SECRET_STORES);
+        .with(coral_ee_secret_stores::EXTERNAL_SECRET_STORES)
+        .with(coral_ee_saml::SAML_SIGN_IN);
     coral_app::Extensions {
         edition,
         secret_store_kinds,
+        sign_in_modes,
         enterprise_features,
-        ..coral_app::Extensions::default()
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use coral_edition::{Edition, EditionCheck, EditionInspection, FeatureState};
+
+    use super::*;
+
     /// Config can name each Secret Store kind this binary adds.
     #[test]
     fn registers_its_secret_store_kinds() {
@@ -46,23 +54,29 @@ mod tests {
         }
     }
 
-    use coral_edition::{Edition, EditionCheck, EditionInspection, FeatureState};
+    /// `mode = "saml"` in `[auth.provider]` names the mode of SAML Sign-in.
+    #[test]
+    fn registers_saml_sign_in() {
+        let extensions = extensions(EditionCheck::new(Arc::new(Edition::Community)));
+        assert!(extensions.sign_in_modes.get("saml").is_some());
+    }
 
-    use super::*;
-
-    /// Reef shows External Secret Stores only because this binary
+    /// Coral reports each Enterprise Feature only because this binary
     /// registers it.
     #[test]
-    fn registers_external_secret_stores() {
+    fn registers_its_enterprise_features() {
         let extensions = extensions(EditionCheck::new(Arc::new(Edition::Community)));
         let report =
             EditionInspection::new(extensions.edition, extensions.enterprise_features).report();
         assert_eq!(
             report.features,
-            [(
-                coral_ee_secret_stores::EXTERNAL_SECRET_STORES,
-                FeatureState::NeedsEnterprise
-            )]
+            [
+                (
+                    coral_ee_secret_stores::EXTERNAL_SECRET_STORES,
+                    FeatureState::NeedsEnterprise
+                ),
+                (coral_ee_saml::SAML_SIGN_IN, FeatureState::NeedsEnterprise),
+            ]
         );
     }
 }

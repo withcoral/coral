@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: LicenseRef-Coral-Enterprise
 
 //! SAML Sign-in: the sign-in mode `saml`, in place of OIDC. It begins a
-//! sign-in by SAML 2.0, serves Coral's metadata, and checks the shape of a
-//! response and its signatures. It does not check the assertion yet, so it
-//! signs no one in.
+//! sign-in by SAML 2.0, serves Coral's metadata, and checks a response: its
+//! shape, its signatures, then the assertion they cover, which proves the
+//! person who signs in.
 //!
 //! [`SamlModeFactory`] builds the mode from `[auth.provider]` with
 //! `mode = "saml"`. The mode is the Enterprise Feature [`SAML_SIGN_IN`]: it
@@ -11,7 +11,7 @@
 //! sign-in before the browser leaves Coral, refuses each response before it
 //! reads it, both with `saml_needs_enterprise`, and its metadata answers 404
 //! Not Found. Nothing is deleted. With a License the mode begins sign-ins,
-//! checks the shape of each response and serves its metadata again.
+//! checks each response, proves its person and serves its metadata again.
 //!
 //! A sign-in begins with an unsigned `AuthnRequest` sent by the
 //! HTTP-Redirect binding, with no `RelayState`, whose ID is `_` and the
@@ -21,7 +21,7 @@
 //! its last day or ending within 30 days.
 //!
 //! The response arrives as a form posted to `/auth/saml/acs`. The mode runs
-//! the checks of its shape in order and stops at the first that fails. The
+//! its checks in order and stops at the first that fails. The
 //! first three run before any sign-in is known, so core answers them with a
 //! 400: the form and its one `SAMLResponse` in base64; the XML with no DTD,
 //! at most 256 occurrences of `xmlns`, no `:xmlns` before an `=`, and no
@@ -32,6 +32,11 @@
 //! core has found the sign-in's cookie, so their refusals go back to the
 //! client. A signature holds by the key of a certificate in the settings,
 //! never one from the response, and that certificate is inside its dates.
+//! The checks of the assertion (`assertion.rs`) then read the assertion
+//! that every signature covers, and, outside it, only the `Response`'s own
+//! `Issuer` and `Destination`, which can only refuse. The person is the
+//! assertion's `NameID`, with a name and an email from two of its
+//! attributes.
 //!
 //! A certificate in the settings holds an RSA key of 2048 to 8192 bits or
 //! an EC key on P-256, P-384 or P-521; the start refuses any other.
@@ -47,6 +52,7 @@ use coral_sign_in::{
 };
 use url::Url;
 
+mod assertion;
 mod canonical;
 mod certificate;
 mod key;
@@ -110,8 +116,7 @@ const STATUS: &str = "saml_status";
 /// The code of a response that holds an encrypted assertion.
 const ENCRYPTED: &str = "saml_encrypted";
 
-/// The code of a response whose signature does not hold. Until the checks
-/// of the assertion exist, a response whose signatures hold gets it too.
+/// The code of a response whose signature does not hold.
 const SIGNATURE: &str = "saml_signature";
 
 /// The code of a signature whose digest or signature method Coral does not
@@ -121,6 +126,32 @@ const SIGNATURE_ALGORITHM: &str = "saml_signature_algorithm";
 /// The code of a signature that only a certificate outside its dates
 /// verifies.
 const CERTIFICATE_EXPIRED: &str = "saml_certificate_expired";
+
+/// The code of an assertion whose issuer, or the response's, is not the
+/// Identity Provider.
+const ISSUER: &str = "saml_issuer";
+
+/// The code of an assertion that has not exactly one `Subject`, bearer
+/// `SubjectConfirmation` and `SubjectConfirmationData`, or whose
+/// confirmation is not for Coral's URL that receives the response, and of a
+/// response whose `Destination` is another URL.
+const RECIPIENT: &str = "saml_recipient";
+
+/// The code of an assertion that does not answer the sign-in whose cookie
+/// the browser holds.
+const REQUEST_ID: &str = "saml_request_id";
+
+/// The code of an assertion that Coral's clock is not inside, and of one
+/// with more than one `Conditions`, a confirmation with no `NotOnOrAfter`,
+/// or a time that does not read.
+const VALIDITY: &str = "saml_validity";
+
+/// The code of an assertion that is not for Coral, or that holds a
+/// condition Coral does not know.
+const AUDIENCE: &str = "saml_audience";
+
+/// The code of an assertion whose `NameID` Coral does not accept.
+const NAME_ID: &str = "saml_name_id";
 
 /// The code of a request that Coral could not write.
 const REQUEST_FAILED: &str = "saml_request";
@@ -260,9 +291,10 @@ impl SignInMode for SamlMode {
     /// Reads the response again, as [`Self::names`] did, then runs checks 4
     /// and 5, the status and the one assertion, then check 6: where each
     /// signature is, its form, its algorithms, its key against the
-    /// certificates in the settings, the certificate's dates at the one
-    /// reading of the clock, and its digest. The assertion is not checked
-    /// yet, so a response whose signatures hold is refused too.
+    /// certificates in the settings, the certificate's dates, and its
+    /// digest. Checks 7 to 12 then read the assertion that every signature
+    /// covers, and return the person it proves. Every check that needs the
+    /// time reads the one reading of the clock.
     async fn check(
         &self,
         request: &ModeRequest<'_>,
@@ -288,12 +320,11 @@ impl SignInMode for SamlMode {
         // Every refusal of a signature's form or algorithm comes before any
         // key, and every key before any digest.
         let signatures = Signatures::read(assertion).map_err(refused)?;
-        let _verified = signatures
+        let verified = signatures
             .verify(&self.settings.certificates, now)
             .map_err(refused)?;
-        // The checks of the assertion read `_verified`. Until they exist,
-        // no person is proven.
-        Err(refused(SIGNATURE))
+        self.prove(&response, &verified, sign_in, now)
+            .map_err(refused)
     }
 
     fn first_owner(&self) -> Option<PersonIdentifier<'_>> {

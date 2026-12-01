@@ -1408,8 +1408,10 @@ dependencies = [
  "coral-app",
  "coral-edition",
  "coral-ee-license",
+ "coral-ee-saml",
  "coral-ee-secret-stores",
  "coral-secret-store",
+ "coral-sign-in",
 ]
 
 [[package]]
