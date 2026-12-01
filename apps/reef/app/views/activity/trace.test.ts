@@ -592,6 +592,18 @@ it('shows pauses between top-level work, including when runs overlap', () => {
   ])
 })
 
+/**
+ * The overview spans of `rows` under the Task, on an axis that draws every instant on one
+ * point, so it joins any neighbours it may join.
+ */
+const collapsedSpans = (rows: ActivityRow[]) =>
+  overview(
+    waterfall(traceStore(task, { [task.name]: rows }), none, T0 + 10_000).rows,
+    T0 + 10_000,
+    0,
+    () => 0,
+  ).spans
+
 describe('the overview', () => {
   const run = traceRun('o', 0, 10_000)
   const calls = (count: number) =>
@@ -708,15 +720,7 @@ describe('the overview', () => {
     const runs = Array.from({ length: 80 }, (_, index) =>
       traceRun(`point-${index}`, index * 100, null, { state: 'succeeded' }),
     )
-    const spansOf = (rows: ActivityRow[]) =>
-      overview(
-        waterfall(traceStore(task, { [task.name]: rows }), none, T0 + 10_000).rows,
-        T0 + 10_000,
-        0,
-        // An axis that draws every instant on one point joins any neighbours it may join.
-        () => 0,
-      ).spans
-    const points = spansOf(runs).toSorted((a, b) => a.from - b.from)
+    const points = collapsedSpans(runs).toSorted((a, b) => a.from - b.from)
     expect(points).toHaveLength(80)
     for (const [index, span] of points.entries())
       expect(span).toMatchObject({
@@ -727,7 +731,9 @@ describe('the overview', () => {
         end: 'unknown',
       })
     // With no recorded outcome, the same records keep the join, one span in each lane.
-    expect(spansOf(runs.map((run) => ({ ...run, state: 'unknown' as const })))).toHaveLength(8)
+    expect(
+      collapsedSpans(runs.map((each) => ({ ...each, state: 'unknown' as const }))),
+    ).toHaveLength(8)
   })
 
   it('never merges a failure into a successful bar when lanes are shared', () => {

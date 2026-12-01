@@ -58,6 +58,16 @@ describe('Table Row with a link', () => {
   })
 })
 
+/** Every id `row` refers to for its description is in the document. */
+function references(row: HTMLElement) {
+  const ids = row.getAttribute('aria-describedby')?.split(/\s+/) ?? []
+  for (const id of ids) expect(document.getElementById(id)).not.toBeNull()
+  return ids
+}
+// A row's element mounts again when its summary comes or goes, so query it each time.
+const lookupRow = () => screen.getByRole('row', { name: 'Lookup' })
+const lookupCell = () => screen.getByRole('cell', { name: 'Lookup' })
+
 describe('Table Row tooltip refs', () => {
   // Catches: a closed summary leaving an id that points at nothing, a hover card that
   // describes nothing, and a status lost once the summary describes the row.
@@ -99,42 +109,33 @@ describe('Table Row tooltip refs', () => {
         <Cell>Lookup</Cell>
       </Row>
     )
-    /** Every id the row refers to is in the document. */
-    const references = (row: HTMLElement) => {
-      const ids = row.getAttribute('aria-describedby')?.split(/\s+/) ?? []
-      for (const id of ids) expect(document.getElementById(id)).not.toBeNull()
-      return ids
-    }
     const { rerender } = render(view('Loaded summary facts'))
-    // The row's element mounts again when its summary comes or goes, so query it each time.
-    const row = () => screen.getByRole('row', { name: 'Lookup' })
-    const cell = () => screen.getByRole('cell', { name: 'Lookup' })
 
-    await userEvent.hover(cell())
+    await userEvent.hover(lookupCell())
     await waitFor(() =>
-      expect(row()).toHaveAccessibleDescription('result unknown Loaded summary facts'),
+      expect(lookupRow()).toHaveAccessibleDescription('result unknown Loaded summary facts'),
     )
-    expect(references(row())).toHaveLength(2)
+    expect(references(lookupRow())).toHaveLength(2)
 
     // The summary goes while it is open, then comes back with no hover to open it.
     rerender(view())
-    expect(row()).not.toHaveAttribute('aria-describedby')
-    expect(row()).toHaveAccessibleDescription('result unknown')
+    expect(lookupRow()).not.toHaveAttribute('aria-describedby')
+    expect(lookupRow()).toHaveAccessibleDescription('result unknown')
     rerender(view('Restored summary facts'))
     expect(screen.queryByRole('tooltip')).not.toBeInTheDocument()
-    expect(row()).not.toHaveAttribute('aria-describedby')
-    expect(row()).toHaveAttribute('aria-description', 'result unknown')
-    expect(row()).toHaveAccessibleDescription('result unknown')
+    expect(lookupRow()).not.toHaveAttribute('aria-describedby')
+    expect(lookupRow()).toHaveAttribute('aria-description', 'result unknown')
+    expect(lookupRow()).toHaveAccessibleDescription('result unknown')
 
     // A new hover opens the restored summary, and the row refers to it again.
-    await userEvent.unhover(cell())
-    await userEvent.hover(cell())
+    await userEvent.unhover(lookupCell())
+    await userEvent.hover(lookupCell())
     await waitFor(() =>
-      expect(row()).toHaveAccessibleDescription('result unknown Restored summary facts'),
+      expect(lookupRow()).toHaveAccessibleDescription('result unknown Restored summary facts'),
     )
-    expect(references(row())).toHaveLength(2)
-    await userEvent.unhover(cell())
-    await waitFor(() => expect(row()).not.toHaveAttribute('aria-describedby'))
+    expect(references(lookupRow())).toHaveLength(2)
+    await userEvent.unhover(lookupCell())
+    await waitFor(() => expect(lookupRow()).not.toHaveAttribute('aria-describedby'))
   })
 
   it.each(['callback', 'object'] as const)(

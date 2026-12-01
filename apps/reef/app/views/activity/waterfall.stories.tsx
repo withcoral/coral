@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import { createRoutesStub, useLocation } from 'react-router'
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { expect, fn, userEvent, waitFor, within } from 'storybook/test'
+import { expect, userEvent, waitFor, within } from 'storybook/test'
 import {
   absorbPage,
   nextTraceRequest,
@@ -9,7 +9,6 @@ import {
   receiveTrace,
   traceQuery,
   type ActivityTraceStore,
-  type TracePreference,
 } from '@/lib/activity-trace'
 import type { ActivityTraceReader } from '@/lib/activity-trace-reader'
 import { coral } from '@/lib/activity-trace.test-support'
@@ -665,53 +664,38 @@ function longPage(ordinal: number, offset: number): ActivityPage {
     },
   }
 }
-/** Asks the `automatic` reader of a story for its next window. */
+/** Asks the reader of a story for its next window. */
 const READ_NEXT = 'story:read-next'
 const readNext = () => window.dispatchEvent(new Event(READ_NEXT))
-/** What the waterfall asked its reader to read first. */
-const asked = fn<(wanted: TracePreference[]) => void>()
 
 /**
- * The Activity page with a reader that reads `longSource` as the trace reader reads Coral:
- * `automatic` reads the windows in order, one each time the story asks, else it reads only
- * the window the page asks for.
+ * The Activity page with a reader that reads `longSource` as the trace reader reads Coral,
+ * one window at a time: the next window each time the story asks, and none otherwise.
  */
 function Reading({
   page,
-  automatic,
   source = longSource,
 }: {
   page: ActivityPage
-  automatic: boolean
   source?: typeof longSource
 }) {
   const [store, setStore] = useState(() => absorbPage(openTrace(task.name), page))
   const read = useCallback(
-    (wanted: TracePreference[] = []) =>
+    () =>
       setStore((held) => {
-        const request = nextTraceRequest(held, wanted)
+        const request = nextTraceRequest(held)
         return request ? receiveTrace(held, request, source.load(traceQuery(held, request))) : held
       }),
     [source],
   )
   // In order, one window each time the story asks, so each step of the play is exact.
   useEffect(() => {
-    if (!automatic) return
-    const next = () => read()
-    window.addEventListener(READ_NEXT, next)
-    return () => window.removeEventListener(READ_NEXT, next)
-  }, [automatic, read])
-  const prefer = useCallback(
-    (wanted: TracePreference[]) => {
-      asked(wanted)
-      // Complete a read after the browser has applied the scroll that requested it.
-      if (!automatic) requestAnimationFrame(() => read(wanted))
-    },
-    [automatic, read],
-  )
+    window.addEventListener(READ_NEXT, read)
+    return () => window.removeEventListener(READ_NEXT, read)
+  }, [read])
   const trace = useMemo<ActivityTraceReader>(
-    () => ({ store, retry: () => {}, prefer }),
-    [store, prefer],
+    () => ({ store, retry: () => {}, prefer: () => {} }),
+    [store],
   )
   return <Activity page={page} trace={trace} />
 }
@@ -729,46 +713,6 @@ function inView(table: HTMLElement, row: HTMLElement | null | undefined) {
 }
 
 /**
- * A link to a call deep in a long Run. The rows you read stay where they are while the
- * records before and after them load, and the page asks first for the ones beside them.
- */
-export const LoadsBesideTheReader: Story = {
-  args: { page: longPage(650, 600) },
-  parameters: {
-    initialEntry: '/workspaces/finance/activity?tree=1&record=x',
-    chromatic: { disableSnapshot: true },
-  },
-  render: ({ page }) => <Reading page={page} automatic={false} />,
-  play: async ({ canvasElement }) => {
-    await resizeViewport(1440, 900)
-    asked.mockClear()
-    const table = await records(canvasElement)
-    // The selected call is in view when the page opens.
-    await waitFor(() => expect(inView(table, longRow(table, 650))).toBe(true))
-    expect(longRow(table, 650)).toHaveAttribute('aria-selected', 'true')
-    await within(document.body).findByRole('dialog')
-
-    // You scroll up until the records that are not loaded come into view above the first call.
-    table.scrollTop = 10
-    await waitFor(() => expect(within(table).getByText('Loading 600 records…')).toBeInTheDocument())
-    await waitFor(() => expect(asked).toHaveBeenLastCalledWith([{ parent: longRun.name, at: 599 }]))
-    // The hundred calls that end there load, shrinking the upper gap to 500 records.
-    await waitFor(() => expect(within(table).getByText('Loading 500 records…')).toBeInTheDocument())
-    await waitFor(() => expect(longRow(table, 500)).toBeTruthy())
-    expect(longRow(table, 499)).toBeFalsy()
-
-    // You scroll down to the records that are not loaded after the last call.
-    table.scrollTop = table.scrollHeight
-    await waitFor(() => expect(asked).toHaveBeenLastCalledWith([{ parent: longRun.name, at: 700 }]))
-    await waitFor(() =>
-      expect(
-        within(canvasElement).getByText(/Loading records… 30[01] of 1,00[01]/),
-      ).toBeInTheDocument(),
-    )
-  },
-}
-
-/**
  * A link to a call the first window does not hold. The page shows what it holds, keeps
  * the rows you see in place while the rest loads, and brings the call into view when it loads.
  */
@@ -778,7 +722,7 @@ export const SelectedRecordArrives: Story = {
     initialEntry: '/workspaces/finance/activity?tree=1&record=x',
     chromatic: { disableSnapshot: true },
   },
-  render: ({ page }) => <Reading page={page} automatic />,
+  render: ({ page }) => <Reading page={page} />,
   play: async ({ canvasElement }) => {
     await resizeViewport(1440, 900)
     const table = await records(canvasElement)
@@ -840,7 +784,7 @@ export const BreakdownKeepsItsRoom: Story = {
     ),
   },
   parameters: { chromatic: { disableSnapshot: true } },
-  render: ({ page }) => <Reading page={page} automatic source={searchedSource} />,
+  render: ({ page }) => <Reading page={page} source={searchedSource} />,
   play: async ({ canvasElement }) => {
     await resizeViewport(1440, 900)
     const canvas = within(canvasElement)
