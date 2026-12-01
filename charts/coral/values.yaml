@@ -288,14 +288,14 @@ runExecutors:
   # or a volume.
   extraEnv: []
   # An egress NetworkPolicy for the pods. Off by default. When on, a pod
-  # reaches only coral's Run Executor port, DNS and extraEgress, so a program
-  # that escapes its sandbox reaches nothing else. Needs a network plugin
-  # that enforces NetworkPolicy.
+  # reaches only coral's Run Executor port, DNS and extraEgress. DNS stays a
+  # path out. Needs a network plugin that enforces NetworkPolicy.
   networkPolicy:
     enabled: false
     # Where your cluster's DNS pods run, as Kubernetes label selectors. Empty
     # means the default: namespace kube-system, pods labeled k8s-app: kube-dns.
-    # If you set a selector, it replaces the default.
+    # If you set a selector, it replaces the default. NodeLocal DNSCache needs
+    # ipBlock rules in extraEgress instead: see the Kubernetes guide.
     dns:
       namespaceSelector: {}
       podSelector: {}

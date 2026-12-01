@@ -2,9 +2,10 @@
 {{- if .enabled }}
 {{- $fullname := include "coral.fullname" $ -}}
 {{- /*
-Egress only. A Run Executor needs only coral's Run Executor port and DNS, so a
-program that escapes its sandbox reaches nothing else: not the database, not
-other Services, not the cloud's metadata address.
+Egress only. A Run Executor needs only coral's Run Executor port and DNS, so
+the chart's own rules keep a program that escapes its sandbox from the
+database, other Services and the cloud's metadata address. extraEgress adds
+the operator's rules, such as one for a Collector.
 */}}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

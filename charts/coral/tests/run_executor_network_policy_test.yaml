@@ -117,3 +117,16 @@ tests:
           - {}
     asserts:
       - failedTemplate: {}
+
+  - it: refuses a DNS selector with an unknown operator
+    set:
+      runExecutors.networkPolicy:
+        enabled: true
+        dns:
+          podSelector:
+            matchExpressions:
+              - key: app
+                operator: Equals
+                values: [coredns]
+    asserts:
+      - failedTemplate: {}

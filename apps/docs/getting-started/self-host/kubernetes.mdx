@@ -410,7 +410,7 @@ A Run Executor stops when an upgrade rolls it, a node drain moves it, or the aut
 
 ### Limit Run Executor egress
 
-A Run Executor needs to reach only `coral` and DNS. To block everything else, turn on the Run Executors' egress NetworkPolicy. Then a program that escapes its sandbox cannot reach your database, your other Services or the cloud's metadata address.
+A Run Executor needs to reach only `coral` and DNS, and your Collector if you send it telemetry. To block everything else, turn on the Run Executors' egress NetworkPolicy. Then a program that escapes its sandbox cannot reach your database, your other Services or the cloud's metadata address.
 
 ```yaml
 runExecutors:
