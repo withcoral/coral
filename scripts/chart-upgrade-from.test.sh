@@ -18,7 +18,8 @@ cp scripts/chart-upgrade-from.sh "$script"
 # the script's own FILTER over them: a release carries images.txt when
 # $work/shipped or $work/drafts lists its version, and is a draft when
 # $work/drafts does. It fails as GitHub does when it is down if
-# $work/gh-down exists. `helm show chart oci://... --version V` finds V when
+# $work/gh-down exists, and as it does for a repository it cannot find or
+# the token cannot read if $work/gh-missing exists. `helm show chart oci://... --version V` finds V when
 # $work/published lists it, and otherwise fails as GHCR does for a package
 # that it does not hold or that we cannot read.
 mkdir "$work/bin"
@@ -26,6 +27,9 @@ cat >"$work/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 if [[ -e "$STAND_IN/gh-down" ]]; then
   echo "gh: Bad Gateway (HTTP 502)" >&2
+  exit 1
+elif [[ -e "$STAND_IN/gh-missing" ]]; then
+  echo "gh: Not Found (HTTP 404)" >&2
   exit 1
 fi
 for tag in $(git tag); do
@@ -75,8 +79,8 @@ failures=0
 # expect NAME TAG SHIPPED PUBLISHED OUT: with the releases SHIPPED
 # (space-separated versions) carrying images.txt and the charts PUBLISHED in
 # GHCR, the script given TAG prints OUT. An OUT of "fails: TEXT" expects a
-# failure that prints TEXT. A case that needs $work/drafts or $work/gh-down
-# writes it first; expect removes both after each case.
+# failure that prints TEXT. A case that needs $work/drafts, $work/gh-down or
+# $work/gh-missing writes it first; expect removes them after each case.
 expect() {
   local name="$1" tag="$2" out status
   printf '%s\n' $3 >"$work/shipped"
@@ -85,7 +89,7 @@ expect() {
   out="$(cd "$repo" && STAND_IN="$work" PATH="$work/bin:$PATH" bash "$script" "$tag" 2>&1)"
   status=$?
   set -e
-  rm -f "$work/drafts" "$work/gh-down"
+  rm -f "$work/drafts" "$work/gh-down" "$work/gh-missing"
   if [[ "$5" == "fails: "* ]]; then
     [[ $status -ne 0 && "$out" == *"${5#fails: }"* ]] && ok=1 || ok=0
   else
@@ -110,6 +114,8 @@ expect 'a draft release is passed over' v1.13.0 '1.11.0' '1.11.0 1.12.0' '1.11.0
 expect 'a shipped chart that GHCR does not serve fails' v1.13.0 '1.11.0 1.12.0' '1.11.0' 'fails: v1.12.0 shipped its chart, but GHCR did not serve it'
 touch "$work/gh-down"
 expect 'GitHub that does not list the releases fails' v1.13.0 '1.11.0' '1.11.0' 'fails: HTTP 502'
+touch "$work/gh-missing"
+expect 'GitHub that cannot find or read the repository fails' v1.13.0 '1.11.0' '1.11.0' 'fails: HTTP 404'
 expect 'a tag that names no commit fails' v9.9.9 '' '' 'fails: v9.9.9 names no commit'
 
 exit "$failures"
