@@ -524,7 +524,10 @@ export const OneLineTableChecks: Story = {
     await userEvent.click(group.getByRole('button', { name: 'Expand record' }))
     await waitFor(() => expect(child()).toBeInTheDocument())
     await userEvent.click(run)
-    await expect(await within(canvasElement.ownerDocument.body).findByRole('dialog')).toBeVisible()
+    // The rail animates in, so check it until it shows, not once.
+    await waitFor(() =>
+      expect(within(canvasElement.ownerDocument.body).getByRole('dialog')).toBeVisible(),
+    )
     await expect(table).toHaveFocus()
     await press('[Space]')
     await waitFor(() => expect(child()).not.toBeInTheDocument())

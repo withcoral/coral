@@ -40,6 +40,7 @@ import {
   waterfall,
   type EventRow,
   type OverviewCounts,
+  type OverviewSpan,
   type SpanEnd,
   type WaterfallGap,
   type WaterfallRecord,
@@ -876,6 +877,7 @@ export function Waterfall({
           rows={timing.rows}
           scale={scale}
           folded={mode === 'call' && scale.folds.length > 0}
+          complete={progress.complete}
           onPanCommit={onMinimapCommit}
           windowContent={
             minimapHint?.root === store.root && (
@@ -991,14 +993,17 @@ function ReadFailed({ retry }: { retry?: () => void }) {
 }
 
 /**
- * The whole axis in a strip, with every Run and tool call drawn on it as a thin line, one
- * above the other in the order of the rows. A long waterfall shares the lanes.
+ * The whole axis in a strip, with each top-level Run and operation drawn on it as a thin
+ * line, one above the other in the order of the rows. A long waterfall shares the lanes.
+ * A success is solid green, a failure is solid red with a tick at its start, work that goes
+ * on is dashed grey up to now, and an end that nothing recorded is dotted grey.
  */
 function MinimapStrip({
   controller,
   rows,
   scale,
   folded,
+  complete,
   onPanCommit,
   windowContent,
 }: {
@@ -1007,6 +1012,8 @@ function MinimapStrip({
   scale: Timeline.TimeScale
   /** The axis compresses long gaps, which the strip says to a reader of the page. */
   folded: boolean
+  /** Every record of the trace has loaded. Until then the strip counts only what has. */
+  complete: boolean
   onPanCommit: (state: Timeline.TimelineView, interaction: Timeline.MinimapInteraction) => void
   windowContent?: ReactNode
 }) {
@@ -1016,31 +1023,39 @@ function MinimapStrip({
     () => overview(rows, scale.to, scale.extent / 200, scale.toAxis),
     [rows, scale],
   )
+  // Failures draw last, so a neighbour that shares their lane never covers the red line or its tick.
+  const drawOrder = useMemo(
+    () => [...spans.filter((span) => !span.failed), ...spans.filter((span) => span.failed)],
+    [spans],
+  )
   return (
     <Timeline.Minimap
       controller={controller}
       label="Visible time range"
       valueText={rangeText(scale.toTime(view.from), scale.toTime(view.to))}
       description={[
-        overviewText(counts),
+        overviewText(counts, complete),
         folded &&
           'Call time compresses long gaps between records. Dotted markers identify each gap.',
-        'Click the window, or press Enter or Space, to scroll to its activity.',
+        // A drag moves only time. A click or a key also scrolls the rows.
+        'Click the window, or move it with the keyboard, to scroll the rows to its activity.',
       ]
         .filter(Boolean)
         .join(' ')}
       onPanCommit={onPanCommit}
       windowContent={windowContent}
     >
-      {spans.map((span, index) => (
+      {drawOrder.map((span, index) => (
         <Timeline.MinimapSpan
           key={index}
           from={scale.toAxis(span.from)}
+          // Only work that goes on reaches now; an unknown end claims no time past its start.
           to={span.end === 'ongoing' ? scale.extent : scale.toAxis(span.to)}
           lane={span.lane}
           lanes={lanes}
-          color={span.failed ? 'red' : span.succeeded ? 'green' : 'neutral'}
+          color={minimapColor(span)}
           end={span.end}
+          flagged={span.failed}
         />
       ))}
       <CompressedGaps controller={controller} overview />
@@ -1048,13 +1063,27 @@ function MinimapStrip({
   )
 }
 
+/**
+ * A strip line's colour by outcome: red for a failure, green for a proven success, and grey
+ * for work that goes on or ends without a known outcome. The shape says the same thing.
+ */
+const minimapColor = (span: OverviewSpan): Timeline.BarColor =>
+  span.failed ? 'red' : span.succeeded && span.end !== 'ongoing' ? 'green' : 'neutral'
+
 const plural = (value: number, one: string, many: string) =>
   `${value.toLocaleString('en-US')} ${value === 1 ? one : many}`
 
-/** What the strip draws, in words: its lines are too small to read one by one. */
-function overviewText({ runs, calls, failed, ongoing, unknownEnds }: OverviewCounts) {
+/**
+ * What the strip draws, in words: its lines are too small to read one by one. It counts
+ * only the top-level records that have loaded, and says so while more can load.
+ */
+function overviewText(
+  { runs, others, failed, ongoing, unknownEnds }: OverviewCounts,
+  complete: boolean,
+) {
+  const records = `${plural(runs, 'run', 'runs')} and ${plural(others, 'other top-level record', 'other top-level records')}`
   return [
-    `${plural(runs, 'run', 'runs')} and ${plural(calls, 'tool call', 'tool calls')}.`,
+    complete ? `${records}.` : `${records} loaded so far.`,
     failed ? `${failed.toLocaleString('en-US')} failed.` : '',
     ongoing ? `${ongoing.toLocaleString('en-US')} in progress.` : '',
     unknownEnds ? `${plural(unknownEnds, 'has', 'have')} no recorded end.` : '',

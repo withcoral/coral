@@ -336,8 +336,10 @@ export interface OverviewSpan {
 
 /** What an overview draws, counted, so it can also say it in words. */
 export interface OverviewCounts {
+  /** Top-level Runs. */
   runs: number
-  calls: number
+  /** Top-level records that are not Runs, such as a tool call or a search. */
+  others: number
   failed: number
   ongoing: number
   unknownEnds: number
@@ -368,7 +370,7 @@ export function overview(
   const names = new Set(operations.map((record) => record.row.name))
   const records = operations.filter((record) => !record.parents.some((name) => names.has(name)))
   const lanes = Math.min(records.length, OVERVIEW_LANES)
-  const counts: OverviewCounts = { runs: 0, calls: 0, failed: 0, ongoing: 0, unknownEnds: 0 }
+  const counts: OverviewCounts = { runs: 0, others: 0, failed: 0, ongoing: 0, unknownEnds: 0 }
   const groups = new Map<string, OverviewSpan[]>()
   records.forEach((record, index) => {
     const kind = record.row.kind as OverviewSpan['kind']
@@ -376,7 +378,7 @@ export function overview(
     const failed = recordFailed(record.row)
     const succeeded = rowStatus(record.row)?.tone === 'success'
     if (kind === 'run') counts.runs += 1
-    else counts.calls += 1
+    else counts.others += 1
     if (failed) counts.failed += 1
     if (record.end.kind === 'ongoing') counts.ongoing += 1
     if (record.end.kind === 'unknown') counts.unknownEnds += 1

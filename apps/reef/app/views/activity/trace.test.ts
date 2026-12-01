@@ -683,7 +683,7 @@ describe('the overview', () => {
         end: 'unknown',
       },
     ])
-    expect(counts).toEqual({ runs: 3, calls: 0, failed: 1, ongoing: 1, unknownEnds: 1 })
+    expect(counts).toEqual({ runs: 3, others: 0, failed: 1, ongoing: 1, unknownEnds: 1 })
   })
 
   it('keeps other top-level operations, but not their nested calls', () => {
@@ -691,7 +691,8 @@ describe('the overview', () => {
     const store = traceStore(task, { [task.name]: [run, operation], [run.name]: calls(3) })
     const { spans, counts } = overview(waterfall(store, none, T0 + 10_000).rows, T0 + 10_000)
     expect(spans.map((span) => span.kind)).toEqual(['run', 'tool'])
-    expect(counts).toMatchObject({ runs: 1, calls: 1 })
+    // The Run's nested calls are not counted, and the search is not a call of the Run.
+    expect(counts).toMatchObject({ runs: 1, others: 1 })
   })
 
   it('only marks recorded success as successful', () => {
@@ -736,5 +737,21 @@ describe('the overview', () => {
     expect(overview(rows, 10_000, 0, () => 0).spans).toHaveLength(8)
     // An axis that draws the same calls far apart keeps each one.
     expect(overview(rows, 10_000, 60, (time) => time * 10).spans).toHaveLength(80)
+  })
+
+  // Catches: a shared lane that draws one bar over the empty time between its Runs.
+  it('never bridges empty time longer than the join between top-level Runs', () => {
+    const rows = waterfall(
+      traceStore(task, {
+        [task.name]: Array.from({ length: 80 }, (_, index) =>
+          traceRun(`idle-${index}`, index * 1_000, index * 1_000 + 50),
+        ),
+      }),
+      none,
+      0,
+    ).rows
+    const { spans } = overview(rows, 80_000, 60)
+    expect(spans).toHaveLength(80)
+    for (const span of spans) expect(span.to - span.from).toBe(50)
   })
 })

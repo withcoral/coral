@@ -500,21 +500,33 @@ export const minimapSpan = style({
   top: `calc((${lane} + 0.5) / ${laneCount} * 100% - 1px)`,
   pointerEvents: 'none',
 })
-/** How a span ends, by shape, as a bar's end says it. */
+/**
+ * How a span ends, by shape, so it reads apart without colour. The gaps are drawn in the
+ * background, not with a mask, so a flagged span's tick stays whole.
+ */
 export const minimapSpanEnd = styleVariants({
+  /** It ended: a solid line. */
   ended: {},
-  /** The work goes on: the end fades out. */
+  /** The work goes on: a dashed line. The caller extends it to the end of the axis. */
   ongoing: {
     minWidth: 8,
-    maskImage: 'linear-gradient(to right, #000 calc(100% - 6px), transparent)',
+    backgroundColor: 'transparent',
+    backgroundImage: `repeating-linear-gradient(to right, ${barFill} 0 4px, transparent 4px 7px)`,
   },
-  /** Nothing says when it ended: a dashed line. */
+  /**
+   * Nothing says when it ended: a dotted line over only what is known, so it claims no
+   * duration and never reads as work that goes on.
+   */
   unknown: {
-    minWidth: 8,
-    maskImage: 'repeating-linear-gradient(to right, #000 0 2px, transparent 2px 4px)',
+    backgroundColor: 'transparent',
+    backgroundImage: `repeating-linear-gradient(to right, ${barFill} 0 2px, transparent 2px 4px)`,
   },
 })
-/** A span that needs a look: a tick across its line where it starts, so it reads apart without colour. */
+/**
+ * A span that needs a look, such as a failure: a vertical tick across its line where it
+ * starts, so it reads apart without colour. The caller draws flagged spans last, so a
+ * neighbour that shares the lane does not cover the tick.
+ */
 export const minimapSpanFlagged = style({
   minWidth: 4,
   selectors: {
@@ -526,7 +538,7 @@ export const minimapSpanFlagged = style({
       width: 2,
       height: 8,
       borderRadius: 1,
-      backgroundColor: 'inherit',
+      backgroundColor: barFill,
     },
   },
 })

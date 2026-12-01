@@ -1,5 +1,5 @@
 /** @vitest-environment happy-dom */
-import { render, screen } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createRef } from 'react'
 import { createRoutesStub } from 'react-router'
@@ -59,13 +59,32 @@ describe('Table Row with a link', () => {
 })
 
 describe('Table Row tooltip refs', () => {
-  it('keeps the status accessible while its summary is closed', () => {
+  // Catches: a closed summary leaving an id that points at nothing, a hover card that
+  // describes nothing, and a status lost once the summary describes the row.
+  it('describes the row by its status while closed and by status and summary while open', async () => {
     render(
       <Row status={{ tone: 'warning', label: 'result unknown' }} tooltip="Loaded summary facts">
         <Cell>Lookup</Cell>
       </Row>,
     )
-    expect(screen.getByRole('row', { name: 'Lookup', description: 'result unknown' })).toBeVisible()
+    // The installed accessible-description helper reads only aria-describedby and title,
+    // so the closed state is asserted by its attributes.
+    const row = screen.getByRole('row', { name: 'Lookup' })
+    expect(row).toHaveAttribute('aria-description', 'result unknown')
+    expect(row).not.toHaveAttribute('aria-describedby')
+    expect(row).not.toHaveAttribute('title')
+
+    await userEvent.hover(screen.getByRole('cell', { name: 'Lookup' }))
+    await waitFor(() =>
+      expect(screen.getByRole('tooltip')).toHaveTextContent('Loaded summary facts'),
+    )
+    await waitFor(() =>
+      expect(row).toHaveAccessibleDescription('result unknown Loaded summary facts'),
+    )
+    expect(screen.getByRole('row', { name: 'Lookup' })).toBe(row)
+
+    await userEvent.unhover(screen.getByRole('cell', { name: 'Lookup' }))
+    await waitFor(() => expect(row).not.toHaveAttribute('aria-describedby'))
   })
 
   it.each(['callback', 'object'] as const)(

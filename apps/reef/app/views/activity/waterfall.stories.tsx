@@ -181,11 +181,14 @@ export const ShortTask: Story = {
     )
     await expect(new Set(ends).size).toBe(1)
     await expect(gapUnderBreakdown(canvasElement)).toBeLessThan(24)
-    // The overview says in words what its lines draw: the Run, its two calls and the search.
+    // The overview says in words what its lines draw: the top-level Run and the search, not
+    // the Run's nested calls. The whole trace has loaded, so the count is not qualified.
     await expect(
       canvas.getByRole('slider', { name: 'Visible time range' }),
       // Then, in Call time, what its shaded bands mean.
-    ).toHaveAccessibleDescription(/^1 run and 3 tool calls\. Call time compresses long gaps/)
+    ).toHaveAccessibleDescription(
+      /^1 run and 1 other top-level record\. Call time compresses long gaps/,
+    )
   },
 }
 
@@ -221,8 +224,17 @@ export const RowSummaries: Story = {
     }
     for (const cell of within(row).getAllByRole('cell')) {
       await hover(cell)
-      const tooltip = await body.findByRole('tooltip')
-      await expect(tooltip).toHaveTextContent('listIssues')
+      const tooltip = await waitFor(() => {
+        const open = body.getByRole('tooltip')
+        expect(open).toBeVisible()
+        expect(open).toHaveTextContent('listIssues')
+        return open
+      })
+      // The open summary describes its row after the row's exact status.
+      const status = row.getAttribute('aria-description')!.replace(/[.*+?^$()|[\]\\{}]/g, '\\$&')
+      await waitFor(() =>
+        expect(row).toHaveAccessibleDescription(new RegExp(`^${status} .*listIssues`)),
+      )
       await expect(tooltip).toHaveTextContent('Run short')
       await expect(tooltip).not.toHaveTextContent(task.intent)
       await expect(tooltip).toHaveTextContent('completed')
@@ -240,7 +252,7 @@ export const RowSummaries: Story = {
     // A heading owns the same summary, not its entire group's descendant rows.
     const heading = table.querySelector<HTMLElement>('[data-record-key$="/runs/short"]')!
     await hover(within(heading).getAllByRole('cell')[2]!)
-    await expect(await body.findByRole('tooltip')).toHaveTextContent('Run short')
+    await waitFor(() => expect(body.getByRole('tooltip')).toHaveTextContent('Run short'))
     await waitFor(() =>
       expect(
         Math.abs(body.getByRole('tooltip').getBoundingClientRect().left - nameMidpoint(heading)),
@@ -251,7 +263,7 @@ export const RowSummaries: Story = {
     const roots = within(canvasElement).getByRole('table', { name: 'Tasks and runs' })
     const taskRow = roots.querySelector<HTMLElement>('[data-record-key]')!
     await hover(within(taskRow).getAllByRole('cell')[0]!)
-    await expect(await body.findByRole('tooltip')).toHaveTextContent(task.intent)
+    await waitFor(() => expect(body.getByRole('tooltip')).toHaveTextContent(task.intent))
     await expect(body.getByRole('tooltip')).toHaveTextContent(
       '2026-09-18 · 14:00:00 – 14:01:00 UTC',
     )
@@ -474,9 +486,16 @@ export const Running: Story = {
     expect(rows(/In progress\./).length).toBeGreaterThan(0)
     expect(rows(/No recorded end\./)).toHaveLength(1)
     expect(rows(/It waits before dispatch\./)).toHaveLength(1)
-    // An open summary extends the row's accessible description with its loaded facts.
-    await expect(within(table).getByRole('row', { description: /result unknown/ })).toBeVisible()
-    await expect(within(table).getByRole('row', { description: /failed/ })).toBeVisible()
+    // A closed summary leaves each row its exact status as its description. The installed
+    // description helper reads only aria-describedby and title, so read the attribute.
+    const described = (label: string) =>
+      [...table.querySelectorAll<HTMLElement>('[role="row"]')].filter(
+        (row) => row.getAttribute('aria-description') === label,
+      )
+    await expect(described('result unknown')[0]).toBeVisible()
+    await expect(described('failed')[0]).toBeVisible()
+    for (const row of within(table).getAllByRole('row'))
+      await expect(row).not.toHaveAttribute('aria-describedby')
     await expect(
       within(canvasElement).getByText('Work is in progress. These values change.'),
     ).toBeVisible()

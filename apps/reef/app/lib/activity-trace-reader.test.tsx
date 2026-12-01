@@ -209,8 +209,10 @@ it('says a read failed, stops, and reads again on a retry', async () => {
   await view.shows('2/2 complete')
 })
 
+// Catches: a second read inside the interval. The clock moves only when the test moves it,
+// so a slow runner cannot reach the interval before the check that nothing read yet.
 it('reads one tail for later evidence, and at most once per interval', async () => {
-  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'], shouldAdvanceTime: true })
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
   onTestFinished(() => {
     vi.useRealTimers()
   })
@@ -219,14 +221,14 @@ it('reads one tail for later evidence, and at most once per interval', async () 
   const entries = [call(live, 0), call(live, 1, false)]
   const source = coral({ [open.name]: [live], [live.name]: entries }, open)
   const view = mount(source, open.name)
-  await view.shows('3/3 complete')
+  await showsAtOnce('3/3 complete')
   const before = view.requests.length
 
   // The first evidence reads at once: one request for the running Run's tail.
   entries[1] = call(live, 1)
   entries.push(call(live, 2, false))
   await view.report()
-  await view.shows('4/4 complete')
+  await showsAtOnce('4/4 complete')
   expect(view.requests).toHaveLength(before + 1)
   expect(view.requests.at(-1)!.get(`offset.${live.name}`)).toBe('1')
 
@@ -235,12 +237,12 @@ it('reads one tail for later evidence, and at most once per interval', async () 
   await view.report()
   await view.report()
   await view.report()
-  await act(async () => {})
+  await advance(0)
   expect(view.requests).toHaveLength(before + 1)
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(TRACE_REFRESH_INTERVAL_MS)
-  })
-  await view.shows('5/5 complete')
+  await advance(TRACE_REFRESH_INTERVAL_MS / 2)
+  expect(view.requests).toHaveLength(before + 1)
+  await advance(TRACE_REFRESH_INTERVAL_MS / 2)
+  await showsAtOnce('5/5 complete')
   expect(view.requests).toHaveLength(before + 2)
 })
 
@@ -506,10 +508,30 @@ const usesFakeClock = () => {
 }
 /** Time passes in short steps, so each answer joins before the next read starts. */
 async function advance(milliseconds: number, step = 250) {
+  // With no time to pass, still run what is due now and let its answers join.
+  if (milliseconds <= 0)
+    return act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
   for (let left = milliseconds; left > 0; left -= step)
     await act(async () => {
       await vi.advanceTimersByTimeAsync(Math.min(left, step))
     })
+}
+/**
+ * Waits for the status to show `text` without moving a fake clock: it runs only what is due
+ * now. `waitFor` needs real time to pass, which also moves a clock that advances by itself.
+ */
+async function showsAtOnce(text: string, rounds = 50) {
+  for (let round = 0; ; round++) {
+    await advance(0)
+    try {
+      expect(screen.getByRole('status')).toHaveTextContent(text)
+      return
+    } catch (error) {
+      if (round >= rounds) throw error
+    }
+  }
 }
 /**
  * Evidence every two seconds for `seconds`, as from a root whose work goes on. `each` runs

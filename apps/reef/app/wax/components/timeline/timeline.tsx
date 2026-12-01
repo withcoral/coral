@@ -520,9 +520,16 @@ export function MinimapSpan({
   lane?: number
   lanes?: number
   color?: BarColor
-  /** How it ends, by shape as a `Bar` says it: an open end fades out, an unknown one is dashed. */
+  /**
+   * How it ends, by shape: an ended line is solid, an ongoing one is dashed, and an unknown
+   * one is dotted. Extend an ongoing span to the end of the axis; give an unknown one only
+   * what is known, since nothing says when it ended.
+   */
   end?: 'ended' | 'ongoing' | 'unknown'
-  /** It needs a look, such as a failure: a tick stands across its line where it starts. */
+  /**
+   * It needs a look, such as a failure: a vertical tick stands across its line where it
+   * starts. Draw flagged spans after the others, so a neighbour in the lane does not cover it.
+   */
   flagged?: boolean
 }) {
   return (

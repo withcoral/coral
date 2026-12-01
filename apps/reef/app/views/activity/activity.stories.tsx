@@ -615,8 +615,12 @@ export const ProviderTools: Story = {
     await expect(within(table).getByRole('link', { name: 'Linear listIssues' })).toBeVisible()
     const link = within(table).getByRole('link', { name: 'Linear listIssues' })
     if (await hover(link)) {
-      const summary = await within(document.body).findByRole('tooltip')
-      await expect(summary).toHaveTextContent('listIssues')
+      const summary = await waitFor(() => {
+        const open = within(document.body).getByRole('tooltip')
+        expect(open).toBeVisible()
+        expect(open).toHaveTextContent('listIssues')
+        return open
+      })
       await expect(summary).toHaveTextContent('completed')
       await expect(summary).not.toHaveTextContent('coral.providers.linear.listIssues')
       await unhover(link)

@@ -400,15 +400,20 @@ export const Folded: Story = {
   },
 }
 
-/** How an interval ends reads from its shape: closed, open while work goes on, or unknown. */
+/**
+ * How an interval ends reads from its shape: closed, open while work goes on, or unknown.
+ * In the overview a success is solid, a failure is solid with a tick at its start, work
+ * that goes on is dashed up to the end of the axis, and an unknown end is dotted over only
+ * what is known.
+ */
 export const Ends: Story = {
   args: {
     end: 10_000,
     folded: false,
     spans: [
-      { label: 'Ended', from: 0, to: 4_000 },
-      { label: 'Ongoing', from: 2_000, to: null, end: 'ongoing' },
-      { label: 'Unknown', from: 6_000, to: 6_000, end: 'unknown', color: 'amber' },
+      { label: 'Ended', from: 0, to: 4_000, color: 'green' },
+      { label: 'Ongoing', from: 2_000, to: null, end: 'ongoing', color: 'neutral' },
+      { label: 'Unknown', from: 6_000, to: 6_000, end: 'unknown', color: 'neutral' },
       { label: 'Failed', from: 1_000, to: 3_000, color: 'red' },
     ],
   },
@@ -428,12 +433,25 @@ export const Ends: Story = {
       'ended',
     ])
     const [ended, ongoing, unknown, failed] = lines.map((line) => getComputedStyle(line))
-    for (const line of [ended, ongoing, unknown, failed])
+    // Ended lines are solid.
+    for (const line of [ended, failed]) {
       expect(line!.backgroundColor).not.toBe('rgba(0, 0, 0, 0)')
-    expect(ended!.maskImage).toBe('none')
-    expect(ongoing!.maskImage).toContain('linear-gradient')
-    expect(unknown!.maskImage).toContain('repeating-linear-gradient')
-    expect(getComputedStyle(lines[3]!, '::before').height).toBe('8px')
+      expect(line!.backgroundImage).toBe('none')
+    }
+    // Open and unknown ends draw their gaps, with dashes longer than the dots.
+    expect(ongoing!.backgroundImage).toContain('repeating-linear-gradient')
+    expect(unknown!.backgroundImage).toContain('repeating-linear-gradient')
+    expect(ongoing!.backgroundImage).not.toBe(unknown!.backgroundImage)
+    // Work that goes on reaches the end of the axis; an unknown end claims no time.
+    const strip = lines[0]!.parentElement!.getBoundingClientRect()
+    const reach = (line: HTMLElement) => line.getBoundingClientRect().right
+    expect(Math.abs(reach(lines[1]!) - strip.right)).toBeLessThanOrEqual(2)
+    expect(lines[2]!.getBoundingClientRect().width).toBeLessThanOrEqual(2)
+    // A failure has a visible vertical tick at its start; nothing masks it away.
+    const tick = getComputedStyle(lines[3]!, '::before')
+    expect(tick.height).toBe('8px')
+    expect(tick.backgroundColor).not.toBe('rgba(0, 0, 0, 0)')
+    expect(failed!.maskImage).toBe('none')
     expect(getComputedStyle(lines[0]!, '::before').content).toBe('none')
     expect(failed!.minWidth).toBe('4px')
     // What the lines cannot say one by one, the window says in words.

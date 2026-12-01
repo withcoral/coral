@@ -82,13 +82,18 @@ test('Activity automatically streams new rows and reads a long Task in full with
     // viewport current, so the witness must be on screen.
     async function observedArrival(witness = records().first()) {
       const name = (await witness.getAttribute('data-record-key'))!
-      const impact = witness.getByTitle(/Display values are rounded/)
-      const before = await impact.getAttribute('title')
+      // The row's context total speaks its value in its label; the row keeps no title.
+      const impact = witness.getByLabel(
+        /^(No net context change|.+ (added|saved))( so far)?$|^Context impact unavailable$/,
+      )
+      const before = await impact.getAttribute('aria-label')
       latest = await arrival()
       // A retained row's changed context proves a post-arrival emission reached the reader.
       // Do not synchronize on a total count or an arbitrary polling delay.
       expect((await tasks.get(name)!.describe('coral.private.live.fixture')).isError).not.toBe(true)
-      await expect.poll(() => impact.getAttribute('title'), { timeout: 10_000 }).not.toBe(before)
+      await expect
+        .poll(() => impact.getAttribute('aria-label'), { timeout: 10_000 })
+        .not.toBe(before)
     }
     await step(
       'Show arrivals immediately at the global edge, with no Load new button',

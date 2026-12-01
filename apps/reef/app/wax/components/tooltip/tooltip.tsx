@@ -21,6 +21,11 @@ interface TooltipBaseProps {
   maxWidth?: number
   side?: 'bottom' | 'left' | 'right' | 'top'
   sideOffset?: number
+  /**
+   * Hears when the tip opens and closes. Base UI links no tip to its trigger, so a trigger
+   * that the tip describes refers to the tip's content only while this says it is open.
+   */
+  onOpenChange?: (open: boolean) => void
 }
 
 export type TooltipProps = TooltipBaseProps &
@@ -50,6 +55,7 @@ export function Tooltip({
   showOnlyWhenTruncated = false,
   side = 'top',
   sideOffset = 8,
+  onOpenChange,
 }: TooltipProps) {
   if (openOnTap)
     return (
@@ -62,6 +68,7 @@ export function Tooltip({
         maxWidth={maxWidth}
         side={side}
         sideOffset={sideOffset}
+        onOpenChange={onOpenChange}
       >
         {children}
       </TapTooltip>
@@ -77,6 +84,7 @@ export function Tooltip({
       showOnlyWhenTruncated={showOnlyWhenTruncated}
       side={side}
       sideOffset={sideOffset}
+      onOpenChange={onOpenChange}
     >
       {children}
     </HoverTooltip>
@@ -97,9 +105,14 @@ function TapTooltip({
   maxWidth,
   side,
   sideOffset,
-}: Required<Omit<TooltipBaseProps, 'className' | 'anchor'>> &
-  Pick<TooltipBaseProps, 'className' | 'anchor'>) {
-  const [open, setOpen] = useState(false)
+  onOpenChange,
+}: Required<Omit<TooltipBaseProps, 'className' | 'anchor' | 'onOpenChange'>> &
+  Pick<TooltipBaseProps, 'className' | 'anchor' | 'onOpenChange'>) {
+  const [open, setOpenState] = useState(false)
+  const setOpen = (next: boolean) => {
+    setOpenState(next)
+    onOpenChange?.(next)
+  }
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
       <Popover.Trigger
@@ -147,8 +160,13 @@ function HoverTooltip({
   showOnlyWhenTruncated,
   side,
   sideOffset,
-}: Required<Omit<TooltipBaseProps, 'className' | 'anchor'> & { showOnlyWhenTruncated: boolean }> &
-  Pick<TooltipBaseProps, 'className' | 'anchor'>) {
+  onOpenChange,
+}: Required<
+  Omit<TooltipBaseProps, 'className' | 'anchor' | 'onOpenChange'> & {
+    showOnlyWhenTruncated: boolean
+  }
+> &
+  Pick<TooltipBaseProps, 'className' | 'anchor' | 'onOpenChange'>) {
   const [trigger, setTrigger] = useState<HTMLElement | null>(null)
   const isTruncated = useTruncationDetection(trigger, showOnlyWhenTruncated)
   const disabled = showOnlyWhenTruncated && !isTruncated
@@ -160,7 +178,7 @@ function HoverTooltip({
 
   return (
     <BaseTooltip.Provider delay={delay}>
-      <BaseTooltip.Root disabled={disabled}>
+      <BaseTooltip.Root disabled={disabled} onOpenChange={(open) => onOpenChange?.(open)}>
         <BaseTooltip.Trigger
           ref={composedRef}
           render={children as React.ReactElement<Record<string, unknown>>}

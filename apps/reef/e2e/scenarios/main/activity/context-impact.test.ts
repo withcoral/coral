@@ -109,7 +109,10 @@ test('Activity and the Overview summary reconcile discovery costs and saved tool
           .toBe(4)
         // The log and the emission are marks on their Run; the return value is the Run's
         // own, on its panel.
-        expect(await table.locator('[data-timeline-mark][title$="B added"]').count()).toBe(2)
+        // Each mark states its time and context change in its description, not a title.
+        expect(
+          await table.locator('[data-timeline-mark][aria-description$="B added"]').count(),
+        ).toBe(2)
         expect(await page.content()).not.toContain('x'.repeat(100))
         await table.locator(`[data-record-key="${run}"]`).locator('[data-record-link]').click()
         await shownPayload(page, '"ok"').waitFor()

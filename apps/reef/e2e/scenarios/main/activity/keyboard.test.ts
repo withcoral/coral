@@ -103,24 +103,27 @@ test('The keyboard drives the workspace Activity waterfall, its marks and the ra
       await page.getByText('Agent model', { exact: true }).waitFor()
     })
 
-    await step('↓ reaches the Run, and → and ← step its marks in the same rail', async () => {
+    await step('↓ reaches the Run, Enter opens it, and ↓ and ↑ step its marks', async () => {
       for (let press = 0; press < 5 && (await cursor(page))?.key !== run; press++)
         await page.keyboard.press('ArrowDown')
       expect(await cursor(page)).toMatchObject({ key: run, inView: true })
-      await page.keyboard.press('ArrowRight')
+      await page.keyboard.press('Enter')
       const rail = page.getByRole('dialog', { name: 'Activity details' })
       await rail.waitFor()
-      await page.waitForURL(() => record(page) === `${run}/events/2`)
+      await page.waitForURL(() => record(page) === run)
       expect(await tableFocused(page)).toBe(true)
       await rail.evaluate((element) => (element.dataset.reel = 'opened'))
       const entries = await page.evaluate(() => history.length)
+      // A Run's marks follow its row, so ↓ steps from the Run to its first mark.
+      await page.keyboard.press('ArrowDown')
+      await page.waitForURL(() => record(page) === `${run}/events/2`)
       // The address changes before the waterfall renders the step; a key waits for that.
       await current('emission #2').waitFor()
-      await page.keyboard.press('ArrowRight')
+      await page.keyboard.press('ArrowDown')
       await page.waitForURL(() => record(page) === `${run}/events/3`)
       await current('emission #3').waitFor()
-      // ← comes back to the mark before; a step adds no history entry.
-      await page.keyboard.press('ArrowLeft')
+      // ↑ comes back to the mark before; a step adds no history entry.
+      await page.keyboard.press('ArrowUp')
       await page.waitForURL(() => record(page) === `${run}/events/2`)
       expect(await rail.getAttribute('data-reel')).toBe('opened')
       expect(await page.evaluate(() => history.length)).toBe(entries)
@@ -310,6 +313,16 @@ test('The keyboard drives Agent Activity', async (context) => {
       // lets the step render first.
       await table.locator(`[data-record-key="${nextRun}"][aria-selected="true"]`).waitFor()
       expect((await cursor(page))?.key).toBe(nextRun)
+      // ← and → step between sibling Runs in the same rail, and add no history entry.
+      const entries = await page.evaluate(() => history.length)
+      await page.keyboard.press('ArrowLeft')
+      await page.waitForURL(() => record(page) === run)
+      await table.locator(`[data-record-key="${run}"][aria-selected="true"]`).waitFor()
+      await page.keyboard.press('ArrowRight')
+      await page.waitForURL(() => record(page) === nextRun)
+      await table.locator(`[data-record-key="${nextRun}"][aria-selected="true"]`).waitFor()
+      expect(await page.evaluate(() => history.length)).toBe(entries)
+      expect(await tableFocused(page)).toBe(true)
       await page.keyboard.press('Escape')
       await rail.waitFor({ state: 'hidden' })
       expect(await tableFocused(page)).toBe(true)

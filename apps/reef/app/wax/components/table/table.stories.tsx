@@ -140,11 +140,14 @@ export const RowTooltipAnchors: Story = {
       await press('{Tab}')
       row.focus()
       await waitFor(() => expect(within(document.body).getByText(summary)).toBeVisible())
-      expect(row).toHaveAccessibleDescription(summary)
+      // Base UI links no tooltip to its trigger: the row refers to its open summary itself.
+      await waitFor(() => expect(row).toHaveAccessibleDescription(summary))
       row.blur()
       await waitFor(() =>
         expect(within(document.body).queryByText(summary)).not.toBeInTheDocument(),
       )
+      // A closed summary leaves no reference to an element that is gone.
+      expect(row).not.toHaveAttribute('aria-describedby')
     }
     await check('First record', 'First summary')
     table.scrollTop = 200

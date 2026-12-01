@@ -1,7 +1,9 @@
 import classNames from 'classnames'
 import {
   useCallback,
+  useId,
   useRef,
+  useState,
   type CSSProperties,
   type MouseEvent,
   type MouseEventHandler,
@@ -30,7 +32,10 @@ export type RowProps = PropsWithChildren<{
   status?: { tone: 'success' | 'error' | 'warning' | 'neutral'; label: string }
   /** Suppress the native status tooltip when the row supplies its own hover card. */
   statusTooltip?: boolean
-  /** One rich summary on hover or focus anywhere in the row, without an extra DOM wrapper. */
+  /**
+   * One rich summary on hover or focus anywhere in the row, without an extra DOM wrapper.
+   * While it shows, it describes the row after the row's status.
+   */
   tooltip?: ReactNode
   /** A selector within this row to position its tooltip against; hover still covers the row. */
   tooltipAnchor?: string
@@ -106,6 +111,14 @@ function RowElement({
     const row = rowRef.current
     return (tooltipAnchor ? row?.querySelector<HTMLElement>(tooltipAnchor) : null) ?? row
   }, [tooltipAnchor])
+  // Base UI links no tooltip to its trigger, so the row refers to its summary itself, and
+  // only while the summary is mounted: a closed one leaves no id that points at nothing.
+  const [summaryOpen, setSummaryOpen] = useState(false)
+  const id = useId()
+  const summaryId = `${id}-summary`
+  const statusId = `${id}-status`
+  const describedBy =
+    tooltip && summaryOpen ? (status ? `${statusId} ${summaryId}` : summaryId) : undefined
   const element = (
     <div
       className={classNames(
@@ -131,20 +144,32 @@ function RowElement({
       data-record-key={recordKey}
       data-index={index}
       data-pinned-heading={pinnedHeading}
+      // A description by reference replaces this one, so the open summary names the status too.
       aria-description={status?.label}
-
+      aria-describedby={describedBy}
       title={!tooltip && statusTooltip ? status?.label : undefined}
     >
       {children}
+      {tooltip && status && (
+        // Hidden, so it adds nothing to the row's name, but a reference still reads it.
+        <span id={statusId} hidden>
+          {status.label}
+        </span>
+      )}
     </div>
   )
   return tooltip ? (
     <Tooltip
       anchor={tooltipAnchor ? anchor : undefined}
       align={tooltipAnchor ? 'start' : 'center'}
-      content={<div role="tooltip">{tooltip}</div>}
+      content={
+        <div role="tooltip" id={summaryId}>
+          {tooltip}
+        </div>
+      }
       maxWidth={420}
       side="bottom"
+      onOpenChange={setSummaryOpen}
     >
       {element}
     </Tooltip>

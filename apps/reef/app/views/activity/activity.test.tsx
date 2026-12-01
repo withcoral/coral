@@ -105,7 +105,10 @@ it.each<[string, ActivityRow, string]>([
   const markup = render(row)
   expect(markup).toContain(`aria-description="${label}"`)
   expect(markup).not.toContain(`title="${label}"`)
-  expect(markup).toContain('aria-describedby=')
+  // A closed summary is not mounted, so no row refers to it.
+  const rows = markup.match(/<div[^>]*role="row"[^>]*>/g) ?? []
+  expect(rows.some((tag) => tag.includes(`aria-description="${label}"`))).toBe(true)
+  for (const tag of rows) expect(tag).not.toContain('aria-describedby=')
   expect(markup).not.toContain('>STATE<')
 })
 
@@ -151,9 +154,10 @@ it.each([
     { entry: '/activity' },
   )
   expect(screen.getByRole('link', { name })).toBeInTheDocument()
-  expect(screen.getByRole('link', { name }).closest('[role="row"]')).toHaveAttribute(
-    'aria-describedby',
-  )
+  // The row keeps its status while its summary is closed, and refers to no summary yet.
+  const row = screen.getByRole('link', { name }).closest('[role="row"]')
+  expect(row).toHaveAttribute('aria-description', 'completed')
+  expect(row).not.toHaveAttribute('aria-describedby')
   expect(screen.queryAllByRole('img', { name: 'tool' })).toHaveLength(kindShown ? 1 : 0)
 })
 

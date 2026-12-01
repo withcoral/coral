@@ -202,10 +202,13 @@ test('Activity keeps one hierarchy, exact retained evidence, and narrow-screen r
         await page.getByRole('link', { name: 'Find tools', exact: true }).first().click()
         await openRecordedSource(page, 'historical-source-249')
         expect(await page.content()).not.toContain('replacement-source-249')
+        // The row states its exact outcome in its description; it keeps no duplicate title.
         const rejectedRow = page
           .getByRole('row', { includeHidden: true })
-          .and(page.getByTitle('rejected', { exact: true }))
+          .and(page.locator('[aria-description="rejected"]'))
         await rejectedRow.waitFor()
+        expect(await rejectedRow.getAttribute('aria-description')).toBe('rejected')
+        expect(await rejectedRow.getAttribute('title')).toBeNull()
         expect(
           await page.getByRole('button', { name: 'Copy record link', exact: true }).count(),
         ).toBe(0)
