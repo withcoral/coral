@@ -325,12 +325,12 @@ has the reasons.
   (`sealed_handshake`), an access token, a page token or a stored encoding. A
   release reads both forms before any release writes the new one. No check
   runs an older Coral against the new form: keep this rule yourself.
-- The gRPC API. Change `coral.management.v1` only as protobuf allows: add a
-  method, a field or an enum value, and never change the number or the type
-  of a field. To remove a method or a field, mark it `deprecated` in one
-  release and stop calling it from `coral-web`. Delete it in a later
-  release, and reserve its number and its name. The Run Executor link
-  follows the protocol level of
+- A protobuf API. An upgrade rolls `coral`, `coral-web` and Run Executors in
+  no order, so each protobuf API works with a peer one release back, in both
+  directions. The protobuf rule under Durable boundaries has the steps for a
+  new method or field and for a removal, and
+  [ADR 0046](docs/adr/0046-each-protobuf-api-works-with-the-previous-release-in-both-directions.md)
+  has the reasons. The Run Executor link also follows the protocol level of
   [ADR 0027](docs/adr/0027-run-executors-compile-and-execute-programs.md).
 - A setting. Give a new setting a default, so that a config without it
   starts every version. Remove a setting in one release: Coral refuses a key

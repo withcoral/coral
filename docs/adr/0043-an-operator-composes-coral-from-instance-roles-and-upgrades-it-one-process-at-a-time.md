@@ -166,17 +166,22 @@ roles. A deployment with one process still upgrades by a restart.
   key set, a page token, a stored encoding) and a setting. No build carries a compatibility level.
 - **A Coral shows a stored value that it does not know as unknown, where it only shows the value.** A new value there
   is not a breaking change. Where a Coral decides on a value, such as a Run's state, a new value is staggered.
-- **The gRPC API changes by protobuf's rules.** A method or a field that goes away is marked `deprecated` in one
-  release, then deleted and reserved in a later one. `coral-web` and Coral exchange no version.
+- **Each protobuf API works with a peer one release back, in both directions.** The APIs are the gRPC API that
+  `coral-web` calls and the Run Executor link. A change to one is staggered like any other break: one release serves
+  a new method or field and the next release relies on it, and a removal goes in reverse
+  ([ADR 0046](0046-each-protobuf-api-works-with-the-previous-release-in-both-directions.md)). `coral-web` and Coral
+  exchange no version.
 - **A migration does not make the running Corals wait.** Where Postgres has a form that blocks writes and a form that
   does not, a migration uses the form that does not.
 - **A new setting has a default, and a setting that goes away leaves in one release.** That release does not start on a
   config that still holds the key, because Coral refuses any key that it does not know. This checks the operator's
   config, and it compares no versions.
-- **The order of an upgrade**: `coral` processes in any order, `coral-web` after every Coral Instance with the core
-  role, and Run Executors at any time, under the protocol level of ADR 0027. A newer Coral Instance without the core
-  role is not ready until one with the core role has updated the database. The operator finishes one upgrade before the
-  next one starts: the database shows that a Coral with a step has started, not that every older Coral has stopped.
+- **An upgrade needs no order.** `coral` processes, `coral-web` and Run Executors upgrade in any order: Helm rolls its
+  Deployments together and gives no order between them. `coral-web` works with a Coral Instance one release older or
+  newer, by the rule above, and a Run Executor works under the protocol level of ADR 0027. A newer Coral Instance
+  without the core role is not ready until one with the core role has updated the database. The operator finishes one
+  upgrade before the next one starts: the database shows that a Coral with a step has started, not that every older
+  Coral has stopped.
 - **The version that an upgrade started from starts again on the database as it is.** On Postgres it needs no restore.
   The rules above give this, and Coral has nothing built for it: a removal waits for a release, a break outside the
   database is staggered, and that version already ran beside the newer one. A version older than that one is not
@@ -253,7 +258,9 @@ holds the outline of the operator's pages.
 - **A window of versions: the next version only, or a floor that each release names.** Rejected: both state the promise
   as a limit on what an operator can skip.
 - **One compatibility level that every build carries, for every break.** Rejected: migration steps already order two
-  builds in the database, and gRPC and protobuf already say how an API changes.
+  builds in the database, and ADR 0046 already says how a protobuf API changes.
+- **`coral-web` upgrades after every Coral Instance with the core role.** Rejected: Helm gives no order between
+  Deployments, so `coral-web` works with a Coral Instance of the release before its own instead.
 - **Every Coral Instance updates the database, or a separate migrate command.** Rejected: a Coral Instance without the
   core role could then be the one that migrates, and a command adds a step to every upgrade.
 - **Checks that Coral writes itself for stored values and settings.** Rejected: a rule gets a check only where an
