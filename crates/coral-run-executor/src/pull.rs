@@ -397,17 +397,17 @@ fn has_room(held: &HashMap<StreamId, Held>) -> bool {
         .any(|held| !held.closing && held.view.free > 0)
 }
 
-/// Whether a stream that takes sends has room for a compile.
+/// Whether a stream that takes compiles has room for a compile.
 fn has_compile_room(held: &HashMap<StreamId, Held>) -> bool {
     held.values().any(|held| held.compile_room() > 0)
 }
 
 /// Whether a stream takes compiles.
-fn has_open_stream(held: &HashMap<StreamId, Held>) -> bool {
+fn has_stream_for_compiles(held: &HashMap<StreamId, Held>) -> bool {
     held.values().any(Held::takes_compiles)
 }
 
-/// The stream that takes sends with the most compile room, ties to the
+/// The stream that takes compiles with the most compile room, ties to the
 /// most room for Runs and then at random, or none when no stream has
 /// compile room. A retiring Run Executor has none.
 fn most_compile_room(held: &HashMap<StreamId, Held>) -> Option<StreamId> {
@@ -457,7 +457,7 @@ pub(crate) struct CompileTurn {
 }
 
 /// The line ended before it handed a turn its unit: this Coral Instance's
-/// last stream that takes sends closed or ended.
+/// last stream that takes compiles closed or ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct LineEnded;
 
@@ -524,12 +524,12 @@ impl PullStreams {
         has_room(&lock(&self.held))
     }
 
-    /// Whether a stream that takes sends has room for a compile.
+    /// Whether a stream that takes compiles has room for a compile.
     pub(crate) fn has_compile_room(&self) -> bool {
         has_compile_room(&lock(&self.held))
     }
 
-    /// The stream that takes sends with the most compile room, ties as
+    /// The stream that takes compiles with the most compile room, ties as
     /// [`most_compile_room`] breaks them.
     pub(crate) fn most_compile_room(&self) -> Option<StreamId> {
         most_compile_room(&lock(&self.held))
@@ -551,8 +551,8 @@ impl PullStreams {
 
     /// Whether this Coral Instance holds a stream that takes compiles: a
     /// caller here can wait for its compile room.
-    pub(crate) fn has_open_stream(&self) -> bool {
-        has_open_stream(&lock(&self.held))
+    pub(crate) fn has_stream_for_compiles(&self) -> bool {
+        has_stream_for_compiles(&lock(&self.held))
     }
 
     /// One unit of compile room held for the caller now, on the stream with
@@ -789,10 +789,10 @@ impl PullStreams {
         }
     }
 
-    /// Ends the line once no stream in `held` takes sends, so that its
+    /// Ends the line once no stream in `held` takes compiles, so that its
     /// callers hear it at once and relay or wait again.
     fn end_line_unless_open(&self, held: &HashMap<StreamId, Held>) {
-        if !has_open_stream(held) {
+        if !has_stream_for_compiles(held) {
             lock(&self.compile_line).clear();
         }
     }
@@ -832,7 +832,9 @@ impl PullStreams {
         let mut held = lock(&self.held);
         let held = held.get_mut(&stream).ok_or(Refused::Closed)?;
         if on_held_unit {
-            if held.closing || held.kept_for_compiles == 0 {
+            // A unit held before the stream retired is let go, and its
+            // caller looks again.
+            if !held.takes_compiles() || held.kept_for_compiles == 0 {
                 return Err(Refused::Closed);
             }
             held.kept_for_compiles -= 1;

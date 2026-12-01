@@ -56,7 +56,12 @@ async fn hello_carries_the_token_and_a_move_reopens_on_a_fresh_connection() {
         fixed: None,
     };
     assert_eq!(
-        (hello.protocol_level, hello.free, hello.limits, hello.retiring),
+        (
+            hello.protocol_level,
+            hello.free,
+            hello.limits,
+            hello.retiring
+        ),
         (3, 8, Some(limits), false)
     );
     let mut previous = None;

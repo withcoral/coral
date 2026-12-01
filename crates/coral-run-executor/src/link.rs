@@ -452,12 +452,19 @@ impl Link {
         self.hello.free.saturating_sub(holding.held)
     }
 
+    /// Whether the Run Executor retires: it takes no Run and no compile.
+    fn is_retiring(&self) -> bool {
+        self.runs.holding.borrow().retiring
+    }
+
     /// Reports `free` room to Coral, and whether it retires, and puts the
     /// room on the room gauges once it is sent.
     async fn report(&self, outbound: &Outbound, free: u32) -> Result<(), End> {
-        let retiring = self.runs.holding.borrow().retiring;
         let room = PullRequest {
-            message: Some(pull_request::Message::Room(Room { free, retiring })),
+            message: Some(pull_request::Message::Room(Room {
+                free,
+                retiring: self.is_retiring(),
+            })),
         };
         outbound.send(room).await.map_err(|_closed| End::Failed)?;
         self.room.reported(free);
@@ -572,7 +579,7 @@ impl Link {
         let hello = PullRequest {
             message: Some(pull_request::Message::Hello(Hello {
                 free,
-                retiring: self.runs.holding.borrow().retiring,
+                retiring: self.is_retiring(),
                 ..self.hello.clone()
             })),
         };

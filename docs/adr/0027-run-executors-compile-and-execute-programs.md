@@ -69,7 +69,7 @@ and no egress except to Coral, DNS and the collector. A bridge also reaches its 
   a period shorter than the lease; nothing else renews it. When the stream closes, for any reason, the holder stops
   renewing; the lease is the Run Executor's grace to reopen the stream on any Coral Instance.
 - **Retiring is a report of zero that says it retires.** A Run Executor that must stop, on a signal such as
-  Kubernetes' SIGTERM, reports no room and that it retires, and says so in each Hello after. It honors what crossed the
+  Kubernetes' SIGTERM, reports no room and that it retires, and says so again when it redials. It honors what crossed the
   report, keeps the pull stream open while its Runs and the compiles it accepted finish, closes it after the last one
   ends, and exits. Coral sends it no compile once it reads the retire, so steady compiles cannot hold off the exit; a
   compile that crosses the report is served, and one that crosses the close is routed once more. A Run ends by its
@@ -264,7 +264,8 @@ Each Run Executor keeps one warm Program Compiler, warmed before it says hello, 
 compile travels down the pull stream and its answer comes back on it; it goes to the pull stream with the most compile
 room on the Coral Instance that needs it. A Coral Instance that holds an open pull stream, one it has not closed for
 the connection's age, the drain or shutdown, waits for its own compile room, and borrows no idle compiler from another
-Coral Instance. A retiring Run Executor's stream counts as closed here, though it stays open for its Runs. A unit frees when a compile answers or its pull stream
+Coral Instance. A retiring Run Executor's stream counts as closed here, though it stays open
+for its Runs. A unit frees when a compile answers or its pull stream
 ends. A Coral Instance that holds no open pull stream writes the call to a relay row that any Coral Instance with
 compile room picks up, serves and answers through the database. A Coral Instance whose callers wait for compile room
 holds a place in that line for each relay row waiting, up to 64, so the rows wait in order with its own callers; a row
@@ -318,8 +319,7 @@ checked on every stream open. No code asks for the peer's level, so any Run can 
 Executors roll apart from Coral.
 
 - **Two steps for a message or field**: one release teaches both sides to read it, and the next starts to send it. A
-  removal goes in reverse. A field whose absence means what an older peer already does takes one step, as the retire
-  in Hello and Room did: an older Coral reads none and sends compiles, as before.
+  removal goes in reverse. A field whose absence means what an older peer already does takes one step.
 - **Three steps for a global**, because the compiler has its Run Executor's release: the compiler accepts Programs that
   use a new global two releases after the Run Executor gains it, and stops two releases before the Run Executor drops
   it. Only a removed global matters, and the Run then fails as a Program that uses a missing global.
@@ -451,10 +451,8 @@ and the options not chosen.
   that accepted the Run. A Run accepted on another one still waits up to the period.
 - **Room as a grant Coral spends and the Run Executor refills.** A count can drift by one unit for a moment and needs
   no arithmetic on both sides.
-- **Coral unable to tell a full Run Executor from a retiring one.** Coral kept sending a retiring one compiles, and
-  steady compiles could hold off its exit until the orchestrator killed it with its Runs
-  ([#3455](https://github.com/withcoral/coral/issues/3455)). A message of its own would break an older peer, which
-  refuses a message it cannot read; a field on Room and Hello does not.
+- **A message of its own for a retire.** An older peer refuses a message it cannot read, but reads a report without
+  the retire as it did before ([#3455](https://github.com/withcoral/coral/issues/3455)).
 - **The Run Inbox, forwarding to the owner's instance, or a message broker.** With no owner, whoever receives an outside
   request commits it, and the Run's head tells the loop.
 - **A wake row per Run, raised with each outside commit.** It adds a table, and a write to every outside commit, for a
