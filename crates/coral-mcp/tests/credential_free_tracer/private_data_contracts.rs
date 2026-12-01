@@ -117,13 +117,23 @@ async fn initialize(endpoint: String, bearer: Option<&str>) -> (reqwest::StatusC
 async fn answers_to_private_sessions(tracer: &Tracer) -> String {
     use reqwest::StatusCode;
     let origin = format!("http://{}", tracer.server.local_addr());
-    let organization = format!("{origin}/mcp");
+    let organization = tracer.organization_endpoint();
     let mut answers = String::new();
     for (endpoint, bearer, expected) in [
         (
             organization.clone(),
             Some(tracer.agent_credential.as_str()),
             StatusCode::OK,
+        ),
+        (
+            format!("{organization}?access_token=url-{CANARY}"),
+            Some(tracer.agent_credential.as_str()),
+            StatusCode::OK,
+        ),
+        (
+            format!("{organization}?access_token=url-{CANARY}"),
+            None,
+            StatusCode::UNAUTHORIZED,
         ),
         (
             organization,
@@ -134,10 +144,15 @@ async fn answers_to_private_sessions(tracer: &Tracer) -> String {
         (
             format!("{}?access_token=url-{CANARY}", tracer.endpoint()),
             None,
-            StatusCode::NOT_FOUND,
+            StatusCode::OK,
         ),
         (
             format!("{origin}/workspaces/{CANARY}/mcp"),
+            None,
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            format!("{origin}/workspaces/{CANARY}/mcp?access_token=url-{CANARY}"),
             None,
             StatusCode::NOT_FOUND,
         ),

@@ -292,9 +292,6 @@ async fn mcp(State(state): State<Arc<HttpState>>, mut request: Request<Body>) ->
     if request.headers().contains_key(header::ORIGIN) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    if request.uri().query().is_some() {
-        return StatusCode::NOT_FOUND.into_response();
-    }
     let Some(endpoint) = McpEndpoint::parse_path(request.uri().path()) else {
         return StatusCode::NOT_FOUND.into_response();
     };

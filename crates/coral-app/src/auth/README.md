@@ -1,9 +1,11 @@
 # Public Principal authentication
 
-The Workspace MCP endpoint is exactly `/workspaces/{workspace_id}/mcp`.
+The Workspace MCP endpoint path is `/workspaces/{workspace_id}/mcp`.
 Its URL fixes the Workspace, not the Principal or authority. The Organization
-MCP Endpoint is exactly `/mcp`; there the credential fixes the Workspace (see
-[below](#organization-mcp-endpoint)).
+MCP Endpoint path is `/mcp`; there the credential fixes the Workspace (see
+[below](#organization-mcp-endpoint)). Both endpoints ignore a URL query; OAuth
+resources, token audiences, and protected-resource metadata use the configured
+address without one.
 
 - Auth-disabled serving is loopback-only. Missing credentials map to the implicit
   local Organization Owner through normal domain authorization. A presented
