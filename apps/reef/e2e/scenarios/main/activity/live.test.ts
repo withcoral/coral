@@ -202,7 +202,8 @@ test('Activity automatically streams new rows and reads a long Task in full with
     let loadedRecords = 0
     // The strip under the time axis counts the open Task's top-level records, and says
     // "so far" until every child window of the Task has loaded.
-    const minimap = page.getByRole('slider', { name: 'Visible time range' })
+    // Exact review makes the underlying waterfall inert, but it continues to stream.
+    const minimap = page.getByRole('slider', { name: 'Visible time range', includeHidden: true })
     /** The Task's top-level records the strip counts, or 0 while it says "so far". */
     async function counted() {
       const description = await minimap.evaluate(
@@ -240,8 +241,13 @@ test('Activity automatically streams new rows and reads a long Task in full with
         return boxes[nth]!
       }
       for (let press = 0; ; press++) {
-        const [record, shown] = [await line(), (await minimap.boundingBox())!]
-        if (shown.width <= record.width / 2) break
+        const record = await line()
+        // The handle has a 6 px hit target even when the actual range is narrower.
+        const shown = await minimap.evaluate(
+          (window) =>
+            (Number.parseFloat(window.style.width) / 100) * window.parentElement!.clientWidth,
+        )
+        if (shown <= record.width / 2) break
         expect(press, 'the window never became narrower than the record').toBeLessThan(30)
         await page.getByRole('button', { name: 'Zoom in', exact: true }).click()
       }
@@ -310,23 +316,27 @@ test('Activity automatically streams new rows and reads a long Task in full with
       await expect.poll(counted, { timeout: 10_000 }).toBe(loadedRecords + 1)
       // At the end of the waterfall, the new Run has its row, and the call that saved the
       // tool a row under it.
+      async function scrollToTail() {
+        await trace.hover({ position: { x: 40, y: 40 } })
+        await page.mouse.wheel(0, await trace.evaluate((port) => port.scrollHeight))
+      }
       const added = trace.getByRole('link', { name: newLabel, exact: true })
-      await expect
-        .poll(
-          async () => {
-            await trace.evaluate((port) => (port.scrollTop = port.scrollHeight))
-            return added.count()
-          },
-          { timeout: 10_000 },
-        )
-        .toBe(1)
-      const levels = await added.evaluate((link) => {
-        const row = link.closest('[role="row"]')!
-        let next = row.nextElementSibling
-        while (next && !next.hasAttribute('data-record-key')) next = next.nextElementSibling
-        return [row.getAttribute('aria-level'), next?.getAttribute('aria-level')].map(Number)
-      })
-      expect(levels[1]).toBe(levels[0]! + 1)
+      await scrollToTail()
+      await expect.poll(() => added.count(), { timeout: 10_000 }).toBe(1)
+      const addedRun = (await added.evaluate((link) =>
+        link.closest('[data-record-key]')!.getAttribute('data-record-key'),
+      ))!
+      const entries = await api.activity.browseRunEntries({ name: addedRun, pageSize: 25 })
+      const call = entries.entries.find((entry) => entry.record.case === 'invocation')!.record
+      if (call.case !== 'invocation') throw new Error('Expected the tool-saving call')
+      const child = trace.locator(`[data-record-key="${call.value.name}"]`)
+      // The virtualizer need not mount the last child when its parent first appears.
+      await scrollToTail()
+      await expect.poll(() => child.count()).toBe(1)
+      const parentLevel = Number(
+        await added.evaluate((link) => link.closest('[role=row]')!.getAttribute('aria-level')),
+      )
+      expect(Number(await child.getAttribute('aria-level'))).toBe(parentLevel + 1)
       // The Run keeps its one row and every mark, from its first window to its last.
       await clickSucceeded(1)
       await trace.locator(`[data-record-key="${run}"]`).waitFor()
@@ -345,6 +355,46 @@ test('Activity automatically streams new rows and reads a long Task in full with
         // rests on the table first, as a hand does, so the bar is there to take the press.
         await link.scrollIntoViewIfNeeded()
         await trace.hover({ position: { x: 40, y: 40 } })
+        // Geometric visibility alone can leave a mark under the name cell, sticky
+        // heading or scrollbar. Use the timeline's normal wheel pan to expose it.
+        const place = await link.evaluate((mark) => {
+          const port = mark.closest('[role=table]')!
+          const box = port.getBoundingClientRect()
+          const heading = port
+            .querySelector('[role=rowgroup]:has([role=columnheader])')!
+            .getBoundingClientRect()
+          const row = mark.closest('[role=row]')!
+          const name = row.querySelector('[role=cell]')!.getBoundingClientRect()
+          const track = mark.closest('[data-timeline-track]')!.getBoundingClientRect()
+          return {
+            x: (Math.max(name.right, track.left, box.left) + Math.min(track.right, box.right)) / 2,
+            y: (heading.bottom + box.bottom - 20) / 2,
+          }
+        })
+        await page.mouse.move(place.x, place.y)
+        const markCenter = async () => {
+          const box = (await link.boundingBox())!
+          return { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+        }
+        await page.mouse.wheel(0, (await markCenter()).y - place.y)
+        await expect.poll(async () => Math.abs((await markCenter()).y - place.y)).toBeLessThan(2)
+        const pan = (await markCenter()).x - place.x
+        // scrollIntoView can scroll the overflow-hidden track too. A forward pan
+        // first consumes that native offset as the track's scroll range contracts.
+        const innerOffset = await link.evaluate(
+          (mark) => (mark.closest('[data-timeline-track]') as HTMLElement).scrollLeft,
+        )
+        await page.mouse.wheel(pan + (pan > 0 ? innerOffset : 0), 0)
+        await expect.poll(async () => Math.abs((await markCenter()).x - place.x)).toBeLessThan(2)
+        await expect
+          .poll(() =>
+            link.evaluate((mark) => {
+              const box = mark.getBoundingClientRect()
+              const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)
+              return hit === mark || Boolean(hit && mark.contains(hit))
+            }),
+          )
+          .toBe(true)
         const relativePosition = async () =>
           (await link.boundingBox())!.y - (await trace.boundingBox())!.y
         const top = await relativePosition()
@@ -352,6 +402,9 @@ test('Activity automatically streams new rows and reads a long Task in full with
         await link.click()
         await page.getByRole('dialog').waitFor()
         await observedArrival()
+        // The witness describes a tool in the still-open Task, adding a second Run
+        // after the tool-saving Run. Reload must retain both live arrivals.
+        await expect.poll(counted, { timeout: 10_000 }).toBe(loadedRecords + 2)
         expect(new URL(page.url()).searchParams.get('record')).toBe(selected)
         await shownPayload(page, '299').waitFor()
         await page.getByRole('button', { name: 'Close details', exact: true }).click()
@@ -386,25 +439,29 @@ test('Activity automatically streams new rows and reads a long Task in full with
         // A reload opens the same waterfall, from the address alone: every record of the
         // Task, and the new Run.
         await page.reload()
-        expect(await allRecords()).toBe(loadedRecords + 1)
+        expect(await allRecords()).toBe(loadedRecords + 2)
         // A reload with a record selected brings that record's row into view by itself,
         // though the Run sits in a middle child window of the Task.
+        // Observe the initial reveal from before navigation. Earlier windows can insert
+        // above it afterwards; sampling only after the dialog opens misses that reveal.
+        const revealed = page.waitForFunction(
+          ({ selected: recordName, run: runName }) => {
+            if (new URL(location.href).searchParams.get('record') !== recordName) return false
+            const port = document.querySelector('[role=table][aria-label="Activity records"]')
+            const row = port?.querySelector(`[data-record-key="${runName}"]`)
+            if (!port || !row) return false
+            const [record, viewport] = [row.getBoundingClientRect(), port.getBoundingClientRect()]
+            return (
+              record.height > 0 && record.y >= viewport.y && record.bottom <= viewport.bottom + 1
+            )
+          },
+          { selected, run },
+          { timeout: 10_000 },
+        )
         await page.goto(`${page.url()}&record=${encodeURIComponent(selected)}`)
         await page.getByRole('dialog').waitFor()
         // The detail covers a narrow screen; the waterfall under it still places the row.
-        const holder = trace.locator(`[data-record-key="${run}"]`)
-        await holder.waitFor({ timeout: 15_000 })
-        await expect
-          .poll(
-            async () => {
-              const [row, port] = [await holder.boundingBox(), await trace.boundingBox()]
-              return Boolean(
-                row && port && row.y >= port.y && row.y + row.height <= port.y + port.height + 1,
-              )
-            },
-            { timeout: 10_000 },
-          )
-          .toBe(true)
+        await (await revealed).dispose()
         // Earlier records may still load above it afterwards. The row need not keep its exact
         // place while they do: that is an accepted cost of the virtualized waterfall.
       },
