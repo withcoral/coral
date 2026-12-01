@@ -1594,36 +1594,8 @@ async fn checks_each_fault() {
             )]),
             Checked(REQUEST_ID),
         ),
-        // Check 10: Coral's clock inside the conditions and the confirmation.
-        (
-            "the conditions not yet begun",
-            signed_edited(&[(CONDITIONS_NOT_BEFORE, "NotBefore=\"2026-11-25T10:17:00Z\"")]),
-            Checked(VALIDITY),
-        ),
-        (
-            "the conditions ended",
-            signed_edited(&[(
-                CONDITIONS_NOT_ON_OR_AFTER,
-                "NotOnOrAfter=\"2026-11-25T10:14:00Z\"",
-            )]),
-            Checked(VALIDITY),
-        ),
-        (
-            "the confirmation ended",
-            signed_edited(&[(
-                CONFIRMATION_NOT_ON_OR_AFTER,
-                "NotOnOrAfter=\"2026-11-25T10:14:00Z\"",
-            )]),
-            Checked(VALIDITY),
-        ),
-        (
-            "the confirmation not yet begun",
-            signed_edited(&[(
-                CONFIRMATION_NOT_ON_OR_AFTER,
-                &format!("NotBefore=\"2026-11-25T10:17:00Z\" {CONFIRMATION_NOT_ON_OR_AFTER}"),
-            )]),
-            Checked(VALIDITY),
-        ),
+        // Check 10: Coral's clock inside the conditions and the confirmation
+        // (`allows_a_minute_of_skew` shows each bound).
         (
             "a confirmation with no end",
             signed_edited(&[(&format!("{CONFIRMATION_NOT_ON_OR_AFTER} "), "")]),
