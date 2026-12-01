@@ -49,12 +49,12 @@ Coral does not start when `config.toml` holds an unknown key, or a value that a 
 
 ### `[listeners.run_executor]`
 
-Run executors that you start with [`coral run-executor`](#run-executors) connect here. Coral serves this listener over plaintext HTTP/2, so keep it on a private network.
+Run executors that you start with [`coral run-executor`](#run-executors) connect here. Coral serves this listener over plaintext HTTP/2, and each run executor request carries its token. Keep this traffic on a private network. If it must cross another network, carry it over an encrypted link, such as a service mesh with mutual TLS.
 
-| Key         | Description                                                                                                                                                                   | Required                            | Default       |
-| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------- | ------------- |
-| `bind`      | Bind address and port for run executors.                                                                                                                                      | No                                  | `127.0.0.1:0` |
-| `token_env` | Name of the environment variable that holds the token that run executors present. Each token must have at least 32 characters. To rotate the token, give a list of two names. | Yes, when `bind` is not on loopback | N/A           |
+| Key         | Description                                                                                                                                                                   | Required                                                                | Default       |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- | ------------- |
+| `bind`      | Bind address and port for run executors.                                                                                                                                      | No                                                                      | `127.0.0.1:0` |
+| `token_env` | Name of the environment variable that holds the token that run executors present. Each token must have at least 32 characters. To rotate the token, give a list of two names. | Yes, when `bind` is not on loopback or `local_run_executors` is `false` | N/A           |
 
 During a rotation, Coral accepts a token from either variable. For example, `token_env = ["CORAL_RUN_EXECUTOR_TOKEN", "CORAL_RUN_EXECUTOR_PREVIOUS_TOKEN"]`.
 
@@ -653,7 +653,7 @@ The image's Docker health check asks Coral's gRPC listener whether Coral is read
 
 Run executors run programs. By default, Coral starts its own. To run them apart from Coral, for example in their own containers, set `local_run_executors = false` under [`[runtime]`](#runtime). Then start each run executor with `coral run-executor`. It connects to Coral's [`[listeners.run_executor]`](#listenersrun_executor).
 
-Each flag also reads an environment variable. A run executor does not start when a value is not valid.
+Each flag below also reads an environment variable. A run executor does not start when a value is not valid. Coral passes `--token-stdin` to the run executors that it starts itself. Do not use it.
 
 | Flag                     | Environment variable                      | Description                                                                                                          | Default   |
 | ------------------------ | ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------- | --------- |

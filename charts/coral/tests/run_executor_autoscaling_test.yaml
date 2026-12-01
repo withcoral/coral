@@ -76,3 +76,22 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: runExecutors.autoscaling.minReplicas must not be above maxReplicas
+
+  # The autoscaler measures CPU use as a share of the request.
+  - it: fails without a CPU request to measure against
+    template: templates/run-executor-hpa.yaml
+    set:
+      runExecutors.autoscaling.enabled: true
+      runExecutors.resources.requests.cpu: null
+    asserts:
+      - failedTemplate:
+          errorPattern: runExecutors.autoscaling needs runExecutors.resources.requests.cpu above 0
+
+  - it: fails with a CPU request of 0
+    template: templates/run-executor-hpa.yaml
+    set:
+      runExecutors.autoscaling.enabled: true
+      runExecutors.resources.requests.cpu: 0m
+    asserts:
+      - failedTemplate:
+          errorPattern: runExecutors.autoscaling needs runExecutors.resources.requests.cpu above 0

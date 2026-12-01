@@ -65,6 +65,13 @@ tests:
           path: spec.template.spec.containers[0].env[0].name
           value: CORAL_RUN_EXECUTOR_TOKEN
 
+  # The longest Run lasts 15 minutes. A stopping pod finishes its Runs first.
+  - it: gives a stopping pod time to finish the longest Run
+    asserts:
+      - equal:
+          path: spec.template.spec.terminationGracePeriodSeconds
+          value: 960
+
   - it: has no value that loosens the pod
     set:
       runExecutors.securityContext:
