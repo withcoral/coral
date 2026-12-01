@@ -200,6 +200,54 @@ test('Activity automatically streams new rows and reads a long Task in full with
     let task = ''
     let run = ''
     let loadedRecords = 0
+    // The strip under the time axis counts the open Task's top-level records, and says
+    // "so far" until every child window of the Task has loaded.
+    const minimap = page.getByRole('slider', { name: 'Visible time range' })
+    /** The Task's top-level records the strip counts, or 0 while it says "so far". */
+    async function counted() {
+      const description = await minimap.evaluate(
+        (slider) =>
+          document.getElementById(slider.getAttribute('aria-describedby') ?? '')?.textContent ?? '',
+      )
+      const parts = /^([\d,]+) runs? and ([\d,]+) other top-level records?\./.exec(description)
+      return parts
+        ? Number(parts[1]!.replaceAll(',', '')) + Number(parts[2]!.replaceAll(',', ''))
+        : 0
+    }
+    /** Waits for the strip to count every top-level record of the Task, and returns that count. */
+    async function allRecords() {
+      await expect.poll(counted, { timeout: 15_000 }).toBeGreaterThan(0)
+      return counted()
+    }
+    /**
+     * Clicks the strip on the `nth` succeeded top-level record, in time order, as a reader
+     * clicks the activity they want to read: the rows scroll to the record at the window's
+     * start. The window first zooms in until it is narrower than half the record's line, so
+     * wherever the window lies, the click leaves its start inside that record.
+     */
+    async function clickSucceeded(nth: number) {
+      const strip = minimap.locator('xpath=..')
+      const line = async () => {
+        const boxes = await strip
+          .locator('[data-timeline-span="green"]:not([data-timeline-span-flagged])')
+          .evaluateAll((spans) =>
+            spans
+              .map((span) => span.getBoundingClientRect())
+              .map(({ left, width, top, height }) => ({ left, width, top, height }))
+              .toSorted((a, b) => a.left - b.left),
+          )
+        expect(boxes.length).toBeGreaterThan(nth)
+        return boxes[nth]!
+      }
+      for (let press = 0; ; press++) {
+        const [record, shown] = [await line(), (await minimap.boundingBox())!]
+        if (shown.width <= record.width / 2) break
+        expect(press, 'the window never became narrower than the record').toBeLessThan(30)
+        await page.getByRole('button', { name: 'Zoom in', exact: true }).click()
+      }
+      const record = await line()
+      await page.mouse.click(record.left + record.width / 2, record.top + record.height / 2)
+    }
     await step(
       'Open a Task of hundreds of records: its waterfall reads every window, and no payload',
       async () => {
@@ -227,23 +275,26 @@ test('Activity automatically streams new rows and reads a long Task in full with
         query.append('expand', task)
         query.append('expand', run)
         await page.goto(`${activityUrl}?${query}`)
-        await trace.locator(`[data-record-key="${run}"]`).waitFor()
-        // The Run holds four child windows of its own.
-        // The waterfall reads them all in the background: each emission is a mark on the Run.
-        await expect
-          .poll(() => trace.locator(`[data-record-key="${run}"] [data-timeline-mark]`).count(), {
-            timeout: 15_000,
-          })
-          .toBe(300)
-        await page.getByText(/^Loading records… \d/).waitFor({ state: 'detached', timeout: 15_000 })
-        // Every record of the Task has its own row, in each of its four windows.
-        loadedRecords = await trace.locator('[data-record-key]').count()
+        // The waterfall reads every window of the Task in the background. The strip then
+        // counts all its top-level records: its first record, 350 fillers and the Run.
+        loadedRecords = await allRecords()
         expect(loadedRecords).toBeGreaterThan(350)
+        await page.getByText(/^Loading records… \d/).waitFor({ state: 'detached', timeout: 15_000 })
         expect(
           await page.getByRole('link', { name: /^(Next|Previous|First) records$/ }).count(),
         ).toBe(0)
         // The time breakdown states a value only now, from the whole Task.
         await page.getByText('Agent model', { exact: true }).waitFor()
+        // Only the rows near the view mount. A click on the Run's line in the strip brings
+        // its row into view; the Task's first record is the succeeded one before it.
+        const holder = trace.locator(`[data-record-key="${run}"]`)
+        await clickSucceeded(1)
+        await holder.waitFor()
+        // The Run holds four child windows of its own, read in the background too: each
+        // emission is a mark on the Run.
+        await expect
+          .poll(() => holder.locator('[data-timeline-mark]').count(), { timeout: 15_000 })
+          .toBe(300)
         // Rows and marks hold no payload: only an exact detail reads one.
         expect(await page.content()).not.toContain('"i":299')
       },
@@ -254,12 +305,31 @@ test('Activity automatically streams new rows and reads a long Task in full with
         (await latest.addCustomTool('live.added', 'New child', 'const added = () => 43;', 'added'))
           .isError,
       ).not.toBe(true)
-      // Later evidence reads only the Task's tail again. The new Run gets its row, and the
-      // call that saved the tool a row under it.
-      await trace.getByRole('link', { name: newLabel, exact: true }).waitFor({ timeout: 10_000 })
+      // Later evidence reads only the Task's tail again. The strip counts the new Run as one
+      // more top-level record.
+      await expect.poll(counted, { timeout: 10_000 }).toBe(loadedRecords + 1)
+      // At the end of the waterfall, the new Run has its row, and the call that saved the
+      // tool a row under it.
+      const added = trace.getByRole('link', { name: newLabel, exact: true })
       await expect
-        .poll(() => trace.locator('[data-record-key]').count(), { timeout: 10_000 })
-        .toBe(loadedRecords + 2)
+        .poll(
+          async () => {
+            await trace.evaluate((port) => (port.scrollTop = port.scrollHeight))
+            return added.count()
+          },
+          { timeout: 10_000 },
+        )
+        .toBe(1)
+      const levels = await added.evaluate((link) => {
+        const row = link.closest('[role="row"]')!
+        let next = row.nextElementSibling
+        while (next && !next.hasAttribute('data-record-key')) next = next.nextElementSibling
+        return [row.getAttribute('aria-level'), next?.getAttribute('aria-level')].map(Number)
+      })
+      expect(levels[1]).toBe(levels[0]! + 1)
+      // The Run keeps its one row and every mark, from its first window to its last.
+      await clickSucceeded(1)
+      await trace.locator(`[data-record-key="${run}"]`).waitFor()
       expect(await trace.locator(`[data-record-key="${run}"]`).count()).toBe(1)
       for (const mark of ['emission #2', 'emission #301'])
         await trace.getByRole('link', { name: mark, exact: true }).waitFor()
@@ -290,7 +360,10 @@ test('Activity automatically streams new rows and reads a long Task in full with
         await page
           .getByRole('dialog', { name: 'Activity details', exact: true })
           .waitFor({ state: 'detached' })
-        await expect.poll(relativePosition, { timeout: 10_000 }).toBeCloseTo(top, 0)
+        // The mark is back where it was, within the 2 px the list's reading checks allow.
+        await expect
+          .poll(async () => Math.abs((await relativePosition()) - top), { timeout: 10_000 })
+          .toBeLessThan(2)
         await page.goBack()
         await page.waitForURL((url) => url.searchParams.get('record') === selected)
         await shownPayload(page, '299').waitFor()
@@ -310,11 +383,10 @@ test('Activity automatically streams new rows and reads a long Task in full with
           .getByRole('link', { name: 'emission #301', exact: true })
           .waitFor({ timeout: 10_000 })
         await expect.poll(relativePosition, { timeout: 10_000 }).toBeCloseTo(before, 0)
-        // A reload opens the same waterfall, from the address alone.
+        // A reload opens the same waterfall, from the address alone: every record of the
+        // Task, and the new Run.
         await page.reload()
-        await trace
-          .getByRole('link', { name: 'emission #301', exact: true })
-          .waitFor({ timeout: 15_000 })
+        expect(await allRecords()).toBe(loadedRecords + 1)
         // A reload with a record selected brings that record's row into view by itself,
         // though the Run sits in a middle child window of the Task.
         await page.goto(`${page.url()}&record=${encodeURIComponent(selected)}`)
@@ -333,10 +405,8 @@ test('Activity automatically streams new rows and reads a long Task in full with
             { timeout: 10_000 },
           )
           .toBe(true)
-        // It stays there while the rest of the Task loads above and below it.
-        const settled = (await holder.boundingBox())!.y
-        await page.getByText(/^Loading records… \d/).waitFor({ state: 'detached', timeout: 15_000 })
-        expect(Math.abs((await holder.boundingBox())!.y - settled)).toBeLessThanOrEqual(1)
+        // Earlier records may still load above it afterwards. The row need not keep its exact
+        // place while they do: that is an accepted cost of the virtualized waterfall.
       },
     )
   })

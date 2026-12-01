@@ -136,19 +136,47 @@ test('The keyboard drives the workspace Activity waterfall, its marks and the ra
       expect(await rail.getAttribute('data-reel')).toBe('opened')
     })
 
-    await step('Escape closes the rail onto the Run that holds the mark', async () => {
-      // The click on the mark left focus where Escape acts: nothing moves it first.
-      await page.keyboard.press('Escape')
-      await page.getByRole('dialog', { name: 'Activity details' }).waitFor({ state: 'hidden' })
-      // The rail's exit starts at once; the address drops the record when its navigation lands.
-      await page.waitForURL(() => record(page) === null)
-      expect(await tableFocused(page)).toBe(true)
-      expect((await cursor(page))?.key).toBe(run)
-      // The goal's waterfall stays open in the address.
-      expect(new URL(page.url()).searchParams.getAll('expand')).toContain(
-        `${workspace.name}/tasks/${runner.taskId()}`,
-      )
-    })
+    await step(
+      'Escape closes the rail onto the mark it showed, on the Run that holds it',
+      async () => {
+        const rail = page.getByRole('dialog', { name: 'Activity details' })
+        /** The mark the keys rest on, drawn as the current one on the Run's own row. */
+        const onRun = (label: string) =>
+          table.locator(
+            `[data-record-key="${run}"] [data-timeline-mark][aria-current="true"][aria-label="${label}"]`,
+          )
+        // The click on the mark left focus where Escape acts: nothing moves it first.
+        await page.keyboard.press('Escape')
+        await rail.waitFor({ state: 'hidden' })
+        // The rail's exit starts at once; the address drops the record when its navigation lands.
+        await page.waitForURL(() => record(page) === null)
+        expect(await tableFocused(page)).toBe(true)
+        // The keys rest on the mark the rail showed, a mark of the Run's last window.
+        await onRun('emission #231').waitFor()
+        // The goal's waterfall stays open in the address.
+        expect(new URL(page.url()).searchParams.getAll('expand')).toContain(
+          `${workspace.name}/tasks/${runner.taskId()}`,
+        )
+        // The keys go on from that mark: ↑ steps to the mark before it, and opens nothing.
+        await page.keyboard.press('ArrowUp')
+        await onRun('emission #230').waitFor()
+        expect(record(page)).toBeNull()
+        expect(await tableFocused(page)).toBe(true)
+        // A pick of the Run itself opens its rail, which takes focus as it opens. Escape
+        // there closes the rail onto the Run's row, and focus returns to the table.
+        await table.locator(`[data-record-key="${run}"] [data-record-link]`).click()
+        await rail.waitFor()
+        await page.waitForURL(() => record(page) === run)
+        await expect
+          .poll(() => rail.evaluate((element) => element.contains(document.activeElement)))
+          .toBe(true)
+        await page.keyboard.press('Escape')
+        await rail.waitFor({ state: 'hidden' })
+        await page.waitForURL(() => record(page) === null)
+        expect(await tableFocused(page)).toBe(true)
+        expect(await cursor(page)).toMatchObject({ key: run, inView: true })
+      },
+    )
 
     await step('Space keeps the root goal open; Enter opens the Run', async () => {
       const row = table.locator(`[data-record-key="${run}"]`)
@@ -228,9 +256,16 @@ test('The keyboard drives the workspace Activity waterfall, its marks and the ra
       )
 
     let stop!: NonNullable<Awaited<ReturnType<typeof cursor>>>
-    await step('↓ stops at a child ordinal that is not loaded, without skipping', async () => {
+    await step('↑ reaches the last loaded record, and ↓ stops at the gap after it', async () => {
+      // The other goal's waterfall holds no cursor yet. From the table, ↑ starts at its last
+      // record that has loaded, so the keys reach the gap without a walk through every row.
       await page.locator(TABLE).focus()
-      stop = await walk()
+      expect(await cursor(page)).toBeNull()
+      await page.keyboard.press('ArrowUp')
+      await expect.poll(async () => save((await cursor(page))?.label)).toBe(198)
+      stop = (await cursor(page))!
+      expect(stop.inView).toBe(true)
+      expect(await tableFocused(page)).toBe(true)
       // The goal's last child window is held, so the next ordinal is a real gap.
       expect(await underCursor()).toMatch(/^Loading \d+ records…$/)
       // The Run is the goal's first record, so the last ordinal of the second window, 199,
