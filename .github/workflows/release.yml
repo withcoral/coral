@@ -763,7 +763,7 @@ jobs:
       air-gapped: true
 
   # The release a customer upgrades from: the newest stable release before
-  # this one whose chart GHCR holds. None for the chart's first release, and
+  # this one that shipped its chart. None for the chart's first release, and
   # chart-upgrade then skips. make chart-checks tests the script.
   chart-upgrade-from:
     name: Find the release to upgrade from
@@ -785,6 +785,9 @@ jobs:
       - id: from
         env:
           TAG_NAME: ${{ needs.validate.outputs.tag-name }}
+          # The script reads each release's assets.
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           version="$(scripts/chart-upgrade-from.sh "$TAG_NAME")"
