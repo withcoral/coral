@@ -279,7 +279,7 @@ mcp.<coral-host> {
 }
 ```
 
-5. Open the Coral UI in your browser at `https://<coral-host>`. After you create your first workspace, follow the instructions in the Coral UI to connect an MCP client. Each workspace has its own MCP endpoint:
+5. Open the Coral UI in your browser at `https://<coral-host>` and sign in. When the `bootstrap_owner_subject` user signs in before any workspace exists, Coral creates a `General` workspace for you; otherwise, create your first workspace in the Coral UI. Then follow the instructions in the Coral UI to connect an MCP client. Each workspace has its own MCP endpoint:
 
    ```text
    https://mcp.<coral-host>/workspaces/<workspace-id>/mcp
@@ -289,7 +289,7 @@ mcp.<coral-host> {
 
 `bootstrap_owner_subject` is the `sub` claim that your identity provider issues for the user who becomes the organization owner. It is not an email address. With Google, it is a numeric account ID. Other providers usually show it as the user ID in their admin console. You can also read it from the `sub` claim of an ID token issued to that user.
 
-- Set it before that user signs in to Coral for the first time. Coral assigns the role at a user's first sign-in and does not change the role of a user who has already signed in.
+- Set it before that user signs in to Coral for the first time. Coral assigns the role at a user's first sign-in and does not change the role of a user who has already signed in. If no workspace exists when that owner signs in, Coral also creates a `General` workspace with that user as its workspace owner.
 - If you do not know the value yet, remove the line. An empty string is not valid and stops Coral from starting. Without an owner, Coral disables organization admin operations.
 
 ## Offering a Coral plugin

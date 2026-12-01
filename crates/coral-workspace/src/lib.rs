@@ -212,6 +212,10 @@ impl WorkspaceModule {
         request: &RequestId,
         display_name: WorkspaceDisplayName,
     ) -> Result<Workspace, Error> {
+        // Hold the Organization guard before the User row so Workspace creation
+        // serializes with bootstrap Owner sign-in's emptiness check in the same
+        // lock order as access removal and governance.
+        organization::hold_administration(transaction).await?;
         let actor = organization::hold_user(transaction, context.actor().user_id()).await?;
         if actor.organization_role().is_none() {
             return Err(Error::PermissionDenied(
@@ -404,6 +408,7 @@ impl WorkspaceModule {
         &self,
         transaction: &mut coral_db::Transaction<'_>,
     ) -> Result<bool, Error> {
+        organization::hold_administration(transaction).await?;
         repository::has_any_workspace(transaction).await
     }
 

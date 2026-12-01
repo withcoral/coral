@@ -189,6 +189,47 @@ impl Composed {
         )
     }
 
+    /// Reads the `/mcp` Workspace picker response, selects a Workspace ID with
+    /// `select`, submits `/oauth/workspace`, redeems the resulting code, and
+    /// asserts `aud` and `workspace_id` on the access token.
+    async fn pick_workspace_and_redeem(
+        &self,
+        client_id: &str,
+        picker: reqwest::Response,
+        select: impl FnOnce(&str) -> String,
+    ) -> Value {
+        assert_eq!(picker.status(), 200, "the approval comes before any code");
+        let cookie = cookie_pair(&picker, "__Host-coral_oauth_approval=");
+        let html = picker.text().await.unwrap();
+        let workspace_id = select(&html);
+        let approval_ticket = ticket(&html);
+        let chosen = self
+            .http
+            .post(format!("{}/oauth/workspace", self.endpoint))
+            .header(ORIGIN, AUTH_ISSUER)
+            .header(COOKIE, cookie)
+            .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(format!(
+                "ticket={approval_ticket}&workspace={workspace_id}&decision=continue"
+            ))
+            .send()
+            .await
+            .unwrap();
+        let redirect = location(&chosen);
+        let claims = self
+            .token_claims(client_id, &param(&redirect, "code"), ORGANIZATION_RESOURCE)
+            .await;
+        assert_eq!(
+            claims.get("aud").and_then(Value::as_str),
+            Some(ORGANIZATION_RESOURCE)
+        );
+        assert_eq!(
+            claims.get("workspace_id").and_then(Value::as_str),
+            Some(workspace_id.as_str())
+        );
+        claims
+    }
+
     async fn shutdown(self) {
         self.auth.shutdown().await.unwrap();
         self.server.shutdown().await.unwrap();
@@ -390,33 +431,9 @@ async fn composed_server_issues_an_organization_token_for_the_picked_workspace()
         .clone();
 
     let (client_id, picker) = composed.sign_in(ORGANIZATION_RESOURCE).await;
-    assert_eq!(picker.status(), 200, "the approval comes before any code");
-    let cookie = cookie_pair(&picker, "__Host-coral_oauth_approval=");
-    let ticket = ticket(&picker.text().await.unwrap());
-    let chosen = composed
-        .http
-        .post(format!("{}/oauth/workspace", composed.endpoint))
-        .header(ORIGIN, AUTH_ISSUER)
-        .header(COOKIE, cookie)
-        .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
-        .body(format!(
-            "ticket={ticket}&workspace={workspace}&decision=continue"
-        ))
-        .send()
-        .await
-        .unwrap();
-    let redirect = location(&chosen);
     let claims = composed
-        .token_claims(&client_id, &param(&redirect, "code"), ORGANIZATION_RESOURCE)
+        .pick_workspace_and_redeem(&client_id, picker, |_| workspace.to_string())
         .await;
-    assert_eq!(
-        claims.get("aud").and_then(Value::as_str),
-        Some(ORGANIZATION_RESOURCE)
-    );
-    assert_eq!(
-        claims.get("workspace_id").and_then(Value::as_str),
-        Some(workspace.to_string().as_str())
-    );
     assert_eq!(
         claims.get("sub").and_then(Value::as_str),
         Some(user_id.as_str())
@@ -433,44 +450,19 @@ async fn bootstrap_owner_immediate_mcp_sign_in_presents_general_and_completes_wi
     let composed = Composed::start_with("bootstrap_owner_subject = 'upstream-subject'\n").await;
 
     let (client_id, picker) = composed.sign_in(ORGANIZATION_RESOURCE).await;
-    assert_eq!(picker.status(), 200);
-    let cookie = cookie_pair(&picker, "__Host-coral_oauth_approval=");
-    let html = picker.text().await.unwrap();
-    assert!(
-        html.contains("<span class=\"choice-name\"><bdi>General</bdi></span>"),
-        "expected General on the workspace-picker page, got: {html}"
-    );
-    let general_id = html
-        .split("name=\"workspace\" value=\"")
-        .nth(1)
-        .and_then(|tail| tail.split('"').next())
-        .expect("workspace radio input");
-    let approval_ticket = ticket(&html);
-
-    let chosen = composed
-        .http
-        .post(format!("{}/oauth/workspace", composed.endpoint))
-        .header(ORIGIN, AUTH_ISSUER)
-        .header(COOKIE, cookie)
-        .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
-        .body(format!(
-            "ticket={approval_ticket}&workspace={general_id}&decision=continue"
-        ))
-        .send()
-        .await
-        .unwrap();
-    let redirect = location(&chosen);
-    let claims = composed
-        .token_claims(&client_id, &param(&redirect, "code"), ORGANIZATION_RESOURCE)
+    composed
+        .pick_workspace_and_redeem(&client_id, picker, |html| {
+            assert!(
+                html.contains("<span class=\"choice-name\"><bdi>General</bdi></span>"),
+                "expected General on the workspace-picker page, got: {html}"
+            );
+            html.split("name=\"workspace\" value=\"")
+                .nth(1)
+                .and_then(|tail| tail.split('"').next())
+                .expect("workspace radio input")
+                .to_owned()
+        })
         .await;
-    assert_eq!(
-        claims.get("aud").and_then(Value::as_str),
-        Some(ORGANIZATION_RESOURCE)
-    );
-    assert_eq!(
-        claims.get("workspace_id").and_then(Value::as_str),
-        Some(general_id)
-    );
 
     composed.shutdown().await;
 }
