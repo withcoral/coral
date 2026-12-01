@@ -296,7 +296,7 @@ To restart them each time a Secret changes, install a controller such as [Reload
 kubectl -n coral annotate deployment coral coral-web coral-run-executor reloader.stakater.com/auto="true"
 ```
 
-Do not rotate `CORAL_CREDENTIALS_KEY`: Coral cannot read the credentials it encrypted with the old key. To rotate the Run Executor token, see [Run Executors](#run-executors).
+Do not rotate `CORAL_CREDENTIALS_KEY`: Coral cannot read the credentials it encrypted with the old key. To rotate the Run Executor token, see [Rotate the Run Executor token](#rotate-the-run-executor-token).
 
 ### Keep secrets in External Secrets Operator
 
@@ -399,15 +399,29 @@ Coral sends an anonymous [usage report](/reference/configuration#usage-data) eac
 Run Executors run your users' programs, each in its own pod, apart from Coral's secrets. Each pod holds only its token. It runs as a non-root user on a read-only file system, with no capabilities, no service account token and no volumes. No value changes this.
 
 - `runExecutors.replicas` sets the number of pods. The default is 2.
+- To scale the pods on their CPU use, set `runExecutors.autoscaling.enabled: true`. The chart then adds a HorizontalPodAutoscaler, which keeps between `minReplicas` (default 2) and `maxReplicas` (default 8) pods, and ignores `runExecutors.replicas`. It aims for `targetCPUUtilizationPercentage` (default 70) of the CPU request, so `runExecutors.resources.requests.cpu` must be above 0. Your cluster needs a metrics server, such as `metrics-server`. When you turn it on for an install that runs, the Run Executors can drop to 1 pod until the autoscaler acts.
+- `runExecutors.terminationGracePeriodSeconds` sets the time a stopping pod has to finish its runs. The default, 960, covers the longest run, 15 minutes, with a minute to spare.
 - `runExecutors.maxRunsHeld` sets the most runs that one pod holds at once. The default is 8. If you raise it, raise the pod's memory limit too: see [Run Executor memory](#run-executor-memory).
 - Each Run Executor gives a program a 128 MiB heap, and its compiler 512 MiB. To change them, set `CORAL_RUN_EXECUTOR_EXECUTION_HEAP_BYTES` and `CORAL_RUN_EXECUTOR_COMPILER_HEAP_BYTES`, in bytes, in `runExecutors.extraEnv`. `execution_heap_bytes` and `compiler_heap_bytes` under `config.runtime` do not reach the Run Executors' pods.
 
-To rotate the token without downtime:
+The chart sets the [Run Executor settings](/reference/configuration#run-executors) for you.
+
+A Run Executor stops when an upgrade rolls it, a node drain moves it, or the autoscaler removes it. It then takes no new runs, and finishes the runs it holds before it exits. After `terminationGracePeriodSeconds`, Kubernetes stops the pod and any runs it still holds. If you lower the grace period, a long run can end early.
+
+### Rotate the Run Executor token
+
+Coral accepts two tokens during a rotation, so programs keep running. To rotate the token:
 
 1. Add the new token to the Secret under a new key, such as `CORAL_RUN_EXECUTOR_TOKEN_NEW`.
 2. Set `runExecutors.previousToken.key` to `CORAL_RUN_EXECUTOR_TOKEN_NEW`, and run `helm upgrade --wait`. Coral then accepts both tokens.
-3. Set `runExecutors.token.key` to `CORAL_RUN_EXECUTOR_TOKEN_NEW` and `runExecutors.previousToken.key` to `CORAL_RUN_EXECUTOR_TOKEN`, and run `helm upgrade --wait`. The Run Executors then use the new token. Do not start step 4 until the upgrade finishes.
-4. Set `runExecutors.previousToken.key` to `""`, and run `helm upgrade`. Then remove the old key from the Secret.
+3. Set `runExecutors.token.key` to `CORAL_RUN_EXECUTOR_TOKEN_NEW` and `runExecutors.previousToken.key` to `CORAL_RUN_EXECUTOR_TOKEN`, and run `helm upgrade --wait`. The Run Executors then use the new token.
+4. Wait until no Run Executor pod shows `Terminating`. Old pods finish their runs with the old token, for up to `terminationGracePeriodSeconds`. To list the pods, run:
+
+   ```shell
+   kubectl get pods --namespace coral -l app.kubernetes.io/component=run-executor
+   ```
+
+5. Set `runExecutors.previousToken.key` to `""`, and run `helm upgrade`. Then remove the old key from the Secret.
 
 ## Sizing
 

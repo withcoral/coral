@@ -3,12 +3,17 @@
 {{- /*
 One pod of each component may be away at once, so a node drain moves the pods
 one by one. A component with one replica gets none: a budget would either let
-a drain take its only pod or block the drain.
+a drain take its only pod or block the drain. An autoscaled component counts
+its minReplicas.
 */ -}}
+{{- $runExecutorReplicas := .Values.runExecutors.replicas -}}
+{{- if .Values.runExecutors.autoscaling.enabled -}}
+{{- $runExecutorReplicas = .Values.runExecutors.autoscaling.minReplicas -}}
+{{- end -}}
 {{- range $component := list
   (dict "name" $fullname "component" "coral" "replicas" $.Values.coral.replicas)
   (dict "name" (printf "%s-web" $fullname) "component" "web" "replicas" $.Values.web.replicas)
-  (dict "name" (printf "%s-run-executor" $fullname) "component" "run-executor" "replicas" $.Values.runExecutors.replicas) }}
+  (dict "name" (printf "%s-run-executor" $fullname) "component" "run-executor" "replicas" $runExecutorReplicas) }}
 {{- if ge (int $component.replicas) 2 }}
 ---
 apiVersion: policy/v1
