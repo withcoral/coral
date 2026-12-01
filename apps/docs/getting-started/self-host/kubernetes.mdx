@@ -408,6 +408,64 @@ The chart sets the [Run Executor settings](/reference/configuration#run-executor
 
 A Run Executor stops when an upgrade rolls it, a node drain moves it, or the autoscaler removes it. It then takes no new runs, and finishes the runs it holds before it exits. After `terminationGracePeriodSeconds`, Kubernetes stops the pod and any runs it still holds. If you lower the grace period, a long run can end early.
 
+### Limit Run Executor egress
+
+A Run Executor needs to reach only `coral` and DNS. To block all else, turn on the Run Executors' egress NetworkPolicy. Then a program that escapes its sandbox cannot reach your database, your other Services or the cloud's metadata address.
+
+```yaml
+runExecutors:
+  networkPolicy:
+    enabled: true
+```
+
+The policy lets the Run Executor pods reach `coral`'s Run Executor port, 14557, and DNS on port 53, over UDP and TCP. It covers only the Run Executors: `coral` and `coral-web` get no policy.
+
+Your cluster's network plugin must enforce NetworkPolicy. Without one, the policy has no effect. On EKS, turn on network policy in the Amazon VPC CNI add-on: set `enableNetworkPolicy` to `"true"` in its configuration.
+
+#### Your DNS labels
+
+By default, the policy allows DNS to pods labelled `k8s-app: kube-dns` in the `kube-system` namespace. Most clusters label CoreDNS this way. To find your DNS pods' labels, read the selector of your DNS Service:
+
+```shell
+kubectl get service kube-dns --namespace kube-system -o wide
+```
+
+If your labels differ, set them. A selector you set replaces its default whole.
+
+```yaml
+runExecutors:
+  networkPolicy:
+    enabled: true
+    dns:
+      namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: <dns-namespace>
+      podSelector:
+        matchLabels:
+          <label>: <value>
+```
+
+#### Telemetry
+
+The policy blocks the Run Executors' telemetry. Each Run Executor sends it straight to your Collector, not through `coral`. If you send telemetry to a Collector, allow it in `extraEgress`, or the Run Executors' telemetry is lost with no error. Select the Collector's pods and port, not its Service's address: Kubernetes checks the policy after it resolves the Service.
+
+```yaml
+runExecutors:
+  networkPolicy:
+    enabled: true
+    extraEgress:
+      - to:
+          - namespaceSelector:
+              matchLabels:
+                kubernetes.io/metadata.name: <collector-namespace>
+            podSelector:
+              matchLabels:
+                <label>: <value>
+        ports:
+          - protocol: TCP
+            port: 4317
+```
+
 ### Rotate the Run Executor token
 
 Coral accepts two tokens during a rotation, so programs keep running. To rotate the token:
@@ -562,7 +620,7 @@ You can run Coral in a cluster that cannot reach the internet. Pull the images f
 | `telemetry.withcoral.com`, port 443                          | `coral`                | Once a day, for [usage reports](/reference/configuration#usage-data). Set `usageReports.enabled: false` to stop them. |
 | `api.github.com`, port 443                                   | `coral`                | Only if you set `updates.check: true` under `config`. The check is off by default.                                    |
 
-Run Executors connect only to `coral`'s Service, and to your Collector if you send their telemetry to it. The `coral` image holds the model for semantic search, so Coral downloads nothing at startup.
+Run Executors connect only to `coral`'s Service, and to your Collector if you send their telemetry to it. To enforce this, see [Limit Run Executor egress](#limit-run-executor-egress). The `coral` image holds the model for semantic search, so Coral downloads nothing at startup.
 
 `coral` ignores `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY`, and connects to each destination directly. Allow each one in your firewall. AWS calls are the one exception: for AWS credentials and STS, `coral` uses `HTTPS_PROXY` and `NO_PROXY`.
 

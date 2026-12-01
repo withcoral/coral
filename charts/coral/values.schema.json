@@ -530,6 +530,7 @@
         "autoscaling",
         "maxRunsHeld",
         "terminationGracePeriodSeconds",
+        "networkPolicy",
         "token",
         "previousToken",
         "resources",
@@ -580,6 +581,43 @@
         "terminationGracePeriodSeconds": {
           "type": "integer",
           "minimum": 0
+        },
+        "networkPolicy": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "enabled",
+            "dns",
+            "extraEgress"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "dns": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "namespaceSelector",
+                "podSelector"
+              ],
+              "properties": {
+                "namespaceSelector": {
+                  "$ref": "#/definitions/labelSelector"
+                },
+                "podSelector": {
+                  "$ref": "#/definitions/labelSelector"
+                }
+              }
+            },
+            "extraEgress": {
+              "type": "array",
+              "description": "NetworkPolicy egress rules, added after the chart's own.",
+              "items": {
+                "type": "object"
+              }
+            }
+          }
         },
         "token": {
           "$ref": "#/definitions/secret"
@@ -855,6 +893,29 @@
         ]
       },
       "description": "Replaces the chart's soft spread across nodes and zones; [] turns it off. Strings may use {{ .Release.Name }}."
+    },
+    "labelSelector": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "A Kubernetes label selector.",
+      "properties": {
+        "matchLabels": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "matchExpressions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "key",
+              "operator"
+            ]
+          }
+        }
+      }
     }
   }
 }

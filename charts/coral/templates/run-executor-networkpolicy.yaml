@@ -1,0 +1,46 @@
+{{- with .Values.runExecutors.networkPolicy }}
+{{- if .enabled }}
+{{- $fullname := include "coral.fullname" $ -}}
+{{- /*
+Egress only. A Run Executor needs only coral's Run Executor port and DNS, so an
+escape from a program's isolate reaches nothing else: not the database, not
+other Services, not the cloud's metadata address.
+*/}}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fullname }}-run-executor
+  labels:
+    {{- include "coral.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: run-executor
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "coral.selectorLabels" (list $ "run-executor") | nindent 6 }}
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "coral.selectorLabels" (list $ "coral") | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: {{ include "coral.port.runExecutor" $ }}
+    - to:
+        {{- /* Defaults here, not in values.yaml: Helm would merge a selector
+        you set into a default map, and keep the default's labels. */}}
+        - namespaceSelector:
+            {{- .dns.namespaceSelector | default (dict "matchLabels" (dict "kubernetes.io/metadata.name" "kube-system")) | toYaml | nindent 12 }}
+          podSelector:
+            {{- .dns.podSelector | default (dict "matchLabels" (dict "k8s-app" "kube-dns")) | toYaml | nindent 12 }}
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    {{- with .extraEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}
+{{- end }}
