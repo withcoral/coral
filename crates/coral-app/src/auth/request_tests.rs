@@ -906,13 +906,10 @@ impl Fixture {
         format!("http://{}{}", self.server.local_addr(), endpoint.path())
     }
     fn url(&self, workspace: &WorkspaceId) -> String {
-        format!(
-            "http://{}/workspaces/{workspace}/mcp",
-            self.server.local_addr()
-        )
+        self.endpoint_url(&McpEndpoint::Workspace(workspace.clone()))
     }
     fn organization_url(&self) -> String {
-        format!("http://{}/mcp", self.server.local_addr())
+        self.endpoint_url(&McpEndpoint::Organization)
     }
     fn organization_request(&self) -> reqwest::RequestBuilder {
         initialize_request(&self.organization_url())

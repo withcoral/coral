@@ -418,6 +418,11 @@ impl Tracer {
         self.endpoint_for(&self.workspace_a)
     }
 
+    /// The Organization MCP Endpoint.
+    fn organization_endpoint(&self) -> String {
+        format!("http://{}/mcp", self.server.local_addr())
+    }
+
     fn endpoint_for(&self, workspace: &WorkspaceId) -> String {
         format!(
             "http://{}/workspaces/{workspace}/mcp",
@@ -634,18 +639,12 @@ fn authored_call(tool: &str, arguments: &str) -> String {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_organization_endpoint_needs_an_agent_credential_in_local_mode() {
     let tracer = Tracer::start().await;
-    let organization = format!("http://{}/mcp", tracer.server.local_addr());
+    let organization = tracer.organization_endpoint();
     let initialize = async |url: &str, bearer: Option<&str>| {
-        authorized(
-            reqwest::Client::new()
-                .post(url)
-                .header("Accept", "application/json, text/event-stream")
-                .json(&json!({"jsonrpc":"2.0", "id":1, "method":"initialize", "params":{"protocolVersion":"2025-03-26", "capabilities":{}, "clientInfo":{"name":"local", "version":"1"}}})),
-            bearer,
-        )
-        .send()
-        .await
-        .unwrap()
+        authorized(initialize_request(url), bearer)
+            .send()
+            .await
+            .unwrap()
     };
     let baseline =
         parse_message(initialize(&organization, Some(&tracer.agent_credential)).await).await;
@@ -2756,30 +2755,17 @@ async fn check_only_post_is_served(endpoint: &str) {
 /// A query changes neither the `POST` answer nor the `Origin` and path guards
 /// that `coral-mcp` enforces before authentication.
 async fn check_endpoint_http_guards(tracer: &Tracer) {
-    let client = reqwest::Client::new();
     let workspace = tracer.endpoint();
-    let organization = format!("http://{}/mcp", tracer.server.local_addr());
-    let initialize = |url: &str| {
-        client
-            .post(url)
-            .header("Accept", "application/json, text/event-stream")
-            .json(&json!({
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "initialize",
-                "params": {
-                    "protocolVersion": "2025-03-26",
-                    "capabilities": {},
-                    "clientInfo": {"name": "local", "version": "1"}
-                }
-            }))
-    };
+    let organization = tracer.organization_endpoint();
 
-    let baseline = initialize(&workspace).send().await.expect("initialize");
+    let baseline = initialize_request(&workspace)
+        .send()
+        .await
+        .expect("initialize");
     assert_eq!(baseline.status(), reqwest::StatusCode::OK);
     let baseline = parse_message(baseline).await;
     for query in ["?x=1", "?second", "?"] {
-        let queried = initialize(&format!("{workspace}{query}"))
+        let queried = initialize_request(&format!("{workspace}{query}"))
             .send()
             .await
             .expect("initialize with query");
@@ -2790,7 +2776,7 @@ async fn check_endpoint_http_guards(tracer: &Tracer) {
     for base in [&workspace, &organization] {
         for query in ["", "?x=1"] {
             let url = format!("{base}{query}");
-            let forbidden = initialize(&url)
+            let forbidden = initialize_request(&url)
                 .header("Origin", "https://attacker.example")
                 .send()
                 .await
@@ -2810,7 +2796,7 @@ async fn check_endpoint_http_guards(tracer: &Tracer) {
     ] {
         for query in ["", "?x=1"] {
             let url = format!("http://{}{unknown_path}{query}", tracer.server.local_addr());
-            let missing = initialize(&url).send().await.expect("unknown path");
+            let missing = initialize_request(&url).send().await.expect("unknown path");
             assert_eq!(missing.status(), reqwest::StatusCode::NOT_FOUND, "{url}");
         }
     }
@@ -3319,6 +3305,23 @@ impl RawSession {
         tamper(request.headers_mut());
         self.client.execute(request).await.expect("tampered tool")
     }
+}
+
+/// Builds a legacy JSON-RPC `initialize` request to `url`.
+fn initialize_request(url: &str) -> reqwest::RequestBuilder {
+    reqwest::Client::new()
+        .post(url)
+        .header("Accept", "application/json, text/event-stream")
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-03-26",
+                "capabilities": {},
+                "clientInfo": {"name": "local", "version": "1"}
+            }
+        }))
 }
 
 /// Authenticates as the Agent that `bearer` names, if any.

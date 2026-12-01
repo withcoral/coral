@@ -117,7 +117,7 @@ async fn initialize(endpoint: String, bearer: Option<&str>) -> (reqwest::StatusC
 async fn answers_to_private_sessions(tracer: &Tracer) -> String {
     use reqwest::StatusCode;
     let origin = format!("http://{}", tracer.server.local_addr());
-    let organization = format!("{origin}/mcp");
+    let organization = tracer.organization_endpoint();
     let mut answers = String::new();
     for (endpoint, bearer, expected) in [
         (
