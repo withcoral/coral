@@ -144,6 +144,12 @@ auth:
 license:
   key_env: CORAL_LICENSE
 {{- end }}
+{{- with .Values.otel.endpoint }}
+otel:
+  endpoint: {{ . | quote }}
+  service_name: coral
+  trace_sample_ratio: {{ $.Values.otel.samplingRatio | float64 }}
+{{- end }}
 {{- end -}}
 
 {{/*
@@ -164,6 +170,10 @@ take the place of one the chart sets, such as `auth.provider.client_secret`.
 - auth.provider.client_secret_env
 - auth.provider.client_secret
 - license
+- otel.endpoint
+- otel.headers
+- otel.service_name
+- otel.trace_sample_ratio
 {{- end -}}
 
 {{/* Fails the render when `config` sets a chart-owned path. */}}
@@ -495,5 +505,59 @@ it with Runs still held.
 {{- $grace := int .Values.coral.terminationGracePeriodSeconds -}}
 {{- if lt $grace $needed -}}
 {{- fail (printf "coral.terminationGracePeriodSeconds (%d) must be at least %d: coral.stopDelaySeconds (%d), the Shutdown Drain (config.runtime.shutdown_drain_seconds, %d) and its 6 s commit grace" $grace $needed (int .Values.coral.stopDelaySeconds) $drain) -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+The OpenTelemetry variables of one component, or none while no endpoint is
+set. Call with (list $ "service-name" "coral|web|run-executor"). coral reads
+its endpoint, name and ratio from config.toml. Run Executors get no headers:
+their pods hold no secret but their token.
+*/}}
+{{- define "coral.otelEnv" -}}
+{{- $root := index . 0 -}}
+{{- $component := index . 2 -}}
+{{- $otel := $root.Values.otel -}}
+{{- if $otel.endpoint -}}
+{{- if ne $component "coral" }}
+- name: OTEL_EXPORTER_OTLP_ENDPOINT
+  value: {{ $otel.endpoint | quote }}
+- name: OTEL_SERVICE_NAME
+  value: {{ index . 1 | quote }}
+{{- if eq $component "web" }}
+- name: OTEL_TRACES_SAMPLER
+  value: parentbased_traceidratio
+{{- end }}
+- name: OTEL_TRACES_SAMPLER_ARG
+  value: {{ $otel.samplingRatio | float64 | toString | quote }}
+{{- end }}
+{{- if and $otel.headersSecret.key (ne $component "run-executor") }}
+{{ include "coral.secretEnv" (list $root "OTEL_EXPORTER_OTLP_HEADERS" "otel.headersSecret" $otel.headersSecret) }}
+{{- end }}
+{{- with $otel.resourceAttributes }}
+{{- $pairs := list -}}
+{{- range $key, $value := . -}}
+{{- $pairs = append $pairs (printf "%s=%s" $key $value) -}}
+{{- end }}
+- name: OTEL_RESOURCE_ATTRIBUTES
+  value: {{ join "," $pairs | quote }}
+{{- end }}
+{{- end -}}
+{{- end -}}
+
+{{/* The variables coral.otelEnv may set, which extraEnv may not. */}}
+{{- define "coral.otelEnvNames" -}}
+- OTEL_EXPORTER_OTLP_ENDPOINT
+- OTEL_EXPORTER_OTLP_HEADERS
+- OTEL_SERVICE_NAME
+- OTEL_TRACES_SAMPLER
+- OTEL_TRACES_SAMPLER_ARG
+- OTEL_RESOURCE_ATTRIBUTES
+{{- end -}}
+
+{{/* Fails when a resource attribute would rename a component. */}}
+{{- define "coral.checkOtel" -}}
+{{- if hasKey .Values.otel.resourceAttributes "service.name" -}}
+{{- fail "otel.resourceAttributes sets service.name, which the chart sets: each component names itself" -}}
 {{- end -}}
 {{- end -}}

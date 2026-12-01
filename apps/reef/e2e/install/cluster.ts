@@ -1,8 +1,8 @@
 // Sets up the helm-install suite's cluster on the host, before the Reel container
 // starts, and takes it down after: a kind cluster with Envoy Gateway, a
-// test-only Postgres and an Install from charts/coral. The Reel container then
-// joins kind's Docker network and drives the Install from outside, as a user
-// and an MCP client would.
+// test-only Postgres, an OpenTelemetry Collector and an Install from
+// charts/coral. The Reel container then joins kind's Docker network and drives
+// the Install from outside, as a user and an MCP client would.
 import { type ChildProcess, execFile, spawn } from 'node:child_process'
 import { generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, open, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
@@ -16,6 +16,7 @@ import { FIXTURE_CLIENT_ID } from '../support/oidc-fixture.ts'
 import {
   INSTALL_CONTROL_DIRECTORY,
   INSTALL_HOSTS,
+  INSTALL_TELEMETRY_SINK,
   INSTALL_TLS_DIRECTORY,
   INSTALL_TLS_FILES,
   type InstallChange,
@@ -41,6 +42,11 @@ const ENVOY_GATEWAY_VERSION = 'v1.10.0'
 const POSTGRES_IMAGE =
   'pgvector/pgvector:0.8.2-pg17-trixie@sha256:5c97c57367a485a8e99389548db67d441ab1a878f5492c3df04989f34ecf3c75'
 
+// The Collector that the Install sends its telemetry to. The core
+// distribution: an OTLP receiver and an OTLP/HTTP exporter are all it needs.
+const COLLECTOR_IMAGE =
+  'otel/opentelemetry-collector:0.166.0@sha256:5dfb40297a8da893e4e9b6b98d3ddbdd9082f73611170d6381e355e08b235334'
+
 // The air-gap rehearsal's registry, on kind's network.
 const REGISTRY_IMAGE =
   'registry:3.1.2@sha256:82f6ff4a7f982960c8aa51617fea3aabc485df6e55cce80d22deb1de36f1bc3c'
@@ -54,6 +60,7 @@ const SERVICE_SUBNET = '10.96.0.0/16'
 
 const NAMESPACE = 'coral'
 const POSTGRES_HOST = `postgres.${NAMESPACE}.svc.cluster.local`
+const COLLECTOR_ENDPOINT = `http://otel-collector.${NAMESPACE}.svc:4318`
 
 const run = promisify(execFile)
 
@@ -320,6 +327,7 @@ export async function startInstall(options: InstallOptions): Promise<Install> {
     ])
     const postgresPassword = randomBytes(24).toString('hex')
     await apply(postgresManifest(postgresPassword))
+    await apply(collectorManifest())
     await kubectl([
       'create',
       'configmap',
@@ -340,15 +348,17 @@ export async function startInstall(options: InstallOptions): Promise<Install> {
       NAMESPACE,
       `--from-env-file=${secretFile}`,
     ])
-    await kubectl([
-      'rollout',
-      'status',
-      'deployment/postgres',
-      '--namespace',
-      NAMESPACE,
-      '--timeout',
-      '180s',
-    ])
+    // Both pull their images before egress is blocked.
+    for (const deployment of ['postgres', 'otel-collector'])
+      await kubectl([
+        'rollout',
+        'status',
+        `deployment/${deployment}`,
+        '--namespace',
+        NAMESPACE,
+        '--timeout',
+        '180s',
+      ])
     if (mirror) {
       // Everything that is not the Install's comes before this. From here the
       // cluster reaches only kind's network: the registry, the Gateway and
@@ -366,8 +376,11 @@ export async function startInstall(options: InstallOptions): Promise<Install> {
       const published = from.chart.startsWith('oci://')
       const fromValues = join(work, 'values-from.json')
       const startingValues = chartValues(secrets, published ? undefined : images)
-      // A published chart may predate the sidecar's access log.
-      if (published) delete (startingValues.web as { envoy?: unknown }).envoy
+      // A published chart may predate the sidecar's access log and the otel values.
+      if (published) {
+        delete (startingValues.web as { envoy?: unknown }).envoy
+        delete (startingValues as { otel?: unknown }).otel
+      }
       await writeFile(fromValues, JSON.stringify(startingValues))
       await exec('helm', [
         'install',
@@ -476,6 +489,9 @@ export async function startInstall(options: InstallOptions): Promise<Install> {
         // The identity provider and the provider fixtures run in the container.
         '--network-alias',
         INSTALL_HOSTS.idp,
+        // The Collector sends what it receives to the container.
+        '--network-alias',
+        INSTALL_TELEMETRY_SINK.host,
         ...[INSTALL_HOSTS.web, INSTALL_HOSTS.auth, INSTALL_HOSTS.mcp].flatMap((host) => [
           '--add-host',
           `${host}:${address}`,
@@ -832,6 +848,77 @@ spec:
 `
 }
 
+/**
+ * A Collector that passes everything it receives to the Reel container as
+ * OTLP/JSON, which the test reads without protobuf.
+ */
+function collectorManifest() {
+  const config = {
+    receivers: { otlp: { protocols: { http: { endpoint: '0.0.0.0:4318' } } } },
+    exporters: {
+      otlphttp: {
+        endpoint: `http://${INSTALL_TELEMETRY_SINK.host}:${INSTALL_TELEMETRY_SINK.port}`,
+        encoding: 'json',
+        compression: 'none',
+      },
+    },
+    service: {
+      pipelines: Object.fromEntries(
+        ['traces', 'metrics', 'logs'].map((signal) => [
+          signal,
+          { receivers: ['otlp'], exporters: ['otlphttp'] },
+        ]),
+      ),
+    },
+  }
+  return `
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: otel-collector
+  namespace: ${NAMESPACE}
+data:
+  config.yaml: ${JSON.stringify(JSON.stringify(config))}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: otel-collector
+  namespace: ${NAMESPACE}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: otel-collector}
+  template:
+    metadata:
+      labels: {app: otel-collector}
+    spec:
+      containers:
+        - name: otel-collector
+          image: ${COLLECTOR_IMAGE}
+          args: [--config=/etc/otelcol/config.yaml]
+          ports:
+            - containerPort: 4318
+          volumeMounts:
+            - name: config
+              mountPath: /etc/otelcol
+      volumes:
+        - name: config
+          configMap:
+            name: otel-collector
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: otel-collector
+  namespace: ${NAMESPACE}
+spec:
+  selector: {app: otel-collector}
+  ports:
+    - port: 4318
+`
+}
+
 /** The chart's Secret, as an env file. */
 function secretEnv(secrets: InstallSecrets, postgresPassword: string) {
   const { privateKey } = generateKeyPairSync('ec', {
@@ -1015,6 +1102,8 @@ function chartValues(
     tls: { extraCABundle: { configMapName: 'reel-ca', key: 'ca.crt' } },
     database: { tls: { caBundle: { configMapName: 'reel-ca', key: 'ca.crt' } } },
     usageReports: { enabled: false },
+    // Every component sends to the Collector, which passes it on to the container.
+    otel: { endpoint: COLLECTOR_ENDPOINT },
     config: {
       auth: {
         // The identity provider also hosts a second OAuth client, which

@@ -15,6 +15,13 @@ export const INSTALL_HOSTS = {
 } as const
 
 /**
+ * Where the cluster's OpenTelemetry Collector sends what it receives, as
+ * OTLP/JSON over plain HTTP: a listener in the Reel container, on kind's
+ * network.
+ */
+export const INSTALL_TELEMETRY_SINK = { host: `telemetry.${INSTALL_DOMAIN}`, port: 4318 } as const
+
+/**
  * Where the container finds the install's CA and the identity provider's
  * certificate and key, mounted read-only from the host.
  */

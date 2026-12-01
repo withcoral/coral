@@ -94,6 +94,28 @@ usageReports:
   # Off stops Coral sending Usage Reports.
   enabled: true
 
+# Telemetry: traces, metrics and logs over OTLP/HTTP, to your OpenTelemetry
+# Collector only. Off until you set an endpoint. Each component names itself:
+# coral, coral-web and coral-run-executor. Set any other [otel] key, such as
+# trace_filter, under config.otel.
+otel:
+  # Base URL of your Collector's OTLP/HTTP receiver, such as
+  # http://otel-collector.observability:4318. Every component sends to it.
+  endpoint: ""
+  # Headers to send, such as a token, from a Secret: its value is
+  # name=value,name=value. Empty key means no headers, and empty secretName
+  # means the release's Secret. Run Executors never send them, since their
+  # pods hold no secret but their token.
+  headersSecret:
+    secretName: ""
+    key: ""
+  # Share of the traces that coral and coral-web start that they export,
+  # from 0 to 1. A trace a caller started follows the caller's choice.
+  samplingRatio: 1
+  # More resource attributes on everything each component sends, such as
+  # {deployment.environment.name: prod}. Each component sets service.name.
+  resourceAttributes: {}
+
 # Coral's config.toml, merged on top of the settings the chart writes. The
 # render fails if this sets a key the chart owns. Set at least
 # auth.provider.issuer and auth.provider.client_id.
