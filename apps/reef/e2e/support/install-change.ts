@@ -16,7 +16,8 @@ let requests = 0
  * Asks the host to make `change`, and returns once it has, or throws with
  * the host's reason. The host's own `--timeout 20m` ends a change first.
  */
-export async function changeInstall(change: InstallChange['change'], within = 25 * 60_000) {
+export async function changeInstall(change: InstallChange['change']) {
+  const within = 25 * 60_000
   const name = String(++requests)
   const request = join(INSTALL_CONTROL_DIRECTORY, `${name}.json`)
   await writeFile(`${request}.tmp`, JSON.stringify({ change } satisfies InstallChange))

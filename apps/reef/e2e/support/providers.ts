@@ -37,18 +37,18 @@ export async function createWorkspaceViaUi(page: Page, name: string) {
   await page.goto('/')
   // Hydration first: a click that lands before it opens nothing.
   await page.getByRole('button', { name: /^Open account menu for / }).waitFor()
-  // A User with a workspace already lands on one: wait for another.
-  const landed = new URL(page.url()).pathname
   await openCreateWorkspace(page)
   await page.getByLabel('Workspace name', { exact: true }).fill(name)
   await page
     .getByRole('dialog')
     .getByRole('button', { name: 'Create workspace', exact: true })
     .click()
-  await page.waitForURL(
-    (url) => /^\/workspaces\/[0-9a-f-]{36}$/.test(url.pathname) && url.pathname !== landed,
-  )
-  return new URL(page.url()).pathname.split('/')[2]
+  // The new workspace's page names it. A User with a workspace already lands
+  // on one, so its address alone proves nothing.
+  await breadcrumb(page, name).waitFor()
+  const [, id] = /^\/workspaces\/([0-9a-f-]{36})$/.exec(new URL(page.url()).pathname) ?? []
+  if (!id) throw new Error(`Creating ${name} opened ${page.url()}, not its workspace`)
+  return id
 }
 
 /** The breadcrumb trail, or the crumb that reads exactly `text`. */

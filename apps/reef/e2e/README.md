@@ -47,7 +47,7 @@ npm run e2e:serve --prefix apps/reef
 | `local-mode`     | No sign-in ceremony, implicit Owner Membership, lifecycle fences, loopback access and parity scenarios | `scenarios/local-mode/**/*.test.ts`     |
 | `desktop`        | The packaged Desktop app: its supervisor, its window, background, quit and relaunch                    | `scenarios/desktop/**/*.test.ts`        |
 | `multi-instance` | Two Coral Instances and two dialed Run Executors on one Postgres database share its waiting Runs       | `scenarios/multi-instance/**/*.test.ts` |
-| `helm-install`   | An Install from the Helm chart on kind signs a user in, adds a provider and runs a program             | `scenarios/helm-install/**/*.test.ts`   |
+| `helm-install`   | An Install from the Helm chart on kind runs a program; it upgrades under load and rolls back too       | `scenarios/helm-install/**/*.test.ts`   |
 
 `main` is the default; `--suite main` selects it explicitly. `local-mode` means the
 no-sign-in deployment, not tests running on your machine.
@@ -588,7 +588,9 @@ or per-database lists. `configuration.test.ts` retains the formerly shared asser
 `oauth-configuration.test.ts` retains the formerly local-only configuration assertions.
 
 Keep a scenario's CI time well under its 60 s limit (120 s in the `desktop`
-suite); CI runners are slower than your machine. Build the history a claim
+suite); CI runners are slower than your machine. The helm-install suite's
+upgrade rehearsal sets its own hour: `helm upgrade --wait` and `helm rollback`
+may each take 20 minutes. Build the history a claim
 needs with the cheapest records, start those whose order does not matter
 together, and leave live pages while you build it: each record you add makes
 an open Activity page read again.
