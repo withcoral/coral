@@ -103,8 +103,9 @@ otel:
   # http://otel-collector.observability:4318. Every component sends to it.
   endpoint: ""
   # Headers to send, such as a token, from a Secret: its value is
-  # name=value,name=value. Empty key means no headers. Run Executors never
-  # send them, since their pods hold no secret but their token.
+  # name=value,name=value. Empty key means no headers, and empty secretName
+  # means the release's Secret. Run Executors never send them, since their
+  # pods hold no secret but their token.
   headersSecret:
     secretName: ""
     key: ""

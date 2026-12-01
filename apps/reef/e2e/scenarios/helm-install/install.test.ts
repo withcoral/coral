@@ -24,4 +24,6 @@ test.skipIf(Boolean(inject('reel').upgradeFrom))(
       )
       .toEqual({ metric: true, linked: true })
   },
+  // The journey, then up to a minute for the telemetry.
+  120_000,
 )

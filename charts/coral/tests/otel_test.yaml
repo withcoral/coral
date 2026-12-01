@@ -150,9 +150,22 @@ tests:
   - it: points Run Executors at the Collector without the headers Secret
     set:
       otel.endpoint: http://collector.observability:4318
+      otel.samplingRatio: 0.25
       otel.headersSecret.key: OTEL_HEADERS
+      otel.resourceAttributes:
+        team: data
     template: templates/run-executor.yaml
     asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OTEL_TRACES_SAMPLER_ARG
+            value: "0.25"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OTEL_RESOURCE_ATTRIBUTES
+            value: team=data
       - contains:
           path: spec.template.spec.containers[0].env
           content:

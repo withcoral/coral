@@ -260,7 +260,8 @@
         "resourceAttributes": {
           "type": "object",
           "propertyNames": {
-            "pattern": "^[^,=%\\s]+$"
+            "pattern": "^[^,=%\\s]+$",
+            "maxLength": 255
           },
           "additionalProperties": {
             "type": "string",

@@ -594,9 +594,9 @@ otel:
     deployment.environment.name: production
 ```
 
-- `endpoint` is the base URL of your Collector's OTLP/HTTP receiver. Each component sends to `/v1/traces`, `/v1/metrics` and `/v1/logs` under it. The components support only OTLP over HTTP, not gRPC.
+- `endpoint` is the base URL of your Collector's OTLP/HTTP receiver. `coral` and Run Executors send to `/v1/traces`, `/v1/metrics` and `/v1/logs` under it. `coral-web` sends only traces. The components support only OTLP over HTTP, not gRPC.
 - `samplingRatio` is the share of traces that `coral` and `coral-web` start and export, from 0 to 1. The default is 1. A trace that a caller starts follows the caller's choice. Coral never samples metrics.
-- `resourceAttributes` adds attributes to everything that each component sends. Keys and values cannot contain `,`, `=` or `%`.
+- `resourceAttributes` adds attributes to everything that each component sends. Keys and values cannot contain `,`, `=` or `%`, and keys cannot contain spaces. Each key and value can have at most 255 characters.
 - Each component names itself in `service.name`: `coral`, `coral-web` and `coral-run-executor`. You cannot change these names.
 
 If your Collector needs headers, such as a token, add them to a Secret as `name=value,name=value`. Percent-encode any space or comma in a value, such as `authorization=Bearer%20<token>`. Then set `otel.headersSecret`:
@@ -658,7 +658,7 @@ Use these signals to build your dashboards and alerts. The thresholds are starti
 
 ### Probes
 
-The chart always sets these probes. To change their timings, set `periodSeconds`, `timeoutSeconds` and `failureThreshold` under `coral.probes`, `web.probes` or `runExecutors.probes`.
+The chart always sets these probes, but the Envoy sidecar's probe only applies while `web.envoy.enabled` is true. To change their timings, set `periodSeconds`, `timeoutSeconds` and `failureThreshold` under `coral.probes`, `web.probes` or `runExecutors.probes`.
 
 | Component     | Probe     | Check                                                                                                                                   |
 | ------------- | --------- | --------------------------------------------------------------------------------------------------------------------------------------- |
