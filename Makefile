@@ -1,6 +1,6 @@
 .PHONY: install docker-build reef-docker-build docker-test rust-lint rust-checks
 .PHONY: postgres-start postgres-url postgres-stop postgres-clean postgres-tests load-test
-.PHONY: dependency-check advisory-check lint-migrations lint-proto protocol-level reef-image-checks ee-boundary
+.PHONY: dependency-check advisory-check lint-migrations lint-proto protocol-level proto-compat reef-image-checks ee-boundary
 .PHONY: chart-checks
 
 # Images build and test with Docker or Podman.
@@ -75,7 +75,7 @@ docker-test: docker-build reef-docker-build
 	CONTAINER_ENGINE="$(CONTAINER_ENGINE)" CORAL_IMAGE="$(DOCKER_IMAGE)" \
 	  CORAL_WEB_IMAGE="$(CORAL_WEB_DOCKER_IMAGE)" docker/image-test.sh
 
-rust-lint: lint-migrations lint-proto protocol-level dependency-check ee-boundary
+rust-lint: lint-migrations lint-proto protocol-level proto-compat dependency-check ee-boundary
 	scripts/check-migrations.sh
 	# A plain build at the root builds only the Apache-2.0 crates; prove they
 	# stand alone without ee/ (ADR 0033).
@@ -219,6 +219,17 @@ lint-proto:
 protocol-level: lint-proto
 	scripts/check-protocol-level.sh
 	scripts/check-protocol-level.test.sh
+
+# Checks that every protobuf module keeps the wire of the newest release, so
+# a peer one release back still works during a rolling upgrade (ADR 0046).
+# Then tries each case the check must judge. Needs the release tags.
+# rust-checks runs it too.
+#
+#   make proto-compat
+
+proto-compat: lint-proto
+	scripts/check-proto-compat.sh
+	scripts/check-proto-compat.test.sh
 
 # Lints, renders and validates the Helm chart, and runs its helm-unittest
 # suites. Then tries each case the release's images.txt check must judge, and
