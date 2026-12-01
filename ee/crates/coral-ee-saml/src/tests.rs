@@ -2,6 +2,7 @@
 
 use std::io::Read as _;
 use std::sync::Arc;
+use std::time::Duration;
 
 use base64::Engine as _;
 use coral_db::{Clock as _, UnixNanos};
@@ -16,8 +17,13 @@ use url::Url;
 
 use super::SamlModeFactory;
 use super::canonical::{InclusivePrefixes, canonical_form};
+use super::key::Method;
 use super::response::{self, parsing_options};
 use super::settings::Settings;
+
+pub(crate) mod keys;
+
+use keys::{P256, RSA_2048, RsaOfBits, TestKey, certificate_holding};
 
 const CORAL_URL: &str = "https://coral.example.test/";
 const SIGN_IN_URL: &str = "https://idp.example.test/app/coral/sso/saml";
@@ -25,7 +31,7 @@ const SIGN_IN_URL: &str = "https://idp.example.test/app/coral/sso/saml";
 const SIGN_IN: &str = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_abcde";
 
 /// The start of the day `(year, month, day)` in UTC.
-fn day_start(year: i32, month: u32, day: u32) -> UnixNanos {
+pub(crate) fn day_start(year: i32, month: u32, day: u32) -> UnixNanos {
     let at = chrono::NaiveDate::from_ymd_opt(year, month, day)
         .and_then(|day| day.and_hms_opt(0, 0, 0))
         .expect("a day")
@@ -34,7 +40,7 @@ fn day_start(year: i32, month: u32, day: u32) -> UnixNanos {
 }
 
 /// The instant `2026-11-25T10:15:42.5Z`.
-fn instant() -> UnixNanos {
+pub(crate) fn instant() -> UnixNanos {
     let at = chrono::NaiveDate::from_ymd_opt(2026, 11, 25)
         .and_then(|day| day.and_hms_milli_opt(10, 15, 42, 500))
         .expect("an instant")
@@ -42,14 +48,10 @@ fn instant() -> UnixNanos {
     UnixNanos::new(at.timestamp_nanos_opt().expect("in range"))
 }
 
-/// A self-signed certificate, made for the test, whose last instant is the
-/// start of the day `(year, month, day)` in UTC.
+/// A self-signed certificate of the test key on P-256, whose last instant
+/// is the start of the day `(year, month, day)` in UTC.
 fn certificate_ending(year: i32, month: u8, day: u8) -> String {
-    let key = rcgen::KeyPair::generate().expect("a key");
-    let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("parameters");
-    params.not_before = rcgen::date_time_ymd(2026, 1, 1);
-    params.not_after = rcgen::date_time_ymd(year, month, day);
-    params.self_signed(&key).expect("a certificate").pem()
+    P256.certificate((2026, 1, 1), (year, month, day), Duration::ZERO)
 }
 
 /// Settings TOML with every required setting, the `certificates` given, and
@@ -102,6 +104,8 @@ fn enterprise() -> EditionCheck {
 #[test]
 #[expect(clippy::too_many_lines, reason = "one row for each refusal at start")]
 fn refuses_to_start() {
+    const UNUSABLE: &str = "certificates[0]: must hold an RSA key of 2048 to 8192 bits, \
+                            or an EC key on P-256, P-384 or P-521";
     let one = certificate_ending(2030, 1, 1);
     let good = settings_toml(std::slice::from_ref(&one), "");
     let key = rcgen::KeyPair::generate().expect("a key").serialize_pem();
@@ -219,6 +223,11 @@ fn refuses_to_start() {
         (
             settings_toml(&[trailing], ""),
             "certificates[0]: must be one PEM certificate",
+            false,
+        ),
+        (
+            settings_toml(&[certificate_holding(&RsaOfBits::new(1024))], ""),
+            UNUSABLE,
             false,
         ),
     ];
@@ -384,8 +393,8 @@ async fn refuses_each_sign_in_while_community() {
 
 /// The enveloped signature of the element whose `ID` is `$id`, of the one
 /// form that Coral accepts, written as Okta writes it. Its values are
-/// [`DIGEST_VALUE`] and [`SIGNATURE_VALUE`]. The tests of the digest put a
-/// computed digest in place of the first.
+/// [`DIGEST_VALUE`] and [`SIGNATURE_VALUE`], which [`signed`] computes in
+/// their place.
 macro_rules! signature {
     ($id:literal) => {
         concat!(
@@ -449,8 +458,7 @@ const ENCRYPTED_XML: &str = r#"<saml:EncryptedAssertion>
 
 /// A response of the right shape to the sign-in [`SIGN_IN`], written by hand.
 /// Its `Response` and its `Assertion` each hold a signature of the form that
-/// Okta writes. Their values are placeholders: [`signed_response`] computes
-/// the digests, and no signature value is real.
+/// Okta writes. Their values are placeholders, which [`signed`] computes.
 fn response() -> String {
     format!(
         r#"<samlp:Response xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol"
@@ -479,7 +487,7 @@ fn form(xml: impl AsRef<[u8]>) -> String {
 
 /// `text` with every occurrence of each `from` replaced by its `to`, one
 /// pair after the other.
-fn changed(text: &str, edits: &[(&str, &str)]) -> String {
+pub(crate) fn changed(text: &str, edits: &[(&str, &str)]) -> String {
     replaced(text, edits, usize::MAX)
 }
 
@@ -503,39 +511,126 @@ fn replaced(text: &str, edits: &[(&str, &str)], count: usize) -> String {
 /// The namespace of XML Signature.
 const DSIG: &str = "http://www.w3.org/2000/09/xmldsig#";
 
-/// [`response`] with the digest of each signature computed: the
-/// `Assertion`'s first, since the `Response`'s covers it.
-pub(crate) fn signed_response() -> String {
-    let mut xml = response();
-    for id in ["_assertion", "_response"] {
-        let (range, digest) = {
-            let document =
-                roxmltree::Document::parse_with_options(&xml, parsing_options()).expect("XML");
-            let covers = document
-                .descendants()
-                .find(|node| response::id(*node) == Some(id))
-                .expect("the signed element");
-            let signature = covers
-                .children()
-                .find(|node| node.has_tag_name((DSIG, "Signature")))
-                .expect("its signature");
-            let value = signature
-                .descendants()
-                .find(|node| node.has_tag_name((DSIG, "DigestValue")))
-                .and_then(|value| value.first_child())
-                .expect("its digest value");
-            // The prefix list of `signature!`'s canonicalization transform.
-            let prefixes = InclusivePrefixes::parse("xs").expect("a prefix list");
-            let form = canonical_form(covers, Some(signature), &prefixes).expect("its form");
-            let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, form.as_bytes());
-            (
-                value.range(),
-                base64::engine::general_purpose::STANDARD.encode(digest),
-            )
-        };
-        xml.replace_range(range, &digest);
+/// `xml` with each of its two signatures completed, the `Assertion`'s
+/// first since the `Response`'s covers it: its digest computed, then its
+/// value signed over its `SignedInfo` by its key in `keys`, the
+/// `Assertion`'s then the `Response`'s, by the method that the signature
+/// names. A key of `None` leaves the value as it is, and an element with
+/// no signature is skipped.
+pub(crate) fn signed(xml: &str, keys: [Option<&TestKey>; 2]) -> String {
+    let mut xml = xml.to_owned();
+    for (id, key) in ["_assertion", "_response"].into_iter().zip(keys) {
+        for part in ["DigestValue", "SignatureValue"] {
+            let (range, text) = {
+                let document =
+                    roxmltree::Document::parse_with_options(&xml, parsing_options()).expect("XML");
+                let covers = document
+                    .descendants()
+                    .find(|node| response::id(*node) == Some(id))
+                    .expect("the signed element");
+                let Some(signature) = covers
+                    .children()
+                    .find(|node| node.has_tag_name((DSIG, "Signature")))
+                else {
+                    break;
+                };
+                let text = if part == "DigestValue" {
+                    // The prefix list of `signature!`'s canonicalization
+                    // transform.
+                    let prefixes = InclusivePrefixes::parse("xs").expect("a prefix list");
+                    let form =
+                        canonical_form(covers, Some(signature), &prefixes).expect("its form");
+                    aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, form.as_bytes())
+                        .as_ref()
+                        .to_vec()
+                } else {
+                    let Some(key) = key else {
+                        break;
+                    };
+                    let method =
+                        response::attribute(dsig_part(signature, "SignatureMethod"), "Algorithm")
+                            .and_then(Method::named)
+                            .expect("a method that Coral accepts");
+                    // The prefix list of `SignedInfo`'s canonicalization
+                    // method, if it has one.
+                    let prefixes = dsig_part(signature, "CanonicalizationMethod")
+                        .first_element_child()
+                        .and_then(|list| response::attribute(list, "PrefixList"))
+                        .map_or_else(InclusivePrefixes::default, |list| {
+                            InclusivePrefixes::parse(list).expect("a prefix list")
+                        });
+                    let form = canonical_form(dsig_part(signature, "SignedInfo"), None, &prefixes)
+                        .expect("the form of `SignedInfo`");
+                    key.sign(method, form.as_bytes())
+                };
+                let value = dsig_part(signature, part)
+                    .first_child()
+                    .expect("the part's text");
+                (
+                    value.range(),
+                    base64::engine::general_purpose::STANDARD.encode(text),
+                )
+            };
+            xml.replace_range(range, &text);
+        }
     }
     xml
+}
+
+/// The XML Signature element `name` in `signature`.
+fn dsig_part<'a, 'input>(
+    signature: roxmltree::Node<'a, 'input>,
+    name: &str,
+) -> roxmltree::Node<'a, 'input> {
+    signature
+        .descendants()
+        .find(|node| node.has_tag_name((DSIG, name)))
+        .expect("a part of the signature")
+}
+
+/// [`response`] with each digest computed and each value signed by
+/// [`RSA_2048`] with RSA-SHA256, as Okta signs.
+pub(crate) fn signed_response() -> String {
+    signed(&response(), [Some(&RSA_2048), Some(&RSA_2048)])
+}
+
+/// [`response`] signed by `key` with the signature method `method`.
+pub(crate) fn signed_by(key: &TestKey, method: &str) -> String {
+    let xml = changed(&response(), &[(RSA_SHA256, method)]);
+    signed(&xml, [Some(key), Some(key)])
+}
+
+/// [`response`] with the signature of the `Assertion` signed by `assertion`
+/// and that of the `Response` by `response`, each with RSA-SHA256. A key of
+/// `None` removes that signature.
+pub(crate) fn signed_each(assertion: Option<&TestKey>, response: Option<&TestKey>) -> String {
+    let mut xml = self::response();
+    for (key, signature) in [
+        (assertion, ASSERTION_SIGNATURE),
+        (response, RESPONSE_SIGNATURE),
+    ] {
+        if key.is_none() {
+            xml = changed(&xml, &[(signature, "")]);
+        }
+    }
+    signed(&xml, [assertion, response])
+}
+
+/// A certificate of [`RSA_2048`] from 2026-01-01T23:59:59Z through
+/// 2030-01-01T23:59:59Z, and those two instants.
+pub(crate) fn dated_certificate() -> (String, UnixNanos, UnixNanos) {
+    let last_second = Duration::from_secs(24 * 60 * 60 - 1);
+    (
+        RSA_2048.certificate((2026, 1, 1), (2030, 1, 1), last_second),
+        day_start(2026, 1, 1).saturating_add(last_second),
+        day_start(2030, 1, 1).saturating_add(last_second),
+    )
+}
+
+/// [`response`] with each digest computed and each value left a
+/// placeholder.
+pub(crate) fn digested_response() -> String {
+    signed(&response(), [None, None])
 }
 
 /// The form of [`response`] with each `(from, to)` replaced in turn.
@@ -546,18 +641,24 @@ fn edited(edits: &[(&str, &str)]) -> String {
 /// The algorithm of the digest of [`signature!`], SHA-256.
 const SHA256: &str = "http://www.w3.org/2001/04/xmlenc#sha256";
 
+/// The signature method of [`signature!`], RSA-SHA256.
+const RSA_SHA256: &str = "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256";
+
+/// RSA-SHA1, a signature method that Coral does not accept.
+const RSA_SHA1: &str = "http://www.w3.org/2000/09/xmldsig#rsa-sha1";
+
 /// SHA-1, a digest that Coral does not accept.
 const SHA1: &str = "http://www.w3.org/2000/09/xmldsig#sha1";
 
 /// Exclusive XML Canonicalization 1.0, without comments.
-const EXCLUSIVE: &str = "http://www.w3.org/2001/10/xml-exc-c14n#";
+pub(crate) const EXCLUSIVE: &str = "http://www.w3.org/2001/10/xml-exc-c14n#";
 
 /// The enveloped signature transform of [`signature!`].
 const ENVELOPED_TRANSFORM: &str =
     r#"<ds:Transform Algorithm="http://www.w3.org/2000/09/xmldsig#enveloped-signature"/>"#;
 
 /// The prefix list of the canonicalization transform of [`signature!`].
-const PREFIX_LIST: &str = r#"<ec:InclusiveNamespaces xmlns:ec="http://www.w3.org/2001/10/xml-exc-c14n#" PrefixList="xs"/>"#;
+pub(crate) const PREFIX_LIST: &str = r#"<ec:InclusiveNamespaces xmlns:ec="http://www.w3.org/2001/10/xml-exc-c14n#" PrefixList="xs"/>"#;
 
 /// The form of [`response`] whose `Assertion` signature names a SHA-1
 /// digest, with each `(from, to)` then replaced in turn. Coral reads the
@@ -602,8 +703,10 @@ enum Outcome {
 
 /// Each fault of a response's shape refuses it with its exact code. Checks 1
 /// to 3 of #3484 answer before any client is known, checks 4 to 6 to the
-/// client. Check 6 reads where each signature is and its form.
-/// No key is checked yet, so a response of the right shape is refused too.
+/// client. Check 6 reads where each signature is, its form and its
+/// algorithms, then its key, its certificate's dates and its digest. The
+/// assertion is not checked yet, so a response whose signatures hold is
+/// refused too: the owner's tests show a signature that holds.
 #[tokio::test]
 #[expect(clippy::too_many_lines, reason = "one row for each fault")]
 async fn refuses_each_fault_of_shape() {
@@ -631,12 +734,13 @@ async fn refuses_each_fault_of_shape() {
     let key = "<ds:KeyInfo><ds:X509Data><ds:X509Certificate>MIIC</ds:X509Certificate>\
                </ds:X509Data></ds:KeyInfo>";
     let mode = build(
-        &settings_toml(&[certificate_ending(2030, 1, 1)], ""),
+        &settings_toml(&[RSA_2048.good_certificate()], ""),
         enterprise(),
     )
     .expect("the mode");
     let sign_in = SignInValue::new(SIGN_IN.to_owned());
     let good = form(signed_response());
+    let assertion_sha1_method = changed(ASSERTION_SIGNATURE, &[(RSA_SHA256, RSA_SHA1)]);
     let wrapped = base64::engine::general_purpose::STANDARD
         .encode(response())
         .as_bytes()
@@ -1020,8 +1124,21 @@ async fn refuses_each_fault_of_shape() {
             edited(&[(SHA256, "urn:example:digest")]),
             Checked(ALGORITHM),
         ),
-        // No key is checked yet, so the right shape is refused too.
-        ("the right shape", good.clone(), Checked(SIGNATURE)),
+        // Each signature method is RSA or ECDSA with SHA-256, SHA-384 or
+        // SHA-512 (the list is `key.rs`'s), named before any key is used.
+        (
+            "an RSA-SHA1 method",
+            edited(&[(RSA_SHA256, RSA_SHA1)]),
+            Checked(ALGORITHM),
+        ),
+        (
+            "an RSA-SHA1 method on the assertion, after the response's broken value",
+            edited(&[(ASSERTION_SIGNATURE, &assertion_sha1_method)]),
+            Checked(ALGORITHM),
+        ),
+        // The assertion is not checked yet, so a response whose signatures
+        // hold is refused too.
+        ("the right shape, signed", good.clone(), Checked(SIGNATURE)),
     ];
     // Check 6, the one form: each row edits the `Response`'s signature
     // alone (see `response_signed`).
@@ -1440,6 +1557,82 @@ async fn refuses_each_fault_of_shape() {
     assert_refused(&refusal, NO_SIGN_IN, "another sign-in");
 }
 
+/// A value is the whole text of its element: a comment does not cut it
+/// short, and an element or a processing instruction inside it has none.
+#[test]
+fn reads_the_whole_text() {
+    let cases = [
+        ("text", "<v>00u1abcd</v>", Some("00u1abcd")),
+        ("empty", "<v/>", Some("")),
+        (
+            "split by a comment",
+            "<v>00u1<!-- a note -->abcd</v>",
+            Some("00u1abcd"),
+        ),
+        (
+            "CDATA and a reference",
+            "<v>00u1<![CDATA[ab]]>c&amp;d</v>",
+            Some("00u1abc&d"),
+        ),
+        ("an element", "<v>00u1<b/>abcd</v>", None),
+        ("a processing instruction", "<v>00u1<?p?>abcd</v>", None),
+    ];
+    for (case, xml, text) in cases {
+        let document =
+            roxmltree::Document::parse_with_options(xml, parsing_options()).expect("XML");
+        assert_eq!(
+            response::whole_text(document.root_element()).as_deref(),
+            text,
+            "{case}"
+        );
+    }
+}
+
+/// A clock that moves one second later after each reading.
+#[derive(Debug)]
+struct Ticking(std::sync::atomic::AtomicI64);
+
+impl coral_db::Clock for Ticking {
+    fn now(&self) -> UnixNanos {
+        UnixNanos::new(
+            self.0
+                .fetch_add(1_000_000_000, std::sync::atomic::Ordering::SeqCst),
+        )
+    }
+}
+
+/// The dates of the certificate that signed decide at the one reading of
+/// the clock that `check` takes, which the refusal also names: the
+/// certificate holds to its last instant, and not the day after.
+#[tokio::test]
+async fn reads_the_clock_once_for_the_certificates_dates() {
+    let (dated, _first, last) = dated_certificate();
+    let mode = build(&settings_toml(&[dated], ""), enterprise()).expect("the mode");
+    let body = form(signed_response());
+    let sign_in = SignInValue::new(SIGN_IN.to_owned());
+    let ticking = Ticking(std::sync::atomic::AtomicI64::new(last.get()));
+    let day_after = ManualClock::starting_at(day_start(2030, 1, 2));
+    let cases: [(&str, &dyn coral_db::Clock, &str); 2] = [
+        (
+            "the day after its last day",
+            &day_after,
+            "saml_certificate_expired 2030-01-02T00:00:00Z",
+        ),
+        (
+            "at its last instant, with a clock past it after its first reading",
+            &ticking,
+            "saml_signature 2030-01-01T23:59:59Z",
+        ),
+    ];
+    for (case, clock, description) in cases {
+        let Err(refusal) = mode.check(&request(&body), &sign_in, clock).await else {
+            panic!("{case}: the mode proves no person");
+        };
+        assert_eq!(refusal.error(), RefusalError::AccessDenied, "{case}");
+        assert_eq!(refusal.description(), description, "{case}");
+    }
+}
+
 /// An empty element `name` with the ID `id`, in the namespace of SAML 1.0
 /// assertions.
 fn saml_1_element(name: &str, id: &str) -> String {
@@ -1476,10 +1669,11 @@ fn serves_the_metadata() {
     );
 }
 
-/// At startup the mode warns once for each certificate past its last
-/// instant and for each that ends within 30 days, naming the entry in the
-/// exported message, and for no other. A warning never stops the start:
-/// `started` returns nothing to stop it with.
+/// At startup the mode warns once for each certificate past its dates and
+/// for each that ends within 30 days, naming the entry in the exported
+/// message, and for no other. A certificate ends at the end of the second
+/// of its `notAfter`. A warning never stops the start: `started` returns
+/// nothing to stop it with.
 #[test]
 fn warns_at_start_by_last_day() {
     const FIRST_PAST: &str = "the first SAML signing certificate in auth.provider.certificates \
@@ -1492,36 +1686,37 @@ fn warns_at_start_by_last_day() {
                                is past its last day, so each response it signs is refused";
     let pem = certificate_ending(2030, 6, 15);
     let later = certificate_ending(2031, 6, 15);
-    let last = day_start(2030, 6, 15);
-    let thirty_days = std::time::Duration::from_hours(24 * 30);
-    let nanosecond = std::time::Duration::from_nanos(1);
+    let thirty_days = Duration::from_hours(24 * 30);
+    let nanosecond = Duration::from_nanos(1);
     let before = |instant: UnixNanos, span| instant.checked_sub(span).expect("in range");
-    let after = |instant: UnixNanos, span| instant.checked_add(span).expect("in range");
+    // The first instant past each certificate's dates.
+    let end = day_start(2030, 6, 15).saturating_add(Duration::from_secs(1));
+    let later_end = day_start(2031, 6, 15).saturating_add(Duration::from_secs(1));
     for (now, certificates, warnings) in [
         (
-            before(before(last, thirty_days), nanosecond),
+            before(before(end, thirty_days), nanosecond),
             vec![pem.clone()],
             vec![],
         ),
         (
-            before(last, thirty_days),
+            before(end, thirty_days),
             vec![pem.clone()],
             vec![FIRST_ENDING],
         ),
-        (last, vec![pem.clone()], vec![FIRST_ENDING]),
-        (after(last, nanosecond), vec![pem.clone()], vec![FIRST_PAST]),
         (
-            after(last, nanosecond),
-            vec![pem.clone(), later.clone()],
-            vec![FIRST_PAST],
+            before(end, nanosecond),
+            vec![pem.clone()],
+            vec![FIRST_ENDING],
         ),
+        (end, vec![pem.clone()], vec![FIRST_PAST]),
+        (end, vec![pem.clone(), later.clone()], vec![FIRST_PAST]),
         (
-            before(day_start(2031, 6, 15), thirty_days),
+            before(later_end, thirty_days),
             vec![pem.clone(), later.clone()],
             vec![FIRST_PAST, SECOND_ENDING],
         ),
         (
-            before(day_start(2031, 6, 15), thirty_days),
+            before(later_end, thirty_days),
             vec![later.clone(), pem.clone()],
             vec![FIRST_ENDING, SECOND_PAST],
         ),

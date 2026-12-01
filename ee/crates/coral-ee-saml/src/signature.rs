@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-Coral-Enterprise
 
-//! The signatures of a response: where each may be, its one form, and its
-//! digest (#3486).
+//! The signatures of a response: where each may be, its one form, its
+//! algorithms, its key and its digest (#3486, #3487).
 //!
 //! - A `Signature` is accepted only as a child of the `Response` or of the
 //!   `Assertion`: one at most for each, and one at least in all. A
@@ -19,21 +19,28 @@
 //!   is never read.
 //! - A base64 value is the whole text of its element, which holds no
 //!   comment, with its whitespace removed.
-//! - The digest is SHA-256, SHA-384 or SHA-512. Each signature's form is
-//!   read whole, in document order, before its digest algorithm is named,
-//!   and every form before any digest is computed. The digest is that of
-//!   the canonical form of the element the signature covers, less the
-//!   signature.
-//!
-//! The signature method and the signature value are read here, and not
-//! checked.
+//! - The digest is SHA-256, SHA-384 or SHA-512, and the signature method
+//!   one of those that [`Method`] names. Each signature's form is read
+//!   whole, in document order, before its two algorithms are named, and
+//!   every form and every algorithm before any key is used.
+//! - The signature value is checked over the canonical form of
+//!   `SignedInfo` with the key of a certificate in the settings only. A
+//!   certificate whose key verifies it is inside its dates. Every
+//!   signature's key is checked before any digest is computed.
+//! - The digest is that of the canonical form of the element the signature
+//!   covers, less the signature.
+//! - Only once every signature holds is the assertion given to the checks
+//!   that read it, as a [`VerifiedAssertion`].
 
 use aws_lc_rs::digest;
-use roxmltree::{Node, NodeType};
+use coral_db::UnixNanos;
+use roxmltree::Node;
 
 use crate::canonical::{InclusivePrefixes, canonical_form};
+use crate::certificate::Certificate;
+use crate::key::Method;
 use crate::response;
-use crate::{SIGNATURE, SIGNATURE_ALGORITHM};
+use crate::{CERTIFICATE_EXPIRED, SIGNATURE, SIGNATURE_ALGORITHM};
 
 /// The namespace of XML Signature.
 const DSIG: &str = "http://www.w3.org/2000/09/xmldsig#";
@@ -50,8 +57,32 @@ const SHA256: &str = "http://www.w3.org/2001/04/xmlenc#sha256";
 const SHA384: &str = "http://www.w3.org/2001/04/xmldsig-more#sha384";
 const SHA512: &str = "http://www.w3.org/2001/04/xmlenc#sha512";
 
-/// The signatures of a response, in document order, each of the one form.
-pub(crate) struct Signatures<'a, 'input>(Vec<Signature<'a, 'input>>);
+/// The signatures of a response, in document order, each of the one form,
+/// and the assertion of that response.
+pub(crate) struct Signatures<'a, 'input> {
+    assertion: Node<'a, 'input>,
+    signatures: Vec<Signature<'a, 'input>>,
+}
+
+/// The assertion of a response whose every signature holds: its key, its
+/// certificate's dates and its digest. Only [`Signatures::verify`] builds
+/// one, so the checks of the assertion read only an assertion that a
+/// signature covers. They read each value with [`response::whole_text`],
+/// along exact paths of children, and nothing outside this node.
+pub(crate) struct VerifiedAssertion<'a, 'input> {
+    assertion: Node<'a, 'input>,
+}
+
+impl<'a, 'input> VerifiedAssertion<'a, 'input> {
+    /// The `Assertion`.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the checks of the assertion read it")
+    )]
+    pub(crate) fn node(&self) -> Node<'a, 'input> {
+        self.assertion
+    }
+}
 
 /// One signature, of the one form.
 struct Signature<'a, 'input> {
@@ -67,16 +98,12 @@ struct Signature<'a, 'input> {
     /// The `Reference`'s `DigestValue`, decoded.
     digest_value: Vec<u8>,
     /// The `SignedInfo`, over which the signature value is computed.
-    #[expect(dead_code, reason = "the key check reads it")]
     signed_info: Node<'a, 'input>,
     /// The prefix list of `SignedInfo`'s `CanonicalizationMethod`.
-    #[expect(dead_code, reason = "the key check reads it")]
     signed_info_prefixes: InclusivePrefixes<'a>,
-    /// The `Algorithm` of `SignatureMethod`.
-    #[expect(dead_code, reason = "the key check reads it")]
-    method: &'a str,
+    /// The `SignatureMethod`.
+    method: Method,
     /// The `SignatureValue`, decoded.
-    #[expect(dead_code, reason = "the key check reads it")]
     value: Vec<u8>,
 }
 
@@ -85,8 +112,8 @@ impl<'a, 'input> Signatures<'a, 'input> {
     /// child of its root, where it may be and of the one form.
     ///
     /// # Errors
-    /// `saml_signature`, or `saml_signature_algorithm` for a digest that
-    /// Coral does not accept.
+    /// `saml_signature`, or `saml_signature_algorithm` for a digest or a
+    /// signature method that Coral does not accept.
     pub(crate) fn read(assertion: Node<'a, 'input>) -> Result<Self, &'static str> {
         let root = assertion.document().root_element();
         let mut placed: Vec<(Node<'a, 'input>, Node<'a, 'input>)> = Vec::new();
@@ -108,11 +135,35 @@ impl<'a, 'input> Signatures<'a, 'input> {
         if placed.is_empty() {
             return Err(SIGNATURE);
         }
-        placed
+        let signatures = placed
             .into_iter()
             .map(|(element, covers)| Signature::read(element, covers))
-            .collect::<Result<_, _>>()
-            .map(Self)
+            .collect::<Result<_, _>>()?;
+        Ok(Self {
+            assertion,
+            signatures,
+        })
+    }
+
+    /// The assertion, once every signature holds: first the key and the
+    /// dates of each, against `certificates` at `now`, then the digest of
+    /// each.
+    ///
+    /// # Errors
+    /// `saml_signature`, or `saml_certificate_expired` for a signature that
+    /// only a certificate outside its dates verifies.
+    pub(crate) fn verify(
+        self,
+        certificates: &[Certificate],
+        now: UnixNanos,
+    ) -> Result<VerifiedAssertion<'a, 'input>, &'static str> {
+        for signature in &self.signatures {
+            signature.key_holds(certificates, now)?;
+        }
+        self.digests_hold()?;
+        Ok(VerifiedAssertion {
+            assertion: self.assertion,
+        })
     }
 
     /// The digest of each signature holds: that of the canonical form of
@@ -120,8 +171,8 @@ impl<'a, 'input> Signatures<'a, 'input> {
     ///
     /// # Errors
     /// `saml_signature`.
-    pub(crate) fn digests_hold(&self) -> Result<(), &'static str> {
-        for signature in &self.0 {
+    fn digests_hold(&self) -> Result<(), &'static str> {
+        for signature in &self.signatures {
             let form = canonical_form(
                 signature.covers,
                 Some(signature.element),
@@ -178,6 +229,7 @@ impl<'a, 'input> Signature<'a, 'input> {
         let signature_value = base64_value(signature_value)?;
 
         let digest = digest_named(digest).ok_or(SIGNATURE_ALGORITHM)?;
+        let method = Method::named(signature_method).ok_or(SIGNATURE_ALGORITHM)?;
         if digest_value.len() != digest.output_len() {
             return Err(SIGNATURE);
         }
@@ -189,9 +241,30 @@ impl<'a, 'input> Signature<'a, 'input> {
             digest_value,
             signed_info,
             signed_info_prefixes,
-            method: signature_method,
+            method,
             value: signature_value,
         })
+    }
+
+    /// A certificate in `certificates` whose key made this signature's
+    /// value is inside its dates at `now`. A good one that verifies wins,
+    /// whichever their order.
+    ///
+    /// # Errors
+    /// `saml_certificate_expired` when only a certificate outside its dates
+    /// verifies the value, `saml_signature` when none does.
+    fn key_holds(&self, certificates: &[Certificate], now: UnixNanos) -> Result<(), &'static str> {
+        let signed = canonical_form(self.signed_info, None, &self.signed_info_prefixes)?;
+        let mut refused = SIGNATURE;
+        for certificate in certificates {
+            if certificate.verifies(self.method, signed.as_bytes(), &self.value) {
+                if certificate.inside_dates(now) {
+                    return Ok(());
+                }
+                refused = CERTIFICATE_EXPIRED;
+            }
+        }
+        Err(refused)
     }
 }
 
@@ -304,25 +377,10 @@ fn base64_value(element: Node<'_, '_>) -> Result<Vec<u8>, &'static str> {
     if element.children().any(|child| child.is_comment()) {
         return Err(SIGNATURE);
     }
-    whole_text(element)
+    response::whole_text(element)
         .and_then(response::decode_base64)
         .filter(|value| !value.is_empty())
         .ok_or(SIGNATURE)
-}
-
-/// The whole text of `element`: each of its text children, joined, with its
-/// comments skipped. `None` when it holds an element or a processing
-/// instruction.
-fn whole_text(element: Node<'_, '_>) -> Option<String> {
-    let mut text = String::new();
-    for child in element.children() {
-        match child.node_type() {
-            NodeType::Text => text.push_str(child.text().unwrap_or_default()),
-            NodeType::Comment => {}
-            NodeType::Root | NodeType::Element | NodeType::PI => return None,
-        }
-    }
-    Some(text)
 }
 
 /// The digest that XML Signature names `uri`, among those Coral accepts.
