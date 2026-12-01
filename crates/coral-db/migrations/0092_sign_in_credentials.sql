@@ -7,7 +7,7 @@
 -- `failed_attempts` and `last_failed_at_unix_nanos` count the failed attempts
 -- in a row; a new password resets them.
 CREATE TABLE sign_in_credentials (
-    user_id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL PRIMARY KEY,
     password_hash TEXT NOT NULL,
     set_at_unix_nanos BIGINT NOT NULL,
     failed_attempts BIGINT NOT NULL DEFAULT 0,
