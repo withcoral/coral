@@ -96,6 +96,32 @@ tests:
           path: data["envoy.yaml"]
           pattern: "port_value: 14555\n"
 
+  # Off by default: a line for each of coral-web's calls costs log volume.
+  # On, it names the coral pod each call reached and how it ended.
+  - it: logs each call to coral only when asked
+    template: templates/envoy.yaml
+    asserts:
+      - notMatchRegex:
+          path: data["envoy.yaml"]
+          pattern: "access_log"
+  - it: logs each call's coral pod, flags and gRPC status when asked
+    template: templates/envoy.yaml
+    set:
+      web.envoy.accessLog: true
+    asserts:
+      - matchRegex:
+          path: data["envoy.yaml"]
+          pattern: "stat_prefix: coral\n *access_log:\n *- name: envoy.access_loggers.stdout"
+      - matchRegex:
+          path: data["envoy.yaml"]
+          pattern: "upstream_host: \"%UPSTREAM_HOST%\""
+      - matchRegex:
+          path: data["envoy.yaml"]
+          pattern: "grpc_status: \"%GRPC_STATUS%\""
+      - matchRegex:
+          path: data["envoy.yaml"]
+          pattern: "response_flags: \"%RESPONSE_FLAGS%\""
+
   # The health listener is open to the cluster: a flood of connections must
   # not take Envoy past its memory limit.
   - it: caps the connections Envoy accepts

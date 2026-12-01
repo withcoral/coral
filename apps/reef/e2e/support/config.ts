@@ -96,6 +96,8 @@ export interface RunConfig {
   tlsDirectory?: string
   /** The packaged app the desktop suite launches, with the display it opens on. */
   desktop?: DesktopApp
+  /** The chart an upgrade rehearsal of the helm-install suite started from. */
+  upgradeFrom?: string
 }
 
 export interface DesktopApp {

@@ -116,6 +116,7 @@ try {
     'E2E_RUN_ID',
     'E2E_INSTALL_OWNER_SUBJECT',
     'E2E_INSTALL_CLIENT_SECRET',
+    'E2E_INSTALL_UPGRADE_FROM',
     // The install CA, which the container sets for the helm-install suite only.
     'NODE_EXTRA_CA_CERTS',
     'TMPDIR',

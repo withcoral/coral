@@ -3,19 +3,23 @@
 // test-only Postgres and an Install from charts/coral. The Reel container then
 // joins kind's Docker network and drives the Install from outside, as a user
 // and an MCP client would.
-import { execFile, spawn } from 'node:child_process'
+import { type ChildProcess, execFile, spawn } from 'node:child_process'
 import { generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, open, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { promisify } from 'node:util'
 
 import { repoRoot } from '../support/config.ts'
 import { FIXTURE_CLIENT_ID } from '../support/oidc-fixture.ts'
 import {
+  INSTALL_CONTROL_DIRECTORY,
   INSTALL_HOSTS,
   INSTALL_TLS_DIRECTORY,
   INSTALL_TLS_FILES,
+  type InstallChange,
+  type InstallChangeResult,
   type InstallSecrets,
 } from '../support/install.ts'
 
@@ -73,6 +77,13 @@ export interface InstallOptions {
    * installs with `values-airgapped.yaml`.
    */
   images: { load: { coral: string; web: string } } | { mirror: string }
+  /**
+   * Rehearse an upgrade: install this chart first, then upgrade to `chart`,
+   * and roll back, when the scenario asks. A published chart, an `oci://`
+   * reference, brings its own images; a folder or a `.tgz` uses `images`.
+   * Not with `mirror`.
+   */
+  upgradeFrom?: { chart: string; version?: string }
   /** Leave the cluster running after the run, for a person to look at. */
   keep: boolean
   /** Where the cluster's objects, events and pod logs go when the run ends. */
@@ -84,6 +95,10 @@ export interface InstallOptions {
 /** Creates the cluster and installs Coral into it. */
 export async function startInstall(options: InstallOptions): Promise<Install> {
   await checkPrerequisites(options)
+  if (options.upgradeFrom && 'mirror' in options.images)
+    throw new Error(
+      'An upgrade rehearsal is never air-gapped: its first chart may pull its own images',
+    )
   const name = `reel-${randomUUID().slice(0, 8)}`
   const work = await mkdtemp(join(tmpdir(), 'reel-install-'))
   const tls = join(work, 'tls')
@@ -116,7 +131,22 @@ export async function startInstall(options: InstallOptions): Promise<Install> {
   const kubectl = (args: string[], input?: string) => exec('kubectl', args, input)
   const apply = (manifest: string) => kubectl(['apply', '-f', '-'], manifest)
 
+  // Answers an upgrade rehearsal's requests until the run stops.
+  const changes = new AbortController()
+  let serving: Promise<void> = Promise.resolve()
+  // Follows every pod's log until the run stops.
+  const following = new AbortController()
+  let followed: Promise<void> = Promise.resolve()
+
   const stop = async () => {
+    changes.abort()
+    await serving
+    if (made.cluster) {
+      // Envoy writes its access log every 10 seconds.
+      await sleep(11_000)
+      following.abort()
+      await followed
+    }
     try {
       if (made.cluster)
         await collectEvidence((args) => command(undefined, 'kubectl', args), options.evidence)
@@ -254,6 +284,14 @@ export async function startInstall(options: InstallOptions): Promise<Install> {
       '--timeout',
       '5m',
     ])
+    followed = followLogs(
+      env,
+      join(options.evidence, 'followed'),
+      [NAMESPACE, 'envoy-gateway-system'],
+      following.signal,
+    ).catch((error) =>
+      console.warn(`Reel install: following the pods' logs failed: ${String(error)}`),
+    )
     await kubectl(['create', 'namespace', NAMESPACE])
     await kubectl([
       'create',
@@ -318,36 +356,117 @@ export async function startInstall(options: InstallOptions): Promise<Install> {
       console.log('Reel install: blocking egress')
       await blockEgress(exec, node, kubectl)
     }
-    console.log('Reel install: installing the chart')
+    const images = 'load' in options.images ? options.images.load : { registry: mirror! }
     const values = join(work, 'values.json')
-    await writeFile(
-      values,
-      JSON.stringify(
-        chartValues(
-          secrets,
-          'load' in options.images ? options.images.load : { registry: mirror! },
-        ),
-      ),
-    )
-    await exec('helm', [
-      'install',
-      'coral',
-      options.chart,
-      '--namespace',
-      NAMESPACE,
-      ...(mirror ? ['--values', AIR_GAPPED_VALUES] : []),
-      '--values',
-      values,
-      '--wait',
-      '--timeout',
-      '15m',
-    ])
+    await writeFile(values, JSON.stringify(chartValues(secrets, images)))
+    const from = options.upgradeFrom
+    const control = join(work, 'control')
+    if (from) {
+      console.log(`Reel install: installing the chart to upgrade from, ${from.chart}`)
+      const published = from.chart.startsWith('oci://')
+      const fromValues = join(work, 'values-from.json')
+      const startingValues = chartValues(secrets, published ? undefined : images)
+      // A published chart may predate the sidecar's access log.
+      if (published) delete (startingValues.web as { envoy?: unknown }).envoy
+      await writeFile(fromValues, JSON.stringify(startingValues))
+      await exec('helm', [
+        'install',
+        'coral',
+        from.chart,
+        ...(from.version ? ['--version', from.version] : []),
+        '--namespace',
+        NAMESPACE,
+        '--values',
+        fromValues,
+        '--wait',
+        '--timeout',
+        '15m',
+      ])
+      await mkdir(control)
+      // A change stops when the run is cancelled or ends.
+      const during = (program: string, args: string[]) =>
+        command(AbortSignal.any([options.signal, changes.signal]), program, args)
+      let upgrades = 0
+      serving = serveInstallChanges(
+        control,
+        async (change) => {
+          if (change === 'upgrade') {
+            console.log(`Reel install: upgrading to ${options.chart}`)
+            // Every pod rolls, even when the two charts and images match.
+            const rolled = join(work, `values-upgrade-${++upgrades}.json`)
+            await writeFile(rolled, JSON.stringify(rollEveryPod(chartValues(secrets, images))))
+            await during('helm', [
+              'upgrade',
+              'coral',
+              options.chart,
+              '--namespace',
+              NAMESPACE,
+              '--values',
+              rolled,
+              '--wait',
+              '--timeout',
+              '20m',
+            ])
+          } else if (change === 'settle') {
+            console.log('Reel install: waiting for the old pods to stop')
+            const until = Date.now() + 20 * 60_000
+            for (;;) {
+              const stopping = await during('kubectl', [
+                'get',
+                'pods',
+                '--namespace',
+                NAMESPACE,
+                '--output',
+                'jsonpath={range .items[?(@.metadata.deletionTimestamp)]}{.metadata.name}{"\\n"}{end}',
+              ])
+              if (!stopping.trim()) break
+              if (Date.now() > until)
+                throw new Error(`Pods still stopping after 20 minutes: ${stopping.trim()}`)
+              await sleep(2000, undefined, {
+                signal: AbortSignal.any([options.signal, changes.signal]),
+              })
+            }
+          } else {
+            console.log('Reel install: rolling back one step')
+            await during('helm', [
+              'rollback',
+              'coral',
+              '--namespace',
+              NAMESPACE,
+              '--wait',
+              '--timeout',
+              '20m',
+            ])
+          }
+          console.log(`Reel install: the ${change} finished`)
+        },
+        changes.signal,
+      )
+    } else {
+      console.log('Reel install: installing the chart')
+      await exec('helm', [
+        'install',
+        'coral',
+        options.chart,
+        '--namespace',
+        NAMESPACE,
+        ...(mirror ? ['--values', AIR_GAPPED_VALUES] : []),
+        '--values',
+        values,
+        '--wait',
+        '--timeout',
+        '15m',
+      ])
+    }
     console.log(`Reel install: ready at https://${INSTALL_HOSTS.web}, through ${address}`)
     // In a file, not on the command line, where `ps` would show the secret.
     const containerEnv = join(work, 'container.env')
     await writeFile(
       containerEnv,
-      `E2E_INSTALL_OWNER_SUBJECT=${secrets.ownerSubject}\nE2E_INSTALL_CLIENT_SECRET=${secrets.clientSecret}\n`,
+      `E2E_INSTALL_OWNER_SUBJECT=${secrets.ownerSubject}\nE2E_INSTALL_CLIENT_SECRET=${secrets.clientSecret}\n` +
+        (from
+          ? `E2E_INSTALL_UPGRADE_FROM=${from.chart}${from.version ? `:${from.version}` : ''}\n`
+          : ''),
       { mode: 0o600 },
     )
     return {
@@ -363,6 +482,7 @@ export async function startInstall(options: InstallOptions): Promise<Install> {
         ]),
         '--mount',
         `type=bind,src=${tls},dst=${INSTALL_TLS_DIRECTORY},readonly`,
+        ...(from ? ['--mount', `type=bind,src=${control},dst=${INSTALL_CONTROL_DIRECTORY}`] : []),
         '--env-file',
         containerEnv,
       ],
@@ -744,6 +864,116 @@ function localImage(reference: string) {
   }
 }
 
+/**
+ * Makes each change that an upgrade rehearsal's scenario asks for in
+ * `directory`, one at a time and in order, until `signal` aborts. Each
+ * request and each answer is written under another name, then renamed.
+ */
+async function serveInstallChanges(
+  directory: string,
+  make: (change: InstallChange['change']) => Promise<void>,
+  signal: AbortSignal,
+) {
+  const answered = new Set<string>()
+  while (!signal.aborted) {
+    const requests = (await readdir(directory))
+      .filter((file) => /^\d+\.json$/.test(file) && !answered.has(file))
+      .toSorted((a, b) => parseInt(a) - parseInt(b))
+    for (const file of requests) {
+      answered.add(file)
+      let result: InstallChangeResult
+      try {
+        const { change } = JSON.parse(
+          await readFile(join(directory, file), 'utf8'),
+        ) as InstallChange
+        if (change !== 'upgrade' && change !== 'rollback' && change !== 'settle')
+          throw new Error(`No change is named ${JSON.stringify(change)}`)
+        await make(change)
+        result = { ok: true }
+      } catch (error) {
+        result = { ok: false, error: String(error) }
+        console.error(`Reel install: ${result.error}`)
+      }
+      const done = join(directory, file.replace(/\.json$/, '.done.json'))
+      await writeFile(`${done}.tmp`, JSON.stringify(result))
+      await rename(`${done}.tmp`, done)
+    }
+    await sleep(1000, undefined, { signal }).catch(() => {})
+  }
+}
+
+/**
+ * Follows the log of each pod in `namespaces`, once it runs, to its own file
+ * in `directory`, until `signal` aborts. A pod that stops during the run
+ * keeps its log, which the evidence taken at the end can no longer read.
+ */
+async function followLogs(
+  env: NodeJS.ProcessEnv,
+  directory: string,
+  namespaces: string[],
+  signal: AbortSignal,
+) {
+  await mkdir(directory, { recursive: true })
+  const seen = new Set<string>()
+  const children: ChildProcess[] = []
+  try {
+    while (!signal.aborted) {
+      for (const namespace of namespaces) {
+        const running = await run(
+          'kubectl',
+          [
+            'get',
+            'pods',
+            '--namespace',
+            namespace,
+            '--output',
+            'jsonpath={range .items[?(@.status.phase=="Running")]}{.metadata.name}{"\\n"}{end}',
+          ],
+          { env },
+        ).then(
+          ({ stdout }) => stdout,
+          () => '',
+        )
+        for (const pod of running.split('\n').filter(Boolean)) {
+          const name = `${namespace}.${pod}`
+          if (seen.has(name)) continue
+          seen.add(name)
+          const file = await open(join(directory, `${name}.log`), 'a')
+          const child = spawn(
+            'kubectl',
+            ['logs', '--follow', '--all-containers', '--prefix', '--timestamps'].concat([
+              '--namespace',
+              namespace,
+              pod,
+            ]),
+            { env, stdio: ['ignore', file.fd, file.fd] },
+          )
+          child.once('exit', () => void file.close())
+          children.push(child)
+        }
+      }
+      await sleep(2000, undefined, { signal }).catch(() => {})
+    }
+  } finally {
+    for (const child of children) child.kill()
+  }
+}
+
+/** `values` with a fresh mark on each pod template, so that every pod rolls. */
+function rollEveryPod(values: ReturnType<typeof chartValues>) {
+  const mark = randomUUID()
+  return {
+    ...values,
+    coral: { ...values.coral, podAnnotations: { 'reel.test/upgrade': mark } },
+    web: { ...values.web, podAnnotations: { 'reel.test/upgrade': mark } },
+    // Run Executors take no annotation; an unknown variable changes nothing.
+    runExecutors: {
+      ...values.runExecutors,
+      extraEnv: [{ name: 'REEL_UPGRADE', value: mark }],
+    },
+  }
+}
+
 /** Small, so the suite fits a laptop's cluster. */
 function memory(size: string) {
   return { requests: { cpu: '100m', memory: size }, limits: { memory: size } }
@@ -751,26 +981,30 @@ function memory(size: string) {
 
 /**
  * Small, and with the images given: loaded into the cluster, or from the
- * mirror's registry, on top of `values-airgapped.yaml`.
+ * mirror's registry, on top of `values-airgapped.yaml`. Without images, the
+ * chart's own.
  */
 function chartValues(
   secrets: InstallSecrets,
-  images: { coral: string; web: string } | { registry: string },
+  images: { coral: string; web: string } | { registry: string } | undefined,
 ) {
   const web = `https://${INSTALL_HOSTS.web}`
   const idp = `https://${INSTALL_HOSTS.idp}`
-  const loaded = 'coral' in images
   return {
     host: INSTALL_HOSTS.web,
     // The registry needs no credentials.
-    ...(loaded ? {} : { global: { imageRegistry: images.registry }, imagePullSecrets: [] }),
+    ...(images && 'registry' in images
+      ? { global: { imageRegistry: images.registry }, imagePullSecrets: [] }
+      : {}),
     coral: {
-      ...(loaded ? { image: localImage(images.coral) } : {}),
+      ...(images && 'coral' in images ? { image: localImage(images.coral) } : {}),
       replicas: 1,
       resources: memory('1Gi'),
     },
     web: {
-      ...(loaded ? { image: localImage(images.web) } : {}),
+      ...(images && 'coral' in images ? { image: localImage(images.web) } : {}),
+      // Each call from coral-web to coral, in the evidence.
+      envoy: { accessLog: true },
       replicas: 1,
       resources: memory('512Mi'),
     },

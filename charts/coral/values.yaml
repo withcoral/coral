@@ -217,6 +217,10 @@ web:
       tag: distroless-v1.40.2
       digest: sha256:09ca6f2140a61ad8df11779a4a30d52b48433d444466328494f9188c9c35eded
       pullPolicy: IfNotPresent
+    # Writes a JSON line to the sidecar's log for each of coral-web's calls:
+    # the coral pod it reached, its gRPC status and how long it took. For
+    # finding why a call failed; it adds a line for every call.
+    accessLog: false
     resources:
       requests:
         cpu: 50m

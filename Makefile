@@ -233,9 +233,11 @@ proto-compat: lint-proto
 
 # Lints, renders and validates the Helm chart, and runs its helm-unittest
 # suites. Then tries each case the release's images.txt check must judge, and
-# each release artifact the chart gates must read or refuse.
+# each release artifact the chart gates must read or refuse, and each
+# release the upgrade gate must start from or skip.
 # Needs helm, kubeconform, the helm-unittest plugin and yq.
 chart-checks:
 	./scripts/check-chart.sh
 	./scripts/check-images-txt.test.sh
 	./scripts/release-install-inputs.test.sh
+	./scripts/chart-upgrade-from.test.sh

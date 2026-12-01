@@ -23,6 +23,27 @@ export const INSTALL_TLS_DIRECTORY = '/run/reel-install'
 /** The files in that folder: the CA, and the identity provider's certificate and key. */
 export const INSTALL_TLS_FILES = { ca: 'ca.pem', cert: 'idp.pem', key: 'idp.key' } as const
 
+/**
+ * Where an upgrade rehearsal's scenario asks the host to change the Install,
+ * mounted read-write from the host. The scenario writes `<n>.json`, holding
+ * an {@link InstallChange}; the host makes the change and writes
+ * `<n>.done.json`, holding an {@link InstallChangeResult}.
+ */
+export const INSTALL_CONTROL_DIRECTORY = '/run/reel-install-control'
+
+/**
+ * What a scenario may ask of the host: the upgrade to this chart, a rollback
+ * of one step, or to wait until no pod of the Install is still stopping.
+ * `helm --wait` returns once the new pods are ready, while the old ones may
+ * still drain.
+ */
+export interface InstallChange {
+  change: 'upgrade' | 'rollback' | 'settle'
+}
+
+/** The host's answer: the change finished, or why it failed. */
+export type InstallChangeResult = { ok: true } | { ok: false; error: string }
+
 /** The per-run secrets the host makes, before the chart is installed. */
 export interface InstallSecrets {
   /** The owner's OIDC subject, which the chart names as `bootstrap_owner_subject`. */
@@ -37,6 +58,11 @@ export interface InstallSettings extends InstallSecrets {
   caFile: string
   certFile: string
   keyFile: string
+  /**
+   * The chart the Install started from, in an upgrade rehearsal: the host
+   * upgrades it to this run's chart when the scenario asks. Unset otherwise.
+   */
+  upgradeFrom?: string
 }
 
 /** Reads the settings the host passed, or fails naming what is missing. */
@@ -53,5 +79,6 @@ export function installSettings(env: NodeJS.ProcessEnv): InstallSettings {
     caFile: `${INSTALL_TLS_DIRECTORY}/${INSTALL_TLS_FILES.ca}`,
     certFile: `${INSTALL_TLS_DIRECTORY}/${INSTALL_TLS_FILES.cert}`,
     keyFile: `${INSTALL_TLS_DIRECTORY}/${INSTALL_TLS_FILES.key}`,
+    ...(env.E2E_INSTALL_UPGRADE_FROM ? { upgradeFrom: env.E2E_INSTALL_UPGRADE_FROM } : {}),
   }
 }

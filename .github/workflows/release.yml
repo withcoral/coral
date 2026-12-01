@@ -10,8 +10,10 @@ name: Release
 # repository, which updaters ignore. The images are pushed by digest only,
 # which no tag reaches. Before anything is published, the chart gates prove
 # the release's chart: its checks, an install on kind on the oldest and the
-# newest Kubernetes it supports, and an air-gap rehearsal from images.txt.
-# They have no skip input. The promote job publishes the release whole: it
+# newest Kubernetes it supports, an air-gap rehearsal from images.txt, and
+# an upgrade from the last stable release's chart under load, then a
+# rollback. They have no skip input; only the upgrade skips, when no earlier
+# release shipped a chart. The promote job publishes the release whole: it
 # tags the images, pushes and signs the chart, attaches images.txt to this
 # repository's release, then publishes the draft.
 #
@@ -356,7 +358,33 @@ jobs:
   # already published, so the step a rerun cannot redo runs last.
   promote:
     name: Publish the release to updaters and registries
-    needs: [validate, draft, images, chart, chart-checks, chart-install, chart-air-gap]
+    needs:
+      [
+        validate,
+        draft,
+        images,
+        chart,
+        chart-checks,
+        chart-install,
+        chart-air-gap,
+        chart-upgrade-from,
+        chart-upgrade,
+      ]
+    # Every gate passed. chart-upgrade alone may skip, and only when no
+    # earlier release shipped a chart.
+    if: >-
+      ${{ !cancelled()
+      && needs.validate.result == 'success'
+      && needs.draft.result == 'success'
+      && needs.images.result == 'success'
+      && needs.chart.result == 'success'
+      && needs.chart-checks.result == 'success'
+      && needs.chart-install.result == 'success'
+      && needs.chart-air-gap.result == 'success'
+      && needs.chart-upgrade-from.result == 'success'
+      && (needs.chart-upgrade.result == 'success'
+        || (needs.chart-upgrade.result == 'skipped'
+          && needs.chart-upgrade-from.outputs.version == '')) }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
     environment: release
     timeout-minutes: 30
@@ -733,6 +761,53 @@ jobs:
       ref: ${{ needs.validate.outputs.commit-sha }}
       release-artifact: chart
       air-gapped: true
+
+  # The release a customer upgrades from: the newest stable release before
+  # this one whose chart GHCR holds. None for the chart's first release, and
+  # chart-upgrade then skips. make chart-checks tests the script.
+  chart-upgrade-from:
+    name: Find the release to upgrade from
+    needs: validate
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.from.outputs.version }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ needs.validate.outputs.commit-sha }}
+          # The script reads every release tag.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.3.2
+      - id: from
+        env:
+          TAG_NAME: ${{ needs.validate.outputs.tag-name }}
+        run: |
+          set -euo pipefail
+          version="$(scripts/chart-upgrade-from.sh "$TAG_NAME")"
+          if [ -n "$version" ]; then
+            echo "Upgrading from $version"
+          else
+            echo 'No earlier release shipped a chart: the upgrade gate skips.'
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  # The docs' upgrade: the last stable release's chart, upgraded to this one
+  # with --wait while requests keep coming and a Run spans every pod's roll,
+  # then rolled back one step. No request may fail, and the Run must finish.
+  chart-upgrade:
+    name: Gate the chart on an upgrade and a rollback
+    needs: [validate, chart, chart-upgrade-from]
+    if: ${{ needs.chart-upgrade-from.outputs.version != '' }}
+    uses: ./.github/workflows/reel.yml
+    with:
+      suite: helm-install
+      ref: ${{ needs.validate.outputs.commit-sha }}
+      release-artifact: chart
+      upgrade-from: ${{ needs.chart-upgrade-from.outputs.version }}
 
   # The images keep the product's names, ghcr.io/withcoral/coral and
   # ghcr.io/withcoral/coral-web. This job is the images' counterpart of the
