@@ -70,6 +70,7 @@ coral-telemetry.workspace = true
 coral-workspace.workspace = true
 
 [dev-dependencies]
+coral-auth = { workspace = true, features = ["test-support"] }
 coral-sign-in = { workspace = true, features = ["test-support"] }
 coral-run = { workspace = true, features = ["test-support"] }
 coral-telemetry = { workspace = true, features = ["test-support"] }

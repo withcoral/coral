@@ -336,7 +336,7 @@ async fn composed_server_provisions_a_user_through_the_oidc_callback() {
         .to_owned();
     assert_ne!(
         subject, "upstream-subject",
-        "the upstream subject never leaks"
+        "`sub` is Coral's own User ID, not the upstream subject"
     );
     let user = OrganizationModule::new(composed.server.database())
         .resolve_user_authority(&UserId::parse(&subject).unwrap())

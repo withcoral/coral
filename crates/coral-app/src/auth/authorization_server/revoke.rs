@@ -141,7 +141,7 @@ mod tests {
     #[tokio::test]
     async fn an_outage_is_a_503_and_a_corrupt_grant_a_500() {
         let (state, _codes, _session, database) = state().await;
-        let issued = signed_in(&state, &database, Some("reef")).await;
+        let issued = signed_in(&state, Some("reef")).await;
         let token = issued["refresh_token"].as_str().unwrap();
         // (fault, repair, status)
         for (fault, repair, expected) in [
@@ -173,8 +173,8 @@ mod tests {
     /// binding and consumed tokens are `UserTokens`' rules.
     #[tokio::test]
     async fn revocation_validates_its_form_and_answers_alike() {
-        let (state, _codes, _session, database) = state().await;
-        let issued = signed_in(&state, &database, Some("reef")).await;
+        let (state, _codes, _session, _database) = state().await;
+        let issued = signed_in(&state, Some("reef")).await;
         let token = issued["refresh_token"].as_str().unwrap();
 
         let mut typed = revocation(Some(token), Some(CLIENT));
@@ -204,8 +204,8 @@ mod tests {
     /// still refreshes.
     #[tokio::test]
     async fn revocation_authenticates_a_confidential_client_first() {
-        let (state, _codes, _session, database) = state().await;
-        let sign_in = confidential_sign_in(&state, &database).await;
+        let (state, _codes, _session, _database) = state().await;
+        let sign_in = confidential_sign_in(&state).await;
         let client = sign_in.client.as_str();
         let form = |pairs: &[(&str, &str)]| {
             let mut form = form_urlencoded::Serializer::new(String::new());

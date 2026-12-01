@@ -5,7 +5,7 @@
 use coral_workspace::IfMatch;
 use std::time::Duration;
 
-use super::tests::{CLIENT, Fixture, NOW, REEF, SECOND, refresh_token};
+use super::tests::{CLIENT, Fixture, IDP_ISSUER, IDP_SUBJECT, NOW, REEF, SECOND, refresh_token};
 use super::{AccessTarget, TokenRefusal, WebSessionToken};
 use crate::oauth_clients::test_support::rewrite_past_checks;
 
@@ -72,6 +72,8 @@ async fn a_web_session_mints_reef_tokens_until_it_ends() {
         let claims = claims(&token);
         assert_eq!(claims["aud"], "reef");
         assert_eq!(claims["sub"], fixture.user.user_id().as_str());
+        assert_eq!(claims["idp_iss"], IDP_ISSUER);
+        assert_eq!(claims["idp_sub"], IDP_SUBJECT);
         assert!(claims.get("workspace_id").is_none());
     }
     let issued = fixture
@@ -378,6 +380,10 @@ fn corruption(table: &str, column: &str, rows: &str) -> (String, String) {
 /// value and changes nothing, so once the rows are repaired the code redeems,
 /// the refresh tokens refresh and the Web Session mints.
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one table crosses every corrupt stored-state shape with every token operation"
+)]
 async fn stored_state_that_does_not_decode_is_corrupt_and_stays_as_it_was() {
     use Request::{EndSession, Redeem, Refresh, Revoke, SessionToken, StartSession};
 
@@ -464,6 +470,43 @@ async fn stored_state_that_does_not_decode_is_corrupt_and_stays_as_it_was() {
             ),
             1,
             &[Redeem],
+        ),
+        // Every minted User access token reads its User's `users` row, and an
+        // OIDC row never holds one column without the other.
+        (
+            "corrupt_user_identity",
+            None,
+            (
+                format!("DELETE FROM users WHERE {member}"),
+                format!(
+                    "INSERT INTO users (user_id, issuer, subject, \
+                     created_at_unix_nanos, last_login_at_unix_nanos) \
+                     VALUES ('{}', '{IDP_ISSUER}', '{IDP_SUBJECT}', 1, 1)",
+                    fixture.user.user_id()
+                ),
+            ),
+            1,
+            &[Redeem, Refresh, SessionToken],
+        ),
+        (
+            "corrupt_user_identity",
+            None,
+            (
+                format!("UPDATE users SET subject = NULL WHERE {member}"),
+                format!("UPDATE users SET subject = '{IDP_SUBJECT}' WHERE {member}"),
+            ),
+            1,
+            &[Redeem, Refresh, SessionToken],
+        ),
+        (
+            "corrupt_user_identity",
+            None,
+            (
+                format!("UPDATE users SET issuer = NULL WHERE {member}"),
+                format!("UPDATE users SET issuer = '{IDP_ISSUER}' WHERE {member}"),
+            ),
+            1,
+            &[Redeem, Refresh, SessionToken],
         ),
     ] {
         let rewrite = async |sql: &str| match checked {

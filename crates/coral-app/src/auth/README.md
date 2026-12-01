@@ -31,6 +31,23 @@ Principal, and a session header or `clientInfo` cannot select another actor.
 Domain Modules read current Coral-owned Organization Membership or
 Agent/Registration state on every request rather than a retained role.
 
+Every User access token that Coral issues—for the Organization MCP Endpoint, for
+a Workspace MCP endpoint, for Reef, for registered resources, and for the
+private `mcp` and `reef` audiences, whether from code redemption, refresh, or a
+Web Session—carries the User's identity at the identity provider when the User's
+sign-in recorded one:
+
+- `idp_iss`: the issuer of the identity provider.
+- `idp_sub`: the User's subject at that provider.
+
+A token's `sub` is Coral's own User ID, which has meaning only within one
+deployment; `idp_iss` and `idp_sub` let a reverse proxy or resource server that
+knows people by their identity at the provider tell who a token is for without a
+mapping table. Agent Registration credentials are not User access tokens and do
+not change. Coral never authenticates on an upstream identifier: verification
+ignores `idp_iss` and `idp_sub` and authenticates on `sub` alone, and both
+claims are optional when read so tokens minted without them remain valid.
+
 ## Organization MCP Endpoint
 
 `/mcp` serves the Workspace its credential names, for clients that can store

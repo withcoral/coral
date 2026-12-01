@@ -219,11 +219,11 @@ impl ProvisioningFailure {
 /// Records the verified login and returns the internal `user_id` a stored
 /// authorization code may name.
 ///
-/// This is the boundary the upstream identity stops at: issuer, subject, and
-/// display name reach the user directory and go no further, so the record a
-/// client redeems — and every token and principal id minted from it — carries
-/// only Coral's own identifier. A login that cannot be recorded issues no code.
-/// The login is recorded at `now`.
+/// The authorization code and every Principal identity carry only Coral's own
+/// `user_id`; `display_name` goes no further than the directory. User access
+/// tokens minted later carry `idp_iss` and `idp_sub` for upstream attribution,
+/// and Coral never authenticates on an upstream identifier. A login that cannot
+/// be recorded issues no code. The login is recorded at `now`.
 async fn provision(
     user_directory: &UserDirectory,
     person: &ProvenPerson,

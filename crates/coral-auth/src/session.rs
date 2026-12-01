@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::external_user_id;
+use super::repository::UpstreamSubject;
 use coral_db::UnixNanos;
 use coral_workspace::PrincipalKind;
 
@@ -25,8 +26,29 @@ const SESSION_TOKEN_ALGORITHM: Algorithm = Algorithm::ES256;
 /// A session-token configuration or issuance failure, never credential material.
 pub type SessionTokenError = String;
 
-/// Issues Coral User access tokens from explicitly resolved signing configuration.
-/// Verification is private to [`crate::PrincipalAuthentication`].
+/// Caps a minted access token's lifetime and absolute expiry, narrowed further
+/// to the configured `access_token_ttl`.
+#[derive(Clone, Copy)]
+pub(crate) struct LifetimeBound {
+    pub(crate) max_lifetime: Duration,
+    pub(crate) latest_expires_at: UnixNanos,
+}
+
+/// Inputs for minting a User access token inside `coral-auth`.
+#[derive(Clone, Copy)]
+pub(crate) struct UserAccessTokenInput<'a> {
+    pub(crate) user_id: &'a str,
+    pub(crate) client_id: &'a str,
+    pub(crate) audience: &'a str,
+    pub(crate) workspace: Option<&'a coral_workspace::WorkspaceId>,
+    pub(crate) upstream: Option<&'a UpstreamSubject>,
+    pub(crate) bound: Option<LifetimeBound>,
+}
+
+/// Holds resolved signing and verification material for Coral User access
+/// tokens. Production tokens are minted only through [`crate::user_tokens::UserTokens`],
+/// which attaches the User's stored upstream identity; verification is private to
+/// [`crate::PrincipalAuthentication`].
 #[derive(Clone)]
 pub struct SessionTokenIssuer {
     issuer: String,
@@ -123,12 +145,11 @@ impl SessionTokenIssuer {
         self.access_token_ttl
     }
 
-    /// Mints an access token whose `sub` is Coral's internal `user_id`, issued
-    /// at host time `now`.
+    /// Mints a test access token whose `sub` is Coral's internal `user_id`,
+    /// issued at host time `now`, without reading a `users` row.
     ///
-    /// No upstream identifier reaches the token: the issuer, the raw OIDC
-    /// subject, and the configured principal claim all stop at login
-    /// provisioning, which exchanges them for this id. The id must already be a
+    /// Production tokens are minted through [`crate::user_tokens::UserTokens`],
+    /// which reads the User's stored upstream identity. The id must already be a
     /// canonical [`coral_workspace::UserId`], because that is what authenticates the token
     /// back into a request principal — minting one that cannot parse would
     /// hand out a token no surface can ever accept.
@@ -137,6 +158,7 @@ impl SessionTokenIssuer {
     /// Rejects invalid or implicit-local identities, empty or padded client and
     /// audience identifiers, a host time before the Unix epoch, and signing
     /// failures.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn issue_access_token(
         &self,
         user_id: &str,
@@ -144,39 +166,25 @@ impl SessionTokenIssuer {
         audience: &str,
         now: UnixNanos,
     ) -> Result<IssuedAccessToken, SessionTokenError> {
-        self.mint(user_id, client_id, audience, None, None, now)
-    }
-
-    /// Issues unscoped User access at host time `now` that lasts
-    /// at most `lifetime`, and expires by the second `latest_expires_at`
-    /// falls in, whichever comes first, and never later than the configured
-    /// lifetime allows.
-    pub(crate) fn issue_bounded_access_token(
-        &self,
-        user_id: &str,
-        client_id: &str,
-        audience: &str,
-        lifetime: Duration,
-        latest_expires_at: UnixNanos,
-        now: UnixNanos,
-    ) -> Result<IssuedAccessToken, SessionTokenError> {
-        self.mint(
-            user_id,
-            client_id,
-            audience,
-            None,
-            Some((lifetime, latest_expires_at)),
+        self.issue_user_access_token(
+            UserAccessTokenInput {
+                user_id,
+                client_id,
+                audience,
+                workspace: None,
+                upstream: None,
+                bound: None,
+            },
             now,
         )
     }
 
-    /// Issues User access with a signed, immutable Workspace scope, at host
-    /// time `now`.
-    /// The trusted issuing Adapter must authenticate the User before issuance;
-    /// a request body never supplies the User identity.
+    /// Mints a test User access token with a signed, immutable Workspace scope,
+    /// at host time `now`, without reading a `users` row.
     ///
     /// # Errors
     /// Returns the same validation and signing failures as [`Self::issue_access_token`].
+    #[cfg(any(test, feature = "test-support"))]
     pub fn issue_workspace_access_token(
         &self,
         user_id: &str,
@@ -185,25 +193,32 @@ impl SessionTokenIssuer {
         workspace: &coral_workspace::WorkspaceId,
         now: UnixNanos,
     ) -> Result<IssuedAccessToken, SessionTokenError> {
-        self.mint(
-            user_id,
-            client_id,
-            audience,
-            Some(workspace.to_string()),
-            None,
+        self.issue_user_access_token(
+            UserAccessTokenInput {
+                user_id,
+                client_id,
+                audience,
+                workspace: Some(workspace),
+                upstream: None,
+                bound: None,
+            },
             now,
         )
     }
 
-    fn mint(
+    pub(crate) fn issue_user_access_token(
         &self,
-        user_id: &str,
-        client_id: &str,
-        audience: &str,
-        workspace_id: Option<String>,
-        bound: Option<(Duration, UnixNanos)>,
+        token: UserAccessTokenInput<'_>,
         now: UnixNanos,
     ) -> Result<IssuedAccessToken, SessionTokenError> {
+        let UserAccessTokenInput {
+            user_id,
+            client_id,
+            audience,
+            workspace,
+            upstream,
+            bound,
+        } = token;
         if external_user_id(user_id).is_err() {
             return Err(config_error(
                 "access token subject must be a canonical Coral user id",
@@ -219,13 +234,13 @@ impl SessionTokenIssuer {
             ));
         }
         let issued_at = unix_seconds(now)?;
-        let lifetime = bound.map_or(self.access_token_ttl, |(lifetime, _latest)| {
-            lifetime.min(self.access_token_ttl)
+        let lifetime = bound.map_or(self.access_token_ttl, |bound| {
+            bound.max_lifetime.min(self.access_token_ttl)
         });
         let expires_at = issued_at
             .checked_add(lifetime.as_secs())
             .ok_or_else(|| config_error("access token expiry overflowed"))?
-            .min(bound.map_or(u64::MAX, |(_lifetime, latest)| latest.whole_seconds()));
+            .min(bound.map_or(u64::MAX, |bound| bound.latest_expires_at.whole_seconds()));
         if expires_at <= issued_at {
             return Err(config_error("access token would expire as it is issued"));
         }
@@ -239,7 +254,9 @@ impl SessionTokenIssuer {
             iat: issued_at,
             nbf: issued_at,
             principal_kind: PrincipalKind::User.into(),
-            workspace_id,
+            workspace_id: workspace.map(ToString::to_string),
+            idp_iss: upstream.map(|subject| subject.issuer.clone()),
+            idp_sub: upstream.map(|subject| subject.subject.clone()),
         };
         let mut header = Header::new(SESSION_TOKEN_ALGORITHM);
         header.kid = Some(self.signing_key_id.clone());
@@ -359,7 +376,7 @@ impl SessionTokenVerifier {
         // `validate_claims` checks them against `now` instead.
         validation.validate_exp = false;
         validation.validate_nbf = false;
-        let claims = decode::<SessionTokenClaims>(token, verification_key, &validation)
+        let claims = decode::<VerifiedTokenClaims>(token, verification_key, &validation)
             .map_err(|error| format!("invalid Coral access token: {error}"))?
             .claims;
         if !accepted_audiences.contains(&claims.aud.as_str()) {
@@ -381,7 +398,7 @@ impl SessionTokenVerifier {
     /// each time claim may be [`CLOCK_SKEW`] off.
     fn validate_claims(
         &self,
-        claims: &SessionTokenClaims,
+        claims: &VerifiedTokenClaims,
         now: UnixNanos,
     ) -> Result<(), SessionTokenError> {
         let invalid = |message: &str| format!("invalid Coral access token: {message}");
@@ -543,9 +560,33 @@ impl From<PrincipalKind> for ActorKindClaim {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 struct SessionTokenClaims {
     iss: String,
+    aud: String,
+    sub: String,
+    jti: String,
+    client_id: String,
+    exp: u64,
+    iat: u64,
+    nbf: u64,
+    principal_kind: ActorKindClaim,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    workspace_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    idp_iss: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    idp_sub: Option<String>,
+}
+
+/// The claims Coral reads when verifying an access token.
+///
+/// `idp_iss` and `idp_sub` are omitted here on purpose: Coral never
+/// authenticates on an upstream identifier, so verification ignores both.
+#[derive(Debug, Clone, Deserialize)]
+struct VerifiedTokenClaims {
+    #[serde(rename = "iss")]
+    _iss: String,
     aud: String,
     sub: String,
     jti: String,
@@ -560,7 +601,7 @@ struct SessionTokenClaims {
     /// default reproduces their behaviour exactly rather than widening it.
     #[serde(default)]
     principal_kind: ActorKindClaim,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     workspace_id: Option<String>,
 }
 
@@ -616,6 +657,8 @@ pub(crate) mod test_tokens {
             nbf: now,
             principal_kind: ActorKindClaim::User,
             workspace_id: None,
+            idp_iss: None,
+            idp_sub: None,
         }
     }
 
@@ -673,6 +716,24 @@ pub(crate) mod test_tokens {
                 claims.workspace_id = Some(workspace_id.to_string());
             },
         );
+        sign(issuer, &claims, Some(&issuer.signing_key_id))
+    }
+    /// A correctly signed User token, issued at `now`, with explicit `idp_iss`
+    /// and `idp_sub` claims (or either omitted).
+    pub(crate) fn user_token_with_upstream_claims(
+        issuer: &SessionTokenIssuer,
+        user_id: &str,
+        audience: &str,
+        workspace_id: Option<&str>,
+        idp_iss: Option<&str>,
+        idp_sub: Option<&str>,
+        now: UnixNanos,
+    ) -> String {
+        let claims = changed(claims(issuer, user_id, "client", audience, now), |claims| {
+            claims.workspace_id = workspace_id.map(str::to_string);
+            claims.idp_iss = idp_iss.map(str::to_string);
+            claims.idp_sub = idp_sub.map(str::to_string);
+        });
         sign(issuer, &claims, Some(&issuer.signing_key_id))
     }
 }
@@ -779,8 +840,8 @@ mod tests {
         assert_eq!(session.token_id, token_id);
         assert_eq!(session.audience, MCP_AUDIENCE);
         assert_eq!(session.client_id, CLIENT_ID);
-        // The subject is Coral's internal `user_id`. No upstream issuer, `sub`,
-        // or display name is minted into the token or recoverable from it.
+        // `sub` is Coral's internal `user_id`; Coral never authenticates on an
+        // upstream identifier.
         assert_eq!(session.user_id, USER_ID);
         assert_eq!(string_claim(&claims, "sub"), USER_ID);
         // The spelling on the wire is part of the format: tokens already signed
@@ -896,6 +957,16 @@ mod tests {
         verifier
             .validate_access_token(&missing_client_id, &[MCP_AUDIENCE], NOW)
             .expect_err("missing client_id");
+        let mut array_issuer = serde_json::to_value(&original).unwrap();
+        array_issuer
+            .as_object_mut()
+            .unwrap()
+            .insert("iss".into(), serde_json::json!([&issuer.issuer, "other"]));
+        let array_issuer =
+            encode(&access_token_header, &array_issuer, &issuer.signing_key).unwrap();
+        verifier
+            .validate_access_token(&array_issuer, &[MCP_AUDIENCE], NOW)
+            .expect_err("array issuer");
         let mut wrong_algorithm_header = Header::new(Algorithm::HS256);
         wrong_algorithm_header.kid = Some(issuer.signing_key_id.clone());
         let wrong_algorithm = encode(

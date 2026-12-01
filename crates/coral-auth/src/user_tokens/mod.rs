@@ -57,7 +57,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use coral_db::{Database, Transaction, UnixNanos};
+use coral_db::{Database, QueryExecutor, Transaction, UnixNanos};
 use coral_workspace::{
     AuthenticatedPrincipal, ChangeContext, OrganizationModule, PreparedAccessRemoval,
     PrincipalKind, UserId, WorkspaceId, WorkspaceModule,
@@ -70,6 +70,8 @@ use crate::authorization_codes::{
     AuthorizationCodeError, AuthorizationCodes, AuthorizationGrant, CodeRedemption,
 };
 use crate::oauth_clients::AuthenticatedClient;
+use crate::repository::{StoredUpstreamSubject, upstream_subject};
+use crate::session::{LifetimeBound, UserAccessTokenInput};
 use crate::{IssuedAccessToken, PrivateAudience, SessionTokenIssuer};
 
 /// How long a Refresh Grant can refresh when the operator sets no lifetime.
@@ -349,7 +351,7 @@ impl UserTokens {
             None
         };
         Ok(IssuedTokens {
-            access_token: self.mint(scope, now)?,
+            access_token: self.mint(&mut *tx, scope, None, now).await?,
             refresh_token,
         })
     }
@@ -427,7 +429,7 @@ impl UserTokens {
         }
         let (successor, successor_digest) = RefreshToken::generate()?;
         repository::insert_token(&mut tx, &successor_digest, grant_id).await?;
-        let access_token = match self.mint(scope, now) {
+        let access_token = match self.mint(&mut tx, scope, None, now).await {
             Ok(token) => token,
             Err(refusal) => {
                 rollback(tx).await;
@@ -549,21 +551,20 @@ impl UserTokens {
         }
         // A Web Session starts from a Reef grant alone, so a session whose
         // grant names no audience is not one Coral wrote.
-        let audience = scope
-            .private_audience
-            .ok_or(TokenRefusal::Corrupt("corrupt_session_audience"))?
-            .as_str();
+        if scope.private_audience.is_none() {
+            return Err(TokenRefusal::Corrupt("corrupt_session_audience"));
+        }
         let access_token = self
-            .issuer
-            .issue_bounded_access_token(
-                scope.user_id.as_str(),
-                &scope.client_id,
-                audience,
-                WEB_SESSION_TOKEN_LIFETIME,
-                session.expires_at,
+            .mint(
+                &*self.database,
+                scope,
+                Some(LifetimeBound {
+                    max_lifetime: WEB_SESSION_TOKEN_LIFETIME,
+                    latest_expires_at: session.expires_at,
+                }),
                 now,
             )
-            .map_err(|_text| TokenRefusal::Issuance)?;
+            .await?;
         Ok(WebSessionToken {
             access_token,
             session_expires_at: session.expires_at,
@@ -697,25 +698,40 @@ impl UserTokens {
         Ok(())
     }
 
-    fn mint(&self, scope: &Scope, now: UnixNanos) -> Result<IssuedAccessToken, TokenRefusal> {
+    async fn mint(
+        &self,
+        executor: impl QueryExecutor,
+        scope: &Scope,
+        bound: Option<LifetimeBound>,
+        now: UnixNanos,
+    ) -> Result<IssuedAccessToken, TokenRefusal> {
+        let upstream = match upstream_subject(executor, &scope.user_id)
+            .await
+            .map_err(unavailable)?
+        {
+            StoredUpstreamSubject::Present(upstream) => Some(upstream),
+            StoredUpstreamSubject::Absent => None,
+            StoredUpstreamSubject::Corrupt => {
+                return Err(TokenRefusal::Corrupt("corrupt_user_identity"));
+            }
+        };
         let audience = match scope.private_audience {
             Some(audience) => audience.as_str(),
             None => scope.resource.as_str(),
         };
-        let user_id = scope.user_id.as_str();
-        match scope.workspace.in_token() {
-            Some(workspace) => self.issuer.issue_workspace_access_token(
-                user_id,
-                &scope.client_id,
-                audience,
-                workspace,
+        self.issuer
+            .issue_user_access_token(
+                UserAccessTokenInput {
+                    user_id: scope.user_id.as_str(),
+                    client_id: &scope.client_id,
+                    audience,
+                    workspace: scope.workspace.in_token(),
+                    upstream: upstream.as_ref(),
+                    bound,
+                },
                 now,
-            ),
-            None => self
-                .issuer
-                .issue_access_token(user_id, &scope.client_id, audience, now),
-        }
-        .map_err(|_text| TokenRefusal::Issuance)
+            )
+            .map_err(|_text| TokenRefusal::Issuance)
     }
 }
 
