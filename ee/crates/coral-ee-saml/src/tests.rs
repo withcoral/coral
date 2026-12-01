@@ -448,7 +448,9 @@ const ENCRYPTED_XML: &str = r#"<saml:EncryptedAssertion>
   </saml:EncryptedAssertion>"#;
 
 /// A response of the right shape to the sign-in [`SIGN_IN`], written by hand.
-/// Its `Response` and its `Assertion` are signed, as Okta signs them.
+/// Its `Response` and its `Assertion` each hold a signature of the form that
+/// Okta writes. Their values are placeholders: [`signed_response`] computes
+/// the digests, and no signature value is real.
 fn response() -> String {
     format!(
         r#"<samlp:Response xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol"
@@ -928,7 +930,7 @@ async fn refuses_each_fault_of_shape() {
         // Check 6, where: a signature only as a child of the `Response` or
         // of the `Assertion`, one at most for each, one at least in all.
         (
-            "both signed, as Okta signs",
+            "both signed, as Okta places them",
             with_sha1_assertion(&[]),
             FORM_ACCEPTED,
         ),
