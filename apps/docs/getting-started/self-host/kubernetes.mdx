@@ -445,7 +445,7 @@ runExecutors:
           <label>: <value>
 ```
 
-If your cluster runs NodeLocal DNSCache, a cache on each node answers DNS, and no pod selector matches it. Allow its address and your `kube-dns` Service's cluster IP in `extraEgress`. To find the cluster IP, run `kubectl get service kube-dns --namespace kube-system`.
+If your cluster runs NodeLocal DNSCache, a cache on each node answers DNS, and no pod selector matches it. Allow its address and your `kube-dns` Service's cluster IP in `extraEgress`. The example uses the cache's default address, 169.254.20.10: use yours if you changed it. To find the cluster IP, run `kubectl get service kube-dns --namespace kube-system`.
 
 ```yaml
 runExecutors:

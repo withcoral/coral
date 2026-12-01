@@ -108,13 +108,22 @@ tests:
               - protocol: TCP
                 port: 4318
 
-  # An empty rule allows all egress.
+  # An empty rule, or an empty to list, allows all egress.
   - it: refuses an empty egress rule
     set:
       runExecutors.networkPolicy:
         enabled: true
         extraEgress:
           - {}
+    asserts:
+      - failedTemplate: {}
+
+  - it: refuses an egress rule with an empty to list
+    set:
+      runExecutors.networkPolicy:
+        enabled: true
+        extraEgress:
+          - to: []
     asserts:
       - failedTemplate: {}
 
