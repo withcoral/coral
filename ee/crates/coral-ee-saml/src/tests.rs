@@ -27,8 +27,22 @@ use keys::{P256, RSA_2048, RsaOfBits, TestKey, certificate_holding};
 
 const CORAL_URL: &str = "https://coral.example.test/";
 const SIGN_IN_URL: &str = "https://idp.example.test/app/coral/sso/saml";
-/// A sign-in's random value of the form core makes: 43 characters of base64url.
-const SIGN_IN: &str = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_abcde";
+/// A sign-in's random value of the form core makes: 43 characters of
+/// base64url. A macro, so that [`ASSERTION_XML`] can hold it.
+macro_rules! sign_in {
+    () => {
+        "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_abcde"
+    };
+}
+
+/// [`sign_in!`].
+const SIGN_IN: &str = sign_in!();
+
+/// Coral's URL that receives the response, under [`CORAL_URL`].
+const ACS_URL: &str = "https://coral.example.test/auth/saml/acs";
+
+/// Coral's entity ID, under [`CORAL_URL`].
+const CORAL_ENTITY_ID: &str = "https://coral.example.test/auth/saml/metadata";
 
 /// The start of the day `(year, month, day)` in UTC.
 pub(crate) fn day_start(year: i32, month: u32, day: u32) -> UnixNanos {
@@ -36,6 +50,12 @@ pub(crate) fn day_start(year: i32, month: u32, day: u32) -> UnixNanos {
         .and_then(|day| day.and_hms_opt(0, 0, 0))
         .expect("a day")
         .and_utc();
+    UnixNanos::new(at.timestamp_nanos_opt().expect("in range"))
+}
+
+/// The instant that `time` writes in RFC 3339.
+fn at(time: &str) -> UnixNanos {
+    let at = chrono::DateTime::parse_from_rfc3339(time).expect("a time");
     UnixNanos::new(at.timestamp_nanos_opt().expect("in range"))
 }
 
@@ -87,12 +107,14 @@ fn build(toml: &str, edition: EditionCheck) -> Result<Arc<dyn SignInMode>, Setti
 /// Asserts that `refusal` is `access_denied`, described as `code` and the
 /// time of [`instant`]. A failure names `case`.
 fn assert_refused(refusal: &coral_sign_in::Refusal, code: &str, case: &str) {
+    assert_refused_as(refusal, &format!("{code} 2026-11-25T10:15:42Z"), case);
+}
+
+/// Asserts that `refusal` is `access_denied`, described as `description`:
+/// a code and a time. A failure names `case`.
+fn assert_refused_as(refusal: &coral_sign_in::Refusal, description: &str, case: &str) {
     assert_eq!(refusal.error(), RefusalError::AccessDenied, "{case}");
-    assert_eq!(
-        refusal.description(),
-        format!("{code} 2026-11-25T10:15:42Z"),
-        "{case}"
-    );
+    assert_eq!(refusal.description(), description, "{case}");
 }
 
 fn enterprise() -> EditionCheck {
@@ -369,7 +391,7 @@ async fn refuses_each_sign_in_while_community() {
         let begun = mode.begin(&sign_in, clock.now()).await;
         let named = mode.names(&request(&malformed), clock.now());
         let Err(checked) = mode.check(&request(&good), &sign_in, &clock).await else {
-            panic!("{edition:?}: the mode proves no person");
+            panic!("{edition:?}: the mode proves a person");
         };
         let Named::Refused(named) = named else {
             panic!("{edition:?}: the mode names no sign-in: {named:?}");
@@ -432,19 +454,90 @@ const RESPONSE_SIGNATURE: &str = signature!("_response");
 /// The signature of the `Assertion` of [`response`].
 const ASSERTION_SIGNATURE: &str = signature!("_assertion");
 
-/// The `Assertion` of [`response`]. It declares `xs`, as Okta's does, though
-/// nothing in it uses `xs`: only the prefix list of each signature writes
-/// it into the canonical form.
+/// The `Assertion` of [`response`], with the elements that Okta sends. It
+/// declares `xs`, as Okta's does, and uses it only in a value: only the
+/// prefix list of each signature writes it into the canonical form.
+///
+/// It is valid at [`instant`], 2026-11-25T10:15:42.5Z: the conditions from
+/// 10:10:42.25 to 10:25:42, the confirmation until 10:20:42.
 const ASSERTION_XML: &str = concat!(
     r#"<saml:Assertion ID="_assertion" Version="2.0" IssueInstant="2026-11-25T10:15:42Z"
     xmlns:xs="http://www.w3.org/2001/XMLSchema">
-    <saml:Issuer>http://idp.example.test/exk1</saml:Issuer>
+    <saml:Issuer Format="urn:oasis:names:tc:SAML:2.0:nameid-format:entity">http://idp.example.test/exk1</saml:Issuer>
     "#,
     signature!("_assertion"),
     r#"
-    <saml:Subject><saml:NameID>00u1abcd</saml:NameID></saml:Subject>
+    <saml:Subject>
+      <saml:NameID Format="urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified">00u1abcd</saml:NameID>
+      <saml:SubjectConfirmation Method="urn:oasis:names:tc:SAML:2.0:cm:bearer">
+        <saml:SubjectConfirmationData InResponseTo="_"#,
+    sign_in!(),
+    r#"" NotOnOrAfter="2026-11-25T10:20:42Z" Recipient="https://coral.example.test/auth/saml/acs"/>
+      </saml:SubjectConfirmation>
+    </saml:Subject>
+    <saml:Conditions NotBefore="2026-11-25T10:10:42.250Z" NotOnOrAfter="2026-11-25T10:25:42Z">
+      <saml:AudienceRestriction>
+        <saml:Audience>https://coral.example.test/auth/saml/metadata</saml:Audience>
+      </saml:AudienceRestriction>
+    </saml:Conditions>
+    <saml:AuthnStatement AuthnInstant="2026-11-25T10:15:40Z" SessionNotOnOrAfter="2026-11-25T10:15:41Z">
+      <saml:AuthnContext>
+        <saml:AuthnContextClassRef>urn:oasis:names:tc:SAML:2.0:ac:classes:PasswordProtectedTransport</saml:AuthnContextClassRef>
+      </saml:AuthnContext>
+    </saml:AuthnStatement>
+    <saml:AttributeStatement xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+      <saml:Attribute Name="email" NameFormat="urn:oasis:names:tc:SAML:2.0:attrname-format:unspecified">
+        <saml:AttributeValue xsi:type="xs:string">ada@example.test</saml:AttributeValue>
+      </saml:Attribute>
+      <saml:Attribute Name="name" NameFormat="urn:oasis:names:tc:SAML:2.0:attrname-format:unspecified">
+        <saml:AttributeValue xsi:type="xs:string">Ada Lovelace</saml:AttributeValue>
+      </saml:Attribute>
+    </saml:AttributeStatement>
   </saml:Assertion>"#
 );
+
+/// The person that [`ASSERTION_XML`] proves.
+const ADA: Person = Person {
+    name_id: "00u1abcd",
+    name: Some("Ada Lovelace"),
+    email: Some("ada@example.test"),
+};
+
+/// The `SubjectConfirmationData` of [`ASSERTION_XML`] up to its
+/// `InResponseTo`'s value, `_` then [`SIGN_IN`].
+const CONFIRMATION_DATA: &str = r#"<saml:SubjectConfirmationData InResponseTo="_"#;
+
+/// The confirmation's `Recipient` in [`ASSERTION_XML`].
+const RECIPIENT_ATTRIBUTE: &str = r#"Recipient="https://coral.example.test/auth/saml/acs""#;
+
+/// The bounds of the validity of [`ASSERTION_XML`]: the conditions' two,
+/// then the confirmation's `NotOnOrAfter`.
+const CONDITIONS_NOT_BEFORE: &str = "NotBefore=\"2026-11-25T10:10:42.250Z\"";
+const CONDITIONS_NOT_ON_OR_AFTER: &str = "NotOnOrAfter=\"2026-11-25T10:25:42Z\"";
+const CONFIRMATION_NOT_ON_OR_AFTER: &str = "NotOnOrAfter=\"2026-11-25T10:20:42Z\"";
+
+/// The `Audience` of [`ASSERTION_XML`].
+const AUDIENCE_ELEMENT: &str =
+    "<saml:Audience>https://coral.example.test/auth/saml/metadata</saml:Audience>";
+
+/// The `NameID` of [`ASSERTION_XML`], up to its value.
+const NAME_ID_OPEN: &str =
+    r#"<saml:NameID Format="urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified">"#;
+
+/// The `Issuer` of the `Assertion` of [`response`].
+const ASSERTION_ISSUER: &str = r#"<saml:Issuer Format="urn:oasis:names:tc:SAML:2.0:nameid-format:entity">http://idp.example.test/exk1</saml:Issuer>"#;
+
+/// The `Issuer` of the `Response` of [`response`]: the one with no
+/// `Format`.
+const RESPONSE_ISSUER: &str = "<saml:Issuer>http://idp.example.test/exk1</saml:Issuer>";
+
+/// The person that a response proves, as a row of a table expects it.
+#[derive(Clone, Copy, Debug)]
+struct Person {
+    name_id: &'static str,
+    name: Option<&'static str>,
+    email: Option<&'static str>,
+}
 
 /// The `Status` of [`response`].
 const STATUS_XML: &str = r#"<samlp:Status>
@@ -604,7 +697,17 @@ pub(crate) fn signed_by(key: &TestKey, method: &str) -> String {
 /// and that of the `Response` by `response`, each with RSA-SHA256. A key of
 /// `None` removes that signature.
 pub(crate) fn signed_each(assertion: Option<&TestKey>, response: Option<&TestKey>) -> String {
-    let mut xml = self::response();
+    signed_each_edited(assertion, response, &[])
+}
+
+/// [`signed_each`] with each `(from, to)` replaced in turn before the
+/// signatures are computed.
+fn signed_each_edited(
+    assertion: Option<&TestKey>,
+    response: Option<&TestKey>,
+    edits: &[(&str, &str)],
+) -> String {
+    let mut xml = changed(&self::response(), edits);
     for (key, signature) in [
         (assertion, ASSERTION_SIGNATURE),
         (response, RESPONSE_SIGNATURE),
@@ -636,6 +739,22 @@ pub(crate) fn digested_response() -> String {
 /// The form of [`response`] with each `(from, to)` replaced in turn.
 fn edited(edits: &[(&str, &str)]) -> String {
     form(changed(&response(), edits))
+}
+
+/// The form of [`response`] with each `(from, to)` replaced in turn, then
+/// both signed as [`signed_response`] is.
+fn signed_edited(edits: &[(&str, &str)]) -> String {
+    form(signed_each_edited(Some(&RSA_2048), Some(&RSA_2048), edits))
+}
+
+/// [`signed_edited`] with only the `Assertion` signed.
+fn assertion_signed(edits: &[(&str, &str)]) -> String {
+    form(signed_each_edited(Some(&RSA_2048), None, edits))
+}
+
+/// [`signed_edited`] with only the `Response` signed.
+fn response_only_signed(edits: &[(&str, &str)]) -> String {
+    form(signed_each_edited(None, Some(&RSA_2048), edits))
 }
 
 /// The algorithm of the digest of [`signature!`], SHA-256.
@@ -689,7 +808,7 @@ fn request(body: &str) -> ModeRequest<'_> {
 /// `Response`'s signature (see `response_signed`), and where it ends.
 type SignatureCase<'a> = (&'a str, &'a [(&'a str, &'a str)], Outcome);
 
-/// Where a response's check of its shape ends.
+/// Where a response's check ends.
 #[derive(Clone, Copy, Debug)]
 enum Outcome {
     /// `names` refuses it with the code, and core answers 400.
@@ -699,18 +818,33 @@ enum Outcome {
     NotRequested,
     /// `names` names [`SIGN_IN`], and `check` refuses it with the code.
     Checked(&'static str),
+    /// `names` names [`SIGN_IN`], and `check` proves the person.
+    Proven(Person),
 }
 
-/// Each fault of a response's shape refuses it with its exact code. Checks 1
-/// to 3 of #3484 answer before any client is known, checks 4 to 6 to the
-/// client. Check 6 reads where each signature is, its form and its
-/// algorithms, then its key, its certificate's dates and its digest. The
-/// assertion is not checked yet, so a response whose signatures hold is
-/// refused too: the owner's tests show a signature that holds.
+/// The codes of the mode's refusals that a row of [`checks_each_fault`]
+/// cannot show.
+const SHOWN_ELSEWHERE: [&str; 3] = [
+    // `refuses_each_sign_in_while_community` shows it.
+    "saml_needs_enterprise",
+    // `reads_the_clock_once` shows it.
+    "saml_certificate_expired",
+    // `begin` gives it for a request it could not write in memory, which
+    // no test can cause.
+    "saml_request",
+];
+
+/// Each fault of a response refuses it with its exact code, and a response
+/// with no fault proves its person. Checks 1 to 3 answer before any client
+/// is known, checks 4 to 12 to the client. Check 6 reads where each
+/// signature is, its form and its algorithms, then its key, its
+/// certificate's dates and its digest; checks 7 to 12 read the assertion
+/// that every signature covers. Every code of `lib.rs` has a row here, but
+/// those of [`SHOWN_ELSEWHERE`].
 #[tokio::test]
 #[expect(clippy::too_many_lines, reason = "one row for each fault")]
-async fn refuses_each_fault_of_shape() {
-    use Outcome::{Checked, NotRequested, Refused};
+async fn checks_each_fault() {
+    use Outcome::{Checked, NotRequested, Proven, Refused};
     const MALFORMED: &str = "saml_malformed";
     const NO_SIGN_IN: &str = "saml_no_sign_in";
     const NOT_REQUESTED: &str = "saml_not_requested";
@@ -718,6 +852,12 @@ async fn refuses_each_fault_of_shape() {
     const ENCRYPTED: &str = "saml_encrypted";
     const SIGNATURE: &str = "saml_signature";
     const ALGORITHM: &str = "saml_signature_algorithm";
+    const ISSUER: &str = "saml_issuer";
+    const RECIPIENT: &str = "saml_recipient";
+    const REQUEST_ID: &str = "saml_request_id";
+    const VALIDITY: &str = "saml_validity";
+    const AUDIENCE: &str = "saml_audience";
+    const NAME_ID: &str = "saml_name_id";
     // A row of a signature (see `with_sha1_assertion`): `FORM_REFUSED` for
     // a fault of its own, `FORM_ACCEPTED` for a form that Coral accepts.
     const FORM_REFUSED: Outcome = Checked(SIGNATURE);
@@ -753,10 +893,30 @@ async fn refuses_each_fault_of_shape() {
         "<saml:Advice>{}</saml:Advice><saml:Subject>",
         ASSERTION_XML.replace("_assertion", "_advice")
     );
-    let in_response_to = format!("InResponseTo=\"_{SIGN_IN}\"");
+    // The `Response`'s `InResponseTo`, which ends its start tag: the
+    // confirmation's is followed by a space.
+    let in_response_to = format!("InResponseTo=\"_{SIGN_IN}\">");
     // The form of [`response`] whose `InResponseTo` is `value`.
     let answering =
-        |value: &str| edited(&[(&in_response_to, &format!("InResponseTo=\"{value}\""))]);
+        |value: &str| edited(&[(&in_response_to, &format!("InResponseTo=\"{value}\">"))]);
+    // The element of [`ASSERTION_XML`] from `start` through `end`.
+    let part = |start: &str, end: &str| {
+        let (_, from) = ASSERTION_XML.split_once(start).expect("its start");
+        let (inside, _) = from.split_once(end).expect("its end");
+        format!("{start}{inside}{end}")
+    };
+    let subject = part("<saml:Subject>", "</saml:Subject>");
+    let name_id = part("<saml:NameID", "</saml:NameID>");
+    let confirmation = part("<saml:SubjectConfirmation ", "</saml:SubjectConfirmation>");
+    let confirmation_data = part("<saml:SubjectConfirmationData", "/>");
+    let conditions = part("<saml:Conditions", "</saml:Conditions>");
+    let audience_restriction = part("<saml:AudienceRestriction>", "</saml:AudienceRestriction>");
+    let attribute_statement = part("<saml:AttributeStatement", "</saml:AttributeStatement>");
+    // The confirmation's `InResponseTo`, and the bound after it.
+    let confirmation_request =
+        format!("InResponseTo=\"_{SIGN_IN}\" {CONFIRMATION_NOT_ON_OR_AFTER}");
+    let destination = format!("Destination=\"{ACS_URL}\" ");
+    let long_name_id = "n".repeat(1024);
     // The form of [`response`] whose root declares more namespaces, so
     // that the response writes `xmlns` `count` times, and whose root also
     // holds the attributes `extra`.
@@ -894,7 +1054,11 @@ async fn refuses_each_fault_of_shape() {
             Refused(MALFORMED),
         ),
         // Check 3: the request it answers.
-        ("no request", edited(&[(&in_response_to, "")]), NotRequested),
+        (
+            "no request",
+            edited(&[(&in_response_to, ">")]),
+            NotRequested,
+        ),
         ("an empty request", answering(""), Refused(NO_SIGN_IN)),
         (
             "a request in another namespace before the response's own",
@@ -1136,9 +1300,496 @@ async fn refuses_each_fault_of_shape() {
             edited(&[(ASSERTION_SIGNATURE, &assertion_sha1_method)]),
             Checked(ALGORITHM),
         ),
-        // The assertion is not checked yet, so a response whose signatures
-        // hold is refused too.
-        ("the right shape, signed", good.clone(), Checked(SIGNATURE)),
+        // A response with no fault proves its person, from the assertion
+        // that every signature covers.
+        ("the right shape, signed", good.clone(), Proven(ADA)),
+        (
+            "the assertion alone signed, and good",
+            assertion_signed(&[]),
+            Proven(ADA),
+        ),
+        (
+            "the response alone signed, and good",
+            response_only_signed(&[]),
+            Proven(ADA),
+        ),
+        (
+            "no `Destination`, no `Issuer` and no signature on the response",
+            assertion_signed(&[(&destination, ""), (RESPONSE_ISSUER, "")]),
+            Proven(ADA),
+        ),
+        (
+            "a comment inside each value",
+            signed_edited(&[
+                ("00u1abcd", "00u1<!-- a note -->abcd"),
+                ("exk1</saml:Issuer>", "ex<!---->k1</saml:Issuer>"),
+                (
+                    "metadata</saml:Audience>",
+                    "meta<!---->data</saml:Audience>",
+                ),
+                ("ada@example.test", "ada@<!---->example.test"),
+            ]),
+            Proven(ADA),
+        ),
+        (
+            "no attributes",
+            signed_edited(&[(&attribute_statement, "")]),
+            Proven(Person {
+                name: None,
+                email: None,
+                ..ADA
+            }),
+        ),
+        (
+            "attributes of another name format, the email twice, and an empty name",
+            signed_edited(&[
+                (":attrname-format:unspecified", ":attrname-format:basic"),
+                (
+                    "ada@example.test</saml:AttributeValue>",
+                    "ada@example.test</saml:AttributeValue>\
+                     <saml:AttributeValue>other@example.test</saml:AttributeValue>",
+                ),
+                ("Ada Lovelace", ""),
+            ]),
+            Proven(Person { name: None, ..ADA }),
+        ),
+        (
+            "an attribute with an element in its value, and one named twice",
+            signed_edited(&[
+                ("Ada Lovelace", "Ada <b/>Lovelace"),
+                (
+                    "<saml:Attribute Name=\"email\"",
+                    "<saml:Attribute Name=\"email\"><saml:AttributeValue>first@example.test\
+                     </saml:AttributeValue></saml:Attribute><saml:Attribute Name=\"email\"",
+                ),
+            ]),
+            Proven(Person {
+                name: None,
+                email: Some("first@example.test"),
+                ..ADA
+            }),
+        ),
+        (
+            "an attribute in another namespace, or outside the assertion",
+            signed_edited(&[
+                (
+                    "<saml:Attribute Name=\"name\"",
+                    "<x:Attribute xmlns:x=\"urn:example:x\" Name=\"name\"><x:AttributeValue>Eve\
+                     </x:AttributeValue></x:Attribute><saml:Attribute Name=\"other\"",
+                ),
+                (
+                    STATUS_XML,
+                    &format!(
+                        "{STATUS_XML}<saml:AttributeStatement><saml:Attribute Name=\"name\">\
+                         <saml:AttributeValue>Eve</saml:AttributeValue></saml:Attribute>\
+                         </saml:AttributeStatement>"
+                    ),
+                ),
+            ]),
+            Proven(Person { name: None, ..ADA }),
+        ),
+        (
+            "a NameID of 1,024 bytes, of another format",
+            signed_edited(&[
+                ("00u1abcd", &long_name_id),
+                (
+                    ":1.1:nameid-format:unspecified",
+                    ":2.0:nameid-format:persistent",
+                ),
+            ]),
+            Proven(Person {
+                name_id: long_name_id.clone().leak(),
+                ..ADA
+            }),
+        ),
+        (
+            "a NameID with spaces and capitals, kept as it is",
+            signed_edited(&[("00u1abcd", " Ada.L ")]),
+            Proven(Person {
+                name_id: " Ada.L ",
+                ..ADA
+            }),
+        ),
+        (
+            "an `SPNameQualifier` of Coral, and the confirmation's own `NotBefore`",
+            signed_edited(&[
+                (
+                    NAME_ID_OPEN,
+                    &NAME_ID_OPEN.replace(
+                        " Format=",
+                        &format!(" SPNameQualifier=\"{CORAL_ENTITY_ID}\" Format="),
+                    ),
+                ),
+                (
+                    CONFIRMATION_NOT_ON_OR_AFTER,
+                    &format!("NotBefore=\"2026-11-25T10:14:42Z\" {CONFIRMATION_NOT_ON_OR_AFTER}"),
+                ),
+            ]),
+            Proven(ADA),
+        ),
+        (
+            "no `NotBefore` and no `Format` on the issuers",
+            signed_edited(&[
+                (&format!("{CONDITIONS_NOT_BEFORE} "), ""),
+                (
+                    " Format=\"urn:oasis:names:tc:SAML:2.0:nameid-format:entity\"",
+                    "",
+                ),
+            ]),
+            Proven(ADA),
+        ),
+        (
+            "two audiences in one restriction, Coral's second",
+            signed_edited(&[(
+                AUDIENCE_ELEMENT,
+                &format!("<saml:Audience>urn:other</saml:Audience>{AUDIENCE_ELEMENT}"),
+            )]),
+            Proven(ADA),
+        ),
+        // Check 7: each issuer is the Identity Provider.
+        (
+            "the assertion's issuer another",
+            signed_edited(&[(ASSERTION_ISSUER, &ASSERTION_ISSUER.replace("exk1", "exk2"))]),
+            Checked(ISSUER),
+        ),
+        (
+            "the assertion's issuer with spaces around it",
+            signed_edited(&[(
+                ASSERTION_ISSUER,
+                &ASSERTION_ISSUER.replace("http://", " http://"),
+            )]),
+            Checked(ISSUER),
+        ),
+        (
+            "no issuer in the assertion",
+            signed_edited(&[(ASSERTION_ISSUER, "")]),
+            Checked(ISSUER),
+        ),
+        (
+            "an issuer only in the response",
+            assertion_signed(&[(ASSERTION_ISSUER, "")]),
+            Checked(ISSUER),
+        ),
+        (
+            "two issuers in the assertion",
+            signed_edited(&[(ASSERTION_ISSUER, &ASSERTION_ISSUER.repeat(2))]),
+            Checked(ISSUER),
+        ),
+        (
+            "the assertion's issuer of another format",
+            signed_edited(&[(
+                ASSERTION_ISSUER,
+                &ASSERTION_ISSUER.replace(
+                    ":2.0:nameid-format:entity",
+                    ":1.1:nameid-format:unspecified",
+                ),
+            )]),
+            Checked(ISSUER),
+        ),
+        (
+            "the assertion's issuer in another namespace",
+            signed_edited(&[(
+                ASSERTION_ISSUER,
+                "<x:Issuer xmlns:x=\"urn:example:x\">http://idp.example.test/exk1</x:Issuer>",
+            )]),
+            Checked(ISSUER),
+        ),
+        (
+            "the response's issuer another, only the assertion signed",
+            assertion_signed(&[(RESPONSE_ISSUER, &RESPONSE_ISSUER.replace("exk1", "exk2"))]),
+            Checked(ISSUER),
+        ),
+        (
+            "two issuers in the response",
+            signed_edited(&[(RESPONSE_ISSUER, &RESPONSE_ISSUER.repeat(2))]),
+            Checked(ISSUER),
+        ),
+        // Check 8: the one bearer confirmation is for Coral's URL, and so is
+        // the response's `Destination`.
+        (
+            "no subject",
+            signed_edited(&[(&subject, "")]),
+            Checked(RECIPIENT),
+        ),
+        (
+            "no confirmation",
+            signed_edited(&[(&confirmation, "")]),
+            Checked(RECIPIENT),
+        ),
+        (
+            "two confirmations",
+            signed_edited(&[(&confirmation, &confirmation.repeat(2))]),
+            Checked(RECIPIENT),
+        ),
+        (
+            "a confirmation of another method",
+            signed_edited(&[(":cm:bearer", ":cm:holder-of-key")]),
+            Checked(RECIPIENT),
+        ),
+        (
+            "a confirmation with no data",
+            signed_edited(&[(&confirmation_data, "")]),
+            Checked(RECIPIENT),
+        ),
+        (
+            "a confirmation for another URL",
+            signed_edited(&[(
+                RECIPIENT_ATTRIBUTE,
+                &RECIPIENT_ATTRIBUTE.replace("/acs", "/other"),
+            )]),
+            Checked(RECIPIENT),
+        ),
+        (
+            "a confirmation for Coral's URL with a `/` after it",
+            signed_edited(&[(
+                RECIPIENT_ATTRIBUTE,
+                &RECIPIENT_ATTRIBUTE.replace("/acs", "/acs/"),
+            )]),
+            Checked(RECIPIENT),
+        ),
+        (
+            "a confirmation with no recipient",
+            signed_edited(&[(&format!(" {RECIPIENT_ATTRIBUTE}"), "")]),
+            Checked(RECIPIENT),
+        ),
+        (
+            "a recipient only in another namespace",
+            signed_edited(&[(
+                RECIPIENT_ATTRIBUTE,
+                &format!("xmlns:x=\"urn:example:x\" x:{RECIPIENT_ATTRIBUTE}"),
+            )]),
+            Checked(RECIPIENT),
+        ),
+        (
+            "the response for another URL, only the assertion signed",
+            assertion_signed(&[(&destination, &destination.replace("/acs", "/other"))]),
+            Checked(RECIPIENT),
+        ),
+        // Check 9: the assertion's own confirmation answers this sign-in.
+        (
+            "a confirmation that answers no request, only the assertion signed",
+            assertion_signed(&[(&confirmation_request, CONFIRMATION_NOT_ON_OR_AFTER)]),
+            Checked(REQUEST_ID),
+        ),
+        (
+            "a confirmation that answers another sign-in, only the assertion signed",
+            assertion_signed(&[(CONFIRMATION_DATA, &format!("{CONFIRMATION_DATA}other"))]),
+            Checked(REQUEST_ID),
+        ),
+        (
+            "a confirmation that answers another sign-in, both signed",
+            signed_edited(&[(CONFIRMATION_DATA, &format!("{CONFIRMATION_DATA}other"))]),
+            Checked(REQUEST_ID),
+        ),
+        (
+            "a confirmation that answers the sign-in with no `_`",
+            signed_edited(&[(CONFIRMATION_DATA, &CONFIRMATION_DATA.replace("\"_", "\""))]),
+            Checked(REQUEST_ID),
+        ),
+        (
+            "a confirmation's request only in another namespace",
+            signed_edited(&[(
+                &confirmation_request,
+                &format!("xmlns:x=\"urn:example:x\" x:{confirmation_request}"),
+            )]),
+            Checked(REQUEST_ID),
+        ),
+        // Check 10: Coral's clock inside the conditions and the confirmation.
+        (
+            "the conditions not yet begun",
+            signed_edited(&[(CONDITIONS_NOT_BEFORE, "NotBefore=\"2026-11-25T10:17:00Z\"")]),
+            Checked(VALIDITY),
+        ),
+        (
+            "the conditions ended",
+            signed_edited(&[(
+                CONDITIONS_NOT_ON_OR_AFTER,
+                "NotOnOrAfter=\"2026-11-25T10:14:00Z\"",
+            )]),
+            Checked(VALIDITY),
+        ),
+        (
+            "the confirmation ended",
+            signed_edited(&[(
+                CONFIRMATION_NOT_ON_OR_AFTER,
+                "NotOnOrAfter=\"2026-11-25T10:14:00Z\"",
+            )]),
+            Checked(VALIDITY),
+        ),
+        (
+            "the confirmation not yet begun",
+            signed_edited(&[(
+                CONFIRMATION_NOT_ON_OR_AFTER,
+                &format!("NotBefore=\"2026-11-25T10:17:00Z\" {CONFIRMATION_NOT_ON_OR_AFTER}"),
+            )]),
+            Checked(VALIDITY),
+        ),
+        (
+            "a confirmation with no end",
+            signed_edited(&[(&format!("{CONFIRMATION_NOT_ON_OR_AFTER} "), "")]),
+            Checked(VALIDITY),
+        ),
+        (
+            "two conditions",
+            signed_edited(&[(&conditions, &conditions.repeat(2))]),
+            Checked(VALIDITY),
+        ),
+        // `assertion.rs`'s own test reads each form of a time.
+        (
+            "not a time",
+            signed_edited(&[(CONFIRMATION_NOT_ON_OR_AFTER, "NotOnOrAfter=\"soon\"")]),
+            Checked(VALIDITY),
+        ),
+        // Check 11: the audience is Coral, and no condition is unknown.
+        (
+            "no conditions",
+            signed_edited(&[(&conditions, "")]),
+            Checked(AUDIENCE),
+        ),
+        (
+            "no audience restriction",
+            signed_edited(&[(&audience_restriction, "")]),
+            Checked(AUDIENCE),
+        ),
+        (
+            "an audience of another",
+            signed_edited(&[(AUDIENCE_ELEMENT, "<saml:Audience>urn:other</saml:Audience>")]),
+            Checked(AUDIENCE),
+        ),
+        (
+            "a restriction with no audience",
+            signed_edited(&[(AUDIENCE_ELEMENT, "")]),
+            Checked(AUDIENCE),
+        ),
+        (
+            "a second restriction that names another",
+            signed_edited(&[(
+                &audience_restriction,
+                &format!(
+                    "{audience_restriction}<saml:AudienceRestriction>\
+                     <saml:Audience>urn:other</saml:Audience></saml:AudienceRestriction>"
+                ),
+            )]),
+            Checked(AUDIENCE),
+        ),
+        (
+            "an audience with an element inside",
+            signed_edited(&[("metadata</saml:Audience>", "meta<b/>data</saml:Audience>")]),
+            Checked(AUDIENCE),
+        ),
+        (
+            "an audience in another namespace",
+            signed_edited(&[(
+                AUDIENCE_ELEMENT,
+                &format!("<x:Audience xmlns:x=\"urn:example:x\">{CORAL_ENTITY_ID}</x:Audience>"),
+            )]),
+            Checked(AUDIENCE),
+        ),
+        (
+            "a condition of one use",
+            signed_edited(&[(
+                &audience_restriction,
+                &format!("{audience_restriction}<saml:OneTimeUse/>"),
+            )]),
+            Checked(AUDIENCE),
+        ),
+        (
+            "a condition on proxies",
+            signed_edited(&[(
+                &audience_restriction,
+                &format!("{audience_restriction}<saml:ProxyRestriction Count=\"0\"/>"),
+            )]),
+            Checked(AUDIENCE),
+        ),
+        (
+            "a condition of another schema",
+            signed_edited(&[(
+                &audience_restriction,
+                &format!("{audience_restriction}<x:Rule xmlns:x=\"urn:example:x\"/>"),
+            )]),
+            Checked(AUDIENCE),
+        ),
+        // Check 12: the NameID.
+        (
+            "no NameID",
+            signed_edited(&[(&name_id, "")]),
+            Checked(NAME_ID),
+        ),
+        (
+            "a NameID only inside the signature's key",
+            signed_edited(&[
+                (&name_id, ""),
+                ("<ds:X509Data>", &format!("{name_id}<ds:X509Data>")),
+            ]),
+            Checked(NAME_ID),
+        ),
+        (
+            "two NameIDs",
+            signed_edited(&[(
+                &name_id,
+                &format!("{name_id}{}", name_id.replace("00u1abcd", "00u1other")),
+            )]),
+            Checked(NAME_ID),
+        ),
+        (
+            "an empty NameID",
+            signed_edited(&[("00u1abcd", "")]),
+            Checked(NAME_ID),
+        ),
+        (
+            "a NameID with an element inside",
+            signed_edited(&[("00u1abcd", "00u1<b/>abcd")]),
+            Checked(NAME_ID),
+        ),
+        (
+            "a NameID of 1,025 bytes",
+            signed_edited(&[("00u1abcd", &format!("{long_name_id}x"))]),
+            Checked(NAME_ID),
+        ),
+        (
+            "a transient NameID",
+            signed_edited(&[(
+                ":1.1:nameid-format:unspecified",
+                ":2.0:nameid-format:transient",
+            )]),
+            Checked(NAME_ID),
+        ),
+        (
+            "a NameID for another service",
+            signed_edited(&[(
+                NAME_ID_OPEN,
+                &NAME_ID_OPEN.replace(" Format=", " SPNameQualifier=\"urn:other\" Format="),
+            )]),
+            Checked(NAME_ID),
+        ),
+        (
+            "an encrypted NameID",
+            signed_edited(&[(
+                &name_id,
+                "<saml:EncryptedID><xenc:EncryptedData \
+                 xmlns:xenc=\"http://www.w3.org/2001/04/xmlenc#\"/></saml:EncryptedID>",
+            )]),
+            Checked(NAME_ID),
+        ),
+        (
+            "an encrypted NameID beside one",
+            signed_edited(&[(
+                &name_id,
+                &format!(
+                    "{name_id}<saml:EncryptedID><xenc:EncryptedData \
+                     xmlns:xenc=\"http://www.w3.org/2001/04/xmlenc#\"/></saml:EncryptedID>"
+                ),
+            )]),
+            Checked(NAME_ID),
+        ),
+        (
+            "a NameID in another namespace",
+            signed_edited(&[
+                (NAME_ID_OPEN, "<x:NameID xmlns:x=\"urn:example:x\">"),
+                ("00u1abcd</saml:NameID>", "00u1abcd</x:NameID>"),
+            ]),
+            Checked(NAME_ID),
+        ),
     ];
     // Check 6, the one form: each row edits the `Response`'s signature
     // alone (see `response_signed`).
@@ -1514,6 +2165,7 @@ async fn refuses_each_fault_of_shape() {
     let signature_cases = in_signature
         .iter()
         .map(|&(row, edits, outcome)| (row, response_signed(edits), outcome));
+    let mut shown = std::collections::BTreeSet::new();
     for (row, body, outcome) in cases.into_iter().chain(signature_cases) {
         let named = mode.names(&request(&body), clock.now());
         let (refusal, code) = match (named, outcome) {
@@ -1522,14 +2174,27 @@ async fn refuses_each_fault_of_shape() {
             (Named::SignIn(named), Checked(code)) => {
                 assert_eq!(named, sign_in, "{row}");
                 let Err(refusal) = mode.check(&request(&body), &sign_in, &clock).await else {
-                    panic!("{row}: the mode proves no person");
+                    panic!("{row}: the mode proves a person");
                 };
                 (refusal, code)
+            }
+            (Named::SignIn(named), Proven(person)) => {
+                assert_eq!(named, sign_in, "{row}");
+                assert_proven(
+                    mode.check(&request(&body), &sign_in, &clock).await,
+                    person,
+                    row,
+                );
+                continue;
             }
             (named, outcome) => panic!("{row}: {named:?}, not {outcome:?}"),
         };
         assert_refused(&refusal, code, row);
+        shown.insert(code);
     }
+    // Every code of `lib.rs` has a row, but those shown elsewhere.
+    shown.extend(SHOWN_ELSEWHERE);
+    assert_eq!(shown, codes_of_lib());
 
     // Only the body counts: a response in the query is no response.
     let in_query = ModeRequest {
@@ -1552,9 +2217,129 @@ async fn refuses_each_fault_of_shape() {
     // `names` gave core.
     let other = SignInValue::new(SIGN_IN.replace('A', "B"));
     let Err(refusal) = mode.check(&request(&good), &other, &clock).await else {
-        panic!("another sign-in proves no person");
+        panic!("another sign-in proves a person");
     };
     assert_refused(&refusal, NO_SIGN_IN, "another sign-in");
+}
+
+/// Asserts that `checked` proves `person`: its `NameID`, its name, also as
+/// the name Coral shows, and its email, which counts as verified when there
+/// is one. A failure names `case`.
+fn assert_proven(
+    checked: Result<coral_sign_in::ProvenPerson, coral_sign_in::Refusal>,
+    person: Person,
+    case: &str,
+) {
+    let proven = match checked {
+        Ok(proven) => proven,
+        Err(refusal) => panic!("{case}: refused, {}", refusal.description()),
+    };
+    assert_eq!(
+        (
+            proven.identifier(),
+            proven.display_name(),
+            proven.name(),
+            proven.email(),
+            proven.email_verified(),
+            proven.hosted_domain(),
+            proven.observed_at(),
+        ),
+        (
+            PersonIdentifier::NameId(person.name_id),
+            person.name,
+            person.name,
+            person.email,
+            person.email.map(|_| true),
+            None,
+            None,
+        ),
+        "{case}"
+    );
+}
+
+/// Each code that `lib.rs` writes: each text between two quotes that is
+/// `saml_` and more lowercase letters or `_`.
+fn codes_of_lib() -> std::collections::BTreeSet<&'static str> {
+    include_str!("lib.rs")
+        .split('"')
+        .filter(|text| {
+            text.starts_with("saml_")
+                && text
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
+        })
+        .collect()
+}
+
+/// Coral's clock may be up to 60 seconds outside each bound of the
+/// conditions and of the confirmation: 59 seconds outside passes, 61 does
+/// not. At exactly 60 seconds a start still holds and an end has passed.
+#[tokio::test]
+async fn allows_a_minute_of_skew() {
+    let mode = build(
+        &settings_toml(&[RSA_2048.good_certificate()], ""),
+        enterprise(),
+    )
+    .expect("the mode");
+    let sign_in = SignInValue::new(SIGN_IN.to_owned());
+    // Each bound with no later or earlier bound beside it: the conditions'
+    // `NotBefore`, the confirmation's own `NotBefore` after it, the
+    // confirmation's `NotOnOrAfter`, and the conditions' `NotOnOrAfter`
+    // once the confirmation's ends later.
+    let confirmation_begins =
+        format!("NotBefore=\"2026-11-25T10:14:00Z\" {CONFIRMATION_NOT_ON_OR_AFTER}");
+    let confirmation_ends_later = "NotOnOrAfter=\"2026-11-25T10:40:00Z\"";
+    let good = signed_response();
+    let bounds = [
+        (
+            "the conditions' start",
+            form(&good),
+            "2026-11-25T10:10:42.25Z",
+            false,
+        ),
+        (
+            "the confirmation's start",
+            signed_edited(&[(CONFIRMATION_NOT_ON_OR_AFTER, &confirmation_begins)]),
+            "2026-11-25T10:14:00Z",
+            false,
+        ),
+        (
+            "the confirmation's end",
+            form(&good),
+            "2026-11-25T10:20:42Z",
+            true,
+        ),
+        (
+            "the conditions' end",
+            signed_edited(&[(CONFIRMATION_NOT_ON_OR_AFTER, confirmation_ends_later)]),
+            "2026-11-25T10:25:42Z",
+            true,
+        ),
+    ];
+    for (bound, body, bound_at, is_end) in bounds {
+        for (seconds, passes) in [(59, true), (60, !is_end), (61, false)] {
+            let skew = Duration::from_secs(seconds);
+            let now = if is_end {
+                at(bound_at).saturating_add(skew)
+            } else {
+                at(bound_at).checked_sub(skew).expect("in range")
+            };
+            let case = format!("{bound}, {seconds}s outside");
+            let checked = mode
+                .check(&request(&body), &sign_in, &ManualClock::starting_at(now))
+                .await;
+            if passes {
+                assert_proven(checked, ADA, &case);
+            } else {
+                let Err(refusal) = checked else {
+                    panic!("{case}: the mode proves a person");
+                };
+                let time = chrono::DateTime::from_timestamp_nanos(now.get());
+                let description = format!("saml_validity {}", time.format("%Y-%m-%dT%H:%M:%SZ"));
+                assert_refused_as(&refusal, &description, &case);
+            }
+        }
+    }
 }
 
 /// A value is the whole text of its element: a comment does not cut it
@@ -1601,35 +2386,47 @@ impl coral_db::Clock for Ticking {
     }
 }
 
-/// The dates of the certificate that signed decide at the one reading of
-/// the clock that `check` takes, which the refusal also names: the
-/// certificate holds to its last instant, and not the day after.
+/// The dates of the certificate that signed and the validity of the
+/// assertion decide at the one reading of the clock that `check` takes,
+/// which the refusal also names: the certificate holds to its last instant,
+/// and not the day after. The assertion holds at that instant too, and not
+/// one second later.
 #[tokio::test]
-async fn reads_the_clock_once_for_the_certificates_dates() {
+async fn reads_the_clock_once() {
     let (dated, _first, last) = dated_certificate();
-    let mode = build(&settings_toml(&[dated], ""), enterprise()).expect("the mode");
-    let body = form(signed_response());
+    let dated = build(&settings_toml(&[dated], ""), enterprise()).expect("the mode");
+    let later = RSA_2048.certificate((2026, 1, 1), (2031, 1, 1), Duration::ZERO);
+    let later = build(&settings_toml(&[later], ""), enterprise()).expect("the mode");
+    // With a minute of skew, the assertion holds through 23:59:59.
+    let ends = "NotOnOrAfter=\"2030-01-01T23:59:00Z\"";
+    let body = signed_edited(&[
+        (CONDITIONS_NOT_ON_OR_AFTER, ends),
+        (CONFIRMATION_NOT_ON_OR_AFTER, ends),
+    ]);
     let sign_in = SignInValue::new(SIGN_IN.to_owned());
     let ticking = Ticking(std::sync::atomic::AtomicI64::new(last.get()));
-    let day_after = ManualClock::starting_at(day_start(2030, 1, 2));
-    let cases: [(&str, &dyn coral_db::Clock, &str); 2] = [
+    let second_after = ManualClock::starting_at(day_start(2030, 1, 2));
+    assert_proven(
+        dated.check(&request(&body), &sign_in, &ticking).await,
+        ADA,
+        "at its last instant, with a clock past it after its first reading",
+    );
+    for (case, mode, description) in [
         (
-            "the day after its last day",
-            &day_after,
+            "the certificate's day after",
+            &dated,
             "saml_certificate_expired 2030-01-02T00:00:00Z",
         ),
         (
-            "at its last instant, with a clock past it after its first reading",
-            &ticking,
-            "saml_signature 2030-01-01T23:59:59Z",
+            "the assertion's second after, by a certificate in its dates",
+            &later,
+            "saml_validity 2030-01-02T00:00:00Z",
         ),
-    ];
-    for (case, clock, description) in cases {
-        let Err(refusal) = mode.check(&request(&body), &sign_in, clock).await else {
-            panic!("{case}: the mode proves no person");
+    ] {
+        let Err(refusal) = mode.check(&request(&body), &sign_in, &second_after).await else {
+            panic!("{case}: the mode proves a person");
         };
-        assert_eq!(refusal.error(), RefusalError::AccessDenied, "{case}");
-        assert_eq!(refusal.description(), description, "{case}");
+        assert_refused_as(&refusal, description, case);
     }
 }
 

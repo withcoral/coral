@@ -98,16 +98,24 @@ impl<'input> Response<'input> {
         let Some(id) = attribute(self.root(), "InResponseTo") else {
             return Request::Unasked;
         };
-        id.strip_prefix('_')
-            .filter(|value| !value.is_empty())
-            .map_or(Request::Unknown, Request::SignIn)
+        sign_in_named(id).map_or(Request::Unknown, Request::SignIn)
+    }
+
+    /// The `Response`'s `Issuer`, if it has one.
+    pub(crate) fn issuer(&self) -> Result<Option<Node<'_, 'input>>, TooMany> {
+        at_most_one(children_named(self.root(), ASSERTION, "Issuer"))
+    }
+
+    /// The `Response`'s `Destination`, if it has one.
+    pub(crate) fn destination(&self) -> Option<&str> {
+        attribute(self.root(), "Destination")
     }
 
     /// Check 4: the `Response` has one `Status`, which has one
     /// `StatusCode`, whose value is `Success`.
     pub(crate) fn status(&self) -> Result<(), &'static str> {
-        let value = only_child(self.root(), "Status")
-            .and_then(|status| only_child(status, "StatusCode"))
+        let value = only_child(self.root(), PROTOCOL, "Status")
+            .and_then(|status| only_child(status, PROTOCOL, "StatusCode"))
             .and_then(|code| attribute(code, "Value"));
         if value == Some(SUCCESS) {
             Ok(())
@@ -191,18 +199,49 @@ pub(crate) fn parsing_options<'input>() -> ParsingOptions<'input> {
     }
 }
 
-/// The one child of `parent` named `name` in the protocol's namespace, or
+/// The sign-in that a request ID names: the value after its `_`, or `None`
+/// when it is not `_` followed by a value.
+pub(crate) fn sign_in_named(id: &str) -> Option<&str> {
+    id.strip_prefix('_').filter(|value| !value.is_empty())
+}
+
+/// The children of `parent` named `name` in the namespace `namespace`.
+pub(crate) fn children_named<'a, 'input>(
+    parent: Node<'a, 'input>,
+    namespace: &'static str,
+    name: &'static str,
+) -> impl Iterator<Item = Node<'a, 'input>> {
+    parent
+        .children()
+        .filter(move |node| node.has_tag_name((namespace, name)))
+}
+
+/// The one child of `parent` named `name` in the namespace `namespace`, or
 /// `None` when it has none or more than one.
-fn only_child<'a, 'input>(parent: Node<'a, 'input>, name: &str) -> Option<Node<'a, 'input>> {
-    only(
-        parent
-            .children()
-            .filter(|node| node.has_tag_name((PROTOCOL, name))),
-    )
+pub(crate) fn only_child<'a, 'input>(
+    parent: Node<'a, 'input>,
+    namespace: &'static str,
+    name: &'static str,
+) -> Option<Node<'a, 'input>> {
+    only(children_named(parent, namespace, name))
 }
 
 /// The one item of `items`, or `None` when it has none or more than one.
-fn only<T>(mut items: impl Iterator<Item = T>) -> Option<T> {
-    let item = items.next()?;
-    items.next().is_none().then_some(item)
+fn only<T>(items: impl Iterator<Item = T>) -> Option<T> {
+    at_most_one(items).ok().flatten()
+}
+
+/// More than one item, where at most one may be.
+pub(crate) struct TooMany;
+
+/// The one item of `items`, if it has one.
+///
+/// # Errors
+/// [`TooMany`] when it has more than one.
+pub(crate) fn at_most_one<T>(mut items: impl Iterator<Item = T>) -> Result<Option<T>, TooMany> {
+    let first = items.next();
+    match items.next() {
+        None => Ok(first),
+        Some(_) => Err(TooMany),
+    }
 }
