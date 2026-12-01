@@ -605,34 +605,21 @@ describe('the overview', () => {
       join,
     )
 
-  // Catches: an overview that joins everything into one bar, so its shape says nothing.
-  it('gives each record a lane and a span of its own while the lanes last', () => {
+  it('shows the top-level Run without repeating its nested calls', () => {
     const { lanes, spans } = strip(3)
-    // The Run and its three calls. The Task only frames them.
-    expect(lanes).toBe(4)
+    expect(lanes).toBe(1)
     expect(spans.map((span) => [span.lane, span.kind, span.from - T0, span.to - T0])).toEqual([
       [0, 'run', 0, 10_000],
-      [1, 'invocation', 0, 50],
-      [2, 'invocation', 100, 150],
-      [3, 'invocation', 200, 250],
     ])
   })
 
   // Catches: a strip with one element for each of thousands of records.
-  it('gives runs and calls separate lanes in a long waterfall and joins close neighbours', () => {
-    const { lanes, spans } = strip(79, 60)
-    expect(lanes).toBe(8)
-    // The Run takes one lane and the calls share the seven others.
-    expect(spans.map((span) => [span.lane, span.kind])).toEqual([
-      [0, 'run'],
-      ...Array.from({ length: 7 }, (_, lane) => [lane + 1, 'invocation']),
-    ])
-    expect(spans.at(-1)).toMatchObject({ from: T0 + 6_800, to: T0 + 7_850 })
-    // Calls further apart than the strip joins stay apart.
-    expect(strip(79, 0).spans.length).toBe(80)
+  it('does not add minimap bars as more nested calls arrive', () => {
+    expect(strip(79, 60).spans).toHaveLength(1)
+    expect(strip(79, 0).spans).toHaveLength(1)
   })
 
-  it('keeps calls in the minimap band directly beneath their own run', () => {
+  it('gives top-level Runs their own lanes without their child calls', () => {
     const runs = Array.from({ length: 6 }, (_, index) =>
       traceRun(`band-${index}`, index * 1_000, index * 1_000 + 800),
     )
@@ -648,12 +635,10 @@ describe('the overview', () => {
       waterfall(traceStore(task, branches), none, T0 + 6_000).rows,
       T0 + 6_000,
     )
-    const laneAt = (ms: number) => spans.find((span) => span.from === T0 + ms)?.lane
+    expect(spans).toHaveLength(runs.length)
     for (let index = 0; index < runs.length; index++) {
       const from = index * 1_000
-      const runLane = laneAt(from)!
-      expect(laneAt(from + 100)).toBe(runLane + 1)
-      expect(laneAt(from + 400)).toBe(runLane + 1)
+      expect(spans[index]).toMatchObject({ kind: 'run', lane: index, from: T0 + from })
     }
   })
 
@@ -669,57 +654,81 @@ describe('the overview', () => {
     })
     const { spans, counts } = overview(waterfall(store, none, T0 + 9_000).rows, T0 + 9_000)
     expect(spans).toEqual([
-      { lane: 0, kind: 'run', from: T0, to: T0 + 1_000, failed: true, end: 'ended' },
+      {
+        lane: 0,
+        kind: 'run',
+        from: T0,
+        to: T0 + 1_000,
+        failed: true,
+        succeeded: false,
+        end: 'ended',
+      },
       // An open end reaches the end of the overview. An unknown one has no length.
-      { lane: 1, kind: 'run', from: T0 + 2_000, to: T0 + 9_000, failed: false, end: 'ongoing' },
-      { lane: 2, kind: 'run', from: T0 + 3_000, to: T0 + 3_000, failed: false, end: 'unknown' },
+      {
+        lane: 1,
+        kind: 'run',
+        from: T0 + 2_000,
+        to: T0 + 9_000,
+        failed: false,
+        succeeded: false,
+        end: 'ongoing',
+      },
+      {
+        lane: 2,
+        kind: 'run',
+        from: T0 + 3_000,
+        to: T0 + 3_000,
+        failed: false,
+        succeeded: false,
+        end: 'unknown',
+      },
     ])
     expect(counts).toEqual({ runs: 3, calls: 0, failed: 1, ongoing: 1, unknownEnds: 1 })
   })
 
-  // Catches: a span that reaches back over a neighbour that started earlier, so it covers
-  // time in which nothing ran. Rows are in Coral's order: overlapping Runs and the calls a
-  // tool's body made start out of order within one lane.
-  it('never draws a span over a stretch in which none of its records worked', () => {
-    // Calls at 9,900 and 400 share a lane, but appear in reverse time order.
-    const times = [200, 300, 9_900, 400, 500, 600, 700, 800, 900]
-    const out = traceRun('out', 0, 10_000)
-    const nested = traceCall(out, 'holder', [100, 100, 9_950], {
-      toolKind: 'private',
-      callPath: 'coral.private.holder',
-    })
-    const made = times.map((start, index) =>
-      traceCall(out, `m${index}`, [start, start, start + 50], {
-        parent: { invocation: nested.name, callPath: nested.callPath, toolKind: 'private' },
+  it('keeps other top-level operations, but not their nested calls', () => {
+    const operation = traceTool('search', 'search', 100, 500)
+    const store = traceStore(task, { [task.name]: [run, operation], [run.name]: calls(3) })
+    const { spans, counts } = overview(waterfall(store, none, T0 + 10_000).rows, T0 + 10_000)
+    expect(spans.map((span) => span.kind)).toEqual(['run', 'tool'])
+    expect(counts).toMatchObject({ runs: 1, calls: 1 })
+  })
+
+  it('only marks recorded success as successful', () => {
+    const succeeded = traceRun('success', 0, 1_000, { state: 'succeeded' })
+    const unknown = traceRun('unknown', 2_000, null, { state: 'unknown' })
+    const store = traceStore(task, { [task.name]: [succeeded, unknown] })
+    const { spans } = overview(waterfall(store, none, T0 + 10_000).rows, T0 + 10_000)
+    expect(spans.map((span) => span.succeeded)).toEqual([true, false])
+  })
+
+  it('never merges a failure into a successful bar when lanes are shared', () => {
+    const runs = Array.from({ length: 80 }, (_, index) =>
+      traceRun(`outcome-${index}`, index * 100, index * 100 + 50, {
+        state: index === 1 ? 'failed' : 'succeeded',
       }),
     )
-    const store = traceStore(task, {
-      [task.name]: [out],
-      [out.name]: [nested],
-      [nested.name]: made,
-    })
-    const { spans } = overview(waterfall(store, none, 0).rows, T0 + 10_000, 60)
-    const worked = [out, nested, ...made].map((row) => spanOf(row))
-    for (const span of spans.filter((item) => item.kind === 'invocation' && item.lane > 0)) {
-      // Every instant of the span is within 60 ms of a record of its lane at work.
-      const inside = worked.filter(
-        ({ start, end }) => end.kind === 'ended' && start >= span.from && end.at <= span.to,
-      )
-      const covered = inside.reduce(
-        (sum, { start, end }) => sum + (end.kind === 'ended' ? end.at - start : 0),
-        0,
-      )
-      expect(span.to - span.from - covered).toBeLessThanOrEqual(60 * inside.length)
-    }
-    // The call that starts last has a span of its own, far from the others.
-    expect(spans.map((span) => [span.from - T0, span.to - T0])).toContainEqual([9_900, 9_950])
+    const store = traceStore(task, { [task.name]: runs })
+    const { spans } = overview(waterfall(store, none, T0 + 10_000).rows, T0 + 10_000, 0, () => 0)
+    expect(
+      spans
+        .filter((span) => span.lane === 0)
+        .map(({ failed, succeeded }) => ({ failed, succeeded })),
+    ).toEqual([
+      { failed: false, succeeded: true },
+      { failed: true, succeeded: false },
+    ])
   })
 
   // Catches: neighbours joined by their distance in time on an axis that draws a long gap
   // short, or kept apart where the axis draws them on one point.
   it('joins neighbours by their distance on the axis it draws on', () => {
     const rows = waterfall(
-      traceStore(task, { [task.name]: [run], [run.name]: calls(79) }),
+      traceStore(task, {
+        [task.name]: Array.from({ length: 80 }, (_, index) =>
+          traceRun(`axis-${index}`, index * 1_000, index * 1_000 + 50),
+        ),
+      }),
       none,
       0,
     ).rows

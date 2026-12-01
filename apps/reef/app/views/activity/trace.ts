@@ -328,6 +328,8 @@ export interface OverviewSpan {
   to: number
   /** A record in it failed. */
   failed: boolean
+  /** The recorded outcome proves success, not merely completion. */
+  succeeded: boolean
   /** How its last record ends. An open end reaches the end of the overview. */
   end: SpanEnd['kind']
 }
@@ -344,30 +346,13 @@ export interface OverviewCounts {
 /** The most lanes an overview draws. Its strip has room for no more thin lines. */
 const OVERVIEW_LANES = 8
 
-const overviewBranch = ({ row }: WaterfallRecord) =>
-  row.kind === 'invocation' ? row.run : row.name
-
-/** Give each run (or standalone record) a band with room for its calls below it. */
-function overviewBranches(records: readonly WaterfallRecord[], lanes: number) {
-  const branches = new Map<string, { index: number; calls: number; placed: number }>()
-  if (records.length <= lanes || !records.some(({ row }) => row.kind === 'invocation'))
-    return branches
-  for (const record of records) {
-    const key = overviewBranch(record)
-    const branch = branches.get(key) ?? { index: branches.size, calls: 0, placed: 0 }
-    if (record.row.kind === 'invocation') branch.calls++
-    branches.set(key, branch)
-  }
-  return branches
-}
-
 /** Whether Coral's record of `row` says it failed. */
 export const recordFailed = (row: SpanRow) => rowStatus(row)?.tone === 'error'
 
 /**
- * The whole waterfall in a few lanes, for a strip that shows all of it at once. With no
- * more records than lanes, each has a lane and a span of its own. With more, nearby Runs
- * share bands, with calls below their Runs. Within a band, neighbours share a lane.
+ * Top-level operations in a few lanes. A Task only frames them, and nested calls and
+ * Runs do not repeat their enclosing operation. With more records than lanes,
+ * neighbours share a lane, but different outcomes never merge into one colour.
  * Records of one kind closer than `join` on the axis show as one span. `axis` places an instant
  * on that axis; a folded axis draws a long gap short. A span never covers
  * a stretch longer than `join` in which none of its records worked. A Task only frames the
@@ -379,27 +364,17 @@ export function overview(
   join = 0,
   axis: (time: number) => number = (time) => time,
 ): { lanes: number; spans: OverviewSpan[]; counts: OverviewCounts } {
-  const records = recordRows(rows).filter((record) => record.row.kind !== 'task')
+  const operations = recordRows(rows).filter((record) => record.row.kind !== 'task')
+  const names = new Set(operations.map((record) => record.row.name))
+  const records = operations.filter((record) => !record.parents.some((name) => names.has(name)))
   const lanes = Math.min(records.length, OVERVIEW_LANES)
-  const branches = overviewBranches(records, lanes)
-  const bands = Math.min(branches.size, Math.floor(lanes / 2))
   const counts: OverviewCounts = { runs: 0, calls: 0, failed: 0, ongoing: 0, unknownEnds: 0 }
   const groups = new Map<string, OverviewSpan[]>()
   records.forEach((record, index) => {
     const kind = record.row.kind as OverviewSpan['kind']
-    let lane = Math.floor((index * lanes) / records.length)
-    const branch = branches.get(overviewBranch(record))
-    if (branch) {
-      const band = Math.floor((branch.index * bands) / branches.size)
-      const first = Math.floor((band * lanes) / bands)
-      const last = Math.floor(((band + 1) * lanes) / bands)
-      lane = first
-      if (kind === 'invocation') {
-        lane += 1 + Math.floor((branch.placed * (last - first - 1)) / branch.calls)
-        branch.placed++
-      }
-    }
+    const lane = Math.floor((index * lanes) / records.length)
     const failed = recordFailed(record.row)
+    const succeeded = rowStatus(record.row)?.tone === 'success'
     if (kind === 'run') counts.runs += 1
     else counts.calls += 1
     if (failed) counts.failed += 1
@@ -410,9 +385,10 @@ export function overview(
       kind,
       ...knownInterval(record.start, record.end, end),
       failed,
+      succeeded,
       end: record.end.kind,
     }
-    const key = `${lane}:${kind}`
+    const key = `${lane}:${kind}:${failed}:${succeeded}:${record.end.kind}`
     const group = groups.get(key)
     if (group) group.push(span)
     else groups.set(key, [span])

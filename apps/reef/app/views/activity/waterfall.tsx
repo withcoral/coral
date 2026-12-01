@@ -1039,9 +1039,8 @@ function MinimapStrip({
           to={span.end === 'ongoing' ? scale.extent : scale.toAxis(span.to)}
           lane={span.lane}
           lanes={lanes}
-          color={span.failed ? 'red' : barColors[span.kind]}
+          color={span.failed ? 'red' : span.succeeded ? 'green' : 'neutral'}
           end={span.end}
-          flagged={span.failed}
         />
       ))}
       <CompressedGaps controller={controller} overview />
