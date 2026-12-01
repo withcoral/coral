@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.13.1](https://github.com/withcoral/coral/compare/v1.13.0...v1.13.1) (2026-12-01)
+
+
+### Bug Fixes
+
+* **chart:** upgrade from the newest release that shipped its chart ([#3645](https://github.com/withcoral/coral/issues/3645)) ([4687352](https://github.com/withcoral/coral/commit/4687352e9b320da90e5b8d2dc1b4f8cb49486316))
+
 ## [1.13.0](https://github.com/withcoral/coral/compare/v1.12.0...v1.13.0) (2026-12-01)
 
 
