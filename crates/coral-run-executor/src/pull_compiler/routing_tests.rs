@@ -29,7 +29,10 @@ async fn answer(streams: &PullStreams, stream: StreamId, sent: &mut Sent, free: 
         .unwrap();
     if let Some(free) = free {
         let room = PullRequest {
-            message: Some(pull_request::Message::Room(Room { free })),
+            message: Some(pull_request::Message::Room(Room {
+                free,
+                retiring: false,
+            })),
         };
         streams.receive(stream, room).unwrap();
     }
@@ -294,7 +297,15 @@ async fn a_call_with_no_room_starts_a_local_child_that_serves_it() {
     };
     let (outbound, mut sent) = mpsc::unbounded_channel();
     let admitted = credentials.admit(Some(&bearer)).expect("the child's token");
-    let child = streams.insert(uuid::Uuid::new_v4().to_string(), admitted, 1, outbound);
+    let child = streams.insert(
+        uuid::Uuid::new_v4().to_string(),
+        admitted,
+        Room {
+            free: 1,
+            retiring: false,
+        },
+        outbound,
+    );
     let calling = compiling(waiting.await.unwrap());
     answer(&streams, child, &mut sent, Some(1)).await;
     assert_eq!(calling.await.unwrap().as_deref(), Ok("42"));

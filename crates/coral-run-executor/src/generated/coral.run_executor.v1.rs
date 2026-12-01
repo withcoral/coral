@@ -62,6 +62,10 @@ pub struct Hello {
     /// The limits it applies to each Run.
     #[prost(message, optional, tag = "4")]
     pub limits: ::core::option::Option<Limits>,
+    /// It retires: it takes no Run and no compile on this stream. An older Run
+    /// Executor leaves it unset, and Coral still sends it compiles.
+    #[prost(bool, tag = "5")]
+    pub retiring: bool,
 }
 /// The limits a Run Executor applies to each Run it holds.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
@@ -96,6 +100,10 @@ pub struct Room {
     /// The units of room free for Runs.
     #[prost(uint32, tag = "1")]
     pub free: u32,
+    /// It retires: from now on it takes no Run and no compile, though it holds
+    /// the stream until its Runs end. Once set, it stays set on the stream.
+    #[prost(bool, tag = "2")]
+    pub retiring: bool,
 }
 /// Runs a Coral Instance claimed for this Run Executor, one unit each.
 #[derive(Clone, PartialEq, ::prost::Message)]

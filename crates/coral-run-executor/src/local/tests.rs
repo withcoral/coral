@@ -158,8 +158,15 @@ impl Harness {
         // As the link does at a Hello.
         self.credentials
             .said_hello(admitted.1, &Self::run_executor_id(index));
-        self.streams
-            .insert(Self::run_executor_id(index), admitted, free, outbound)
+        self.streams.insert(
+            Self::run_executor_id(index),
+            admitted,
+            Room {
+                free: free,
+                retiring: false,
+            },
+            outbound,
+        )
     }
 
     fn run_executor_id(index: usize) -> String {
@@ -242,7 +249,10 @@ async fn a_child_idle_for_five_minutes_retires_and_its_verifier_is_forgotten() {
 
     // One Run ends; the one it took first still keeps it.
     let report = |free| PullRequest {
-        message: Some(pull_request::Message::Room(Room { free })),
+        message: Some(pull_request::Message::Room(Room {
+            free,
+            retiring: false,
+        })),
     };
     harness
         .streams

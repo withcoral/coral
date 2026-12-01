@@ -48,7 +48,7 @@ type Outbound = mpsc::Sender<PullRequest>;
 
 /// The level of the link's messages and the Program Runtime Surface. A
 /// release that changes either raises it by exactly one.
-pub const PROTOCOL_LEVEL: u32 = 2;
+pub const PROTOCOL_LEVEL: u32 = 3;
 /// The largest message either side of the link sends or accepts: the Run
 /// Executor's client and Coral's listener, [`crate::LinkServer`], both set
 /// it. It holds a compile's TypeScript, at most 512 KiB in all, and a
@@ -415,6 +415,7 @@ impl Link {
                 max_run_duration_seconds: MAX_RUN_DURATION_SECONDS,
                 fixed: None,
             }),
+            retiring: false,
         };
         let kind = if config.local_child {
             Kind::Local
@@ -451,11 +452,12 @@ impl Link {
         self.hello.free.saturating_sub(holding.held)
     }
 
-    /// Reports `free` room to Coral, and puts it on the room gauges once
-    /// it is sent.
+    /// Reports `free` room to Coral, and whether it retires, and puts the
+    /// room on the room gauges once it is sent.
     async fn report(&self, outbound: &Outbound, free: u32) -> Result<(), End> {
+        let retiring = self.runs.holding.borrow().retiring;
         let room = PullRequest {
-            message: Some(pull_request::Message::Room(Room { free })),
+            message: Some(pull_request::Message::Room(Room { free, retiring })),
         };
         outbound.send(room).await.map_err(|_closed| End::Failed)?;
         self.room.reported(free);
@@ -570,6 +572,7 @@ impl Link {
         let hello = PullRequest {
             message: Some(pull_request::Message::Hello(Hello {
                 free,
+                retiring: self.runs.holding.borrow().retiring,
                 ..self.hello.clone()
             })),
         };

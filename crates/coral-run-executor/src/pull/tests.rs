@@ -375,6 +375,7 @@ fn hello(protocol_level: u32, free: u32) -> Hello {
         protocol_level,
         free,
         limits: None,
+        retiring: false,
     }
 }
 
@@ -484,7 +485,10 @@ async fn each_refused_dial_logs_one_warning_with_its_reason() {
         Code::Unauthenticated,
         credential,
     );
-    let first = Up::Room(Room { free: 1 });
+    let first = Up::Room(Room {
+        free: 1,
+        retiring: false,
+    });
     let opened = link.open(&channel, &bearer(TOKEN), first).await;
     refused("no Hello", code(opened), Code::InvalidArgument, bad_hello);
     let undecodable = Wire {
@@ -544,6 +548,30 @@ async fn hello_is_welcomed_one_level_apart_and_refused_two_apart() {
                     .all(|held| held.run_executor_id != id)
             );
         }
+    }
+}
+
+/// Catches: a Run Executor that redials as it retires and is sent compiles
+/// again, or whose stream keeps this Coral Instance's callers waiting in
+/// line rather than relaying.
+#[tokio::test]
+async fn a_hello_that_retires_opens_a_stream_that_takes_no_compile() {
+    for (retiring, compile_room) in [(false, COMPILE_ROOM), (true, 0)] {
+        let link = start(Timing::default()).await;
+        let channel = link.connect().await;
+        let hello = Hello {
+            retiring,
+            ..hello(PROTOCOL_LEVEL, 0)
+        };
+        let id = hello.run_executor_id.clone();
+        let _pull = link.welcomed(&channel, hello).await;
+        link.held(&id, |_| true).await;
+        let stream = link.streams.held()[0].stream;
+        assert_eq!(
+            (link.streams.compile_room(stream), link.streams.has_open_stream()),
+            (compile_room, !retiring),
+            "retiring: {retiring}"
+        );
     }
 }
 
@@ -688,7 +716,11 @@ async fn runs_spend_the_reported_room_and_compiles_spend_their_own() {
         Some(Refused::NoRoom)
     );
 
-    pull.send(Up::Room(Room { free: 1 })).await;
+    pull.send(Up::Room(Room {
+        free: 1,
+        retiring: false,
+    }))
+    .await;
     link.held(&id, |held| held.free == 1).await;
     assert_eq!(
         link.streams.compile_room(stream),
@@ -713,7 +745,15 @@ async fn runs_spend_the_reported_room_and_compiles_spend_their_own() {
 fn a_compile_past_the_link_bound_is_refused_alone() {
     let streams = PullStreams::default();
     let (outbound, mut sent) = mpsc::unbounded_channel();
-    let stream = streams.insert("a-run-executor".to_owned(), dialed_admission(), 1, outbound);
+    let stream = streams.insert(
+        "a-run-executor".to_owned(),
+        dialed_admission(),
+        Room {
+            free: 1,
+            retiring: false,
+        },
+        outbound,
+    );
     let too_large = compile_call(
         &"x".repeat(MESSAGE_MAX_BYTES),
         &[],
@@ -804,7 +844,14 @@ async fn a_protocol_violation_ends_its_stream_and_not_the_connection() {
         );
     }
     let opened = link
-        .open(&channel, &bearer(TOKEN), Up::Room(Room { free: 1 }))
+        .open(
+            &channel,
+            &bearer(TOKEN),
+            Up::Room(Room {
+                free: 1,
+                retiring: false,
+            }),
+        )
         .await;
     assert_eq!(code(opened), Some(Code::InvalidArgument));
 
@@ -974,7 +1021,15 @@ fn an_answer_that_breaks_the_protocol_changes_nothing() {
     for (name, (call, sound, takes), broken) in breaks {
         let streams = PullStreams::default();
         let (outbound, _sent) = mpsc::unbounded_channel();
-        let stream = streams.insert("a-run-executor".to_owned(), dialed_admission(), 1, outbound);
+        let stream = streams.insert(
+            "a-run-executor".to_owned(),
+            dialed_admission(),
+            Room {
+                free: 1,
+                retiring: false,
+            },
+            outbound,
+        );
         let mut answer = streams.compile(stream, TIME_LEFT_MS, call()).unwrap();
         let refused = streams.receive(stream, up(broken(1)));
         assert_eq!(
@@ -1150,7 +1205,10 @@ fn the_linked_gauge_counts_each_held_stream_by_kind() {
     let local = streams.insert(
         "a-local-child".to_owned(),
         (Kind::Local, child.id()),
-        1,
+        Room {
+            free: 1,
+            retiring: false,
+        },
         outbound,
     );
     let (dialed, _dialed_sent) = dialed_stream(&streams, 1);

@@ -51,6 +51,9 @@ message Hello {
   uint32 free = 3;
   // The limits it applies to each Run.
   Limits limits = 4;
+  // It retires: it takes no Run and no compile on this stream. An older Run
+  // Executor leaves it unset, and Coral still sends it compiles.
+  bool retiring = 5;
 }
 
 // The limits a Run Executor applies to each Run it holds.
@@ -79,6 +82,9 @@ message Welcome {
 message Room {
   // The units of room free for Runs.
   uint32 free = 1;
+  // It retires: from now on it takes no Run and no compile, though it holds
+  // the stream until its Runs end. Once set, it stays set on the stream.
+  bool retiring = 2;
 }
 
 // Runs a Coral Instance claimed for this Run Executor, one unit each.

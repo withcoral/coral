@@ -28,7 +28,7 @@ use crate::time;
 use crate::wire::v1::compile::Call;
 use crate::wire::v1::link_service_server::{LinkService, LinkServiceServer};
 use crate::wire::v1::{
-    Compile, Compiled, PullRequest, PullResponse, RunRequest, RunResponse, Taken, TakenRun,
+    Compile, Compiled, PullRequest, PullResponse, Room, RunRequest, RunResponse, Taken, TakenRun,
     Welcome, pull_request, pull_response,
 };
 use crate::{
@@ -302,6 +302,9 @@ struct Held {
     /// Set at the connection age, the drain or shutdown: nothing more is
     /// sent.
     closing: bool,
+    /// Set once its Run Executor says it retires: no compile is sent, though
+    /// the stream stays open, and renews the lease, until its Runs end.
+    retiring: bool,
     outbound: mpsc::UnboundedSender<Result<PullResponse, Status>>,
     compiles_sent: u64,
     /// Units of room held for a take while it claims Runs. `free` leaves
@@ -338,9 +341,10 @@ impl Held {
     }
 
     /// The compiles Coral may still send: [`COMPILE_ROOM`] less the
-    /// compiles in flight and the units held for them. None once it closes.
+    /// compiles in flight and the units held for them. None once it closes
+    /// or retires.
     fn compile_room(&self) -> u32 {
-        if self.closing {
+        if !self.takes_compiles() {
             return 0;
         }
         let in_flight = u32::try_from(self.compiles.len()).unwrap_or(u32::MAX);
@@ -358,6 +362,11 @@ impl Held {
         }
         self.view.last_work = Some(Instant::now());
         Ok(())
+    }
+
+    /// Whether it takes compiles: it neither closes nor retires.
+    fn takes_compiles(&self) -> bool {
+        !self.closing && !self.retiring
     }
 
     /// Holds one unit of its compile room for a caller.
@@ -393,16 +402,14 @@ fn has_compile_room(held: &HashMap<StreamId, Held>) -> bool {
     held.values().any(|held| held.compile_room() > 0)
 }
 
-/// Whether a stream takes sends.
+/// Whether a stream takes compiles.
 fn has_open_stream(held: &HashMap<StreamId, Held>) -> bool {
-    held.values().any(|held| !held.closing)
+    held.values().any(Held::takes_compiles)
 }
 
 /// The stream that takes sends with the most compile room, ties to the
 /// most room for Runs and then at random, or none when no stream has
-/// compile room. A retiring Run Executor reports no room for Runs, so it
-/// loses a tie, but it still takes a compile when it has more compile
-/// room; it serves the compile before it retires.
+/// compile room. A retiring Run Executor has none.
 fn most_compile_room(held: &HashMap<StreamId, Held>) -> Option<StreamId> {
     let random = RandomState::new();
     held.values()
@@ -542,7 +549,7 @@ impl PullStreams {
         Arc::clone(&self.line_joins)
     }
 
-    /// Whether this Coral Instance holds a stream that takes sends: a
+    /// Whether this Coral Instance holds a stream that takes compiles: a
     /// caller here can wait for its compile room.
     pub(crate) fn has_open_stream(&self) -> bool {
         has_open_stream(&lock(&self.held))
@@ -639,7 +646,11 @@ impl PullStreams {
     ) {
         let (outbound, sent) = mpsc::unbounded_channel();
         let admission = dialed_admission();
-        let stream = self.insert(run_executor_id.to_string(), admission, free, outbound);
+        let room = Room {
+            free,
+            retiring: false,
+        };
+        let stream = self.insert(run_executor_id.to_string(), admission, room, outbound);
         (stream, sent)
     }
 
@@ -849,7 +860,7 @@ impl PullStreams {
         &self,
         run_executor_id: String,
         (kind, credential): (Kind, CredentialId),
-        free: u32,
+        Room { free, retiring }: Room,
         outbound: mpsc::UnboundedSender<Result<PullResponse, Status>>,
     ) -> StreamId {
         let stream = StreamId(self.next.fetch_add(1, Ordering::Relaxed));
@@ -864,6 +875,7 @@ impl PullStreams {
                 last_work: None,
             },
             closing: false,
+            retiring,
             outbound,
             compiles_sent: 0,
             kept_for_takes: 0,
@@ -898,10 +910,17 @@ impl PullStreams {
     pub(crate) fn receive(&self, stream: StreamId, request: PullRequest) -> Result<(), Status> {
         match request.message {
             Some(pull_request::Message::Room(room)) => {
-                if let Some(held) = lock(&self.held).get_mut(&stream) {
+                let mut held_streams = lock(&self.held);
+                if let Some(held) = held_streams.get_mut(&stream) {
                     held.view.free = room.free.saturating_sub(held.kept_for_takes);
                     held.view.last_work = Some(Instant::now());
+                    // A retire is told once and stays.
+                    held.retiring |= room.retiring;
                 }
+                if room.retiring {
+                    self.end_line_unless_open(&held_streams);
+                }
+                drop(held_streams);
                 // Only room wakes the calls that wait for it.
                 if room.free > 0 {
                     self.signal_room();
@@ -1252,10 +1271,14 @@ impl LinkService for PullService {
         self.link
             .credentials
             .said_hello(admitted.1, &run_executor_id);
-        let stream =
-            self.link
-                .streams
-                .insert(run_executor_id.clone(), admitted, hello.free, outbound);
+        let room = Room {
+            free: hello.free,
+            retiring: hello.retiring,
+        };
+        let stream = self
+            .link
+            .streams
+            .insert(run_executor_id.clone(), admitted, room, outbound);
         tokio::spawn(
             self.clone()
                 .hold(stream, inbound, opened, run_executor_id, kind),

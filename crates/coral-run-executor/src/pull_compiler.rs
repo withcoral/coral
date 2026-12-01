@@ -474,7 +474,7 @@ mod tests {
     use crate::pull::tests::{compiled, up};
     use crate::wire::v1::compile_failure::Failure;
     use crate::wire::v1::compiled::Answer;
-    use crate::wire::v1::{self as wire, Compiled, PullResponse, pull_response};
+    use crate::wire::v1::{self as wire, Compiled, PullResponse, Room, pull_response};
 
     /// What Coral's side does once the call's `Compile`, with this number,
     /// is sent on the stream.
@@ -545,8 +545,15 @@ mod tests {
             let streams = PullStreams::default();
             let (outbound, mut sent) = mpsc::unbounded_channel();
             // No room for Runs: a compile needs none.
-            let stream =
-                streams.insert("a-run-executor".to_owned(), dialed_admission(), 0, outbound);
+            let stream = streams.insert(
+                "a-run-executor".to_owned(),
+                dialed_admission(),
+                Room {
+                    free: 0,
+                    retiring: false,
+                },
+                outbound,
+            );
             for _unit in 0..busy {
                 streams.hold_compile(stream).unwrap();
             }
@@ -579,7 +586,15 @@ mod tests {
         }
         let streams = PullStreams::default();
         let (outbound, _sent) = mpsc::unbounded_channel();
-        let stream = streams.insert("a-run-executor".to_owned(), dialed_admission(), 1, outbound);
+        let stream = streams.insert(
+            "a-run-executor".to_owned(),
+            dialed_admission(),
+            Room {
+                free: 1,
+                retiring: false,
+            },
+            outbound,
+        );
         streams.end(stream, None);
         let ended = PullStreamCompiler::for_stream(streams, stream);
         let program = AnalyzedSource::Program("return 1;".to_owned());
@@ -598,7 +613,15 @@ mod tests {
     async fn a_call_too_large_to_send_is_rejected() {
         let streams = PullStreams::default();
         let (outbound, _sent) = mpsc::unbounded_channel();
-        let stream = streams.insert("a-run-executor".to_owned(), dialed_admission(), 1, outbound);
+        let stream = streams.insert(
+            "a-run-executor".to_owned(),
+            dialed_admission(),
+            Room {
+                free: 1,
+                retiring: false,
+            },
+            outbound,
+        );
         let caller = PullStreamCompiler::for_stream(streams, stream);
         let source = "x".repeat(crate::MESSAGE_MAX_BYTES);
         let builtin_tools = BuiltinTools::default();
