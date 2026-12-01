@@ -13,7 +13,10 @@ metadata:
     {{- include "coral.labels" . | nindent 4 }}
     app.kubernetes.io/component: run-executor
 spec:
+  {{- /* The HorizontalPodAutoscaler owns the count while it is on. */}}
+  {{- if not .Values.runExecutors.autoscaling.enabled }}
   replicas: {{ .Values.runExecutors.replicas }}
+  {{- end }}
   strategy:
     type: RollingUpdate
     rollingUpdate:

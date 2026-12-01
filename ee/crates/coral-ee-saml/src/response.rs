@@ -14,6 +14,10 @@ use crate::{ASSERTION, ENCRYPTED, MALFORMED, PROTOCOL, STATUS};
 /// The `StatusCode` value of a response that succeeded.
 const SUCCESS: &str = "urn:oasis:names:tc:SAML:2.0:status:Success";
 
+/// The most times a response's XML may write `xmlns`, in a namespace
+/// declaration or anywhere else. A response declares about 20 namespaces.
+const MAX_XMLNS: usize = 256;
+
 /// Check 1: the XML of the response that `body`, a form, posts as its one
 /// `SAMLResponse` field in base64. Other fields, such as `RelayState`, are
 /// ignored. ASCII whitespace in the value is skipped, since an Identity
@@ -45,14 +49,24 @@ pub(crate) enum Request<'a> {
 }
 
 impl<'input> Response<'input> {
-    /// Check 2: `xml` parses with no DTD, its root is a `Response` of
-    /// version 2.0, and no `ID` occurs twice.
+    /// Check 2: `xml` writes `xmlns` at most [`MAX_XMLNS`] times and never
+    /// `:xmlns` before an `=`, parses with no DTD, no element declares the
+    /// default namespace twice, its root is a `Response` of version 2.0,
+    /// and no `ID` occurs twice.
     pub(crate) fn parse(xml: &'input str) -> Result<Self, &'static str> {
-        let options = ParsingOptions {
-            allow_dtd: false,
-            ..ParsingOptions::default()
-        };
-        let document = Document::parse_with_options(xml, options).map_err(|_error| MALFORMED)?;
+        if xml.matches("xmlns").nth(MAX_XMLNS).is_some() || names_prefixed_xmlns(xml) {
+            return Err(MALFORMED);
+        }
+        let document =
+            Document::parse_with_options(xml, parsing_options()).map_err(|_error| MALFORMED)?;
+        if document.descendants().any(|node| {
+            node.namespaces()
+                .filter(|namespace| namespace.name().is_none())
+                .nth(1)
+                .is_some()
+        }) {
+            return Err(MALFORMED);
+        }
         let root = document.root_element();
         if !root.has_tag_name((PROTOCOL, "Response")) || root.attribute("Version") != Some("2.0") {
             return Err(MALFORMED);
@@ -119,6 +133,25 @@ impl<'input> Response<'input> {
                 && assertion.parent_element() == Some(self.root())
         })
         .ok_or(MALFORMED)
+    }
+}
+
+/// `xml` writes `:xmlns`, then whitespace or none, then `=`, anywhere in
+/// its text: as an attribute named `xmlns` with a prefix, or in a value.
+fn names_prefixed_xmlns(xml: &str) -> bool {
+    xml.match_indices(":xmlns").any(|(at, found)| {
+        xml.get(at + found.len()..).is_some_and(|rest| {
+            rest.trim_start_matches(|character: char| character.is_ascii_whitespace())
+                .starts_with('=')
+        })
+    })
+}
+
+/// The options of check 2's parse: no DTD.
+pub(crate) fn parsing_options<'input>() -> ParsingOptions<'input> {
+    ParsingOptions {
+        allow_dtd: false,
+        ..ParsingOptions::default()
     }
 }
 

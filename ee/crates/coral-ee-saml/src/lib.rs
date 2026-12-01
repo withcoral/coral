@@ -22,12 +22,13 @@
 //! The response arrives as a form posted to `/auth/saml/acs`. The mode runs
 //! the checks of its shape in order and stops at the first that fails. The
 //! first three run before any sign-in is known, so core answers them with a
-//! 400: the form and its one `SAMLResponse` in base64, the XML with no DTD,
-//! and the request that its `InResponseTo` names. A response that names no
-//! request is one that Coral did not ask for: core begins an ordinary
-//! sign-in in its place. The status and the one `Assertion` are checked
-//! once core has found the sign-in's cookie, so their refusals go back to
-//! the client.
+//! 400: the form and its one `SAMLResponse` in base64; the XML with no DTD,
+//! at most 256 occurrences of `xmlns`, no `:xmlns` before an `=`, and no
+//! element that declares the default namespace twice; and the request that
+//! its `InResponseTo` names. A response that names no request is one that
+//! Coral did not ask for: core begins an ordinary sign-in in its place.
+//! The status and the one `Assertion` are checked once core has found the
+//! sign-in's cookie, so their refusals go back to the client.
 
 use std::sync::Arc;
 
@@ -40,6 +41,11 @@ use coral_sign_in::{
 };
 use url::Url;
 
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the check of the signature calls it")
+)]
+mod canonical;
 mod certificate;
 mod metadata;
 mod request;

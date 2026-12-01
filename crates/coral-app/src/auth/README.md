@@ -65,8 +65,12 @@ only one fixed URL.
 
 An OAuth-capable User client can start with only a Workspace MCP URL. Protected-resource
 metadata identifies Coral's authorization server. Authenticated deployments advertise
-both `client_id_metadata_document_supported: true` and an absolute
-`registration_endpoint` at `{listeners.auth.public_url}/oauth/register`.
+`client_id_metadata_document_supported: true`,
+`authorization_response_iss_parameter_supported: true` (RFC 9207), and an absolute
+`registration_endpoint` at `{listeners.auth.public_url}/oauth/register`. Every redirect
+back to an OAuth Client — on success and on error, across the authorize request, the
+approval decision, the identity provider's callback, and the Workspace choice — carries
+`iss` equal to `issuer` (`listeners.auth.public_url`) once.
 Auth-disabled local mode serves neither User OAuth nor registration.
 
 Two client identity paths share the same authorization flow:

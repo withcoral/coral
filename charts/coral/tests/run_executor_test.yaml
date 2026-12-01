@@ -53,6 +53,25 @@ tests:
       - notExists:
           path: spec.template.spec.containers[0].envFrom
 
+  # Only coral checks the previous token: a Run Executor presents one token.
+  - it: gives the pod no previous token during a rotation
+    set:
+      runExecutors.previousToken.key: CORAL_RUN_EXECUTOR_TOKEN_OLD
+    asserts:
+      - lengthEqual:
+          path: spec.template.spec.containers[0].env
+          count: 1
+      - equal:
+          path: spec.template.spec.containers[0].env[0].name
+          value: CORAL_RUN_EXECUTOR_TOKEN
+
+  # The longest Run lasts 15 minutes. A stopping pod finishes its Runs first.
+  - it: gives a stopping pod time to finish the longest Run
+    asserts:
+      - equal:
+          path: spec.template.spec.terminationGracePeriodSeconds
+          value: 960
+
   - it: has no value that loosens the pod
     set:
       runExecutors.securityContext:

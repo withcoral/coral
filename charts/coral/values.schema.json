@@ -527,6 +527,7 @@
       "additionalProperties": false,
       "required": [
         "replicas",
+        "autoscaling",
         "maxRunsHeld",
         "terminationGracePeriodSeconds",
         "token",
@@ -544,6 +545,33 @@
         "replicas": {
           "type": "integer",
           "minimum": 0
+        },
+        "autoscaling": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "enabled",
+            "minReplicas",
+            "maxReplicas",
+            "targetCPUUtilizationPercentage"
+          ],
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "minReplicas": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "maxReplicas": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "targetCPUUtilizationPercentage": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
         },
         "maxRunsHeld": {
           "type": "integer",

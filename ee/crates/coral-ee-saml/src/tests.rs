@@ -491,6 +491,19 @@ async fn refuses_each_fault_of_shape() {
     // The form of [`response`] whose `InResponseTo` is `value`.
     let answering =
         |value: &str| edited(&[(&in_response_to, &format!("InResponseTo=\"{value}\""))]);
+    // The form of [`response`] whose root declares `count - 2` more
+    // namespaces, so that its declarations write `xmlns` `count` times,
+    // and whose root also holds the attributes `extra`.
+    let declaring = |count: usize, extra: &str| {
+        let declarations = (2..count)
+            .map(|index| format!("xmlns:n{index}=\"urn:example:{index}\" "))
+            .collect::<Vec<_>>()
+            .concat();
+        edited(&[(
+            "ID=\"_response\"",
+            &format!("{declarations}{extra}ID=\"_response\""),
+        )])
+    };
     let cases = [
         // Check 1: the form and its one field, from base64.
         ("no field", String::new(), Refused(MALFORMED)),
@@ -544,6 +557,50 @@ async fn refuses_each_fault_of_shape() {
         (
             "an ID twice",
             edited(&[("ID=\"_assertion\"", "ID=\"_response\"")]),
+            Refused(MALFORMED),
+        ),
+        ("`xmlns` 256 times", declaring(256, ""), Checked(SIGNATURE)),
+        ("`xmlns` 257 times", declaring(257, ""), Refused(MALFORMED)),
+        (
+            "`xmlns` 257 times, once in a value",
+            declaring(256, "Consent=\"xmlns\" "),
+            Refused(MALFORMED),
+        ),
+        (
+            "an attribute named `xmlns` with a prefix",
+            edited(&[(
+                "ID=\"_response\"",
+                "xmlns:p=\"urn:p\" p:xmlns=\"urn:2\" ID=\"_response\"",
+            )]),
+            Refused(MALFORMED),
+        ),
+        (
+            "an attribute named `xmlns` with a prefix, spaced before `=`",
+            edited(&[(
+                "ID=\"_response\"",
+                "xmlns:p=\"urn:p\" p:xmlns\n  =\"urn:2\" ID=\"_response\"",
+            )]),
+            Refused(MALFORMED),
+        ),
+        (
+            "`:xmlns=` inside a value",
+            edited(&[("ID=\"_response\"", "Consent=\"a:xmlns=b\" ID=\"_response\"")]),
+            Refused(MALFORMED),
+        ),
+        (
+            "the default namespace declared below, and ended",
+            edited(&[(
+                "<saml:Subject>",
+                "<saml:Subject xmlns=\"urn:example:a\"><Note xmlns=\"\"/>",
+            )]),
+            Checked(SIGNATURE),
+        ),
+        (
+            "the default namespace declared twice on one element",
+            edited(&[(
+                "<saml:Assertion ID=",
+                "<saml:Assertion xmlns=\"urn:1\" xmlns=\"urn:2\" ID=",
+            )]),
             Refused(MALFORMED),
         ),
         // Check 3: the request it answers.

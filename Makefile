@@ -141,7 +141,7 @@ postgres-clean:
 export CORAL_TEST_POSTGRES_URL LOCAL_POSTGRES_IMAGE LOCAL_POSTGRES_CONTAINER LOCAL_POSTGRES_PORT POSTGRES_CONTAINER_ENGINE
 
 postgres-tests:
-	@node scripts/postgres-tests.mjs $(RUST_WORKSPACE_TESTS) --profile postgres
+	@node scripts/postgres-tests.mjs $(RUST_WORKSPACE_TESTS) --profile postgres $(POSTGRES_NEXTEST_ARGS)
 
 # Run coordination load harness. Not a gate: its cells (fan-out, emit,
 # concurrent Runs) measure one busy Workspace against the probes the rest of the

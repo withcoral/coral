@@ -40,7 +40,11 @@ pub(super) async fn oauth_authorize_get(
         return direct_error("invalid_request", "client_id or redirect_uri is invalid");
     };
     let client_name = registration.client_name;
-    let trusted = TrustedRedirect::new(callback.as_url().clone(), query.state.clone());
+    let trusted = TrustedRedirect::new(
+        callback.as_url().clone(),
+        query.state.clone(),
+        state.issuer(),
+    );
 
     match query.response_type.as_deref() {
         Some("code") => {}
@@ -163,12 +167,7 @@ pub(super) async fn oauth_authorize_post(
         browser_binding,
         decision,
         workspace: None,
-    }) = approval_page::parse_submission(
-        request,
-        state.settings.authorization_server().issuer(),
-        state.secure_cookies(),
-    )
-    .await
+    }) = approval_page::parse_submission(request, state.issuer(), state.secure_cookies()).await
     else {
         return approval_error();
     };
@@ -181,10 +180,7 @@ pub(super) async fn oauth_authorize_post(
     ) else {
         return approval_error();
     };
-    let Some(trusted) = TrustedRedirect::parse(
-        &approval.request.redirect_uri,
-        approval.request.client_state.clone(),
-    ) else {
+    let Some(trusted) = state.sealed_redirect(&approval.request) else {
         return direct_error("server_error", "authorization failed");
     };
     if decision == ApprovalDecision::Cancel {
@@ -212,7 +208,7 @@ pub(super) async fn oauth_authorize_post(
 async fn provider_sign_in(
     state: &AuthorizationServerHttpState,
     session: SignInSession,
-    trusted: &TrustedRedirect,
+    trusted: &TrustedRedirect<'_>,
     headers: &HeaderMap,
 ) -> Response {
     let Ok(sign_in) = super::callback::random_token().map(SignInValue::new) else {
@@ -388,7 +384,7 @@ mod tests {
     use super::super::client_metadata::{
         ClientMetadataError, ClientMetadataResolver, OAuthClientRegistration,
     };
-    use super::super::test_state::{database, http_state};
+    use super::super::test_state::{cookie_pair, database, http_state, ticket_from_page};
     use super::*;
     use crate::auth::sealed_handshake::SignInSession;
     use crate::auth::test_config::{AUTH_ISSUER, PROVIDER_SECRET, resolved_settings};
@@ -606,14 +602,6 @@ mod tests {
             .to_vec(),
         )
         .expect("UTF-8 body")
-    }
-
-    fn ticket_from_page(page: &str) -> String {
-        page.split("name=\"ticket\" value=\"")
-            .nth(1)
-            .and_then(|tail| tail.split('"').next())
-            .expect("approval ticket")
-            .to_string()
     }
 
     fn set_cookie_pair(response: &Response) -> String {
@@ -1955,12 +1943,14 @@ mod tests {
             (
                 values.get("error").map(String::as_str),
                 values.get("error_description").map(String::as_str),
-                values.get("state").map(String::as_str)
+                values.get("state").map(String::as_str),
+                values.get("iss").map(String::as_str),
             ),
             (
                 Some("server_error"),
                 Some("authorization failed"),
-                Some(CLIENT_STATE)
+                Some(CLIENT_STATE),
+                Some(AUTH_ISSUER),
             )
         );
         assert!(
@@ -2065,13 +2055,7 @@ mod tests {
             .await
             .expect("request");
         assert_eq!(response.status(), StatusCode::OK);
-        let cookie = response.headers()[header::SET_COOKIE]
-            .to_str()
-            .expect("approval cookie")
-            .split(';')
-            .next()
-            .expect("cookie pair")
-            .to_string();
+        let cookie = cookie_pair(&response, "__Host-coral_oauth_approval=");
         let ticket = ticket_from_page(&response.text().await.expect("page"));
         let response = client
             .post(authorize_url)
