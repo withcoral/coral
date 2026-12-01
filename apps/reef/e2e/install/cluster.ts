@@ -5,17 +5,21 @@
 // and an MCP client would.
 import { execFile, spawn } from 'node:child_process'
 import { generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { promisify } from 'node:util'
 
 import { repoRoot } from '../support/config.ts'
 import { FIXTURE_CLIENT_ID } from '../support/oidc-fixture.ts'
 import {
+  INSTALL_CONTROL_DIRECTORY,
   INSTALL_HOSTS,
   INSTALL_TLS_DIRECTORY,
   INSTALL_TLS_FILES,
+  type InstallChange,
+  type InstallChangeResult,
   type InstallSecrets,
 } from '../support/install.ts'
 
@@ -73,6 +77,13 @@ export interface InstallOptions {
    * installs with `values-airgapped.yaml`.
    */
   images: { load: { coral: string; web: string } } | { mirror: string }
+  /**
+   * Rehearse an upgrade: install this chart first, then upgrade to `chart`,
+   * and roll back, when the scenario asks. A published chart, an `oci://`
+   * reference, brings its own images; a folder or a `.tgz` uses `images`.
+   * Not with `mirror`.
+   */
+  upgradeFrom?: { chart: string; version?: string }
   /** Leave the cluster running after the run, for a person to look at. */
   keep: boolean
   /** Where the cluster's objects, events and pod logs go when the run ends. */
@@ -84,6 +95,10 @@ export interface InstallOptions {
 /** Creates the cluster and installs Coral into it. */
 export async function startInstall(options: InstallOptions): Promise<Install> {
   await checkPrerequisites(options)
+  if (options.upgradeFrom && 'mirror' in options.images)
+    throw new Error(
+      "An upgrade rehearsal pulls its first chart's images, so it cannot be air-gapped",
+    )
   const name = `reel-${randomUUID().slice(0, 8)}`
   const work = await mkdtemp(join(tmpdir(), 'reel-install-'))
   const tls = join(work, 'tls')
@@ -116,7 +131,13 @@ export async function startInstall(options: InstallOptions): Promise<Install> {
   const kubectl = (args: string[], input?: string) => exec('kubectl', args, input)
   const apply = (manifest: string) => kubectl(['apply', '-f', '-'], manifest)
 
+  // Answers an upgrade rehearsal's requests until the run stops.
+  const changes = new AbortController()
+  let serving: Promise<void> = Promise.resolve()
+
   const stop = async () => {
+    changes.abort()
+    await serving
     try {
       if (made.cluster)
         await collectEvidence((args) => command(undefined, 'kubectl', args), options.evidence)
@@ -318,36 +339,95 @@ export async function startInstall(options: InstallOptions): Promise<Install> {
       console.log('Reel install: blocking egress')
       await blockEgress(exec, node, kubectl)
     }
-    console.log('Reel install: installing the chart')
+    const images = 'load' in options.images ? options.images.load : { registry: mirror! }
     const values = join(work, 'values.json')
-    await writeFile(
-      values,
-      JSON.stringify(
-        chartValues(
-          secrets,
-          'load' in options.images ? options.images.load : { registry: mirror! },
-        ),
-      ),
-    )
-    await exec('helm', [
-      'install',
-      'coral',
-      options.chart,
-      '--namespace',
-      NAMESPACE,
-      ...(mirror ? ['--values', AIR_GAPPED_VALUES] : []),
-      '--values',
-      values,
-      '--wait',
-      '--timeout',
-      '15m',
-    ])
+    await writeFile(values, JSON.stringify(chartValues(secrets, images)))
+    const from = options.upgradeFrom
+    const control = join(work, 'control')
+    if (from) {
+      console.log(`Reel install: installing the chart to upgrade from, ${from.chart}`)
+      const published = from.chart.startsWith('oci://')
+      const fromValues = join(work, 'values-from.json')
+      await writeFile(
+        fromValues,
+        JSON.stringify(chartValues(secrets, published ? undefined : images)),
+      )
+      await exec('helm', [
+        'install',
+        'coral',
+        from.chart,
+        ...(from.version ? ['--version', from.version] : []),
+        '--namespace',
+        NAMESPACE,
+        '--values',
+        fromValues,
+        '--wait',
+        '--timeout',
+        '15m',
+      ])
+      await mkdir(control)
+      let upgrades = 0
+      serving = serveInstallChanges(
+        control,
+        async (change) => {
+          if (change === 'upgrade') {
+            console.log(`Reel install: upgrading to ${options.chart}`)
+            // Every pod rolls, even when the two charts and images match.
+            const rolled = join(work, `values-upgrade-${++upgrades}.json`)
+            await writeFile(rolled, JSON.stringify(rollEveryPod(chartValues(secrets, images))))
+            await exec('helm', [
+              'upgrade',
+              'coral',
+              options.chart,
+              '--namespace',
+              NAMESPACE,
+              '--values',
+              rolled,
+              '--wait',
+              '--timeout',
+              '20m',
+            ])
+          } else {
+            console.log('Reel install: rolling back one step')
+            await exec('helm', [
+              'rollback',
+              'coral',
+              '--namespace',
+              NAMESPACE,
+              '--wait',
+              '--timeout',
+              '20m',
+            ])
+          }
+          console.log(`Reel install: the ${change} finished`)
+        },
+        changes.signal,
+      )
+    } else {
+      console.log('Reel install: installing the chart')
+      await exec('helm', [
+        'install',
+        'coral',
+        options.chart,
+        '--namespace',
+        NAMESPACE,
+        ...(mirror ? ['--values', AIR_GAPPED_VALUES] : []),
+        '--values',
+        values,
+        '--wait',
+        '--timeout',
+        '15m',
+      ])
+    }
     console.log(`Reel install: ready at https://${INSTALL_HOSTS.web}, through ${address}`)
     // In a file, not on the command line, where `ps` would show the secret.
     const containerEnv = join(work, 'container.env')
     await writeFile(
       containerEnv,
-      `E2E_INSTALL_OWNER_SUBJECT=${secrets.ownerSubject}\nE2E_INSTALL_CLIENT_SECRET=${secrets.clientSecret}\n`,
+      `E2E_INSTALL_OWNER_SUBJECT=${secrets.ownerSubject}\nE2E_INSTALL_CLIENT_SECRET=${secrets.clientSecret}\n` +
+        (from
+          ? `E2E_INSTALL_UPGRADE_FROM=${from.chart}${from.version ? `:${from.version}` : ''}\n`
+          : ''),
       { mode: 0o600 },
     )
     return {
@@ -363,6 +443,7 @@ export async function startInstall(options: InstallOptions): Promise<Install> {
         ]),
         '--mount',
         `type=bind,src=${tls},dst=${INSTALL_TLS_DIRECTORY},readonly`,
+        ...(from ? ['--mount', `type=bind,src=${control},dst=${INSTALL_CONTROL_DIRECTORY}`] : []),
         '--env-file',
         containerEnv,
       ],
@@ -744,6 +825,59 @@ function localImage(reference: string) {
   }
 }
 
+/**
+ * Makes each change that an upgrade rehearsal's scenario asks for in
+ * `directory`, one at a time and in order, until `signal` aborts. Each
+ * request and each answer is written under another name, then renamed.
+ */
+async function serveInstallChanges(
+  directory: string,
+  make: (change: InstallChange['change']) => Promise<void>,
+  signal: AbortSignal,
+) {
+  const answered = new Set<string>()
+  while (!signal.aborted) {
+    const requests = (await readdir(directory))
+      .filter((file) => /^\d+\.json$/.test(file) && !answered.has(file))
+      .toSorted((a, b) => parseInt(a) - parseInt(b))
+    for (const file of requests) {
+      answered.add(file)
+      let result: InstallChangeResult
+      try {
+        const { change } = JSON.parse(
+          await readFile(join(directory, file), 'utf8'),
+        ) as InstallChange
+        if (change !== 'upgrade' && change !== 'rollback')
+          throw new Error(`No change is named ${JSON.stringify(change)}`)
+        await make(change)
+        result = { ok: true }
+      } catch (error) {
+        result = { ok: false, error: String(error) }
+        console.error(`Reel install: ${result.error}`)
+      }
+      const done = join(directory, file.replace(/\.json$/, '.done.json'))
+      await writeFile(`${done}.tmp`, JSON.stringify(result))
+      await rename(`${done}.tmp`, done)
+    }
+    await sleep(1000, undefined, { signal }).catch(() => {})
+  }
+}
+
+/** `values` with a fresh mark on each pod template, so that every pod rolls. */
+function rollEveryPod(values: ReturnType<typeof chartValues>) {
+  const mark = randomUUID()
+  return {
+    ...values,
+    coral: { ...values.coral, podAnnotations: { 'reel.test/upgrade': mark } },
+    web: { ...values.web, podAnnotations: { 'reel.test/upgrade': mark } },
+    // Run Executors take no annotation; an unknown variable changes nothing.
+    runExecutors: {
+      ...values.runExecutors,
+      extraEnv: [{ name: 'REEL_UPGRADE', value: mark }],
+    },
+  }
+}
+
 /** Small, so the suite fits a laptop's cluster. */
 function memory(size: string) {
   return { requests: { cpu: '100m', memory: size }, limits: { memory: size } }
@@ -751,26 +885,28 @@ function memory(size: string) {
 
 /**
  * Small, and with the images given: loaded into the cluster, or from the
- * mirror's registry, on top of `values-airgapped.yaml`.
+ * mirror's registry, on top of `values-airgapped.yaml`. Without images, the
+ * chart's own.
  */
 function chartValues(
   secrets: InstallSecrets,
-  images: { coral: string; web: string } | { registry: string },
+  images: { coral: string; web: string } | { registry: string } | undefined,
 ) {
   const web = `https://${INSTALL_HOSTS.web}`
   const idp = `https://${INSTALL_HOSTS.idp}`
-  const loaded = 'coral' in images
   return {
     host: INSTALL_HOSTS.web,
     // The registry needs no credentials.
-    ...(loaded ? {} : { global: { imageRegistry: images.registry }, imagePullSecrets: [] }),
+    ...(images && 'registry' in images
+      ? { global: { imageRegistry: images.registry }, imagePullSecrets: [] }
+      : {}),
     coral: {
-      ...(loaded ? { image: localImage(images.coral) } : {}),
+      ...(images && 'coral' in images ? { image: localImage(images.coral) } : {}),
       replicas: 1,
       resources: memory('1Gi'),
     },
     web: {
-      ...(loaded ? { image: localImage(images.web) } : {}),
+      ...(images && 'coral' in images ? { image: localImage(images.web) } : {}),
       replicas: 1,
       resources: memory('512Mi'),
     },

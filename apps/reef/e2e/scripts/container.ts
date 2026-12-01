@@ -122,6 +122,17 @@ try {
               web: process.env.REEL_INSTALL_WEB_IMAGE || 'coral-web:local',
             },
           },
+      // An upgrade rehearsal starts from a published chart, or a folder.
+      ...(process.env.REEL_INSTALL_UPGRADE_FROM
+        ? {
+            upgradeFrom: {
+              chart: process.env.REEL_INSTALL_UPGRADE_FROM.startsWith('oci://')
+                ? process.env.REEL_INSTALL_UPGRADE_FROM
+                : absolute(process.env.REEL_INSTALL_UPGRADE_FROM),
+              version: process.env.REEL_INSTALL_UPGRADE_FROM_VERSION || undefined,
+            },
+          }
+        : {}),
       keep: process.env.REEL_KEEP_INSTALL === '1',
       evidence: join(artifacts[0], 'install', 'cluster'),
       signal: cancel.signal,

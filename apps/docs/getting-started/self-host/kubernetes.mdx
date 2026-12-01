@@ -495,6 +495,10 @@ Read [Upgrade Coral](/getting-started/self-host#upgrade-coral) first, and the re
 
    The pods roll one at a time, and each old pod stops only after its replacement is ready. Each new `coral` pod updates the database before it serves. The chart gives it 15 minutes. For a large database, raise `coral.probes.startup.failureThreshold`.
 
+   A stopping Run Executor takes no new runs, finishes the runs it holds, then exits. `runExecutors.terminationGracePeriodSeconds` limits how long it waits. The default, 960 seconds, covers the longest run. If you lower it, a longer run fails when its pod stops.
+
+   If you skip a release that a later one needs, the new `coral` pods do not start. Their logs name the release to upgrade to first. Upgrade to that release, then to the one you want.
+
 3. To go back one release, run `helm rollback coral --namespace coral`. To go back further, restore your backup.
 
 A change to your values rolls the pods when you run `helm upgrade`. To pick up a changed Secret, see [Rotate a secret](#rotate-a-secret).

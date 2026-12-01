@@ -284,7 +284,8 @@ rather than relabeling host artifact directories; no host CA or interface change
 Supported host options are `REEL_CONTAINER_ENGINE` (`docker` or `podman`),
 `REEL_SELF_CHECK=1`, and `E2E_FILM=1`, and for the helm-install suite
 `REEL_INSTALL_CORAL_IMAGE`, `REEL_INSTALL_WEB_IMAGE`, `REEL_INSTALL_KUBERNETES`,
-`REEL_INSTALL_CHART`, `REEL_INSTALL_IMAGES_TXT` and `REEL_KEEP_INSTALL=1` (see
+`REEL_INSTALL_CHART`, `REEL_INSTALL_IMAGES_TXT`, `REEL_INSTALL_UPGRADE_FROM`,
+`REEL_INSTALL_UPGRADE_FROM_VERSION` and `REEL_KEEP_INSTALL=1` (see
 [The Helm chart on kind](#the-helm-chart-on-kind)). Other developer credentials, database URLs,
 fixture settings and TLS-disable variables do not cross into the container.
 Viewer settings remain `E2E_RESULTS_PORT` and `E2E_RESULTS_ORIGIN` as described above.
@@ -422,6 +423,19 @@ block. Then the chart
 installs with `values-airgapped.yaml`, from that registry. The rehearsal needs
 `crane` on PATH. A killed run can leave a container named
 `reel-<8 hex>-registry`.
+
+`REEL_INSTALL_UPGRADE_FROM` turns the run into an upgrade rehearsal. It names
+the chart to install first: a published one, such as
+`oci://ghcr.io/withcoral/charts/coral` with `REEL_INSTALL_UPGRADE_FROM_VERSION`,
+which brings its own images, or a folder or `.tgz`, which uses the images above.
+`scenarios/helm-install/upgrade.test.ts` then asks the host, through a folder
+mounted at `/run/reel-install-control`, to upgrade to the run's chart with
+`--wait`, and later to roll back one step. Every pod rolls, even when both
+charts match, so this checkout's own chart is enough for a rehearsal:
+
+```sh
+REEL_INSTALL_UPGRADE_FROM="$PWD/charts/coral" npm run test:e2e --prefix apps/reef -- --suite helm-install
+```
 
 The container then joins kind's network as `idp.reel.test` and `sidecar`, and
 trusts the CA. The identity provider and the provider fixtures run in it; pods

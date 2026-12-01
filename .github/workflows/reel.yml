@@ -42,6 +42,12 @@ on:
       kubernetes:
         type: string
         default: newest
+      # With release-artifact: rehearse an upgrade. The suite installs this
+      # published chart version first, upgrades it to the release's chart
+      # under load, and rolls it back.
+      upgrade-from:
+        type: string
+        default: ""
       # The commit to test; the caller's own by default.
       ref:
         type: string
@@ -68,10 +74,11 @@ permissions:
 
 jobs:
   reel:
-    name: ${{ inputs.suite }}${{ inputs.suite == 'main' && format(' ({0})', inputs.database) || '' }}${{ inputs.suite == 'helm-install' && format(' ({0} Kubernetes{1})', inputs.kubernetes, inputs.air-gapped && ', air-gapped' || '') || '' }}${{ inputs.shard && format(' {0}', inputs.shard) || '' }}
+    name: ${{ inputs.suite }}${{ inputs.suite == 'main' && format(' ({0})', inputs.database) || '' }}${{ inputs.suite == 'helm-install' && format(' ({0} Kubernetes{1}{2})', inputs.kubernetes, inputs.air-gapped && ', air-gapped' || '', inputs.upgrade-from && format(', upgrade from {0}', inputs.upgrade-from) || '') || '' }}${{ inputs.shard && format(' {0}', inputs.shard) || '' }}
     # The container build compiles the runtime.
     runs-on: blacksmith-8vcpu-ubuntu-2404
-    timeout-minutes: 60
+    # An upgrade rehearsal waits up to 20 minutes for each of two changes.
+    timeout-minutes: ${{ inputs.upgrade-from != '' && 100 || 60 }}
     env:
       KIND_VERSION: v0.33.0
       KIND_SHA256: aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d
@@ -101,6 +108,7 @@ jobs:
           IMAGES: ${{ inputs.images-artifact }}
           RELEASE: ${{ inputs.release-artifact }}
           AIR_GAPPED: ${{ inputs.air-gapped }}
+          UPGRADE_FROM: ${{ inputs.upgrade-from }}
         run: |
           if [ -z "$IMAGES$RELEASE" ] || { [ -n "$IMAGES" ] && [ -n "$RELEASE" ]; }; then
             echo 'The helm-install suite needs images-artifact (ci.yml) or release-artifact (release.yml), not both.'
@@ -108,6 +116,10 @@ jobs:
           fi
           if [ "$AIR_GAPPED" = true ] && [ -z "$RELEASE" ]; then
             echo 'The air-gap rehearsal mirrors a release: give release-artifact.'
+            exit 1
+          fi
+          if [ -n "$UPGRADE_FROM" ] && { [ -z "$RELEASE" ] || [ "$AIR_GAPPED" = true ]; }; then
+            echo 'The upgrade rehearsal upgrades to a release, with egress: give release-artifact, not air-gapped.'
             exit 1
           fi
       - if: ${{ inputs.suite == 'helm-install' }}
@@ -186,6 +198,8 @@ jobs:
           REEL_DATABASE: ${{ inputs.database }}
           REEL_SHARD: ${{ inputs.shard }}
           REEL_INSTALL_KUBERNETES: ${{ inputs.kubernetes }}
+          REEL_INSTALL_UPGRADE_FROM: ${{ inputs.upgrade-from && 'oci://ghcr.io/withcoral/charts/coral' || '' }}
+          REEL_INSTALL_UPGRADE_FROM_VERSION: ${{ inputs.upgrade-from }}
         run: |
           args=(--suite "$REEL_SUITE")
           if [ -n "$REEL_SHARD" ]; then args+=("--shard=${REEL_SHARD/of//}"); fi
@@ -209,7 +223,7 @@ jobs:
         if: ${{ always() && (failure() || cancelled() || github.event.repository.private) }}
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
         with:
-          name: reel-${{ inputs.suite }}-${{ (inputs.suite == 'multi-instance' || inputs.suite == 'helm-install') && 'postgres' || inputs.database }}${{ inputs.suite == 'helm-install' && format('-{0}{1}', inputs.kubernetes, inputs.air-gapped && '-air-gapped' || '') || '' }}${{ inputs.shard && format('-{0}', inputs.shard) || '' }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: reel-${{ inputs.suite }}-${{ (inputs.suite == 'multi-instance' || inputs.suite == 'helm-install') && 'postgres' || inputs.database }}${{ inputs.suite == 'helm-install' && format('-{0}{1}{2}', inputs.kubernetes, inputs.air-gapped && '-air-gapped' || '', inputs.upgrade-from && '-upgrade' || '') || '' }}${{ inputs.shard && format('-{0}', inputs.shard) || '' }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: apps/reef/e2e/runs/
           if-no-files-found: warn
           retention-days: 7
