@@ -169,8 +169,8 @@ roles. A deployment with one process still upgrades by a restart.
 - **Each protobuf API works with a peer one release back, in both directions.** The APIs are the gRPC API that
   `coral-web` calls and the Run Executor link. A change to one is staggered like any other break: one release serves
   a new method or field and the next release relies on it, and a removal goes in reverse
-  ([ADR 0046](0046-each-protobuf-api-works-with-the-previous-release-in-both-directions.md)). `coral-web` and Coral
-  exchange no version.
+  ([ADR 0046](0046-each-protobuf-api-works-with-the-previous-release-in-both-directions.md)). A new method or field
+  takes one release when the side that relies on it also works without it. `coral-web` and Coral exchange no version.
 - **A migration does not make the running Corals wait.** Where Postgres has a form that blocks writes and a form that
   does not, a migration uses the form that does not.
 - **A new setting has a default, and a setting that goes away leaves in one release.** That release does not start on a
