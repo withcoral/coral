@@ -34,6 +34,7 @@ spec:
     spec:
       serviceAccountName: {{ $fullname }}
       automountServiceAccountToken: false
+      terminationGracePeriodSeconds: {{ .Values.coral.terminationGracePeriodSeconds }}
       {{- with include "coral.placement" (list $ .Values.coral) }}
       {{- . | nindent 6 }}
       {{- end }}
@@ -50,6 +51,12 @@ spec:
         - name: coral
           image: {{ include "coral.image" (list . .Values.coral.image) }}
           imagePullPolicy: {{ .Values.coral.image.pullPolicy }}
+          {{- with .Values.coral.stopDelaySeconds }}
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: {{ . }}
+          {{- end }}
           ports:
             - name: grpc
               containerPort: {{ include "coral.port.grpc" . }}

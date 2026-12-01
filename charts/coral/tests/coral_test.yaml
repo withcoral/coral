@@ -22,6 +22,30 @@ tests:
           path: spec.template.metadata.annotations["checksum/config"]
           pattern: ^[0-9a-f]{64}$
 
+  # A stopping pod keeps serving while it leaves DNS, so coral-web's sidecar
+  # moves to the new pod before this one stops listening (#3631). The grace
+  # period covers the delay, the Shutdown Drain and its commit grace.
+  - it: keeps serving while it leaves DNS, then drains
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].lifecycle.preStop.sleep.seconds
+          value: 15
+      - equal:
+          path: spec.template.spec.terminationGracePeriodSeconds
+          value: 60
+  - it: stops at once when asked
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      coral.stopDelaySeconds: 0
+    asserts:
+      - notExists:
+          path: spec.template.spec.containers[0].lifecycle
+
   - it: gives migrations 15 minutes to start by default
     documentSelector:
       path: kind
