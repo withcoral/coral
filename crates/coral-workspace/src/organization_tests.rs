@@ -397,3 +397,51 @@ async fn a_change_of_an_organization_membership_refuses_a_precondition_it_does_n
         .await
         .unwrap();
 }
+
+/// The hold that a write about a User takes admits a current Membership,
+/// enabled or disabled, and refuses a removed or a missing one.
+#[tokio::test]
+async fn a_hold_on_a_current_membership_admits_a_disabled_one_and_refuses_a_removed_one() {
+    let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
+    let organization = OrganizationModule::new(fixture.database());
+    let owner = context("owner", OrganizationRole::Owner);
+    organization.provision_login(&owner).await.unwrap();
+    for id in ["enabled", "disabled", "removed"] {
+        let member = context(id, OrganizationRole::Member);
+        organization.provision_login(&member).await.unwrap();
+    }
+    let user = |id: &str| UserId::parse(id).unwrap();
+    let (disabled, removed) = (user("disabled"), user("removed"));
+    organization
+        .set_enabled(&owner, &disabled, &at_version(1), false)
+        .await
+        .unwrap();
+    let removal = crate::AccessRemovalTarget::OrganizationMember {
+        user: &removed,
+        if_match: &at_version(1),
+        transfer_to: None,
+    };
+    let workspaces = crate::WorkspaceModule::new(fixture.database());
+    crate::tests::remove_access(&workspaces, &owner, removal)
+        .await
+        .unwrap();
+
+    let refused = Err(crate::Denial::NoOrganizationMembership);
+    let cases = [
+        ("enabled", Ok(())),
+        ("disabled", Ok(())),
+        ("removed", refused),
+        ("missing", refused),
+    ];
+    for (id, expected) in cases {
+        let database = fixture.database();
+        let mut tx = database.begin().await.unwrap();
+        let held = OrganizationModule::hold_current_membership_in_transaction(&mut tx, &user(id))
+            .await
+            .map_err(|error| match error {
+                crate::Error::PermissionDenied(denial) => denial,
+                other => panic!("{id}: {other:?}"),
+            });
+        assert_eq!(held, expected, "{id}");
+    }
+}

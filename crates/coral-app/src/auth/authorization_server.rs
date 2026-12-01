@@ -2,11 +2,14 @@
 
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
+#[cfg(test)]
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::config::{AuthSettings, ResolvedAuthSettings, signing_key_env_error};
+use super::config::ResolvedAuthSettings;
+#[cfg(test)]
+use super::config::{AuthSettings, signing_key_env_error};
 use super::error::AuthServerError;
 use super::query;
 use crate::oauth_resource::{CanonicalOauthUrl, OauthUrlError};
@@ -55,7 +58,7 @@ pub struct CoralAuthorizationServer {
     database: Arc<coral_db::Database>,
     clock: Arc<dyn coral_db::Clock>,
     readiness: Option<crate::ListenerReadiness>,
-    providers: Option<coral_provider::ProviderModule>,
+    workspace_workflow: Option<coral_administration::WorkspaceWorkflow>,
 }
 
 impl CoralAuthorizationServer {
@@ -84,7 +87,8 @@ impl CoralAuthorizationServer {
     /// environment variable, the session signing key cannot be resolved, the
     /// session-token key material is invalid, or a configured authorization
     /// resource is invalid.
-    pub fn from_settings(
+    #[cfg(test)]
+    pub(crate) fn from_settings(
         config_path: &Path,
         settings: AuthSettings,
         outbound_policy: coral_outbound::DestinationPolicy,
@@ -96,13 +100,15 @@ impl CoralAuthorizationServer {
             .resolve_runtime_dependencies(config_path, &|name| {
                 crate::bootstrap::env_var(name).map_err(|error| signing_key_env_error(&error))
             })?;
+        let workflow = test_workspace_workflow(&database);
         let mut server = Self::from_resolved_settings(
             settings,
             session_tokens,
             outbound_policy,
             database,
             clock,
-        )?;
+        )?
+        .with_workspace_workflow(workflow);
         for resource in authorization_resources {
             server = server
                 .with_authorization_resource(resource)
@@ -130,7 +136,7 @@ impl CoralAuthorizationServer {
             database,
             clock,
             readiness: None,
-            providers: None,
+            workspace_workflow: None,
         })
     }
 
@@ -139,10 +145,15 @@ impl CoralAuthorizationServer {
         self
     }
 
-    /// Names each Workspace's Providers on the Organization MCP Endpoint's
-    /// Workspace picker, from the deployment's Provider Module.
-    pub(crate) fn with_providers(mut self, providers: coral_provider::ProviderModule) -> Self {
-        self.providers = Some(providers);
+    /// Attaches the booted `Engine`'s Workspace workflow, giving the
+    /// Organization MCP Endpoint's Workspace picker its Provider Module and
+    /// bootstrap Owner login provisioning the Engine's Provider Module and
+    /// `SearchIndex`.
+    pub(crate) fn with_workspace_workflow(
+        mut self,
+        workspace_workflow: coral_administration::WorkspaceWorkflow,
+    ) -> Self {
+        self.workspace_workflow = Some(workspace_workflow);
         self
     }
 
@@ -240,6 +251,11 @@ impl CoralAuthorizationServer {
     /// # Errors
     /// Returns an error when the listener cannot start.
     pub async fn start(self) -> Result<RunningCoralAuthorizationServer, AuthServerError> {
+        let workspace_workflow = self.workspace_workflow.ok_or_else(|| {
+            AuthServerError::Config(
+                "authorization server requires the Engine's Workspace workflow".into(),
+            )
+        })?;
         let bind_addr = self.settings.bind_addr();
         let sign_in_mode = self.settings.sign_in_mode(self.outbound_policy)?;
         let state = AuthorizationServerHttpState::new(
@@ -250,7 +266,7 @@ impl CoralAuthorizationServer {
             self.database,
             self.outbound_policy,
             sign_in_mode,
-            self.providers,
+            workspace_workflow,
             self.clock,
         )?;
         state.sign_in_mode.started(state.clock.now());
@@ -456,17 +472,16 @@ struct AuthorizationServerHttpState {
     workspace_resource_family: Option<Arc<WorkspaceMcpUrls>>,
     client_metadata_resolver: Arc<dyn ClientMetadataResolver>,
     clients: OAuthClients,
-    /// Domain Module that provisions stable User identities for the people
-    /// the sign-in mode proves.
-    user_directory: UserDirectory,
+    /// Provisions stable User identities and, when the bootstrap Owner signs in
+    /// to an empty Organization, the initial `General` Workspace.
+    login_workflow: coral_administration::LoginWorkflow,
     /// The Workspaces a User can pick when they sign in at the Organization
     /// MCP Endpoint.
     workspaces: coral_workspace::WorkspaceModule,
     /// The current authority of a User who signs in there.
     organization: coral_workspace::OrganizationModule,
-    /// Names each Workspace's Providers on that page; display only. Absent
-    /// until the server is composed with the Provider Module.
-    providers: Option<coral_provider::ProviderModule>,
+    /// Names each Workspace's Providers on that page; display only.
+    providers: coral_provider::ProviderModule,
     /// The deployment's one clock. A handler reads it once and passes that
     /// instant to everything the request decides.
     clock: Arc<dyn coral_db::Clock>,
@@ -485,7 +500,7 @@ impl AuthorizationServerHttpState {
         database: Arc<coral_db::Database>,
         outbound_policy: coral_outbound::DestinationPolicy,
         (sign_in_name, sign_in_mode): (ModeName, Arc<dyn coral_sign_in::SignInMode>),
-        providers: Option<coral_provider::ProviderModule>,
+        workspace_workflow: coral_administration::WorkspaceWorkflow,
         clock: Arc<dyn coral_db::Clock>,
     ) -> Result<Self, AuthServerError> {
         let urls = sign_in_mode.urls();
@@ -545,6 +560,12 @@ impl AuthorizationServerHttpState {
         let user_directory = user_directory(database.clone(), sign_in_mode.as_ref());
         let workspaces = coral_workspace::WorkspaceModule::new(database.clone());
         let organization = coral_workspace::OrganizationModule::new(database.clone());
+        let providers = workspace_workflow.providers().clone();
+        let login_workflow = coral_administration::LoginWorkflow::new(
+            database.clone(),
+            user_directory,
+            workspace_workflow,
+        );
         let jwks_json = axum::body::Bytes::from(session_tokens.jwks_json().to_owned());
         let tokens = coral_auth::user_tokens::UserTokens::new(database.clone(), session_tokens)
             .with_refresh_grant_lifetime(settings.refresh_token_ttl());
@@ -560,7 +581,7 @@ impl AuthorizationServerHttpState {
             workspace_resource_family: workspace_resource_family.map(Arc::new),
             client_metadata_resolver: Arc::new(clients.clone()),
             clients,
-            user_directory,
+            login_workflow,
             workspaces,
             organization,
             providers,
@@ -659,6 +680,29 @@ fn user_directory(
         }
     };
     directory.with_bootstrap_owner(coral_auth::UserIdentifier::new(kind, value))
+}
+
+/// Builds a test [`coral_administration::WorkspaceWorkflow`] with an inert
+/// `SearchIndex` for authorization-server tests started outside `Engine`
+/// composition.
+#[cfg(test)]
+pub(crate) fn test_workspace_workflow(
+    database: &Arc<coral_db::Database>,
+) -> coral_administration::WorkspaceWorkflow {
+    let workspaces = coral_workspace::WorkspaceModule::new(database.clone());
+    let providers = coral_provider::ProviderModule::new(
+        crate::auth::test_config::loopback_policy(),
+        database.clone(),
+        workspaces.clone(),
+        coral_catalog::BuiltinCatalog::running().expect("the built-in catalog prepares"),
+        coral_catalog::SchemaGraphCache::with_default_budget(),
+    );
+    coral_administration::WorkspaceWorkflow::new(
+        database.clone(),
+        workspaces,
+        providers,
+        coral_search::SearchIndex::inert(database.clone()),
+    )
 }
 
 /// Handler state for the route tests in this module's children.
@@ -796,16 +840,18 @@ mod test_state {
             database.database(),
             loopback_policy(),
             mode,
-            Some(coral_provider::ProviderModule::new(
-                loopback_policy(),
-                database.database(),
-                coral_workspace::WorkspaceModule::new(database.database()),
-                coral_catalog::BuiltinCatalog::running().expect("the built-in catalog prepares"),
-                coral_catalog::SchemaGraphCache::with_default_budget(),
-            )),
+            super::test_workspace_workflow(&database.database()),
             Arc::new(coral_db::SystemClock),
         )
         .expect("authorization server state")
+    }
+
+    pub(super) fn login_workflow(database: &TestDatabase) -> coral_administration::LoginWorkflow {
+        coral_administration::LoginWorkflow::new(
+            database.database(),
+            super::UserDirectory::new(database.database()),
+            super::test_workspace_workflow(&database.database()),
+        )
     }
 
     /// Extracts the sealed `ticket` hidden input from an approval or picker page.
@@ -1079,7 +1125,9 @@ mod tests {
             prepared.database,
             prepared.outbound_policy,
             sign_in_mode,
-            None,
+            prepared
+                .workspace_workflow
+                .expect("test server attaches workflow"),
             prepared.clock,
         )
         .expect("authorization server state");
@@ -1278,8 +1326,8 @@ mod tests {
             .await
             .expect("start");
 
-        let directory = coral_auth::UserDirectory::new(fixture.database());
-        let user_id = provisioned_user(&directory, "jwks-subject").await;
+        let user_id =
+            provisioned_user(&super::test_state::login_workflow(&fixture), "jwks-subject").await;
         AuthorizationCodes::new(fixture.database())
             .issue(
                 "jwks-code",

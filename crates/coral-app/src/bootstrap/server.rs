@@ -472,8 +472,8 @@ impl PreparedServerBuilder {
             usage,
         })
         .await?;
-        let authorization_server =
-            authorization_server.map(|server| Box::new(server.with_providers(engine.providers())));
+        let authorization_server = authorization_server
+            .map(|server| Box::new(server.with_workspace_workflow(engine.workspace_workflow())));
         Ok(Composition {
             engine,
             private_listeners: PrivateListeners {
