@@ -20,6 +20,7 @@
 //!   [`PrincipalAuthentication::local`] serves auth-disabled deployments with the
 //!   same interface: a missing credential is the implicit local Owner, except where
 //!   the credential must pick the Workspace, and any credential must be an Agent's.
+//! - [`sign_in_credentials`] holds the password hash that Built-in Sign-in checks.
 //!
 //! # Invariants
 //!
@@ -45,6 +46,7 @@ pub mod oauth_clients;
 pub use audience::PrivateAudience;
 mod repository;
 mod session;
+pub mod sign_in_credentials;
 mod user_identifiers;
 pub mod user_tokens;
 

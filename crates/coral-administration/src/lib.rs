@@ -217,6 +217,10 @@ impl AccessLifecycleModule {
         }
         coral_auth::user_tokens::retire_for_access_removal_in_transaction(tx, context, &prepared)
             .await?;
+        coral_auth::sign_in_credentials::delete_for_access_removal_in_transaction(
+            tx, context, &prepared,
+        )
+        .await?;
         self.workspaces
             .apply_access_removal_in_transaction(tx, context, prepared)
             .await?;
@@ -242,7 +246,7 @@ pub enum Error {
     /// Removing the exact rules of the removed Private Tools failed.
     #[error(transparent)]
     Policy(#[from] coral_policy::Error),
-    /// Refresh Grant retirement failed.
+    /// Refresh Grant retirement or Sign-in Credential deletion failed.
     #[error(transparent)]
     Auth(#[from] coral_auth::Error),
     /// Deployment config defines no Secret Store with this name.
@@ -253,6 +257,8 @@ pub enum Error {
 mod organization_rejoin_tests;
 #[cfg(test)]
 mod refresh_grant_tests;
+#[cfg(test)]
+mod sign_in_credential_tests;
 #[cfg(test)]
 mod tests;
 
