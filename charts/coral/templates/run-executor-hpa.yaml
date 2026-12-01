@@ -1,0 +1,29 @@
+{{- with .Values.runExecutors.autoscaling }}
+{{- if .enabled }}
+{{- if gt (int .minReplicas) (int .maxReplicas) }}
+{{- fail "runExecutors.autoscaling.minReplicas must not be above maxReplicas" }}
+{{- end }}
+{{- $fullname := include "coral.fullname" $ -}}
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: {{ $fullname }}-run-executor
+  labels:
+    {{- include "coral.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: run-executor
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: {{ $fullname }}-run-executor
+  minReplicas: {{ .minReplicas }}
+  maxReplicas: {{ .maxReplicas }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: {{ .targetCPUUtilizationPercentage }}
+{{- end }}
+{{- end }}

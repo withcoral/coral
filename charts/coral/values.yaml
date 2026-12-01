@@ -269,11 +269,19 @@ web:
 # Run Executors run programs in their own pods, from the coral image. Their
 # pods are always locked down, and no value loosens them.
 runExecutors:
+  # Ignored while autoscaling is on.
   replicas: 2
+  # Scales the pods on their CPU use. Off by default.
+  autoscaling:
+    enabled: false
+    minReplicas: 2
+    maxReplicas: 8
+    targetCPUUtilizationPercentage: 70
   # The most Runs one Run Executor holds at once.
   maxRunsHeld: 8
-  # Time a stopping Run Executor has to finish the Runs it holds.
-  terminationGracePeriodSeconds: 300
+  # Time a stopping Run Executor has to finish the Runs it holds. The default
+  # covers the longest Run, 15 minutes, with a minute to spare.
+  terminationGracePeriodSeconds: 960
   # More env vars, as {name, value} only: a Run Executor reads no Secret but
   # its token's, and has no volumes. Don't put a secret in a value. There is
   # no annotation hook, since an annotation can make a webhook inject a secret

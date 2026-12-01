@@ -40,6 +40,19 @@ tests:
           path: metadata.name
           value: prod-web
 
+  # An autoscaled component can shrink to minReplicas, whatever replicas says.
+  - it: counts an autoscaled component's minReplicas
+    set:
+      runExecutors.replicas: 2
+      runExecutors.autoscaling.enabled: true
+      runExecutors.autoscaling.minReplicas: 1
+    asserts:
+      - hasDocuments:
+          count: 2
+      - notEqual:
+          path: metadata.name
+          value: prod-run-executor
+
   - it: has none when turned off
     set:
       podDisruptionBudget.enabled: false

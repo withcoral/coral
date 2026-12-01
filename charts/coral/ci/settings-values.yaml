@@ -1,5 +1,5 @@
-# Every hook and both CA bundles on, and Usage Reports off. CI renders and
-# validates the chart with it.
+# Every hook and both CA bundles on, Run Executor autoscaling on, and Usage
+# Reports off. CI renders and validates the chart with it.
 host: coral.example.com
 config:
   auth:
@@ -61,6 +61,11 @@ web:
     - name: scratch
       mountPath: /scratch
 runExecutors:
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 6
+    targetCPUUtilizationPercentage: 70
   extraEnv:
     - name: TZ
       value: UTC

@@ -47,6 +47,17 @@ Coral does not start when `config.toml` holds an unknown key, or a value that a 
 | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- | ------- |
 | `public_url` | Public URL of the Coral UI (`coral-web`). Must be https or loopback http. May include a port. Must not include a path. Set `CORAL_WEB_PUBLIC_URL` on the UI to the same origin. | Yes. Without `[auth]`, you can set the `CORAL_LOCAL_WEB_URL` environment variable instead. Coral does not start when you set both. | N/A     |
 
+### `[listeners.run_executor]`
+
+Run executors that you start with [`coral run-executor`](#run-executors) connect here. Coral serves this listener over plaintext HTTP/2, so keep it on a private network.
+
+| Key         | Description                                                                                                                                                                   | Required                            | Default       |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------- | ------------- |
+| `bind`      | Bind address and port for run executors.                                                                                                                                      | No                                  | `127.0.0.1:0` |
+| `token_env` | Name of the environment variable that holds the token that run executors present. Each token must have at least 32 characters. To rotate the token, give a list of two names. | Yes, when `bind` is not on loopback | N/A           |
+
+During a rotation, Coral accepts a token from either variable. For example, `token_env = ["CORAL_RUN_EXECUTOR_TOKEN", "CORAL_RUN_EXECUTOR_PREVIOUS_TOKEN"]`.
+
 ### `[credentials]`
 
 | Key                     | Description                                                                                                                                | Required                                                                                    | Default |
@@ -98,16 +109,19 @@ The setting applies when Coral sets up a new OAuth client. It does not change a 
 
 Write byte sizes as plain numbers. For example, write `134217728` for 128MiB.
 
-The two heap keys apply only to the run executors that Coral starts itself. A run executor that you start with `coral run-executor` takes `--execution-heap-bytes` and `--compiler-heap-bytes` instead.
+The two heap keys and `run_executor_max_runs_held` apply only to the run executors that Coral starts itself. A run executor that you start with `coral run-executor` takes its own [flags](#run-executors) instead.
 
-| Key                        | Description                                                                                                                                                    | Required | Default              |
-| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | -------------------- |
-| `execution_heap_bytes`     | Heap bytes that one run's program may use. A run over it fails. Must be at least 8MiB.                                                                         | No       | 128MiB               |
-| `compiler_heap_bytes`      | Maximum heap bytes allowed for a single TypeScript compilation job. Must be at least 8MiB.                                                                     | No       | 512MiB               |
-| `execution_cpu_seconds`    | CPU seconds that one run's program may use. A run gets the lower of this and its time limit. Must be greater than 0. On Windows, Coral does not start with it. | No       | Unset (no CPU limit) |
-| `fan_out_limit`            | Provider calls that one run may have in flight at once. Further calls wait for an earlier one to end. Must be greater than 0.                                  | No       | `32`                 |
-| `applied_output_cap_bytes` | Program output that a run may hold before Coral records it. Programs wait above it. Must be at least 2MiB.                                                     | No       | 8MiB                 |
-| `shutdown_drain_seconds`   | Seconds that a stopping Coral process lets its active runs finish before it interrupts them. `0` interrupts at once.                                           | No       | `30`                 |
+| Key                          | Description                                                                                                                                                    | Required | Default              |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | -------------------- |
+| `execution_heap_bytes`       | Heap bytes that one run's program may use. A run over it fails. Must be at least 8MiB.                                                                         | No       | 128MiB               |
+| `compiler_heap_bytes`        | Maximum heap bytes allowed for a single TypeScript compilation job. Must be at least 8MiB.                                                                     | No       | 512MiB               |
+| `execution_cpu_seconds`      | CPU seconds that one run's program may use. A run gets the lower of this and its time limit. Must be greater than 0. On Windows, Coral does not start with it. | No       | Unset (no CPU limit) |
+| `fan_out_limit`              | Provider calls that one run may have in flight at once. Further calls wait for an earlier one to end. Must be greater than 0.                                  | No       | `32`                 |
+| `applied_output_cap_bytes`   | Program output that a run may hold before Coral records it. Programs wait above it. Must be at least 2MiB.                                                     | No       | 8MiB                 |
+| `shutdown_drain_seconds`     | Seconds that a stopping Coral process lets its active runs finish before it interrupts them. `0` interrupts at once.                                           | No       | `30`                 |
+| `local_run_executors`        | Starts run executors as child processes of Coral. Set `false` when you start them yourself. Then `[listeners.run_executor]` must set `token_env`.              | No       | `true`               |
+| `local_run_executor_limit`   | The most run executors that Coral starts at once. Further work waits. Must be at least 1.                                                                      | No       | `4`                  |
+| `run_executor_max_runs_held` | The most runs that each run executor that Coral starts can hold at once. Must be at least 1.                                                                   | No       | `128`                |
 
 ### `[search]`
 
@@ -634,6 +648,29 @@ The `ghcr.io/withcoral/coral` image prepares `config.toml` before it starts Cora
 - **Without `CORAL_CONFIG`.** The image keeps an existing `config.toml`. On a first start with an empty volume, it writes a starter file with user auth disabled. The starter binds gRPC to `127.0.0.1:14555`, MCP to `127.0.0.1:14556` and auth to `127.0.0.1:8779`, and sets the web UI to `http://127.0.0.1:3000`. To change a setting, edit the file and restart the container.
 
 The image's Docker health check asks Coral's gRPC listener whether Coral is ready. It uses `127.0.0.1:14555` by default. If `[listeners.grpc]` binds another port, set `CORAL_HEALTHCHECK_ADDR` to a `host:port` that reaches it. Otherwise Docker never marks the container healthy. Kubernetes ignores this health check and uses the probes in your manifest.
+
+## Run executors
+
+Run executors run programs. By default, Coral starts its own. To run them apart from Coral, for example in their own containers, set `local_run_executors = false` under [`[runtime]`](#runtime). Then start each run executor with `coral run-executor`. It connects to Coral's [`[listeners.run_executor]`](#listenersrun_executor).
+
+Each flag also reads an environment variable. A run executor does not start when a value is not valid.
+
+| Flag                     | Environment variable                      | Description                                                                                                          | Default   |
+| ------------------------ | ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------- | --------- |
+| `--coral-address`        | `CORAL_RUN_EXECUTOR_CORAL_ADDRESS`        | Address of Coral's run executor listener, such as `http://coral:14557`. Required.                                    | N/A       |
+| None                     | `CORAL_RUN_EXECUTOR_TOKEN`                | The token, one of those that `token_env` names. Required. No flag carries it, so it does not show in a process list. | N/A       |
+| `--max-runs-held`        | `CORAL_RUN_EXECUTOR_MAX_RUNS_HELD`        | The most runs it holds at once. Must be at least 1.                                                                  | `128`     |
+| `--execution-heap-bytes` | `CORAL_RUN_EXECUTOR_EXECUTION_HEAP_BYTES` | Heap bytes that one run's program may use. Must be at least 8MiB.                                                    | 128MiB    |
+| `--compiler-heap-bytes`  | `CORAL_RUN_EXECUTOR_COMPILER_HEAP_BYTES`  | Heap bytes for one TypeScript compilation job. Must be at least 8MiB.                                                | 512MiB    |
+| `--health-listen`        | `CORAL_RUN_EXECUTOR_HEALTH_LISTEN`        | `host:port` for the gRPC health service. Its `coral.readiness` service reports when the run executor is ready.       | No health |
+
+Give a run executor at least this much memory:
+
+```text
+max runs held × (execution heap + 64 MiB) + compiler heap + 64 MiB + 512 MiB
+```
+
+V8 adds 64 MiB to each heap when Coral stops it. The last 512 MiB is for the process. For a worked example, see [Run Executor memory](/getting-started/self-host/kubernetes#run-executor-memory).
 
 ## Web interface
 
