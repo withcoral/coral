@@ -322,6 +322,17 @@ struct Modules {
     local_run_executors: Option<coral_run_executor::LocalRunExecutors>,
 }
 
+impl Modules {
+    fn workspace_workflow(&self) -> coral_administration::WorkspaceWorkflow {
+        coral_administration::WorkspaceWorkflow::new(
+            self.database.clone(),
+            self.workspaces.clone(),
+            self.providers.clone(),
+            self.search_index.clone(),
+        )
+    }
+}
+
 /// An `Engine` whose modules are built and whose boot writes and first Run
 /// sweep are done, with nothing running beside them yet.
 ///
@@ -345,10 +356,10 @@ pub(crate) struct BootedEngine {
 }
 
 impl BootedEngine {
-    /// The Provider module, which the authorization server reads sign-in
-    /// Providers from.
-    pub(crate) fn providers(&self) -> coral_provider::ProviderModule {
-        self.modules.providers.clone()
+    /// The Workspace workflow, which login provisioning creates the bootstrap
+    /// Organization Owner's initial `General` Workspace through.
+    pub(crate) fn workspace_workflow(&self) -> coral_administration::WorkspaceWorkflow {
+        self.modules.workspace_workflow()
     }
 
     /// Starts the periodic passes, the search reconcile task and the search
@@ -623,12 +634,7 @@ impl Engine {
                 workspaces.clone(),
             ),
             provider_workflow: self.modules.provider_workflow.clone(),
-            workspace_workflow: coral_administration::WorkspaceWorkflow::new(
-                database.clone(),
-                workspaces.clone(),
-                self.modules.providers.clone(),
-                self.modules.search_index.clone(),
-            ),
+            workspace_workflow: self.modules.workspace_workflow(),
             workspaces: workspaces.clone(),
             providers: self.modules.providers.clone(),
             accounts: Some(self.modules.accounts.clone()),

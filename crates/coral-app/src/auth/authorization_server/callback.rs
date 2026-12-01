@@ -11,8 +11,9 @@ use zeroize::Zeroizing;
 use super::super::sealed_handshake::SignInSession;
 use super::response::{TrustedRedirect, body_too_large, direct_error, direct_refusal, see_other};
 use super::{AuthorizationServerHttpState, sign_in_cookie};
+use coral_administration::LoginWorkflow;
 use coral_auth::authorization_codes::{AuthorizationGrant, CodeIssue};
-use coral_auth::{LoginProvisioning, UserDirectory, VerifiedLogin};
+use coral_auth::{LoginProvisioning, VerifiedLogin};
 use coral_db::UnixNanos;
 use coral_sign_in::{ModeRequest, Named, PersonIdentifier, ProvenPerson, SignInValue};
 use coral_telemetry::safe;
@@ -121,7 +122,7 @@ async fn complete(
     // Read after the mode's last answer, `now` dates everything the sign-in
     // decides from here: the login, the Workspace choice and the code.
     let now = state.clock.now();
-    let user_id = match provision(&state.user_directory, &person, now).await {
+    let user_id = match provision(&state.login_workflow, &person, now).await {
         Ok(user_id) => user_id,
         Err(outcome) => return outcome.into_error(&trusted),
     };
@@ -225,7 +226,7 @@ impl ProvisioningFailure {
 /// and Coral never authenticates on an upstream identifier. A login that cannot
 /// be recorded issues no code. The login is recorded at `now`.
 async fn provision(
-    user_directory: &UserDirectory,
+    login_workflow: &LoginWorkflow,
     person: &ProvenPerson,
     now: UnixNanos,
 ) -> Result<UserId, ProvisioningFailure> {
@@ -247,7 +248,7 @@ async fn provision(
         Some(observed_at) => login.with_profile_observed_at(observed_at),
         None => login,
     };
-    let provisioning = user_directory.provision_login(login).await;
+    let provisioning = login_workflow.provision_login(login).await;
     match provisioning {
         Ok(LoginProvisioning::Provisioned(user_id)) => Ok(user_id),
         Ok(LoginProvisioning::Disabled) => Err(ProvisioningFailure::Disabled),
@@ -272,14 +273,21 @@ async fn provision(
 /// `error.type`. A database failure keeps the database's own code, so an
 /// outage does not read as a corrupt directory row. The error's text can
 /// quote stored data and is never read.
-const fn provisioning_error_code(error: &coral_auth::Error) -> &'static str {
+fn provisioning_error_code(error: &coral_administration::Error) -> &'static str {
+    if let Some(error) = error.database_error() {
+        return error.code();
+    }
     match error {
-        coral_auth::Error::CorruptData { .. } => "corrupt_data",
-        coral_auth::Error::Database(error) => error.code(),
-        coral_auth::Error::Organization(error) => match error.database_error() {
-            Some(error) => error.code(),
-            None => "organization",
-        },
+        coral_administration::Error::Database(error) => error.code(),
+        coral_administration::Error::Workspace(_) => "workspace",
+        coral_administration::Error::Provider(error) => error.code(),
+        coral_administration::Error::Auth(coral_auth::Error::CorruptData(_)) => "corrupt_data",
+        coral_administration::Error::Auth(
+            coral_auth::Error::Database(_) | coral_auth::Error::Organization(_),
+        ) => "organization",
+        coral_administration::Error::Tools(_) => "tools",
+        coral_administration::Error::Policy(_) => "policy",
+        coral_administration::Error::UndefinedSecretStore => "undefined_secret_store",
     }
 }
 
@@ -315,6 +323,7 @@ mod tests {
     };
     use crate::auth::sealed_handshake::ClientRequest;
     use crate::auth::test_config::{PROVIDER_SECRET, resolved_settings};
+    use coral_auth::UserDirectory;
     use coral_auth::authorization_codes::{
         AUTHORIZATION_CODE_TTL, AuthorizationCodes, CodeRedemption,
     };
@@ -982,7 +991,7 @@ mod tests {
         let unmigrated = unmigrated_database().await;
         let fixture = database().await;
         let mut app = state(&fixture, &server.uri());
-        app.user_directory = UserDirectory::new(unmigrated.database());
+        app.login_workflow = super::super::test_state::login_workflow(&unmigrated);
 
         let (response, captured) =
             callback_with_logs(app, &[("state", OIDC_STATE), ("code", PROVIDER_CODE)]).await;
@@ -1002,20 +1011,40 @@ mod tests {
     fn a_login_that_cannot_be_recorded_is_logged_by_its_kind() {
         for (error, code) in [
             (
-                coral_auth::Error::CorruptData("row text".into()),
+                coral_administration::Error::Auth(coral_auth::Error::CorruptData(
+                    "row text".into(),
+                )),
                 "corrupt_data",
             ),
             (
-                coral_auth::Error::Database(coral_db::Error::WriterBusy),
+                coral_administration::Error::Auth(coral_auth::Error::Database(
+                    coral_db::Error::WriterBusy,
+                )),
                 "writer_busy",
             ),
             (
-                coral_auth::Error::Organization(coral_db::Error::WriterBusy.into()),
+                coral_administration::Error::Auth(coral_auth::Error::Organization(
+                    coral_db::Error::WriterBusy.into(),
+                )),
                 "writer_busy",
             ),
             (
-                coral_auth::Error::Organization(coral_workspace::Error::WorkspaceNotFound),
+                coral_administration::Error::Auth(coral_auth::Error::Organization(
+                    coral_workspace::Error::WorkspaceNotFound,
+                )),
                 "organization",
+            ),
+            (
+                coral_administration::Error::Database(coral_db::Error::WriterBusy),
+                "writer_busy",
+            ),
+            (
+                coral_administration::Error::Workspace(coral_db::Error::WriterBusy.into()),
+                "writer_busy",
+            ),
+            (
+                coral_administration::Error::Provider(coral_db::Error::WriterBusy.into()),
+                "writer_busy",
             ),
         ] {
             assert_eq!(provisioning_error_code(&error), code);

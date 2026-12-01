@@ -1309,7 +1309,7 @@ impl SessionAuthSettings {
     /// # Errors
     ///
     /// Returns [`AppError`] when the server cannot be built from these settings.
-    pub fn into_authorization_server(
+    pub(super) fn into_authorization_server(
         self,
         policy: coral_outbound::DestinationPolicy,
         database: std::sync::Arc<coral_db::Database>,
@@ -1622,6 +1622,7 @@ pub(super) mod tests {
                 std::sync::Arc::new(coral_db::SystemClock),
             )
             .expect("authorization server")
+            .with_workspace_workflow(crate::auth::test_workspace_workflow(&fixture.database()))
             .start()
             .await
             .expect("start authorization server");

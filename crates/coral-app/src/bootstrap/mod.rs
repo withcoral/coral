@@ -31,6 +31,7 @@ pub(crate) use env::env_var_name;
 #[cfg(test)]
 pub(crate) use server_config::tests::{auth_settings, auth_settings_with, telemetry};
 
+#[cfg(test)]
 pub(crate) fn env_var(name: &str) -> Result<Option<String>, std::env::VarError> {
     env::AppEnvironment::env_var(name)
 }

@@ -20,6 +20,12 @@
 //! joins that transaction and returns each one's search change, which the
 //! workflow hands on after the commit.
 //!
+//! [`LoginWorkflow`] owns the transaction that provisions a verified sign-in
+//! through [`coral_auth::UserDirectory`] and, when the sign-in provisions or
+//! matches the configured bootstrap Organization Owner while the Organization
+//! has zero Workspaces, creates the initial `General` Workspace through
+//! [`WorkspaceWorkflow`] in the same transaction.
+//!
 //! [`SharedToolWorkflow`] publishes and removes Shared Tools. Tools owns a
 //! publish's transaction. The workflow types a publish from the Tools its
 //! publishing Owner can discover, owns the transaction that removes a Shared
@@ -60,6 +66,7 @@
 //! performs network revocation. For access removal, current authority at the
 //! commit is sufficient to block later dispatch at the Policy Enforcement Point;
 //! no post-commit cleanup is required.
+mod logins;
 mod private_tools;
 mod providers;
 mod secret_stores;
@@ -68,6 +75,7 @@ mod sub_agent_model;
 mod tool_rules;
 mod workspaces;
 
+pub use logins::LoginWorkflow;
 pub use private_tools::PrivateToolWorkflow;
 pub use providers::ProviderWorkflow;
 pub use secret_stores::{
@@ -248,6 +256,52 @@ pub enum Error {
     /// Deployment config defines no Secret Store with this name.
     #[error("deployment config defines no such Secret Store")]
     UndefinedSecretStore,
+}
+
+impl Error {
+    /// Returns the underlying database error when persistence failed.
+    #[must_use]
+    pub fn database_error(&self) -> Option<&coral_db::Error> {
+        match self {
+            Self::Database(error) => Some(error),
+            Self::Workspace(error) => error.database_error(),
+            Self::Provider(error) => error.database_error(),
+            Self::Tools(error) => error.database_error(),
+            Self::Policy(error) => error.database_error(),
+            Self::Auth(error) => error.database_error(),
+            Self::UndefinedSecretStore => None,
+        }
+    }
+
+    /// Consumes the failure and returns the underlying database error.
+    ///
+    /// # Errors
+    ///
+    /// Returns `self` when no database error is behind it.
+    pub fn into_database_error(self) -> Result<coral_db::Error, Self> {
+        match self {
+            Self::Database(error) => Ok(error),
+            Self::Workspace(error) => error.into_database_error().map_err(Self::Workspace),
+            Self::Provider(error) => error.into_database_error().map_err(Self::Provider),
+            Self::Tools(error) => error.into_database_error().map_err(Self::Tools),
+            Self::Policy(error) => error.into_database_error().map_err(Self::Policy),
+            Self::Auth(error) => error.into_database_error().map_err(Self::Auth),
+            Self::UndefinedSecretStore => Err(Self::UndefinedSecretStore),
+        }
+    }
+
+    /// Returns the Workspace refusal wrapped by this failure, if any.
+    #[must_use]
+    pub fn workspace_refusal(&self) -> Option<coral_workspace::AuthorityRefusal> {
+        match self {
+            Self::Workspace(error) => error.refusal(),
+            Self::Provider(error) => error.workspace_refusal(),
+            Self::Tools(error) => error.workspace_refusal(),
+            Self::Policy(error) => error.workspace_refusal(),
+            Self::Auth(error) => error.workspace_refusal(),
+            Self::Database(_) | Self::UndefinedSecretStore => None,
+        }
+    }
 }
 #[cfg(test)]
 mod organization_rejoin_tests;
