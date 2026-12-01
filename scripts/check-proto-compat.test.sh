@@ -27,8 +27,12 @@ for module in "$grpc" "$link"; do
 done
 git -C "$repo" init --quiet
 git -C "$repo" add .
-git -C "$repo" -c user.name=test -c user.email=test@example.invalid \
-  -c commit.gpgsign=false -c core.hooksPath=/dev/null commit --quiet -m release
+# commit MESSAGE: commits the throwaway repository's index.
+commit() {
+  git -C "$repo" -c user.name=test -c user.email=test@example.invalid \
+    -c commit.gpgsign=false -c core.hooksPath=/dev/null commit --quiet -m "$1"
+}
+commit release
 git -C "$repo" tag v9.9.9
 
 failures=0
@@ -87,8 +91,7 @@ edit "$link_proto" 's/^  uint32 free = 1;\n//m'
 expect 'a link field removed without its number reserved' "$link"
 
 in_repo git rm --quiet -r "$link"
-in_repo git -c user.name=test -c user.email=test@example.invalid \
-  -c commit.gpgsign=false -c core.hooksPath=/dev/null commit --quiet -m 'no link'
+commit 'no link'
 in_repo git tag -f v9.9.9 >/dev/null
 in_repo git checkout --quiet HEAD~1 -- "$link"
 expect 'a module the release lacks' ''

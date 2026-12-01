@@ -327,8 +327,6 @@ Executors roll apart from Coral.
   a Run. An operator runs no Run Executor older than v1.9.0 beside a later Coral.
 - `scripts/check-protocol-level.sh`, in `make rust-checks`, compares the messages, as Buf builds them, and the
   globals' allow-list with the newest release's, and fails unless a change raised the level by exactly one.
-  `scripts/check-proto-compat.sh` holds the link to the wire rules of
-  [ADR 0046](0046-each-protobuf-api-works-with-the-previous-release-in-both-directions.md).
 
 ## The seams
 
