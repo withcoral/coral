@@ -51,6 +51,13 @@
   `PROTOCOL_LEVEL` by one over the last release, and takes the steps that the
   Versions section of ADR 0027 gives a message, a field or a global.
   `scripts/check-protocol-level.sh` checks the level.
+- Each protobuf API works with a peer one release back, in both directions,
+  because the chart rolls Coral Instances, Reef and Run Executors in no order
+  ([ADR 0046](docs/adr/0046-each-protobuf-api-works-with-the-previous-release-in-both-directions.md)).
+  A method or field that Reef or a Coral Instance relies on ships one release
+  before it relies on it, unless the side that relies on it works without it.
+  `scripts/check-proto-compat.sh` checks the wire and keeps every method and
+  service; it cannot see what a peer relies on.
 - Read process environment only at process bootstrap. Pass explicit values to
   domain code. The `env` Secret Store is the one exception: bootstrap hands it
   a reader, and it reads only under its guarded prefix (ADR 0036).
@@ -73,6 +80,10 @@
   metric catalog, and export filtering in `coral-telemetry`. Domain modules own
   signal timing and record metrics through `coral_telemetry::metric`.
   Application bootstrap owns exporter configuration.
+- A Run Executor opens no span: Coral opens every span of a Run and of a
+  compile. A number that only a Run Executor knows is a metric that the Run
+  Executor records through its own exporter, not a new field on the link
+  (ADR 0027).
 - Keep generated files marked `linguist-generated` in `.gitattributes`.
 - A build that Coral publishes sets `RUSTY_V8_ARCHIVE_SHA256` to its target's
   digest in `[workspace.metadata.v8-archive]` in `Cargo.toml`, so the v8
@@ -336,11 +347,14 @@ has the reasons.
 - Wax (`apps/reef/app/wax`) owns reusable visual behavior and styling. Extend
   its primitives when a UI needs a missing capability; app-specific modules
   compose Wax and own layout, not a parallel set of controls or theme values.
+- `apps/reef/app/wax` stands alone, so that another app can use a copy of that
+  one folder. A Wax file imports a package or another Wax file. Put a helper or
+  an asset that Wax needs in that folder.
 - When a table row opens a page, pass the path to `Table.Row`'s `to` so a
   click anywhere in the row opens it, and link its name with `Table.RowLink`.
   Do not make only the name a link, or style the name as a link.
   Use `Table.useRowCursor` so ↑, ↓ and Enter reach the rows.
-- Match a filter field's text with `filterQuery` (`apps/reef/app/utils/filter-query.ts`),
+- Match a filter field's text with `filterQuery` (`apps/reef/app/wax/utils/filter-query.ts`),
   not `includes`, so every filter trims the query and ignores case the same
   way. To bold the matches, use Wax's `HighlightedMatches`.
 - Do not show status or meaning with color alone. Pair color with a distinct
@@ -475,6 +489,7 @@ required gates below after the change stabilizes, then report what ran:
 | Postgres-backed behavior | `make postgres-tests`                                                                                                                                                                        |
 | Reef                     | `npm run check --prefix apps/reef`, `npm run typecheck --prefix apps/reef`, `npm test --prefix apps/reef`, `npm run build --prefix apps/reef`, then `npm run test:server --prefix apps/reef` |
 | Desktop                  | `npm run check --prefix apps/desktop`, `npm test --prefix apps/desktop`, then the Reel `desktop` suite: `npm run test:e2e --prefix apps/reef -- --suite desktop`                             |
+| Helm chart               | `make chart-checks`, then `npm run test:e2e --prefix apps/reef -- --suite helm-install`                                                                                                      |
 | Runtime or Reef image    | `make docker-test`                                                                                                                                                                           |
 
 ### E2E scope and cadence

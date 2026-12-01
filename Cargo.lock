@@ -118,6 +118,45 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d3fb67a6e08acf24fdeccbac2cb6ac4305825bd1f117462e0e6f2f193345ad56"
 
 [[package]]
+name = "asn1-rs"
+version = "0.7.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b7f43a50ac4fdca5df8e885c21b835997f0a1cdee65494a6847694a98652d9d8"
+dependencies = [
+ "asn1-rs-derive",
+ "asn1-rs-impl",
+ "displaydoc",
+ "nom",
+ "num-traits",
+ "rusticata-macros",
+ "thiserror",
+ "time",
+]
+
+[[package]]
+name = "asn1-rs-derive"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3109e49b1e4909e9db6515a30c633684d68cdeaa252f215214cb4fa1a5bfee2c"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+ "synstructure 0.13.2",
+]
+
+[[package]]
+name = "asn1-rs-impl"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7b18050c2cd6fe86c3a76584ef5e0baf286d038cda203eb6223df2cc413565f7"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "assert-json-diff"
 version = "2.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -702,7 +741,7 @@ version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "08807e080ed7f9d5433fa9b275196cfc35414f66a0c79d864dc51a0d825231a3"
 dependencies = [
- "bit-vec",
+ "bit-vec 0.8.0",
 ]
 
 [[package]]
@@ -710,6 +749,15 @@ name = "bit-vec"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5e764a1d40d510daf35e07be9eb06e75770908c27d411ee6c92109c9840eaaf7"
+
+[[package]]
+name = "bit-vec"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b71798fca2c1fe1086445a7258a4bc81e6e49dcd24c8d0dd9a1e57395b603f51"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "bitflags"
@@ -1018,7 +1066,7 @@ checksum = "a6ef517f0926dd24a1582492c791b6a4818a4d94e789a334894aa15b0d12f55c"
 
 [[package]]
 name = "coral"
-version = "1.10.0"
+version = "1.11.0"
 dependencies = [
  "anyhow",
  "assert_cmd",
@@ -1040,6 +1088,8 @@ dependencies = [
  "coral-v8",
  "coral-workspace",
  "jsonwebtoken",
+ "opentelemetry-proto",
+ "prost",
  "reqwest",
  "rmcp",
  "serde_json",
@@ -1051,7 +1101,6 @@ dependencies = [
  "toml",
  "tonic",
  "tonic-health",
- "tracing-subscriber",
  "url",
  "uuid",
  "wiremock",
@@ -1059,7 +1108,7 @@ dependencies = [
 
 [[package]]
 name = "coral-administration"
-version = "1.10.0"
+version = "1.11.0"
 dependencies = [
  "async-trait",
  "coral-agent-model",
@@ -1089,7 +1138,7 @@ dependencies = [
 
 [[package]]
 name = "coral-agent"
-version = "1.10.0"
+version = "1.11.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1130,7 +1179,7 @@ dependencies = [
 
 [[package]]
 name = "coral-agent-model"
-version = "1.10.0"
+version = "1.11.0"
 dependencies = [
  "async-trait",
  "coral-credentials",
@@ -1150,7 +1199,7 @@ dependencies = [
 
 [[package]]
 name = "coral-app"
-version = "1.10.0"
+version = "1.11.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -1175,6 +1224,7 @@ dependencies = [
  "coral-run-executor",
  "coral-search",
  "coral-secret-store",
+ "coral-sign-in",
  "coral-task",
  "coral-telemetry",
  "coral-test-support",
@@ -1216,7 +1266,7 @@ dependencies = [
 
 [[package]]
 name = "coral-auth"
-version = "1.10.0"
+version = "1.11.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -1243,7 +1293,7 @@ dependencies = [
 
 [[package]]
 name = "coral-aws"
-version = "1.10.0"
+version = "1.11.0"
 dependencies = [
  "aws-config",
  "aws-credential-types",
@@ -1261,7 +1311,7 @@ dependencies = [
 
 [[package]]
 name = "coral-catalog"
-version = "1.10.0"
+version = "1.11.0"
 dependencies = [
  "coral-catalog",
  "coral-db",
@@ -1291,7 +1341,7 @@ dependencies = [
 
 [[package]]
 name = "coral-credentials"
-version = "1.10.0"
+version = "1.11.0"
 dependencies = [
  "base64 0.23.1",
  "ring",
@@ -1302,7 +1352,7 @@ dependencies = [
 
 [[package]]
 name = "coral-db"
-version = "1.10.0"
+version = "1.11.0"
 dependencies = [
  "coral-sqlite-vec",
  "coral-telemetry",
@@ -1319,7 +1369,7 @@ dependencies = [
 
 [[package]]
 name = "coral-edition"
-version = "1.10.0"
+version = "1.11.0"
 dependencies = [
  "chrono",
  "coral-credentials",
@@ -1327,7 +1377,7 @@ dependencies = [
 
 [[package]]
 name = "coral-ee"
-version = "1.10.0"
+version = "1.11.0"
 dependencies = [
  "coral",
  "coral-app",
@@ -1339,7 +1389,7 @@ dependencies = [
 
 [[package]]
 name = "coral-ee-license"
-version = "1.10.0"
+version = "1.11.0"
 dependencies = [
  "chrono",
  "coral-credentials",
@@ -1350,8 +1400,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "coral-ee-saml"
+version = "1.11.0"
+dependencies = [
+ "async-trait",
+ "base64 0.23.1",
+ "chrono",
+ "coral-db",
+ "coral-edition",
+ "coral-sign-in",
+ "coral-telemetry",
+ "coral-test-support",
+ "flate2",
+ "quick-xml",
+ "rcgen",
+ "roxmltree",
+ "serde",
+ "tokio",
+ "toml",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+ "x509-cert",
+]
+
+[[package]]
 name = "coral-ee-secret-stores"
-version = "1.10.0"
+version = "1.11.0"
 dependencies = [
  "async-trait",
  "coral-aws",
@@ -1373,7 +1448,7 @@ dependencies = [
 
 [[package]]
 name = "coral-embed"
-version = "1.10.0"
+version = "1.11.0"
 dependencies = [
  "ort",
  "serde",
@@ -1386,7 +1461,7 @@ dependencies = [
 
 [[package]]
 name = "coral-grpc"
-version = "1.10.0"
+version = "1.11.0"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -1431,7 +1506,7 @@ dependencies = [
 
 [[package]]
 name = "coral-identifier"
-version = "1.10.0"
+version = "1.11.0"
 dependencies = [
  "ring",
  "thiserror",
@@ -1440,7 +1515,7 @@ dependencies = [
 
 [[package]]
 name = "coral-mcp"
-version = "1.10.0"
+version = "1.11.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -1477,7 +1552,7 @@ dependencies = [
 
 [[package]]
 name = "coral-outbound"
-version = "1.10.0"
+version = "1.11.0"
 dependencies = [
  "reqwest",
  "tokio",
@@ -1489,7 +1564,7 @@ dependencies = [
 
 [[package]]
 name = "coral-policy"
-version = "1.10.0"
+version = "1.11.0"
 dependencies = [
  "coral-agent-model",
  "coral-catalog",
@@ -1510,7 +1585,7 @@ dependencies = [
 
 [[package]]
 name = "coral-provider"
-version = "1.10.0"
+version = "1.11.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -1548,7 +1623,7 @@ dependencies = [
 
 [[package]]
 name = "coral-release"
-version = "1.10.0"
+version = "1.11.0"
 dependencies = [
  "coral-outbound",
  "coral-telemetry",
@@ -1565,7 +1640,7 @@ dependencies = [
 
 [[package]]
 name = "coral-run"
-version = "1.10.0"
+version = "1.11.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -1609,7 +1684,7 @@ dependencies = [
 
 [[package]]
 name = "coral-run-executor"
-version = "1.10.0"
+version = "1.11.0"
 dependencies = [
  "coral-credentials",
  "coral-db",
@@ -1619,6 +1694,8 @@ dependencies = [
  "coral-v8",
  "coral-value",
  "hyper-util",
+ "opentelemetry",
+ "opentelemetry_sdk",
  "prost",
  "ring",
  "rustix 1.1.6",
@@ -1639,7 +1716,7 @@ dependencies = [
 
 [[package]]
 name = "coral-search"
-version = "1.10.0"
+version = "1.11.0"
 dependencies = [
  "async-trait",
  "coral-catalog",
@@ -1677,7 +1754,7 @@ dependencies = [
 
 [[package]]
 name = "coral-secret-store"
-version = "1.10.0"
+version = "1.11.0"
 dependencies = [
  "async-trait",
  "coral-aws",
@@ -1692,8 +1769,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "coral-sign-in"
+version = "1.11.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "coral-db",
+ "serde",
+ "serde_path_to_error",
+ "thiserror",
+ "tokio",
+ "toml",
+ "tracing",
+ "url",
+]
+
+[[package]]
 name = "coral-sqlite-vec"
-version = "1.10.0"
+version = "1.11.0"
 dependencies = [
  "libsqlite3-sys",
  "sqlite-vec",
@@ -1702,7 +1795,7 @@ dependencies = [
 
 [[package]]
 name = "coral-task"
-version = "1.10.0"
+version = "1.11.0"
 dependencies = [
  "coral-administration",
  "coral-catalog",
@@ -1730,7 +1823,7 @@ dependencies = [
 
 [[package]]
 name = "coral-telemetry"
-version = "1.10.0"
+version = "1.11.0"
 dependencies = [
  "axum",
  "http 1.5.0",
@@ -1749,7 +1842,7 @@ dependencies = [
 
 [[package]]
 name = "coral-test-support"
-version = "1.10.0"
+version = "1.11.0"
 dependencies = [
  "async-trait",
  "coral-credentials",
@@ -1767,7 +1860,7 @@ dependencies = [
 
 [[package]]
 name = "coral-tools"
-version = "1.10.0"
+version = "1.11.0"
 dependencies = [
  "async-trait",
  "coral-catalog",
@@ -1791,7 +1884,7 @@ dependencies = [
 
 [[package]]
 name = "coral-upstream"
-version = "1.10.0"
+version = "1.11.0"
 dependencies = [
  "base64 0.23.1",
  "coral-catalog",
@@ -1821,7 +1914,7 @@ dependencies = [
 
 [[package]]
 name = "coral-usage"
-version = "1.10.0"
+version = "1.11.0"
 dependencies = [
  "chrono",
  "coral-db",
@@ -1847,7 +1940,7 @@ dependencies = [
 
 [[package]]
 name = "coral-v8"
-version = "1.10.0"
+version = "1.11.0"
 dependencies = [
  "coral-telemetry",
  "coral-test-support",
@@ -1864,7 +1957,7 @@ dependencies = [
 
 [[package]]
 name = "coral-value"
-version = "1.10.0"
+version = "1.11.0"
 dependencies = [
  "base64 0.23.1",
  "mime",
@@ -1875,7 +1968,7 @@ dependencies = [
 
 [[package]]
 name = "coral-workspace"
-version = "1.10.0"
+version = "1.11.0"
 dependencies = [
  "base64 0.23.1",
  "coral-db",
@@ -2204,8 +2297,35 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6a996a108feb8b427a6e12fcf6af4aa83409b79d72c15337d7741368131ee004"
 dependencies = [
  "const-oid",
+ "der_derive",
+ "flagset",
  "pem-rfc7468",
  "zeroize",
+]
+
+[[package]]
+name = "der-parser"
+version = "10.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "07da5016415d5a3c4dd39b11ed26f915f52fc4e0dc197d87908bc916e51bc1a6"
+dependencies = [
+ "asn1-rs",
+ "displaydoc",
+ "nom",
+ "num-bigint 0.4.8",
+ "num-traits",
+ "rusticata-macros",
+]
+
+[[package]]
+name = "der_derive"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "59600e2c2d636fde9b65e99cc6445ac770c63d3628195ff39932b8d6d7409903"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -2515,6 +2635,12 @@ name = "fixedbitset"
 version = "0.5.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1d674e81391d1e1ab681a28d99df07927c6d4aa5b027d7da16ba32d1d21ecd99"
+
+[[package]]
+name = "flagset"
+version = "0.4.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b7ac824320a75a52197e8f2d787f6a38b6718bb6897a35142d749af3c0e8f4fe"
 
 [[package]]
 name = "flate2"
@@ -3883,6 +4009,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "oid-registry"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "12f40cff3dde1b6087cc5d5f5d4d65712f34016a03ed60e9c08dcc392736b5b7"
+dependencies = [
+ "asn1-rs",
+]
+
+[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4303,6 +4438,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2ee67f1008b1ba2321834326597b8e186293b049a023cdef258527550b9935b4"
 
 [[package]]
+name = "pem"
+version = "4.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d354a98a3d1251555de99e8fdd8afda05573c31b82f59063a7b0a29b5527f120"
+dependencies = [
+ "base64 0.23.1",
+ "serde_core",
+]
+
+[[package]]
 name = "pem-rfc7468"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4610,6 +4755,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "quick-xml"
+version = "0.42.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "41b1177fdf999d2321d3fb46ff47159d9c1fb9ad66a4879f8c50a0b504615e9b"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
 name = "quinn"
 version = "0.11.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4813,6 +4967,20 @@ checksum = "22e18b0f0062d30d4230b2e85ff77fdfe4326feb054b9783a3460d8435c8ab91"
 dependencies = [
  "crossbeam-deque",
  "crossbeam-utils",
+]
+
+[[package]]
+name = "rcgen"
+version = "0.14.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8774e05a7d0de114588e6a28fe7e71694b82614ed569d86d8b389dfbc98b8ad8"
+dependencies = [
+ "aws-lc-rs",
+ "pem",
+ "rustls-pki-types",
+ "time",
+ "x509-parser",
+ "yasna",
 ]
 
 [[package]]
@@ -5024,6 +5192,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "roxmltree"
+version = "0.21.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9da7f59328b09405b181fee1018925fad50f157afb43c0c0f5c522c256dd5907"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
 name = "rsqlite-vfs"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5078,6 +5255,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cfcb3a22ef46e85b45de6ee7e79d063319ebb6594faafcf1c225ea92ab6e9b92"
 dependencies = [
  "semver",
+]
+
+[[package]]
+name = "rusticata-macros"
+version = "4.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "faf0c4a6ece9950b9abdb62b1cfcf2a68b3b67a10ba445b3bb85be2a293d0632"
+dependencies = [
+ "nom",
 ]
 
 [[package]]
@@ -6009,6 +6195,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0bf256ce5efdfa370213c1dabab5935a12e49f2c58d15e9eac2870d3b4f27263"
 dependencies = [
  "futures-core",
+]
+
+[[package]]
+name = "synstructure"
+version = "0.13.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "728a70f3dbaf5bab7f0c4b1ac8d7ae5ea60a4b5549c8a5914361c99147a709d2"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -7333,6 +7530,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "x509-cert"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e9f58ad685a2945c7c063f5d69b5c27105d75bb85c740380d8fc64e79a098417"
+dependencies = [
+ "const-oid",
+ "der",
+ "spki",
+]
+
+[[package]]
+name = "x509-parser"
+version = "0.18.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d43b0f71ce057da06bc0851b23ee24f3f86190b07203dd8f567d0b706a185202"
+dependencies = [
+ "asn1-rs",
+ "aws-lc-rs",
+ "data-encoding",
+ "der-parser",
+ "lazy_static",
+ "nom",
+ "oid-registry",
+ "rusticata-macros",
+ "thiserror",
+ "time",
+]
+
+[[package]]
 name = "xmlparser"
 version = "0.13.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7340,7 +7566,7 @@ checksum = "66fee0b777b0f5ac1c69bb06d361268faafa61cd4682ae064a171c16c433e9e4"
 
 [[package]]
 name = "xtask"
-version = "1.10.0"
+version = "1.11.0"
 dependencies = [
  "anyhow",
  "assert_cmd",
@@ -7364,6 +7590,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "yasna"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b5f6765e852b9b4dc8e2a76843e4d64d1cea8e79bcde0b6901aea8e7c7f08282"
+dependencies = [
+ "bit-vec 0.9.1",
+ "time",
+]
+
+[[package]]
 name = "yoke"
 version = "0.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7383,7 +7619,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.9",
- "synstructure",
+ "synstructure 0.14.0",
 ]
 
 [[package]]
@@ -7424,7 +7660,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.9",
- "synstructure",
+ "synstructure 0.14.0",
 ]
 
 [[package]]

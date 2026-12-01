@@ -56,6 +56,14 @@ fn analyzed(number: u64, found: usize) -> Compiled {
     }
 }
 
+/// The room a Run Executor that does not retire reports.
+pub(crate) fn room(free: u32) -> Room {
+    Room {
+        free,
+        retiring: false,
+    }
+}
+
 /// The `Compile` that carries [`call`] as `number`.
 fn compile(number: u64, time_left_ms: u32) -> Compile {
     Compile {
@@ -94,6 +102,38 @@ pub(crate) type Sent = mpsc::UnboundedReceiver<Result<PullResponse, Status>>;
 /// A dialed stream with `free` units of room, and what Coral sends on it.
 pub(crate) fn dialed_stream(streams: &PullStreams, free: u32) -> (StreamId, Sent) {
     streams.scripted("a-run-executor", free)
+}
+
+/// The number of the next `Compile` sent on a stream, within 5 s.
+pub(crate) async fn next_compile(sent: &mut Sent) -> u64 {
+    let next = timeout(Duration::from_secs(5), sent.recv()).await;
+    let Ok(Some(Ok(PullResponse {
+        message: Some(Down::Compile(compile)),
+    }))) = next
+    else {
+        panic!("a Compile within 5 s");
+    };
+    compile.number
+}
+
+/// Answers the next `Compile` sent on `stream` with the package `42`.
+pub(crate) async fn answer(streams: &PullStreams, stream: StreamId, sent: &mut Sent) {
+    let number = next_compile(sent).await;
+    streams
+        .receive(stream, up(compiled(number)))
+        .expect("the answer");
+}
+
+/// Compiles `return 42;` on `client` within `time_left`, to its JavaScript.
+pub(crate) async fn compile_42(
+    client: &dyn crate::CompilerClient,
+    time_left: Duration,
+) -> Result<String, CompileError> {
+    let builtin_tools = crate::BuiltinTools::default();
+    let program = client
+        .compile(time_left, "return 42;", &[], &builtin_tools, None)
+        .await?;
+    Ok(program.javascript().to_owned())
 }
 
 /// A dialed stream with room for no Run whose compiler is busy, as
@@ -278,12 +318,17 @@ impl Link {
         })
     }
 
-    /// Opens a Run stream on `channel` that sends nothing.
-    async fn run_stream(&self, channel: &Channel) -> Result<Streaming<RunResponse>, Status> {
+    /// Opens a Run stream on `channel` with the `authorization` header that
+    /// sends nothing.
+    async fn run_stream(
+        &self,
+        channel: &Channel,
+        authorization: &str,
+    ) -> Result<Streaming<RunResponse>, Status> {
         let mut request = Request::new(tokio_stream::iter(Vec::<RunRequest>::new()));
         request
             .metadata_mut()
-            .insert("authorization", bearer(TOKEN).parse().unwrap());
+            .insert("authorization", authorization.parse().unwrap());
         let mut client =
             crate::wire::v1::link_service_client::LinkServiceClient::new(channel.clone());
         Ok(client.run(request).await?.into_inner())
@@ -338,6 +383,7 @@ fn hello(protocol_level: u32, free: u32) -> Hello {
         protocol_level,
         free,
         limits: None,
+        retiring: false,
     }
 }
 
@@ -404,6 +450,83 @@ async fn the_credential_admits_both_operator_tokens_and_a_live_local_child_by_ki
     assert_eq!(code(opened), Some(Code::Unauthenticated));
 }
 
+/// The refusals `logs` holds: those with `credential`, then those with
+/// `hello`.
+fn refusals(logs: &coral_telemetry::testing::ExportCapture) -> (usize, usize) {
+    let records = logs.log_records_with("coral.run_executor.refusal");
+    let with = |reason: &str| {
+        let value = format!("{reason:?}");
+        records
+            .iter()
+            .filter(|record| record.contains(&value))
+            .count()
+    };
+    (with("credential"), with("hello"))
+}
+
+/// Catches: a refused dial that logs no warning, logs one under the wrong
+/// reason or more than one, or names the credential it refused.
+#[tokio::test]
+async fn each_refused_dial_logs_one_warning_with_its_reason() {
+    // Records leave through the export filter, which keeps allowlisted keys.
+    let logs = coral_telemetry::testing::ExportCapture::default();
+    let _subscriber = tracing::subscriber::set_default(logs.log_subscriber());
+    let link = start(Timing::default()).await;
+    let channel = link.connect().await;
+    let unknown = "an-unknown-token-of-at-least-32-characters";
+    let mut seen = refusals(&logs);
+    let mut refused = |label: &str, code: Option<Code>, expected: Code, logged: (usize, usize)| {
+        assert_eq!(code, Some(expected), "{label}");
+        let now = refusals(&logs);
+        assert_eq!((now.0 - seen.0, now.1 - seen.1), logged, "{label}");
+        seen = now;
+    };
+    let (credential, bad_hello) = ((1, 0), (0, 1));
+
+    let first = Up::Hello(hello(PROTOCOL_LEVEL, 1));
+    let opened = link.open(&channel, &bearer(unknown), first).await;
+    refused("a token", code(opened), Code::Unauthenticated, credential);
+    let opened = link.run_stream(&channel, &bearer(unknown)).await;
+    refused(
+        "a Run stream's",
+        code(opened),
+        Code::Unauthenticated,
+        credential,
+    );
+    let first = Up::Room(room(1));
+    let opened = link.open(&channel, &bearer(TOKEN), first).await;
+    refused("no Hello", code(opened), Code::InvalidArgument, bad_hello);
+    let undecodable = Wire {
+        hello: None,
+        undecodable: Some(1),
+    };
+    let opened = link.open_with(&channel, &bearer(TOKEN), undecodable).await;
+    refused(
+        "no decoding",
+        code(opened),
+        Code::InvalidArgument,
+        bad_hello,
+    );
+    let mut not_uuid = hello(PROTOCOL_LEVEL, 1);
+    "not-a-uuid".clone_into(&mut not_uuid.run_executor_id);
+    let opened = link
+        .open(&channel, &bearer(TOKEN), Up::Hello(not_uuid))
+        .await;
+    refused("no UUID", code(opened), Code::InvalidArgument, bad_hello);
+    let first = Up::Hello(hello(PROTOCOL_LEVEL + 2, 1));
+    let opened = link.open(&channel, &bearer(TOKEN), first).await;
+    refused("levels", code(opened), Code::FailedPrecondition, bad_hello);
+
+    let _pull = link.welcomed(&channel, hello(PROTOCOL_LEVEL, 1)).await;
+    assert_eq!(refusals(&logs), seen, "a welcomed dial is no refusal");
+    assert!(
+        logs.log_records()
+            .iter()
+            .all(|record| !record.contains(unknown) && !record.contains(TOKEN)),
+        "a warning names no credential"
+    );
+}
+
 #[tokio::test]
 async fn hello_is_welcomed_one_level_apart_and_refused_two_apart() {
     let link = start(Timing::default()).await;
@@ -430,6 +553,65 @@ async fn hello_is_welcomed_one_level_apart_and_refused_two_apart() {
                     .all(|held| held.run_executor_id != id)
             );
         }
+    }
+}
+
+/// Catches: a unit of compile room held before the stream retired that
+/// still sends its compile there, or a retire whose report claims room
+/// that Runs then take.
+#[test]
+fn a_unit_held_before_the_retire_sends_no_compile() {
+    let streams = PullStreams::default();
+    let (stream, mut sent) = dialed_stream(&streams, 1);
+    streams.hold_compile(stream).unwrap();
+    let retire = PullRequest {
+        message: Some(Up::Room(Room {
+            free: 1,
+            retiring: true,
+        })),
+    };
+    streams.receive(stream, retire).unwrap();
+
+    let refused = streams.compile_held(stream, 1_000, call());
+    assert!(matches!(refused, Err(Refused::Closed)), "{refused:?}");
+    assert!(sent.try_recv().is_err(), "no Compile is sent");
+    assert!(
+        !streams.has_room(),
+        "a retiring stream has no room for Runs"
+    );
+}
+
+/// Catches: a Run Executor that redials as it retires and is sent compiles
+/// or Runs again, or whose stream keeps this Coral Instance's callers
+/// waiting in line rather than relaying.
+#[tokio::test]
+async fn a_hello_that_retires_opens_a_stream_that_takes_no_compile() {
+    for (retiring, compile_room) in [(false, COMPILE_ROOM), (true, 0)] {
+        let link = start(Timing::default()).await;
+        let channel = link.connect().await;
+        // A Hello that claims room as it retires gets none.
+        let hello = Hello {
+            retiring,
+            ..hello(PROTOCOL_LEVEL, 1)
+        };
+        let id = hello.run_executor_id.clone();
+        let _pull = link.welcomed(&channel, hello).await;
+        link.held(&id, |_| true).await;
+        let held = link.streams.held();
+        let stream = held
+            .iter()
+            .find(|held| held.run_executor_id == id)
+            .unwrap()
+            .stream;
+        assert_eq!(
+            (
+                link.streams.compile_room(stream),
+                link.streams.has_stream_for_compiles(),
+                link.streams.has_room(),
+            ),
+            (compile_room, !retiring, !retiring),
+            "retiring: {retiring}"
+        );
     }
 }
 
@@ -509,9 +691,9 @@ fn each_unit_that_frees_goes_to_the_oldest_caller_in_line() {
     );
 }
 
-// Catches: callers left in line after the last stream that takes sends
+// Catches: callers left in line after the last stream that takes compiles
 // went, which relay only at their next look; or a line that ends while a
-// stream still takes sends.
+// stream still takes compiles.
 #[test]
 fn the_line_ends_with_the_last_stream_that_takes_sends() {
     type Goes = fn(&PullStreams, StreamId);
@@ -529,7 +711,11 @@ fn the_line_ends_with_the_last_stream_that_takes_sends() {
         let mut waiting = in_line_at(&streams, false);
 
         streams.close(first);
-        assert_eq!(waiting.handed_now(), Ok(None), "a stream still takes sends");
+        assert_eq!(
+            waiting.handed_now(),
+            Ok(None),
+            "a stream still takes compiles"
+        );
         go(&streams, second);
         assert_eq!(
             waiting.handed_now(),
@@ -574,7 +760,7 @@ async fn runs_spend_the_reported_room_and_compiles_spend_their_own() {
         Some(Refused::NoRoom)
     );
 
-    pull.send(Up::Room(Room { free: 1 })).await;
+    pull.send(Up::Room(room(1))).await;
     link.held(&id, |held| held.free == 1).await;
     assert_eq!(
         link.streams.compile_room(stream),
@@ -598,8 +784,7 @@ async fn runs_spend_the_reported_room_and_compiles_spend_their_own() {
 #[test]
 fn a_compile_past_the_link_bound_is_refused_alone() {
     let streams = PullStreams::default();
-    let (outbound, mut sent) = mpsc::unbounded_channel();
-    let stream = streams.insert("a-run-executor".to_owned(), dialed_admission(), 1, outbound);
+    let (stream, mut sent) = dialed_stream(&streams, 1);
     let too_large = compile_call(
         &"x".repeat(MESSAGE_MAX_BYTES),
         &[],
@@ -689,9 +874,7 @@ async fn a_protocol_violation_ends_its_stream_and_not_the_connection() {
             "{label}"
         );
     }
-    let opened = link
-        .open(&channel, &bearer(TOKEN), Up::Room(Room { free: 1 }))
-        .await;
+    let opened = link.open(&channel, &bearer(TOKEN), Up::Room(room(1))).await;
     assert_eq!(code(opened), Some(Code::InvalidArgument));
 
     // A message that does not decode, first or after Hello.
@@ -859,8 +1042,7 @@ fn an_answer_that_breaks_the_protocol_changes_nothing() {
     ];
     for (name, (call, sound, takes), broken) in breaks {
         let streams = PullStreams::default();
-        let (outbound, _sent) = mpsc::unbounded_channel();
-        let stream = streams.insert("a-run-executor".to_owned(), dialed_admission(), 1, outbound);
+        let (stream, _sent) = dialed_stream(&streams, 1);
         let mut answer = streams.compile(stream, TIME_LEFT_MS, call()).unwrap();
         let refused = streams.receive(stream, up(broken(1)));
         assert_eq!(
@@ -966,7 +1148,7 @@ async fn a_draining_link_ends_its_pull_streams_and_opens_no_new_one() {
     let link = start_serving(Timing::default(), Some(Arc::new(Moves))).await;
     let channel = link.connect().await;
     // A moved Run stream ends OK after Coral's last message.
-    let mut moved = link.run_stream(&channel).await.unwrap();
+    let mut moved = link.run_stream(&channel, &bearer(TOKEN)).await.unwrap();
     let first = timeout(Duration::from_secs(5), moved.message())
         .await
         .unwrap();
@@ -999,4 +1181,58 @@ async fn a_draining_link_ends_its_pull_streams_and_opens_no_new_one() {
     assert_eq!(code(reopened), Some(Code::Unavailable));
     assert!(link.streams.held().is_empty(), "the refusal holds nothing");
     assert!(!link.streams.has_room());
+}
+
+/// `coral.run_executor.linked` counts each pull stream this Coral Instance
+/// holds by the kind of credential that admitted it, a closing one too,
+/// until its holder ends it.
+#[test]
+fn the_linked_gauge_counts_each_held_stream_by_kind() {
+    let capture = coral_telemetry::testing::MetricCapture::default();
+    let _measured = tracing::subscriber::set_default(capture.subscriber());
+    let linked = || {
+        let points = capture.named("coral.run_executor.linked");
+        let of = |kind: &str| {
+            points
+                .iter()
+                .filter(|point| {
+                    point
+                        .attributes
+                        .get("run_executor.kind")
+                        .map(String::as_str)
+                        == Some(kind)
+                })
+                .map(|point| point.value)
+                .sum::<f64>()
+        };
+        (of("local"), of("dialed"))
+    };
+    let before = linked();
+    let delta = || {
+        let now = linked();
+        (now.0 - before.0, now.1 - before.1)
+    };
+    let streams = PullStreams::default();
+    let child = Credentials::new([]).admit_local(&Token::new(LOCAL.to_owned()).unwrap());
+    let (outbound, _local_sent) = mpsc::unbounded_channel();
+    let local = streams.insert(
+        "a-local-child".to_owned(),
+        (Kind::Local, child.id()),
+        room(1),
+        outbound,
+    );
+    let (dialed, _dialed_sent) = dialed_stream(&streams, 1);
+    assert_eq!(delta(), (1.0, 1.0), "one held stream of each kind");
+
+    streams.drain();
+    assert_eq!(delta(), (1.0, 1.0), "a closing stream is still held");
+
+    streams.end(local, None);
+    assert_eq!(
+        delta(),
+        (0.0, 1.0),
+        "an ended stream leaves its kind's count"
+    );
+    streams.end_scripted(dialed);
+    assert_eq!(delta(), (0.0, 0.0));
 }

@@ -35,8 +35,9 @@ jobs:
       rust: ${{ steps.filter.outputs.rust }}
       images: ${{ steps.filter.outputs.images }}
       desktop-app: ${{ steps.filter.outputs.desktop-app }}
+      helm-install: ${{ steps.filter.outputs.helm-install }}
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -44,7 +45,7 @@ jobs:
       # commit before the push, and this checkout keeps no credentials to do so.
       - id: filter
         if: ${{ github.event_name == 'pull_request' }}
-        uses: dorny/paths-filter@fbd0ab8f3e69293af611ebaee6363fc25e6d187d # v4.0.1
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         with:
           # A file selects a filter when it matches every pattern in it. The
           # filters name what a gate can ignore, not what it reads: a list of
@@ -77,10 +78,16 @@ jobs:
               - '!apps/docs/**'
               - '!apps/desktop/**'
               - '!apps/reef/e2e/**'
-            # Desktop's macOS and Windows jobs cost the most, so they are the
-            # only ones that name their inputs. desktop.yml also runs nightly.
+            # Desktop's macOS and Windows jobs and the helm-install suite cost the
+            # most, so they are the only ones that name their inputs.
+            # desktop.yml also runs nightly.
             desktop-app:
               - '{.github/**,apps/desktop/**}'
+            # The helm-install suite: the chart, migrations, .proto files, and Reel,
+            # whose harness it runs on, but not the other suites' scenarios.
+            helm-install:
+              - '{.github/**,charts/**,crates/coral-db/migrations/**,**/*.proto,apps/reef/e2e/**}'
+              - '!apps/reef/e2e/scenarios/!(helm-install)/**'
 
   rust:
     name: Rust / Checks
@@ -89,7 +96,7 @@ jobs:
     runs-on: blacksmith-8vcpu-ubuntu-2404
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # scripts/check-migrations.sh compares against the merge base with
           # main and reads the release tags, which a full fetch brings.
@@ -98,11 +105,11 @@ jobs:
       - uses: ./.github/actions/setup-rust
         with:
           cache-key: ci-rust
-      - uses: taiki-e/install-action@5f57d6cb7cd20b14a8a27f522884c4bc8a187458 # v2.75.19
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: nextest,cargo-deny
       # make rust-checks installs Squawk and Buf from npm.
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: apps/reef/.node-version
           package-manager-cache: false
@@ -115,7 +122,7 @@ jobs:
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # `cargo metadata` needs the toolchain, not a build cache.
@@ -129,7 +136,7 @@ jobs:
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/npm-install
@@ -138,29 +145,33 @@ jobs:
       - run: npm run check --prefix crates/coral-v8
 
   postgres:
-    name: Rust / Postgres tests
+    name: Rust / Postgres tests (${{ matrix.shard }}/2)
     needs: changes
     if: ${{ needs.changes.outputs.rust != 'false' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     runs-on: blacksmith-8vcpu-ubuntu-2404
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-rust
         with:
           cache-key: ci-postgres
-      - uses: taiki-e/install-action@5f57d6cb7cd20b14a8a27f522884c4bc8a187458 # v2.75.19
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: nextest
       # The gate's script is TypeScript that Node runs directly. It has no
       # packages to install.
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: apps/reef/.node-version
           package-manager-cache: false
       # scripts/postgres.ts starts Postgres in a container, as it does locally.
-      - run: make postgres-tests
+      - run: make postgres-tests POSTGRES_NEXTEST_ARGS="--partition count:${{ matrix.shard }}/2"
 
   # The crates that touch the filesystem, credentials and process lifecycle,
   # where Windows differs most. Desktop / Windows install builds the release
@@ -172,13 +183,13 @@ jobs:
     runs-on: blacksmith-4vcpu-windows-2025
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-rust
         with:
           cache-key: ci-rust-windows
-      - uses: taiki-e/install-action@5f57d6cb7cd20b14a8a27f522884c4bc8a187458 # v2.75.19
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: nextest
       # The coral-app lib test binary sometimes dies with 0xC0000409, a
@@ -218,7 +229,7 @@ jobs:
           }
       - name: Keep the crash evidence
         if: ${{ failure() }}
-        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: rust-windows-test-crash-${{ github.run_attempt }}
           path: ${{ runner.temp }}/crash
@@ -232,16 +243,16 @@ jobs:
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/npm-install
         with:
           packages: apps/reef
       # npm test runs every story's play function in Chromium.
-      - name: Install Playwright's Chromium
-        working-directory: apps/reef
-        run: npx playwright install --with-deps chromium
+      - uses: ./.github/actions/playwright-chromium
+        with:
+          directory: apps/reef
       - run: npm run check --prefix apps/reef
       - run: npm run typecheck --prefix apps/reef
       - run: npm test --prefix apps/reef
@@ -253,24 +264,37 @@ jobs:
   images:
     name: Images / Tests
     needs: changes
-    if: ${{ needs.changes.outputs.images != 'false' }}
+    # The helm-install suite installs these images, so it needs them built too.
+    if: ${{ needs.changes.outputs.images != 'false' || needs.changes.outputs.helm-install != 'false' }}
     # The runtime image's build compiles the release binary.
     runs-on: blacksmith-8vcpu-ubuntu-2404
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # make docker-test checks the Reef Dockerfile with Node before it builds.
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: apps/reef/.node-version
           package-manager-cache: false
       # Keeps both images' layers and cache mounts between runs.
-      - uses: useblacksmith/setup-docker-builder@19215110ab936351210feebdfa5b440b4493e184 # v2.2.0
+      - uses: useblacksmith/setup-docker-builder@9657a6e02ca6445e6d6ce5ffaf370f4828dea50d # v2.4.0
         with:
           cache-key: images
       - run: make docker-test
+      # The helm-install suite loads both images into its kind cluster.
+      - if: ${{ needs.changes.outputs.helm-install != 'false' }}
+        run: docker save coral:local coral-web:local | zstd -T0 -3 > helm-install-images.tar.zst
+      - if: ${{ needs.changes.outputs.helm-install != 'false' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: helm-install-images
+          path: helm-install-images.tar.zst
+          # Already compressed, and needed only by this run.
+          compression-level: 0
+          retention-days: 1
+          overwrite: true
 
   dev:
     name: Dev scripts / Tests
@@ -279,7 +303,7 @@ jobs:
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/npm-install
@@ -338,12 +362,31 @@ jobs:
     with:
       suite: multi-instance
 
+  # Installs the chart on kind, from the images job's images, and drives the
+  # Install through its HTTPRoutes as a user and an MCP client would.
+  reel-helm-install:
+    name: Reel
+    needs: [changes, images]
+    if: ${{ needs.changes.outputs.helm-install != 'false' }}
+    uses: ./.github/workflows/reel.yml
+    with:
+      suite: helm-install
+      images-artifact: helm-install-images
+
+  # Lints, renders and validates the Helm chart, and runs its helm-unittest
+  # suites. The release runs the same checks before it promotes.
+  chart:
+    name: Chart
+    needs: changes
+    if: ${{ needs.changes.outputs.code != 'false' }}
+    uses: ./.github/workflows/chart.yml
+
   # The one check to require. It passes when every gate passed or its paths
   # did not change. A skipped job passes a required check by itself, so
   # requiring the gates one by one would also pass when `changes` fails.
   required:
     name: Required
-    needs: [changes, rust, ee-boundary, rust-embedded-js, postgres, rust-windows, reef, images, dev, desktop, reel-desktop, reel-main, reel-local-mode, reel-multi-instance]
+    needs: [changes, chart, rust, ee-boundary, rust-embedded-js, postgres, rust-windows, reef, images, dev, desktop, reel-desktop, reel-main, reel-local-mode, reel-multi-instance, reel-helm-install]
     if: ${{ always() }}
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 5

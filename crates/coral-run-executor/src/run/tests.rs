@@ -758,12 +758,23 @@ async fn a_panicked_stream_task_stops_its_program() {
 /// How a case breaks a loadable package.
 type Breaks = fn(&mut RunPackage);
 
-/// Catches: a package loaded although it breaks the protocol, or a closed
-/// stream that keeps its unit.
+/// Catches: a package loaded although it breaks the protocol, a closed
+/// stream that keeps its unit, or a warning off the Run's trace.
 #[tokio::test]
 async fn a_package_that_breaks_the_protocol_closes_the_stream() {
+    let logs = coral_telemetry::testing::ExportCapture::default();
+    let _subscriber = tracing::subscriber::set_default(logs.log_subscriber());
+    let trace_id = "4bf92f3577b34da6a3ce929d0e0e4736";
+    let on_the_run_trace = || {
+        let records = logs.log_records_with("closing the Run stream");
+        records
+            .iter()
+            .filter(|record| record.contains(trace_id))
+            .count()
+    };
     let (mut coral, mut call, _retire) = linked(APPLIED_CAP_BYTES).await;
-    let loadable = compiled("return 1;").await;
+    let mut loadable = compiled("return 1;").await;
+    loadable.traceparent = format!("00-{trace_id}-00f067aa0ba902b7-01");
     let cases: [(&str, Breaks); 5] = [
         ("a digest that is not the package's", |package| {
             package.script.insert_str(0, "globalThis.changed = true; ");
@@ -784,11 +795,17 @@ async fn a_package_that_breaks_the_protocol_closes_the_stream() {
     for (run_id, (case, breaks)) in cases.into_iter().enumerate() {
         let mut package = loadable.clone();
         breaks(&mut package);
+        let warned = on_the_run_trace();
         coral.take(&format!("run-{run_id}"), "claim-1");
         let mut run = coral.next_run().await;
         run.send(run_response::Message::Package(package)).await;
         assert_eq!(run.next().await, None, "{case}: nothing loads");
         assert_eq!(call.rooms.recv().await, Some(2), "{case}: the unit frees");
+        assert_eq!(
+            on_the_run_trace() - warned,
+            1,
+            "{case}: its warning carries the Run's trace"
+        );
     }
     // The package each case breaks loads as it is.
     loaded(&mut coral, "run-loadable", loadable).await;

@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use coral_db::Database;
-use coral_telemetry::safe;
+use coral_telemetry::{metric, safe};
 use sha2::{Digest as _, Sha256};
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -20,6 +20,7 @@ use tonic::transport::Server;
 use tonic::transport::server::TcpIncoming;
 use tonic::{Code, Request, Response, Status, Streaming};
 
+use crate::compile_trace::ServedBy;
 use crate::compile_wire::{ProtocolError, Read, Takes};
 use crate::link::{KEEPALIVE, Token};
 use crate::relay::CompileRelay;
@@ -27,7 +28,7 @@ use crate::time;
 use crate::wire::v1::compile::Call;
 use crate::wire::v1::link_service_server::{LinkService, LinkServiceServer};
 use crate::wire::v1::{
-    Compile, Compiled, PullRequest, PullResponse, RunRequest, RunResponse, Taken, TakenRun,
+    Compile, Compiled, PullRequest, PullResponse, Room, RunRequest, RunResponse, Taken, TakenRun,
     Welcome, pull_request, pull_response,
 };
 use crate::{
@@ -84,6 +85,15 @@ pub enum Kind {
 }
 
 impl Kind {
+    /// The kind as `run_executor.kind` reports it.
+    #[must_use]
+    pub const fn metric(self) -> metric::RunExecutorKind {
+        match self {
+            Self::Local => metric::RunExecutorKind::Local,
+            Self::Dialed => metric::RunExecutorKind::Dialed,
+        }
+    }
+
     /// How a row records the kind.
     #[must_use]
     pub const fn as_storage_str(self) -> &'static str {
@@ -91,6 +101,14 @@ impl Kind {
             Self::Local => "local",
             Self::Dialed => "dialed",
         }
+    }
+
+    /// The kind a row records, or `None` for text no release writes.
+    #[must_use]
+    pub fn from_storage_str(stored: &str) -> Option<Self> {
+        [Self::Local, Self::Dialed]
+            .into_iter()
+            .find(|kind| kind.as_storage_str() == stored)
     }
 }
 
@@ -284,6 +302,9 @@ struct Held {
     /// Set at the connection age, the drain or shutdown: nothing more is
     /// sent.
     closing: bool,
+    /// Set once its Run Executor says it retires: no compile is sent, though
+    /// the stream stays open, and renews the lease, until its Runs end.
+    retiring: bool,
     outbound: mpsc::UnboundedSender<Result<PullResponse, Status>>,
     compiles_sent: u64,
     /// Units of room held for a take while it claims Runs. `free` leaves
@@ -295,6 +316,8 @@ struct Held {
     kept_for_compiles: u32,
     /// Each compile in flight, by number.
     compiles: HashMap<u64, InFlight>,
+    /// Counts the stream on `coral.run_executor.linked` while it is held.
+    _linked: metric::LevelGuard,
 }
 
 /// A compile sent and not yet answered.
@@ -318,9 +341,10 @@ impl Held {
     }
 
     /// The compiles Coral may still send: [`COMPILE_ROOM`] less the
-    /// compiles in flight and the units held for them. None once it closes.
+    /// compiles in flight and the units held for them. None once it closes
+    /// or retires.
     fn compile_room(&self) -> u32 {
-        if self.closing {
+        if !self.takes_compiles() {
             return 0;
         }
         let in_flight = u32::try_from(self.compiles.len()).unwrap_or(u32::MAX);
@@ -338,6 +362,11 @@ impl Held {
         }
         self.view.last_work = Some(Instant::now());
         Ok(())
+    }
+
+    /// Whether it takes compiles: it neither closes nor retires.
+    fn takes_compiles(&self) -> bool {
+        !self.closing && !self.retiring
     }
 
     /// Holds one unit of its compile room for a caller.
@@ -368,21 +397,19 @@ fn has_room(held: &HashMap<StreamId, Held>) -> bool {
         .any(|held| !held.closing && held.view.free > 0)
 }
 
-/// Whether a stream that takes sends has room for a compile.
+/// Whether a stream that takes compiles has room for a compile.
 fn has_compile_room(held: &HashMap<StreamId, Held>) -> bool {
     held.values().any(|held| held.compile_room() > 0)
 }
 
-/// Whether a stream takes sends.
-fn has_open_stream(held: &HashMap<StreamId, Held>) -> bool {
-    held.values().any(|held| !held.closing)
+/// Whether a stream takes compiles.
+fn has_stream_for_compiles(held: &HashMap<StreamId, Held>) -> bool {
+    held.values().any(Held::takes_compiles)
 }
 
-/// The stream that takes sends with the most compile room, ties to the
+/// The stream that takes compiles with the most compile room, ties to the
 /// most room for Runs and then at random, or none when no stream has
-/// compile room. A retiring Run Executor reports no room for Runs, so it
-/// loses a tie, but it still takes a compile when it has more compile
-/// room; it serves the compile before it retires.
+/// compile room. A retiring Run Executor has none.
 fn most_compile_room(held: &HashMap<StreamId, Held>) -> Option<StreamId> {
     let random = RandomState::new();
     held.values()
@@ -430,7 +457,7 @@ pub(crate) struct CompileTurn {
 }
 
 /// The line ended before it handed a turn its unit: this Coral Instance's
-/// last stream that takes sends closed or ended.
+/// last stream that takes compiles closed, retired or ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct LineEnded;
 
@@ -497,12 +524,12 @@ impl PullStreams {
         has_room(&lock(&self.held))
     }
 
-    /// Whether a stream that takes sends has room for a compile.
+    /// Whether a stream that takes compiles has room for a compile.
     pub(crate) fn has_compile_room(&self) -> bool {
         has_compile_room(&lock(&self.held))
     }
 
-    /// The stream that takes sends with the most compile room, ties as
+    /// The stream that takes compiles with the most compile room, ties as
     /// [`most_compile_room`] breaks them.
     pub(crate) fn most_compile_room(&self) -> Option<StreamId> {
         most_compile_room(&lock(&self.held))
@@ -522,10 +549,10 @@ impl PullStreams {
         Arc::clone(&self.line_joins)
     }
 
-    /// Whether this Coral Instance holds a stream that takes sends: a
+    /// Whether this Coral Instance holds a stream that takes compiles: a
     /// caller here can wait for its compile room.
-    pub(crate) fn has_open_stream(&self) -> bool {
-        has_open_stream(&lock(&self.held))
+    pub(crate) fn has_stream_for_compiles(&self) -> bool {
+        has_stream_for_compiles(&lock(&self.held))
     }
 
     /// One unit of compile room held for the caller now, on the stream with
@@ -550,6 +577,17 @@ impl PullStreams {
         Err(CompileTurn {
             streams: self.clone(),
             handed: Some(handed),
+        })
+    }
+
+    /// The Run Executor of `stream`, closing or not, while this Coral
+    /// Instance holds it and its id is a UUID, as a `Hello` must give.
+    pub(crate) fn served_by(&self, stream: StreamId) -> Option<ServedBy> {
+        let held = lock(&self.held);
+        let held = held.get(&stream)?;
+        Some(ServedBy {
+            run_executor_id: uuid::Uuid::try_parse(&held.view.run_executor_id).ok()?,
+            kind: held.view.kind,
         })
     }
 
@@ -608,7 +646,11 @@ impl PullStreams {
     ) {
         let (outbound, sent) = mpsc::unbounded_channel();
         let admission = dialed_admission();
-        let stream = self.insert(run_executor_id.to_string(), admission, free, outbound);
+        let room = Room {
+            free,
+            retiring: false,
+        };
+        let stream = self.insert(run_executor_id.to_string(), admission, room, outbound);
         (stream, sent)
     }
 
@@ -747,10 +789,10 @@ impl PullStreams {
         }
     }
 
-    /// Ends the line once no stream in `held` takes sends, so that its
+    /// Ends the line once no stream in `held` takes compiles, so that its
     /// callers hear it at once and relay or wait again.
     fn end_line_unless_open(&self, held: &HashMap<StreamId, Held>) {
-        if !has_open_stream(held) {
+        if !has_stream_for_compiles(held) {
             lock(&self.compile_line).clear();
         }
     }
@@ -790,7 +832,9 @@ impl PullStreams {
         let mut held = lock(&self.held);
         let held = held.get_mut(&stream).ok_or(Refused::Closed)?;
         if on_held_unit {
-            if held.closing || held.kept_for_compiles == 0 {
+            // A unit held before the stream retired is let go, and its
+            // caller looks again.
+            if !held.takes_compiles() || held.kept_for_compiles == 0 {
                 return Err(Refused::Closed);
             }
             held.kept_for_compiles -= 1;
@@ -818,9 +862,11 @@ impl PullStreams {
         &self,
         run_executor_id: String,
         (kind, credential): (Kind, CredentialId),
-        free: u32,
+        Room { free, retiring }: Room,
         outbound: mpsc::UnboundedSender<Result<PullResponse, Status>>,
     ) -> StreamId {
+        // A Run Executor that retires has no room for Runs.
+        let free = if retiring { 0 } else { free };
         let stream = StreamId(self.next.fetch_add(1, Ordering::Relaxed));
         let held = Held {
             view: HeldStream {
@@ -833,11 +879,13 @@ impl PullStreams {
                 last_work: None,
             },
             closing: false,
+            retiring,
             outbound,
             compiles_sent: 0,
             kept_for_takes: 0,
             kept_for_compiles: 0,
             compiles: HashMap::new(),
+            _linked: metric::run_executor_linked(kind.metric()),
         };
         let mut held_streams = lock(&self.held);
         // Read under the lock `drain` walks the streams in: a stream that
@@ -866,10 +914,22 @@ impl PullStreams {
     pub(crate) fn receive(&self, stream: StreamId, request: PullRequest) -> Result<(), Status> {
         match request.message {
             Some(pull_request::Message::Room(room)) => {
-                if let Some(held) = lock(&self.held).get_mut(&stream) {
-                    held.view.free = room.free.saturating_sub(held.kept_for_takes);
+                let mut held_streams = lock(&self.held);
+                if let Some(held) = held_streams.get_mut(&stream) {
+                    // A retire is told once and stays, and leaves no room
+                    // for Runs whatever the report says.
+                    held.retiring |= room.retiring;
+                    held.view.free = if held.retiring {
+                        0
+                    } else {
+                        room.free.saturating_sub(held.kept_for_takes)
+                    };
                     held.view.last_work = Some(Instant::now());
                 }
+                if room.retiring {
+                    self.end_line_unless_open(&held_streams);
+                }
+                drop(held_streams);
                 // Only room wakes the calls that wait for it.
                 if room.free > 0 {
                     self.signal_room();
@@ -1123,13 +1183,7 @@ impl LinkService for PullService {
         &self,
         request: Request<Streaming<RunRequest>>,
     ) -> Result<Response<Self::RunStream>, Status> {
-        let authorization = request
-            .metadata()
-            .get("authorization")
-            .and_then(|value| value.to_str().ok());
-        self.link.credentials.admit(authorization).ok_or_else(|| {
-            Status::unauthenticated("the Run Executor credential is not accepted")
-        })?;
+        self.admit(&request)?;
         let server =
             self.link.run_streams.clone().ok_or_else(|| {
                 Status::unimplemented("this Coral Instance serves no Run streams")
@@ -1163,28 +1217,32 @@ impl LinkService for PullService {
         &self,
         request: Request<Streaming<PullRequest>>,
     ) -> Result<Response<Self::PullStream>, Status> {
-        let authorization = request
-            .metadata()
-            .get("authorization")
-            .and_then(|value| value.to_str().ok());
-        let admitted = self.link.credentials.admit(authorization).ok_or_else(|| {
-            Status::unauthenticated("the Run Executor credential is not accepted")
-        })?;
+        let admitted = self.admit(&request)?;
         self.refuse_while_draining()?;
         let mut inbound = request.into_inner();
         // A Run Executor sends Hello with the call; one that sends none
         // within a keepalive holds nothing open, shutdown included.
         let first = timeout(KEEPALIVE, inbound.message()).await.ok();
-        let Some(pull_request::Message::Hello(hello)) = first
+        // A message that does not decode is a bad Hello; a transport error,
+        // such as a cancel, is no refusal.
+        let first = first
             .transpose()
-            .map_err(|status| undecodable(&status).unwrap_or(status))?
-            .flatten()
-            .and_then(|request| request.message)
+            .map_err(|status| match undecodable(&status) {
+                Some(violation) => refused(Refusal::Hello, violation),
+                None => status,
+            })?;
+        let Some(pull_request::Message::Hello(hello)) =
+            first.flatten().and_then(|request| request.message)
         else {
-            return Err(Status::invalid_argument("the pull stream opens with Hello"));
+            return Err(refused(
+                Refusal::Hello,
+                Status::invalid_argument("the pull stream opens with Hello"),
+            ));
         };
         if hello.protocol_level.abs_diff(PROTOCOL_LEVEL) > 1 {
+            // The refusal's one warning, which also names both levels.
             tracing::warn!(
+                coral.run_executor.refusal = safe::kind(Refusal::Hello.as_str()),
                 coral.run_executor.protocol_level = safe::number(PROTOCOL_LEVEL),
                 coral.run_executor.peer_protocol_level = safe::number(hello.protocol_level),
                 "the Run Executor's protocol level is more than one apart; refusing its pull stream"
@@ -1194,7 +1252,12 @@ impl LinkService for PullService {
             ));
         }
         let run_executor_id = uuid::Uuid::try_parse(&hello.run_executor_id)
-            .map_err(|_invalid| Status::invalid_argument("the Run Executor id is not a UUID"))?
+            .map_err(|_invalid| {
+                refused(
+                    Refusal::Hello,
+                    Status::invalid_argument("the Run Executor id is not a UUID"),
+                )
+            })?
             .to_string();
         let opened = Instant::now();
         let kind = admitted.0;
@@ -1217,10 +1280,14 @@ impl LinkService for PullService {
         self.link
             .credentials
             .said_hello(admitted.1, &run_executor_id);
-        let stream =
-            self.link
-                .streams
-                .insert(run_executor_id.clone(), admitted, hello.free, outbound);
+        let room = Room {
+            free: hello.free,
+            retiring: hello.retiring,
+        };
+        let stream = self
+            .link
+            .streams
+            .insert(run_executor_id.clone(), admitted, room, outbound);
         tokio::spawn(
             self.clone()
                 .hold(stream, inbound, opened, run_executor_id, kind),
@@ -1230,6 +1297,21 @@ impl LinkService for PullService {
 }
 
 impl PullService {
+    /// The kind and credential that admit `request`'s bearer token. A token
+    /// the listener does not admit is refused, and logged without its value.
+    fn admit<M>(&self, request: &Request<M>) -> Result<(Kind, CredentialId), Status> {
+        let authorization = request
+            .metadata()
+            .get("authorization")
+            .and_then(|value| value.to_str().ok());
+        self.link.credentials.admit(authorization).ok_or_else(|| {
+            refused(
+                Refusal::Credential,
+                Status::unauthenticated("the Run Executor credential is not accepted"),
+            )
+        })
+    }
+
     /// A draining Coral Instance opens no pull stream: the Run Executor
     /// opens it on another. A stream that opens past this check is born
     /// closing. The Run module refuses a new Run stream.
@@ -1333,6 +1415,35 @@ fn drain(streams: &PullStreams, stream: StreamId, deadline: Pin<&mut Sleep>) -> 
     let until = streams.close(stream);
     deadline.reset(until);
     until
+}
+
+/// Why the listener refused a dial, as `coral.run_executor.refusal` names
+/// it, so that an operator can tell a wrong credential from a bad handshake.
+#[derive(Clone, Copy, Debug)]
+enum Refusal {
+    /// The bearer token admits no Run Executor.
+    Credential,
+    /// The pull stream did not open with a sound `Hello`.
+    Hello,
+}
+
+impl Refusal {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Credential => "credential",
+            Self::Hello => "hello",
+        }
+    }
+}
+
+/// Logs one refused dial with its reason, and answers `status`. The warning
+/// names no credential and no field of the Run Executor's messages.
+fn refused(refusal: Refusal, status: Status) -> Status {
+    tracing::warn!(
+        coral.run_executor.refusal = safe::kind(refusal.as_str()),
+        "the Run Executor listener refused a dial"
+    );
+    status
 }
 
 /// The violation that ends a pull stream when `status`, an inbound error,

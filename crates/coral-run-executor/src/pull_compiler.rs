@@ -10,6 +10,7 @@ use coral_v8::{
     LinkedToolSource, SourceReferences,
 };
 
+use crate::compile_trace::{self, ServedBy};
 use crate::compile_wire::{self as codec, ProtocolError, Read};
 use crate::compiler::STOPPED;
 use crate::pull::LineEnded;
@@ -90,7 +91,7 @@ enum Target {
     Stream(StreamId),
     /// Each call goes to the stream with the most room. When none has
     /// room, it waits in line for room here. Only while this Coral Instance
-    /// holds no stream that takes sends does it go through `relay` to any
+    /// holds no stream that takes compiles does it go through `relay` to any
     /// Coral Instance with room. Both ask the local children for room.
     MostRoom {
         children: Option<LocalRunExecutors>,
@@ -108,10 +109,10 @@ enum Route<'a> {
     Relay(&'a CompileRelay, Option<&'a LocalRunExecutors>),
 }
 
-/// Where a call went: to a stream, whose answer is to come, or through the
-/// relay, which answered.
+/// Where a call went: to a stream, whose answer is to come, with its Run
+/// Executor, or through the relay, which answered.
 enum Routed {
-    Stream(oneshot::Receiver<Read>),
+    Stream(oneshot::Receiver<Read>, Option<ServedBy>),
     Relayed(Read),
 }
 
@@ -151,7 +152,7 @@ impl PullStreamCompiler {
     }
 
     /// [`Self::new`], relaying a call through the database while this Coral
-    /// Instance holds no stream that takes sends. [`CompilerClient::ready`]
+    /// Instance holds no stream that takes compiles. [`CompilerClient::ready`]
     /// then waits up to [`COMPILE_WAIT`] for room on any Coral Instance. A
     /// Coral Instance that holds a stream waits for its own room.
     pub(crate) const fn relayed(
@@ -184,7 +185,7 @@ impl PullStreamCompiler {
     /// every caller in line before this one took one, or none at `until`.
     /// A caller whose unit or stream went before its call was answered
     /// waits `at_front` of the line. While this Coral Instance holds no
-    /// stream that takes sends, the relay instead, when there is one: the
+    /// stream that takes compiles, the relay instead, when there is one: the
     /// line ends with the last such stream. The wait asks the local
     /// children for room every `ASK_AGAIN`, and holds no thread.
     async fn route(&self, until: Instant, at_front: bool) -> Option<Route<'_>> {
@@ -198,7 +199,7 @@ impl PullStreamCompiler {
             // A stream here frees its room within a compile; the relay costs
             // writes to the database for each call.
             if let Some(relay) = relay
-                && !self.streams.has_open_stream()
+                && !self.streams.has_stream_for_compiles()
             {
                 return Some(Route::Relay(relay, children));
             }
@@ -234,6 +235,7 @@ impl PullStreamCompiler {
         time_left: Duration,
         call: &Call,
     ) -> Result<Read, CompileError> {
+        compile_trace::call_started();
         let until = called + time_left;
         let left = || until.saturating_duration_since(Instant::now());
         if left().is_zero() {
@@ -253,7 +255,9 @@ impl PullStreamCompiler {
         let mut on_held = held_for_it.and_then(|stream| {
             self.streams
                 .compile_held(stream, millis(left()), call.clone())
+                .inspect(|_| compile_trace::call_sent(false))
                 .ok()
+                .map(|answer| (answer, self.streams.served_by(stream)))
         });
         let lost_its_unit = held_for_it.is_some() && on_held.is_none();
         let room_until = called + time_left.saturating_sub(ROOM_WAIT_RESERVE);
@@ -261,13 +265,13 @@ impl PullStreamCompiler {
         // was routed once more.
         let mut routed_again = false;
         loop {
-            let answer = match on_held.take() {
-                Some(answer) => answer,
+            let (answer, served_by) = match on_held.take() {
+                Some(sent) => sent,
                 None => match self
                     .send(call, until, room_until, lost_its_unit || routed_again)
                     .await
                 {
-                    Ok(Routed::Stream(answer)) => answer,
+                    Ok(Routed::Stream(answer, served_by)) => (answer, served_by),
                     Ok(Routed::Relayed(read)) => return Ok(read),
                     // No other stream took it: it fails as the one that ended.
                     Err(CompileError::Unavailable(Unavailable::NoCompiler)) if routed_again => {
@@ -276,22 +280,28 @@ impl PullStreamCompiler {
                     Err(error) => return Err(error),
                 },
             };
-            match tokio::time::timeout(left(), answer).await {
+            let answered = tokio::time::timeout(left(), answer).await;
+            // The stream ended first: it is routed once more. A call that
+            // ends each stream it reaches ends no more than two.
+            if matches!(answered, Ok(Err(_)))
+                && !routed_again
+                && matches!(self.target, Target::MostRoom { .. })
+                && Instant::now() < room_until
+            {
+                routed_again = true;
+                continue;
+            }
+            // Only the Run Executor's own answer names it.
+            if let (Ok(Ok(_)), Some(served_by)) = (&answered, served_by) {
+                compile_trace::call_answered(served_by);
+            }
+            match answered {
                 // Routed again, it had less than its time: no judgement of
                 // the source.
                 Err(_) | Ok(Ok(Read::Failure(CompileError::TimedOut))) if routed_again => {
                     return Err(STOPPED);
                 }
                 Err(_elapsed) => return Err(CompileError::TimedOut),
-                // The stream ended first: it is routed once more. A call that
-                // ends each stream it reaches ends no more than two.
-                Ok(Err(_closed))
-                    if !routed_again
-                        && matches!(self.target, Target::MostRoom { .. })
-                        && Instant::now() < room_until =>
-                {
-                    routed_again = true;
-                }
                 Ok(Err(_closed)) => return Err(STOPPED),
                 Ok(Ok(Read::Failure(error))) => return Err(error),
                 Ok(Ok(answer)) => return Ok(answer),
@@ -338,7 +348,10 @@ impl PullStreamCompiler {
                 self.streams.compile(stream, millis(left), call.clone())
             };
             match sent {
-                Ok(answer) => return Ok(Routed::Stream(answer)),
+                Ok(answer) => {
+                    compile_trace::call_sent(false);
+                    return Ok(Routed::Stream(answer, self.streams.served_by(stream)));
+                }
                 // Its stream is ending: look again, at the front.
                 Err(Refused::NoRoom | Refused::Closed)
                     if matches!(self.target, Target::MostRoom { .. }) =>
@@ -454,11 +467,9 @@ impl CompilerClient for PullStreamCompiler {
 #[cfg(test)]
 mod tests {
     use coral_test_support::TEST_COMPILATION_TIMEOUT;
-    use tokio::sync::mpsc;
 
     use super::*;
-    use crate::pull::dialed_admission;
-    use crate::pull::tests::{compiled, up};
+    use crate::pull::tests::{compiled, dialed_stream, up};
     use crate::wire::v1::compile_failure::Failure;
     use crate::wire::v1::compiled::Answer;
     use crate::wire::v1::{self as wire, Compiled, PullResponse, pull_response};
@@ -530,10 +541,8 @@ mod tests {
         ];
         for (name, busy, time_left, answering, expected) in cases {
             let streams = PullStreams::default();
-            let (outbound, mut sent) = mpsc::unbounded_channel();
             // No room for Runs: a compile needs none.
-            let stream =
-                streams.insert("a-run-executor".to_owned(), dialed_admission(), 0, outbound);
+            let (stream, mut sent) = dialed_stream(&streams, 0);
             for _unit in 0..busy {
                 streams.hold_compile(stream).unwrap();
             }
@@ -565,8 +574,7 @@ mod tests {
             }
         }
         let streams = PullStreams::default();
-        let (outbound, _sent) = mpsc::unbounded_channel();
-        let stream = streams.insert("a-run-executor".to_owned(), dialed_admission(), 1, outbound);
+        let (stream, _sent) = dialed_stream(&streams, 1);
         streams.end(stream, None);
         let ended = PullStreamCompiler::for_stream(streams, stream);
         let program = AnalyzedSource::Program("return 1;".to_owned());
@@ -584,8 +592,7 @@ mod tests {
     #[tokio::test]
     async fn a_call_too_large_to_send_is_rejected() {
         let streams = PullStreams::default();
-        let (outbound, _sent) = mpsc::unbounded_channel();
-        let stream = streams.insert("a-run-executor".to_owned(), dialed_admission(), 1, outbound);
+        let (stream, _sent) = dialed_stream(&streams, 1);
         let caller = PullStreamCompiler::for_stream(streams, stream);
         let source = "x".repeat(crate::MESSAGE_MAX_BYTES);
         let builtin_tools = BuiltinTools::default();

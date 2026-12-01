@@ -65,14 +65,19 @@ const CORAL: &[&str] = &[
     // The public failure code of an MCP tool call.
     "coral.mcp.failure.code",
     // A Run Executor's protocol level and its peer's, when a link refuses
-    // them.
+    // them, and why the listener refused a dial: `credential` or `hello`.
     "coral.run_executor.protocol_level",
     "coral.run_executor.peer_protocol_level",
+    "coral.run_executor.refusal",
     // A local Run Executor: its id, the exit code Coral reaped, and the
     // limit on local children that holds work back.
     "coral.run_executor.id",
     "coral.run_executor.exit_code",
     "coral.run_executor.local_limit",
+    // The kind of credential that admitted the Run Executor that served a
+    // compile, and whether Coral relayed the compile through the database.
+    "coral.run_executor.kind",
+    "coral.compile.relayed",
     // A search index write: the Provider Generation it covers, what started
     // it, why it was skipped, how long it waited for the writer and took, in
     // milliseconds, how many rows a statistics refresh wrote, and the code of

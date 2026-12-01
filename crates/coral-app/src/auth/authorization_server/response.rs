@@ -9,13 +9,17 @@
 //!
 //! # Trust
 //!
-//! Only two kinds of value reach a response body or a `Location` here: a
-//! `&'static str` chosen by the calling handler, and values the client itself
-//! supplied and Coral stored. Nothing an upstream provider sends is passed in,
-//! so a provider cannot steer a redirect or place text in an error.
+//! Only four kinds of value reach a response body or a `Location` here: a
+//! `&'static str` chosen by the calling handler, a sign-in mode's
+//! [`Refusal`], whose text is fixed or the checked form `<code> <time>`,
+//! values the client itself supplied and Coral stored, and a URL the
+//! operator configured. Nothing an upstream provider sends is passed in, so a
+//! provider cannot steer a redirect or place text in an error.
 
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use coral_sign_in::Refusal;
+use coral_telemetry::safe;
 use url::Url;
 
 /// A redirect target already checked against a client's registration.
@@ -23,27 +27,25 @@ use url::Url;
 /// The URL is not re-validated here. It reaches this type having passed
 /// [`BrowserRedirect`](coral_outbound::BrowserRedirect) at the
 /// point it was matched against the registry, which is the only place with the
-/// registration to match against.
-///
-/// # Known gap
-///
-/// A registered redirect URI may itself carry a `code`, `state`, or
-/// `error` query parameter, and [`Self::redirect`] appends rather than
-/// replaces — so such a URI yields two of that parameter, and a client reading
-/// the first occurrence reads the registered one instead of ours.
-/// `BrowserRedirect` permits any query, so nothing rejects this today. It is
-/// unreachable while the client registry is empty, and rejecting reserved
-/// parameters belongs at registration, where the URI is first accepted; the
-/// client-metadata-document work is where that check goes.
-pub(super) struct TrustedRedirect {
+/// registration to match against. Client registration and metadata-document
+/// resolution reject reserved OAuth response parameters (`code`, `state`,
+/// `error`, `error_description`, `error_uri`, `iss`), so appending them here
+/// yields at most one occurrence of each.
+pub(super) struct TrustedRedirect<'a> {
     url: Url,
     client_state: Option<String>,
+    issuer: &'a str,
 }
 
-impl TrustedRedirect {
-    /// Binds a checked callback to the `state` its client sent, if any.
-    pub(super) fn new(url: Url, client_state: Option<String>) -> Self {
-        Self { url, client_state }
+impl<'a> TrustedRedirect<'a> {
+    /// Binds a checked callback to the `state` its client sent, if any, and
+    /// this authorization server's `issuer`.
+    pub(super) fn new(url: Url, client_state: Option<String>, issuer: &'a str) -> Self {
+        Self {
+            url,
+            client_state,
+            issuer,
+        }
     }
 
     /// Rebuilds a callback from a redirect URI a store handed back.
@@ -54,8 +56,16 @@ impl TrustedRedirect {
     /// it was written, so it has already parsed once. It is checked rather than
     /// unwrapped because a store sits between the handler that wrote it and the
     /// one reading it, and a failed authorization beats a panicking handler.
-    pub(super) fn parse(redirect_uri: &str, client_state: Option<String>) -> Option<Self> {
-        Some(Self::new(Url::parse(redirect_uri).ok()?, client_state))
+    pub(super) fn parse(
+        redirect_uri: &str,
+        client_state: Option<String>,
+        issuer: &'a str,
+    ) -> Option<Self> {
+        Some(Self::new(
+            Url::parse(redirect_uri).ok()?,
+            client_state,
+            issuer,
+        ))
     }
 
     /// Redirects the browser back to the client with an authorization code.
@@ -71,6 +81,17 @@ impl TrustedRedirect {
         self.redirect("error", error, Some(description))
     }
 
+    /// Redirects the browser back to the client with a sign-in mode's
+    /// refusal, and logs it as [`log_refusal`] does.
+    pub(super) fn refused(&self, refusal: &Refusal) -> Response {
+        log_refusal(refusal);
+        self.redirect(
+            "error",
+            refusal.error().as_str(),
+            Some(refusal.description()),
+        )
+    }
+
     fn redirect(&self, key: &str, value: &str, description: Option<&str>) -> Response {
         let mut url = self.url.clone();
         let mut query = url.query_pairs_mut();
@@ -81,6 +102,7 @@ impl TrustedRedirect {
         if let Some(state) = &self.client_state {
             query.append_pair("state", state);
         }
+        query.append_pair("iss", self.issuer);
         drop(query);
         redirect(url.as_str())
     }
@@ -92,13 +114,51 @@ impl TrustedRedirect {
 /// to be sent, so the error is rendered here rather than redirected — a
 /// redirect to an unvalidated URI would make Coral the open redirector.
 pub(super) fn direct_error(error: &'static str, description: &'static str) -> Response {
+    direct(StatusCode::BAD_REQUEST, error, description)
+}
+
+/// Refuses a body longer than the sign-in mode reads at its URL. It logs
+/// nothing, since anybody can send one.
+pub(super) fn body_too_large() -> Response {
+    direct(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "invalid_request",
+        "request body is too large",
+    )
+}
+
+/// Reports a sign-in mode's refusal directly, as [`direct_error`] does, and
+/// logs it as [`log_refusal`] does.
+pub(super) fn direct_refusal(refusal: &Refusal) -> Response {
+    log_refusal(refusal);
+    direct(
+        StatusCode::BAD_REQUEST,
+        refusal.error().as_str(),
+        refusal.description(),
+    )
+}
+
+/// Logs a refusal in the form `<code> <time>` by its code. A fixed
+/// refusal's code is the mode's to log, where it knows what failed.
+fn log_refusal(refusal: &Refusal) {
+    if refusal.checked().is_some()
+        && let Some(code) = refusal.code()
+    {
+        tracing::warn!(
+            error.type = safe::kind(code),
+            "The sign-in mode refused the sign-in"
+        );
+    }
+}
+
+fn direct(status: StatusCode, error: &str, description: &str) -> Response {
     let body = serde_json::json!({
         "error": error,
         "error_description": description,
     })
     .to_string();
     (
-        StatusCode::BAD_REQUEST,
+        status,
         security_headers(),
         [(header::CONTENT_TYPE, "application/json")],
         body,
@@ -106,10 +166,20 @@ pub(super) fn direct_error(error: &'static str, description: &'static str) -> Re
         .into_response()
 }
 
+/// Sends the browser to `location` with a GET, also after a POST, with no
+/// cached copy and no referrer.
+pub(super) fn see_other(location: &str) -> Response {
+    redirect_with(StatusCode::SEE_OTHER, location)
+}
+
 /// Sends the browser to `location` with no cached copy and no referrer.
 pub(super) fn redirect(location: &str) -> Response {
+    redirect_with(StatusCode::FOUND, location)
+}
+
+fn redirect_with(status: StatusCode, location: &str) -> Response {
     (
-        StatusCode::FOUND,
+        status,
         security_headers(),
         [(header::LOCATION, location)],
         "",

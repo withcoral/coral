@@ -1,21 +1,29 @@
 name: Release
 
 # Builds, signs and publishes Desktop to the v1 update feed, and the runtime
-# and coral-web images to GHCR, as one release: no artifact is visible until
-# every artifact is verified. Each Desktop platform job compiles and stages
-# with no credentials, then hands the staged build to xtask, which owns
-# packaging, signing, notarization and verification. Every Desktop asset goes
-# to a draft release in the feed repository, which updaters ignore. The images
-# are pushed by digest only, which no tag reaches. The promote job publishes
-# the release whole: it tags the images, then publishes the draft.
+# and coral-web images and the Helm chart to GHCR, as one release: no
+# artifact is visible until every artifact is verified, but for the chart,
+# which is public for the seconds between its push and its signature. Each
+# Desktop platform job compiles and stages with no credentials, then hands the
+# staged build to xtask, which owns packaging, signing, notarization and
+# verification. Every Desktop asset goes to a draft release in the feed
+# repository, which updaters ignore. The images are pushed by digest only,
+# which no tag reaches. Before anything is published, the chart gates prove
+# the release's chart: its checks, an install on kind on the oldest and the
+# newest Kubernetes it supports, an air-gap rehearsal from images.txt, and
+# an upgrade from the last stable release's chart under load, then a
+# rollback. They have no skip input; only the upgrade skips, when no earlier
+# release shipped a chart. The promote job publishes the release whole: it
+# tags the images, pushes and signs the chart, attaches images.txt to this
+# repository's release, then publishes the draft.
 #
 # The feed never lives in withcoral/coral, whose releases the 0.x app
 # polls, or that app would update itself into this one.
 #
 # Merging the release-please PR is the approval. release-please then publishes
 # a release here, which starts this workflow; everything after it runs by
-# itself. To retry a failed run, dispatch it on the release tag (vX.Y.Z or
-# vX.Y.Z-beta.N) in the ref picker.
+# itself. To retry a failed run, a flaky chart gate included, dispatch it on
+# the release tag (vX.Y.Z or vX.Y.Z-beta.N) in the ref picker.
 #
 # The public docs site builds from the long-lived `docs` branch, which the
 # docs job points at the newest shipped release once promote has published
@@ -47,6 +55,11 @@ env:
   # fails a package whose app-update.yml names another feed.
   DESKTOP_FEED_OWNER: withcoral
   DESKTOP_FEED_NAME: coral-releases
+  # Who signs the images and the chart: this workflow, on the release tag,
+  # which validate requires this run's ref to be. Every cosign verify checks
+  # for it.
+  SIGNER_IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/release.yml@${{ github.ref }}
+  SIGNER_ISSUER: https://token.actions.githubusercontent.com
 
 # No Rust or npm caches: a release compiles from a clean state, so a poisoned
 # cache cannot reach a signed build.
@@ -74,7 +87,7 @@ jobs:
             exit 1
           fi
 
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.TAG_NAME }}
           fetch-depth: 0
@@ -123,7 +136,7 @@ jobs:
       TAG_NAME: ${{ needs.validate.outputs.tag-name }}
       CORAL_RELEASE_DATE: ${{ needs.validate.outputs.release-date }}
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.validate.outputs.commit-sha }}
           persist-credentials: false
@@ -133,7 +146,7 @@ jobs:
           rustup show
           rustup target add aarch64-apple-darwin
 
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: apps/desktop/.node-version
           package-manager-cache: false
@@ -170,7 +183,7 @@ jobs:
           security delete-keychain "$RUNNER_TEMP/coral-desktop-signing/coral-signing.keychain-db" || true
           rm -rf "$RUNNER_TEMP/coral-desktop-signing"
 
-      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: desktop-macos
           path: release-assets/
@@ -189,7 +202,7 @@ jobs:
       run:
         shell: pwsh
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.validate.outputs.commit-sha }}
           persist-credentials: false
@@ -197,7 +210,7 @@ jobs:
       - name: Install Rust toolchain
         run: rustup show
 
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: apps/desktop/.node-version
           package-manager-cache: false
@@ -228,7 +241,7 @@ jobs:
             --tag $env:TAG_NAME --feed-repo "$env:DESKTOP_FEED_OWNER/$env:DESKTOP_FEED_NAME" `
             --out release-assets
 
-      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: desktop-windows
           path: release-assets/
@@ -244,7 +257,7 @@ jobs:
       TAG_NAME: ${{ needs.validate.outputs.tag-name }}
       CORAL_RELEASE_DATE: ${{ needs.validate.outputs.release-date }}
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.validate.outputs.commit-sha }}
           persist-credentials: false
@@ -252,7 +265,7 @@ jobs:
       - name: Install Rust toolchain
         run: rustup show
 
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: apps/desktop/.node-version
           package-manager-cache: false
@@ -273,30 +286,30 @@ jobs:
             --tag "$TAG_NAME" --feed-repo "$DESKTOP_FEED_OWNER/$DESKTOP_FEED_NAME" \
             --out release-assets
 
-      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: desktop-linux
           path: release-assets/
           if-no-files-found: error
 
   # Uploads every platform's assets to a draft. A rerun replaces them. The
-  # draft waits for the images too, so a release that cannot ship whole stops
-  # here, before anything is visible.
+  # draft waits for the images and the chart too, so a release that cannot
+  # ship whole stops here, before anything is visible.
   draft:
     name: Draft the release in the feed
-    needs: [validate, package-macos, package-windows, package-linux, images]
+    needs: [validate, package-macos, package-windows, package-linux, images, chart]
     runs-on: blacksmith-4vcpu-ubuntu-2404
     environment: release
     timeout-minutes: 30
     env:
       TAG_NAME: ${{ needs.validate.outputs.tag-name }}
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.validate.outputs.commit-sha }}
           persist-credentials: false
 
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: desktop-*
           path: release-assets
@@ -309,7 +322,7 @@ jobs:
 
       - name: Create a GitHub App token for the feed
         id: token
-        uses: actions/create-github-app-token@f8d387b68d61c58ab83c6c016672934102569859 # v3.0.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           app-id: ${{ vars.RELEASE_APP_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
@@ -337,42 +350,84 @@ jobs:
           ./target/debug/xtask release-desktop-publish "${args[@]}"
 
   # Anyone sees the release only from here. It runs once the draft holds every
-  # platform's assets and the images are tested and signed, so neither an
-  # updater nor a docker pull sees a partial release. The images are tagged
-  # before the draft is published: a rerun repairs a draft, but
-  # release-desktop-publish refuses a release that is already published, so
-  # the step a rerun cannot redo runs last.
+  # platform's assets, the images are tested and signed, and the chart gates
+  # pass, so neither an updater nor a docker pull sees a partial release. The
+  # images are tagged, and the chart pushed and signed, before the draft is
+  # published: a rerun
+  # repairs a draft, but release-desktop-publish refuses a release that is
+  # already published, so the step a rerun cannot redo runs last.
   promote:
     name: Publish the release to updaters and registries
-    needs: [validate, draft, images]
+    needs:
+      [
+        validate,
+        draft,
+        images,
+        chart,
+        chart-checks,
+        chart-install,
+        chart-air-gap,
+        chart-upgrade-from,
+        chart-upgrade,
+      ]
+    # Every gate passed. chart-upgrade alone may skip, and only when no
+    # earlier release shipped a chart.
+    if: >-
+      ${{ !cancelled()
+      && needs.validate.result == 'success'
+      && needs.draft.result == 'success'
+      && needs.images.result == 'success'
+      && needs.chart.result == 'success'
+      && needs.chart-checks.result == 'success'
+      && needs.chart-install.result == 'success'
+      && needs.chart-air-gap.result == 'success'
+      && needs.chart-upgrade-from.result == 'success'
+      && (needs.chart-upgrade.result == 'success'
+        || (needs.chart-upgrade.result == 'skipped'
+          && needs.chart-upgrade-from.outputs.version == '')) }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
     environment: release
     timeout-minutes: 30
     permissions:
-      contents: read
+      # Attaches images.txt to this repository's release.
+      contents: write
       packages: write
+      # cosign signs the chart keylessly with the workflow's identity.
+      id-token: write
     env:
       TAG_NAME: ${{ needs.validate.outputs.tag-name }}
       CORAL_IMAGE: ghcr.io/withcoral/coral
       CORAL_WEB_IMAGE: ghcr.io/withcoral/coral-web
+      # Helm adds the chart's name: the chart is ghcr.io/withcoral/charts/coral.
+      CHART_REPOSITORY: oci://ghcr.io/withcoral/charts
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.validate.outputs.commit-sha }}
           persist-credentials: false
 
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: desktop-*
           path: release-assets
           merge-multiple: true
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: chart
+          path: chart
 
       - name: Install Rust toolchain
         run: rustup show
       - name: Build xtask
         run: cargo build --locked -p xtask
 
-      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.3.2
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -415,9 +470,61 @@ jobs:
             fi
           done
 
+      # Now that the tags exist: the images the packaged chart renders with
+      # default values are images.txt's, and each resolves to its digest.
+      - name: Check images.txt against the chart
+        env:
+          VERSION: ${{ needs.images.outputs.version }}
+        run: scripts/check-images-txt.sh "chart/coral-${VERSION}.tgz" chart/images.txt
+
+      # helm package is not reproducible, so a rerun would push another
+      # digest. A version whose tag already carries this workflow's signature
+      # stays as it is. helm push cannot push without a tag: the chart is
+      # public, unsigned, for the seconds until cosign signs it, and if
+      # signing fails the release fails with it there.
+      - name: Push, sign and verify the chart
+        env:
+          VERSION: ${{ needs.images.outputs.version }}
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          chart="${CHART_REPOSITORY#oci://}/coral"
+          verify() {
+            cosign verify \
+              --certificate-identity "$SIGNER_IDENTITY" \
+              --certificate-oidc-issuer "$SIGNER_ISSUER" \
+              "$1" > /dev/null
+          }
+          if verify "${chart}:${VERSION}" 2>/dev/null; then
+            echo "${chart}:${VERSION} is already pushed and signed"
+            exit 0
+          fi
+          helm registry login ghcr.io --username "$REGISTRY_USER" --password-stdin <<<"$REGISTRY_PASSWORD"
+          helm push "chart/coral-${VERSION}.tgz" "$CHART_REPOSITORY" 2>&1 | tee "$RUNNER_TEMP/helm-push.txt"
+          digest="$(sed -n 's/^Digest: \(sha256:[0-9a-f]\{64\}\)$/\1/p' "$RUNNER_TEMP/helm-push.txt")"
+          if [ -z "$digest" ]; then
+            echo "helm push printed no digest." >&2
+            exit 1
+          fi
+          tagged="sha256:$(docker buildx imagetools inspect --raw "${chart}:${VERSION}" | sha256sum | cut -d' ' -f1)"
+          if [ "$tagged" != "$digest" ]; then
+            echo "${chart}:${VERSION} resolves to ${tagged}, not the pushed ${digest}." >&2
+            exit 1
+          fi
+          cosign sign --yes "${chart}@${digest}"
+          verify "${chart}@${digest}"
+          echo "Pushed and signed ${chart}:${VERSION}@${digest}"
+
+      # A rerun replaces the asset.
+      - name: Attach images.txt to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG_NAME" chart/images.txt --clobber --repo "$GITHUB_REPOSITORY"
+
       - name: Create a GitHub App token for the feed
         id: token
-        uses: actions/create-github-app-token@f8d387b68d61c58ab83c6c016672934102569859 # v3.0.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           app-id: ${{ vars.RELEASE_APP_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
@@ -462,14 +569,14 @@ jobs:
       TAG_NAME: ${{ needs.validate.outputs.tag-name }}
       RELEASE_COMMIT_SHA: ${{ needs.validate.outputs.commit-sha }}
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.validate.outputs.commit-sha }}
           persist-credentials: false
 
       - name: Create a GitHub App token for the feed
         id: feed-token
-        uses: actions/create-github-app-token@f8d387b68d61c58ab83c6c016672934102569859 # v3.0.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           app-id: ${{ vars.RELEASE_APP_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
@@ -521,7 +628,7 @@ jobs:
       - name: Create a GitHub App token for the docs branch
         if: ${{ steps.decide.outputs.push == 'true' }}
         id: docs-token
-        uses: actions/create-github-app-token@f8d387b68d61c58ab83c6c016672934102569859 # v3.0.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           app-id: ${{ vars.RELEASE_APP_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
@@ -539,6 +646,168 @@ jobs:
           git push --force \
             "https://x-access-token:${GH_APP_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" \
             "${RELEASE_COMMIT_SHA}:refs/heads/docs"
+
+  # Packages the Helm chart and writes images.txt: every image the chart
+  # renders with default values, pinned by digest. Coral's images take the
+  # digests the images job signed. Envoy is upstream and unsigned, and the
+  # chart already pins it by digest, so the signed chart covers it. Checks
+  # cosign on every Coral image here; promote pushes and signs the chart, and
+  # checks that each tag in images.txt resolves to its digest.
+  chart:
+    name: Package the chart and pin its images
+    needs: [validate, images]
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      TAG_NAME: ${{ needs.validate.outputs.tag-name }}
+      VERSION: ${{ needs.images.outputs.version }}
+      CORAL_REF: ghcr.io/withcoral/coral:${{ needs.images.outputs.version }}
+      CORAL_WEB_REF: ghcr.io/withcoral/coral-web:${{ needs.images.outputs.version }}
+      CORAL_DIGEST: ${{ needs.images.outputs.coral }}
+      CORAL_WEB_DIGEST: ${{ needs.images.outputs.coral-web }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.validate.outputs.commit-sha }}
+          persist-credentials: false
+
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.3.2
+
+      - name: Package the chart
+        run: |
+          set -euo pipefail
+          helm package charts/coral --destination chart
+          # validate checked that Chart.yaml names the tag's version.
+          test -f "chart/coral-${VERSION}.tgz"
+
+      # A rendered image that is neither one of Coral's, at this version, nor
+      # pinned by digest fails the release: images.txt could not pin it.
+      - name: Write images.txt from the default render
+        run: |
+          set -euo pipefail
+          scripts/chart-images.sh "chart/coral-${VERSION}.tgz" | while read -r ref; do
+            case "$ref" in
+              *@sha256:*) echo "$ref" ;;
+              "$CORAL_REF") echo "${ref}@${CORAL_DIGEST}" ;;
+              "$CORAL_WEB_REF") echo "${ref}@${CORAL_WEB_DIGEST}" ;;
+              *) echo "The chart renders ${ref}, which images.txt cannot pin" >&2; exit 1 ;;
+            esac
+          done > chart/images.txt
+          cat chart/images.txt
+          grep -qxF "${CORAL_REF}@${CORAL_DIGEST}" chart/images.txt
+          grep -qxF "${CORAL_WEB_REF}@${CORAL_WEB_DIGEST}" chart/images.txt
+
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      # Each of Coral's images must carry the signature of this workflow on
+      # this tag. The images are public, so this needs no sign-in.
+      - name: Verify the signature of each Coral image
+        run: |
+          set -euo pipefail
+          grep '^ghcr\.io/withcoral/' chart/images.txt | while read -r image; do
+            cosign verify \
+              --certificate-identity "$SIGNER_IDENTITY" \
+              --certificate-oidc-issuer "$SIGNER_ISSUER" \
+              "${image%:*@*}@${image##*@}" > /dev/null
+            echo "Verified ${image}"
+          done
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: chart
+          path: chart/
+          if-no-files-found: error
+
+  # The chart gates. chart-checks runs every chart PR's checks on the chart's
+  # source at the release's commit. The install and air-gap gates read the
+  # release's own chart artifact and images.txt, so they prove what promote
+  # publishes. The Reel workflow keeps no secret, and these jobs pass it none.
+  chart-checks:
+    name: Gate the chart on its checks
+    needs: validate
+    uses: ./.github/workflows/chart.yml
+    with:
+      ref: ${{ needs.validate.outputs.commit-sha }}
+
+  # The packaged chart on kind, with the signed images images.txt pins.
+  chart-install:
+    name: Gate the chart on kind
+    needs: [validate, chart]
+    strategy:
+      fail-fast: false
+      matrix:
+        kubernetes: [oldest, newest]
+    uses: ./.github/workflows/reel.yml
+    with:
+      suite: helm-install
+      ref: ${{ needs.validate.outputs.commit-sha }}
+      release-artifact: chart
+      kubernetes: ${{ matrix.kubernetes }}
+
+  # The docs' air-gapped install: images.txt copied into a registry beside
+  # the cluster with the docs' crane loop, egress blocked, then the chart
+  # installed with values-airgapped.yaml. The images are public by digest
+  # before promote tags them, so the loop copies them as a customer would.
+  chart-air-gap:
+    name: Gate the chart on an air-gap rehearsal
+    needs: [validate, chart]
+    uses: ./.github/workflows/reel.yml
+    with:
+      suite: helm-install
+      ref: ${{ needs.validate.outputs.commit-sha }}
+      release-artifact: chart
+      air-gapped: true
+
+  # The release a customer upgrades from: the newest stable release before
+  # this one whose chart GHCR holds. None for the chart's first release, and
+  # chart-upgrade then skips. make chart-checks tests the script.
+  chart-upgrade-from:
+    name: Find the release to upgrade from
+    needs: validate
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.from.outputs.version }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ needs.validate.outputs.commit-sha }}
+          # The script reads every release tag.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.3.2
+      - id: from
+        env:
+          TAG_NAME: ${{ needs.validate.outputs.tag-name }}
+        run: |
+          set -euo pipefail
+          version="$(scripts/chart-upgrade-from.sh "$TAG_NAME")"
+          if [ -n "$version" ]; then
+            echo "Upgrading from $version"
+          else
+            echo 'No earlier release shipped a chart: the upgrade gate skips.'
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  # The docs' upgrade: the last stable release's chart, upgraded to this one
+  # with --wait while requests keep coming and a Run spans every pod's roll,
+  # then rolled back one step. No request may fail, and the Run must finish.
+  chart-upgrade:
+    name: Gate the chart on an upgrade and a rollback
+    needs: [validate, chart, chart-upgrade-from]
+    if: ${{ needs.chart-upgrade-from.outputs.version != '' }}
+    uses: ./.github/workflows/reel.yml
+    with:
+      suite: helm-install
+      ref: ${{ needs.validate.outputs.commit-sha }}
+      release-artifact: chart
+      upgrade-from: ${{ needs.chart-upgrade-from.outputs.version }}
 
   # The images keep the product's names, ghcr.io/withcoral/coral and
   # ghcr.io/withcoral/coral-web. This job is the images' counterpart of the
@@ -566,26 +835,26 @@ jobs:
       CORAL_IMAGE: ghcr.io/withcoral/coral
       CORAL_WEB_IMAGE: ghcr.io/withcoral/coral-web
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.validate.outputs.commit-sha }}
           persist-credentials: false
 
       # The source-only checks of the Reef Dockerfile, before anything builds.
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: apps/reef/.node-version
           package-manager-cache: false
       - run: make reef-image-checks
 
-      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
       # A new builder per run, so the Dockerfile's cache mounts start empty.
-      - uses: docker/setup-buildx-action@bb05f3f5519dd87d3ba754cc423b652a5edd6d2c # v4.2.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           cache-binary: false
 
@@ -638,7 +907,7 @@ jobs:
             CORAL_WEB_IMAGE="${CORAL_WEB_IMAGE}@${CORAL_WEB_DIGEST}" \
             docker/image-test.sh
 
-      - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
       # The signature covers the digest, so the tags promote adds later point
       # at signed content without signing again.

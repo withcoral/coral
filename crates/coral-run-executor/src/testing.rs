@@ -28,8 +28,8 @@ pub use counting::{CompilerCalls, CountingCompiler};
 use crate::pull::dialed_admission;
 use crate::wire::v1::link_service_server::{LinkService, LinkServiceServer};
 use crate::wire::v1::{
-    Hello, Loaded, Open, PullRequest, PullResponse, RunPackage, RunRequest, RunResponse, Started,
-    Taken, TakenRun, Welcome, pull_request, pull_response, run_request, run_response,
+    Hello, Loaded, Open, PullRequest, PullResponse, Room, RunPackage, RunRequest, RunResponse,
+    Started, Taken, TakenRun, Welcome, pull_request, pull_response, run_request, run_response,
 };
 use crate::{
     MESSAGE_MAX_BYTES, PROTOCOL_LEVEL, PullStreamCompiler, PullStreams, RunError,
@@ -67,7 +67,8 @@ pub struct PullCall {
     pub hello: Option<Hello>,
     /// Sends compiles down the stream while it is held.
     pub compiler: Arc<PullStreamCompiler>,
-    /// The room the Run Executor reports on it, in order.
+    /// The room the Run Executor reports on it, in order, each once Coral
+    /// applied it.
     pub rooms: mpsc::UnboundedReceiver<u32>,
 }
 
@@ -155,6 +156,7 @@ pub fn run_executor_config(
 
 fn run_executor_config_for(max_runs_held: u32, run_limits: RunLimits) -> RunExecutorConfig {
     RunExecutorConfig {
+        run_executor_id: uuid::Uuid::new_v4(),
         coral_address: "http://127.0.0.1:1".parse().expect("an address"),
         token: Token::new(RUN_EXECUTOR_TOKEN.to_owned()).expect("a valid token"),
         local_child: false,
@@ -473,8 +475,11 @@ impl LinkService for Script {
         };
         let streams = PullStreams::default();
         let (to_send, mut sent) = mpsc::unbounded_channel();
-        let free = hello.as_ref().map_or(0, |hello| hello.free);
-        let held = streams.insert("scripted".to_owned(), dialed_admission(), free, to_send);
+        let room = Room {
+            free: hello.as_ref().map_or(0, |hello| hello.free),
+            retiring: hello.as_ref().is_some_and(|hello| hello.retiring),
+        };
+        let held = streams.insert("scripted".to_owned(), dialed_admission(), room, to_send);
         let compiler = Arc::new(PullStreamCompiler::for_stream(streams.clone(), held));
         let (rooms, reported) = mpsc::unbounded_channel();
         drop(self.calls.send(PullCall {
@@ -527,13 +532,18 @@ impl LinkService for Script {
                         }
                         message = inbound.message() => match message {
                             Ok(Some(request)) => {
-                                if let Some(pull_request::Message::Room(room)) = &request.message {
-                                    // A test that reads no rooms drops their receiver.
-                                    let _unread = rooms.send(room.free).is_err();
-                                }
+                                let room = match &request.message {
+                                    Some(pull_request::Message::Room(room)) => Some(room.free),
+                                    _ => None,
+                                };
                                 if let Err(violation) = streams.receive(held, request) {
                                     drop(outbound.send(Err(violation)).await);
                                     break;
+                                }
+                                // Told once Coral applied it. A test that
+                                // reads no rooms drops their receiver.
+                                if let Some(free) = room {
+                                    let _unread = rooms.send(free).is_err();
                                 }
                             }
                             _ => break,

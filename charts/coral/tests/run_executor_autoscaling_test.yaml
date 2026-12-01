@@ -1,0 +1,100 @@
+suite: run executor autoscaling
+release:
+  name: prod
+values:
+  - ../ci/default-values.yaml
+templates:
+  - templates/run-executor-hpa.yaml
+  - templates/run-executor.yaml
+tests:
+  # Without autoscaling, a pod needs no CPU request.
+  - it: renders no HorizontalPodAutoscaler by default, even without a CPU request
+    template: templates/run-executor-hpa.yaml
+    set:
+      runExecutors.resources.requests.cpu: null
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: sets the Deployment's replicas while autoscaling is off
+    template: templates/run-executor.yaml
+    set:
+      runExecutors.replicas: 3
+    asserts:
+      - equal:
+          path: spec.replicas
+          value: 3
+
+  - it: scales the Run Executors on their CPU when on
+    template: templates/run-executor-hpa.yaml
+    set:
+      runExecutors.autoscaling:
+        enabled: true
+        minReplicas: 3
+        maxReplicas: 12
+        targetCPUUtilizationPercentage: 60
+    asserts:
+      - isKind:
+          of: HorizontalPodAutoscaler
+      - isAPIVersion:
+          of: autoscaling/v2
+      - equal:
+          path: metadata.name
+          value: prod-run-executor
+      - equal:
+          path: spec
+          value:
+            scaleTargetRef:
+              apiVersion: apps/v1
+              kind: Deployment
+              name: prod-run-executor
+            minReplicas: 3
+            maxReplicas: 12
+            metrics:
+              - type: Resource
+                resource:
+                  name: cpu
+                  target:
+                    type: Utilization
+                    averageUtilization: 60
+
+  # A replica count on the Deployment would reset the autoscaler's count at
+  # each upgrade.
+  - it: leaves the Deployment's replicas to the autoscaler when on
+    template: templates/run-executor.yaml
+    set:
+      runExecutors.autoscaling.enabled: true
+    asserts:
+      - notExists:
+          path: spec.replicas
+
+  - it: fails when minReplicas is above maxReplicas
+    template: templates/run-executor-hpa.yaml
+    set:
+      runExecutors.autoscaling:
+        enabled: true
+        minReplicas: 9
+        maxReplicas: 8
+        targetCPUUtilizationPercentage: 70
+    asserts:
+      - failedTemplate:
+          errorPattern: runExecutors.autoscaling.minReplicas must not be above maxReplicas
+
+  # The autoscaler measures CPU use as a share of the request.
+  - it: fails without a CPU request to measure against
+    template: templates/run-executor-hpa.yaml
+    set:
+      runExecutors.autoscaling.enabled: true
+      runExecutors.resources.requests.cpu: null
+    asserts:
+      - failedTemplate:
+          errorPattern: runExecutors.autoscaling needs runExecutors.resources.requests.cpu above 0
+
+  - it: fails with a CPU request of 0
+    template: templates/run-executor-hpa.yaml
+    set:
+      runExecutors.autoscaling.enabled: true
+      runExecutors.resources.requests.cpu: 0m
+    asserts:
+      - failedTemplate:
+          errorPattern: runExecutors.autoscaling needs runExecutors.resources.requests.cpu above 0

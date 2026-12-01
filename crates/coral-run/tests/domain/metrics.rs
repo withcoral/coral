@@ -4,7 +4,7 @@
 //! current-thread runtime, and every thread a loop starts, inherits.
 use super::*;
 
-use super::run_streams::{Scripted, finish_terminated, take};
+use super::run_streams::{Scripted, ended, finish_terminated, started_as, take, taker};
 use coral_telemetry::testing::{MetricCapture, MetricPoint};
 
 /// A capture every Run in the calling test records to, until the guard drops.
@@ -13,7 +13,7 @@ use coral_telemetry::testing::{MetricCapture, MetricPoint};
 /// first default it reads: a thread that read before the global span
 /// capture was installed would keep none, and its spans would then join
 /// parents the capture never saw. So the capture is installed first.
-fn measured() -> (MetricCapture, tracing::subscriber::DefaultGuard) {
+pub(super) fn measured() -> (MetricCapture, tracing::subscriber::DefaultGuard) {
     super::trace::capture();
     let capture = MetricCapture::default();
     let guard = tracing::subscriber::set_default(capture.subscriber());
@@ -22,7 +22,7 @@ fn measured() -> (MetricCapture, tracing::subscriber::DefaultGuard) {
 
 /// The points of `name` as their attributes, `key=value` joined by `,`, and
 /// a counter's sum or a histogram's count.
-fn counts(capture: &MetricCapture, name: &str) -> Vec<(String, u64)> {
+pub(super) fn counts(capture: &MetricCapture, name: &str) -> Vec<(String, u64)> {
     let mut counts = capture
         .named(name)
         .into_iter()
@@ -54,7 +54,7 @@ fn level(capture: &MetricCapture, name: &str) -> Vec<f64> {
         .collect()
 }
 
-fn owned(pairs: &[(&str, u64)]) -> Vec<(String, u64)> {
+pub(super) fn owned(pairs: &[(&str, u64)]) -> Vec<(String, u64)> {
     pairs
         .iter()
         .map(|(attributes, count)| ((*attributes).to_string(), *count))
@@ -276,6 +276,172 @@ async fn a_canceled_run_records_its_program_termination() {
     assert_eq!(
         counts(&metrics, "coral.run.ended"),
         owned(&[("run.status=canceled", 1)])
+    );
+}
+
+/// Catches: a start whose wait is not measured or is measured under the
+/// wrong kind, or a reopen of a started Run that measures it again.
+#[tokio::test]
+async fn each_started_run_measures_its_wait_once_and_a_reopen_none() {
+    use coral_run_executor::Kind;
+    use coral_run_executor::wire::v1::run_response;
+    let (metrics, _guard) = measured();
+    let fixture = TestModules::new(Arc::new(ImmediateEngine)).await;
+    let (workspace_id, principal) = fixture
+        .user_scope("user:start-wait", "Measure a Run's wait")
+        .await;
+    let mut started = Vec::new();
+    for kind in [Kind::Dialed, Kind::Local] {
+        let (run_id, claim, stream) = started_as(
+            &fixture.runs,
+            (&principal, &workspace_id),
+            "return 1;",
+            &taker(kind),
+            || fixture.clock.next.load(Ordering::SeqCst),
+        )
+        .await;
+        started.push((kind, run_id, claim, stream));
+    }
+    // Each kind's one point, and its sum: the Run's wait in seconds.
+    let waits = || {
+        let mut waits = metrics
+            .named("coral.run.start.wait")
+            .into_iter()
+            .map(|point| {
+                let kind = point.attributes.get("run_executor.kind").cloned();
+                (kind.expect("a kind"), point.count, point.value)
+            })
+            .collect::<Vec<_>>();
+        waits.sort_by(|left, right| left.0.cmp(&right.0));
+        waits
+    };
+    let mut measured = Vec::new();
+    for (kind, run_id, ..) in &started {
+        let run = fixture.run_record(&workspace_id, run_id).await;
+        let wait =
+            run.execution_started_at_unix_nanos.expect("a start mark") - run.accepted_at_unix_nanos;
+        let wait = Duration::from_nanos(u64::try_from(wait).expect("a wait"));
+        measured.push((kind.as_storage_str().to_string(), 1, wait.as_secs_f64()));
+    }
+    assert_eq!(waits(), measured);
+
+    let (_, run_id, claim, stream) = started.swap_remove(0);
+    drop(stream);
+    wait_until(|| !fixture.runs.has_loop(&run_id)).await;
+    let mut reopened = Scripted::open(&fixture.runs, &run_id.to_string(), &claim);
+    assert!(matches!(
+        reopened.next().await,
+        run_response::Message::Committed(_)
+    ));
+    assert_eq!(waits(), measured, "a reopen measures no wait");
+}
+
+/// Catches: an accepted reopen of a started Run that is not counted, or is
+/// counted under the wrong kind, and a first open or a refused reopen that
+/// counts.
+#[tokio::test]
+async fn each_accepted_reopen_counts_one_reconnect_by_kind() {
+    use coral_run_executor::Kind;
+    use coral_run_executor::PROTOCOL_LEVEL;
+    use coral_run_executor::wire::v1::{Awaited, Open, RunEnd as WireEnd, run_response};
+    let (metrics, _guard) = measured();
+    let fixture = TestModules::new(Arc::new(ImmediateEngine)).await;
+    let (workspace_id, principal) = fixture
+        .user_scope("user:reconnects", "Count reconnects")
+        .await;
+    let reconnects = || counts(&metrics, "coral.run.reconnects");
+    // No loop holds the Run once its stream is gone.
+    let detach = async |run_id: &crate::RunId, stream: Scripted| {
+        drop(stream);
+        wait_until(|| !fixture.runs.has_loop(run_id)).await;
+    };
+    let mut started = Vec::new();
+    for kind in [Kind::Dialed, Kind::Local] {
+        let (run_id, claim, stream) = started_as(
+            &fixture.runs,
+            (&principal, &workspace_id),
+            "return 1;",
+            &taker(kind),
+            || fixture.clock.next.load(Ordering::SeqCst),
+        )
+        .await;
+        detach(&run_id, stream).await;
+        started.push((run_id, claim));
+    }
+    assert_eq!(reconnects(), Vec::new(), "a start is no reconnect");
+
+    for (run_id, claim) in &started {
+        let mut reopened = Scripted::open(&fixture.runs, &run_id.to_string(), claim);
+        assert!(matches!(
+            reopened.next().await,
+            run_response::Message::Committed(_)
+        ));
+        detach(run_id, reopened).await;
+    }
+    let counted = owned(&[
+        ("run_executor.kind=dialed", 1),
+        ("run_executor.kind=local", 1),
+    ]);
+    assert_eq!(reconnects(), counted);
+
+    // An `Open` whose awaited list breaks the protocol is refused, and the
+    // Run it interrupted opens no more.
+    let (run_id, claim) = started.first().expect("a dialed Run");
+    let mut refused = Scripted::open_with(
+        &fixture.runs,
+        Open {
+            run_id: run_id.to_string(),
+            claim_id: claim.clone(),
+            protocol_level: PROTOCOL_LEVEL,
+            awaited: vec![Awaited {
+                number: 0,
+                perform: 0,
+            }],
+        },
+    );
+    let (read, closing) = refused.read_to_close().await;
+    assert!(
+        read.is_empty() && matches!(closing, coral_run_executor::Closing::InvalidArgument(_)),
+        "{read:?} {closing:?}"
+    );
+    assert_eq!(reconnects(), counted, "a refused reopen counts nothing");
+    let mut ended_run = Scripted::open(&fixture.runs, &run_id.to_string(), claim);
+    assert_eq!(ended_run.next().await, ended(WireEnd::Interrupted));
+    assert_eq!(reconnects(), counted, "an ended Run's open counts nothing");
+}
+
+/// Catches: a start whose answer the database lost that is not measured
+/// when its retry finds the start mark landed, or is measured twice.
+#[tokio::test]
+async fn a_start_whose_answer_was_lost_measures_its_wait_once() {
+    use coral_run_executor::Kind;
+    let (metrics, _guard) = measured();
+    let probe = CommitProbe::new();
+    let fixture = TestModules::with_execution_adapters(
+        Arc::new(ImmediateEngine),
+        Arc::new(RejectingUpstream),
+        Arc::new(NoopInvocationObserver),
+        probe.clone(),
+    )
+    .await;
+    let (workspace_id, principal) = fixture
+        .user_scope("user:lost-start", "Measure a retried start")
+        .await;
+    probe.lose_next_start_answer();
+    let (run_id, _claim, _stream) = started_as(
+        &fixture.runs,
+        (&principal, &workspace_id),
+        "return 1;",
+        &taker(Kind::Dialed),
+        || 1,
+    )
+    .await;
+    assert!(probe.start_lost(), "the first start's answer was lost");
+    let run = fixture.run_record(&workspace_id, &run_id).await;
+    assert!(run.execution_started(), "the start mark landed");
+    assert_eq!(
+        counts(&metrics, "coral.run.start.wait"),
+        owned(&[("run_executor.kind=dialed", 1)])
     );
 }
 

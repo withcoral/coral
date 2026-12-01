@@ -1,6 +1,7 @@
-.PHONY: install docker-build reef-docker-build docker-test rust-checks
+.PHONY: install docker-build reef-docker-build docker-test rust-lint rust-checks
 .PHONY: postgres-start postgres-url postgres-stop postgres-clean postgres-tests load-test
-.PHONY: dependency-check advisory-check lint-migrations lint-proto protocol-level reef-image-checks ee-boundary
+.PHONY: dependency-check advisory-check lint-migrations lint-proto protocol-level proto-compat reef-image-checks ee-boundary
+.PHONY: chart-checks
 
 # Images build and test with Docker or Podman.
 CONTAINER_ENGINE ?= $(shell command -v docker >/dev/null 2>&1 && echo docker || echo podman)
@@ -74,13 +75,15 @@ docker-test: docker-build reef-docker-build
 	CONTAINER_ENGINE="$(CONTAINER_ENGINE)" CORAL_IMAGE="$(DOCKER_IMAGE)" \
 	  CORAL_WEB_IMAGE="$(CORAL_WEB_DOCKER_IMAGE)" docker/image-test.sh
 
-rust-checks: lint-migrations lint-proto protocol-level dependency-check ee-boundary
+rust-lint: lint-migrations lint-proto protocol-level proto-compat dependency-check ee-boundary
 	scripts/check-migrations.sh
 	# A plain build at the root builds only the Apache-2.0 crates; prove they
 	# stand alone without ee/ (ADR 0033).
 	cargo check --locked
 	cargo fmt --all -- --check
 	cargo clippy --workspace --all-targets --locked -- -D warnings
+
+rust-checks: rust-lint
 	$(RUST_WORKSPACE_TESTS)
 	# RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 
@@ -138,7 +141,7 @@ postgres-clean:
 export CORAL_TEST_POSTGRES_URL LOCAL_POSTGRES_IMAGE LOCAL_POSTGRES_CONTAINER LOCAL_POSTGRES_PORT POSTGRES_CONTAINER_ENGINE
 
 postgres-tests:
-	@node scripts/postgres-tests.mjs $(RUST_WORKSPACE_TESTS) --profile postgres
+	@node scripts/postgres-tests.mjs $(RUST_WORKSPACE_TESTS) --profile postgres $(POSTGRES_NEXTEST_ARGS)
 
 # Run coordination load harness. Not a gate: its cells (fan-out, emit,
 # concurrent Runs) measure one busy Workspace against the probes the rest of the
@@ -216,3 +219,25 @@ lint-proto:
 protocol-level: lint-proto
 	scripts/check-protocol-level.sh
 	scripts/check-protocol-level.test.sh
+
+# Checks that every protobuf module keeps the wire of the newest release, so
+# a peer one release back still works during a rolling upgrade (ADR 0046).
+# Then tries each case the check must judge. Needs the release tags.
+# rust-checks runs it too.
+#
+#   make proto-compat
+
+proto-compat: lint-proto
+	scripts/check-proto-compat.sh
+	scripts/check-proto-compat.test.sh
+
+# Lints, renders and validates the Helm chart, and runs its helm-unittest
+# suites. Then tries each case the release's images.txt check must judge, and
+# each release artifact the chart gates must read or refuse, and each
+# release the upgrade gate must start from or skip.
+# Needs helm, kubeconform, the helm-unittest plugin and yq.
+chart-checks:
+	./scripts/check-chart.sh
+	./scripts/check-images-txt.test.sh
+	./scripts/release-install-inputs.test.sh
+	./scripts/chart-upgrade-from.test.sh
