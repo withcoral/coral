@@ -42,7 +42,7 @@
 use std::time::Duration;
 
 use coral_db::UnixNanos;
-use coral_sign_in::ProvenPerson;
+use coral_sign_in::{ProvenPerson, SignInValue};
 use roxmltree::Node;
 
 use crate::response::{
@@ -77,7 +77,7 @@ impl SamlMode {
         &self,
         response: &Response<'_>,
         verified: &VerifiedAssertion<'_, '_>,
-        sign_in: &str,
+        sign_in: &SignInValue,
         now: UnixNanos,
     ) -> Result<ProvenPerson, &'static str> {
         let assertion = verified.node();
@@ -109,7 +109,8 @@ impl SamlMode {
         }
 
         // Check 9.
-        if attribute(confirmation, "InResponseTo").and_then(sign_in_named) != Some(sign_in) {
+        if attribute(confirmation, "InResponseTo").and_then(sign_in_named) != Some(sign_in.as_str())
+        {
             return Err(REQUEST_ID);
         }
 
@@ -124,7 +125,7 @@ impl SamlMode {
         }
 
         // Check 11.
-        let mut restrictions = conditions
+        let mut each_condition = conditions
             .ok_or(AUDIENCE)?
             .children()
             .filter(Node::is_element)
@@ -135,7 +136,7 @@ impl SamlMode {
                     whole_text(audience).as_deref() == Some(self.coral_entity_id.as_str())
                 })
         };
-        if restrictions.peek().is_none() || !restrictions.all(names_coral) {
+        if each_condition.peek().is_none() || !each_condition.all(names_coral) {
             return Err(AUDIENCE);
         }
 

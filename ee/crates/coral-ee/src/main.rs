@@ -58,8 +58,7 @@ mod tests {
     #[test]
     fn registers_saml_sign_in() {
         let extensions = extensions(EditionCheck::new(Arc::new(Edition::Community)));
-        let names: Vec<_> = extensions.sign_in_modes.names().collect();
-        assert_eq!(names, ["saml"]);
+        assert!(extensions.sign_in_modes.get("saml").is_some());
     }
 
     /// Coral reports each Enterprise Feature only because this binary

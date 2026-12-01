@@ -131,15 +131,19 @@ const CERTIFICATE_EXPIRED: &str = "saml_certificate_expired";
 /// Identity Provider.
 const ISSUER: &str = "saml_issuer";
 
-/// The code of an assertion that is not for Coral's URL that receives the
-/// response, or of a response that is not.
+/// The code of an assertion that has not exactly one `Subject`, bearer
+/// `SubjectConfirmation` and `SubjectConfirmationData`, or whose
+/// confirmation is not for Coral's URL that receives the response, and of a
+/// response whose `Destination` is another URL.
 const RECIPIENT: &str = "saml_recipient";
 
 /// The code of an assertion that does not answer the sign-in whose cookie
 /// the browser holds.
 const REQUEST_ID: &str = "saml_request_id";
 
-/// The code of an assertion that Coral's clock is not inside.
+/// The code of an assertion that Coral's clock is not inside, and of one
+/// with more than one `Conditions`, a confirmation with no `NotOnOrAfter`,
+/// or a time that does not read.
 const VALIDITY: &str = "saml_validity";
 
 /// The code of an assertion that is not for Coral, or that holds a
@@ -319,7 +323,7 @@ impl SignInMode for SamlMode {
         let verified = signatures
             .verify(&self.settings.certificates, now)
             .map_err(refused)?;
-        self.prove(&response, &verified, sign_in.as_str(), now)
+        self.prove(&response, &verified, sign_in, now)
             .map_err(refused)
     }
 
