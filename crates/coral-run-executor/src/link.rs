@@ -156,12 +156,17 @@ pub async fn run(
         link.runs.order_to_retire();
         pending::<std::convert::Infallible>().await
     };
-    tokio::select! {
+    let ended = tokio::select! {
         held = link.hold() => held,
         result = health => result.map_err(RunError::Health),
         never = retire => match never {},
         never = link.retired_room() => match never {},
+    };
+    // `hold` can end on the retire before `retired_room` reads it.
+    if link.runs.holding.borrow().retiring {
+        link.room.retired();
     }
+    ended
 }
 
 /// Coral's one address: `http://` only for now.
