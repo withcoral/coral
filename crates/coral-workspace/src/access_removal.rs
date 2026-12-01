@@ -196,16 +196,7 @@ impl WorkspaceModule {
             } => {
                 crate::organization::prepare_removal(tx, context, user, if_match, transfer_to)
                     .await?;
-                for workspace in crate::repository::all_workspace_ids(tx).await? {
-                    crate::repository::hold_workspace(tx, &workspace).await?;
-                    lost.push(LostWorkspaceAccess {
-                        workspace,
-                        principal: Principal::from_parts(
-                            PrincipalId::parse(user.as_str())?,
-                            PrincipalKind::User,
-                        ),
-                    });
-                }
+                hold_all_workspaces_for_user(tx, user, &mut lost).await?;
                 // Every Workspace is held, so no Membership change can alter the
                 // Owner counts before the transfer commits.
                 let sole = crate::repository::sole_owner_workspace_ids(tx, user).await?;
@@ -229,16 +220,7 @@ impl WorkspaceModule {
             }
             AccessRemovalTarget::UnjoinedInvitation { user } => {
                 crate::organization::prepare_unjoined_invitation_removal(tx, context, user).await?;
-                for workspace in crate::repository::all_workspace_ids(tx).await? {
-                    crate::repository::hold_workspace(tx, &workspace).await?;
-                    lost.push(LostWorkspaceAccess {
-                        workspace,
-                        principal: Principal::from_parts(
-                            PrincipalId::parse(user.as_str())?,
-                            PrincipalKind::User,
-                        ),
-                    });
-                }
+                hold_all_workspaces_for_user(tx, user, &mut lost).await?;
                 if !crate::repository::sole_owner_workspace_ids(tx, user)
                     .await?
                     .is_empty()
@@ -342,4 +324,20 @@ impl WorkspaceModule {
         )
         .await
     }
+}
+
+async fn hold_all_workspaces_for_user(
+    tx: &mut Transaction<'_>,
+    user: &UserId,
+    lost: &mut Vec<LostWorkspaceAccess>,
+) -> Result<(), Error> {
+    let principal_id = PrincipalId::parse(user.as_str())?;
+    for workspace in crate::repository::all_workspace_ids(tx).await? {
+        crate::repository::hold_workspace(tx, &workspace).await?;
+        lost.push(LostWorkspaceAccess {
+            workspace,
+            principal: Principal::from_parts(principal_id.clone(), PrincipalKind::User),
+        });
+    }
+    Ok(())
 }

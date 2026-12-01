@@ -21,6 +21,8 @@ pub(crate) enum Users<'a> {
     AgentCreators(&'a WorkspaceId),
     /// The Users with a current Organization Membership.
     OrganizationMembers,
+    /// The Users with a removed Organization Membership (`removed = 1`).
+    RemovedOrganizationMembers,
 }
 
 impl Users<'_> {
@@ -38,6 +40,7 @@ impl Users<'_> {
             }
             Self::AgentCreators(workspace) => crate::agent_repository::creator_ids(workspace),
             Self::OrganizationMembers => crate::organization::current_member_ids(),
+            Self::RemovedOrganizationMembers => crate::organization::removed_member_ids(),
         }
     }
 }

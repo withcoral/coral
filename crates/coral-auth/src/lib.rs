@@ -489,24 +489,22 @@ impl UserDirectory {
         tx: &mut Transaction<'_>,
         email: &str,
     ) -> Result<EmailMemberLookup, Error> {
-        let mut matched = None;
-        for (candidate, _verified) in
-            OrganizationModule::current_members_by_email_in_transaction(tx, email).await?
-        {
-            if !Self::has_upstream_identity_in_transaction(tx, &candidate).await? {
-                if matched.is_some() {
-                    return Ok(EmailMemberLookup::Ambiguous);
-                }
-                matched = Some(candidate);
-            }
-        }
-        Ok(matched.map_or(EmailMemberLookup::NotFound, EmailMemberLookup::Found))
+        let candidates = OrganizationModule::current_members_by_email_in_transaction(tx, email)
+            .await?
+            .into_iter()
+            .map(|(id, verified)| (id, verified, false))
+            .collect();
+        select_unique_email_member(tx, candidates, false).await
     }
 
-    /// Finds the current Organization Member eligible for Owner designation by
-    /// `email`: a verified email (`Some(true)`), an unjoined pre-provisioned
-    /// Member, or a joined SAML (`NameID`) Member whose assertion carried no
-    /// OIDC `email_verified` boolean.
+    /// Finds the Organization Member (current, or previously joined and removed
+    /// in Reef) eligible for Owner designation by `email`:
+    /// - Current (`removed = 0`) Members with a verified email (`Some(true)`),
+    ///   unjoined pre-provisioned status, or a SAML (`NameID`) identifier;
+    /// - Removed (`removed = 1`) **joined** Members (`has_upstream_identity`)
+    ///   with a verified or SAML email, so designating a previously removed
+    ///   person by email rejoins their permanent User ID instead of creating an
+    ///   unjoinable duplicate.
     ///
     /// # Errors
     ///
@@ -515,27 +513,18 @@ impl UserDirectory {
         tx: &mut Transaction<'_>,
         email: &str,
     ) -> Result<EmailMemberLookup, Error> {
-        let mut matched = None;
-        for (candidate, verified) in
-            OrganizationModule::current_members_by_email_in_transaction(tx, email).await?
+        let mut candidates: Vec<(UserId, Option<bool>, bool)> =
+            OrganizationModule::current_members_by_email_in_transaction(tx, email)
+                .await?
+                .into_iter()
+                .map(|(id, verified)| (id, verified, false))
+                .collect();
+        for (id, verified) in
+            OrganizationModule::removed_members_by_email_in_transaction(tx, email).await?
         {
-            let eligible = verified == Some(true)
-                || !Self::has_upstream_identity_in_transaction(tx, &candidate).await?
-                || (verified.is_none()
-                    && user_identifiers::has_kind(
-                        &mut *tx,
-                        &candidate,
-                        UserIdentifierKind::NameId,
-                    )
-                    .await?);
-            if eligible {
-                if matched.is_some() {
-                    return Ok(EmailMemberLookup::Ambiguous);
-                }
-                matched = Some(candidate);
-            }
+            candidates.push((id, verified, true));
         }
-        Ok(matched.map_or(EmailMemberLookup::NotFound, EmailMemberLookup::Found))
+        select_unique_email_member(tx, candidates, true).await
     }
 
     /// Whether `user_id` already holds an upstream identity-provider identifier.
@@ -726,6 +715,41 @@ fn verified_login_email<'a>(login: &VerifiedLogin<'a>) -> Option<&'a str> {
         }
         UserIdentifierKind::NameId => Some(email),
     }
+}
+
+async fn select_unique_email_member(
+    tx: &mut Transaction<'_>,
+    candidates: Vec<(UserId, Option<bool>, bool)>,
+    include_joined_trusted: bool,
+) -> Result<EmailMemberLookup, Error> {
+    let mut matched = None;
+    for (candidate, verified, removed) in candidates {
+        let joined = UserDirectory::has_upstream_identity_in_transaction(tx, &candidate).await?;
+        let eligible = if include_joined_trusted {
+            let trusted_email = verified == Some(true)
+                || (verified.is_none()
+                    && user_identifiers::has_kind(
+                        &mut *tx,
+                        &candidate,
+                        UserIdentifierKind::NameId,
+                    )
+                    .await?);
+            if removed {
+                joined && trusted_email
+            } else {
+                !joined || trusted_email
+            }
+        } else {
+            !removed && !joined
+        };
+        if eligible {
+            if matched.is_some() {
+                return Ok(EmailMemberLookup::Ambiguous);
+            }
+            matched = Some(candidate);
+        }
+    }
+    Ok(matched.map_or(EmailMemberLookup::NotFound, EmailMemberLookup::Found))
 }
 
 async fn bind_unjoined_user(

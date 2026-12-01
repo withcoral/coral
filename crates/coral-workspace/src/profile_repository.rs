@@ -128,9 +128,10 @@ pub(super) async fn verified_candidates(
     rows.into_iter().map(|(id,)| UserId::parse(&id)).collect()
 }
 
-pub(super) async fn current_members_by_email(
+pub(super) async fn members_by_email(
     tx: &mut Transaction<'_>,
     email: &str,
+    users: Users<'_>,
 ) -> Result<Vec<(UserId, Option<bool>)>, Error> {
     let rows: Vec<(String, Option<i64>)> = tx
         .fetch_all(
@@ -138,9 +139,7 @@ pub(super) async fn current_members_by_email(
                 .columns([UserProfiles::UserId, UserProfiles::EmailVerified])
                 .from(UserProfiles::Table)
                 .and_where(Expr::col(UserProfiles::EmailKey).eq(email))
-                .and_where(
-                    Expr::col(UserProfiles::UserId).in_subquery(Users::OrganizationMembers.ids()),
-                )
+                .and_where(Expr::col(UserProfiles::UserId).in_subquery(users.ids()))
                 .order_by(UserProfiles::UserId, sea_query::Order::Asc)
                 .to_owned(),
         )

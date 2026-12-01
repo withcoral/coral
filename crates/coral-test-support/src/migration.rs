@@ -70,11 +70,12 @@ const POST_SNAPSHOT_FIXTURE_COLUMNS: [(&str, &str, &str); 8] = [
     ("agent_registrations", "updated_at_unix_nanos", "BIGINT"),
 ];
 
-/// Adds the columns of the resource version step to a database from before
-/// it, so that an upgrade test can arrange Workspaces, Memberships and Agents
-/// through the Workspace Module, which writes those columns. Coral itself
-/// never runs on a schema older than its plan. Call
-/// [`drop_resource_version_columns`] before the upgrade, which adds them.
+/// Adds the columns added after an older upgrade test's starting schema
+/// (resource versions plus `upstream_disabled`) so the test can arrange
+/// Organization Memberships, Workspaces, Memberships and Agents through the
+/// current modules before running the upgrade. Coral itself never runs on a
+/// schema older than its plan. Call [`drop_resource_version_columns`] before
+/// the upgrade, which adds them.
 ///
 /// # Panics
 ///
@@ -86,13 +87,13 @@ pub async fn add_resource_version_columns(fixture: &TestDatabase) {
                 "ALTER TABLE {table} ADD COLUMN {column} {definition}"
             ))
             .await
-            .expect("add a column of the resource version step");
+            .expect("add a post-snapshot fixture column");
     }
 }
 
 /// Drops the columns that [`add_resource_version_columns`] added, with what
-/// the Workspace Module wrote there, so that the rows are as an earlier
-/// release left them and the upgrade can add the columns.
+/// the Workspace and Organization Modules wrote there, so that the rows are as
+/// an earlier release left them and the upgrade can add the columns.
 ///
 /// # Panics
 ///
@@ -102,6 +103,6 @@ pub async fn drop_resource_version_columns(fixture: &TestDatabase) {
         fixture
             .execute_fixture_sql(&format!("ALTER TABLE {table} DROP COLUMN {column}"))
             .await
-            .expect("drop a column of the resource version step");
+            .expect("drop a post-snapshot fixture column");
     }
 }

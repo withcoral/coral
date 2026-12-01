@@ -11,7 +11,7 @@
 #[path = "organization_repository.rs"]
 mod repository;
 
-pub(crate) use repository::{current_member_ids, enabled_member_total};
+pub(crate) use repository::{current_member_ids, enabled_member_total, removed_member_ids};
 
 use std::collections::HashSet;
 use std::sync::Arc;

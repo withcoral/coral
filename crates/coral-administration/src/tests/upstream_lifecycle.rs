@@ -937,4 +937,115 @@ async fn owner_recovery_and_unjoined_invitation_sync_cover_email_and_identity_fl
         OwnerDesignationChange::Created
     );
     assert!(saml_created_by_name_id.enabled);
+
+    // 7. Designating a Reef-removed (`removed = 1`) joined User by `email`
+    // recovers their permanent User ID instead of creating an unjoinable
+    // duplicate (and never triggers `AmbiguousEmail` on repeat or sign-in).
+    let departing_id = match f
+        .directory
+        .provision_login(
+            VerifiedLogin::oidc(
+                ISSUER,
+                "departing-sub",
+                Some("Departing"),
+                UnixNanos::new(6),
+            )
+            .with_profile(VerifiedUserProfile::new(
+                Some("Departing"),
+                Some("departing@example.test"),
+                Some(true),
+                None,
+            )),
+        )
+        .await
+        .unwrap()
+    {
+        LoginProvisioning::Provisioned(id) => id,
+        other => panic!("expected provisioned departing Member, got {other:?}"),
+    };
+    let (departing_row, _) = f
+        .organization
+        .list_memberships(&ceo_actor)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|(m, _)| m.user_id() == &departing_id)
+        .unwrap();
+    AccessLifecycleModule::new(f.db.database(), f.workspaces.clone())
+        .remove_organization_member(
+            &change(&ceo_actor),
+            &departing_id,
+            &IfMatch::version(departing_row.version()),
+            None,
+        )
+        .await
+        .unwrap();
+    let recovered_departing = f
+        .workflow
+        .designate_owner(
+            DesignateOwner {
+                target: LifecycleTarget {
+                    identity: None,
+                    email: Some("departing@example.test"),
+                },
+                name: Some("Returning Owner"),
+            },
+            UnixNanos::new(NOW + 32),
+            trace('d'),
+        )
+        .await
+        .unwrap();
+    assert_eq!(recovered_departing.user_id, departing_id);
+    assert_eq!(recovered_departing.change, OwnerDesignationChange::Created);
+    assert!(recovered_departing.enabled);
+
+    let repeat_departing = f
+        .workflow
+        .designate_owner(
+            DesignateOwner {
+                target: LifecycleTarget {
+                    identity: None,
+                    email: Some("departing@example.test"),
+                },
+                name: None,
+            },
+            UnixNanos::new(NOW + 33),
+            trace('d'),
+        )
+        .await
+        .unwrap();
+    assert_eq!(repeat_departing.user_id, departing_id);
+    assert_eq!(repeat_departing.change, OwnerDesignationChange::Unchanged);
+
+    let rejoined_login = f
+        .directory
+        .provision_login(
+            VerifiedLogin::oidc(
+                ISSUER,
+                "departing-sub",
+                Some("Departing"),
+                UnixNanos::new(7),
+            )
+            .with_profile(VerifiedUserProfile::new(
+                Some("Departing"),
+                Some("departing@example.test"),
+                Some(true),
+                None,
+            )),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        rejoined_login,
+        LoginProvisioning::Provisioned(departing_id.clone())
+    );
+    let rejoined_actor = f
+        .organization
+        .resolve_user_authority(&departing_id)
+        .await
+        .unwrap();
+    assert_eq!(
+        rejoined_actor.organization_role(),
+        Some(OrganizationRole::Owner)
+    );
 }

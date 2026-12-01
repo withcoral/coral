@@ -1008,6 +1008,40 @@ enum TokenEnv {
     Rotation(Vec<String>),
 }
 
+impl TokenEnv {
+    fn validate_listener(
+        configured: Option<Self>,
+        bind: SocketAddr,
+        setting: &'static str,
+        bind_setting: &'static str,
+    ) -> Result<Vec<String>, AppError> {
+        let names = match configured {
+            None => Vec::new(),
+            Some(Self::One(name)) => vec![name],
+            Some(Self::Rotation(names)) if (1..=2).contains(&names.len()) => names,
+            Some(Self::Rotation(_)) => {
+                return Err(refused(
+                    setting,
+                    "must name one environment variable, or two during a rotation",
+                ));
+            }
+        };
+        if !is_loopback_ip(bind.ip()) && names.is_empty() {
+            return Err(refused(
+                bind_setting,
+                format_args!("off loopback requires {setting}"),
+            ));
+        }
+        names
+            .iter()
+            .map(|name| {
+                super::env_var_name(setting, name)
+                    .map_err(|message| AppError::config(setting, message))
+            })
+            .collect()
+    }
+}
+
 /// The resolved Run Executor listener.
 pub(crate) struct RunExecutorListener {
     pub(crate) bind: SocketAddr,
@@ -1028,32 +1062,12 @@ impl RunExecutorListenerSettings {
     /// operator token, with or without `[auth]`: Coral admits a Run Executor
     /// by its token, never by the network it dials from (ADR 0027).
     fn validate(self) -> Result<RunExecutorListenerConfig, AppError> {
-        const SETTING: &str = RUN_EXECUTOR_TOKEN_ENV;
-        const BIND: &str = "listeners.run_executor.bind";
-        let names = match self.token_env {
-            None => Vec::new(),
-            Some(TokenEnv::One(name)) => vec![name],
-            Some(TokenEnv::Rotation(names)) if (1..=2).contains(&names.len()) => names,
-            Some(TokenEnv::Rotation(_)) => {
-                return Err(refused(
-                    SETTING,
-                    "must name one environment variable, or two during a rotation",
-                ));
-            }
-        };
-        if !is_loopback_ip(self.bind.ip()) && names.is_empty() {
-            return Err(refused(
-                BIND,
-                format_args!("off loopback requires {SETTING}"),
-            ));
-        }
-        let token_env = names
-            .iter()
-            .map(|configured| {
-                super::env_var_name(SETTING, configured)
-                    .map_err(|message| AppError::config(SETTING, message))
-            })
-            .collect::<Result<_, _>>()?;
+        let token_env = TokenEnv::validate_listener(
+            self.token_env,
+            self.bind,
+            RUN_EXECUTOR_TOKEN_ENV,
+            "listeners.run_executor.bind",
+        )?;
         Ok(RunExecutorListenerConfig {
             bind: self.bind,
             token_env,
@@ -1112,36 +1126,18 @@ const LIFECYCLE_TOKEN_ENV: &str = "listeners.lifecycle.token_env";
 
 impl LifecycleListenerSettings {
     fn validate(self, authenticated: bool) -> Result<LifecycleListenerConfig, AppError> {
-        const SECTION: &str = "listeners.lifecycle";
-        const BIND: &str = "listeners.lifecycle.bind";
-        const SETTING: &str = LIFECYCLE_TOKEN_ENV;
         if !authenticated {
-            return Err(refused_without_auth(SECTION, "requires [auth]"));
-        }
-        let names = match self.token_env {
-            None => Vec::new(),
-            Some(TokenEnv::One(name)) => vec![name],
-            Some(TokenEnv::Rotation(names)) if (1..=2).contains(&names.len()) => names,
-            Some(TokenEnv::Rotation(_)) => {
-                return Err(refused(
-                    SETTING,
-                    "must name one environment variable, or two during a rotation",
-                ));
-            }
-        };
-        if !is_loopback_ip(self.bind.ip()) && names.is_empty() {
-            return Err(refused(
-                BIND,
-                format_args!("off loopback requires {SETTING}"),
+            return Err(refused_without_auth(
+                "listeners.lifecycle",
+                "requires [auth]",
             ));
         }
-        let token_env = names
-            .iter()
-            .map(|configured| {
-                super::env_var_name(SETTING, configured)
-                    .map_err(|message| AppError::config(SETTING, message))
-            })
-            .collect::<Result<_, _>>()?;
+        let token_env = TokenEnv::validate_listener(
+            self.token_env,
+            self.bind,
+            LIFECYCLE_TOKEN_ENV,
+            "listeners.lifecycle.bind",
+        )?;
         Ok(LifecycleListenerConfig {
             bind: self.bind,
             token_env,
@@ -3028,30 +3024,27 @@ client_secret = 'test-secret'
                 ),
                 Refused::Setting("listeners.lifecycle.token_env"),
             ),
+            (
+                authenticated(
+                    &format!(
+                        "{MCP}[listeners.lifecycle]\nbind = '127.0.0.1:9082'\ntoken = 'inline-canary-secret'\n"
+                    ),
+                    "",
+                ),
+                Refused::Decode("listeners.lifecycle.token: unknown field `token`"),
+            ),
         ] {
             let Err(error) = lifecycle_listener(&raw, &env) else {
                 panic!("{raw}: lifecycle listener must not resolve");
             };
             let rendered = format!("{error} {error:?}");
-            assert!(
-                !rendered.contains(short),
-                "error leaked short secret: {rendered}"
-            );
-            assert!(
-                !rendered.contains(spaced),
-                "error leaked spaced secret: {rendered}"
-            );
+            for secret in [short, spaced, "inline-canary-secret"] {
+                assert!(
+                    !rendered.contains(secret),
+                    "error leaked secret `{secret}`: {rendered}"
+                );
+            }
             assert_refused(&error, refusal, &raw);
         }
-
-        let inline_secret = authenticated(
-            &format!(
-                "{MCP}[listeners.lifecycle]\nbind = '127.0.0.1:9082'\ntoken = 'inline-canary-secret'\n"
-            ),
-            "",
-        );
-        let err = validated(&inline_secret).unwrap_err();
-        let rendered = format!("{err} {err:?}");
-        assert!(!rendered.contains("inline-canary-secret"));
     }
 }

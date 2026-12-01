@@ -88,6 +88,13 @@ async fn concurrent_administration_cannot_remove_the_last_enabled_owner() {
             .await,
         Err(crate::Error::LastOrganizationOwner)
     ));
+    let (first_after_denial, _) = organization
+        .inspect_current_membership(first.actor())
+        .await
+        .unwrap();
+    assert_eq!(first_after_denial.version().get(), 1);
+    assert!(!first_after_denial.manually_disabled());
+    assert!(first_after_denial.enabled());
     organization.provision_login(&second).await.unwrap();
     let read = at_version(1);
     let (a, b) = tokio::join!(
@@ -741,6 +748,13 @@ async fn upstream_can_suspend_the_last_owner_and_designate_a_replacement_without
             .await,
         Err(crate::Error::LastOrganizationOwner)
     ));
+    let (first_after_denial, _) = organization
+        .inspect_current_membership(first.actor())
+        .await
+        .unwrap();
+    assert_eq!(first_after_denial.version().get(), 1);
+    assert!(!first_after_denial.manually_disabled());
+    assert!(first_after_denial.enabled());
 
     // Upstream suspension of `first` (the last enabled Owner) succeeds.
     let suspended_last = set_upstream(&database, first.actor().user_id(), true, 3).await;

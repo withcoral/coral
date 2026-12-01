@@ -294,10 +294,19 @@ pub(super) async fn find_listed_memberships(
 
 /// Selects the User ids of the current Organization Memberships, in one column.
 pub(crate) fn current_member_ids() -> sea_query::SelectStatement {
+    member_ids_by_removed(0)
+}
+
+/// Selects the User ids of removed Organization Memberships (`removed = 1`).
+pub(crate) fn removed_member_ids() -> sea_query::SelectStatement {
+    member_ids_by_removed(1)
+}
+
+fn member_ids_by_removed(removed: i64) -> sea_query::SelectStatement {
     Query::select()
         .column(OrganizationAuthorityRecords::UserId)
         .from(OrganizationAuthorityRecords::Table)
-        .and_where(Expr::col(OrganizationAuthorityRecords::Removed).eq(0_i64))
+        .and_where(Expr::col(OrganizationAuthorityRecords::Removed).eq(removed))
         .to_owned()
 }
 
