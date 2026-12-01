@@ -980,6 +980,23 @@ async fn owner_recovery_and_unjoined_invitation_sync_cover_email_and_identity_fl
         )
         .await
         .unwrap();
+    assert!(matches!(
+        f.workflow
+            .designate_owner(
+                DesignateOwner {
+                    target: LifecycleTarget {
+                        identity: None,
+                        email: Some("departing@example.test"),
+                    },
+                    name: Some(&"é".repeat(257)),
+                },
+                UnixNanos::new(NOW + 32),
+                trace('d'),
+            )
+            .await,
+        Err(LifecycleError::InvalidInput(_))
+    ));
+    let non_ascii_200 = "é".repeat(200);
     let recovered_departing = f
         .workflow
         .designate_owner(
@@ -988,7 +1005,7 @@ async fn owner_recovery_and_unjoined_invitation_sync_cover_email_and_identity_fl
                     identity: None,
                     email: Some("departing@example.test"),
                 },
-                name: Some("Returning Owner"),
+                name: Some(&non_ascii_200),
             },
             UnixNanos::new(NOW + 32),
             trace('d'),

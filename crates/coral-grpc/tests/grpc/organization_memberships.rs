@@ -67,6 +67,24 @@ async fn organization_memberships_project_members_and_removal_needs_an_owner() {
         )
         .await
         .unwrap();
+    let split_list = client
+        .list_organization_memberships(request(
+            management::ListOrganizationMembershipsRequest::default(),
+            &owner,
+            "reef",
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    let split = split_list
+        .memberships
+        .iter()
+        .find(|m| m.name == "organizationMemberships/member")
+        .unwrap();
+    assert!(!split.enabled);
+    assert_eq!(split.upstream_disabled, Some(false));
+    assert_eq!(split.manually_disabled, Some(true));
+
     set_upstream(&db, f.member.user_id(), true, 2).await;
 
     let list = client

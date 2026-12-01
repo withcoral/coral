@@ -18,9 +18,9 @@ Rejected: a separate IT admin or auditor role, which self-assignment makes unnec
 ## Every Workspace keeps a designated Owner
 
 Leaving, removal and demotion of the last designated Owner are denied, and removing the Organization Membership of a
-sole Owner needs a transfer target. The rule counts Owners on record, enabled or not. Only the Organization needs a
-count of enabled Owners, because nothing sits above it; a Workspace has the Organization Owner above it. So suspending
-a person never changes ownership, and there is no "needs an Owner" state. The accepted cost: a Workspace whose remaining
+sole Owner needs a transfer target. The rule counts Owners on record, enabled or not. Within Coral, only the
+Organization needs a count of enabled Owners, because no Coral role sits above it; a Workspace has the Organization
+Owner above it. So suspending a person never changes ownership, and there is no "needs an Owner" state. The accepted cost: a Workspace whose remaining
 Owner is disabled has nobody to administer it until an Organization Owner assigns someone. Rejected: archiving a
 Workspace automatically when its last Owner leaves, which would stop every Agent and Member in it.
 

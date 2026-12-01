@@ -77,7 +77,8 @@ pub struct DesignateOwner<'a> {
 pub struct DesignatedOwner {
     /// Stable Coral User identity of the designated Owner.
     pub user_id: UserId,
-    /// Whether the Membership was created, updated, or already an active Owner.
+    /// Whether the Membership was created, updated, or already held
+    /// `role = Owner` with `upstream_disabled = false`.
     pub change: OwnerDesignationChange,
     /// Effective enabled state (`!manually_disabled && !upstream_disabled`).
     pub enabled: bool,
@@ -382,7 +383,7 @@ fn validate_optional_name(name: Option<&str>) -> Result<Option<&str>, LifecycleE
     let Some(name) = name.map(str::trim).filter(|name| !name.is_empty()) else {
         return Ok(None);
     };
-    if name.len() > 256 || name.chars().any(char::is_control) {
+    if name.chars().count() > 256 || name.chars().any(char::is_control) {
         return Err(LifecycleError::InvalidInput(
             "name must be at most 256 characters without control characters",
         ));

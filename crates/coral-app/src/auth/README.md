@@ -336,9 +336,11 @@ bind = "127.0.0.1:9082"
 token_env = "CORAL_LIFECYCLE_TOKEN"
 ```
 
-When omitted, no lifecycle socket or route is exposed. When configured:
+When omitted, no lifecycle socket or route is exposed. Each request targets a
+person by `(idp_iss, idp_sub)`, `name_id`, or `email` (never mixing OIDC and
+SAML identifiers):
 
-- `POST /lifecycle/v1/members/sync` (`{ idp_iss?, idp_sub?, name_id?, email?, upstream_disabled, removed? }`) sets `upstream_disabled` without altering manual Owner disablement, revokes the User's active Refresh Grants and Web Sessions on suspension while preserving Workspace Memberships, Provider Accounts, Private Tools, and history, and removes unjoined email invitations when `removed = true`.
+- `POST /lifecycle/v1/members/sync` (`{ idp_iss?, idp_sub?, name_id?, email?, upstream_disabled, removed? }`) sets `upstream_disabled` without altering manual Owner disablement, revokes the User's active Refresh Grants and Web Sessions on suspension while preserving Workspace Memberships, Provider Accounts, Private Tools, and history, and removes unjoined email invitations when `removed = true` (unless the unjoined User is already the sole designated Owner of a Workspace, in which case they are suspended instead).
 - `POST /lifecycle/v1/owners/designate` (`{ idp_iss?, idp_sub?, name_id?, email?, name? }`) ensures the User holds `role = owner` and `upstream_disabled = false` (creating a pre-provisioned User by email when needed).
 
 For Google Workspace, an example provider section is:

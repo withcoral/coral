@@ -494,7 +494,7 @@ impl UserDirectory {
             .into_iter()
             .map(|(id, verified)| (id, verified, false))
             .collect();
-        select_unique_email_member(tx, candidates, false).await
+        select_unique_email_member(tx, candidates, EmailMatchPolicy::UnjoinedOnly).await
     }
 
     /// Finds the Organization Member (current, or previously joined and removed
@@ -524,7 +524,7 @@ impl UserDirectory {
         {
             candidates.push((id, verified, true));
         }
-        select_unique_email_member(tx, candidates, true).await
+        select_unique_email_member(tx, candidates, EmailMatchPolicy::OwnerDesignation).await
     }
 
     /// Whether `user_id` already holds an upstream identity-provider identifier.
@@ -717,30 +717,32 @@ fn verified_login_email<'a>(login: &VerifiedLogin<'a>) -> Option<&'a str> {
     }
 }
 
+#[derive(Clone, Copy)]
+enum EmailMatchPolicy {
+    UnjoinedOnly,
+    OwnerDesignation,
+}
+
 async fn select_unique_email_member(
     tx: &mut Transaction<'_>,
     candidates: Vec<(UserId, Option<bool>, bool)>,
-    include_joined_trusted: bool,
+    policy: EmailMatchPolicy,
 ) -> Result<EmailMemberLookup, Error> {
     let mut matched = None;
     for (candidate, verified, removed) in candidates {
         let joined = UserDirectory::has_upstream_identity_in_transaction(tx, &candidate).await?;
-        let eligible = if include_joined_trusted {
-            let trusted_email = verified == Some(true)
-                || (verified.is_none()
-                    && user_identifiers::has_kind(
-                        &mut *tx,
-                        &candidate,
-                        UserIdentifierKind::NameId,
-                    )
-                    .await?);
-            if removed {
-                joined && trusted_email
-            } else {
-                !joined || trusted_email
+        let eligible = match policy {
+            EmailMatchPolicy::UnjoinedOnly => !removed && !joined,
+            EmailMatchPolicy::OwnerDesignation => {
+                let trusted_email = verified == Some(true)
+                    || user_identifiers::has_kind(&mut *tx, &candidate, UserIdentifierKind::NameId)
+                        .await?;
+                if removed {
+                    joined && trusted_email
+                } else {
+                    !joined || trusted_email
+                }
             }
-        } else {
-            !removed && !joined
         };
         if eligible {
             if matched.is_some() {

@@ -760,6 +760,28 @@ async fn lifecycle_listener_is_unexposed_by_default_and_serves_when_configured()
         })
     );
 
+    let reactivated: serde_json::Value = client
+        .post(format!("{base}/lifecycle/v1/members/sync"))
+        .json(&serde_json::json!({
+            "idp_iss": "https://accounts.example.test",
+            "idp_sub": "owner-1",
+            "upstream_disabled": false
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        reactivated,
+        serde_json::json!({
+            "outcome": "updated",
+            "user_id": user_id,
+            "enabled": true
+        })
+    );
+
     server.shutdown().await.unwrap();
 }
 
@@ -873,7 +895,7 @@ async fn lifecycle_http_bearer_authentication_rotation_and_status_mapping() {
         })
     );
 
-    let not_found: serde_json::Value = client
+    let not_found_resp = client
         .post(format!("{base}/lifecycle/v1/members/sync"))
         .bearer_auth(token_primary)
         .json(&serde_json::json!({
@@ -883,24 +905,28 @@ async fn lifecycle_http_bearer_authentication_rotation_and_status_mapping() {
         }))
         .send()
         .await
-        .unwrap()
-        .json()
-        .await
         .unwrap();
+    assert_eq!(not_found_resp.status(), 200);
+    let not_found: serde_json::Value = not_found_resp.json().await.unwrap();
     assert_eq!(not_found, serde_json::json!({ "outcome": "not_found" }));
 
-    // Malformed JSON / unknown field returns 400 without reflecting payload secrets.
-    let bad_resp = client
-        .post(format!("{base}/lifecycle/v1/owners/designate"))
-        .bearer_auth(token_primary)
-        .header("content-type", "application/json")
-        .body("{\"unexpected_secret\":\"canary-body-secret\"}")
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(bad_resp.status(), 400);
-    let bad_body = bad_resp.text().await.unwrap();
-    assert!(!bad_body.contains("canary-body-secret"));
+    // Malformed JSON and unknown fields return 400 without reflecting payload secrets.
+    for raw_body in [
+        "{not-json-canary-body-secret",
+        "{\"unexpected_secret\":\"canary-body-secret\"}",
+    ] {
+        let bad_resp = client
+            .post(format!("{base}/lifecycle/v1/owners/designate"))
+            .bearer_auth(token_primary)
+            .header("content-type", "application/json")
+            .body(raw_body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_resp.status(), 400, "{raw_body}");
+        let bad_body = bad_resp.text().await.unwrap();
+        assert!(!bad_body.contains("canary-body-secret"), "{raw_body}");
+    }
 
     // Issuer mismatch maps to 409 Conflict.
     client
