@@ -3,7 +3,7 @@ use coral_db::UnixNanos;
 use coral_test_support::{TestDatabase, provision_user};
 use coral_workspace::{Denial, IfMatch, OrganizationModule, OrganizationRole};
 
-use super::{CredentialError, NewPassword, PasswordCheck, PasswordHash, PasswordRefusal};
+use super::{NewPassword, PasswordCheck, PasswordHash, PasswordRefusal, SignInCredentialError};
 use crate::UserId;
 use PasswordCheck::{DoesNotMatch, Matches, NoCredential};
 
@@ -31,12 +31,12 @@ impl Fixture {
         }
     }
 
-    async fn set(&self, user: &UserId, password: &str) -> Result<(), CredentialError> {
+    async fn set(&self, user: &UserId, password: &str) -> Result<(), SignInCredentialError> {
         let hash = NewPassword::parse(password).unwrap().hash().await.unwrap();
         self.store(user, &hash).await
     }
 
-    async fn store(&self, user: &UserId, hash: &PasswordHash) -> Result<(), CredentialError> {
+    async fn store(&self, user: &UserId, hash: &PasswordHash) -> Result<(), SignInCredentialError> {
         let database = self.database.database();
         let mut tx = database.begin().await.unwrap();
         super::set_in_transaction(&mut tx, user, hash, NOW).await?;
@@ -138,7 +138,7 @@ async fn a_set_needs_a_current_organization_membership() {
     assert!(
         matches!(
             refused,
-            Err(CredentialError::Organization(
+            Err(SignInCredentialError::Organization(
                 coral_workspace::Error::PermissionDenied(Denial::NoOrganizationMembership)
             ))
         ),
@@ -185,7 +185,7 @@ async fn a_corrupt_stored_value_is_corrupt_data() {
         fixture.store(&fixture.member, &hash).await.unwrap();
         let found = super::check(&fixture.database.database(), &fixture.member, RIGHT).await;
         assert!(
-            matches!(found, Err(CredentialError::CorruptData)),
+            matches!(found, Err(SignInCredentialError::CorruptData)),
             "{stored}: {found:?}"
         );
     }
@@ -198,8 +198,8 @@ async fn debug_and_errors_hold_no_secret() {
     let hash = password.hash().await.unwrap();
     let outputs = [
         format!("{password:?} {hash:?}"),
-        format!("{0:?} {0}", CredentialError::CorruptData),
-        format!("{0:?} {0}", CredentialError::Hashing),
+        format!("{0:?} {0}", SignInCredentialError::CorruptData),
+        format!("{0:?} {0}", SignInCredentialError::Hashing),
         format!("{:?}", NewPassword::parse("pw12345")),
     ];
     let salt_and_output: Vec<_> = hash.0.rsplit('$').take(2).collect();

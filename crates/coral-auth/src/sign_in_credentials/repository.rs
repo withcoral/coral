@@ -7,6 +7,7 @@
 use coral_db::{QueryExecutor, Transaction, UnixNanos};
 use sea_query::{Expr, ExprTrait as _, Iden, OnConflict, Query};
 
+use super::PasswordHash;
 use crate::UserId;
 
 #[derive(Iden)]
@@ -29,7 +30,7 @@ struct HashRow {
 pub(super) async fn upsert(
     tx: &mut Transaction<'_>,
     user: &UserId,
-    password_hash: &str,
+    password_hash: &PasswordHash,
     set_at: UnixNanos,
 ) -> Result<(), coral_db::Error> {
     tx.execute(
@@ -44,7 +45,7 @@ pub(super) async fn upsert(
             ])
             .values_panic([
                 user.as_str().into(),
-                password_hash.into(),
+                password_hash.0.as_str().into(),
                 set_at.into(),
                 0_i64.into(),
                 Option::<UnixNanos>::None.into(),
@@ -69,7 +70,7 @@ pub(super) async fn upsert(
 pub(super) async fn find_hash(
     executor: impl QueryExecutor,
     user: &UserId,
-) -> Result<Option<String>, coral_db::Error> {
+) -> Result<Option<PasswordHash>, coral_db::Error> {
     let row: Option<HashRow> = executor
         .fetch_optional(
             Query::select()
@@ -79,7 +80,7 @@ pub(super) async fn find_hash(
                 .to_owned(),
         )
         .await?;
-    Ok(row.map(|row| row.password_hash))
+    Ok(row.map(|row| PasswordHash(row.password_hash)))
 }
 
 /// Deletes the row of `user`, and says whether there was one.

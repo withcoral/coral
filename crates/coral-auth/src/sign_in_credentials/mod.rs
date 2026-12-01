@@ -52,7 +52,7 @@ const PARAMS: Params = match Params::new(19 * 1024, 2, 1, None) {
 
 /// A failure of the store. It never holds a password or a hash.
 #[derive(Debug, thiserror::Error)]
-pub enum CredentialError {
+pub enum SignInCredentialError {
     /// The database failed.
     #[error(transparent)]
     Database(#[from] coral_db::Error),
@@ -102,12 +102,12 @@ impl NewPassword {
     ///
     /// # Errors
     ///
-    /// [`CredentialError::Hashing`] when the salt or the hash cannot be made.
-    pub async fn hash(&self) -> Result<PasswordHash, CredentialError> {
+    /// [`SignInCredentialError::Hashing`] when the salt or the hash cannot be made.
+    pub async fn hash(&self) -> Result<PasswordHash, SignInCredentialError> {
         let password = self.0.clone();
         let phc = tokio::task::spawn_blocking(move || hash_blocking(password.as_bytes()))
             .await
-            .map_err(|_join_error| CredentialError::Hashing)??;
+            .map_err(|_join_error| SignInCredentialError::Hashing)??;
         Ok(PasswordHash(phc))
     }
 }
@@ -118,7 +118,7 @@ impl fmt::Debug for NewPassword {
     }
 }
 
-/// The hash of a [`NewPassword`], ready to store.
+/// The hash of a password, as the store writes and reads it.
 pub struct PasswordHash(String);
 
 impl fmt::Debug for PasswordHash {
@@ -151,9 +151,9 @@ pub async fn set_in_transaction(
     user: &UserId,
     hash: &PasswordHash,
     set_at: UnixNanos,
-) -> Result<(), CredentialError> {
+) -> Result<(), SignInCredentialError> {
     OrganizationModule::hold_current_membership_in_transaction(tx, user).await?;
-    repository::upsert(tx, user, &hash.0, set_at).await?;
+    repository::upsert(tx, user, hash, set_at).await?;
     Ok(())
 }
 
@@ -162,12 +162,14 @@ pub async fn set_in_transaction(
 ///
 /// # Errors
 ///
-/// [`CredentialError::CorruptData`] for a stored hash that cannot be checked.
+/// [`SignInCredentialError::CorruptData`] for a stored hash that cannot be
+/// checked, [`SignInCredentialError::Database`] when the read fails, and
+/// [`SignInCredentialError::Hashing`] when the check cannot run.
 pub async fn check(
     database: &Database,
     user: &UserId,
     presented: &str,
-) -> Result<PasswordCheck, CredentialError> {
+) -> Result<PasswordCheck, SignInCredentialError> {
     let Some(stored) = repository::find_hash(database, user).await? else {
         return Ok(PasswordCheck::NoCredential);
     };
@@ -178,7 +180,7 @@ pub async fn check(
     }
     tokio::task::spawn_blocking(move || verify_blocking(presented.as_bytes(), &stored))
         .await
-        .map_err(|_join_error| CredentialError::Hashing)?
+        .map_err(|_join_error| SignInCredentialError::Hashing)?
 }
 
 /// Deletes the Sign-in Credential of `user`, and says whether there was one.
@@ -189,7 +191,7 @@ pub async fn check(
 pub async fn delete_in_transaction(
     tx: &mut Transaction<'_>,
     user: &UserId,
-) -> Result<bool, CredentialError> {
+) -> Result<bool, SignInCredentialError> {
     Ok(repository::delete(tx, user).await?)
 }
 
@@ -219,27 +221,30 @@ fn normalize(password: &str) -> Zeroizing<String> {
     Zeroizing::new(password.nfc().take(MAX_PASSWORD_CHARS + 1).collect())
 }
 
-fn hash_blocking(password: &[u8]) -> Result<String, CredentialError> {
-    let salt =
-        argon2::password_hash::try_generate_salt().map_err(|_rng| CredentialError::Hashing)?;
+fn hash_blocking(password: &[u8]) -> Result<String, SignInCredentialError> {
+    let salt = argon2::password_hash::try_generate_salt()
+        .map_err(|_rng| SignInCredentialError::Hashing)?;
     let hash = Argon2::new(Algorithm::Argon2id, Version::V0x13, PARAMS)
         .hash_password_with_salt(password, &salt)
-        .map_err(|_failed| CredentialError::Hashing)?;
+        .map_err(|_failed| SignInCredentialError::Hashing)?;
     Ok(hash.to_string())
 }
 
 /// Hashes `presented` with the algorithm, version and parameters of `stored`,
 /// and compares the outputs in constant time.
-fn verify_blocking(presented: &[u8], stored: &str) -> Result<PasswordCheck, CredentialError> {
-    let stored =
-        argon2::PasswordHash::new(stored).map_err(|_undecodable| CredentialError::CorruptData)?;
+fn verify_blocking(
+    presented: &[u8],
+    stored: &PasswordHash,
+) -> Result<PasswordCheck, SignInCredentialError> {
+    let stored = argon2::PasswordHash::new(&stored.0)
+        .map_err(|_undecodable| SignInCredentialError::CorruptData)?;
     // A value without a salt or an output would be checked as a wrong password.
     if stored.salt.is_none() || stored.hash.is_none() {
-        return Err(CredentialError::CorruptData);
+        return Err(SignInCredentialError::CorruptData);
     }
     match Argon2::default().verify_password(presented, &stored) {
         Ok(()) => Ok(PasswordCheck::Matches),
         Err(argon2::password_hash::Error::PasswordInvalid) => Ok(PasswordCheck::DoesNotMatch),
-        Err(_unusable) => Err(CredentialError::CorruptData),
+        Err(_unusable) => Err(SignInCredentialError::CorruptData),
     }
 }
