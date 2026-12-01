@@ -320,6 +320,24 @@ static_resources:
               typed_config:
                 "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
                 stat_prefix: coral
+                {{- if .Values.web.envoy.accessLog }}
+                access_log:
+                  - name: envoy.access_loggers.stdout
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.access_loggers.stream.v3.StdoutAccessLog
+                      log_format:
+                        json_format:
+                          start_time: "%START_TIME%"
+                          path: "%REQ(:PATH)%"
+                          upstream_host: "%UPSTREAM_HOST%"
+                          response_code: "%RESPONSE_CODE%"
+                          grpc_status: "%GRPC_STATUS%"
+                          response_flags: "%RESPONSE_FLAGS%"
+                          details: "%RESPONSE_CODE_DETAILS%"
+                          upstream_failure: "%UPSTREAM_TRANSPORT_FAILURE_REASON%"
+                          attempts: "%UPSTREAM_REQUEST_ATTEMPT_COUNT%"
+                          duration_ms: "%DURATION%"
+                {{- end }}
                 codec_type: HTTP2
                 # A stream can stay quiet for as long as it waits, such as for
                 # a Run's next event.

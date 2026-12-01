@@ -461,6 +461,9 @@
             "image": {
               "$ref": "#/definitions/image"
             },
+            "accessLog": {
+              "type": "boolean"
+            },
             "resources": {
               "$ref": "#/definitions/resources"
             }

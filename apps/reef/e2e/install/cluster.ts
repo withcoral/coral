@@ -365,10 +365,10 @@ export async function startInstall(options: InstallOptions): Promise<Install> {
       console.log(`Reel install: installing the chart to upgrade from, ${from.chart}`)
       const published = from.chart.startsWith('oci://')
       const fromValues = join(work, 'values-from.json')
-      await writeFile(
-        fromValues,
-        JSON.stringify(chartValues(secrets, published ? undefined : images)),
-      )
+      const startingValues = chartValues(secrets, published ? undefined : images)
+      // A published chart may predate the sidecar's access log.
+      if (published) delete (startingValues.web as { envoy?: unknown }).envoy
+      await writeFile(fromValues, JSON.stringify(startingValues))
       await exec('helm', [
         'install',
         'coral',
@@ -1003,6 +1003,8 @@ function chartValues(
     },
     web: {
       ...(images && 'coral' in images ? { image: localImage(images.web) } : {}),
+      // Each call from coral-web to coral, in the evidence.
+      envoy: { accessLog: true },
       replicas: 1,
       resources: memory('512Mi'),
     },
