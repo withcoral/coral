@@ -107,7 +107,7 @@ async fn complete(
     session: SignInSession,
     headers: &HeaderMap,
 ) -> Response {
-    let Some(trusted) = trusted_redirect(&session) else {
+    let Some(trusted) = state.sealed_redirect(&session.request) else {
         return direct_error("server_error", "authorization failed");
     };
     let person = match state
@@ -160,7 +160,7 @@ async fn complete(
 /// with the client's error redirect.
 pub(super) async fn issue_code(
     state: &AuthorizationServerHttpState,
-    trusted: &TrustedRedirect,
+    trusted: &TrustedRedirect<'_>,
     sign_in: &str,
     grant: &AuthorizationGrant,
     now: UnixNanos,
@@ -207,7 +207,7 @@ enum ProvisioningFailure {
 }
 
 impl ProvisioningFailure {
-    fn into_error(self, trusted: &TrustedRedirect) -> Response {
+    fn into_error(self, trusted: &TrustedRedirect<'_>) -> Response {
         match self {
             Self::IssuerMismatch => trusted.error("access_denied", ISSUER_MISMATCH_DESCRIPTION),
             Self::Unavailable => trusted.error("server_error", "authorization failed"),
@@ -291,21 +291,6 @@ pub(super) fn random_token() -> Result<String, ()> {
     Ok(URL_SAFE_NO_PAD.encode(bytes.as_slice()))
 }
 
-/// Rebuilds the client callback this login was started for.
-///
-/// `redirect_uri` is only ever sealed after `authorize`'s `registered_redirect`
-/// matched it against a registered URI and parsed it under
-/// [`BrowserRedirect`](coral_outbound::BrowserRedirect), so
-/// re-applying `BrowserRedirect` here would not add a check — it would only
-/// move where the same policy was applied. [`TrustedRedirect::parse`] carries
-/// the reason the `None` arm is checked rather than unwrapped.
-fn trusted_redirect(session: &SignInSession) -> Option<TrustedRedirect> {
-    TrustedRedirect::parse(
-        &session.request.redirect_uri,
-        session.request.client_state.clone(),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -321,7 +306,9 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::super::AuthorizationServerHttpState;
-    use super::super::test_state::{authenticated, database, http_state};
+    use super::super::test_state::{
+        authenticated, database, http_state, ticket_from_page as ticket,
+    };
     use super::*;
     use crate::auth::id_token::tests::{
         claims_at as id_token_claims_at, rsa_key, set_claim, token as id_token,
@@ -1168,6 +1155,7 @@ mod tests {
             ("error", "server_error"),
             ("error_description", "authorization failed"),
             ("state", CLIENT_STATE),
+            ("iss", crate::auth::test_config::AUTH_ISSUER),
         ]
         .map(|(key, value)| (key.to_owned(), value.to_owned()));
         for values in [exchange, jwks, rejected] {
@@ -1290,14 +1278,6 @@ mod tests {
             .map_or_default(str::to_owned);
         let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
         (String::from_utf8(body.to_vec()).unwrap(), cookie)
-    }
-
-    fn ticket(page: &str) -> String {
-        page.split("name=\"ticket\" value=\"")
-            .nth(1)
-            .and_then(|tail| tail.split('"').next())
-            .expect("picker ticket")
-            .to_owned()
     }
 
     async fn choose(

@@ -27,27 +27,25 @@ use url::Url;
 /// The URL is not re-validated here. It reaches this type having passed
 /// [`BrowserRedirect`](coral_outbound::BrowserRedirect) at the
 /// point it was matched against the registry, which is the only place with the
-/// registration to match against.
-///
-/// # Known gap
-///
-/// A registered redirect URI may itself carry a `code`, `state`, or
-/// `error` query parameter, and [`Self::redirect`] appends rather than
-/// replaces — so such a URI yields two of that parameter, and a client reading
-/// the first occurrence reads the registered one instead of ours.
-/// `BrowserRedirect` permits any query, so nothing rejects this today. It is
-/// unreachable while the client registry is empty, and rejecting reserved
-/// parameters belongs at registration, where the URI is first accepted; the
-/// client-metadata-document work is where that check goes.
-pub(super) struct TrustedRedirect {
+/// registration to match against. Client registration and metadata-document
+/// resolution reject reserved OAuth response parameters (`code`, `state`,
+/// `error`, `error_description`, `error_uri`, `iss`), so appending them here
+/// yields at most one occurrence of each.
+pub(super) struct TrustedRedirect<'a> {
     url: Url,
     client_state: Option<String>,
+    issuer: &'a str,
 }
 
-impl TrustedRedirect {
-    /// Binds a checked callback to the `state` its client sent, if any.
-    pub(super) fn new(url: Url, client_state: Option<String>) -> Self {
-        Self { url, client_state }
+impl<'a> TrustedRedirect<'a> {
+    /// Binds a checked callback to the `state` its client sent, if any, and
+    /// this authorization server's `issuer`.
+    pub(super) fn new(url: Url, client_state: Option<String>, issuer: &'a str) -> Self {
+        Self {
+            url,
+            client_state,
+            issuer,
+        }
     }
 
     /// Rebuilds a callback from a redirect URI a store handed back.
@@ -58,8 +56,16 @@ impl TrustedRedirect {
     /// it was written, so it has already parsed once. It is checked rather than
     /// unwrapped because a store sits between the handler that wrote it and the
     /// one reading it, and a failed authorization beats a panicking handler.
-    pub(super) fn parse(redirect_uri: &str, client_state: Option<String>) -> Option<Self> {
-        Some(Self::new(Url::parse(redirect_uri).ok()?, client_state))
+    pub(super) fn parse(
+        redirect_uri: &str,
+        client_state: Option<String>,
+        issuer: &'a str,
+    ) -> Option<Self> {
+        Some(Self::new(
+            Url::parse(redirect_uri).ok()?,
+            client_state,
+            issuer,
+        ))
     }
 
     /// Redirects the browser back to the client with an authorization code.
@@ -96,6 +102,7 @@ impl TrustedRedirect {
         if let Some(state) = &self.client_state {
             query.append_pair("state", state);
         }
+        query.append_pair("iss", self.issuer);
         drop(query);
         redirect(url.as_str())
     }
