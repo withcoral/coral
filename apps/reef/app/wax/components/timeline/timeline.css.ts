@@ -515,7 +515,8 @@ export const minimapSpanEnd = styleVariants({
   },
   /**
    * Nothing says when it ended: a dotted line over only what is known, so it claims no
-   * duration and never reads as work that goes on.
+   * duration and never reads as work that goes on. With only its start known, it is a
+   * point of the least width, which its first dot fills solid.
    */
   unknown: {
     backgroundColor: 'transparent',

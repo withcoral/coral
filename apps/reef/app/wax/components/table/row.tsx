@@ -114,6 +114,9 @@ function RowElement({
   // Base UI links no tooltip to its trigger, so the row refers to its summary itself, and
   // only while the summary is mounted: a closed one leaves no id that points at nothing.
   const [summaryOpen, setSummaryOpen] = useState(false)
+  // Base UI reports no close when its tooltip unmounts while open. Without a summary, forget
+  // that it was open, so a summary given back later starts closed and refers to nothing.
+  if (!tooltip && summaryOpen) setSummaryOpen(false)
   const id = useId()
   const summaryId = `${id}-summary`
   const statusId = `${id}-status`

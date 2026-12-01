@@ -703,6 +703,33 @@ describe('the overview', () => {
     expect(spans.map((span) => span.succeeded)).toEqual([true, false])
   })
 
+  // Catches: successes with no recorded end joined into a bar that claims a duration.
+  it('keeps each success with no recorded end a point at its start in a shared lane', () => {
+    const runs = Array.from({ length: 80 }, (_, index) =>
+      traceRun(`point-${index}`, index * 100, null, { state: 'succeeded' }),
+    )
+    const spansOf = (rows: ActivityRow[]) =>
+      overview(
+        waterfall(traceStore(task, { [task.name]: rows }), none, T0 + 10_000).rows,
+        T0 + 10_000,
+        0,
+        // An axis that draws every instant on one point joins any neighbours it may join.
+        () => 0,
+      ).spans
+    const points = spansOf(runs).toSorted((a, b) => a.from - b.from)
+    expect(points).toHaveLength(80)
+    for (const [index, span] of points.entries())
+      expect(span).toMatchObject({
+        from: T0 + index * 100,
+        to: T0 + index * 100,
+        failed: false,
+        succeeded: true,
+        end: 'unknown',
+      })
+    // With no recorded outcome, the same records keep the join, one span in each lane.
+    expect(spansOf(runs.map((run) => ({ ...run, state: 'unknown' as const })))).toHaveLength(8)
+  })
+
   it('never merges a failure into a successful bar when lanes are shared', () => {
     const runs = Array.from({ length: 80 }, (_, index) =>
       traceRun(`outcome-${index}`, index * 100, index * 100 + 50, {

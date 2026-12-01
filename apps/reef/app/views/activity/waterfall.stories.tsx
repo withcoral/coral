@@ -502,6 +502,47 @@ export const Running: Story = {
   },
 }
 
+/**
+ * A Run recorded as succeeded with no recorded end, beside a Run that runs. The overview
+ * keeps outcome and timing apart: the success is a green point, the work a dashed line.
+ */
+export const SucceededWithoutEnd: Story = {
+  beforeEach: freezeStoryClock,
+  args: {
+    page: (() => {
+      const open = traceTask({ outcome: 'open', endedAt: null })
+      const since = storyNow - T0 - 40_000
+      const done = traceRun('done', since - 20_000, null, { state: 'succeeded' })
+      const live = traceRun('live', since, null)
+      return tracePage(open, { [open.name]: [done, live], [done.name]: [], [live.name]: [] })
+    })(),
+  },
+  play: async ({ canvasElement }) => {
+    await resizeViewport(1440, 900)
+    await records(canvasElement)
+    const lines = [...canvasElement.querySelectorAll<HTMLElement>('[data-timeline-span]')]
+    expect(lines).toHaveLength(2)
+    const line = (color: string, end: string) =>
+      lines.filter(
+        (each) => each.dataset.timelineSpan === color && each.dataset.timelineSpanEnd === end,
+      )
+    // The recorded success stays green without its end, as a solid point at its start.
+    expect(line('green', 'unknown')).toHaveLength(1)
+    const point = line('green', 'unknown')[0]!
+    // It claims no duration: its width is the strip's least, which its first dot fills.
+    expect(getComputedStyle(point).minWidth).toBe('2px')
+    expect(point.getBoundingClientRect().width).toBeLessThanOrEqual(2)
+    // Work that goes on is a dashed grey line up to now.
+    expect(line('neutral', 'ongoing')).toHaveLength(1)
+    const ongoing = line('neutral', 'ongoing')[0]!
+    expect(getComputedStyle(ongoing).backgroundImage).toContain('repeating-linear-gradient')
+    const strip = ongoing.parentElement!.getBoundingClientRect()
+    expect(Math.abs(ongoing.getBoundingClientRect().right - strip.right)).toBeLessThanOrEqual(2)
+    // The point starts before the work that goes on, as the success did.
+    expect(point.getBoundingClientRect().left).toBeLessThan(ongoing.getBoundingClientRect().left)
+  },
+}
+
 /** A Run with no Task is a root itself. */
 export const StandaloneRun: Story = {
   args: {

@@ -67,9 +67,11 @@ describe('Table Row tooltip refs', () => {
         <Cell>Lookup</Cell>
       </Row>,
     )
-    // The installed accessible-description helper reads only aria-describedby and title,
-    // so the closed state is asserted by its attributes.
+    // Role queries resolve Testing Library's top-level dom-accessibility-api (0.5), which
+    // ignores aria-description, so this query filters by name only. jest-dom's matchers
+    // resolve their own nested dom-accessibility-api (0.6), which reads aria-description.
     const row = screen.getByRole('row', { name: 'Lookup' })
+    expect(row).toHaveAccessibleDescription('result unknown')
     expect(row).toHaveAttribute('aria-description', 'result unknown')
     expect(row).not.toHaveAttribute('aria-describedby')
     expect(row).not.toHaveAttribute('title')
@@ -85,6 +87,54 @@ describe('Table Row tooltip refs', () => {
 
     await userEvent.unhover(screen.getByRole('cell', { name: 'Lookup' }))
     await waitFor(() => expect(row).not.toHaveAttribute('aria-describedby'))
+    expect(row).toHaveAccessibleDescription('result unknown')
+  })
+
+  // Catches: a summary removed while open, which Base UI does not report as closed, so the
+  // row given its summary back refers to a summary that is not there.
+  it('refers to no summary after it is removed while open and given back closed', async () => {
+    const status = { tone: 'warning', label: 'result unknown' } as const
+    const view = (tooltip?: string) => (
+      <Row status={status} tooltip={tooltip}>
+        <Cell>Lookup</Cell>
+      </Row>
+    )
+    /** Every id the row refers to is in the document. */
+    const references = (row: HTMLElement) => {
+      const ids = row.getAttribute('aria-describedby')?.split(/\s+/) ?? []
+      for (const id of ids) expect(document.getElementById(id)).not.toBeNull()
+      return ids
+    }
+    const { rerender } = render(view('Loaded summary facts'))
+    // The row's element mounts again when its summary comes or goes, so query it each time.
+    const row = () => screen.getByRole('row', { name: 'Lookup' })
+    const cell = () => screen.getByRole('cell', { name: 'Lookup' })
+
+    await userEvent.hover(cell())
+    await waitFor(() =>
+      expect(row()).toHaveAccessibleDescription('result unknown Loaded summary facts'),
+    )
+    expect(references(row())).toHaveLength(2)
+
+    // The summary goes while it is open, then comes back with no hover to open it.
+    rerender(view())
+    expect(row()).not.toHaveAttribute('aria-describedby')
+    expect(row()).toHaveAccessibleDescription('result unknown')
+    rerender(view('Restored summary facts'))
+    expect(screen.queryByRole('tooltip')).not.toBeInTheDocument()
+    expect(row()).not.toHaveAttribute('aria-describedby')
+    expect(row()).toHaveAttribute('aria-description', 'result unknown')
+    expect(row()).toHaveAccessibleDescription('result unknown')
+
+    // A new hover opens the restored summary, and the row refers to it again.
+    await userEvent.unhover(cell())
+    await userEvent.hover(cell())
+    await waitFor(() =>
+      expect(row()).toHaveAccessibleDescription('result unknown Restored summary facts'),
+    )
+    expect(references(row())).toHaveLength(2)
+    await userEvent.unhover(cell())
+    await waitFor(() => expect(row()).not.toHaveAttribute('aria-describedby'))
   })
 
   it.each(['callback', 'object'] as const)(

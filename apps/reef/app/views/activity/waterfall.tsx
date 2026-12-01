@@ -995,8 +995,10 @@ function ReadFailed({ retry }: { retry?: () => void }) {
 /**
  * The whole axis in a strip, with each top-level Run and operation drawn on it as a thin
  * line, one above the other in the order of the rows. A long waterfall shares the lanes.
- * A success is solid green, a failure is solid red with a tick at its start, work that goes
- * on is dashed grey up to now, and an end that nothing recorded is dotted grey.
+ * Colour states the outcome and shape states the timing, each from its own record. A
+ * success is green and a failure is red with a tick at its start; any other outcome is
+ * grey. A recorded end draws a solid line. Work that goes on is a dashed grey line to now.
+ * With no recorded end, a line claims no time past its start: a success is a green point.
  */
 function MinimapStrip({
   controller,
@@ -1064,8 +1066,9 @@ function MinimapStrip({
 }
 
 /**
- * A strip line's colour by outcome: red for a failure, green for a proven success, and grey
- * for work that goes on or ends without a known outcome. The shape says the same thing.
+ * A strip line's colour by outcome alone: red for a failure, green for a recorded success,
+ * and grey for work that goes on or has no known outcome. A success stays green when its
+ * end is missing; the line's shape says what is known of its timing.
  */
 const minimapColor = (span: OverviewSpan): Timeline.BarColor =>
   span.failed ? 'red' : span.succeeded && span.end !== 'ongoing' ? 'green' : 'neutral'

@@ -358,7 +358,8 @@ export const recordFailed = (row: SpanRow) => rowStatus(row)?.tone === 'error'
  * Records of one kind closer than `join` on the axis show as one span. `axis` places an instant
  * on that axis; a folded axis draws a long gap short. A span never covers
  * a stretch longer than `join` in which none of its records worked. A Task only frames the
- * others, so it has no span. An open end reaches `end`.
+ * others, so it has no span. An open end reaches `end`. A success with no recorded end
+ * joins nothing, so it stays a point at its start.
  */
 export function overview(
   rows: readonly WaterfallRow[],
@@ -400,7 +401,10 @@ export function overview(
     // Rows are in Coral's order, not in time: a later row can start before an earlier one.
     let last: OverviewSpan | undefined
     for (const span of group.toSorted((a, b) => a.from - b.from)) {
-      if (last && records.length > lanes && axis(span.from) <= axis(last.to) + join) {
+      // A success with no recorded end stays a point at its start: a join would draw a
+      // duration that nothing recorded.
+      const point = span.succeeded && span.end === 'unknown'
+      if (last && !point && records.length > lanes && axis(span.from) <= axis(last.to) + join) {
         if (span.to >= last.to) {
           last.to = span.to
           last.end = span.end
