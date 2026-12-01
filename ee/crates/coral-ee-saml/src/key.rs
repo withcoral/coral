@@ -33,10 +33,6 @@ pub(crate) enum Method {
 impl Method {
     /// The method whose `SignatureMethod` `Algorithm` is `uri`, exactly.
     /// `None` for any other method, such as RSA or ECDSA with SHA-1.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the check of a signature calls it")
-    )]
     pub(crate) fn named(uri: &str) -> Option<Self> {
         match uri {
             "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256" => Some(Self::RsaSha256),
@@ -108,10 +104,6 @@ impl PublicKey {
     /// `false` for a method that this key does not check, and for a value
     /// of another length than the key's: the modulus for RSA, twice the
     /// curve's width for ECDSA.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the check of a signature calls it")
-    )]
     pub(crate) fn verifies(&self, method: Method, message: &[u8], value: &[u8]) -> bool {
         self.0
             .iter()

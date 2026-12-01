@@ -2,7 +2,7 @@
 
 //! SAML Sign-in: the sign-in mode `saml`, in place of OIDC. It begins a
 //! sign-in by SAML 2.0, serves Coral's metadata, and checks the shape of a
-//! response and the form of its signatures. It checks no key yet, so it
+//! response and its signatures. It does not check the assertion yet, so it
 //! signs no one in.
 //!
 //! [`SamlModeFactory`] builds the mode from `[auth.provider]` with
@@ -28,9 +28,13 @@
 //! element that declares the default namespace twice; and the request that
 //! its `InResponseTo` names. A response that names no request is one that
 //! Coral did not ask for: core begins an ordinary sign-in in its place.
-//! The status, the one `Assertion` and the form of each signature are
-//! checked once core has found the sign-in's cookie, so their refusals go
-//! back to the client.
+//! The status, the one `Assertion` and each signature are checked once
+//! core has found the sign-in's cookie, so their refusals go back to the
+//! client. A signature holds by the key of a certificate in the settings,
+//! never one from the response, and that certificate is inside its dates.
+//!
+//! A certificate in the settings holds an RSA key of 2048 to 8192 bits or
+//! an EC key on P-256, P-384 or P-521; the start refuses any other.
 
 use std::sync::Arc;
 
@@ -106,12 +110,17 @@ const STATUS: &str = "saml_status";
 /// The code of a response that holds an encrypted assertion.
 const ENCRYPTED: &str = "saml_encrypted";
 
-/// The code of a response whose signature does not hold. No key is checked
-/// yet, so a response whose signatures have the one form gets it too.
+/// The code of a response whose signature does not hold. Until the checks
+/// of the assertion exist, a response whose signatures hold gets it too.
 const SIGNATURE: &str = "saml_signature";
 
-/// The code of a signature whose digest is not SHA-256, SHA-384 or SHA-512.
+/// The code of a signature whose digest or signature method Coral does not
+/// accept.
 const SIGNATURE_ALGORITHM: &str = "saml_signature_algorithm";
+
+/// The code of a signature that only a certificate outside its dates
+/// verifies.
+const CERTIFICATE_EXPIRED: &str = "saml_certificate_expired";
 
 /// The code of a request that Coral could not write.
 const REQUEST_FAILED: &str = "saml_request";
@@ -249,9 +258,11 @@ impl SignInMode for SamlMode {
     }
 
     /// Reads the response again, as [`Self::names`] did, then runs checks 4
-    /// and 5, the status and the one assertion, then where each signature
-    /// is, its form, and its digest. No key is checked yet, so a response of
-    /// the right shape is refused too.
+    /// and 5, the status and the one assertion, then check 6: where each
+    /// signature is, its form, its algorithms, its key against the
+    /// certificates in the settings, the certificate's dates at the one
+    /// reading of the clock, and its digest. The assertion is not checked
+    /// yet, so a response whose signatures hold is refused too.
     async fn check(
         &self,
         request: &ModeRequest<'_>,
@@ -274,9 +285,14 @@ impl SignInMode for SamlMode {
         }
         response.status().map_err(refused)?;
         let assertion = response.assertion().map_err(refused)?;
-        // Every refusal of a signature's form comes before any digest.
+        // Every refusal of a signature's form or algorithm comes before any
+        // key, and every key before any digest.
         let signatures = Signatures::read(assertion).map_err(refused)?;
-        signatures.digests_hold().map_err(refused)?;
+        let _verified = signatures
+            .verify(&self.settings.certificates, now)
+            .map_err(refused)?;
+        // The checks of the assertion read `_verified`. Until they exist,
+        // no person is proven.
         Err(refused(SIGNATURE))
     }
 

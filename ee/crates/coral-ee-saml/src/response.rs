@@ -7,7 +7,7 @@ use std::collections::HashSet;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use roxmltree::{Document, Node, ParsingOptions};
+use roxmltree::{Document, Node, NodeType, ParsingOptions};
 
 use crate::{ASSERTION, ENCRYPTED, MALFORMED, PROTOCOL, STATUS};
 
@@ -165,6 +165,22 @@ pub(crate) fn attribute<'a>(node: Node<'a, '_>, name: &str) -> Option<&'a str> {
 /// The `ID` of `node`: its attribute `ID` with no namespace.
 pub(crate) fn id<'a>(node: Node<'a, '_>) -> Option<&'a str> {
     attribute(node, "ID")
+}
+
+/// The whole text of `element`: each of its text children, joined, with its
+/// comments skipped. `None` when it holds an element or a processing
+/// instruction. A value is read with it, never with `Node::text`, which
+/// gives only the first text child.
+pub(crate) fn whole_text(element: Node<'_, '_>) -> Option<String> {
+    let mut text = String::new();
+    for child in element.children() {
+        match child.node_type() {
+            NodeType::Text => text.push_str(child.text().unwrap_or_default()),
+            NodeType::Comment => {}
+            NodeType::Root | NodeType::Element | NodeType::PI => return None,
+        }
+    }
+    Some(text)
 }
 
 /// The options of check 2's parse: no DTD.

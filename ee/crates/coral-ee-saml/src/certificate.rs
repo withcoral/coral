@@ -8,17 +8,15 @@ use std::time::Duration;
 use coral_db::UnixNanos;
 use x509_cert::der::Decode as _;
 
-use crate::key::PublicKey;
+use crate::key::{Method, PublicKey};
 
 /// One X.509 certificate, parsed, with the key it holds.
 pub(crate) struct Certificate {
     /// The first instant the certificate is valid at, its `notBefore`.
-    #[expect(dead_code, reason = "the check of a signature reads it")]
     first_instant: UnixNanos,
     /// The last instant the certificate is valid at, its `notAfter`.
     last_instant: UnixNanos,
     /// The key that checks the signatures it made.
-    #[expect(dead_code, reason = "the check of a signature reads it")]
     key: PublicKey,
 }
 
@@ -57,6 +55,17 @@ impl Certificate {
             last_instant: instant(validity.not_after),
             key,
         })
+    }
+
+    /// `value` is the signature of `message` by `method` with this
+    /// certificate's key.
+    pub(crate) fn verifies(&self, method: Method, message: &[u8], value: &[u8]) -> bool {
+        self.key.verifies(method, message, value)
+    }
+
+    /// `now` is inside the certificate's dates, both ends included.
+    pub(crate) fn inside_dates(&self, now: UnixNanos) -> bool {
+        self.first_instant <= now && now <= self.last_instant
     }
 }
 

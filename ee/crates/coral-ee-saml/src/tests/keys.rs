@@ -26,8 +26,12 @@ pub(crate) enum TestKey {
     },
 }
 
-/// RSA of 2048 bits, as Okta's.
+/// RSA of 2048 bits, as Okta's: the key of the tests' response.
 pub(crate) static RSA_2048: LazyLock<TestKey> = LazyLock::new(|| TestKey::rsa(KeySize::Rsa2048));
+
+/// Another RSA key of 2048 bits.
+pub(crate) static OTHER_RSA_2048: LazyLock<TestKey> =
+    LazyLock::new(|| TestKey::rsa(KeySize::Rsa2048));
 
 /// RSA of 3072 bits.
 pub(crate) static RSA_3072: LazyLock<TestKey> = LazyLock::new(|| TestKey::rsa(KeySize::Rsa3072));
@@ -103,6 +107,11 @@ impl TestKey {
         params.not_before = rcgen::date_time_ymd(first.0, first.1, first.2) + then;
         params.not_after = rcgen::date_time_ymd(last.0, last.1, last.2) + then;
         params.self_signed(&key).expect("a certificate").pem()
+    }
+
+    /// A certificate of this key valid from 2026-01-01 through 2030-01-01.
+    pub(crate) fn good_certificate(&self) -> String {
+        self.certificate((2026, 1, 1), (2030, 1, 1), Duration::ZERO)
     }
 
     /// The value that this key signs over `message` by `method`: an RSA
