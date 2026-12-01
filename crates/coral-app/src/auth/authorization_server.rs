@@ -1262,7 +1262,7 @@ mod tests {
 
     #[tokio::test]
     async fn publishes_public_jwks_that_verifies_issued_access_tokens() {
-        use super::token::tests::{CLIENT, REDIRECT, VERIFIER};
+        use super::token::tests::{CLIENT, REDIRECT, VERIFIER, provisioned_user};
 
         /// An instant in 2100: neither issuance nor verification reads the host clock.
         const NOW: coral_db::UnixNanos = coral_db::UnixNanos::new(4_102_444_800 * 1_000_000_000);
@@ -1278,7 +1278,8 @@ mod tests {
             .await
             .expect("start");
 
-        let user_id = uuid::Uuid::new_v4().to_string();
+        let directory = coral_auth::UserDirectory::new(fixture.database());
+        let user_id = provisioned_user(&directory, "jwks-subject").await;
         AuthorizationCodes::new(fixture.database())
             .issue(
                 "jwks-code",

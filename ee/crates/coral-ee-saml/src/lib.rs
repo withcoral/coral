@@ -2,7 +2,8 @@
 
 //! SAML Sign-in: the sign-in mode `saml`, in place of OIDC. It begins a
 //! sign-in by SAML 2.0, serves Coral's metadata, and checks the shape of a
-//! response. It checks no signature yet, so it signs no one in.
+//! response and the form of its signatures. It checks no key yet, so it
+//! signs no one in.
 //!
 //! [`SamlModeFactory`] builds the mode from `[auth.provider]` with
 //! `mode = "saml"`. The mode is the Enterprise Feature [`SAML_SIGN_IN`]: it
@@ -27,8 +28,9 @@
 //! element that declares the default namespace twice; and the request that
 //! its `InResponseTo` names. A response that names no request is one that
 //! Coral did not ask for: core begins an ordinary sign-in in its place.
-//! The status and the one `Assertion` are checked once core has found the
-//! sign-in's cookie, so their refusals go back to the client.
+//! The status, the one `Assertion` and the form of each signature are
+//! checked once core has found the sign-in's cookie, so their refusals go
+//! back to the client.
 
 use std::sync::Arc;
 
@@ -41,20 +43,18 @@ use coral_sign_in::{
 };
 use url::Url;
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the check of the signature calls it")
-)]
 mod canonical;
 mod certificate;
 mod metadata;
 mod request;
 mod response;
 mod settings;
+mod signature;
 
 use request::RequestTarget;
 use response::{Request, Response};
 use settings::Settings;
+use signature::Signatures;
 
 /// The Enterprise Feature that signs people in by SAML 2.0, for a launching
 /// binary to register among its Enterprise Features. The mode asks the
@@ -105,9 +105,12 @@ const STATUS: &str = "saml_status";
 /// The code of a response that holds an encrypted assertion.
 const ENCRYPTED: &str = "saml_encrypted";
 
-/// The code of a response whose signature does not hold. No signature is
-/// checked yet, so every response of the right shape gets it.
+/// The code of a response whose signature does not hold. No key is checked
+/// yet, so a response whose signatures have the one form gets it too.
 const SIGNATURE: &str = "saml_signature";
+
+/// The code of a signature whose digest is not SHA-256, SHA-384 or SHA-512.
+const SIGNATURE_ALGORITHM: &str = "saml_signature_algorithm";
 
 /// The code of a request that Coral could not write.
 const REQUEST_FAILED: &str = "saml_request";
@@ -245,8 +248,9 @@ impl SignInMode for SamlMode {
     }
 
     /// Reads the response again, as [`Self::names`] did, then runs checks 4
-    /// and 5: the status, and the one assertion. No signature is checked
-    /// yet, so a response of the right shape is refused too.
+    /// and 5, the status and the one assertion, then where each signature
+    /// is, its form, and its digest. No key is checked yet, so a response of
+    /// the right shape is refused too.
     async fn check(
         &self,
         request: &ModeRequest<'_>,
@@ -268,7 +272,10 @@ impl SignInMode for SamlMode {
             return Err(refused(NO_SIGN_IN));
         }
         response.status().map_err(refused)?;
-        response.assertion().map_err(refused)?;
+        let assertion = response.assertion().map_err(refused)?;
+        // Every refusal of a signature's form comes before any digest.
+        let signatures = Signatures::read(assertion).map_err(refused)?;
+        signatures.digests_hold().map_err(refused)?;
         Err(refused(SIGNATURE))
     }
 
