@@ -450,9 +450,14 @@ pub(super) mod tests {
         (state, codes, session_tokens, database)
     }
 
-    async fn provisioned_user(state: &AuthorizationServerHttpState, subject: &str) -> String {
-        let coral_auth::LoginProvisioning::Provisioned(user_id) = state
-            .user_directory
+    /// Signs a test User in by OIDC with `subject` and returns the User's ID.
+    /// A token carries the issuer and the Subject of its User's `users` row, so
+    /// a code names a User who has one.
+    pub(in crate::auth::authorization_server) async fn provisioned_user(
+        directory: &coral_auth::UserDirectory,
+        subject: &str,
+    ) -> String {
+        let coral_auth::LoginProvisioning::Provisioned(user_id) = directory
             .provision_login(coral_auth::VerifiedLogin::oidc(
                 "https://accounts.example.test",
                 subject,
@@ -511,7 +516,7 @@ pub(super) mod tests {
             ),
         ] {
             let (mut state, codes, _, _database) = state().await;
-            let user_id = provisioned_user(&state, "user").await;
+            let user_id = provisioned_user(&state.user_directory, "user").await;
             state.workspace_resource_family = Some(Arc::new(
                 crate::WorkspaceMcpUrls::new(
                     crate::CanonicalOauthUrl::parse("https://mcp.example.test").unwrap(),
@@ -588,7 +593,7 @@ pub(super) mod tests {
 
     /// Issues `code` from a sign-in of its own, for a client proving `verifier`.
     async fn seed(state: &AuthorizationServerHttpState, code: &str, verifier: &str) -> String {
-        let user_id = provisioned_user(state, "raw/provider/subject").await;
+        let user_id = provisioned_user(&state.user_directory, "raw/provider/subject").await;
         let issued = state
             .codes
             .issue(
@@ -975,7 +980,7 @@ pub(super) mod tests {
         state: &AuthorizationServerHttpState,
         audience: Option<&str>,
     ) -> Value {
-        let member = provisioned_user(state, "member").await;
+        let member = provisioned_user(&state.user_directory, "member").await;
         state
             .codes
             .issue(
@@ -1022,7 +1027,7 @@ pub(super) mod tests {
     async fn refresh_maps_its_form_and_returns_a_rotated_token_pair() {
         let (state, _codes, _session, _database) = state().await;
         let issued = signed_in(&state, Some("reef")).await;
-        let member = provisioned_user(&state, "member").await;
+        let member = provisioned_user(&state.user_directory, "member").await;
         let mut token = issued["refresh_token"].as_str().unwrap().to_owned();
         assert!(token.starts_with("coral_rt_"));
         for (field, value, error) in [
@@ -1126,7 +1131,7 @@ pub(super) mod tests {
         .unwrap();
         let client = registered["client_id"].as_str().unwrap().to_owned();
         let secret = registered["client_secret"].as_str().unwrap().to_owned();
-        let member = provisioned_user(state, "member").await;
+        let member = provisioned_user(&state.user_directory, "member").await;
         let grant = AuthorizationGrant {
             user_id: member,
             client_id: client.clone(),
