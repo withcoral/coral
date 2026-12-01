@@ -312,6 +312,9 @@ An eligible first OIDC login atomically provisions a stable Coral User and an
 Organization Member. Set `auth.provider.bootstrap_owner_subject` to the exact
 upstream `sub` **before that identity's first Coral login** to provision the
 initial Organization Owner. The configured provider issuer must also match.
+When that Owner signs in and the Organization has zero Workspaces, Coral also
+creates an active `General` Workspace with that User as designated Workspace
+Owner in the same transaction.
 This is an operator selection, not first-login-wins or an email/client claim.
 
 Subsequent logins do not overwrite roles or re-enable disabled Users, even if

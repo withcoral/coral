@@ -391,6 +391,22 @@ impl WorkspaceModule {
         repository::membership_workspace_ids(transaction, user_id).await
     }
 
+    /// Whether the Organization currently has any Workspace, active or archived,
+    /// inside an owning transaction.
+    ///
+    /// Only host provisioning, such as bootstrap Owner sign-in, uses this; it
+    /// checks no authority.
+    ///
+    /// # Errors
+    ///
+    /// Returns persistence failures.
+    pub async fn has_any_in_transaction(
+        &self,
+        transaction: &mut coral_db::Transaction<'_>,
+    ) -> Result<bool, Error> {
+        repository::has_any_workspace(transaction).await
+    }
+
     /// Lists every Workspace, in any state, inside an owning read snapshot.
     ///
     /// Only work the process does for itself, such as boot, uses this; it

@@ -745,6 +745,20 @@ pub(super) async fn all_workspaces(
     rows.into_iter().map(WorkspaceRow::decode).collect()
 }
 
+/// Whether the Organization holds any Workspace, active or archived.
+pub(super) async fn has_any_workspace(transaction: &mut Transaction<'_>) -> Result<bool, Error> {
+    let row: Option<(String,)> = transaction
+        .fetch_optional(
+            Query::select()
+                .column(WorkspaceRecords::Id)
+                .from(WorkspaceRecords::Table)
+                .limit(1)
+                .to_owned(),
+        )
+        .await?;
+    Ok(row.is_some())
+}
+
 /// Every Workspace identity, in any state, in stable order.
 pub(super) async fn workspace_ids(
     transaction: &mut Transaction<'_>,

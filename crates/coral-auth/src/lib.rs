@@ -10,8 +10,9 @@
 //!
 //! # Interface
 //!
-//! - [`UserDirectory::provision_login`] creates or refreshes one verified login
-//!   and returns its stable Coral User identity.
+//! - [`UserDirectory::provision_login`] and
+//!   [`UserDirectory::provision_login_in_transaction`] create or refresh one
+//!   verified login and return its stable Coral User identity.
 //! - [`SessionTokenIssuer`] holds resolved signing and verification material;
 //!   [`user_tokens::UserTokens`] issues User access tokens and Refresh Grants.
 //! - [`PrincipalAuthentication::authenticate`] verifies a presented credential for
@@ -173,6 +174,12 @@ impl<'a> VerifiedLogin<'a> {
         self.profile_observed_at = observed_at;
         self
     }
+
+    /// The instant this verified login occurred at.
+    #[must_use]
+    pub const fn occurred_at(&self) -> UnixNanos {
+        self.occurred_at
+    }
 }
 
 /// Result of provisioning one verified login.
@@ -184,6 +191,50 @@ pub enum LoginProvisioning {
     IssuerMismatch,
     /// Coral-side disablement persists across otherwise valid logins.
     Disabled,
+}
+
+/// Outcome of [`UserDirectory::provision_login_in_transaction`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TransactionLogin {
+    /// Enabled User provisioned in the caller's transaction; caller commits.
+    Provisioned {
+        /// Current enabled Organization authority for this User.
+        actor: AuthenticatedUser,
+        /// Whether the login matched the configured bootstrap Owner identifier.
+        bootstrap_owner: bool,
+    },
+    /// Disabled Membership; caller commits to retain login and profile evidence.
+    Disabled,
+    /// Subject is bound to another issuer; caller must roll back so no link commits.
+    IssuerMismatch,
+}
+
+impl TransactionLogin {
+    /// Commits a provisioned or disabled login, or rolls back an issuer
+    /// mismatch so no unlinked-Subject link commits.
+    ///
+    /// # Errors
+    ///
+    /// Returns any database commit or rollback failure.
+    pub async fn finish(
+        self,
+        transaction: Transaction<'_>,
+    ) -> Result<LoginProvisioning, coral_db::Error> {
+        match self {
+            Self::Provisioned { actor, .. } => {
+                transaction.commit().await?;
+                Ok(LoginProvisioning::Provisioned(actor.user_id().clone()))
+            }
+            Self::Disabled => {
+                transaction.commit().await?;
+                Ok(LoginProvisioning::Disabled)
+            }
+            Self::IssuerMismatch => {
+                transaction.rollback().await?;
+                Ok(LoginProvisioning::IssuerMismatch)
+            }
+        }
+    }
 }
 
 /// A failure to provision a verified login.
@@ -198,6 +249,40 @@ pub enum Error {
     /// Organization provisioning failed; identity and Membership roll back together.
     #[error("Organization Membership provisioning failed")]
     Organization(#[from] coral_workspace::Error),
+}
+
+impl Error {
+    /// Returns the underlying database error when persistence failed.
+    #[must_use]
+    pub fn database_error(&self) -> Option<&coral_db::Error> {
+        match self {
+            Self::Database(error) => Some(error),
+            Self::Organization(error) => error.database_error(),
+            Self::CorruptData(_) => None,
+        }
+    }
+
+    /// Consumes the failure and returns the underlying database error.
+    ///
+    /// # Errors
+    ///
+    /// Returns `self` when no database error is behind it.
+    pub fn into_database_error(self) -> Result<coral_db::Error, Self> {
+        match self {
+            Self::Database(error) => Ok(error),
+            Self::Organization(error) => error.into_database_error().map_err(Self::Organization),
+            Self::CorruptData(_) => Err(self),
+        }
+    }
+
+    /// Returns the Workspace refusal wrapped by this failure, if any.
+    #[must_use]
+    pub fn workspace_refusal(&self) -> Option<coral_workspace::AuthorityRefusal> {
+        match self {
+            Self::Organization(error) => error.refusal(),
+            Self::Database(_) | Self::CorruptData(_) => None,
+        }
+    }
 }
 
 /// Transactional directory for stable Coral User identities.
@@ -238,56 +323,79 @@ impl UserDirectory {
         login: VerifiedLogin<'_>,
     ) -> Result<LoginProvisioning, Error> {
         let mut transaction = self.database.begin().await?;
+        let outcome = self
+            .provision_login_in_transaction(&mut transaction, login, TraceId::current_or_new())
+            .await?;
+        Ok(outcome.finish(transaction).await?)
+    }
+
+    /// Creates or refreshes the directory mapping and Organization Membership
+    /// for one verified login inside `transaction`, without committing.
+    ///
+    /// Holds Organization administration exclusively so concurrent logins never
+    /// interleave. On [`TransactionLogin::IssuerMismatch`], the caller must roll
+    /// back `transaction` so no unlinked-Subject link commits.
+    ///
+    /// # Errors
+    ///
+    /// Returns a persistence or corrupt-data error. An error may follow writes;
+    /// do not commit `transaction` after one.
+    pub async fn provision_login_in_transaction(
+        &self,
+        transaction: &mut Transaction<'_>,
+        login: VerifiedLogin<'_>,
+        trace_id: TraceId,
+    ) -> Result<TransactionLogin, Error> {
         // Every login holds this row before it reads or writes a User, in this
         // release and in the one before it, so two logins never interleave.
-        OrganizationModule::hold_profile_updates_in_transaction(&mut transaction).await?;
-        let user_id = match locate_user(&mut transaction, &login).await? {
+        OrganizationModule::hold_profile_updates_in_transaction(transaction).await?;
+        let user_id = match locate_user(transaction, &login).await? {
             Located::Created(user_id) => user_id,
             Located::Existing(user_id) => {
-                let stored_issuer = repository::issuer(&mut transaction, &user_id).await?;
+                let stored_issuer = repository::issuer(transaction, &user_id).await?;
                 if let (Some(stored), Some(issuer)) = (stored_issuer, login.oidc_issuer)
                     && stored != issuer
                 {
-                    transaction.rollback().await?;
-                    return Ok(LoginProvisioning::IssuerMismatch);
+                    return Ok(TransactionLogin::IssuerMismatch);
                 }
-                repository::record_login(&mut transaction, &user_id, &login).await?;
+                repository::record_login(transaction, &user_id, &login).await?;
                 user_id
             }
         };
 
-        let initial_role = if self
+        let bootstrap_owner = self
             .bootstrap_owner
             .as_ref()
-            .is_some_and(|(kind, value)| UserIdentifier::new(*kind, value) == login.identifier)
-        {
+            .is_some_and(|(kind, value)| UserIdentifier::new(*kind, value) == login.identifier);
+        let initial_role = if bootstrap_owner {
             OrganizationRole::Owner
         } else {
             OrganizationRole::Member
         };
         let membership = OrganizationModule::provision_login_in_transaction(
-            &mut transaction,
+            transaction,
             &ChangeContext::new(
                 AuthenticatedUser::organization_member(user_id.clone(), initial_role),
                 login.occurred_at,
-                TraceId::current_or_new(),
+                trace_id,
             ),
         )
         .await?;
         OrganizationModule::refresh_profile_in_transaction(
-            &mut transaction,
+            transaction,
             &user_id,
             login.profile,
             login.profile_observed_at,
         )
         .await?;
         if !membership.enabled() {
-            transaction.commit().await?;
-            return Ok(LoginProvisioning::Disabled);
+            return Ok(TransactionLogin::Disabled);
         }
 
-        transaction.commit().await?;
-        Ok(LoginProvisioning::Provisioned(user_id))
+        Ok(TransactionLogin::Provisioned {
+            actor: AuthenticatedUser::organization_member(user_id, membership.role()),
+            bootstrap_owner,
+        })
     }
 }
 

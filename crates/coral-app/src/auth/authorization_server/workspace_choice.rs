@@ -165,9 +165,6 @@ async fn provider_summaries(
     choices: &[WorkspaceChoice],
 ) -> Vec<Option<String>> {
     let unread = || vec![None; choices.len()];
-    let Some(providers) = state.providers.as_ref() else {
-        return unread();
-    };
     let Ok(actor) = state.organization.resolve_user_authority(user_id).await else {
         return unread();
     };
@@ -175,7 +172,11 @@ async fn provider_summaries(
         .iter()
         .map(|choice| choice.workspace().id().clone())
         .collect::<Vec<_>>();
-    match providers.active_provider_names(&actor, &workspaces).await {
+    match state
+        .providers
+        .active_provider_names(&actor, &workspaces)
+        .await
+    {
         Ok(names) => workspaces
             .iter()
             .map(|workspace| {

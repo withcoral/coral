@@ -11,6 +11,8 @@ pub use request::WorkspaceAuthentication;
 #[cfg(test)]
 mod request_tests;
 
+#[cfg(test)]
+pub(crate) use authorization_server::test_workspace_workflow;
 pub use authorization_server::{CoralAuthorizationServer, RunningCoralAuthorizationServer};
 pub use config::AuthSettings;
 /// Visible to the crate so the bootstrap composition root can build the services
