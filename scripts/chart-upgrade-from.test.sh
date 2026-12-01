@@ -14,27 +14,28 @@ repo="$work/repo"
 script="$work/chart-upgrade-from.sh"
 cp scripts/chart-upgrade-from.sh "$script"
 
-# The stand-ins. `gh release view vV ...` lists images.txt when
-# $work/shipped lists V, answers "release not found" when $work/unreleased
-# does, lists other assets otherwise, and fails as GitHub does when it is
-# down if $work/gh-down exists. `helm show chart oci://... --version V`
-# finds V when $work/published lists it, and otherwise fails as GHCR does for
-# a package that it does not hold or that we cannot read.
+# The stand-ins. `gh api ... --jq FILTER` gives each tag a release and runs
+# the script's own FILTER over them: a release carries images.txt when
+# $work/shipped or $work/drafts lists its version, and is a draft when
+# $work/drafts does. It fails as GitHub does when it is down if
+# $work/gh-down exists. `helm show chart oci://... --version V` finds V when
+# $work/published lists it, and otherwise fails as GHCR does for a package
+# that it does not hold or that we cannot read.
 mkdir "$work/bin"
 cat >"$work/bin/gh" <<'EOF'
 #!/usr/bin/env bash
-version="${3#v}"
 if [[ -e "$STAND_IN/gh-down" ]]; then
-  echo "HTTP 502: Bad Gateway" >&2
+  echo "gh: Bad Gateway (HTTP 502)" >&2
   exit 1
-elif grep -qx "$version" "$STAND_IN/shipped" 2>/dev/null; then
-  printf '%s\n' coral-linux.tar.gz images.txt
-elif grep -qx "$version" "$STAND_IN/unreleased" 2>/dev/null; then
-  echo "release not found" >&2
-  exit 1
-else
-  echo coral-linux.tar.gz
 fi
+for tag in $(git tag); do
+  draft=false assets='{"name":"coral-linux.tar.gz"}'
+  grep -qxF "${tag#v}" "$STAND_IN/drafts" 2>/dev/null && draft=true
+  if [[ $draft == true ]] || grep -qxF "${tag#v}" "$STAND_IN/shipped"; then
+    assets+=',{"name":"images.txt"}'
+  fi
+  printf '{"tag_name":"%s","draft":%s,"assets":[%s]}\n' "$tag" "$draft" "$assets"
+done | jq -s . | jq -r "${*: -1}"
 EOF
 cat >"$work/bin/helm" <<'EOF'
 #!/usr/bin/env bash
@@ -74,8 +75,8 @@ failures=0
 # expect NAME TAG SHIPPED PUBLISHED OUT: with the releases SHIPPED
 # (space-separated versions) carrying images.txt and the charts PUBLISHED in
 # GHCR, the script given TAG prints OUT. An OUT of "fails: TEXT" expects a
-# failure that prints TEXT. A case that needs $work/unreleased or
-# $work/gh-down writes it first; expect removes both after each case.
+# failure that prints TEXT. A case that needs $work/drafts or $work/gh-down
+# writes it first; expect removes both after each case.
 expect() {
   local name="$1" tag="$2" out status
   printf '%s\n' $3 >"$work/shipped"
@@ -84,7 +85,7 @@ expect() {
   out="$(cd "$repo" && STAND_IN="$work" PATH="$work/bin:$PATH" bash "$script" "$tag" 2>&1)"
   status=$?
   set -e
-  rm -f "$work/unreleased" "$work/gh-down"
+  rm -f "$work/drafts" "$work/gh-down"
   if [[ "$5" == "fails: "* ]]; then
     [[ $status -ne 0 && "$out" == *"${5#fails: }"* ]] && ok=1 || ok=0
   else
@@ -104,11 +105,11 @@ expect 'the newest stable release before' v1.13.0 '1.11.0 1.12.0' '1.11.0 1.12.0
 expect 'a beta upgrades from the stable release before it' v1.13.0-beta.1 '1.11.0 1.12.0' '1.11.0 1.12.0' '1.12.0'
 expect 'a release that never shipped its chart is passed over' v1.13.0 '1.11.0' '1.11.0' '1.11.0'
 expect 'with none shipped the gate skips, though GHCR denies each read' v1.13.0 '' '' ''
-echo 1.12.0 >"$work/unreleased"
-expect 'a tag with no GitHub release is passed over' v1.13.0 '1.11.0' '1.11.0' '1.11.0'
+echo 1.12.0 >"$work/drafts"
+expect 'a draft release is passed over' v1.13.0 '1.11.0' '1.11.0 1.12.0' '1.11.0'
 expect 'a shipped chart that GHCR does not serve fails' v1.13.0 '1.11.0 1.12.0' '1.11.0' 'fails: v1.12.0 shipped its chart, but GHCR did not serve it'
 touch "$work/gh-down"
-expect 'GitHub that does not answer fails' v1.13.0 '1.11.0' '1.11.0' 'fails: 502'
+expect 'GitHub that does not list the releases fails' v1.13.0 '1.11.0' '1.11.0' 'fails: HTTP 502'
 expect 'a tag that names no commit fails' v9.9.9 '' '' 'fails: v9.9.9 names no commit'
 
 exit "$failures"
