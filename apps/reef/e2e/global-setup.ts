@@ -91,6 +91,7 @@ export default async function setup(project: TestProject) {
       fixtures,
       tlsDirectory: config.tlsDirectory,
       desktop: config.desktop,
+      upgradeFrom: config.install?.upgradeFrom,
     })
     return close
   } catch (error) {

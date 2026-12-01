@@ -120,6 +120,15 @@ test('the helm-install suite drives a cluster that brings its own Postgres and s
   assert.equal(config.postgresURL, undefined)
   assert.equal(config.install?.ownerSubject, ownerSubject)
   assert.equal(config.install?.caFile, '/run/reel-install/ca.pem')
+  assert.equal(config.install?.upgradeFrom, undefined, 'an install is no upgrade rehearsal')
+  const rehearsal = bootstrapConfig({
+    E2E_SUITE: 'helm-install',
+    E2E_DATABASE: 'postgres',
+    E2E_INSTALL_OWNER_SUBJECT: ownerSubject,
+    E2E_INSTALL_CLIENT_SECRET: 'fixture-secret',
+    E2E_INSTALL_UPGRADE_FROM: 'oci://ghcr.io/withcoral/charts/coral:1.12.0',
+  })
+  assert.equal(rehearsal.install?.upgradeFrom, 'oci://ghcr.io/withcoral/charts/coral:1.12.0')
 })
 
 const routableFixtures = {

@@ -1,6 +1,6 @@
 import { createServer } from 'node:http'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { expect, test } from 'vitest'
+import { expect, inject, test } from 'vitest'
 import { authenticatedTarget, signIn } from '../../support/actors.ts'
 import { withBrowserSession } from '../../support/browser-session.ts'
 import { changeInstall } from '../../support/install-change.ts'
@@ -20,7 +20,7 @@ import { installJourney } from './journey.ts'
 // the MCP endpoint, and a Run keeps calling a provider, so that each pod's
 // stop is one a user would see: a Coral Instance's drain, Reef's, and a Run
 // Executor's, which must finish the Run it holds.
-const upgradeFrom = process.env.E2E_INSTALL_UPGRADE_FROM
+const { upgradeFrom } = inject('reel')
 
 test.skipIf(!upgradeFrom)(
   'An Install upgrades under load with no failed request and no lost Run, then rolls back',
