@@ -7,8 +7,11 @@ templates:
   - templates/run-executor-hpa.yaml
   - templates/run-executor.yaml
 tests:
-  - it: renders no HorizontalPodAutoscaler by default
+  # Without autoscaling, a pod needs no CPU request.
+  - it: renders no HorizontalPodAutoscaler by default, even without a CPU request
     template: templates/run-executor-hpa.yaml
+    set:
+      runExecutors.resources.requests.cpu: null
     asserts:
       - hasDocuments:
           count: 0
