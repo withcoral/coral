@@ -54,6 +54,7 @@ pub struct SessionTokenIssuer {
     issuer: String,
     signing_key: Arc<EncodingKey>,
     signing_key_id: String,
+    jwks_json: Arc<str>,
     verifier: SessionTokenVerifier,
     access_token_ttl: Duration,
 }
@@ -69,7 +70,7 @@ impl fmt::Debug for SessionTokenIssuer {
                 &self.verifier.verification_keys.len(),
             )
             .field("access_token_ttl", &self.access_token_ttl)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -77,11 +78,6 @@ impl fmt::Debug for SessionTokenIssuer {
 pub(crate) struct SessionTokenVerifier {
     issuer: String,
     verification_keys: Arc<HashMap<String, DecodingKey>>,
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "retained for future JWKS exposure")
-    )]
-    verification_jwks: Arc<JwkSet>,
     access_token_ttl: Duration,
 }
 
@@ -116,18 +112,19 @@ impl SessionTokenIssuer {
             .map_err(|_error| config_error("failed to calculate the session signing key ID"))?;
         signing_jwk.common.key_id = Some(signing_key_id.clone());
 
-        let verifier = SessionTokenVerifier::new(
-            issuer,
-            JwkSet {
-                keys: vec![signing_jwk],
-            },
-            access_token_ttl,
-        )?;
+        let jwks = JwkSet {
+            keys: vec![signing_jwk],
+        };
+        let verifier = SessionTokenVerifier::new(issuer, &jwks, access_token_ttl)?;
+        let jwks_json = serde_json::to_string(&jwks)
+            .map_err(|_error| config_error("failed to serialize the session verification JWKS"))?
+            .into();
 
         Ok(Self {
             issuer: verifier.issuer.clone(),
             signing_key: Arc::new(signing_key),
             signing_key_id,
+            jwks_json,
             verifier,
             access_token_ttl,
         })
@@ -137,6 +134,12 @@ impl SessionTokenIssuer {
     #[must_use]
     pub fn issuer(&self) -> &str {
         &self.issuer
+    }
+
+    /// The RFC 7517 JWK Set JSON containing the public part of the signing key.
+    #[must_use]
+    pub fn jwks_json(&self) -> &str {
+        &self.jwks_json
     }
 
     /// Returns the configured access-token lifetime.
@@ -272,20 +275,12 @@ impl SessionTokenIssuer {
     pub(crate) fn verifier(&self) -> SessionTokenVerifier {
         self.verifier.clone()
     }
-
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "retained for future JWKS exposure")
-    )]
-    pub(crate) fn verification_jwks(&self) -> &JwkSet {
-        &self.verifier.verification_jwks
-    }
 }
 
 impl SessionTokenVerifier {
     pub(crate) fn new(
         issuer: Option<&str>,
-        verification_jwks: JwkSet,
+        verification_jwks: &JwkSet,
         access_token_ttl: Duration,
     ) -> Result<Self, SessionTokenError> {
         let issuer = normalized_or_default(issuer, DEFAULT_ISSUER)
@@ -318,7 +313,6 @@ impl SessionTokenVerifier {
         Ok(Self {
             issuer,
             verification_keys: Arc::new(verification_keys),
-            verification_jwks: Arc::new(verification_jwks),
             access_token_ttl,
         })
     }
@@ -1177,32 +1171,15 @@ mod tests {
             .verifier()
             .validate_access_token(&token.access_token, &[MCP_AUDIENCE], NOW)
             .expect("issuer verifier should accept the token");
-        assert_eq!(issuer.verification_jwks().keys.len(), 1);
-        let detached = SessionTokenVerifier::new(
-            Some(ISSUER),
-            issuer.verification_jwks().clone(),
-            Duration::from_hours(1),
-        )
-        .unwrap();
-        assert_eq!(
-            detached
-                .validate_access_token(&token.access_token, &[MCP_AUDIENCE], NOW)
-                .unwrap(),
-            expected
-        );
 
-        let public_jwk = only_jwk(issuer.verification_jwks());
-        assert_eq!(
-            public_jwk.common.key_id.as_deref(),
-            Some(issuer.signing_key_id.as_str())
-        );
-        assert_eq!(
-            public_jwk
-                .thumbprint(ThumbprintHash::SHA256)
-                .expect("JWK thumbprint"),
-            issuer.signing_key_id
-        );
-        let serialized = serde_json::to_value(public_jwk).unwrap();
+        let document: serde_json::Value =
+            serde_json::from_str(issuer.jwks_json()).expect("JWKS JSON");
+        let keys = document
+            .get("keys")
+            .and_then(serde_json::Value::as_array)
+            .expect("keys array");
+        assert_eq!(keys.len(), 1);
+        let serialized = keys.first().expect("one verification key");
         assert_eq!(
             serialized.get("alg").and_then(serde_json::Value::as_str),
             Some("ES256")
@@ -1223,9 +1200,28 @@ mod tests {
         assert!(serialized.get("y").is_some());
         assert!(serialized.get("d").is_none());
 
+        let published: JwkSet = serde_json::from_str(issuer.jwks_json()).expect("JWK Set");
+        let public_jwk = only_jwk(&published);
+        let header = decode_header(&token.access_token).expect("token header");
+        assert_eq!(public_jwk.common.key_id, header.kid);
+        assert_eq!(
+            public_jwk
+                .thumbprint(ThumbprintHash::SHA256)
+                .expect("JWK thumbprint"),
+            header.kid.expect("token kid")
+        );
+        let detached =
+            SessionTokenVerifier::new(Some(ISSUER), &published, Duration::from_hours(1)).unwrap();
+        assert_eq!(
+            detached
+                .validate_access_token(&token.access_token, &[MCP_AUDIENCE], NOW)
+                .unwrap(),
+            expected
+        );
+
         SessionTokenVerifier::new(
             Some(ISSUER),
-            JwkSet {
+            &JwkSet {
                 keys: vec![public_jwk.clone(), public_jwk.clone()],
             },
             Duration::from_hours(1),
@@ -1236,21 +1232,21 @@ mod tests {
     #[test]
     fn verifier_rejects_unsafe_jwks_metadata() {
         let issuer = test_issuer();
-        let original = issuer.verification_jwks().clone();
+        let original: JwkSet = serde_json::from_str(issuer.jwks_json()).expect("JWK Set");
 
         let mut missing_key_id = original.clone();
         only_jwk_mut(&mut missing_key_id).common.key_id = None;
-        SessionTokenVerifier::new(Some(ISSUER), missing_key_id, Duration::from_hours(1))
+        SessionTokenVerifier::new(Some(ISSUER), &missing_key_id, Duration::from_hours(1))
             .expect_err("missing key id");
 
         let mut wrong_algorithm = original.clone();
         only_jwk_mut(&mut wrong_algorithm).common.key_algorithm = Some(KeyAlgorithm::HS256);
-        SessionTokenVerifier::new(Some(ISSUER), wrong_algorithm, Duration::from_hours(1))
+        SessionTokenVerifier::new(Some(ISSUER), &wrong_algorithm, Duration::from_hours(1))
             .expect_err("wrong algorithm");
 
         let mut wrong_use = original.clone();
         only_jwk_mut(&mut wrong_use).common.public_key_use = Some(PublicKeyUse::Encryption);
-        SessionTokenVerifier::new(Some(ISSUER), wrong_use, Duration::from_hours(1))
+        SessionTokenVerifier::new(Some(ISSUER), &wrong_use, Duration::from_hours(1))
             .expect_err("wrong key use");
 
         let mut conflicting_key_operations = original.clone();
@@ -1259,7 +1255,7 @@ mod tests {
             .key_operations = Some(Vec::new());
         SessionTokenVerifier::new(
             Some(ISSUER),
-            conflicting_key_operations,
+            &conflicting_key_operations,
             Duration::from_hours(1),
         )
         .expect_err("conflicting key operations");
@@ -1271,7 +1267,7 @@ mod tests {
             panic!("expected EC key");
         };
         parameters.curve = EllipticCurve::P384;
-        SessionTokenVerifier::new(Some(ISSUER), wrong_curve, Duration::from_hours(1))
+        SessionTokenVerifier::new(Some(ISSUER), &wrong_curve, Duration::from_hours(1))
             .expect_err("wrong curve");
     }
 }

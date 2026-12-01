@@ -248,6 +248,7 @@ const auth = (path) => [path, `http://127.0.0.1:9080${path}`]
 const shared = Object.fromEntries([
   ['/', 'http://127.0.0.1:14556'],
   auth('/.well-known/oauth-authorization-server'),
+  auth('/.well-known/jwks.json'),
   auth('/oauth'),
   auth('/auth/oidc'),
 ])
@@ -272,7 +273,12 @@ const legacy = {
 }
 const sharedArgs = (verb) => [
   [verb, '--bg', '--https=443', 'http://127.0.0.1:14556'],
-  ...['/.well-known/oauth-authorization-server', '/oauth', '/auth/oidc'].map((path) => [
+  ...[
+    '/.well-known/oauth-authorization-server',
+    '/.well-known/jwks.json',
+    '/oauth',
+    '/auth/oidc',
+  ].map((path) => [
     verb,
     '--bg',
     '--https=443',

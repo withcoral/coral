@@ -272,7 +272,12 @@ const loopback = (port, path = '') => `http://127.0.0.1:${port}${path}`
 // Claude's hosted connectors do not reach Funnel's ports 8443 and 10000, so the
 // authorization server and MCP share 443, split by path. Reef keeps its own origin:
 // its /workspaces/… pages overlap MCP's routes.
-const authPaths = ['/.well-known/oauth-authorization-server', '/oauth', '/auth/oidc']
+const authPaths = [
+  '/.well-known/oauth-authorization-server',
+  '/.well-known/jwks.json',
+  '/oauth',
+  '/auth/oidc',
+]
 const layout = {
   443: {
     surface: 'Coral auth and MCP',

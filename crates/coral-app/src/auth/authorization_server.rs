@@ -268,12 +268,15 @@ impl CoralAuthorizationServer {
     }
 }
 
+const JWKS_PATH: &str = "/.well-known/jwks.json";
+
 fn auth_router(state: AuthorizationServerHttpState) -> Router {
     let router = Router::new()
         .route(
             "/.well-known/oauth-authorization-server",
             get(authorization_server_metadata),
         )
+        .route(JWKS_PATH, get(jwks))
         .route(
             "/oauth/authorize",
             get(authorize::oauth_authorize_get).post(authorize::oauth_authorize_post),
@@ -435,6 +438,8 @@ impl Drop for RunningCoralAuthorizationServer {
 #[derive(Clone)]
 struct AuthorizationServerHttpState {
     settings: Arc<ResolvedAuthSettings>,
+    /// The deployment's public JWK Set JSON document, built once at startup.
+    jwks_json: axum::body::Bytes,
     /// Authorization codes awaiting redemption, shared by every process.
     codes: AuthorizationCodes,
     /// Redeems codes and refresh tokens into access tokens.
@@ -540,10 +545,12 @@ impl AuthorizationServerHttpState {
         let user_directory = user_directory(database.clone(), sign_in_mode.as_ref());
         let workspaces = coral_workspace::WorkspaceModule::new(database.clone());
         let organization = coral_workspace::OrganizationModule::new(database.clone());
+        let jwks_json = axum::body::Bytes::from(session_tokens.jwks_json().to_owned());
         let tokens = coral_auth::user_tokens::UserTokens::new(database.clone(), session_tokens)
             .with_refresh_grant_lifetime(settings.refresh_token_ttl());
         Ok(Self {
             settings,
+            jwks_json,
             codes: AuthorizationCodes::new(database),
             tokens,
             sign_in_mode,
@@ -890,6 +897,7 @@ async fn authorization_server_metadata(
         "issuer": authorization_server.issuer,
         "authorization_endpoint": format!("{}/oauth/authorize", authorization_server.issuer),
         "token_endpoint": format!("{}/oauth/token", authorization_server.issuer),
+        "jwks_uri": format!("{}{JWKS_PATH}", authorization_server.issuer),
         "registration_endpoint": format!("{}/oauth/register", authorization_server.issuer),
         // Revocation accepts refresh tokens only; access tokens expire.
         "revocation_endpoint": format!("{}/oauth/revoke", authorization_server.issuer),
@@ -905,6 +913,13 @@ async fn authorization_server_metadata(
     }))
 }
 
+async fn jwks(State(state): State<AuthorizationServerHttpState>) -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "application/json")],
+        state.jwks_json,
+    )
+}
+
 fn json_response(value: &serde_json::Value) -> impl IntoResponse + use<> {
     (
         [(header::CONTENT_TYPE, "application/json")],
@@ -918,8 +933,12 @@ mod tests {
     use std::fs;
     use std::net::SocketAddr;
 
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+    use coral_auth::authorization_codes::{AuthorizationCodes, AuthorizationGrant};
     use coral_db::Database;
+    use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header, jwk::JwkSet};
     use serde_json::{Value, json};
+    use sha2::{Digest as _, Sha256};
 
     use super::test_state::database;
     use super::{Arc, CoralAuthorizationServer};
@@ -941,6 +960,14 @@ mod tests {
     }
 
     fn server(dir: &tempfile::TempDir, database: Arc<Database>) -> CoralAuthorizationServer {
+        server_with_clock(dir, database, Arc::new(coral_db::SystemClock))
+    }
+
+    fn server_with_clock(
+        dir: &tempfile::TempDir,
+        database: Arc<Database>,
+        clock: Arc<dyn coral_db::Clock>,
+    ) -> CoralAuthorizationServer {
         let config_path = dir.path().join("config.toml");
         let raw = fs::read_to_string(&config_path).expect("config snapshot");
         let settings = crate::bootstrap::auth_settings(&raw)
@@ -951,7 +978,7 @@ mod tests {
             settings,
             loopback_policy(),
             database,
-            Arc::new(coral_db::SystemClock),
+            clock,
         )
         .expect("valid server dependencies")
     }
@@ -1203,6 +1230,7 @@ mod tests {
                 "issuer": "http://localhost:9080",
                 "authorization_endpoint": "http://localhost:9080/oauth/authorize",
                 "token_endpoint": "http://localhost:9080/oauth/token",
+                "jwks_uri": "http://localhost:9080/.well-known/jwks.json",
                 "registration_endpoint": "http://localhost:9080/oauth/register",
                 "revocation_endpoint": "http://localhost:9080/oauth/revoke",
                 "revocation_endpoint_auth_methods_supported": ["none", "client_secret_post"],
@@ -1230,6 +1258,109 @@ mod tests {
         tokio::net::TcpListener::bind(bind_addr)
             .await
             .expect("listener released after shutdown");
+    }
+
+    #[tokio::test]
+    async fn publishes_public_jwks_that_verifies_issued_access_tokens() {
+        use super::token::tests::{CLIENT, REDIRECT, VERIFIER};
+
+        /// An instant in 2100: neither issuance nor verification reads the host clock.
+        const NOW: coral_db::UnixNanos = coral_db::UnixNanos::new(4_102_444_800 * 1_000_000_000);
+        const RESOURCE: &str = "https://resource.example.test";
+
+        let dir = authorization_server("");
+        let fixture = database().await;
+        let clock = Arc::new(coral_test_support::ManualClock::starting_at(NOW));
+        let running = server_with_clock(&dir, fixture.database(), clock)
+            .with_authorization_resource(RESOURCE)
+            .expect("resource")
+            .start()
+            .await
+            .expect("start");
+
+        let user_id = uuid::Uuid::new_v4().to_string();
+        AuthorizationCodes::new(fixture.database())
+            .issue(
+                "jwks-code",
+                "jwks-sign-in",
+                &AuthorizationGrant {
+                    user_id: user_id.clone(),
+                    client_id: CLIENT.into(),
+                    redirect_uri: REDIRECT.into(),
+                    code_challenge: URL_SAFE_NO_PAD.encode(Sha256::digest(VERIFIER.as_bytes())),
+                    resource: RESOURCE.into(),
+                    workspace_id: None,
+                    refresh_eligible: false,
+                },
+                NOW,
+            )
+            .await
+            .expect("issue code");
+
+        let http = reqwest::Client::new();
+        let endpoint = running.endpoint_uri();
+        let jwks_response = http
+            .get(format!("{endpoint}/.well-known/jwks.json"))
+            .send()
+            .await
+            .expect("GET jwks");
+        assert_eq!(jwks_response.status(), reqwest::StatusCode::OK);
+        assert_eq!(
+            jwks_response.headers().get(reqwest::header::CONTENT_TYPE),
+            Some(&reqwest::header::HeaderValue::from_static(
+                "application/json"
+            ))
+        );
+        let jwks: JwkSet = jwks_response.json().await.expect("JwkSet");
+        assert_eq!(jwks.keys.len(), 1);
+
+        let token_response: Value = http
+            .post(format!("{endpoint}/oauth/token"))
+            .form(&[
+                ("grant_type", "authorization_code"),
+                ("code", "jwks-code"),
+                ("client_id", CLIENT),
+                ("redirect_uri", REDIRECT),
+                ("code_verifier", VERIFIER),
+                ("resource", RESOURCE),
+            ])
+            .send()
+            .await
+            .expect("POST token")
+            .json()
+            .await
+            .expect("token JSON");
+        let access_token = token_response
+            .get("access_token")
+            .and_then(Value::as_str)
+            .expect("access_token");
+
+        let jwk = jwks.keys.first().expect("one key");
+        let header = decode_header(access_token).expect("token header");
+        assert!(header.kid.is_some());
+        assert_eq!(jwk.common.key_id, header.kid);
+
+        let mut validation = Validation::new(Algorithm::ES256);
+        validation.validate_exp = false;
+        validation.validate_nbf = false;
+        validation.set_issuer(&["http://localhost:9080"]);
+        validation.set_audience(&[RESOURCE]);
+        let verified = decode::<Value>(
+            access_token,
+            &DecodingKey::from_jwk(jwk).expect("decoding key"),
+            &validation,
+        )
+        .expect("token verifies against published key");
+        assert_eq!(
+            verified.claims.get("sub").and_then(Value::as_str),
+            Some(user_id.as_str())
+        );
+        assert_eq!(
+            verified.claims.get("iat").and_then(Value::as_u64),
+            Some(NOW.whole_seconds())
+        );
+
+        running.shutdown().await.expect("shutdown");
     }
 
     #[tokio::test]
@@ -1425,6 +1556,7 @@ mod tests {
         let http = reqwest::Client::new();
         for path in [
             "/.well-known/oauth-authorization-server",
+            "/.well-known/jwks.json",
             "/oauth/authorize",
         ] {
             assert_eq!(
