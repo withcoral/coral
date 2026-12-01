@@ -104,12 +104,8 @@ impl Settings {
             .iter()
             .enumerate()
             .map(|(index, pem)| {
-                Certificate::parse(pem).ok_or_else(|| {
-                    SettingError::new(
-                        format!("certificates[{index}]"),
-                        "must be one PEM certificate",
-                    )
-                })
+                Certificate::parse(pem)
+                    .map_err(|reason| SettingError::new(format!("certificates[{index}]"), reason))
             })
             .collect::<Result<_, _>>()?;
         Ok(Self {

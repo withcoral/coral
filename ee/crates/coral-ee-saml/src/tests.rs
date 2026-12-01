@@ -2,6 +2,7 @@
 
 use std::io::Read as _;
 use std::sync::Arc;
+use std::time::Duration;
 
 use base64::Engine as _;
 use coral_db::{Clock as _, UnixNanos};
@@ -18,6 +19,10 @@ use super::SamlModeFactory;
 use super::canonical::{InclusivePrefixes, canonical_form};
 use super::response::{self, parsing_options};
 use super::settings::Settings;
+
+pub(crate) mod keys;
+
+use keys::{P256, RsaOfBits, certificate_holding};
 
 const CORAL_URL: &str = "https://coral.example.test/";
 const SIGN_IN_URL: &str = "https://idp.example.test/app/coral/sso/saml";
@@ -42,14 +47,10 @@ fn instant() -> UnixNanos {
     UnixNanos::new(at.timestamp_nanos_opt().expect("in range"))
 }
 
-/// A self-signed certificate, made for the test, whose last instant is the
-/// start of the day `(year, month, day)` in UTC.
+/// A self-signed certificate of the test key on P-256, whose last instant
+/// is the start of the day `(year, month, day)` in UTC.
 fn certificate_ending(year: i32, month: u8, day: u8) -> String {
-    let key = rcgen::KeyPair::generate().expect("a key");
-    let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("parameters");
-    params.not_before = rcgen::date_time_ymd(2026, 1, 1);
-    params.not_after = rcgen::date_time_ymd(year, month, day);
-    params.self_signed(&key).expect("a certificate").pem()
+    P256.certificate((2026, 1, 1), (year, month, day), Duration::ZERO)
 }
 
 /// Settings TOML with every required setting, the `certificates` given, and
@@ -102,6 +103,8 @@ fn enterprise() -> EditionCheck {
 #[test]
 #[expect(clippy::too_many_lines, reason = "one row for each refusal at start")]
 fn refuses_to_start() {
+    const UNUSABLE: &str = "certificates[0]: must hold an RSA key of 2048 to 8192 bits, \
+                            or an EC key on P-256, P-384 or P-521";
     let one = certificate_ending(2030, 1, 1);
     let good = settings_toml(std::slice::from_ref(&one), "");
     let key = rcgen::KeyPair::generate().expect("a key").serialize_pem();
@@ -115,6 +118,9 @@ fn refuses_to_start() {
     )
     .expect("PEM");
     let with = |extra: &str| settings_toml(std::slice::from_ref(&one), extra);
+    let ed25519 = certificate_holding(
+        &rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).expect("an Ed25519 key"),
+    );
     let cases = [
         (
             good.replace("idp_entity_id = 'http://idp.example.test/exk1'\n", ""),
@@ -221,6 +227,12 @@ fn refuses_to_start() {
             "certificates[0]: must be one PEM certificate",
             false,
         ),
+        (
+            settings_toml(&[certificate_holding(&RsaOfBits::new(1024))], ""),
+            UNUSABLE,
+            false,
+        ),
+        (settings_toml(&[ed25519], ""), UNUSABLE, false),
     ];
     for (toml, message, unknown) in cases {
         let Err(error) = build(&toml, enterprise()) else {

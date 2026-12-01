@@ -45,6 +45,7 @@ use url::Url;
 
 mod canonical;
 mod certificate;
+mod key;
 mod metadata;
 mod request;
 mod response;
