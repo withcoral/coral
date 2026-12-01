@@ -423,9 +423,12 @@ const RESPONSE_SIGNATURE: &str = signature!("_response");
 /// The signature of the `Assertion` of [`response`].
 const ASSERTION_SIGNATURE: &str = signature!("_assertion");
 
-/// The `Assertion` of [`response`].
+/// The `Assertion` of [`response`]. It declares `xs`, as Okta's does, though
+/// nothing in it uses `xs`: only the prefix list of each signature writes
+/// it into the canonical form.
 const ASSERTION_XML: &str = concat!(
-    r#"<saml:Assertion ID="_assertion" Version="2.0" IssueInstant="2026-11-25T10:15:42Z">
+    r#"<saml:Assertion ID="_assertion" Version="2.0" IssueInstant="2026-11-25T10:15:42Z"
+    xmlns:xs="http://www.w3.org/2001/XMLSchema">
     <saml:Issuer>http://idp.example.test/exk1</saml:Issuer>
     "#,
     signature!("_assertion"),
@@ -446,7 +449,7 @@ const ENCRYPTED_XML: &str = r#"<saml:EncryptedAssertion>
 
 /// A response of the right shape to the sign-in [`SIGN_IN`], written by hand.
 /// Its `Response` and its `Assertion` are signed, as Okta signs them.
-pub(crate) fn response() -> String {
+fn response() -> String {
     format!(
         r#"<samlp:Response xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol"
     xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion"
@@ -595,9 +598,9 @@ enum Outcome {
     Checked(&'static str),
 }
 
-/// Each fault of a response's shape refuses it with its exact code, where
-/// spec 3.4 answers it: checks 1 to 3 before any client is known, checks 4
-/// to 6 to the client. Check 6 reads where each signature is and its form.
+/// Each fault of a response's shape refuses it with its exact code. Checks 1
+/// to 3 of #3484 answer before any client is known, checks 4 to 6 to the
+/// client. Check 6 reads where each signature is and its form.
 /// No key is checked yet, so a response of the right shape is refused too.
 #[tokio::test]
 #[expect(clippy::too_many_lines, reason = "one row for each fault")]
@@ -922,7 +925,7 @@ async fn refuses_each_fault_of_shape() {
             )]),
             Checked(ENCRYPTED),
         ),
-        // Check 6, rule 1: a signature only as a child of the `Response` or
+        // Check 6, where: a signature only as a child of the `Response` or
         // of the `Assertion`, one at most for each, one at least in all.
         (
             "both signed, as Okta signs",
@@ -999,7 +1002,7 @@ async fn refuses_each_fault_of_shape() {
             )]),
             FORM_ACCEPTED,
         ),
-        // Rule 3: each signature's digest is SHA-256, SHA-384 or SHA-512.
+        // Each signature's digest is SHA-256, SHA-384 or SHA-512.
         (
             "a SHA-1 digest",
             edited(&[(SHA256, SHA1)]),
@@ -1018,7 +1021,7 @@ async fn refuses_each_fault_of_shape() {
         // No key is checked yet, so the right shape is refused too.
         ("the right shape", good.clone(), Checked(SIGNATURE)),
     ];
-    // Check 6, rules 2, 3 and 7: each row edits the `Response`'s signature
+    // Check 6, the one form: each row edits the `Response`'s signature
     // alone (see `response_signed`).
     let in_signature: &[SignatureCase<'_>] = &[
         // Its one `Reference` names the element that holds it.
@@ -1317,7 +1320,7 @@ async fn refuses_each_fault_of_shape() {
             )],
             FORM_REFUSED,
         ),
-        // Rule 3: SHA-256, SHA-384 or SHA-512.
+        // The digest: SHA-256, SHA-384 or SHA-512.
         (
             "a SHA-384 digest",
             &[
@@ -1339,7 +1342,7 @@ async fn refuses_each_fault_of_shape() {
             &[(&format!(" Algorithm=\"{SHA256}\""), "")],
             FORM_REFUSED,
         ),
-        // Rule 7: a base64 value is the whole text of its element, which
+        // A base64 value is the whole text of its element, which
         // holds no comment.
         (
             "the values in lines, and in CDATA",

@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-Coral-Enterprise
 
 //! The signatures of a response: where each may be, its one form, and its
-//! digest. Rules 1, 2 and 7 of the signature in spec 3.4, and the digest's
-//! part of rule 3.
+//! digest (#3486).
 //!
 //! - A `Signature` is accepted only as a child of the `Response` or of the
 //!   `Assertion`: one at most for each, and one at least in all. A
@@ -55,7 +54,6 @@ const SHA512: &str = "http://www.w3.org/2001/04/xmlenc#sha512";
 pub(crate) struct Signatures<'a, 'input>(Vec<Signature<'a, 'input>>);
 
 /// One signature, of the one form.
-#[expect(dead_code, reason = "the key check reads them")]
 struct Signature<'a, 'input> {
     /// The element that it covers: the `Response` or the `Assertion`.
     covers: Node<'a, 'input>,
@@ -69,12 +67,16 @@ struct Signature<'a, 'input> {
     /// The `Reference`'s `DigestValue`, decoded.
     digest_value: Vec<u8>,
     /// The `SignedInfo`, over which the signature value is computed.
+    #[expect(dead_code, reason = "the key check reads it")]
     signed_info: Node<'a, 'input>,
     /// The prefix list of `SignedInfo`'s `CanonicalizationMethod`.
+    #[expect(dead_code, reason = "the key check reads it")]
     signed_info_prefixes: InclusivePrefixes<'a>,
     /// The `Algorithm` of `SignatureMethod`.
+    #[expect(dead_code, reason = "the key check reads it")]
     method: &'a str,
     /// The `SignatureValue`, decoded.
+    #[expect(dead_code, reason = "the key check reads it")]
     value: Vec<u8>,
 }
 

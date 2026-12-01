@@ -40,7 +40,8 @@ fn reads_the_whole_text() {
 /// Each digest holds over the element its signature covers, less that
 /// signature, read whole: a change to what a signature covers refuses the
 /// response, and a comment or a namespace that the form does not write
-/// does not. Each edit replaces the first `from` in the document.
+/// does not. The form writes a namespace on the prefix list even when
+/// nothing uses it. Each edit replaces the first `from` in the document.
 #[test]
 fn digests_hold_over_what_each_signature_covers() {
     let signed = signed_response();
@@ -76,6 +77,14 @@ fn digests_hold_over_what_each_signature_covers() {
             vec![(
                 "<saml:Subject>",
                 "<saml:Subject xmlns:saml=\"urn:example:o\">",
+            )],
+            Err(SIGNATURE),
+        ),
+        (
+            "the namespace of a prefix on the list, which nothing uses",
+            vec![(
+                "xmlns:xs=\"http://www.w3.org/2001/XMLSchema\"",
+                "xmlns:xs=\"urn:example:xs\"",
             )],
             Err(SIGNATURE),
         ),

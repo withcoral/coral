@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-Coral-Enterprise
 
-//! The shape of a SAML response: checks 1 to 5 of spec 3.4. Each check
+//! The shape of a SAML response: checks 1 to 5 of #3484. Each check
 //! fails with the code of its refusal.
 
 use std::collections::HashSet;
