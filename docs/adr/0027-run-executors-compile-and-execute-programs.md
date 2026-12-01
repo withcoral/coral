@@ -73,7 +73,8 @@ and no egress except to Coral, DNS and the collector. A bridge also reaches its 
   report, keeps the pull stream open while its Runs and the compiles it accepted finish, closes it after the last one
   ends, and exits. Coral sends it no compile once it reads the retire, so steady compiles cannot hold off the exit; a
   compile that crosses the report is served, and one that crosses the close is routed once more. A Run ends by its
-  deadline, so the wait is at most the longest Run; the orchestrator's grace period bounds it too. Coral retires a local
+  deadline, so the wait is at most the longest Run, when the orchestrator's grace period is at least that long; a
+  shorter one ends the Runs still held when it runs out. Coral retires a local
   child that has held no Run and no compile for an idle period by closing the child's stdin, the pipe its token came
   down, which stays open until then; the child treats a closed stdin at any time as that order. Its parent's exit
   closes its stdin too: a retired child whose dial opens no connection exits at once, and the sweeper ends its Runs.

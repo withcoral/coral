@@ -56,7 +56,6 @@ fn analyzed(number: u64, found: usize) -> Compiled {
     }
 }
 
-/// The `Compile` that carries [`call`] as `number`.
 /// The room a Run Executor that does not retire reports.
 pub(crate) fn room(free: u32) -> Room {
     Room {
@@ -65,6 +64,7 @@ pub(crate) fn room(free: u32) -> Room {
     }
 }
 
+/// The `Compile` that carries [`call`] as `number`.
 fn compile(number: u64, time_left_ms: u32) -> Compile {
     Compile {
         number,
@@ -557,15 +557,16 @@ async fn hello_is_welcomed_one_level_apart_and_refused_two_apart() {
 }
 
 /// Catches: a unit of compile room held before the stream retired that
-/// still sends its compile there.
+/// still sends its compile there, or a retire whose report claims room
+/// that Runs then take.
 #[test]
 fn a_unit_held_before_the_retire_sends_no_compile() {
     let streams = PullStreams::default();
-    let (stream, mut sent) = dialed_stream(&streams, 0);
+    let (stream, mut sent) = dialed_stream(&streams, 1);
     streams.hold_compile(stream).unwrap();
     let retire = PullRequest {
         message: Some(Up::Room(Room {
-            free: 0,
+            free: 1,
             retiring: true,
         })),
     };
@@ -574,19 +575,24 @@ fn a_unit_held_before_the_retire_sends_no_compile() {
     let refused = streams.compile_held(stream, 1_000, call());
     assert!(matches!(refused, Err(Refused::Closed)), "{refused:?}");
     assert!(sent.try_recv().is_err(), "no Compile is sent");
+    assert!(
+        !streams.has_room(),
+        "a retiring stream has no room for Runs"
+    );
 }
 
 /// Catches: a Run Executor that redials as it retires and is sent compiles
-/// again, or whose stream keeps this Coral Instance's callers waiting in
-/// line rather than relaying.
+/// or Runs again, or whose stream keeps this Coral Instance's callers
+/// waiting in line rather than relaying.
 #[tokio::test]
 async fn a_hello_that_retires_opens_a_stream_that_takes_no_compile() {
     for (retiring, compile_room) in [(false, COMPILE_ROOM), (true, 0)] {
         let link = start(Timing::default()).await;
         let channel = link.connect().await;
+        // A Hello that claims room as it retires gets none.
         let hello = Hello {
             retiring,
-            ..hello(PROTOCOL_LEVEL, 0)
+            ..hello(PROTOCOL_LEVEL, 1)
         };
         let id = hello.run_executor_id.clone();
         let _pull = link.welcomed(&channel, hello).await;
@@ -600,9 +606,10 @@ async fn a_hello_that_retires_opens_a_stream_that_takes_no_compile() {
         assert_eq!(
             (
                 link.streams.compile_room(stream),
-                link.streams.has_stream_for_compiles()
+                link.streams.has_stream_for_compiles(),
+                link.streams.has_room(),
             ),
-            (compile_room, !retiring),
+            (compile_room, !retiring, !retiring),
             "retiring: {retiring}"
         );
     }

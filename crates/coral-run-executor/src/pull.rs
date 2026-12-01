@@ -457,7 +457,7 @@ pub(crate) struct CompileTurn {
 }
 
 /// The line ended before it handed a turn its unit: this Coral Instance's
-/// last stream that takes compiles closed or ended.
+/// last stream that takes compiles closed, retired or ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct LineEnded;
 
@@ -865,6 +865,8 @@ impl PullStreams {
         Room { free, retiring }: Room,
         outbound: mpsc::UnboundedSender<Result<PullResponse, Status>>,
     ) -> StreamId {
+        // A Run Executor that retires has no room for Runs.
+        let free = if retiring { 0 } else { free };
         let stream = StreamId(self.next.fetch_add(1, Ordering::Relaxed));
         let held = Held {
             view: HeldStream {
@@ -914,10 +916,15 @@ impl PullStreams {
             Some(pull_request::Message::Room(room)) => {
                 let mut held_streams = lock(&self.held);
                 if let Some(held) = held_streams.get_mut(&stream) {
-                    held.view.free = room.free.saturating_sub(held.kept_for_takes);
-                    held.view.last_work = Some(Instant::now());
-                    // A retire is told once and stays.
+                    // A retire is told once and stays, and leaves no room
+                    // for Runs whatever the report says.
                     held.retiring |= room.retiring;
+                    held.view.free = if held.retiring {
+                        0
+                    } else {
+                        room.free.saturating_sub(held.kept_for_takes)
+                    };
+                    held.view.last_work = Some(Instant::now());
                 }
                 if room.retiring {
                     self.end_line_unless_open(&held_streams);
