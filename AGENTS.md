@@ -51,6 +51,12 @@
   `PROTOCOL_LEVEL` by one over the last release, and takes the steps that the
   Versions section of ADR 0027 gives a message, a field or a global.
   `scripts/check-protocol-level.sh` checks the level.
+- Each protobuf API works with a peer one release back, in both directions,
+  because the chart rolls Coral Instances, Reef and Run Executors in no order
+  ([ADR 0046](docs/adr/0046-each-protobuf-api-works-with-the-previous-release-in-both-directions.md)).
+  A method or field that Reef or a Coral Instance relies on ships one release
+  before it relies on it, unless the side that relies on it works without it.
+  `scripts/check-proto-compat.sh` checks only the wire.
 - Read process environment only at process bootstrap. Pass explicit values to
   domain code. The `env` Secret Store is the one exception: bootstrap hands it
   a reader, and it reads only under its guarded prefix (ADR 0036).

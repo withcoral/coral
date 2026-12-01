@@ -2,6 +2,14 @@
 version: v2
 modules:
   - path: proto
+# A peer one release back must still read what this module sends and call
+# what it served (ADR 0046): scripts/check-proto-compat.sh runs these rules
+# against the newest release.
+breaking:
+  use:
+    - WIRE
+    - RPC_NO_DELETE
+    - PACKAGE_SERVICE_NO_DELETE
 lint:
   use:
     - STANDARD
