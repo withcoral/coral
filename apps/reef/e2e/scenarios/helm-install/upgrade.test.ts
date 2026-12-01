@@ -86,7 +86,14 @@ test.skipIf(!upgradeFrom)(
           const mcp = programRunner(page, target, workspace)
           const load = sendRequests(async () => {
             const home = await page.request.get(target.baseURL, { timeout: 30_000 })
-            if (!home.ok()) throw new Error(`Reef answered ${home.status()}`)
+            if (!home.ok()) {
+              // Who answered: Reef, Reef's Envoy sidecar or the Gateway.
+              const headers = home.headers()
+              const body = (await home.text().catch(() => '')).slice(0, 160)
+              throw new Error(
+                `${home.status()} from server=${headers.server ?? '-'} via=${headers.via ?? '-'}: ${JSON.stringify(body)}`,
+              )
+            }
             await mcp.listTools()
           })
           try {

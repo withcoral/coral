@@ -3,9 +3,9 @@
 // test-only Postgres and an Install from charts/coral. The Reel container then
 // joins kind's Docker network and drives the Install from outside, as a user
 // and an MCP client would.
-import { execFile, spawn } from 'node:child_process'
+import { type ChildProcess, execFile, spawn } from 'node:child_process'
 import { generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto'
-import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, open, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -134,10 +134,19 @@ export async function startInstall(options: InstallOptions): Promise<Install> {
   // Answers an upgrade rehearsal's requests until the run stops.
   const changes = new AbortController()
   let serving: Promise<void> = Promise.resolve()
+  // Follows every pod's log until the run stops.
+  const following = new AbortController()
+  let followed: Promise<void> = Promise.resolve()
 
   const stop = async () => {
     changes.abort()
     await serving
+    if (made.cluster) {
+      // Envoy writes its access log every 10 seconds.
+      await sleep(11_000)
+      following.abort()
+      await followed
+    }
     try {
       if (made.cluster)
         await collectEvidence((args) => command(undefined, 'kubectl', args), options.evidence)
@@ -275,6 +284,14 @@ export async function startInstall(options: InstallOptions): Promise<Install> {
       '--timeout',
       '5m',
     ])
+    followed = followLogs(
+      env,
+      join(options.evidence, 'followed'),
+      [NAMESPACE, 'envoy-gateway-system'],
+      following.signal,
+    ).catch((error) =>
+      console.warn(`Reel install: following the pods' logs failed: ${String(error)}`),
+    )
     await kubectl(['create', 'namespace', NAMESPACE])
     await kubectl([
       'create',
@@ -882,6 +899,63 @@ async function serveInstallChanges(
       await rename(`${done}.tmp`, done)
     }
     await sleep(1000, undefined, { signal }).catch(() => {})
+  }
+}
+
+/**
+ * Follows the log of each pod in `namespaces`, once it runs, to its own file
+ * in `directory`, until `signal` aborts. A pod that stops during the run
+ * keeps its log, which the evidence taken at the end can no longer read.
+ */
+async function followLogs(
+  env: NodeJS.ProcessEnv,
+  directory: string,
+  namespaces: string[],
+  signal: AbortSignal,
+) {
+  await mkdir(directory, { recursive: true })
+  const seen = new Set<string>()
+  const children: ChildProcess[] = []
+  try {
+    while (!signal.aborted) {
+      for (const namespace of namespaces) {
+        const running = await run(
+          'kubectl',
+          [
+            'get',
+            'pods',
+            '--namespace',
+            namespace,
+            '--output',
+            'jsonpath={range .items[?(@.status.phase=="Running")]}{.metadata.name}{"\\n"}{end}',
+          ],
+          { env },
+        ).then(
+          ({ stdout }) => stdout,
+          () => '',
+        )
+        for (const pod of running.split('\n').filter(Boolean)) {
+          const name = `${namespace}.${pod}`
+          if (seen.has(name)) continue
+          seen.add(name)
+          const file = await open(join(directory, `${name}.log`), 'a')
+          const child = spawn(
+            'kubectl',
+            ['logs', '--follow', '--all-containers', '--prefix', '--timestamps'].concat([
+              '--namespace',
+              namespace,
+              pod,
+            ]),
+            { env, stdio: ['ignore', file.fd, file.fd] },
+          )
+          child.once('exit', () => void file.close())
+          children.push(child)
+        }
+      }
+      await sleep(2000, undefined, { signal }).catch(() => {})
+    }
+  } finally {
+    for (const child of children) child.kill()
   }
 }
 
