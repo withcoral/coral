@@ -23,8 +23,6 @@ import { Tooltip } from '@/wax/components/tooltip'
 import * as Table from '@/wax/components/table'
 import * as Timeline from '@/wax/components/timeline'
 import { visuallyHidden } from '@/wax/components/visually-hidden.css'
-import { AgentPause } from './agent-pause'
-import { CompressedGaps } from './compressed-gaps'
 import { ProviderMarksContext } from './call-tool'
 import { ContextImpact, describeContextImpact } from './context-impact'
 import { contextColumn } from './task-activity.css'
@@ -33,7 +31,6 @@ import { TimeBreakdown, useTaskTools, useTimeSummary } from './time-breakdown'
 import { RecordLabel, recordIcon, rowDuration, rowLabel, rowStatus } from './record'
 import { RecordTooltip } from './record-tooltip'
 import {
-  agentPauses,
   overview,
   pendingWaitReason,
   recordFailed,
@@ -511,6 +508,12 @@ export interface WaterfallProps {
   active: string | null
   open: RecordOpener
   toggle: (name: string) => void
+  /** Collapses, or expands, every group of the waterfall at once. */
+  foldAll: (collapse: boolean) => void
+  /** A group is collapsed, so Expand all has work. */
+  canExpand: boolean
+  /** A group in view is open, so Collapse all has work. */
+  canCollapse: boolean
   /** The record to bring into view once, when its row is there: a selection, or a key's move. */
   reveal?: string
   /** The records are concealed for now, so the reading position waits for them. */
@@ -537,6 +540,9 @@ export function Waterfall({
   active,
   open,
   toggle,
+  foldAll,
+  canExpand,
+  canCollapse,
   reveal,
   paused,
   tableRef,
@@ -616,7 +622,6 @@ export function Waterfall({
     paused,
   })
   const port = useRef<HTMLDivElement>(null)
-  const pauses = useMemo(() => agentPauses(rows), [rows])
   const bandsByRow = useMemo(() => {
     const parents = new Map<string, { band: Omit<BranchBand, 'bottom'>; last?: string }>()
     for (const item of rows) {
@@ -666,7 +671,6 @@ export function Waterfall({
   const { items, virtual, scrollToRecord, isRecordVisible } = useVirtualWaterfall({
     rows,
     taskHeads,
-    pauses,
     port,
     reveal: revealRow,
     paused,
@@ -720,28 +724,10 @@ export function Waterfall({
     scrollToRecord(anchor.row.name, { keepVisible: true })
   }
   const renderItem = (item: VirtualWaterfallItem): ReactNode => {
-    const { row, pause } = item
+    const { row } = item
     const place = { index: item.index, measure: virtual.measureRow }
     if (row.kind === 'gap')
       return <GapRow key={row.key} gap={row} reader={reader} port={port} {...place} />
-    if (pause)
-      return (
-        <Table.Row
-          key={`pause-${row.row.name}`}
-          className={styles.pauseRow}
-          data-index={item.index}
-          ref={virtual.measureRow}
-        >
-          <Table.Cell />
-          <Table.Cell>
-            <Timeline.Track className={`${styles.trackCell} ${Timeline.bandedTrack}`}>
-              <AgentPause pause={pause} scale={scale} />
-            </Timeline.Track>
-          </Table.Cell>
-          <Table.Cell />
-          <Table.Cell />
-        </Table.Row>
-      )
     const props = {
       record: row,
       parents: row.parents.flatMap((name) => {
@@ -899,6 +885,27 @@ export function Waterfall({
       {/* Always one line, so the table never moves when a read ends or a gap folds. */}
       {shown && (
         <div className={styles.status} key="status">
+          {/* Each button stays focusable while it has no work, so focus stays on it. */}
+          <span className={styles.folding} role="group" aria-label="Records">
+            <Button.IconButton
+              name="Plus"
+              size="22"
+              variant="bare"
+              tooltipText="Expand all records"
+              disabled={!canExpand}
+              focusableWhenDisabled
+              onClick={() => canExpand && foldAll(false)}
+            />
+            <Button.IconButton
+              name="Minus"
+              size="22"
+              variant="bare"
+              tooltipText="Collapse all records"
+              disabled={!canCollapse}
+              focusableWhenDisabled
+              onClick={() => canCollapse && foldAll(true)}
+            />
+          </span>
           {store.failed ? (
             <ReadFailed retry={reader?.retry} />
           ) : loadingShown ? (
@@ -938,7 +945,6 @@ export function Waterfall({
                     controller={controller}
                     format={(time) => `+${preciseDuration(time - scale.from)}`}
                   />
-                  <CompressedGaps controller={controller} />
                 </Timeline.Track>
               ),
             },
@@ -975,10 +981,11 @@ export function Waterfall({
   )
 }
 
-/** A row's height in a compact table: a record, a gap, and a call that heads others alike. */
-const ONE_LINE_ROW_HEIGHT = 33
-/** The height a row takes until it mounts and measures itself. */
-const estimateRowHeight = ({ pause }: VirtualWaterfallItem) => (pause ? 20 : ONE_LINE_ROW_HEIGHT)
+/**
+ * The height a row takes until it mounts and measures itself: one line of a compact table,
+ * for a record, a gap, and a call that heads others alike.
+ */
+const estimateRowHeight = () => 33
 
 /** A read failed, so nothing more loads until you try again. */
 function ReadFailed({ retry }: { retry?: () => void }) {
@@ -1037,8 +1044,7 @@ function MinimapStrip({
       valueText={rangeText(scale.toTime(view.from), scale.toTime(view.to))}
       description={[
         overviewText(counts, complete),
-        folded &&
-          'Call time compresses long gaps between records. Dotted markers identify each gap.',
+        folded && 'Call time compresses long gaps between records.',
         // A drag moves only time. A click or a key also scrolls the rows.
         'Click the window, or move it with the keyboard, to scroll the rows to its activity.',
       ]
@@ -1060,7 +1066,6 @@ function MinimapStrip({
           flagged={span.failed}
         />
       ))}
-      <CompressedGaps controller={controller} overview />
     </Timeline.Minimap>
   )
 }

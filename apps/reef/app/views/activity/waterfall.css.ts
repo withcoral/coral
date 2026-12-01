@@ -25,6 +25,13 @@ export const toolbar = style({
   minWidth: 0,
 })
 export const zoom = style({ display: 'inline-flex', alignItems: 'center', gap: 2 })
+/** Expand all and Collapse all, at the start of the line above the table. */
+export const folding = style({
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: 2,
+  flexShrink: 0,
+})
 export const range = style({ marginInlineStart: 'auto', minWidth: 0, textAlign: 'end' })
 export const nameCell = style({ position: 'relative' })
 export const tooltipAnchor = style({
@@ -76,9 +83,6 @@ export const bandedCell = style({ selectors: { '&&&': { alignSelf: 'stretch' } }
 globalStyle(`${bandedCell} > div`, { height: '100%' })
 export const enclosureRow = style({
   selectors: { '&&&': { paddingBlock: 0, borderBlockWidth: 0 } },
-})
-export const pauseRow = style({
-  selectors: { '&&&': { minHeight: 20, paddingBlock: 0, borderBlockWidth: 0 } },
 })
 export const headTrack = style({ height: 20, width: '100%' })
 export const loadingSkeleton = style({ display: 'block', width: '100%' })

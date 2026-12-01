@@ -558,6 +558,65 @@ it('a collapse with the rail closed moves the cursor to the collapsed record', a
   await waitFor(() => expect(cursor()).toBe('Reminder run'))
 })
 
+const expandAll = () => screen.getByRole('button', { name: 'Expand all records' })
+const collapseAll = () => screen.getByRole('button', { name: 'Collapse all records' })
+
+// Catches: Collapse all leaving the rail on a record it hides, closing the root, or
+// Expand all leaving a group closed.
+it('Collapse all opens the record it collapses around the shown one; Expand all opens every group', async () => {
+  const { user, table, record, router } = await renderActivity(withRunCall(opened(sent.name)))
+  const call = () => table.querySelector(`[data-record-key="${sent.name}"]`)
+  expect(expandAll()).toHaveAttribute('aria-disabled', 'true')
+  expect(collapseAll()).not.toHaveAttribute('aria-disabled')
+  await user.click(collapseAll())
+  // One pushed address, on the Run that hides the call, as one pointer collapse makes.
+  expect(record()).toBe(reminder.name)
+  expect(router.state.historyAction).toBe('PUSH')
+  expect(call()).toBeNull()
+  expect(rail()).not.toBeNull()
+  // The root Task never closes: its records keep their rows.
+  expect(within(table).getByRole('link', { name: 'Find tools' })).toBeInTheDocument()
+  expect(collapseAll()).toHaveAttribute('aria-disabled', 'true')
+  // A click on a button with no work does nothing.
+  await user.click(collapseAll())
+  expect(router.state.historyAction).toBe('PUSH')
+  expect(record()).toBe(reminder.name)
+  // Expand all shows the call again and keeps the detail.
+  await user.click(expandAll())
+  expect(call()).not.toBeNull()
+  expect(record()).toBe(reminder.name)
+  expect(expandAll()).toHaveAttribute('aria-disabled', 'true')
+})
+
+// Catches: Collapse all with the rail closed leaving the cursor on a hidden record, or
+// changing the address.
+it('Collapse all with the rail closed moves the cursor to the record it collapses', async () => {
+  const { user, cursor, table, router } = await renderActivity(withRunCall(list))
+  const before = router.state.location.search
+  await user.keyboard('{ArrowUp}')
+  expect(cursor()).toBe('mail.send')
+  await user.click(collapseAll())
+  act(() => table.focus())
+  await waitFor(() => expect(cursor()).toBe('Reminder run'))
+  expect(router.state.location.search).toBe(before)
+})
+
+// Catches: the folds of one top-level record reaching another.
+it('another top-level record starts with every group open', async () => {
+  const { user, table, router } = await renderActivity(withRunCall(list))
+  const call = () => table.querySelector(`[data-record-key="${sent.name}"]`)
+  await user.click(collapseAll())
+  expect(call()).toBeNull()
+  await act(() => router.navigate(opened(reminders.name)))
+  await waitFor(() => expect(within(table).queryByRole('link', { name: 'Find tools' })).toBeNull())
+  // That Task holds no group: there is nothing to expand or collapse.
+  expect(expandAll()).toHaveAttribute('aria-disabled', 'true')
+  expect(collapseAll()).toHaveAttribute('aria-disabled', 'true')
+  await act(() => router.navigate(withRunCall(list)))
+  await waitFor(() => expect(call()).not.toBeNull())
+  expect(expandAll()).toHaveAttribute('aria-disabled', 'true')
+})
+
 // Catches: a click on the synthetic outside-page row leaving focus on its link,
 // where the table's keys do nothing.
 it('a click on a record outside the list rests focus on the table', async () => {

@@ -296,29 +296,6 @@ export function waterfall(
   return { rows, from, to: Math.max(last, from + 1), busy, ongoing }
 }
 
-/** Time between a Task's top-level records, keyed by the record that ends each pause. */
-export function agentPauses(rows: readonly WaterfallRow[]): Map<string, Interval> {
-  const pauses = new Map<string, Interval>()
-  const root = rows[0]
-  if (root?.kind !== 'record' || root.row.kind !== 'task') return pauses
-
-  let workedUntil: number | undefined
-  for (const row of rows) {
-    if (row.depth !== 1) continue
-    if (row.kind === 'gap') {
-      // Missing records could contain work between the records we have.
-      workedUntil = undefined
-      continue
-    }
-    if (workedUntil !== undefined && workedUntil < row.start)
-      pauses.set(row.row.name, { from: workedUntil, to: row.start })
-    if (row.end.kind === 'ended') workedUntil = Math.max(workedUntil ?? row.end.at, row.end.at)
-    else if (row.end.kind === 'ongoing') workedUntil = Infinity
-    else workedUntil = undefined
-  }
-  return pauses
-}
-
 /** A stretch of one lane of the overview in which records of one kind worked. */
 export interface OverviewSpan {
   lane: number

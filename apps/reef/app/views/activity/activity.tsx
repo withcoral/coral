@@ -104,6 +104,8 @@ interface RowActions {
   select: (row: ActivityRow, keyboard?: boolean) => void
   /** From the keyboard, a collapse that also changes the selection replaces the address. */
   toggle: (name: string, keyboard?: boolean) => void
+  /** Collapses, or expands, every group of the open waterfall at once. */
+  foldAll: (collapse: boolean) => void
 }
 /** The rail token a navigation's state carries, if any. */
 const railToken = (state: unknown) =>
@@ -509,6 +511,12 @@ export function Activity({
         names.add(item.row.name)
     return names
   }, [layout, rootName])
+  // Expand all has work while any group is collapsed, Collapse all while a group in view is open.
+  const canExpand = collapsed.size > 0
+  const canCollapse = useMemo(
+    () => [...foldable].some((name) => !collapsed.has(name)),
+    [foldable, collapsed],
+  )
   // Where ↑ and ↓ go: the rows of the waterfall, which stop at children it does not hold.
   // The Task heads the waterfall above its table, so the keys stop at the records under it.
   const stops = useMemo(
@@ -604,6 +612,7 @@ export function Activity({
     cursor,
     position,
     activeStop,
+    store,
     collapsed,
     foldable,
     around,
@@ -715,6 +724,30 @@ export function Activity({
         })
       // Collapsing the Run live mode follows, or its Task, stops following it.
       if (current.liveOn && liveChain(current.selectedRow).includes(name))
+        void current.navigate(current.nav.liveHref(null), { preventScrollReset: true })
+    },
+    foldAll: (collapse) => {
+      const current = latest.current
+      if (!current.store) return
+      // Every group the trace holds, also the ones a collapsed record hides. The root heads
+      // its waterfall and never closes.
+      const names = new Set<string>()
+      if (collapse)
+        for (const item of waterfall(current.store, NO_RECORDS, 0).rows)
+          if (item.kind === 'record' && item.expandable && item.row.name !== current.rootName)
+            names.add(item.row.name)
+      setFolded((value) => ({ ...value, names }))
+      setKeyStep(null)
+      if (!collapse) return
+      // As one collapse does: a collapse that hides the record the rail shows opens the
+      // outermost record it collapses, the one that stays in view.
+      const hiding = current.around.filter((name) => names.has(name))
+      if (current.open && hiding.length)
+        return void current.navigate(current.nav.recordHref(hiding.at(-1)!, current.rootName), {
+          preventScrollReset: true,
+          state: tokens.next(),
+        })
+      if (current.liveOn && liveChain(current.selectedRow).some((name) => names.has(name)))
         void current.navigate(current.nav.liveHref(null), { preventScrollReset: true })
     },
   }))
@@ -1312,6 +1345,9 @@ export function Activity({
         active={activeRecord}
         open={opener}
         toggle={actions.toggle}
+        foldAll={actions.foldAll}
+        canExpand={canExpand}
+        canCollapse={canCollapse}
         reveal={brought.record ?? undefined}
         paused={
           page.listUnavailable || (live ? !live.connected : false) || Boolean(trace?.restoring)

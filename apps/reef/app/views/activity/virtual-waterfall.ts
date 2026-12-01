@@ -1,6 +1,5 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, type RefObject } from 'react'
 import { useVirtualRows } from '@/wax/components/table'
-import type { Interval } from '@/wax/components/timeline'
 import type { WaterfallRow } from './trace'
 
 export interface VirtualWaterfallItem {
@@ -10,28 +9,23 @@ export interface VirtualWaterfallItem {
   depth: number
   row: WaterfallRow
   children: readonly VirtualWaterfallItem[]
-  pause?: Interval
 }
 
 const WINDOW_THRESHOLD = 80
 
-function virtualLayout(
-  rows: readonly WaterfallRow[],
-  taskHeads: boolean,
-  pauses?: ReadonlyMap<string, Interval>,
-) {
+function virtualLayout(rows: readonly WaterfallRow[], taskHeads: boolean) {
   const flat: VirtualWaterfallItem[] = []
   const keys: string[] = []
   const records = new Map<string, VirtualWaterfallItem>()
   let cursor = 0
 
-  const append = (row: WaterfallRow, depth: number, pause?: Interval): VirtualWaterfallItem => {
+  const append = (row: WaterfallRow, depth: number): VirtualWaterfallItem => {
     const index = flat.length
-    const item = { index, end: index, depth, row, children: [], pause }
+    const item = { index, end: index, depth, row, children: [] }
     const name = row.kind === 'record' ? row.row.name : row.key
     flat.push(item)
-    keys.push(pause ? `pause:${name}` : name)
-    if (row.kind === 'record' && !pause) records.set(name, item)
+    keys.push(name)
+    if (row.kind === 'record') records.set(name, item)
     return item
   }
 
@@ -41,8 +35,6 @@ function virtualLayout(
       const source = rows[cursor++]!
       if (taskHeads && source.kind === 'record' && source.depth === 0) continue
       const row = taskHeads ? { ...source, depth: source.depth - 1 } : source
-      const pause = row.kind === 'record' ? pauses?.get(row.row.name) : undefined
-      if (pause) items.push(append(row, depth, pause))
       const item = append(row, depth)
       items.push(item)
       if (
@@ -66,7 +58,6 @@ function virtualLayout(
 export function useVirtualWaterfall({
   rows,
   taskHeads = false,
-  pauses,
   port,
   reveal,
   paused,
@@ -74,15 +65,14 @@ export function useVirtualWaterfall({
 }: {
   rows: readonly WaterfallRow[]
   taskHeads?: boolean
-  pauses?: ReadonlyMap<string, Interval>
   port: RefObject<HTMLDivElement | null>
   reveal?: string
   paused?: boolean
   estimateSize: (item: VirtualWaterfallItem) => number
 }) {
   const { items, flat, keys, records } = useMemo(
-    () => virtualLayout(rows, taskHeads, pauses),
-    [rows, taskHeads, pauses],
+    () => virtualLayout(rows, taskHeads),
+    [rows, taskHeads],
   )
   const getItemKey = useCallback((index: number) => keys[index]!, [keys])
   // A short trace fits in a couple of viewports. Keep it readable without waiting

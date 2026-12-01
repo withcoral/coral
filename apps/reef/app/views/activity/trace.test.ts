@@ -12,7 +12,6 @@ import {
 } from './navigation'
 import type { ActivityRow } from './types'
 import {
-  agentPauses,
   enclosingRecords,
   isOngoing,
   overview,
@@ -568,28 +567,6 @@ describe('tool calls inside tool calls', () => {
       ])
     })
   })
-})
-
-it('shows pauses between top-level work, including when runs overlap', () => {
-  const first = traceRun('pauses-first', 1_000, 5_000)
-  const overlapping = traceRun('pauses-overlap', 2_000, 3_000)
-  const search = traceTool('pauses-search', 'search', 7_000, 8_000)
-  const last = traceRun('pauses-last', 18_000, 21_000)
-  const call = traceCall(first, 'pauses-call', [2_000, 2_000, 3_000])
-  const rows = waterfall(
-    traceStore(task, {
-      [task.name]: [first, overlapping, search, last],
-      [first.name]: [call],
-      [overlapping.name]: [],
-      [last.name]: [],
-    }),
-    none,
-    T0 + 21_000,
-  ).rows
-  expect([...agentPauses(rows)]).toEqual([
-    [search.name, { from: T0 + 5_000, to: T0 + 7_000 }],
-    [last.name, { from: T0 + 8_000, to: T0 + 18_000 }],
-  ])
 })
 
 /**

@@ -318,7 +318,10 @@ export const KeyboardRowNavigation: Story = {
   },
 }
 
-/** Three Runs minutes apart. Call time folds the gaps; Wall time shows them to scale. */
+/**
+ * Three Runs minutes apart. Call time folds the gaps; Wall time shows them to scale. No
+ * marker or row stands for a gap: the axis only spends less width on it.
+ */
 export const LongWithGaps: Story = {
   args: {
     page: (() => {
@@ -349,14 +352,32 @@ export const LongWithGaps: Story = {
   play: async ({ canvasElement }) => {
     await resizeViewport(1440, 900)
     const canvas = within(canvasElement)
-    await records(canvasElement)
-    const folds = () => canvasElement.querySelectorAll('[data-timeline-fold]')
+    const grid = await records(canvasElement)
     await expect(canvas.getByRole('radio', { name: 'Call time' })).toBeChecked()
-    await waitFor(() => expect(folds().length).toBeGreaterThan(0))
-    const minimap = canvas.getByRole('slider', { name: 'Visible time range' }).parentElement!
+    const slider = canvas.getByRole('slider', { name: 'Visible time range' })
+    const minimap = slider.parentElement!
     const header = canvas.getByRole('columnheader', { name: 'Timeline' })
-    expect(within(minimap).getAllByRole('img', { name: /compressed$/ }).length).toBeGreaterThan(0)
-    expect(within(header).getAllByRole('img', { name: /compressed$/ }).length).toBeGreaterThan(0)
+    /** Where the last Run's bar starts, as a share of its track. */
+    const lastStart = () => {
+      const run = [...grid.querySelectorAll('[data-record-key*="/runs/"]')].at(-1)!
+      const bar = run.querySelector('[data-timeline-bar]:not([data-timeline-bar="wait"])')!
+      const track = bar.closest('[data-timeline-track]')!.getBoundingClientRect()
+      return (bar.getBoundingClientRect().left - track.left) / track.width
+    }
+    // Call time folds the gaps: the last Run starts well before where the clock puts it.
+    await waitFor(() => expect(lastStart()).toBeLessThan(0.8))
+    const folded = lastStart()
+    // No marker stands for a folded gap, on the axis or the strip, and no row under them.
+    expect(canvasElement.querySelectorAll('[data-timeline-fold]')).toHaveLength(0)
+    expect(within(minimap).queryAllByRole('img', { name: /compressed$/ })).toHaveLength(0)
+    expect(within(header).queryAllByRole('img', { name: /compressed$/ })).toHaveLength(0)
+    expect(within(grid).queryByText(/No recorded activity/)).not.toBeInTheDocument()
+    for (const row of within(grid).getAllByRole('row').slice(1))
+      expect(row).toHaveAttribute('data-record-key')
+    // The strip says that the axis folds the gaps, and promises no marker for them.
+    const description = document.getElementById(slider.getAttribute('aria-describedby')!)
+    expect(description).toHaveTextContent('Call time compresses long gaps between records.')
+    expect(description).not.toHaveTextContent(/marker/i)
     expect(
       canvas.queryByText('Call time compresses long gaps between records.', { exact: true }),
     ).not.toBeInTheDocument()
@@ -372,7 +393,9 @@ export const LongWithGaps: Story = {
     ])
     await expect(gapUnderBreakdown(canvasElement)).toBeLessThan(24)
     await userEvent.click(canvas.getByRole('radio', { name: 'Wall time' }))
-    await waitFor(() => expect(folds()).toHaveLength(0))
+    // Wall time draws the gaps to scale: the last Run starts at its share of the clock.
+    await waitFor(() => expect(lastStart()).toBeGreaterThan(folded + 0.1))
+    expect(Math.abs(lastStart() - 1_401 / 1_500)).toBeLessThan(0.02)
     await expect(range(canvasElement)).not.toHaveTextContent(/compressed/)
     // A closed Run keeps its toggle and its label where an open Run beside it has them.
     const table = await records(canvasElement)
@@ -422,6 +445,164 @@ export const ManyCalls: Story = {
     // Collapsing the Run hides its calls.
     await userEvent.click(within(table).getByRole('button', { name: 'Collapse record' }))
     await waitFor(() => expect(within(table).getAllByRole('row')).toHaveLength(2))
+  },
+}
+
+/**
+ * `runs` Runs under the Task, each with `calls` calls to a private tool that each made one
+ * call of its own: groups three deep under the root.
+ */
+function nestedPage(runs: number, calls: number) {
+  const children: Record<string, ActivityRow[]> = {}
+  const tops = Array.from({ length: runs }, (_, r) => {
+    const from = 1_000 + r * (calls * 400 + 1_000)
+    const run = traceRun(`nested-${r}`, from, from + calls * 400 + 500, { intent: `Batch ${r}` })
+    children[run.name] = Array.from({ length: calls }, (__, c) => {
+      const at = from + 100 + c * 400
+      const call = traceCall(run, `nested-${r}-collect-${c}`, [at, at, at + 300], {
+        toolKind: 'private',
+        provider: '',
+        tool: 'collectIssues',
+        callPath: `coral.private.collect${r}x${c}`,
+      })
+      children[call.name] = [
+        traceCall(run, `nested-${r}-list-${c}`, [at + 50, at + 50, at + 250], {
+          callPath: `coral.providers.linear.list${r}x${c}`,
+          parent: { invocation: call.name, callPath: call.callPath, toolKind: 'private' },
+        }),
+      ]
+      return call
+    })
+    return run
+  })
+  const end = 2_000 + runs * (calls * 400 + 1_000)
+  const root = traceTask({ endedAt: new Date(T0 + end).toISOString() })
+  return tracePage(root, {
+    [root.name]: [traceTool('first', 'search', 0, 500), ...tops],
+    ...children,
+  })
+}
+
+/** Finds the waterfall and the two buttons that open or close every group in it. */
+async function foldControls(canvasElement: HTMLElement) {
+  const canvas = within(canvasElement)
+  const table = await records(canvasElement)
+  const group = canvas.getByRole('group', { name: 'Records' })
+  return {
+    table,
+    expandAll: within(group).getByRole('button', { name: 'Expand all records' }),
+    collapseAll: within(group).getByRole('button', { name: 'Collapse all records' }),
+    /** The row of a record, by its id, while it is mounted. */
+    row: (id: string) =>
+      table.querySelector<HTMLElement>(`[data-record-key$="/${id}"]`) ?? undefined,
+  }
+}
+
+/**
+ * Expand all and Collapse all, under the strip: they open or close every group the
+ * waterfall holds at once, also the groups a collapsed record hides.
+ */
+export const ExpandAndCollapseAll: Story = {
+  args: { page: nestedPage(2, 1) },
+  play: async ({ canvasElement }) => {
+    await resizeViewport(1440, 900)
+    const { table, expandAll, collapseAll, row } = await foldControls(canvasElement)
+    const toggle = (id: string, name: 'Collapse record' | 'Expand record') =>
+      userEvent.click(within(row(id)!).getByRole('button', { name }))
+    // They sit under the strip and above the table, one after the other.
+    const strip = within(canvasElement).getByRole('slider', { name: 'Visible time range' })
+    const [plus, minus] = [expandAll, collapseAll].map((button) => button.getBoundingClientRect())
+    expect(plus.top).toBeGreaterThanOrEqual(strip.getBoundingClientRect().bottom)
+    expect(plus.bottom).toBeLessThanOrEqual(table.getBoundingClientRect().top + 1)
+    expect(plus.right).toBeLessThanOrEqual(minus.left)
+    // Every group is open: there is nothing to expand.
+    await waitFor(() => expect(row('nested-1-list-0')).toBeDefined())
+    expect(expandAll).toHaveAttribute('aria-disabled', 'true')
+    expect(collapseAll).not.toHaveAttribute('aria-disabled')
+
+    // A nested call collapsed first, then the Run around it: Expand all opens both.
+    await toggle('nested-0-collect-0', 'Collapse record')
+    await waitFor(() => expect(row('nested-0-list-0')).toBeUndefined())
+    await toggle('nested-0', 'Collapse record')
+    await waitFor(() => expect(row('nested-0-collect-0')).toBeUndefined())
+    expect(expandAll).not.toHaveAttribute('aria-disabled')
+    await userEvent.click(expandAll)
+    await waitFor(() => expect(row('nested-0-list-0')).toBeDefined())
+    expect(within(table).queryAllByRole('button', { name: 'Expand record' })).toHaveLength(0)
+    expect(expandAll).toHaveAttribute('aria-disabled', 'true')
+    // The button keeps focus when it has no more work, so the keys stay where they were.
+    await expect(expandAll).toHaveFocus()
+
+    // Collapse all closes every group, the nested ones too. The Task stays open: its
+    // search and Runs keep their rows.
+    await userEvent.click(collapseAll)
+    await waitFor(() => expect(row('nested-0-collect-0')).toBeUndefined())
+    expect(
+      within(table)
+        .getAllByRole('row')
+        .slice(1)
+        .map((each) => each.dataset.recordKey),
+    ).toEqual([
+      expect.stringMatching(/\/interactions\/first$/),
+      expect.stringMatching(/\/runs\/nested-0$/),
+      expect.stringMatching(/\/runs\/nested-1$/),
+    ])
+    expect(within(table).queryAllByRole('button', { name: 'Collapse record' })).toHaveLength(0)
+    expect(collapseAll).toHaveAttribute('aria-disabled', 'true')
+    await expect(collapseAll).toHaveFocus()
+    // A Run you open again shows its calls collapsed, as Collapse all left them.
+    await toggle('nested-1', 'Expand record')
+    await waitFor(() => expect(row('nested-1-collect-0')).toBeDefined())
+    expect(
+      within(row('nested-1-collect-0')!).getByRole('button', { name: 'Expand record' }),
+    ).toBeInTheDocument()
+    expect(row('nested-1-list-0')).toBeUndefined()
+    await userEvent.click(expandAll)
+    await waitFor(() => expect(row('nested-1-list-0')).toBeDefined())
+    expect(row('nested-0-list-0')).toBeDefined()
+  },
+}
+
+/**
+ * The same buttons on a long Run, whose rows mount only near the view: they act on every
+ * group, mounted or not.
+ */
+export const ExpandAndCollapseAllLong: Story = {
+  args: { page: nestedPage(1, 60) },
+  parameters: { chromatic: { disableSnapshot: true } },
+  play: async ({ canvasElement }) => {
+    await resizeViewport(1440, 900)
+    const { table, expandAll, collapseAll, row } = await foldControls(canvasElement)
+    const last = 'nested-0-list-59'
+    // Only the rows near the view mount.
+    await waitFor(() => expect(row('nested-0-collect-0')).toBeDefined())
+    expect(row(last)).toBeUndefined()
+    // Collapse the last call, out at the end of the Run, then the Run itself.
+    const toEnd = async (id: string) => {
+      await waitFor(() => {
+        table.scrollTop = table.scrollHeight
+        expect(row(id)).toBeDefined()
+      })
+    }
+    await toEnd('nested-0-collect-59')
+    await userEvent.click(
+      within(row('nested-0-collect-59')!).getByRole('button', { name: 'Collapse record' }),
+    )
+    await waitFor(() => expect(row(last)).toBeUndefined())
+    table.scrollTop = 0
+    await waitFor(() => expect(row('nested-0')).toBeDefined())
+    await userEvent.click(within(row('nested-0')!).getByRole('button', { name: 'Collapse record' }))
+    await waitFor(() => expect(within(table).getAllByRole('row')).toHaveLength(3))
+    // Expand all opens the Run and the call it hid, though neither row was mounted.
+    await userEvent.click(expandAll)
+    await toEnd(last)
+    expect(expandAll).toHaveAttribute('aria-disabled', 'true')
+    // Collapse all closes all 61 groups at once, and the long Run shrinks to its row.
+    await userEvent.click(collapseAll)
+    await waitFor(() => expect(within(table).getAllByRole('row')).toHaveLength(3))
+    expect(collapseAll).toHaveAttribute('aria-disabled', 'true')
+    await userEvent.click(expandAll)
+    await toEnd(last)
   },
 }
 
