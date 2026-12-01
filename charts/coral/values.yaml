@@ -138,8 +138,9 @@ coral:
   # then starts its Shutdown Drain. Clients that find coral pods through DNS,
   # such as coral-web's sidecar, move to the new pods meanwhile.
   stopDelaySeconds: 15
-  # Time a stopping coral pod has: the delay above, the 30 s Shutdown Drain
-  # and its 6 s commit grace.
+  # Time a stopping coral pod has: the delay above, the Shutdown Drain
+  # (config.runtime.shutdown_drain_seconds, 30 s by default) and its 6 s
+  # commit grace. The chart refuses a shorter one.
   terminationGracePeriodSeconds: 60
 
   # Annotations on the pods.

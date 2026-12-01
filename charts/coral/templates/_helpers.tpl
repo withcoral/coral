@@ -353,9 +353,9 @@ static_resources:
                             cluster: coral
                             timeout: 0s
                             # Only failures before coral sees the request, so
-                            # a retry never runs a call twice. A retry goes to
-                            # another coral pod: the one that failed may have
-                            # gone.
+                            # a retry never runs a call twice. A retry tries
+                            # another coral pod first: the one that failed may
+                            # have gone.
                             retry_policy:
                               retry_on: connect-failure,refused-stream,reset-before-request
                               num_retries: 2
@@ -482,4 +482,18 @@ affinity:
 {{- with $values.priorityClassName }}
 priorityClassName: {{ . | quote }}
 {{- end }}
+{{- end -}}
+
+{{/*
+Fails when a stopping coral pod's grace period ends before its stop delay,
+its Shutdown Drain and the drain's 6 s commit grace do: Kubernetes would kill
+it with Runs still held.
+*/}}
+{{- define "coral.checkStopTime" -}}
+{{- $drain := int (dig "runtime" "shutdown_drain_seconds" 30 .Values.config) -}}
+{{- $needed := add (int .Values.coral.stopDelaySeconds) $drain 6 -}}
+{{- $grace := int .Values.coral.terminationGracePeriodSeconds -}}
+{{- if lt $grace $needed -}}
+{{- fail (printf "coral.terminationGracePeriodSeconds (%d) must be at least %d: coral.stopDelaySeconds (%d), the Shutdown Drain (config.runtime.shutdown_drain_seconds, %d) and its 6 s commit grace" $grace $needed (int .Values.coral.stopDelaySeconds) $drain) -}}
+{{- end -}}
 {{- end -}}

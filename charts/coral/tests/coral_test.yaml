@@ -36,6 +36,20 @@ tests:
       - equal:
           path: spec.template.spec.terminationGracePeriodSeconds
           value: 60
+  # Kubernetes kills a pod at its grace period: one that ends before the
+  # Shutdown Drain does would end the Runs it holds.
+  - it: refuses a grace period shorter than the delay, the drain and its commit grace
+    set:
+      coral.stopDelaySeconds: 30
+    asserts:
+      - failedTemplate:
+          errorPattern: "coral.terminationGracePeriodSeconds \\(60\\) must be at least 66"
+  - it: counts a longer Shutdown Drain against the grace period
+    set:
+      config.runtime.shutdown_drain_seconds: 120
+    asserts:
+      - failedTemplate:
+          errorPattern: "at least 141"
   - it: stops at once when asked
     documentSelector:
       path: kind

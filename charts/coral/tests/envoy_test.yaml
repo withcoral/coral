@@ -137,6 +137,11 @@ tests:
       - matchRegex:
           path: data["envoy.yaml"]
           pattern: "num_retries: 2\n *retry_host_predicate:\n *- name: envoy.retry_host_predicates.previous_hosts\n"
+      # Envoy picks a host once by default, so the predicate alone would
+      # never move a retry off the gone pod.
+      - matchRegex:
+          path: data["envoy.yaml"]
+          pattern: "host_selection_retry_max_attempts: 3\n"
 
   # The health listener is open to the cluster: a flood of connections must
   # not take Envoy past its memory limit.
