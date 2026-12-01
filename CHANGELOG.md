@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.13.0](https://github.com/withcoral/coral/compare/v1.12.0...v1.13.0) (2026-12-01)
+
+
+### Features
+
+* **auth:** carry the identity provider's issuer and subject in User access tokens ([#3636](https://github.com/withcoral/coral/issues/3636)) ([5cd7c3d](https://github.com/withcoral/coral/commit/5cd7c3db6eb4ccf94b287da34ff36265d5e4d312))
+* **auth:** publish signing key JWKS endpoint and jwks_uri ([#3635](https://github.com/withcoral/coral/issues/3635)) ([0739f69](https://github.com/withcoral/coral/commit/0739f690feaf8c983c328416dbf6735920f041c7))
+* **mcp:** serve requests whose address has a query ([#3634](https://github.com/withcoral/coral/issues/3634)) ([06dd0da](https://github.com/withcoral/coral/commit/06dd0da172ef8831b63f16cb1a9e83322d3055b8))
+
+
+### Bug Fixes
+
+* **chart:** keep the chart's appVersion at Coral's version on release ([#3641](https://github.com/withcoral/coral/issues/3641)) ([8dcb09c](https://github.com/withcoral/coral/commit/8dcb09c9f37d8138599471ebbbbafcffec7d54a8))
+
 ## [1.12.0](https://github.com/withcoral/coral/compare/v1.11.0...v1.12.0) (2026-12-01)
 
 
