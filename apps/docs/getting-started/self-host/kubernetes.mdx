@@ -445,11 +445,28 @@ runExecutors:
           <label>: <value>
 ```
 
-If your cluster runs NodeLocal DNSCache, pods send DNS to an address on their node, which no pod selector matches. Allow that address with an `ipBlock` in `extraEgress`, such as `169.254.20.10/32` on port 53, over UDP and TCP.
+If your cluster runs NodeLocal DNSCache, a cache on each node answers DNS, and no pod selector matches it. Allow its address and your `kube-dns` Service's cluster IP in `extraEgress`. To find the cluster IP, run `kubectl get service kube-dns --namespace kube-system`.
+
+```yaml
+runExecutors:
+  networkPolicy:
+    enabled: true
+    extraEgress:
+      - to:
+          - ipBlock:
+              cidr: 169.254.20.10/32
+          - ipBlock:
+              cidr: <kube-dns-cluster-ip>/32
+        ports:
+          - protocol: UDP
+            port: 53
+          - protocol: TCP
+            port: 53
+```
 
 #### Telemetry
 
-The policy blocks the Run Executors' telemetry. Each Run Executor sends it straight to your Collector, not through `coral`. If you send telemetry to a Collector, allow it in `extraEgress`, or the Run Executors' telemetry is lost with no error. Select the Collector's pods and port, not its Service's address: Kubernetes checks the policy after it resolves the Service.
+The policy blocks the Run Executors' telemetry. Each Run Executor sends it straight to your Collector, not through `coral`. If you send telemetry to a Collector, allow it in `extraEgress`, or the Run Executors' telemetry is lost with no error. Select the Collector's pods and port, not its Service's address: most network plugins check the policy after they resolve the Service. Coral sends telemetry over OTLP over HTTP, on port 4318 by default.
 
 ```yaml
 runExecutors:
@@ -465,8 +482,10 @@ runExecutors:
                 <label>: <value>
         ports:
           - protocol: TCP
-            port: 4317
+            port: 4318
 ```
+
+For a Collector outside the cluster, allow its address with an `ipBlock`, and its port, such as 443.
 
 ### Rotate the Run Executor token
 

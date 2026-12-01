@@ -92,7 +92,7 @@ tests:
                     kubernetes.io/metadata.name: observability
             ports:
               - protocol: TCP
-                port: 4317
+                port: 4318
     asserts:
       - lengthEqual:
           path: spec.egress
@@ -106,4 +106,14 @@ tests:
                     kubernetes.io/metadata.name: observability
             ports:
               - protocol: TCP
-                port: 4317
+                port: 4318
+
+  # An empty rule allows all egress.
+  - it: refuses an empty egress rule
+    set:
+      runExecutors.networkPolicy:
+        enabled: true
+        extraEgress:
+          - {}
+    asserts:
+      - failedTemplate: {}

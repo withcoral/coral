@@ -301,7 +301,7 @@ runExecutors:
       podSelector: {}
     # More egress rules, as Kubernetes writes them. If you send the Run
     # Executors' telemetry to a Collector, allow it here: the policy blocks it
-    # otherwise, and the telemetry is lost without an error.
+    # otherwise, and the telemetry is lost with no error.
     extraEgress: []
   # Required. At least 32 characters. Coral and every Run Executor read it.
   token:

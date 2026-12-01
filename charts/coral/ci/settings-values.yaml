@@ -78,4 +78,4 @@ runExecutors:
                 kubernetes.io/metadata.name: observability
         ports:
           - protocol: TCP
-            port: 4317
+            port: 4318

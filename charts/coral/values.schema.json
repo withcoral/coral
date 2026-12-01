@@ -612,9 +612,25 @@
             },
             "extraEgress": {
               "type": "array",
-              "description": "NetworkPolicy egress rules, added after the chart's own.",
+              "description": "NetworkPolicy egress rules, added after the chart's own. A rule needs to or ports: {} would allow all egress.",
               "items": {
-                "type": "object"
+                "type": "object",
+                "additionalProperties": false,
+                "minProperties": 1,
+                "properties": {
+                  "to": {
+                    "type": "array",
+                    "items": {
+                      "type": "object"
+                    }
+                  },
+                  "ports": {
+                    "type": "array",
+                    "items": {
+                      "type": "object"
+                    }
+                  }
+                }
               }
             }
           }
