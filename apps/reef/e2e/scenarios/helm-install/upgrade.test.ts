@@ -87,7 +87,8 @@ test.skipIf(!upgradeFrom)(
           const load = sendRequests(async () => {
             const home = await page.request.get(target.baseURL, { timeout: 30_000 })
             if (!home.ok()) {
-              // Who answered: Reef, Reef's Envoy sidecar or the Gateway.
+              // Its body tells Reef's own page from an Envoy reply, such as
+              // "no healthy upstream"; the proxies' logs tell which Envoy.
               const headers = home.headers()
               const body = (await home.text().catch(() => '')).slice(0, 160)
               throw new Error(

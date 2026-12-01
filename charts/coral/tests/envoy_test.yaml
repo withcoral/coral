@@ -118,6 +118,9 @@ tests:
       - matchRegex:
           path: data["envoy.yaml"]
           pattern: "grpc_status: \"%GRPC_STATUS%\""
+      - matchRegex:
+          path: data["envoy.yaml"]
+          pattern: "response_flags: \"%RESPONSE_FLAGS%\""
 
   # The health listener is open to the cluster: a flood of connections must
   # not take Envoy past its memory limit.
