@@ -29,7 +29,11 @@ test.skipIf(!upgradeFrom)(
     await installJourney(context, `Install journey on ${upgradeFrom}`)
 
     const { owner } = authenticatedTarget().authentication
+    // The Run ends once the upgrade is done, or after 4 minutes: within its
+    // own 15-minute deadline, and within the 5 minutes an older chart gives
+    // a stopping Run Executor, which keeps the old pod's grace period.
     let upgraded = false
+    let started = Infinity
     const upstream = await listen(
       context,
       createServer((request, response) => {
@@ -42,7 +46,7 @@ test.skipIf(!upgradeFrom)(
         setTimeout(() => {
           response
             .writeHead(200, { 'content-type': 'application/json' })
-            .end(JSON.stringify({ done: upgraded }))
+            .end(JSON.stringify({ done: upgraded || Date.now() - started > 4 * 60_000 }))
         }, 1000)
       }),
     )
@@ -68,13 +72,14 @@ test.skipIf(!upgradeFrom)(
         })
         await step('Start a run that calls the provider until the upgrade is done', async () => {
           runner = programRunner(page, target, workspace)
-          const started = await runner.exec(
+          started = Date.now()
+          const execed = await runner.exec(
             'let calls = 0;\n' +
               'while (!(await coral.providers.progress.getProgress()).data.done) calls++;\n' +
               'return calls;',
           )
-          expect(started.isError).not.toBe(true)
-          update = started.structuredContent
+          expect(execed.isError).not.toBe(true)
+          update = execed.structuredContent
           expect(update.state).toBe('running')
         })
         await step('Upgrade the chart while requests keep coming', async () => {
@@ -86,6 +91,10 @@ test.skipIf(!upgradeFrom)(
           })
           try {
             await changeInstall('upgrade')
+            // The Run may end now, so that its old Run Executor can stop,
+            // and the load goes on until every old pod has.
+            upgraded = true
+            await changeInstall('settle')
           } finally {
             upgraded = true
             await load.stop()

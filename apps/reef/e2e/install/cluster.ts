@@ -387,6 +387,23 @@ export async function startInstall(options: InstallOptions): Promise<Install> {
               '--timeout',
               '20m',
             ])
+          } else if (change === 'settle') {
+            console.log('Reel install: waiting for the old pods to stop')
+            const until = Date.now() + 20 * 60_000
+            for (;;) {
+              const stopping = await kubectl([
+                'get',
+                'pods',
+                '--namespace',
+                NAMESPACE,
+                '--output',
+                'jsonpath={range .items[?(@.metadata.deletionTimestamp)]}{.metadata.name}{"\\n"}{end}',
+              ])
+              if (!stopping.trim()) break
+              if (Date.now() > until)
+                throw new Error(`Pods still stopping after 20 minutes: ${stopping.trim()}`)
+              await sleep(2000, undefined, { signal: options.signal })
+            }
           } else {
             console.log('Reel install: rolling back one step')
             await exec('helm', [
@@ -847,7 +864,7 @@ async function serveInstallChanges(
         const { change } = JSON.parse(
           await readFile(join(directory, file), 'utf8'),
         ) as InstallChange
-        if (change !== 'upgrade' && change !== 'rollback')
+        if (change !== 'upgrade' && change !== 'rollback' && change !== 'settle')
           throw new Error(`No change is named ${JSON.stringify(change)}`)
         await make(change)
         result = { ok: true }

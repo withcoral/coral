@@ -21,6 +21,11 @@ if ! git rev-parse --verify --quiet "$tag^{commit}" >/dev/null; then
   exit 1
 fi
 
+if ! command -v helm >/dev/null; then
+  echo "chart-upgrade-from: needs helm on PATH" >&2
+  exit 1
+fi
+
 chart='oci://ghcr.io/withcoral/charts/coral'
 # Stable releases only, newest first: a pre-release is not a customer's.
 for release in $(git tag --merged "$tag" --list 'v[0-9]*' --sort=-version:refname |
@@ -32,8 +37,8 @@ for release in $(git tag --merged "$tag" --list 'v[0-9]*' --sort=-version:refnam
     exit 0
   fi
   # GHCR denies a package that does not exist yet, and finds no manifest for
-  # a version that one does not hold.
-  if [[ "$errors" != *"manifest unknown"* && "$errors" != *"not found"* && "$errors" != *"denied"* ]]; then
+  # a version that one does not hold. Any other error fails.
+  if [[ "$errors" != *"404: manifest unknown"* && "$errors" != *"403: denied"* ]]; then
     echo "chart-upgrade-from: GHCR did not answer for $version: $errors" >&2
     exit 1
   fi

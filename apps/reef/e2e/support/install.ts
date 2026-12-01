@@ -31,9 +31,14 @@ export const INSTALL_TLS_FILES = { ca: 'ca.pem', cert: 'idp.pem', key: 'idp.key'
  */
 export const INSTALL_CONTROL_DIRECTORY = '/run/reel-install-control'
 
-/** What a scenario may ask of the host: the upgrade to this chart, or a rollback of one step. */
+/**
+ * What a scenario may ask of the host: the upgrade to this chart, a rollback
+ * of one step, or to wait until no pod of the Install is still stopping.
+ * `helm --wait` returns once the new pods are ready, while the old ones may
+ * still drain.
+ */
 export interface InstallChange {
-  change: 'upgrade' | 'rollback'
+  change: 'upgrade' | 'rollback' | 'settle'
 }
 
 /** The host's answer: the change finished, or why it failed. */
