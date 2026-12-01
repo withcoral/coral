@@ -97,7 +97,7 @@ export async function startInstall(options: InstallOptions): Promise<Install> {
   await checkPrerequisites(options)
   if (options.upgradeFrom && 'mirror' in options.images)
     throw new Error(
-      "An upgrade rehearsal pulls its first chart's images, so it cannot be air-gapped",
+      'An upgrade rehearsal is never air-gapped: its first chart may pull its own images',
     )
   const name = `reel-${randomUUID().slice(0, 8)}`
   const work = await mkdtemp(join(tmpdir(), 'reel-install-'))
@@ -366,6 +366,9 @@ export async function startInstall(options: InstallOptions): Promise<Install> {
         '15m',
       ])
       await mkdir(control)
+      // A change stops when the run is cancelled or ends.
+      const during = (program: string, args: string[]) =>
+        command(AbortSignal.any([options.signal, changes.signal]), program, args)
       let upgrades = 0
       serving = serveInstallChanges(
         control,
@@ -375,7 +378,7 @@ export async function startInstall(options: InstallOptions): Promise<Install> {
             // Every pod rolls, even when the two charts and images match.
             const rolled = join(work, `values-upgrade-${++upgrades}.json`)
             await writeFile(rolled, JSON.stringify(rollEveryPod(chartValues(secrets, images))))
-            await exec('helm', [
+            await during('helm', [
               'upgrade',
               'coral',
               options.chart,
@@ -391,7 +394,7 @@ export async function startInstall(options: InstallOptions): Promise<Install> {
             console.log('Reel install: waiting for the old pods to stop')
             const until = Date.now() + 20 * 60_000
             for (;;) {
-              const stopping = await kubectl([
+              const stopping = await during('kubectl', [
                 'get',
                 'pods',
                 '--namespace',
@@ -402,11 +405,13 @@ export async function startInstall(options: InstallOptions): Promise<Install> {
               if (!stopping.trim()) break
               if (Date.now() > until)
                 throw new Error(`Pods still stopping after 20 minutes: ${stopping.trim()}`)
-              await sleep(2000, undefined, { signal: options.signal })
+              await sleep(2000, undefined, {
+                signal: AbortSignal.any([options.signal, changes.signal]),
+              })
             }
           } else {
             console.log('Reel install: rolling back one step')
-            await exec('helm', [
+            await during('helm', [
               'rollback',
               'coral',
               '--namespace',

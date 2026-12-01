@@ -25,7 +25,7 @@ version="${*: -1}"
 if grep -qx "$version" "$STAND_IN/published" 2>/dev/null; then
   echo "name: coral"
 elif grep -qx "$version" "$STAND_IN/missing" 2>/dev/null; then
-  if [[ -s "$STAND_IN/published" ]]; then
+  if grep -q . "$STAND_IN/published"; then
     echo "Error: ... response status code 404: manifest unknown: manifest unknown" >&2
   else
     echo "Error: ... response status code 403: denied: requested access to the resource is denied" >&2
@@ -90,7 +90,7 @@ expect 'the first release with a chart skips' v1.11.0 '1.11.0' '' ''
 expect 'the newest stable release before' v1.13.0 '1.11.0 1.12.0' '' '1.12.0'
 expect 'a beta upgrades from the stable release before it' v1.13.0-beta.1 '1.11.0 1.12.0' '' '1.12.0'
 expect 'a release whose chart was never published is passed over' v1.13.0 '1.11.0' '1.12.0' '1.11.0'
-expect 'no published chart skips' v1.13.0 '' '1.11.0 1.12.0' ''
+expect 'a denied read fails, though the package may not exist' v1.13.0 '' '1.11.0 1.12.0' 'fails: denied'
 expect 'a registry that does not answer fails' v1.13.0 '' '' 'fails: connection refused'
 expect 'a tag that names no commit fails' v9.9.9 '' '' 'fails: v9.9.9 names no commit'
 

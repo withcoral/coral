@@ -47,7 +47,7 @@ npm run e2e:serve --prefix apps/reef
 | `local-mode`     | No sign-in ceremony, implicit Owner Membership, lifecycle fences, loopback access and parity scenarios | `scenarios/local-mode/**/*.test.ts`     |
 | `desktop`        | The packaged Desktop app: its supervisor, its window, background, quit and relaunch                    | `scenarios/desktop/**/*.test.ts`        |
 | `multi-instance` | Two Coral Instances and two dialed Run Executors on one Postgres database share its waiting Runs       | `scenarios/multi-instance/**/*.test.ts` |
-| `helm-install`   | An Install from the Helm chart on kind runs a program; it upgrades under load and rolls back too       | `scenarios/helm-install/**/*.test.ts`   |
+| `helm-install`   | An Install from the Helm chart on kind runs a program; given an earlier chart, upgrades and rolls back | `scenarios/helm-install/**/*.test.ts`   |
 
 `main` is the default; `--suite main` selects it explicitly. `local-mode` means the
 no-sign-in deployment, not tests running on your machine.

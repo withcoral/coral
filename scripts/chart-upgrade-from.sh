@@ -3,8 +3,8 @@
 # from: the newest stable release before TAG whose chart GHCR holds. Prints
 # nothing when there is none, as for the chart's first release, and the gate
 # then skips. A release before the chart existed holds none, and one whose
-# chart GHCR does not have never shipped it. Fails when GHCR does not answer,
-# so that an outage cannot skip the gate.
+# chart GHCR does not hold never shipped it. Any other answer fails, so that
+# an outage or a denied read cannot skip the gate.
 #
 # Usage: scripts/chart-upgrade-from.sh TAG
 #
@@ -36,9 +36,10 @@ for release in $(git tag --merged "$tag" --list 'v[0-9]*' --sort=-version:refnam
     echo "$version"
     exit 0
   fi
-  # GHCR denies a package that does not exist yet, and finds no manifest for
-  # a version that one does not hold. Any other error fails.
-  if [[ "$errors" != *"404: manifest unknown"* && "$errors" != *"403: denied"* ]]; then
+  # GHCR finds no manifest for a version that the package does not hold. It
+  # also denies a package that does not exist yet, but as it denies one it
+  # cannot read, a denial fails.
+  if [[ "$errors" != *"404: manifest unknown"* ]]; then
     echo "chart-upgrade-from: GHCR did not answer for $version: $errors" >&2
     exit 1
   fi

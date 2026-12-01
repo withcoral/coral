@@ -25,7 +25,11 @@ export async function changeInstall(change: InstallChange['change']) {
   const done = join(INSTALL_CONTROL_DIRECTORY, `${name}.done.json`)
   const until = Date.now() + within
   while (Date.now() < until) {
-    const answer = await readFile(done, 'utf8').catch(() => undefined)
+    // Only a missing answer means the host has not finished.
+    const answer = await readFile(done, 'utf8').catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return undefined
+      throw error
+    })
     if (answer !== undefined) {
       const result = JSON.parse(answer) as InstallChangeResult
       if (!result.ok) throw new Error(`The ${change} failed: ${result.error}`)
