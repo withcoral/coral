@@ -608,7 +608,7 @@ otel:
     key: OTEL_EXPORTER_OTLP_HEADERS
 ```
 
-An empty `secretName` means the release's Secret. Run Executors never send these headers, because their pods hold no secret but their token. If your Collector refuses telemetry without them, run a Collector in the cluster that accepts it without headers, and point `otel.endpoint` at that Collector.
+An empty `secretName` means the release's Secret. Run Executors never send these headers, because their pods hold no secret but their token. If your Collector refuses telemetry without them, it drops the Run Executors' telemetry, and no component shows an error. To keep it, run a Collector in the cluster that accepts telemetry without headers, and point `otel.endpoint` at that Collector. That Collector can then forward to yours with the headers.
 
 To set other `[otel]` keys, such as `trace_filter` or `log_filter`, use `config.otel`. See [`[otel]`](/reference/configuration#otel). The chart sets `endpoint`, `headers`, `service_name` and `trace_sample_ratio`, and refuses them in `config`.
 
