@@ -51,6 +51,8 @@ print_stdout = "warn"
 [workspace.dependencies]
 assert_cmd = "2"
 anyhow = "1"
+# Argon2id for Sign-in Credentials. The parameters live in each stored hash.
+argon2 = { version = "0.6", features = ["zeroize"] }
 async-trait = "0.1"
 axum = { version = "0.8", default-features = false }
 # `test-util` is the one public way to hand aws-config an environment
@@ -153,6 +155,7 @@ url = "2"
 urlencoding = "2"
 unicode-general-category = "1.1"
 unicode-id-start = "1"
+unicode-normalization = "0.1"
 uuid = { version = "1", features = ["serde", "v4"] }
 # The build downloads V8 as a prebuilt archive. A new version needs new
 # digests in [workspace.metadata.v8-archive] below.
@@ -235,6 +238,13 @@ opt-level = 2
 
 [profile.dev.package.serde_json]
 opt-level = 2
+
+# Tests hash Sign-in Credentials with the production parameters.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
 
 [profile.test]
 debug = 1

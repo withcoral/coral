@@ -14,6 +14,7 @@ workspace = true
 test-support = []
 
 [dependencies]
+argon2.workspace = true
 async-trait.workspace = true
 serde_json.workspace = true
 coral-outbound.workspace = true
@@ -26,7 +27,9 @@ sha2.workspace = true
 sqlx.workspace = true
 subtle.workspace = true
 thiserror.workspace = true
+tokio = { workspace = true, features = ["rt"] }
 tracing.workspace = true
+unicode-normalization.workspace = true
 uuid.workspace = true
 zeroize.workspace = true
 

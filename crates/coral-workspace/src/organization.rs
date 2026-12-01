@@ -272,6 +272,18 @@ impl OrganizationModule {
         Ok(current)
     }
 
+    /// Holds the current Organization Membership of `user_id`, enabled or
+    /// disabled, through the caller's commit, so a removal waits for the
+    /// caller's write about that User.
+    /// # Errors
+    /// Denies a removed or missing Membership; never commits independently.
+    pub async fn hold_current_membership_in_transaction(
+        tx: &mut Transaction<'_>,
+        user_id: &UserId,
+    ) -> Result<(), Error> {
+        hold_user(tx, user_id).await.map(|_held| ())
+    }
+
     /// Holds current Owner authority through the caller's administrative commit.
     /// # Errors
     /// Denies missing, disabled, and non-Owner Membership; never commits independently.
