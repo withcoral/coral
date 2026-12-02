@@ -88,10 +88,8 @@ export async function approvedProgramProvider(context: TestContext) {
     await step('Review the tools, connect the account, and add the provider', async () => {
       await page.goto(link)
       await acceptTools(page)
+      // The save answers the account question, so it adds the provider.
       await connectSharedAccount(page, 'weather-token')
-      const add = page.getByRole('button', { name: 'Add provider', exact: true })
-      await add.waitFor()
-      await add.click()
       await waitForPublication(page)
     })
     await step('Show the provider in the workspace', async () => {

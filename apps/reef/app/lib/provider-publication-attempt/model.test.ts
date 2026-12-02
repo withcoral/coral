@@ -318,60 +318,44 @@ describe('accountStep', () => {
   const grant = '33333333-3333-4333-8333-333333333333'
   const setup = { ...mcpSetup, state: 'ready' as const }
   const held = { authorized: true, provisionalGrantId: grant }
-  // Catches: a Program's Setup added with no "Add provider" click once a
-  // sign-in lands, a person's own sign-in no longer adding it, or the account
-  // question opening on an outcome nobody chose.
+  // Catches: the return from Connect not reopening the question on the account
+  // in hand, a Program's Setup treated differently on that return, or the
+  // question opening on an outcome nobody chose. The step owns whether it adds.
   it.each([
-    ['nothing chosen yet', '', {}, 'shared-connect', false],
-    ['nothing chosen, a sign-in in hand', '', held, 'own-keep', false],
-    ['a shared account', 'account=fixed', {}, 'shared-connect', false],
-    ['a shared account in hand', 'account=fixed', held, 'shared-keep', false],
-    ['own accounts, later', 'account=caller', {}, 'own-later', false],
-    ['own accounts, after Connect', 'account=caller&returnFromConnect=1', {}, 'own-connect', true],
-    [
-      'own accounts, back from Connect',
-      'account=caller&returnFromConnect=1',
-      held,
-      'own-keep',
-      true,
-    ],
-    ['shared, back from Connect', 'account=fixed&returnFromConnect=1', held, 'shared-keep', true],
-    ["the Program's shared account", '', requested('fixed'), 'shared-connect', false],
-    [
-      "the Program's shared account in hand",
-      '',
-      { ...requested('fixed'), ...held },
-      'shared-keep',
-      false,
-    ],
-    ["the Program's own accounts", '', requested('caller'), 'own-connect', false],
+    ['nothing chosen yet', '', {}, 'shared-connect'],
+    ['nothing chosen, a sign-in in hand', '', held, 'own-keep'],
+    ['a shared account', 'account=fixed', {}, 'shared-connect'],
+    ['a shared account in hand', 'account=fixed', held, 'shared-keep'],
+    ['own accounts, later', 'account=caller', {}, 'own-later'],
+    ['own accounts, after Connect', 'account=caller&returnFromConnect=1', {}, 'own-connect'],
+    ['own accounts, back from Connect', 'account=caller&returnFromConnect=1', held, 'own-keep'],
+    ['shared, back from Connect', 'account=fixed&returnFromConnect=1', held, 'shared-keep'],
+    ["the Program's shared account", '', requested('fixed'), 'shared-connect'],
+    ["the Program's shared account in hand", '', { ...requested('fixed'), ...held }, 'shared-keep'],
+    ["the Program's own accounts", '', requested('caller'), 'own-connect'],
     [
       "the Program's own accounts, back from Connect",
       'account=caller&returnFromConnect=1',
       { ...requested('caller'), ...held },
       'own-keep',
-      false,
     ],
     [
       "a Program's route this Reef does not know, back from Connect",
       'account=caller&returnFromConnect=1',
       { request: { namespace: 'weather', route: null }, ...held },
       'own-keep',
-      false,
     ],
     [
       "the Program's shared account, back from Connect",
       'account=fixed&returnFromConnect=1',
       { ...requested('fixed'), ...held },
       'shared-keep',
-      false,
     ],
-  ] as const)('for %s', (_, query, over, plan, publishOnReturn) => {
+  ] as const)('for %s', (_, query, over, plan) => {
     const attempt = parseAttempt('workspace', new URLSearchParams(`setup=${setup.id}&${query}`))
     expect(accountStep(attempt, { ...setup, ...over })).toEqual({
       reopens: query.includes('returnFromConnect'),
       plan,
-      publishOnReturn,
     })
   })
 })

@@ -54,7 +54,7 @@ export function AttemptEnded({
               {error}
             </Typography.Body>
           )}
-          <div className={styles.endedActions}>{children}</div>
+          <div className={styles.emptyRowActions}>{children}</div>
         </div>
       }
     />

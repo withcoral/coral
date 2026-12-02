@@ -169,13 +169,12 @@ export async function addProviderFromFile(
   await page.getByLabel('Namespace', { exact: true }).fill(namespace)
   await confirmConfiguration(page, options.authentication)
   await acceptTools(page)
-  if (options.account) {
-    await chooseAccount(page, options.account)
-    if (options.secret !== undefined) await connectSharedAccount(page, options.secret)
-  }
-  await page.getByRole('button', { name: 'Add provider', exact: true }).waitFor()
   expect(new URL(page.url()).searchParams.get('namespace')).toBe(namespace)
-  await page.getByRole('button', { name: 'Add provider', exact: true }).click()
+  if (options.account) await chooseAccount(page, options.account)
+  // A saved secret answers the account question, so its save adds the provider.
+  if (options.account && options.secret !== undefined)
+    await connectSharedAccount(page, options.secret)
+  else await page.getByRole('button', { name: 'Add provider', exact: true }).click()
   await waitForPublication(page)
   return new URL(page.url()).pathname
 }
@@ -541,11 +540,12 @@ export async function signInToReadTools(page: Page) {
 
 /**
  * Starts the shared account's sign-in from the account step. The step confirms
- * that the workspace shares the account before it leaves for the service.
+ * that the workspace shares the account before it leaves for the service, and
+ * the sign-in adds the provider when it lands.
  */
 export async function signInAndShareAccount(page: Page) {
   const dialog = await openDialog(page, page.getByRole('button', { name: /^Sign in/ }))
-  await dialog.getByRole('button', { name: 'Sign in and share the account', exact: true }).click()
+  await dialog.getByRole('button', { name: 'Sign in and add provider', exact: true }).click()
 }
 
 /**
@@ -570,9 +570,14 @@ export async function openDialog(page: Page, trigger: Locator) {
 /**
  * Enters the bearer token for the shared account. The account step asks for it
  * in the confirmation, the same place OAuth confirms before it leaves for the
- * service; an API key would be labelled by its own header.
+ * service; an API key would be labelled by its own header. Add's save also adds
+ * the provider; Edit configuration's save only saves the account.
  */
-export async function connectSharedAccount(page: Page, secret: string) {
+export async function connectSharedAccount(
+  page: Page,
+  secret: string,
+  save: 'Save and add provider' | 'Save and share the account' = 'Save and add provider',
+) {
   const dialog = await openDialog(
     page,
     page.getByRole('button', {
@@ -581,7 +586,7 @@ export async function connectSharedAccount(page: Page, secret: string) {
     }),
   )
   await dialog.getByLabel('Token', { exact: true }).fill(secret)
-  await dialog.getByRole('button', { name: 'Save and share the account', exact: true }).click()
+  await dialog.getByRole('button', { name: save, exact: true }).click()
 }
 
 /**

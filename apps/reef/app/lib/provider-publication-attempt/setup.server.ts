@@ -1048,8 +1048,11 @@ export async function setupAction<Published = never>(
             submittedAccount && submittedAccount !== 'none' && setup.authorized
               ? setup.provisionalGrantId || undefined
               : undefined
+        // A save from the account question answers it, so the step it returns to
+        // adds the provider. A discovery save leaves the question as it was.
         const returning =
-          !submittedAccount && draft.kind === 'workspace' && Boolean(draft.returnFromConnect)
+          draft.kind === 'workspace' &&
+          (submittedAccount ? Boolean(draft.accountGrant) : Boolean(draft.returnFromConnect))
         return redirect(stepper(chosen, returning), { headers: privateHeaders })
       }
       case 'oauth-start': {
