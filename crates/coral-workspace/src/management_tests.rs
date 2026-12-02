@@ -675,7 +675,8 @@ async fn a_request_identity_runs_its_action_once_for_each_user() {
         .expect("a refused action does not use up its request identity");
 }
 
-/// Records `user`'s trusted profile as login ingestion does.
+/// Records `user`'s trusted profile as login ingestion does, with the User
+/// Identifier that a sign-in through an identity provider links.
 async fn refresh_profile(
     module: &crate::WorkspaceModule,
     user: &crate::UserId,
@@ -683,10 +684,26 @@ async fn refresh_profile(
     verified: bool,
     at: i64,
 ) {
+    use sea_query::{Alias, OnConflict, Query};
     let mut tx = module.database.begin().await.unwrap();
     crate::OrganizationModule::hold_profile_updates_in_transaction(&mut tx)
         .await
         .unwrap();
+    tx.execute(
+        Query::insert()
+            .into_table(Alias::new("user_identifiers"))
+            .columns(["kind", "value", "user_id", "linked_at_unix_nanos"].map(Alias::new))
+            .values_panic([
+                "subject".into(),
+                user.as_str().into(),
+                user.as_str().into(),
+                at.into(),
+            ])
+            .on_conflict(OnConflict::new().do_nothing().to_owned())
+            .to_owned(),
+    )
+    .await
+    .unwrap();
     crate::OrganizationModule::refresh_profile_in_transaction(
         &mut tx,
         user,
@@ -872,4 +889,42 @@ async fn profiles_are_workspace_scoped_and_creator_attribution_survives_removal(
             .user_id,
         alice.user_id()
     );
+}
+
+/// An Organization Owner's invite makes a User whom "add people" finds by the
+/// email the Owner wrote, before any sign-in, though no one verified it.
+#[tokio::test]
+async fn email_grants_find_an_invited_user_before_any_sign_in() {
+    let (_database, module) = test_module().await;
+    let owner = organization_user(
+        module.database.clone(),
+        "user:invite-owner",
+        OrganizationRole::Owner,
+    )
+    .await;
+    let workspace = module
+        .create(
+            &change(owner.clone(), 10, '1'),
+            WorkspaceDisplayName::parse("Invites").unwrap(),
+        )
+        .await
+        .unwrap();
+    let invited = crate::UserId::parse("user:invited").unwrap();
+    let mut tx = module.database.begin().await.unwrap();
+    crate::OrganizationModule::create_member_from_email_in_transaction(
+        &mut tx,
+        &change(owner.clone(), 20, '2'),
+        &RequestId::generate(),
+        &invited,
+        "Invited@Example.test",
+        crate::Invitations::On,
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+
+    let granted = grant_by_email(&module, &owner, workspace.id(), " invited@example.test")
+        .await
+        .unwrap();
+    assert_eq!(granted.user_id(), &invited);
 }

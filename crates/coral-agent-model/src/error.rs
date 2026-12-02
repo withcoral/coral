@@ -101,6 +101,9 @@ impl From<coral_workspace::Error> for Error {
                 | Workspace::RequestAlreadyApplied
                 | Workspace::MembershipAlreadyExists
                 | Workspace::AmbiguousEmail
+                | Workspace::EmailHeld(_)
+                | Workspace::InvitationsOff
+                | Workspace::EmailChangesOff
                 | Workspace::WorkspaceAlreadyActive
                 | Workspace::WorkspaceAlreadyArchived
                 | Workspace::MembershipNotFound

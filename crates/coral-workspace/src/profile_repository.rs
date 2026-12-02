@@ -111,17 +111,61 @@ pub(super) async fn find_listed(
         .map(|(user, name, email)| (user, ProfileRow { name, email }))
         .collect())
 }
+/// The tables of the User directory (`coral-auth`), which this module reads
+/// and never writes.
+#[derive(Iden)]
+enum UserIdentifiers {
+    Table,
+    UserId,
+}
+
+#[derive(Iden)]
+enum DirectoryUsers {
+    #[iden = "users"]
+    Table,
+    UserId,
+    Subject,
+}
+
+/// The Users whose email has `email` as its key and counts for a grant: an
+/// identity provider verified it, or an Organization Owner wrote it. A User
+/// who holds no User Identifier, and no Subject from before the identifier
+/// store, never signed in through an identity provider, so an Owner wrote
+/// their email.
 pub(super) async fn verified_candidates(
     tx: &mut Transaction<'_>,
     email: &str,
 ) -> Result<Vec<UserId>, Error> {
+    let identifier = Query::select()
+        .expr(Expr::val(1_i64))
+        .from(UserIdentifiers::Table)
+        .and_where(
+            Expr::col((UserIdentifiers::Table, UserIdentifiers::UserId))
+                .equals((UserProfiles::Table, UserProfiles::UserId)),
+        )
+        .to_owned();
+    let subject = Query::select()
+        .expr(Expr::val(1_i64))
+        .from(DirectoryUsers::Table)
+        .and_where(
+            Expr::col((DirectoryUsers::Table, DirectoryUsers::UserId))
+                .equals((UserProfiles::Table, UserProfiles::UserId)),
+        )
+        .and_where(Expr::col((DirectoryUsers::Table, DirectoryUsers::Subject)).is_not_null())
+        .to_owned();
     let rows: Vec<(String,)> = tx
         .fetch_all(
             Query::select()
                 .column(UserProfiles::UserId)
                 .from(UserProfiles::Table)
                 .and_where(Expr::col(UserProfiles::EmailKey).eq(email))
-                .and_where(Expr::col(UserProfiles::EmailVerified).eq(1_i64))
+                .and_where(
+                    Expr::col(UserProfiles::EmailVerified)
+                        .eq(1_i64)
+                        .or(Expr::exists(identifier)
+                            .not()
+                            .and(Expr::exists(subject).not())),
+                )
                 .to_owned(),
         )
         .await?;
@@ -147,4 +191,46 @@ pub(super) async fn members_by_email(
     rows.into_iter()
         .map(|(id, verified)| Ok((UserId::parse(&id)?, verified.map(|v| v == 1))))
         .collect()
+}
+
+/// Writes an email that no one verified, keeping the name. A sign-in's
+/// later refresh replaces it only with a newer observation.
+pub(super) async fn write_owner_email(
+    tx: &mut Transaction<'_>,
+    user: &UserId,
+    email: &str,
+    key: String,
+    at: UnixNanos,
+) -> Result<(), Error> {
+    tx.execute(
+        Query::insert()
+            .into_table(UserProfiles::Table)
+            .columns([
+                UserProfiles::UserId,
+                UserProfiles::Email,
+                UserProfiles::EmailKey,
+                UserProfiles::EmailVerified,
+                UserProfiles::ObservedAt,
+            ])
+            .values_panic([
+                user.as_str().into(),
+                email.into(),
+                key.into(),
+                Option::<i64>::None.into(),
+                at.into(),
+            ])
+            .on_conflict(
+                OnConflict::column(UserProfiles::UserId)
+                    .update_columns([
+                        UserProfiles::Email,
+                        UserProfiles::EmailKey,
+                        UserProfiles::EmailVerified,
+                        UserProfiles::ObservedAt,
+                    ])
+                    .to_owned(),
+            )
+            .to_owned(),
+    )
+    .await?;
+    Ok(())
 }

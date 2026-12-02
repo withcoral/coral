@@ -134,8 +134,44 @@ async fn members_by_email_in_set(
     repository::members_by_email(tx, &key, users).await
 }
 
-fn email_key(email: &str) -> String {
+/// The form two emails compare in: spaces trimmed, ASCII case ignored.
+pub(crate) fn email_key(email: &str) -> String {
     email.trim().to_ascii_lowercase()
+}
+
+/// Writes the email an Organization Owner gave, which no one verified, and
+/// keeps the User's name.
+pub(crate) async fn write_owner_email(
+    tx: &mut Transaction<'_>,
+    user: &UserId,
+    email: &str,
+    key: String,
+    at: UnixNanos,
+) -> Result<(), Error> {
+    repository::write_owner_email(tx, user, email, key, at).await
+}
+
+/// The email stored in a User's profile, as written.
+pub(crate) async fn stored_email(
+    tx: &mut Transaction<'_>,
+    user: &UserId,
+) -> Result<Option<String>, Error> {
+    Ok(repository::find(tx, user).await?.and_then(|row| row.email))
+}
+
+/// The Users with a current Organization Membership, enabled or disabled,
+/// whose email has `key`, by User ID.
+pub(crate) async fn current_holders(
+    tx: &mut Transaction<'_>,
+    key: &str,
+) -> Result<Vec<UserId>, Error> {
+    Ok(
+        repository::members_by_email(tx, key, Users::OrganizationMembers)
+            .await?
+            .into_iter()
+            .map(|(user, _)| user)
+            .collect(),
+    )
 }
 
 pub(super) async fn read_profile(
