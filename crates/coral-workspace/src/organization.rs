@@ -8,8 +8,12 @@
 //! only removed Membership. No protocol work, remote synchronization, or destructive cleanup
 //! lives here.
 
+#[path = "member_email.rs"]
+mod member_email;
 #[path = "organization_repository.rs"]
 mod repository;
+
+pub use member_email::{EmailAdmission, EmailChanges};
 
 pub(crate) use repository::{current_member_ids, enabled_member_total, removed_member_ids};
 
@@ -108,6 +112,8 @@ pub enum OrganizationLifecycleAction {
     StateUpdated,
     /// Membership and its current private work were removed.
     Removed,
+    /// An Owner changes the User's email.
+    EmailUpdated,
 }
 impl OrganizationLifecycleAction {
     /// Stable administrative action spelling.
@@ -118,6 +124,7 @@ impl OrganizationLifecycleAction {
             Self::RoleUpdated => "organization_membership.role_updated",
             Self::StateUpdated => "organization_membership.state_updated",
             Self::Removed => "organization_membership.removed",
+            Self::EmailUpdated => "organization_membership.email_updated",
         }
     }
     /// Exact changed field paths, never their values.
@@ -127,6 +134,7 @@ impl OrganizationLifecycleAction {
             Self::Created | Self::Removed => &["role", "enabled"],
             Self::RoleUpdated => &["role"],
             Self::StateUpdated => &["enabled"],
+            Self::EmailUpdated => &["email"],
         }
     }
 }

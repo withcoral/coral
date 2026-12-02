@@ -65,7 +65,8 @@ use coral_db::{Database, Transaction, UnixNanos};
 use coral_telemetry::safe;
 pub use coral_workspace::UserId;
 use coral_workspace::{
-    AuthenticatedUser, ChangeContext, OrganizationModule, OrganizationRole, TraceId,
+    AuthenticatedUser, ChangeContext, EmailAdmission, OrganizationMembership, OrganizationModule,
+    OrganizationRole, RequestId, TraceId,
 };
 use user_identifiers::LinkOutcome;
 
@@ -611,6 +612,55 @@ impl UserDirectory {
         )
         .await
     }
+
+    /// Creates a User from the email that an Organization Owner gives, with
+    /// no sign-in: a new User ID, an enabled Member, and a profile with the
+    /// email, which Coral does not mark verified. The User holds no User
+    /// Identifier and no Sign-in Credential. Every call creates a new User:
+    /// the email of a removed User finds nobody.
+    ///
+    /// `admission` is what the deployment's sign-in allows, and `request`
+    /// runs once.
+    /// # Errors
+    /// Returns the refusals of
+    /// [`OrganizationModule::create_member_from_email_in_transaction`] as
+    /// [`Error::Organization`], or a persistence failure. A refusal commits
+    /// nothing.
+    pub async fn create_from_email(
+        &self,
+        context: &ChangeContext,
+        request: &RequestId,
+        email: &str,
+        admission: EmailAdmission,
+    ) -> Result<OrganizationMembership, Error> {
+        let user = UserId::parse(&uuid::Uuid::new_v4().to_string())?;
+        let mut transaction = self.database.begin().await?;
+        // The guard that every sign-in holds first is taken here, before any
+        // read or write of a User.
+        let membership = OrganizationModule::create_member_from_email_in_transaction(
+            &mut transaction,
+            context,
+            request,
+            &user,
+            email,
+            admission,
+        )
+        .await?;
+        // `last_login_at_unix_nanos` cannot be empty, so an unjoined User's row
+        // holds the creation instant; whether the person has signed in is read
+        // from their Sign-in Credential or User Identifier, never from there.
+        repository::insert_user_columns(
+            &mut transaction,
+            &user,
+            None,
+            None,
+            None,
+            context.occurred_at(),
+        )
+        .await?;
+        transaction.commit().await?;
+        Ok(membership)
+    }
 }
 
 /// The User of a login, and whether this login made it.
@@ -781,6 +831,9 @@ async fn bind_unjoined_user(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod create_from_email_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {

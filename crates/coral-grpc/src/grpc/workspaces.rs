@@ -190,6 +190,10 @@ pub(super) fn error(error: coral_workspace::Error) -> Status {
             (tonic::Code::Aborted, "ETAG_MISMATCH")
         }
         E::AmbiguousEmail => (tonic::Code::FailedPrecondition, "AMBIGUOUS_EMAIL"),
+        E::EmailHeld(_) => (tonic::Code::AlreadyExists, "EMAIL_HELD"),
+        E::EmailAdmissionOff | E::EmailChangesOff => {
+            (tonic::Code::FailedPrecondition, "NOT_ALLOWED_BY_SIGN_IN")
+        }
         E::RequestAlreadyApplied => (tonic::Code::FailedPrecondition, "REQUEST_ALREADY_APPLIED"),
         E::MembershipAlreadyExists => (tonic::Code::AlreadyExists, "MEMBERSHIP_ALREADY_EXISTS"),
         E::WorkspaceArchived => (tonic::Code::FailedPrecondition, "WORKSPACE_ARCHIVED"),

@@ -1,3 +1,5 @@
+use crate::UserId;
+
 /// Workspace Module failure.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -19,6 +21,17 @@ pub enum Error {
     /// Email resolution cannot safely select one stable User.
     #[error("More than one eligible person matches this email. No access was granted.")]
     AmbiguousEmail,
+    /// A current Organization Member, enabled or disabled, already holds the
+    /// email. It names that User.
+    #[error("another person already has this email")]
+    EmailHeld(UserId),
+    /// The deployment does not let an Organization Owner create a Member from an email.
+    #[error("this deployment does not create people from an email")]
+    EmailAdmissionOff,
+    /// The deployment does not let an Organization Owner change an email:
+    /// the identity provider owns it.
+    #[error("this deployment does not change emails")]
+    EmailChangesOff,
     /// The Workspace is absent or concealed from this User.
     #[error("Workspace was not found")]
     WorkspaceNotFound,
@@ -109,6 +122,9 @@ impl Error {
             | Self::RequestAlreadyApplied
             | Self::MembershipAlreadyExists
             | Self::AmbiguousEmail
+            | Self::EmailHeld(_)
+            | Self::EmailAdmissionOff
+            | Self::EmailChangesOff
             | Self::WorkspaceAlreadyActive
             | Self::WorkspaceAlreadyArchived
             | Self::MembershipNotFound
@@ -166,6 +182,9 @@ impl Error {
             | Self::RequestAlreadyApplied
             | Self::MembershipAlreadyExists
             | Self::AmbiguousEmail
+            | Self::EmailHeld(_)
+            | Self::EmailAdmissionOff
+            | Self::EmailChangesOff
             | Self::WorkspaceNotFound
             | Self::PermissionDenied(_)
             | Self::WorkspaceArchived
