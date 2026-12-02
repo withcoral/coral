@@ -140,11 +140,8 @@ async function recordsProvider(
       await page.goto(created.url)
       await acceptTools(page)
       await signInAndShareAccount(page)
+      // The sign-in answers the account question, so it adds the provider.
       await page.getByRole('link', { name: 'Approve fixture access', exact: true }).click()
-      await page.waitForURL((url) => url.pathname === `/workspaces/${id}/providers/new`)
-      const add = page.getByRole('button', { name: 'Add provider', exact: true })
-      await add.waitFor()
-      await add.click()
       await waitForPublication(page)
     },
   )
@@ -226,7 +223,7 @@ test("A workspace owner's Program moves a provider to a shared account, and you 
           page.getByRole('radio', { name: 'Connect an account', exact: true }).isChecked(),
         )
         .toBe(true)
-      await connectSharedAccount(page, 'weather-token')
+      await connectSharedAccount(page, 'weather-token', 'Save and share the account')
       // A new account setting breaks access, so Save asks first.
       await saveConfirmedSettingsChange(page)
       const { account } = await api.accounts.getProviderAccount({

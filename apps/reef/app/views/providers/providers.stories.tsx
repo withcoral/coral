@@ -1036,6 +1036,31 @@ export const StepAccountTokenSaved: Story = {
   ),
   parameters: workspaceEntry,
 }
+/** A saved credential answered the question: the step adds the provider in place of it. */
+export const StepAccountAdding: Story = {
+  render: () => (
+    <StepperPage
+      {...stepperWorkspace}
+      setup={{
+        ...setupBearer,
+        authorized: true,
+        provisionalGrantId: '33333333-3333-4333-8333-333333333333',
+      }}
+      attempt={{
+        ...stepperWorkspace.attempt,
+        account: 'fixed',
+        returnFromConnect: true,
+        accountGrant: '33333333-3333-4333-8333-333333333333',
+      }}
+    />
+  ),
+  parameters: {
+    initialEntry:
+      '/workspaces/demo/providers/new?setup=setup-1&account=fixed&returnFromConnect=1&accountGrant=33333333-3333-4333-8333-333333333333',
+    // The add stays in flight, so the status stays on the page.
+    dialogPending: true,
+  },
+}
 export const StepAccountOAuthApplication: Story = {
   render: () => <StepperPage {...stepperWorkspace} setup={setupOpenApiOAuth} />,
   parameters: workspaceEntry,
@@ -1100,7 +1125,8 @@ export const StepAccountDifferentPersonal: Story = {
     const canvas = within(canvasElement)
     // Individual accounts can start with a new sign-in, without sharing it.
     await userEvent.click(canvas.getByRole('radio', { name: 'Connect now with another account' }))
-    await expect(canvas.getByRole('button', { name: 'Sign in again' })).toBeEnabled()
+    // That sign-in is the answer, so it adds the provider too.
+    await expect(canvas.getByRole('button', { name: 'Sign in and add provider' })).toBeEnabled()
   },
 }
 export const StepAccountPersonalOAuthPending: Story = {

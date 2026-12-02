@@ -117,10 +117,8 @@ test("A workspace owner's Program adds a provider with a shared account, and you
       await page.goto(link)
       // The stepper opens at the tools, with nothing left to configure.
       await acceptTools(page)
+      // The save answers the account question, so it adds the provider.
       await connectSharedAccount(page, 'weather-token')
-      const add = page.getByRole('button', { name: 'Add provider', exact: true })
-      await add.waitFor()
-      await add.click()
       await waitForPublication(page)
     })
     await step('Show the provider in the workspace', async () => {
@@ -186,11 +184,8 @@ test("A workspace owner's Program prepares a confidential OAuth application, and
     })
     await step('Sign in, and add the provider with the shared account', async () => {
       await signInAndShareAccount(page)
+      // The sign-in answers the account question, so it adds the provider.
       await page.getByRole('link', { name: 'Approve fixture access', exact: true }).click()
-      await page.waitForURL((url) => url.pathname === `/workspaces/${id}/providers/new`)
-      const add = page.getByRole('button', { name: 'Add provider', exact: true })
-      await add.waitFor()
-      await add.click()
       await waitForPublication(page)
       const [provider, ...others] = addedProviders(
         (await api.providers.listProviders({ parent: workspace.name })).providers,
@@ -291,9 +286,6 @@ test("Another owner finds nothing at an owner's sign-in link, and the owner who 
         await page.goto(link)
         await acceptTools(page)
         await connectSharedAccount(page, 'weather-token')
-        const add = page.getByRole('button', { name: 'Add provider', exact: true })
-        await add.waitFor()
-        await add.click()
         await waitForPublication(page)
         const providers = addedProviders(
           (await api.providers.listProviders({ parent: workspace })).providers,

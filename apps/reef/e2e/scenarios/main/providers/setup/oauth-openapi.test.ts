@@ -65,7 +65,7 @@ test('OpenAPI OAuth with one shared account: consent, resume, forged callbacks, 
       await page.getByRole('button', { name: /^Sign in with / }).click()
       await confirmation
         .getByRole('button', {
-          name: 'Sign in and share the account',
+          name: 'Sign in and add provider',
           exact: true,
         })
         .click()
