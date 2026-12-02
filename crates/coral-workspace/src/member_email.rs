@@ -96,6 +96,14 @@ impl<'a> FirstOwnerProfile<'a> {
     pub const fn name(&self) -> &'a str {
         self.name
     }
+
+    pub(crate) const fn email(&self) -> &'a str {
+        self.email.text
+    }
+
+    pub(crate) fn email_key(&self) -> &str {
+        &self.email.key
+    }
 }
 
 impl OrganizationModule {
@@ -200,14 +208,7 @@ impl OrganizationModule {
             trace_id,
         );
         repository::record_event(tx, &context, user, OrganizationLifecycleAction::Created).await?;
-        crate::profile::insert_owner_profile(
-            tx,
-            user,
-            profile.name,
-            profile.email.text,
-            profile.email.key.clone(),
-        )
-        .await?;
+        crate::profile::insert_owner_profile(tx, user, profile).await?;
         read_membership(tx, user).await
     }
 
