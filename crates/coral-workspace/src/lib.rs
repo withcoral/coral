@@ -109,7 +109,7 @@ mod agent_types;
 mod error;
 mod organization;
 pub use organization::{
-    EmailAdmission, EmailChanges, InviteMode, OrganizationLifecycleAction,
+    EmailAdmission, EmailChanges, FirstOwnerProfile, InviteMode, OrganizationLifecycleAction,
     OrganizationLifecycleEvent, OrganizationMembership, OrganizationModule, OwnerDesignationChange,
     UpstreamSyncState,
 };

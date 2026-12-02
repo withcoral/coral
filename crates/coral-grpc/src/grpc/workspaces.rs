@@ -214,6 +214,10 @@ pub(super) fn error(error: coral_workspace::Error) -> Status {
         E::WorkspaceArchived => (tonic::Code::FailedPrecondition, "WORKSPACE_ARCHIVED"),
         E::LastWorkspaceOwner => (tonic::Code::FailedPrecondition, "LAST_WORKSPACE_OWNER"),
         E::LastOrganizationOwner => (tonic::Code::FailedPrecondition, "LAST_ORGANIZATION_OWNER"),
+        E::OrganizationOwnerAlreadyExists => (
+            tonic::Code::AlreadyExists,
+            "ORGANIZATION_OWNER_ALREADY_EXISTS",
+        ),
         E::MemberTargetNotEnabled => (tonic::Code::FailedPrecondition, "MEMBER_TARGET_NOT_ENABLED"),
         // A defect in Coral, which no retry of the request corrects.
         E::AccessRemovalMismatch => (tonic::Code::Internal, "INTERNAL"),
