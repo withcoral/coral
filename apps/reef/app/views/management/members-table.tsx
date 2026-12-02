@@ -1,6 +1,7 @@
 import { useDeferredValue, useState, type ReactNode } from 'react'
 import { CatalogFilterMenu, CatalogToolbar, type CatalogFilterOptions } from '@/components/catalog'
 import { Table } from '@/wax/components'
+import { Icon } from '@/wax/components/icon'
 import { Pill } from '@/wax/components/pill'
 import { Person, personLabel } from './person'
 import type { PersonView } from './types'
@@ -9,9 +10,11 @@ import { filterQuery } from '@/wax/utils/filter-query'
 interface MemberRow {
   key: string
   profile: PersonView
-  role: string
+  role: 'Owner' | 'Member' | 'Unknown'
   /** False when the person's organization membership is disabled. */
   enabled: boolean
+  /** Explains why a disabled person cannot access the organization, when external. */
+  stateTitle?: string
   actions?: ReactNode
 }
 
@@ -98,10 +101,24 @@ export function MembersTable({
               </Table.Cell>
               <Table.Cell title={row.profile.email}>{row.profile.email}</Table.Cell>
               <Table.Cell>
-                <Pill color={row.role === 'Owner' ? 'blue' : 'gray'}>{row.role}</Pill>
+                <Pill color={row.role === 'Owner' ? 'blue' : 'gray'}>
+                  <Icon
+                    color="inherit"
+                    name={
+                      row.role === 'Owner'
+                        ? 'Crown'
+                        : row.role === 'Member'
+                          ? 'User'
+                          : 'CircleQuestionMark'
+                    }
+                    size="14"
+                  />
+                  {row.role}
+                </Pill>
               </Table.Cell>
               <Table.Cell>
-                <Pill color={row.enabled ? 'green' : 'gray'}>
+                <Pill color={row.enabled ? 'green' : 'gray'} title={row.stateTitle}>
+                  <Icon color="inherit" name={row.enabled ? 'CircleCheck' : 'Ban'} size="14" />
                   {row.enabled ? 'Enabled' : 'Disabled'}
                 </Pill>
               </Table.Cell>
