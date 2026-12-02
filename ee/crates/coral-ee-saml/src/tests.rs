@@ -22,6 +22,7 @@ use super::response::{self, parsing_options};
 use super::settings::Settings;
 
 pub(crate) mod keys;
+mod okta_fixtures;
 
 use keys::{P256, RSA_2048, RsaOfBits, TestKey, certificate_holding};
 
