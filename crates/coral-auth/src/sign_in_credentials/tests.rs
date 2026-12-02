@@ -205,16 +205,30 @@ async fn a_set_needs_a_current_organization_membership() {
     fixture.set(&fixture.member, RIGHT).await.unwrap();
 
     let stranger = UserId::parse("user:stranger").unwrap();
-    let refused = fixture.set(&stranger, RIGHT).await;
+    let refused = fixture.set(&stranger, RIGHT).await.unwrap_err();
+    assert_eq!(
+        refused.workspace_refusal(),
+        Some(coral_workspace::AuthorityRefusal::PermissionDenied)
+    );
+    assert!(refused.database_error().is_none());
+    let refused = refused.into_database_error().unwrap_err();
     assert!(
         matches!(
             refused,
-            Err(SignInCredentialError::Organization(
-                coral_workspace::Error::PermissionDenied(Denial::NoOrganizationMembership)
+            SignInCredentialError::Organization(coral_workspace::Error::PermissionDenied(
+                Denial::NoOrganizationMembership
             ))
         ),
         "{refused:?}"
     );
+    for plain in [
+        SignInCredentialError::CorruptData,
+        SignInCredentialError::Hashing,
+    ] {
+        assert!(plain.database_error().is_none());
+        assert!(plain.workspace_refusal().is_none());
+        plain.into_database_error().unwrap_err();
+    }
     fixture
         .assert_checks(&[
             (&fixture.member, RIGHT, Matches),

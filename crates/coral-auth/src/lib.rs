@@ -134,7 +134,7 @@ impl<'a> VerifiedLogin<'a> {
     /// Builds the persistence input for a verified sign-in that names its
     /// person by the value of a `NameId`. A new User of such a sign-in keeps no
     /// issuer and no Subject in `users`, so the release before this one cannot
-    /// find it. No sign-in that Coral ships calls this yet.
+    /// find it.
     #[must_use]
     pub const fn name_id(
         value: &'a str,
@@ -239,6 +239,22 @@ pub enum EmailMemberLookup {
     /// No eligible current Organization Member matched.
     NotFound,
     /// More than one eligible current Organization Member matched.
+    Ambiguous,
+}
+
+/// Result of resolving a current Organization Member without an upstream
+/// identifier by email for inbound directory synchronization.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UnboundEmailMember {
+    /// An unjoined email invitation holding neither an upstream identifier nor
+    /// a Sign-in Credential.
+    UnjoinedInvitation(UserId),
+    /// A Member holding a Sign-in Credential and no upstream identifier yet.
+    SignInCredential(UserId),
+    /// No current Organization Member without an upstream identifier matched.
+    NotFound,
+    /// More than one current Organization Member without an upstream identifier
+    /// matched.
     Ambiguous,
 }
 
@@ -479,8 +495,39 @@ impl UserDirectory {
         Ok(UpstreamLookup::Found(user_id))
     }
 
-    /// Finds the current unjoined Organization Member (holding no upstream
-    /// identifier) matching `email`.
+    /// Finds the current Organization Member matching `email` who holds no
+    /// upstream identity-provider identifier, distinguishing an unjoined
+    /// invitation from a Member holding a Sign-in Credential.
+    ///
+    /// # Errors
+    ///
+    /// Returns a persistence or corrupt-data error.
+    pub async fn find_member_without_upstream_identity_by_email_in_transaction(
+        tx: &mut Transaction<'_>,
+        email: &str,
+    ) -> Result<UnboundEmailMember, Error> {
+        let candidates = OrganizationModule::current_members_by_email_in_transaction(tx, email)
+            .await?
+            .into_iter()
+            .map(|(id, verified)| (id, verified, false))
+            .collect();
+        match select_unique_email_member(tx, candidates, EmailMatchPolicy::NoUpstreamIdentity)
+            .await?
+        {
+            EmailMemberLookup::Found(user_id) => {
+                if sign_in_credentials::exists(&mut *tx, &user_id).await? {
+                    Ok(UnboundEmailMember::SignInCredential(user_id))
+                } else {
+                    Ok(UnboundEmailMember::UnjoinedInvitation(user_id))
+                }
+            }
+            EmailMemberLookup::NotFound => Ok(UnboundEmailMember::NotFound),
+            EmailMemberLookup::Ambiguous => Ok(UnboundEmailMember::Ambiguous),
+        }
+    }
+
+    /// Finds the current unjoined Organization Member (holding neither an
+    /// upstream identifier nor a Sign-in Credential) matching `email`.
     ///
     /// # Errors
     ///
@@ -528,7 +575,6 @@ impl UserDirectory {
     }
 
     /// Whether `user_id` already holds an upstream identity-provider identifier.
-    /// An unjoined email-provisioned User returns `false`.
     ///
     /// # Errors
     ///
@@ -720,6 +766,7 @@ fn verified_login_email<'a>(login: &VerifiedLogin<'a>) -> Option<&'a str> {
 #[derive(Clone, Copy)]
 enum EmailMatchPolicy {
     UnjoinedOnly,
+    NoUpstreamIdentity,
     OwnerDesignation,
 }
 
@@ -730,17 +777,23 @@ async fn select_unique_email_member(
 ) -> Result<EmailMemberLookup, Error> {
     let mut matched = None;
     for (candidate, verified, removed) in candidates {
-        let joined = UserDirectory::has_upstream_identity_in_transaction(tx, &candidate).await?;
+        let has_upstream_identity =
+            UserDirectory::has_upstream_identity_in_transaction(tx, &candidate).await?;
         let eligible = match policy {
-            EmailMatchPolicy::UnjoinedOnly => !removed && !joined,
+            EmailMatchPolicy::UnjoinedOnly => {
+                !removed
+                    && !has_upstream_identity
+                    && !sign_in_credentials::exists(&mut *tx, &candidate).await?
+            }
+            EmailMatchPolicy::NoUpstreamIdentity => !removed && !has_upstream_identity,
             EmailMatchPolicy::OwnerDesignation => {
                 let trusted_email = verified == Some(true)
                     || user_identifiers::has_kind(&mut *tx, &candidate, UserIdentifierKind::NameId)
                         .await?;
                 if removed {
-                    joined && trusted_email
+                    has_upstream_identity && trusted_email
                 } else {
-                    !joined || trusted_email
+                    !has_upstream_identity || trusted_email
                 }
             }
         };
@@ -769,16 +822,12 @@ async fn bind_unjoined_user(
             "upstream identifier already belongs to another User".to_string(),
         ));
     }
-    if let Some(issuer) = oidc_issuer {
-        repository::bind_oidc_subject(
-            transaction,
-            user_id,
-            issuer,
-            identifier.value(),
-            display_name,
-        )
+    let oidc_subject = oidc_issuer.map(|issuer| repository::OidcSubjectColumns {
+        issuer,
+        subject: identifier.value(),
+    });
+    repository::bind_unjoined_user_columns(transaction, user_id, oidc_subject, display_name)
         .await?;
-    }
     Ok(())
 }
 
@@ -1247,13 +1296,178 @@ pub(crate) mod tests {
         }
     }
 
-    /// The issuer and the Subject that the User's `users` row keeps.
-    async fn columns(fixture: &TestDatabase, user_id: &UserId) -> (Option<String>, Option<String>) {
+    /// ADR 0045: a User who holds a Sign-in Credential never joins an
+    /// upstream login on email alone, under either Subject or `NameID`; a User
+    /// who holds neither an upstream identifier nor a Sign-in Credential joins
+    /// on email and records `display_name` for both kinds.
+    #[tokio::test]
+    async fn a_user_holding_a_sign_in_credential_is_not_claimed_by_email_without_password_proof() {
+        use crate::sign_in_credentials::{self, NewPassword, PasswordCheck};
+        use coral_workspace::{OrganizationRole, VerifiedUserProfile};
+
+        let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
+        let db = fixture.database();
+        let directory = UserDirectory::new(db.clone());
+        let password = "correct horse battery";
+        let hash = NewPassword::parse(password).unwrap().hash().await.unwrap();
+        let credentialed = create_email_member(
+            &fixture,
+            "owner@example.test",
+            OrganizationRole::Owner,
+            Some(&hash),
+        )
+        .await;
+        let unjoined_name_id = create_email_member(
+            &fixture,
+            "invited-nid@example.test",
+            OrganizationRole::Member,
+            None,
+        )
+        .await;
+
+        let verified =
+            |name, email| VerifiedUserProfile::new(Some(name), Some(email), Some(true), None);
+        let oidc_claimant = provisioned(
+            directory
+                .provision_login(
+                    login(ISSUER, "oidc-claimant", Some("OIDC"), 10)
+                        .with_profile(verified("OIDC", "OWNER@example.test")),
+                )
+                .await
+                .unwrap(),
+        );
+        let name_id_claimant = provisioned(
+            directory
+                .provision_login(
+                    name_id_login("nid-claimant", Some("NID"), 11)
+                        .with_profile(verified("NID", "owner@example.test")),
+                )
+                .await
+                .unwrap(),
+        );
+        assert_ne!(oidc_claimant, credentialed);
+        assert_ne!(name_id_claimant, credentialed);
+        assert_ne!(oidc_claimant, name_id_claimant);
+        assert_eq!(
+            sign_in_credentials::check(&db, &credentialed, password)
+                .await
+                .unwrap(),
+            PasswordCheck::Matches
+        );
+        assert_holders(
+            &fixture,
+            &[
+                (subject("oidc-claimant"), Some(&oidc_claimant)),
+                (name_id("nid-claimant"), Some(&name_id_claimant)),
+            ],
+        )
+        .await;
+
+        // An unjoined invitation with no Sign-in Credential still joins on
+        // email, and binding a NameID updates `users.display_name` even when
+        // the login timestamp precedes pre-provisioning.
+        let joined = provisioned(
+            directory
+                .provision_login(
+                    name_id_login("invited-nid-val", Some("Invited Display"), 50).with_profile(
+                        VerifiedUserProfile::new(
+                            Some("Invited"),
+                            Some("invited-nid@example.test"),
+                            None,
+                            None,
+                        ),
+                    ),
+                )
+                .await
+                .unwrap(),
+        );
+        assert_eq!(joined, unjoined_name_id);
+        assert_eq!(
+            user_row(&fixture, &unjoined_name_id).await,
+            (None, None, Some("Invited Display".to_owned()))
+        );
+
+        // Even if a credentialed Member shares an email with an unjoined
+        // invitation, `find_unjoined_member_by_email_in_transaction` finds the
+        // sole unjoined invitation rather than reporting `Ambiguous`.
+        let sole_unjoined = create_email_member(
+            &fixture,
+            "owner@example.test",
+            OrganizationRole::Member,
+            None,
+        )
+        .await;
+        let mut tx = db.begin().await.unwrap();
+        assert_eq!(
+            UserDirectory::find_unjoined_member_by_email_in_transaction(
+                &mut tx,
+                "owner@example.test"
+            )
+            .await
+            .unwrap(),
+            super::EmailMemberLookup::Found(sole_unjoined)
+        );
+    }
+
+    async fn create_email_member(
+        fixture: &TestDatabase,
+        email: &str,
+        role: coral_workspace::OrganizationRole,
+        hash: Option<&crate::sign_in_credentials::PasswordHash>,
+    ) -> UserId {
+        use coral_workspace::{
+            AuthenticatedUser, ChangeContext, OrganizationModule, TraceId, VerifiedUserProfile,
+        };
+        let at = coral_db::UnixNanos::new(100);
+        let db = fixture.database();
+        let mut tx = db.begin().await.unwrap();
+        OrganizationModule::hold_profile_updates_in_transaction(&mut tx)
+            .await
+            .unwrap();
+        let user_id = UserDirectory::create_preprovisioned_user_in_transaction(&mut tx, None, at)
+            .await
+            .unwrap();
+        OrganizationModule::provision_login_in_transaction(
+            &mut tx,
+            &ChangeContext::new(
+                AuthenticatedUser::organization_member(user_id.clone(), role),
+                at,
+                TraceId::current_or_new(),
+            ),
+        )
+        .await
+        .unwrap();
+        OrganizationModule::refresh_profile_in_transaction(
+            &mut tx,
+            &user_id,
+            VerifiedUserProfile::new(None, Some(email), None, None),
+            at,
+        )
+        .await
+        .unwrap();
+        if let Some(hash) = hash {
+            crate::sign_in_credentials::set_in_transaction(&mut tx, &user_id, hash, at)
+                .await
+                .unwrap();
+        }
+        tx.commit().await.unwrap();
+        user_id
+    }
+
+    /// The issuer, Subject, and `display_name` that the User's `users` row keeps.
+    async fn user_row(
+        fixture: &TestDatabase,
+        user_id: &UserId,
+    ) -> (Option<String>, Option<String>, Option<String>) {
         fixture
             .database()
             .fetch_optional(
                 Query::select()
-                    .columns([Alias::new("issuer"), Alias::new("subject")])
+                    .columns([
+                        Alias::new("issuer"),
+                        Alias::new("subject"),
+                        Alias::new("display_name"),
+                    ])
                     .from(Alias::new("users"))
                     .and_where(Expr::col(Alias::new("user_id")).eq(user_id.as_str()))
                     .to_owned(),
@@ -1261,6 +1475,11 @@ pub(crate) mod tests {
             .await
             .unwrap()
             .expect("the User has a users row")
+    }
+
+    async fn columns(fixture: &TestDatabase, user_id: &UserId) -> (Option<String>, Option<String>) {
+        let (issuer, subject, _) = user_row(fixture, user_id).await;
+        (issuer, subject)
     }
 
     const fn name_id_login<'a>(

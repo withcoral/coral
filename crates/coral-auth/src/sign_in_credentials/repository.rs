@@ -127,6 +127,24 @@ pub(super) async fn find_credential(
     }))
 }
 
+/// Whether `user` holds a Sign-in Credential.
+pub(super) async fn exists(
+    executor: impl QueryExecutor,
+    user: &UserId,
+) -> Result<bool, coral_db::Error> {
+    let row: Option<(i64,)> = executor
+        .fetch_optional(
+            Query::select()
+                .expr(Expr::val(1_i64))
+                .from(SignInCredentials::Table)
+                .and_where(Expr::col(SignInCredentials::UserId).eq(user.as_str()))
+                .limit(1)
+                .to_owned(),
+        )
+        .await?;
+    Ok(row.is_some())
+}
+
 /// Updates the failed sign-in attempt counter and timestamp for `user`.
 pub(super) async fn set_failures(
     tx: &mut Transaction<'_>,

@@ -179,6 +179,86 @@ impl LifecycleFixture {
             issued.refresh_token.unwrap().expose().to_owned(),
         )
     }
+
+    async fn create_builtin_member(&self, email: &str, password: &str) -> AuthenticatedUser {
+        use coral_auth::sign_in_credentials::{self, NewPassword};
+        let hash = NewPassword::parse(password).unwrap().hash().await.unwrap();
+        let at = UnixNanos::new(20);
+        let database = self.db.database();
+        let mut tx = database.begin().await.unwrap();
+        OrganizationModule::hold_profile_updates_in_transaction(&mut tx)
+            .await
+            .unwrap();
+        let user_id = UserDirectory::create_preprovisioned_user_in_transaction(
+            &mut tx,
+            Some("Built-in Member"),
+            at,
+        )
+        .await
+        .unwrap();
+        let user =
+            AuthenticatedUser::organization_member(user_id.clone(), OrganizationRole::Member);
+        OrganizationModule::provision_login_in_transaction(
+            &mut tx,
+            &coral_workspace::ChangeContext::new(user.clone(), at, trace('e')),
+        )
+        .await
+        .unwrap();
+        OrganizationModule::refresh_profile_in_transaction(
+            &mut tx,
+            &user_id,
+            VerifiedUserProfile::new(Some("Built-in Member"), Some(email), None, None),
+            at,
+        )
+        .await
+        .unwrap();
+        sign_in_credentials::set_in_transaction(&mut tx, &user_id, &hash, at)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        self.workspaces
+            .set_membership(
+                &change(&self.owner),
+                &self.workspace,
+                &user,
+                WorkspaceRole::Member,
+            )
+            .await
+            .unwrap();
+        user
+    }
+
+    async fn save_private_tool(
+        &self,
+        author: &AuthenticatedPrincipal,
+        name: &str,
+    ) -> (
+        PrivateToolModule,
+        PrivateToolPath,
+        coral_tools::PrivateToolId,
+    ) {
+        let private_tools = PrivateToolModule::new(
+            self.db.database(),
+            self.workspaces.clone(),
+            coral_tools::IsolateLimits::default(),
+            coral_test_support::TEST_COMPILATION_TIMEOUT,
+        )
+        .unwrap();
+        let path = PrivateToolPath::parse(name).unwrap();
+        let saved = private_tools
+            .save(
+                &PrivateToolChangeContext::new(author.clone(), UnixNanos::new(50), trace('2')),
+                &self.workspace,
+                PrivateToolSave::new(
+                    path.clone(),
+                    AuthoredToolDescription::parse("Preserved across upstream lifecycle").unwrap(),
+                    AuthoredToolSource::parse("export default () => 'still here';").unwrap(),
+                ),
+            )
+            .await
+            .unwrap();
+        (private_tools, path, saved.id().clone())
+    }
 }
 
 // Catches: upstream suspension leaving access tokens valid, leaving Reef Web
@@ -203,27 +283,8 @@ async fn suspending_a_joined_user_revokes_sessions_and_grants_rejects_tokens_and
         &f.workspace,
     )
     .await;
-    let private_tools = PrivateToolModule::new(
-        database.clone(),
-        f.workspaces.clone(),
-        coral_tools::IsolateLimits::default(),
-        coral_test_support::TEST_COMPILATION_TIMEOUT,
-    )
-    .unwrap();
-    let tool_path = PrivateToolPath::parse("kept").unwrap();
     let author = AuthenticatedPrincipal::user(f.member.clone());
-    let saved_tool = private_tools
-        .save(
-            &PrivateToolChangeContext::new(author.clone(), UnixNanos::new(50), trace('2')),
-            &f.workspace,
-            PrivateToolSave::new(
-                tool_path.clone(),
-                AuthoredToolDescription::parse("Preserved across upstream suspension").unwrap(),
-                AuthoredToolSource::parse("export default () => 'still here';").unwrap(),
-            ),
-        )
-        .await
-        .unwrap();
+    let (private_tools, tool_path, saved_tool_id) = f.save_private_tool(&author, "kept").await;
 
     // Issue Reef + Workspace MCP tokens, Refresh Grants, and a Reef Web Session.
     let (reef_jwt, reef_rt) = f.issue_tokens(f.member.user_id(), AccessTarget::Reef).await;
@@ -505,7 +566,7 @@ async fn suspending_a_joined_user_revokes_sessions_and_grants_rejects_tokens_and
             .await
             .unwrap()
             .id(),
-        saved_tool.id()
+        &saved_tool_id
     );
     assert!(
         f.workspaces
@@ -1064,5 +1125,116 @@ async fn owner_recovery_and_unjoined_invitation_sync_cover_email_and_identity_fl
     assert_eq!(
         rejoined_actor.organization_role(),
         Some(OrganizationRole::Owner)
+    );
+}
+
+// Catches: `sync_member(removed: true)` either hard-deleting a Built-in
+// Sign-in User (`sign_in_credentials`) as `UnjoinedInvitation` or skipping
+// them as `NotFound` instead of setting `upstream_disabled = true` and
+// retiring Refresh Grants while preserving their work and Sign-in Credential.
+#[tokio::test]
+async fn built_in_sign_in_credential_member_is_suspended_not_removed_on_upstream_removal() {
+    use coral_auth::sign_in_credentials::{self, PasswordCheck};
+
+    let f = LifecycleFixture::new().await;
+    let database = f.db.database();
+    let password = "correct horse battery";
+    let builtin = f
+        .create_builtin_member("builtin@example.test", password)
+        .await;
+    let builtin_id = builtin.user_id().clone();
+
+    let author = AuthenticatedPrincipal::user(builtin);
+    let (private_tools, tool_path, saved_tool_id) =
+        f.save_private_tool(&author, "builtin_kept").await;
+
+    let (reef_jwt, reef_rt) = f.issue_tokens(&builtin_id, AccessTarget::Reef).await;
+    f.authentication
+        .authenticate_user(Some(&reef_jwt), PrivateAudience::Reef.as_str())
+        .await
+        .unwrap();
+
+    // Upstream removal (`removed: true`) must suspend (`upstream_disabled = true`),
+    // never hard-delete as `UnjoinedInvitation`.
+    let outcome = f
+        .workflow
+        .sync_member(
+            SyncMember {
+                target: LifecycleTarget {
+                    identity: Some(UpstreamIdentity::NameId("unjoined-saml-id")),
+                    email: Some("BUILTIN@example.test"),
+                },
+                upstream_disabled: true,
+                removed: true,
+            },
+            UnixNanos::new(NOW + 40),
+            trace('f'),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        outcome,
+        MemberSyncOutcome::Updated {
+            user_id: builtin_id.clone(),
+            enabled: false,
+        }
+    );
+    assert_eq!(
+        f.authentication
+            .authenticate_user(Some(&reef_jwt), PrivateAudience::Reef.as_str())
+            .await
+            .unwrap_err(),
+        AuthenticationError::Unauthenticated
+    );
+    assert_eq!(
+        f.tokens
+            .refresh(
+                &reef_rt,
+                RefreshRequest {
+                    client: &f.client,
+                    resource: None,
+                    audience: None,
+                },
+                f.clock.now(),
+            )
+            .await
+            .err(),
+        Some(TokenRefusal::InvalidGrant)
+    );
+    assert_eq!(
+        sign_in_credentials::check(&database, &builtin_id, password)
+            .await
+            .unwrap(),
+        PasswordCheck::Matches,
+        "upstream suspension must preserve the User's Sign-in Credential"
+    );
+
+    // Designating the Built-in Member as Owner by email lifts `upstream_disabled`
+    // on the same User ID and reveals all preserved work intact.
+    let recovered = f
+        .workflow
+        .designate_owner(
+            DesignateOwner {
+                target: LifecycleTarget {
+                    identity: None,
+                    email: Some("builtin@example.test"),
+                },
+                name: None,
+            },
+            UnixNanos::new(NOW + 41),
+            trace('f'),
+        )
+        .await
+        .unwrap();
+    assert_eq!(recovered.user_id, builtin_id);
+    assert_eq!(recovered.change, OwnerDesignationChange::Updated);
+    assert!(recovered.enabled);
+    assert_eq!(
+        private_tools
+            .get(&author, &f.workspace, &tool_path)
+            .await
+            .unwrap()
+            .id(),
+        &saved_tool_id
     );
 }
