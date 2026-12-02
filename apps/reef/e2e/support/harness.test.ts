@@ -18,6 +18,11 @@ import { listen, validateFixtureTLS } from './provider-fixtures.ts'
 import { detectFfmpeg } from './ffmpeg.ts'
 import { resultsServer } from './results-server.ts'
 import { startIdentityProvider } from './oidc-fixture.ts'
+import {
+  buildSignedSamlResponse,
+  parseAuthnRequest,
+  startSamlIdentityProvider,
+} from './saml-fixture.ts'
 import { reservedPortTaken, startStack } from './stack.ts'
 
 test('Reel defaults to main and reserves database selection for that suite', () => {
@@ -699,4 +704,98 @@ const wait = setInterval(() => {
       assert.match(retries[0], new RegExp(`reserved port ${port}\\b`))
       assert.match(await readFile(join(dir, 'coral.log'), 'utf8'), /--- Reel: stack attempt 2 ---/)
     })
+})
+
+test('the stub SAML identity provider parses AuthnRequests and serves signed HTTPS responses', async (scenario) => {
+  const { deflateRawSync } = await import('node:zlib')
+  const { Agent, get: httpsGet } = await import('node:https')
+  const { createHash, generateKeyPairSync, verify, X509Certificate } = await import('node:crypto')
+
+  const authnXml =
+    '<samlp:AuthnRequest xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" ' +
+    'ID="_sign_in_token_123" Version="2.0" IssueInstant="2026-11-25T10:00:00Z" ' +
+    'AssertionConsumerServiceURL="http://127.0.0.1:4100/auth/saml/acs">' +
+    '<saml:Issuer xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion">' +
+    'http://127.0.0.1:4100/auth/saml/metadata</saml:Issuer></samlp:AuthnRequest>'
+  const encodedParam = deflateRawSync(Buffer.from(authnXml, 'utf8')).toString('base64')
+  assert.deepEqual(parseAuthnRequest(encodedParam), {
+    id: '_sign_in_token_123',
+    acsURL: 'http://127.0.0.1:4100/auth/saml/acs',
+    issuer: 'http://127.0.0.1:4100/auth/saml/metadata',
+  })
+
+  const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
+  const xml = buildSignedSamlResponse({
+    idpEntityId: 'https://saml-fixture.example.test/idp',
+    acsURL: 'http://127.0.0.1:4100/auth/saml/acs',
+    coralEntityId: 'http://127.0.0.1:4100/auth/saml/metadata',
+    signingKey: privateKey,
+    user: { nameId: '00u1ada', name: 'Ada Lovelace', email: 'ada@example.test' },
+    inResponseTo: '_sign_in_token_123',
+    now: new Date('2026-11-25T10:00:00Z'),
+  })
+  const signedInfos = [...xml.matchAll(/<ds:SignedInfo>([\s\S]*?)<\/ds:SignedInfo>/g)]
+  const sigValues = [...xml.matchAll(/<ds:SignatureValue>([^<]+)<\/ds:SignatureValue>/g)]
+  assert.equal(signedInfos.length, 2)
+  assert.equal(sigValues.length, 2)
+  for (let i = 0; i < 2; i++) {
+    const canonicalSignedInfo = `<ds:SignedInfo xmlns:ds="http://www.w3.org/2000/09/xmldsig#">${signedInfos[i][1]}</ds:SignedInfo>`
+    assert.ok(
+      verify(
+        'RSA-SHA256',
+        Buffer.from(canonicalSignedInfo, 'utf8'),
+        publicKey,
+        Buffer.from(sigValues[i][1], 'base64'),
+      ),
+    )
+  }
+
+  const idp = await startSamlIdentityProvider({
+    coralOrigin: 'http://127.0.0.1:4100',
+  })
+  scenario.after(() => idp.close())
+  assert.match(idp.signInURL, /^https:\/\/127\.0\.0\.1:\d+\/sso\/saml$/)
+  assert.ok(idp.spkiPinBase64)
+  idp.stageUser({
+    nameId: '00u1ada',
+    name: 'Ada "Countess" Lovelace',
+    email: 'ada@example.test',
+  })
+
+  let pinChecked = false
+  const agent = new Agent({
+    ca: idp.tlsCertificatePem,
+    checkServerIdentity: (_host, cert) => {
+      const spki = new X509Certificate(cert.raw).publicKey.export({ type: 'spki', format: 'der' })
+      assert.equal(createHash('sha256').update(spki).digest('base64'), idp.spkiPinBase64)
+      pinChecked = true
+      return undefined
+    },
+  })
+  const fetchHtml = (url: string) =>
+    new Promise<string>((resolve, reject) => {
+      httpsGet(url, { agent }, (res) => {
+        let body = ''
+        res.setEncoding('utf8')
+        res.on('data', (chunk) => (body += chunk))
+        res.on('end', () => resolve(body))
+      }).on('error', reject)
+    })
+
+  const ssoHtml = await fetchHtml(
+    `${idp.signInURL}?SAMLRequest=${encodeURIComponent(encodedParam)}`,
+  )
+  assert.equal(pinChecked, true)
+  assert.equal(idp.requests.length, 1)
+  const samlB64 = /name="SAMLResponse" value="([^"]+)"/.exec(ssoHtml)?.[1]
+  assert.ok(samlB64)
+  const decodedSso = Buffer.from(samlB64, 'base64').toString('utf8')
+  assert.match(decodedSso, /InResponseTo="_sign_in_token_123"/)
+  assert.match(decodedSso, /<saml:AttributeValue>Ada "Countess" Lovelace<\/saml:AttributeValue>/)
+
+  const tileHtml = await fetchHtml(idp.tileURL)
+  const tileB64 = /name="SAMLResponse" value="([^"]+)"/.exec(tileHtml)?.[1]
+  assert.ok(tileB64)
+  const decodedTile = Buffer.from(tileB64, 'base64').toString('utf8')
+  assert.doesNotMatch(decodedTile, /InResponseTo=/)
 })
