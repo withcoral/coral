@@ -56,36 +56,77 @@ pub(super) enum TokenRejection {
 }
 
 impl TokenRejection {
-    /// The rejection of an ID token as a stable kind, for an event's
-    /// `error.type`.
-    pub(super) const fn id_token_code(self) -> &'static str {
+    /// The rejection of an ID token as a stable [`coral_sign_in::RefusalCode`].
+    pub(super) const fn id_token_code(self) -> coral_sign_in::RefusalCode {
         self.codes().0
     }
 
-    /// The rejection of an access token as a stable kind, for an event's
-    /// `error.type`.
-    pub(super) const fn access_token_code(self) -> &'static str {
+    /// The rejection of an access token as a stable [`coral_sign_in::RefusalCode`].
+    pub(super) const fn access_token_code(self) -> coral_sign_in::RefusalCode {
         self.codes().1
     }
 
     /// The code of this rejection for an ID token, then for an access token.
     /// Each is written out whole, so a code read in a log is found here.
-    const fn codes(self) -> (&'static str, &'static str) {
+    const fn codes(self) -> (coral_sign_in::RefusalCode, coral_sign_in::RefusalCode) {
+        use coral_sign_in::refusal_code;
         match self {
-            Self::Missing => ("id_token_missing", "access_token_missing"),
-            Self::Malformed => ("id_token_malformed", "access_token_malformed"),
-            Self::Algorithm => ("id_token_algorithm", "access_token_algorithm"),
-            Self::CriticalHeader => ("id_token_critical_header", "access_token_critical_header"),
-            Self::KeyNotFound => ("id_token_key_not_found", "access_token_key_not_found"),
-            Self::KeyAmbiguous => ("id_token_key_ambiguous", "access_token_key_ambiguous"),
-            Self::Signature => ("id_token_signature", "access_token_signature"),
-            Self::Issuer => ("id_token_issuer", "access_token_issuer"),
-            Self::Audience => ("id_token_audience", "access_token_audience"),
-            Self::Times => ("id_token_times", "access_token_times"),
-            Self::Nonce => ("id_token_nonce", "access_token_nonce"),
-            Self::Subject => ("id_token_subject", "access_token_subject"),
-            Self::RequiredClaim => ("id_token_required_claim", "access_token_required_claim"),
-            Self::DisplayName => ("id_token_display_name", "access_token_display_name"),
+            Self::Missing => (
+                refusal_code!("id_token_missing"),
+                refusal_code!("access_token_missing"),
+            ),
+            Self::Malformed => (
+                refusal_code!("id_token_malformed"),
+                refusal_code!("access_token_malformed"),
+            ),
+            Self::Algorithm => (
+                refusal_code!("id_token_algorithm"),
+                refusal_code!("access_token_algorithm"),
+            ),
+            Self::CriticalHeader => (
+                refusal_code!("id_token_critical_header"),
+                refusal_code!("access_token_critical_header"),
+            ),
+            Self::KeyNotFound => (
+                refusal_code!("id_token_key_not_found"),
+                refusal_code!("access_token_key_not_found"),
+            ),
+            Self::KeyAmbiguous => (
+                refusal_code!("id_token_key_ambiguous"),
+                refusal_code!("access_token_key_ambiguous"),
+            ),
+            Self::Signature => (
+                refusal_code!("id_token_signature"),
+                refusal_code!("access_token_signature"),
+            ),
+            Self::Issuer => (
+                refusal_code!("id_token_issuer"),
+                refusal_code!("access_token_issuer"),
+            ),
+            Self::Audience => (
+                refusal_code!("id_token_audience"),
+                refusal_code!("access_token_audience"),
+            ),
+            Self::Times => (
+                refusal_code!("id_token_times"),
+                refusal_code!("access_token_times"),
+            ),
+            Self::Nonce => (
+                refusal_code!("id_token_nonce"),
+                refusal_code!("access_token_nonce"),
+            ),
+            Self::Subject => (
+                refusal_code!("id_token_subject"),
+                refusal_code!("access_token_subject"),
+            ),
+            Self::RequiredClaim => (
+                refusal_code!("id_token_required_claim"),
+                refusal_code!("access_token_required_claim"),
+            ),
+            Self::DisplayName => (
+                refusal_code!("id_token_display_name"),
+                refusal_code!("access_token_display_name"),
+            ),
         }
     }
 }
@@ -718,8 +759,8 @@ pub(in crate::auth) mod tests {
         ];
         let mut codes = std::collections::BTreeSet::new();
         for rejection in rejections {
-            let id_token = rejection.id_token_code();
-            let access_token = rejection.access_token_code();
+            let id_token = rejection.id_token_code().as_str();
+            let access_token = rejection.access_token_code().as_str();
             let reason = id_token.strip_prefix("id_token_").expect("ID token code");
             assert_eq!(access_token.strip_prefix("access_token_"), Some(reason));
             assert!(

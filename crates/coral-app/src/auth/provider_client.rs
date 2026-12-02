@@ -147,21 +147,29 @@ pub(super) enum OidcProviderClientError {
 }
 
 impl OidcProviderClientError {
+    /// The error's compile-time-validated [`coral_sign_in::RefusalCode`].
+    pub(super) const fn refusal_code(&self) -> coral_sign_in::RefusalCode {
+        use coral_sign_in::refusal_code;
+        match self {
+            Self::ClientInitialization { .. } => refusal_code!("client_initialization"),
+            Self::Discovery { .. } => refusal_code!("discovery"),
+            Self::IssuerMismatch { .. } => refusal_code!("issuer_mismatch"),
+            Self::InvalidEndpoint { .. } => refusal_code!("invalid_endpoint"),
+            Self::UnsupportedTokenEndpointAuth { .. } => {
+                refusal_code!("unsupported_token_endpoint_auth")
+            }
+            Self::TokenExchange { .. } => refusal_code!("token_exchange"),
+            Self::Jwks { .. } => refusal_code!("jwks"),
+            Self::IdTokenValidation(rejection) => rejection.id_token_code(),
+            Self::AccessTokenAdmission(rejection) => rejection.access_token_code(),
+        }
+    }
+
     /// The error's stable kind, for an event's `error.type`: a bounded
     /// code that never carries the error's text. A refused token's code
     /// names the check that refused it.
     pub(super) const fn code(&self) -> &'static str {
-        match self {
-            Self::ClientInitialization { .. } => "client_initialization",
-            Self::Discovery { .. } => "discovery",
-            Self::IssuerMismatch { .. } => "issuer_mismatch",
-            Self::InvalidEndpoint { .. } => "invalid_endpoint",
-            Self::UnsupportedTokenEndpointAuth { .. } => "unsupported_token_endpoint_auth",
-            Self::TokenExchange { .. } => "token_exchange",
-            Self::Jwks { .. } => "jwks",
-            Self::IdTokenValidation(rejection) => rejection.id_token_code(),
-            Self::AccessTokenAdmission(rejection) => rejection.access_token_code(),
-        }
+        self.refusal_code().as_str()
     }
 }
 

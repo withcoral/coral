@@ -626,63 +626,119 @@ impl RefusalError {
     }
 }
 
+/// The code of a [`Refusal`]: at most 64 lowercase letters, digits or `_`,
+/// starting with a letter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RefusalCode(&'static str);
+
+impl RefusalCode {
+    /// The code `code`.
+    ///
+    /// # Errors
+    /// Returns [`InvalidCode`] unless `code` has the form of a refusal's
+    /// code ([`Self::is_code`]).
+    pub const fn new(code: &'static str) -> Result<Self, InvalidCode> {
+        if Self::is_code(code) {
+            Ok(Self(code))
+        } else {
+            Err(InvalidCode)
+        }
+    }
+
+    /// Whether `value` has the form of a refusal's code: at most 64
+    /// lowercase letters, digits or `_`, starting with a letter.
+    #[must_use]
+    pub const fn is_code(value: &str) -> bool {
+        is_token(value, 64, false)
+    }
+
+    /// The code as logs and `<code> <time>` descriptions write it.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        self.0
+    }
+}
+
+/// A refusal's code that does not have the form of one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "a refusal's code must be at most 64 lowercase letters, digits or `_`, starting with a letter"
+)]
+pub struct InvalidCode;
+
+/// Evaluates [`RefusalCode::new`] at compile time.
+#[macro_export]
+macro_rules! refusal_code {
+    ($code:literal) => {
+        const {
+            match $crate::RefusalCode::new($code) {
+                ::core::result::Result::Ok(code) => code,
+                ::core::result::Result::Err(_) => {
+                    panic!("refusal code must be at most 64 lowercase letters, digits or `_`, starting with a letter")
+                }
+            }
+        }
+    };
+}
+
 /// Why a mode ends a sign-in: the OAuth error and the description that the
-/// client receives, and a code.
+/// client receives, and a [`RefusalCode`].
 ///
 /// A refusal that [`Self::new`] makes is described in the form
 /// `<code> <time>`, which Reef shows, and core logs its code. The others
 /// send a fixed text, and their code is for the mode's own log, written
-/// where the mode knows what failed. Each code is text that the mode's code
-/// fixes, never a request's or a setting's.
+/// where the mode knows what failed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Refusal {
     error: RefusalError,
-    code: &'static str,
+    code: RefusalCode,
     description: Description,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Description {
-    /// `<code> <time>`, sent only when the code has the form of one.
     Form(String),
     Fixed(&'static str),
 }
 
 impl Refusal {
-    /// `access_denied`, described as `<code> <time>` at `now`. The code must
-    /// be at most 64 lowercase letters, digits or `_`, starting with a
-    /// letter: for any other, core sends [`DENIED`] and none of the code.
+    /// `access_denied`, described as `<code> <time>` at `now`, whose code
+    /// core logs.
     #[must_use]
-    pub fn new(code: &'static str, now: UnixNanos) -> Self {
+    pub fn new(code: RefusalCode, now: UnixNanos) -> Self {
         let time = chrono::DateTime::from_timestamp_nanos(now.get());
         Self {
             error: RefusalError::AccessDenied,
             code,
-            description: Description::Form(format!("{code} {}", time.format(TIME_FORMAT))),
+            description: Description::Form(format!(
+                "{} {}",
+                code.as_str(),
+                time.format(TIME_FORMAT)
+            )),
         }
     }
 
     /// `access_denied` with [`DENIED`]: the person or their provider
     /// refused.
     #[must_use]
-    pub const fn denied(code: &'static str) -> Self {
+    pub const fn denied(code: RefusalCode) -> Self {
         Self::fixed(RefusalError::AccessDenied, code, DENIED)
     }
 
     /// `server_error` with "authorization failed": the sign-in failed on
     /// Coral's side or the provider's.
     #[must_use]
-    pub const fn failed(code: &'static str) -> Self {
+    pub const fn failed(code: RefusalCode) -> Self {
         Self::fixed(RefusalError::ServerError, code, FAILED)
     }
 
     /// `invalid_request` with `text`.
     #[must_use]
-    pub const fn invalid(code: &'static str, text: &'static str) -> Self {
+    pub const fn invalid(code: RefusalCode, text: &'static str) -> Self {
         Self::fixed(RefusalError::InvalidRequest, code, text)
     }
 
-    const fn fixed(error: RefusalError, code: &'static str, text: &'static str) -> Self {
+    const fn fixed(error: RefusalError, code: RefusalCode, text: &'static str) -> Self {
         Self {
             error,
             code,
@@ -696,36 +752,28 @@ impl Refusal {
         self.error
     }
 
-    /// The description in the form `<code> <time>`, when [`Self::new`] made
-    /// the refusal and its code has the form of one.
-    #[must_use]
-    pub fn checked(&self) -> Option<&str> {
-        match &self.description {
-            Description::Form(description) => is_code(self.code).then_some(description.as_str()),
-            Description::Fixed(_) => None,
-        }
-    }
-
-    /// The description to send: the checked form, [`DENIED`] in its place
-    /// when the form is wrong, or the fixed text.
+    /// The description to send: `<code> <time>` for [`Self::new`], or the
+    /// fixed text.
     #[must_use]
     pub fn description(&self) -> &str {
         match &self.description {
-            Description::Form(_) => self.checked().unwrap_or(DENIED),
+            Description::Form(description) => description,
             Description::Fixed(text) => text,
         }
     }
 
-    /// The code, when it has the form of one.
+    /// Whether [`Self::description`] carries `<code> <time>`, as
+    /// [`Self::new`] writes, rather than fixed text.
     #[must_use]
-    pub fn code(&self) -> Option<&'static str> {
-        is_code(self.code).then_some(self.code)
+    pub const fn names_code(&self) -> bool {
+        matches!(self.description, Description::Form(_))
     }
-}
 
-/// At most 64 lowercase letters, digits or `_`, starting with a letter.
-const fn is_code(value: &str) -> bool {
-    is_token(value, 64, false)
+    /// The refusal's code.
+    #[must_use]
+    pub const fn code(&self) -> RefusalCode {
+        self.code
+    }
 }
 
 /// The person a mode proved.

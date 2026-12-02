@@ -31,17 +31,17 @@ const UNUSABLE_KEY: &str =
 
 impl Certificate {
     /// The certificate in `pem`: one PEM block that holds one certificate
-    /// and nothing after it, whose key [`PublicKey::read`] accepts. The
-    /// decoder skips text before the block, as RFC 7468 allows, and refuses
-    /// a second block.
+    /// and nothing after it (ignoring surrounding whitespace), whose key
+    /// [`PublicKey::read`] accepts. The decoder skips text before the block,
+    /// as RFC 7468 allows, and refuses a second block.
     ///
     /// # Errors
     /// Why the certificate is refused.
     pub(crate) fn parse(pem: &str) -> Result<Self, &'static str> {
         // The label is not checked: a block that holds no certificate, such
         // as a key, fails `from_der`.
-        let (_label, der) =
-            x509_cert::der::pem::decode_vec(pem.as_bytes()).map_err(|_error| NOT_A_CERTIFICATE)?;
+        let (_label, der) = x509_cert::der::pem::decode_vec(pem.trim().as_bytes())
+            .map_err(|_error| NOT_A_CERTIFICATE)?;
         // Unlike `from_pem`, `from_der` refuses bytes after the certificate.
         let certificate =
             x509_cert::Certificate::from_der(&der).map_err(|_error| NOT_A_CERTIFICATE)?;

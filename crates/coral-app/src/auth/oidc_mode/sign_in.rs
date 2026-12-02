@@ -10,8 +10,16 @@ use std::sync::Arc;
 
 use coral_db::{Clock, UnixNanos};
 use coral_sign_in::{
-    ModeRequest, ModeUrl, Named, PersonIdentifier, ProvenPerson, Refusal, SignInMode, SignInValue,
+    ModeRequest, ModeUrl, Named, PersonIdentifier, ProvenPerson, Refusal, RefusalCode, SignInMode,
+    SignInValue, refusal_code,
 };
+
+const CALLBACK_STATE_REQUIRED: RefusalCode = refusal_code!("callback_state_required");
+const CALLBACK_STATE_INVALID: RefusalCode = refusal_code!("callback_state_invalid");
+const PROVIDER_DENIED: RefusalCode = refusal_code!("provider_denied");
+const PROVIDER_ERROR: RefusalCode = refusal_code!("provider_error");
+const CALLBACK_RESPONSE_INVALID: RefusalCode = refusal_code!("callback_response_invalid");
+const CALLBACK_MALFORMED: RefusalCode = refusal_code!("callback_malformed");
 use coral_telemetry::safe;
 use url::Url;
 
@@ -54,7 +62,7 @@ impl SignInMode for OidcMode {
         self.client
             .authorization_request(&self.provider, &self.keys, sign_in.as_str())
             .await
-            .map_err(|error| Refusal::failed(error.code()))
+            .map_err(|error| Refusal::failed(error.refusal_code()))
     }
 
     fn names(&self, request: &ModeRequest<'_>, _now: UnixNanos) -> Named {
@@ -64,7 +72,7 @@ impl SignInMode for OidcMode {
         match query.state.filter(|state| !state.is_empty()) {
             Some(state) => Named::SignIn(SignInValue::new(state)),
             None => Named::Refused(Refusal::invalid(
-                "callback_state_required",
+                CALLBACK_STATE_REQUIRED,
                 "OIDC callback state is required",
             )),
         }
@@ -72,7 +80,7 @@ impl SignInMode for OidcMode {
 
     fn no_sign_in_cookie(&self, _now: UnixNanos) -> Refusal {
         Refusal::invalid(
-            "callback_state_invalid",
+            CALLBACK_STATE_INVALID,
             "OIDC callback state is invalid or expired",
         )
     }
@@ -86,11 +94,11 @@ impl SignInMode for OidcMode {
         let query = parse_query(request.query).map_err(|()| malformed())?;
         let provider_code = match classify_result(&query) {
             Ok(CallbackResult::Code(code)) => code,
-            Ok(CallbackResult::AccessDenied) => return Err(Refusal::denied("provider_denied")),
-            Ok(CallbackResult::ProviderError) => return Err(Refusal::failed("provider_error")),
+            Ok(CallbackResult::AccessDenied) => return Err(Refusal::denied(PROVIDER_DENIED)),
+            Ok(CallbackResult::ProviderError) => return Err(Refusal::failed(PROVIDER_ERROR)),
             Err(()) => {
                 return Err(Refusal::invalid(
-                    "callback_response_invalid",
+                    CALLBACK_RESPONSE_INVALID,
                     "OIDC callback response is invalid",
                 ));
             }
@@ -108,7 +116,7 @@ impl SignInMode for OidcMode {
                     error.type = safe::kind(error.code()),
                     "OIDC callback could not exchange the provider code"
                 );
-                Refusal::failed(error.code())
+                Refusal::failed(error.refusal_code())
             })?;
         let identity = self
             .client
@@ -124,7 +132,7 @@ impl SignInMode for OidcMode {
                     error.type = safe::kind(error.code()),
                     "OIDC callback could not validate the provider identity"
                 );
-                Refusal::failed(error.code())
+                Refusal::failed(error.refusal_code())
             })?;
         Ok(proven(identity))
     }
@@ -141,7 +149,7 @@ impl SignInMode for OidcMode {
 }
 
 fn malformed() -> Refusal {
-    Refusal::invalid("callback_malformed", "OIDC callback request is malformed")
+    Refusal::invalid(CALLBACK_MALFORMED, "OIDC callback request is malformed")
 }
 
 /// The person the provider's tokens prove, with the whole profile they

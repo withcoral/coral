@@ -34,6 +34,7 @@
 
 use aws_lc_rs::digest;
 use coral_db::UnixNanos;
+use coral_sign_in::RefusalCode;
 use roxmltree::Node;
 
 use crate::canonical::{InclusivePrefixes, canonical_form};
@@ -111,7 +112,7 @@ impl<'a, 'input> Signatures<'a, 'input> {
     /// # Errors
     /// `saml_signature`, or `saml_signature_algorithm` for a digest or a
     /// signature method that Coral does not accept.
-    pub(crate) fn read(assertion: Node<'a, 'input>) -> Result<Self, &'static str> {
+    pub(crate) fn read(assertion: Node<'a, 'input>) -> Result<Self, RefusalCode> {
         let root = assertion.document().root_element();
         let mut placed: Vec<(Node<'a, 'input>, Node<'a, 'input>)> = Vec::new();
         for element in root
@@ -153,7 +154,7 @@ impl<'a, 'input> Signatures<'a, 'input> {
         self,
         certificates: &[Certificate],
         now: UnixNanos,
-    ) -> Result<VerifiedAssertion<'a, 'input>, &'static str> {
+    ) -> Result<VerifiedAssertion<'a, 'input>, RefusalCode> {
         for signature in &self.signatures {
             signature.key_holds(certificates, now)?;
         }
@@ -168,7 +169,7 @@ impl<'a, 'input> Signatures<'a, 'input> {
     ///
     /// # Errors
     /// `saml_signature`.
-    fn digests_hold(&self) -> Result<(), &'static str> {
+    fn digests_hold(&self) -> Result<(), RefusalCode> {
         for signature in &self.signatures {
             let form = canonical_form(
                 signature.covers,
@@ -186,7 +187,7 @@ impl<'a, 'input> Signatures<'a, 'input> {
 
 impl<'a, 'input> Signature<'a, 'input> {
     /// The signature `element`, held by `covers`, of the one form.
-    fn read(element: Node<'a, 'input>, covers: Node<'a, 'input>) -> Result<Self, &'static str> {
+    fn read(element: Node<'a, 'input>, covers: Node<'a, 'input>) -> Result<Self, RefusalCode> {
         attributes(element, &["Id"])?;
         let mut parts = elements(element);
         let [signed_info, signature_value] = take(&mut parts, ["SignedInfo", "SignatureValue"])?;
@@ -250,7 +251,7 @@ impl<'a, 'input> Signature<'a, 'input> {
     /// # Errors
     /// `saml_certificate_expired` when only a certificate outside its dates
     /// verifies the value, `saml_signature` when none does.
-    fn key_holds(&self, certificates: &[Certificate], now: UnixNanos) -> Result<(), &'static str> {
+    fn key_holds(&self, certificates: &[Certificate], now: UnixNanos) -> Result<(), RefusalCode> {
         let signed = canonical_form(self.signed_info, None, &self.signed_info_prefixes)?;
         let mut refused = SIGNATURE;
         for certificate in certificates {
@@ -269,7 +270,7 @@ impl<'a, 'input> Signature<'a, 'input> {
 /// holds but whitespace is an error.
 fn elements<'a, 'input>(
     element: Node<'a, 'input>,
-) -> impl Iterator<Item = Result<Node<'a, 'input>, &'static str>> {
+) -> impl Iterator<Item = Result<Node<'a, 'input>, RefusalCode>> {
     element
         .children()
         .filter(|child| {
@@ -290,9 +291,9 @@ fn elements<'a, 'input>(
 /// The next of `children`, which are the XML Signature elements `names`, in
 /// order.
 fn take<'a, 'input, const N: usize>(
-    children: &mut impl Iterator<Item = Result<Node<'a, 'input>, &'static str>>,
+    children: &mut impl Iterator<Item = Result<Node<'a, 'input>, RefusalCode>>,
     names: [&str; N],
-) -> Result<[Node<'a, 'input>; N], &'static str> {
+) -> Result<[Node<'a, 'input>; N], RefusalCode> {
     let mut taken = Vec::with_capacity(N);
     for name in names {
         match children.next() {
@@ -308,7 +309,7 @@ fn take<'a, 'input, const N: usize>(
 fn named<'a, 'input, const N: usize>(
     element: Node<'a, 'input>,
     names: [&str; N],
-) -> Result<[Node<'a, 'input>; N], &'static str> {
+) -> Result<[Node<'a, 'input>; N], RefusalCode> {
     let mut children = elements(element);
     let taken = take(&mut children, names)?;
     if children.next().is_some() {
@@ -319,7 +320,7 @@ fn named<'a, 'input, const N: usize>(
 }
 
 /// Each attribute of `element` has no namespace and is one of `allowed`.
-fn attributes(element: Node<'_, '_>, allowed: &[&str]) -> Result<(), &'static str> {
+fn attributes(element: Node<'_, '_>, allowed: &[&str]) -> Result<(), RefusalCode> {
     if element
         .attributes()
         .all(|attribute| attribute.namespace().is_none() && allowed.contains(&attribute.name()))
@@ -331,14 +332,14 @@ fn attributes(element: Node<'_, '_>, allowed: &[&str]) -> Result<(), &'static st
 }
 
 /// The `Algorithm` of `element`, which holds no other attribute.
-fn algorithm<'a>(element: Node<'a, '_>) -> Result<&'a str, &'static str> {
+fn algorithm<'a>(element: Node<'a, '_>) -> Result<&'a str, RefusalCode> {
     attributes(element, &["Algorithm"])?;
     response::attribute(element, "Algorithm").ok_or(SIGNATURE)
 }
 
 /// The `Algorithm` of `element`, which holds no other attribute and no
 /// element.
-fn leaf_algorithm<'a>(element: Node<'a, '_>) -> Result<&'a str, &'static str> {
+fn leaf_algorithm<'a>(element: Node<'a, '_>) -> Result<&'a str, RefusalCode> {
     if elements(element).next().is_none() {
         algorithm(element)
     } else {
@@ -348,7 +349,7 @@ fn leaf_algorithm<'a>(element: Node<'a, '_>) -> Result<&'a str, &'static str> {
 
 /// The prefix list of `element`, whose algorithm is exclusive
 /// canonicalization, and which may hold one `InclusiveNamespaces`.
-fn exclusive<'a>(element: Node<'a, '_>) -> Result<InclusivePrefixes<'a>, &'static str> {
+fn exclusive<'a>(element: Node<'a, '_>) -> Result<InclusivePrefixes<'a>, RefusalCode> {
     if algorithm(element)? != EXCLUSIVE {
         return Err(SIGNATURE);
     }
@@ -370,7 +371,7 @@ fn exclusive<'a>(element: Node<'a, '_>) -> Result<InclusivePrefixes<'a>, &'stati
 }
 
 /// The value of `element`, which holds base64 text and no comment.
-fn base64_value(element: Node<'_, '_>) -> Result<Vec<u8>, &'static str> {
+fn base64_value(element: Node<'_, '_>) -> Result<Vec<u8>, RefusalCode> {
     if element.children().any(|child| child.is_comment()) {
         return Err(SIGNATURE);
     }

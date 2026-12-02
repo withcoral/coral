@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use coral_db::UnixNanos;
+use coral_sign_in::RefusalCode;
 
 use super::Signatures;
 use crate::certificate::Certificate;
@@ -96,7 +97,7 @@ fn assert_verifies(
     xml: &str,
     certificates: &[String],
     now: UnixNanos,
-    holds: Result<(), &str>,
+    holds: Result<(), RefusalCode>,
     case: &str,
 ) {
     let response = Response::parse(xml).expect("a response of the right shape");

@@ -9,6 +9,8 @@
 //! ([`attribute`]). Outside the assertion, only the `Response`'s own
 //! `Issuer` and `Destination` are read, and they can only refuse.
 //!
+//! - The assertion holds at least one `AuthnStatement`; its
+//!   `SessionNotOnOrAfter`, if any, is ignored.
 //! - **Check 7.** The assertion has one `Issuer`, whose text is the
 //!   Identity Provider's entity ID and whose `Format`, if any, is `entity`.
 //!   The `Response` has at most one `Issuer`, which passes the same check.
@@ -29,20 +31,23 @@
 //!   `AudienceRestriction` and no other condition, and each
 //!   `AudienceRestriction` has an `Audience` that is Coral's entity ID.
 //! - **Check 12.** The `Subject` holds no `EncryptedID` or `BaseID`, in any
-//!   namespace, and one `NameID` whose text has 1 to 1,024 bytes, whose
-//!   `Format` is not `transient`, and whose `SPNameQualifier`, if any, is
-//!   Coral's entity ID.
+//!   namespace, and one `NameID` whose text has 1 to 1,024 bytes, is not
+//!   whitespace-only, holds no control character, is not the local
+//!   Organization Owner's User ID, whose `Format` is not `transient`, whose
+//!   `NameQualifier`, if any, is the Identity Provider's entity ID, and
+//!   whose `SPNameQualifier`, if any, is Coral's entity ID.
 //!
-//! The person is the `NameID`'s text, byte for byte. The name and the email
-//! are each the first value of the first attribute whose `Name` the
-//! settings give, in any `NameFormat`, in a statement of the assertion. A
-//! value that is empty or holds an element is none. The email counts as
-//! verified when there is one.
+//! The person is the `NameID`'s text, byte for byte. The name (at most 255
+//! bytes) and the email (at most 320 bytes) are each the first value of the
+//! first attribute whose `Name` the settings give, in any `NameFormat`, in a
+//! statement of the assertion. A value that is empty, whitespace-only, over
+//! its byte limit, holds a control character, or holds an element is none.
+//! The email counts as verified when there is one.
 
 use std::time::Duration;
 
 use coral_db::UnixNanos;
-use coral_sign_in::{ProvenPerson, SignInValue};
+use coral_sign_in::{ProvenPerson, RefusalCode, SignInValue};
 use roxmltree::Node;
 
 use crate::response::{
@@ -50,7 +55,9 @@ use crate::response::{
     whole_text,
 };
 use crate::signature::VerifiedAssertion;
-use crate::{ASSERTION, AUDIENCE, ISSUER, NAME_ID, RECIPIENT, REQUEST_ID, SamlMode, VALIDITY};
+use crate::{
+    ASSERTION, AUDIENCE, ISSUER, MALFORMED, NAME_ID, RECIPIENT, REQUEST_ID, SamlMode, VALIDITY,
+};
 
 /// The `Format` of an `Issuer` that names an entity.
 const ENTITY: &str = "urn:oasis:names:tc:SAML:2.0:nameid-format:entity";
@@ -63,6 +70,12 @@ const TRANSIENT: &str = "urn:oasis:names:tc:SAML:2.0:nameid-format:transient";
 
 /// The most bytes that a `NameID` may hold.
 const MAX_NAME_ID: usize = 1024;
+
+/// The most bytes that a profile or display name attribute may hold.
+const MAX_NAME_BYTES: usize = 255;
+
+/// The most bytes that an email attribute may hold.
+const MAX_EMAIL_BYTES: usize = 320;
 
 /// How far Coral's clock may be outside a bound of the assertion's validity.
 const SKEW: Duration = Duration::from_secs(60);
@@ -79,8 +92,11 @@ impl SamlMode {
         verified: &VerifiedAssertion<'_, '_>,
         sign_in: &SignInValue,
         now: UnixNanos,
-    ) -> Result<ProvenPerson, &'static str> {
+    ) -> Result<ProvenPerson, RefusalCode> {
         let assertion = verified.node();
+        if children(assertion, "AuthnStatement").next().is_none() {
+            return Err(MALFORMED);
+        }
 
         // Check 7.
         let names_idp = |issuer: Node<'_, '_>| {
@@ -150,15 +166,23 @@ impl SamlMode {
         let name_id = child(subject, "NameID")
             .filter(|name_id| attribute(*name_id, "Format") != Some(TRANSIENT))
             .filter(|name_id| {
-                attribute(*name_id, "SPNameQualifier")
-                    .is_none_or(|qualifier| qualifier == self.coral_entity_id)
+                attribute(*name_id, "NameQualifier")
+                    .is_none_or(|qualifier| qualifier == self.settings.idp_entity_id)
+                    && attribute(*name_id, "SPNameQualifier")
+                        .is_none_or(|qualifier| qualifier == self.coral_entity_id)
             })
             .and_then(whole_text)
-            .filter(|value| (1..=MAX_NAME_ID).contains(&value.len()))
+            .filter(|value| {
+                usable_text(value, MAX_NAME_ID)
+                    && value
+                        != coral_workspace::local_organization_owner()
+                            .user_id()
+                            .as_str()
+            })
             .ok_or(NAME_ID)?;
 
-        let name = attribute_value(assertion, &self.settings.name_attribute);
-        let email = attribute_value(assertion, &self.settings.email_attribute);
+        let name = attribute_value(assertion, &self.settings.name_attribute, MAX_NAME_BYTES);
+        let email = attribute_value(assertion, &self.settings.email_attribute, MAX_EMAIL_BYTES);
         let email_verified = email.as_ref().map(|_| true);
         Ok(ProvenPerson::name_id(name_id)
             .with_display_name(name.clone())
@@ -235,15 +259,22 @@ fn read_time(value: &str) -> Option<UnixNanos> {
     at.timestamp_nanos_opt().map(UnixNanos::new)
 }
 
+/// Whether `value` has non-whitespace text within `max_bytes` and holds no
+/// control character.
+fn usable_text(value: &str, max_bytes: usize) -> bool {
+    !value.trim().is_empty() && value.len() <= max_bytes && !value.chars().any(char::is_control)
+}
+
 /// The first value of the first attribute named `name` in a statement of
-/// `assertion`, or `None` when it is empty or holds an element.
-fn attribute_value(assertion: Node<'_, '_>, name: &str) -> Option<String> {
+/// `assertion`, or `None` when it is empty, whitespace-only, longer than
+/// `max_bytes`, holds a control character, or holds an element.
+fn attribute_value(assertion: Node<'_, '_>, name: &str, max_bytes: usize) -> Option<String> {
     children(assertion, "AttributeStatement")
         .flat_map(|statement| children(statement, "Attribute"))
         .find(|found| attribute(*found, "Name") == Some(name))
         .and_then(|found| children(found, "AttributeValue").next())
         .and_then(whole_text)
-        .filter(|value| !value.is_empty())
+        .filter(|value| usable_text(value, max_bytes))
 }
 
 #[cfg(test)]

@@ -1931,7 +1931,7 @@ mod tests {
         }
 
         let refusing = auth_state(Arc::new(super::super::test_state::Refusing(
-            coral_sign_in::Refusal::failed("mode_unavailable"),
+            coral_sign_in::Refusal::failed(coral_sign_in::refusal_code!("mode_unavailable")),
         )));
         let response = request(refusing, &pairs()).await;
         let client = Url::parse(location(&response).expect("redirect")).expect("URL");

@@ -20,6 +20,7 @@ chrono.workspace = true
 coral-db.workspace = true
 coral-edition.workspace = true
 coral-sign-in.workspace = true
+coral-workspace.workspace = true
 flate2.workspace = true
 quick-xml.workspace = true
 roxmltree = { workspace = true, features = ["positions"] }
