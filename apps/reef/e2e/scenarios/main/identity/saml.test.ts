@@ -1,7 +1,7 @@
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
-import { request, type Page } from 'playwright'
-import { afterAll, beforeAll, expect, inject, test } from 'vitest'
+import { request, type BrowserContext, type Page } from 'playwright'
+import { expect, inject, test } from 'vitest'
 
 import { provisionSiblingDatabase } from '../../../../../../scripts/postgres.ts'
 import { OrganizationRole } from '../../../generated/coral/management/v1/organization_membership_pb.ts'
@@ -30,52 +30,46 @@ async function waitForReefLanding(page: Page, baseURL: string, displayName: stri
     .waitFor(SIGN_IN_REDIRECT)
 }
 
-let isolatedDb: Awaited<ReturnType<typeof provisionSiblingDatabase>> | undefined
-let stack: Awaited<ReturnType<typeof startStack>> | undefined
-
-beforeAll(async () => {
+test('SAML 2.0 sign-in provisions the first Owner and Members, preserves NameID identity, reports refusals, and completes tile replacement', async (context) => {
   const config = inject('reel')
   const bootstrap = inject('reelBootstrap')
   const runDir = join(config.runDir, config.target.name, 'saml-sign-in')
   await mkdir(runDir, { recursive: true })
-  isolatedDb = await provisionSiblingDatabase(
+
+  const isolatedDb = await provisionSiblingDatabase(
     bootstrap.database === 'postgres' ? bootstrap.postgresURL : undefined,
     bootstrap.childEnv,
   )
+  let stack: Awaited<ReturnType<typeof startStack>> | undefined
+  context.onTestFinished(async () => {
+    try {
+      await stack?.stop()
+    } finally {
+      await isolatedDb.close()
+    }
+  })
+
   stack = await startStack({
     ...bootstrap,
     postgresURL: isolatedDb.postgresURL,
     runDir,
     authenticated: true,
-    saml: {
-      tlsDirectory: config.tlsDirectory,
-      ownerNameId: '00u1ada',
-    },
+    saml: true,
   })
-}, 120_000)
 
-afterAll(async () => {
-  try {
-    await stack?.stop()
-  } finally {
-    await isolatedDb?.close()
-  }
-}, 120_000)
-
-test('SAML 2.0 sign-in provisions the first Owner and Members, preserves NameID identity, reports refusals, and completes tile replacement', async (context) => {
-  const activeStack = stack!
-  const idp = activeStack.saml!
-  const target = { ...activeStack.target, authentication: activeStack.target.authentication! }
+  const idp = stack.saml!
+  const target = { ...stack.target, authentication: stack.target.authentication! }
   const spkiPins = idp.spkiPinBase64 ? [idp.spkiPinBase64] : undefined
+
+  let adaUserId = ''
+  let adaToken = ''
+  let adaStorageState: Awaited<ReturnType<BrowserContext['storageState']>> | undefined
+  let graceUserId = ''
 
   await withBrowserSession(
     context,
-    async ({ page: adaPage, step: adaStep }) => {
-      let adaUserId = ''
-      let adaToken = ''
-      let graceUserId = ''
-
-      await adaStep(
+    async ({ page: adaPage, step }) => {
+      await step(
         'Sign in as bootstrap_owner_name_id by SAML and become Organization Owner',
         async () => {
           idp.stageUser(idp.owner)
@@ -104,107 +98,112 @@ test('SAML 2.0 sign-in provisions the first Owner and Members, preserves NameID 
           ).organizationMemberships.getCurrentOrganizationMembership({})
           expect(current.role).toBe(OrganizationRole.OWNER)
           expect(current.profile?.user).toBe(`users/${adaUserId}`)
+          adaStorageState = await adaPage.context().storageState()
         },
       )
+    },
+    { target, actor: 'Ada Lovelace', spkiPins },
+  )
 
-      await withBrowserSession(
-        context,
-        async ({ page: gracePage, step: graceStep }) => {
-          await graceStep('Sign a second person in by SAML as an Organization Member', async () => {
-            idp.stageUser({
-              nameId: '00u2grace',
-              name: 'Grace Hopper',
-              email: 'grace@example.test',
-            })
-            await gotoAndAssertOk(gracePage, target.baseURL)
-            await waitForReefLanding(gracePage, target.baseURL, 'Grace Hopper')
+  await withBrowserSession(
+    context,
+    async ({ page: gracePage, step }) => {
+      await step('Sign a second person in by SAML as an Organization Member', async () => {
+        idp.stageUser({
+          nameId: '00u2grace',
+          name: 'Grace Hopper',
+          email: 'grace@example.test',
+        })
+        await gotoAndAssertOk(gracePage, target.baseURL)
+        await waitForReefLanding(gracePage, target.baseURL, 'Grace Hopper')
 
-            await gracePage
-              .getByRole('button', { name: 'Open account menu for Grace Hopper', exact: true })
-              .click()
-            expect(
-              await gracePage.getByRole('menuitem', { name: 'Settings', exact: true }).count(),
-            ).toBe(0)
+        await gracePage
+          .getByRole('button', { name: 'Open account menu for Grace Hopper', exact: true })
+          .click()
+        expect(
+          await gracePage.getByRole('menuitem', { name: 'Settings', exact: true }).count(),
+        ).toBe(0)
 
-            const minted = await browserOAuthIdentity(gracePage, target)
-            graceUserId = minted.userId
-            expect(graceUserId).not.toBe(adaUserId)
+        const minted = await browserOAuthIdentity(gracePage, target)
+        graceUserId = minted.userId
+        expect(graceUserId).not.toBe(adaUserId)
 
-            const listed = await managementClients(
-              adaToken,
-              target,
-            ).organizationMemberships.listOrganizationMemberships({})
-            expect(listed.memberships).toHaveLength(2)
-            const graceMembership = listed.memberships.find(
-              (m) => m.profile?.user === `users/${graceUserId}`,
-            )
-            expect(graceMembership?.role).toBe(OrganizationRole.MEMBER)
+        const listed = await managementClients(
+          adaToken,
+          target,
+        ).organizationMemberships.listOrganizationMemberships({})
+        expect(listed.memberships).toHaveLength(2)
+        const graceMembership = listed.memberships.find(
+          (m) => m.profile?.user === `users/${graceUserId}`,
+        )
+        expect(graceMembership?.role).toBe(OrganizationRole.MEMBER)
+      })
+    },
+    { target, actor: 'Grace Hopper', spkiPins },
+  )
+
+  await withBrowserSession(
+    context,
+    async ({ page: repeatPage, step }) => {
+      await step(
+        'Sign in again with the same NameID and resolve to the same Coral User',
+        async () => {
+          idp.stageUser({
+            nameId: '00u2grace',
+            name: 'Grace B. Hopper',
+            email: 'grace@example.test',
           })
-        },
-        { target, actor: 'Grace Hopper', spkiPins },
-      )
+          await gotoAndAssertOk(repeatPage, target.baseURL)
+          await waitForReefLanding(repeatPage, target.baseURL, 'Grace B. Hopper')
 
-      await withBrowserSession(
-        context,
-        async ({ page: repeatPage, step: repeatStep }) => {
-          await repeatStep(
-            'Sign in again with the same NameID and resolve to the same Coral User',
-            async () => {
-              idp.stageUser({
-                nameId: '00u2grace',
-                name: 'Grace B. Hopper',
-                email: 'grace@example.test',
-              })
-              await gotoAndAssertOk(repeatPage, target.baseURL)
-              await waitForReefLanding(repeatPage, target.baseURL, 'Grace B. Hopper')
+          const minted = await browserOAuthIdentity(repeatPage, target)
+          expect(minted.userId).toBe(graceUserId)
 
-              const minted = await browserOAuthIdentity(repeatPage, target)
-              expect(minted.userId).toBe(graceUserId)
-
-              const listed = await managementClients(
-                adaToken,
-                target,
-              ).organizationMemberships.listOrganizationMemberships({})
-              expect(listed.memberships).toHaveLength(2)
-              const graceMembership = listed.memberships.find(
-                (m) => m.profile?.user === `users/${graceUserId}`,
-              )
-              expect(graceMembership?.profile?.displayName).toBe('Grace B. Hopper')
-            },
+          const listed = await managementClients(
+            adaToken,
+            target,
+          ).organizationMemberships.listOrganizationMemberships({})
+          expect(listed.memberships).toHaveLength(2)
+          const graceMembership = listed.memberships.find(
+            (m) => m.profile?.user === `users/${graceUserId}`,
           )
+          expect(graceMembership?.profile?.displayName).toBe('Grace B. Hopper')
         },
-        { target, actor: 'Grace B. Hopper', spkiPins },
       )
+    },
+    { target, actor: 'Grace B. Hopper', spkiPins },
+  )
 
-      await withBrowserSession(
-        context,
-        async ({ page: refusedPage, step: refusedStep }) => {
-          await refusedStep(
-            'Show the refusal code and UTC time on Reef when Coral refuses a SAML response',
-            async () => {
-              idp.stageStatusFailureOnce()
-              await gotoAndAssertOk(refusedPage, target.baseURL)
-              await refusedPage.waitForURL(
-                (url) => url.origin === target.baseURL && url.pathname === '/auth/callback',
-                SIGN_IN_REDIRECT,
-              )
-              await refusedPage
-                .getByRole('heading', { name: 'Sign-in failed', exact: true })
-                .waitFor()
-              await refusedPage
-                .getByText('Give this code and time to your administrator.', { exact: true })
-                .waitFor()
-              await refusedPage.getByText('Code', { exact: true }).waitFor()
-              await refusedPage.getByText('saml_status', { exact: true }).waitFor()
-              await refusedPage.getByText('Time', { exact: true }).waitFor()
-              await refusedPage.getByText(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/).waitFor()
-            },
+  await withBrowserSession(
+    context,
+    async ({ page: refusedPage, step }) => {
+      await step(
+        'Show the refusal code and UTC time on Reef when Coral refuses a SAML response',
+        async () => {
+          idp.stageStatusFailureOnce()
+          await gotoAndAssertOk(refusedPage, target.baseURL)
+          await refusedPage.waitForURL(
+            (url) => url.origin === target.baseURL && url.pathname === '/auth/callback',
+            SIGN_IN_REDIRECT,
           )
+          await refusedPage.getByRole('heading', { name: 'Sign-in failed', exact: true }).waitFor()
+          await refusedPage
+            .getByText('Give this code and time to your administrator.', { exact: true })
+            .waitFor()
+          await refusedPage.getByText('Code', { exact: true }).waitFor()
+          await refusedPage.getByText('saml_status', { exact: true }).waitFor()
+          await refusedPage.getByText('Time', { exact: true }).waitFor()
+          await refusedPage.getByText(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/).waitFor()
         },
-        { target, actor: 'Refused sign-in', spkiPins },
       )
+    },
+    { target, actor: 'Refused sign-in', spkiPins },
+  )
 
-      await adaStep(
+  await withBrowserSession(
+    context,
+    async ({ page: adaPage, step }) => {
+      await step(
         'Replace Ada’s active Reef session from an unsolicited SAML tile POST and end the replaced Web Session',
         async () => {
           await gotoAndAssertOk(adaPage, '/')
@@ -252,6 +251,12 @@ test('SAML 2.0 sign-in provisions the first Owner and Members, preserves NameID 
         },
       )
     },
-    { target, actor: 'Ada Lovelace', spkiPins },
+    {
+      target,
+      actor: 'Ada Lovelace',
+      label: 'Tile replacement',
+      storageState: adaStorageState,
+      spkiPins,
+    },
   )
 })

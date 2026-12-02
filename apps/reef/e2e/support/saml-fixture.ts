@@ -18,7 +18,9 @@ import { promisify } from 'node:util'
 import { inflateRawSync } from 'node:zlib'
 
 import { escape } from './artifacts.ts'
+import type { FixtureAddress } from './config.ts'
 import { serveFixtureOAuthClient } from './oidc-fixture.ts'
+import { validateFixtureTLS } from './provider-fixtures.ts'
 
 const execFileAsync = promisify(execFile)
 
@@ -287,8 +289,7 @@ function autoPostHtml(acsURL: string, samlXml: string): string {
 
 export async function startSamlIdentityProvider(options: {
   coralOrigin: string
-  tlsDirectory?: string
-  ownerNameId?: string
+  tlsFixtures?: FixtureAddress
 }) {
   const idpEntityId = 'https://saml-fixture.example.test/idp'
   const coralAcsURL = `${options.coralOrigin}/auth/saml/acs`
@@ -298,20 +299,20 @@ export async function startSamlIdentityProvider(options: {
   const signingKey = createPrivateKey(signing.keyPem)
 
   let tlsKey: string | Buffer
-  let tlsCert: string | Buffer
+  let tlsCert: string
   let bindHost: string
   let advertisedHost: string
   let spkiPinBase64: string | undefined
 
-  if (options.tlsDirectory) {
-    // Inside the Reel container, entry.sh trusts trusted-ca.pem in Chromium's NSS DB
-    // and maps `sidecar` in /etc/hosts.
+  if (options.tlsFixtures?.tls) {
+    // Validate the container's trusted certificate/key/CA and bind its configured fixture host.
+    await validateFixtureTLS(options.tlsFixtures)
     ;[tlsCert, tlsKey] = await Promise.all([
-      readFile(join(options.tlsDirectory, 'trusted.pem')),
-      readFile(join(options.tlsDirectory, 'trusted.key')),
+      readFile(options.tlsFixtures.tls.certFile, 'utf8'),
+      readFile(options.tlsFixtures.tls.keyFile),
     ])
-    bindHost = '0.0.0.0'
-    advertisedHost = 'sidecar'
+    bindHost = options.tlsFixtures.bindHost
+    advertisedHost = options.tlsFixtures.advertisedHost
   } else {
     const ephemeralTls = await generateSelfSignedCert({
       subject: '/CN=127.0.0.1',
@@ -326,7 +327,7 @@ export async function startSamlIdentityProvider(options: {
   }
 
   const owner: SamlUser = {
-    nameId: options.ownerNameId ?? '00u1ada',
+    nameId: '00u1ada',
     name: 'Ada Lovelace',
     email: 'ada@example.test',
   }
@@ -431,14 +432,15 @@ export async function startSamlIdentityProvider(options: {
     tileURL: `${origin}/tile`,
     clientOrigin,
     certificatePem: signing.certPem,
+    tlsCertificatePem: tlsCert,
     owner,
     spkiPinBase64,
     requests: requests as readonly ObservedAuthnRequest[],
     stageUser(user: SamlUser) {
       currentUser = user
     },
-    stageStatusFailureOnce(statusCode = STATUS_RESPONDER) {
-      nextStatusFailure = statusCode
+    stageStatusFailureOnce() {
+      nextStatusFailure = STATUS_RESPONDER
     },
     close,
   }

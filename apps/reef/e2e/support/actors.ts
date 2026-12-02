@@ -168,6 +168,13 @@ async function oauthToken(
   return body.access_token as string
 }
 
+function decodeUserId(accessToken: string): string {
+  const claims = JSON.parse(Buffer.from(accessToken.split('.')[1], 'base64url').toString())
+  if (typeof claims.sub !== 'string' || !claims.sub)
+    throw new Error('Coral issued no User identity')
+  return claims.sub
+}
+
 /**
  * Mints a genuine Reef-audience bearer credential and decodes Coral's stable
  * User identity (`sub`) via a temporary browser tab, for flows such as SAML
@@ -180,10 +187,7 @@ export async function browserOAuthIdentity(
   const accessToken = await oauthToken(page, target.baseURL, 'reef', target, {
     viaBrowserPage: true,
   })
-  const claims = JSON.parse(Buffer.from(accessToken.split('.')[1], 'base64url').toString())
-  if (typeof claims.sub !== 'string' || !claims.sub)
-    throw new Error('Coral issued no User identity')
-  return { accessToken, userId: claims.sub }
+  return { accessToken, userId: decodeUserId(accessToken) }
 }
 
 /** A genuine User OAuth grant for the exact Workspace MCP resource, not a Reef token. */
@@ -208,10 +212,7 @@ export async function loginActor(
       })
       const storageState = await page.context().storageState()
       const accessToken = await oauthToken(page, target.baseURL, 'reef', target)
-      const claims = JSON.parse(Buffer.from(accessToken.split('.')[1], 'base64url').toString())
-      if (typeof claims.sub !== 'string' || !claims.sub)
-        throw new Error('Coral issued no User identity')
-      actor = { ...user, userId: claims.sub, storageState, accessToken }
+      actor = { ...user, userId: decodeUserId(accessToken), storageState, accessToken }
     },
     { target, actor: user.label, label: 'Login', purpose: 'setup' },
   )

@@ -13,7 +13,6 @@ import {
   prepareAuthenticatedTarget,
   reservePort,
   type PortReservation,
-  type SamlTargetOptions,
   type SessionLifetimes,
 } from './authenticated-target.ts'
 import { startInstanceControl } from './instance-control.ts'
@@ -229,13 +228,14 @@ interface StackOptions {
   probes?: boolean
   postgresURL?: string
   fixtures?: FixtureAddress
+  tlsDirectory?: string
   privateNetworkAccess?: 'deny' | 'https' | 'http-and-https'
   /** Two Coral Instances share one Postgres database behind a round-robin proxy. */
   multiInstance?: boolean
   /** Shortened sign-in lifetimes for a scenario's own stack. */
   sessionLifetimes?: SessionLifetimes
   /** Configures SAML 2.0 sign-in instead of OIDC on a scenario's own stack. */
-  saml?: SamlTargetOptions
+  saml?: boolean
 }
 
 const STARTUP_ATTEMPTS = 3
@@ -330,14 +330,25 @@ async function startStackOnce(options: StackOptions, attempt: number) {
     }
     // The proxy listens first, so every instance advertises its origins.
     if (options.multiInstance) proxy = await startRoundRobinProxy()
-    if (options.authenticated)
+    if (options.authenticated) {
+      const samlTlsFixtures =
+        options.saml && options.tlsDirectory && options.fixtures
+          ? {
+              ...options.fixtures,
+              tls: {
+                certFile: join(options.tlsDirectory, 'trusted.pem'),
+                keyFile: join(options.tlsDirectory, 'trusted.key'),
+                caFile: join(options.tlsDirectory, 'trusted-ca.pem'),
+              },
+            }
+          : undefined
       authentication = await prepareAuthenticatedTarget(
         stateDirs,
         proxy,
         options.sessionLifetimes,
-        options.saml,
+        options.saml ? { tlsFixtures: samlTlsFixtures } : undefined,
       )
-    else localWeb = await reservePort()
+    } else localWeb = await reservePort()
     // The address provider fixtures use, so `[outbound]` treats the store as it treats them.
     if (options.authenticated && options.fixtures)
       secretStore = await startSecretStoreFixture(options.fixtures)

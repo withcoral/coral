@@ -709,7 +709,7 @@ const wait = setInterval(() => {
 test('the stub SAML identity provider parses AuthnRequests and serves signed HTTPS responses', async (scenario) => {
   const { deflateRawSync } = await import('node:zlib')
   const { Agent, get: httpsGet } = await import('node:https')
-  const { createHash, createPublicKey, generateKeyPairSync, verify } = await import('node:crypto')
+  const { createHash, generateKeyPairSync, verify, X509Certificate } = await import('node:crypto')
 
   const authnXml =
     '<samlp:AuthnRequest xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" ' +
@@ -762,11 +762,13 @@ test('the stub SAML identity provider parses AuthnRequests and serves signed HTT
     email: 'ada@example.test',
   })
 
+  let pinChecked = false
   const agent = new Agent({
-    rejectUnauthorized: false,
+    ca: idp.tlsCertificatePem,
     checkServerIdentity: (_host, cert) => {
-      const spki = createPublicKey(cert.raw).export({ type: 'spki', format: 'der' })
+      const spki = new X509Certificate(cert.raw).publicKey.export({ type: 'spki', format: 'der' })
       assert.equal(createHash('sha256').update(spki).digest('base64'), idp.spkiPinBase64)
+      pinChecked = true
       return undefined
     },
   })
@@ -783,6 +785,7 @@ test('the stub SAML identity provider parses AuthnRequests and serves signed HTT
   const ssoHtml = await fetchHtml(
     `${idp.signInURL}?SAMLRequest=${encodeURIComponent(encodedParam)}`,
   )
+  assert.equal(pinChecked, true)
   assert.equal(idp.requests.length, 1)
   const samlB64 = /name="SAMLResponse" value="([^"]+)"/.exec(ssoHtml)?.[1]
   assert.ok(samlB64)

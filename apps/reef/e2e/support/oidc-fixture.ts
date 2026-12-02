@@ -21,6 +21,7 @@ export interface SyntheticUser {
 
 export interface AuthenticationTarget {
   issuerURL: string
+  /** OIDC provider origin, or loopback OAuth client-metadata origin in SAML mode. */
   oidcURL: string
   owner: SyntheticUser
 }

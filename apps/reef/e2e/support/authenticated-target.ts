@@ -3,6 +3,7 @@ import { writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { join } from 'node:path'
 
+import type { FixtureAddress } from './config.ts'
 import { startIdentityProvider, type AuthenticationTarget } from './oidc-fixture.ts'
 import { startSamlIdentityProvider, type SamlIdentityProvider } from './saml-fixture.ts'
 
@@ -41,22 +42,11 @@ export interface SessionLifetimes {
   webSessionMaxAgeSeconds?: number
 }
 
-export interface SamlTargetOptions {
-  tlsDirectory?: string
-  ownerNameId?: string
-}
-
-/**
- * Prepares sign-in for the Coral Instances whose state roots are `stateDirs`.
- * Each gets the same session key and configuration; only its auth listener's
- * port differs. Behind a proxy, `front` names the public auth and MCP origins
- * every instance advertises, and each binds MCP to a free port of its own.
- */
 export async function prepareAuthenticatedTarget(
   stateDirs: string[],
   front?: { authURL: string; mcpURL: string },
   session: SessionLifetimes = {},
-  samlOptions?: SamlTargetOptions,
+  saml?: { tlsFixtures?: FixtureAddress },
 ) {
   const reservations: PortReservation[] = []
   let provider: { close: () => Promise<void> } | undefined
@@ -85,26 +75,29 @@ export async function prepareAuthenticatedTarget(
     const authURL = front?.authURL ?? auth[0].url
     const mcpURL = front?.mcpURL ?? mcp!.url
     const q = JSON.stringify
-    let saml: SamlIdentityProvider | undefined
+    let samlProvider: SamlIdentityProvider | undefined
     let clientOrigin: string
     let owner: AuthenticationTarget['owner']
     let providerConfig: string
     let coralEnv: Record<string, string>
-    if (samlOptions) {
-      saml = await startSamlIdentityProvider({
+    if (saml) {
+      samlProvider = await startSamlIdentityProvider({
         coralOrigin: authURL,
-        tlsDirectory: samlOptions.tlsDirectory,
-        ownerNameId: samlOptions.ownerNameId,
+        tlsFixtures: saml.tlsFixtures,
       })
-      provider = saml
-      clientOrigin = saml.clientOrigin
-      owner = { subject: saml.owner.nameId, label: saml.owner.name, email: saml.owner.email }
+      provider = samlProvider
+      clientOrigin = samlProvider.clientOrigin
+      owner = {
+        subject: samlProvider.owner.nameId,
+        label: samlProvider.owner.name,
+        email: samlProvider.owner.email,
+      }
       providerConfig = `[auth.provider]
 mode = 'saml'
-idp_entity_id = ${q(saml.idpEntityId)}
-sign_in_url = ${q(saml.signInURL)}
-certificates = [${q(saml.certificatePem)}]
-bootstrap_owner_name_id = ${q(saml.owner.nameId)}
+idp_entity_id = ${q(samlProvider.idpEntityId)}
+sign_in_url = ${q(samlProvider.signInURL)}
+certificates = [${q(samlProvider.certificatePem)}]
+bootstrap_owner_name_id = ${q(samlProvider.owner.nameId)}
 `
       coralEnv = {}
     } else {
@@ -155,7 +148,7 @@ ${providerConfig}`
     return {
       config,
       authentication,
-      saml,
+      saml: samlProvider,
       coralEnv,
       webEnv: {
         PORT: String(web.port),
