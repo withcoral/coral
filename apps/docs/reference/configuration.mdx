@@ -240,7 +240,7 @@ Coral reads this section when it starts, and stores no credential for a store in
 - Coral logs in when it first needs a token. When it next needs a value, it renews a renewable token past half of its lease. It logs in again when a tenth of the lease is left, and never later than ten seconds before its end, or when the store refuses the renewal. For example, with a one-hour lease, Coral logs in again with six minutes left. With a lease of ten seconds or less, Coral logs in again at half the lease's length. If the store does not answer a renewal, Coral keeps using the token until it nears its end, and tries the renewal again after five seconds. So a store that is idle for a whole lease costs one more login.
 - Each login uses the role's secret ID, so do not limit the role with `secret_id_num_uses`, or give the secret ID a TTL shorter than you can replace it in.
 
-A workspace owner uses a granted store when they connect a shared account. For each field, they choose **Use a secret store**, pick the store, and enter what its kind asks for. Coral reads the value once to check it. Then Coral reads the value again for each call, and keeps no copy.
+A workspace owner uses a granted store when they connect a shared account. For each field, they set **Type** to **Secret store**, pick the store, and enter what its kind asks for. Coral reads the value once to check it. Then Coral reads the value again for each call, and keeps no copy.
 
 #### Read from AWS Secrets Manager
 
