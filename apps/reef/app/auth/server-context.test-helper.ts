@@ -12,6 +12,7 @@ import { requestAuthContext } from './server-context'
 export const localRuntimeConfig: CoralWebRuntimeConfig = {
   auth: { mode: 'disabled' },
   endpoint: { authenticatedCleartextOrigin: null, baseUrl: DEFAULT_DEV_CORAL_ENDPOINT },
+  consoleUrl: null,
   upstreamOAuthCallbackUrl: '',
   clientsWithAvailablePlugins: [],
 }

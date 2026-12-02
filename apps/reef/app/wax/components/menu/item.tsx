@@ -17,8 +17,10 @@ export interface ItemProps {
   closeOnClick?: boolean
   disabled?: boolean
   icon?: IconName
-  /** An external page, opened in a new tab. */
+  /** A URL to navigate to; pass `newTab` to open it in a new tab. */
   href?: string
+  /** Opens `href` in a new tab. */
+  newTab?: boolean
   onClick?: () => void
   to?: To
   /** Says what the item does when you point at it or reach it. An icon-only item needs one. */
@@ -33,6 +35,7 @@ export function Item({
   disabled = false,
   href,
   icon,
+  newTab = false,
   onClick,
   to,
   tooltip,
@@ -53,9 +56,9 @@ export function Item({
     [styles.itemIconOnly]: children === undefined,
   })
 
-  // An external page opens in a new tab; a path opens in the app; anything else is a command.
+  // A URL opens directly, or in a new tab when `newTab`; a path opens in the app; anything else is a command.
   const render = href ? (
-    <a href={href} target="_blank" rel="noreferrer" />
+    <a href={href} {...(newTab && { target: '_blank', rel: 'noreferrer' })} />
   ) : to ? (
     <Link to={to} />
   ) : undefined

@@ -40,6 +40,8 @@ interface SidebarProps {
   organizationOwner?: boolean
   /** False when the deployment turned secret stores off. */
   secretStoresEnabled?: boolean
+  /** External organization console base URL without a trailing slash; null when unset. */
+  consoleUrl?: string | null
   userName?: string
   initialIsMinimized: boolean
   workspaces?: SidebarWorkspace[]
@@ -210,6 +212,7 @@ function SidebarContents({
   area = 'work',
   organizationOwner = false,
   secretStoresEnabled = true,
+  consoleUrl,
   userName,
   workspaces = [],
   workspace,
@@ -230,6 +233,7 @@ function SidebarContents({
   const reader = { organizationOwner, people, secretStoresEnabled }
   // The section Settings opens: the first one this reader has.
   const firstSection = settingsNav(reader)[0]
+  const switchOrganizationUrl = people && consoleUrl ? `${consoleUrl}/organizations` : undefined
   const logout = useRef<HTMLFormElement>(null)
   // You open a Workspace only as its member, so every entry here is one of yours.
   // The route's Workspace is fresher than the list, and stands in when the list
@@ -337,7 +341,7 @@ function SidebarContents({
           </Menu.Trigger>
           <Menu.Content align={isMinimized ? 'end' : 'start'} side={isMinimized ? 'right' : 'top'}>
             {helpLinks.map((link) => (
-              <Menu.Item key={link.href} href={link.href} icon={link.icon}>
+              <Menu.Item key={link.href} href={link.href} newTab icon={link.icon}>
                 {link.label}
               </Menu.Item>
             ))}
@@ -359,12 +363,19 @@ function SidebarContents({
           <Menu.Content align={isMinimized ? 'end' : 'start'} side={isMinimized ? 'right' : 'top'}>
             <AppearanceMenu />
             <Menu.Separator />
-            {/* Only an organization owner has settings. */}
-            {firstSection && (
+            {(firstSection || switchOrganizationUrl) && (
               <>
-                <Menu.Item to={firstSection.to} icon="Settings">
-                  Settings
-                </Menu.Item>
+                {/* Only an organization owner has settings. */}
+                {firstSection && (
+                  <Menu.Item to={firstSection.to} icon="Settings">
+                    Settings
+                  </Menu.Item>
+                )}
+                {switchOrganizationUrl && (
+                  <Menu.Item href={switchOrganizationUrl} icon="Building2">
+                    Switch organization
+                  </Menu.Item>
+                )}
                 <Menu.Separator />
               </>
             )}

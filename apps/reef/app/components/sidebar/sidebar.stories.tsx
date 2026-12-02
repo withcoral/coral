@@ -147,13 +147,25 @@ export const CollapsedAccountMenu: Story = {
   args: { ...Collapsed.args, organizationOwner: true },
   play: openAccountMenu,
 }
-// The local user always owns the organization.
+// The local user always owns the organization, and never sees an external console link.
 export const LocalAccountMenu: Story = {
-  args: { ...LocalUser.args, organizationOwner: true },
+  args: {
+    ...LocalUser.args,
+    consoleUrl: 'https://console.withcoral.com',
+    organizationOwner: true,
+  },
   play: openAccountMenu,
 }
 // A member's menu has no Settings: Coral refuses them the organization's pages.
 export const MemberAccountMenu: Story = { play: openAccountMenu }
+export const ConsoleAccountMenu: Story = {
+  args: { consoleUrl: 'https://console.withcoral.com', organizationOwner: true },
+  play: openAccountMenu,
+}
+export const ConsoleMemberAccountMenu: Story = {
+  args: { consoleUrl: 'https://console.withcoral.com' },
+  play: openAccountMenu,
+}
 export const HelpMenu: Story = {
   play: async ({ canvas }) => {
     await userEvent.click(canvas.getByRole('button', { name: 'Help and feedback' }))
