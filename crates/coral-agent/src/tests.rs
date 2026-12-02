@@ -59,7 +59,7 @@ const NOON: UnixNanos = UnixNanos::new(1_795_003_200_000_000_000);
 struct Lead {
     /// Serves the Runs on a Run Executor in this process.
     _serving: coral_run::testing::Serving,
-    _fixture: TestDatabase,
+    fixture: TestDatabase,
     database: Arc<Database>,
     workspaces: WorkspaceModule,
     modules: McpModules,
@@ -112,7 +112,7 @@ impl Lead {
             clock: ManualClock::starting_at(NOON),
             stop: tokio::sync::watch::Sender::new(false),
             database,
-            _fixture: fixture,
+            fixture,
         }
     }
 
@@ -736,6 +736,7 @@ async fn cancel_ends_a_running_turn_for_good() {
         workspace_id,
         sub_agent_id,
         "2",
+        std::num::NonZeroI32::new(2).unwrap(),
         NOON,
         lease_end,
     )
@@ -1161,6 +1162,8 @@ async fn an_interrupted_turn_closes_the_calls_it_left_without_results() {
             principal: actor.clone(),
             workspace_id: workspace_id.clone(),
             task_id,
+            sub_agent: coral_task::SubAgentOrigin::new(&sub_agent_id, std::num::NonZeroU32::MIN)
+                .unwrap(),
             started_runs: std::sync::Mutex::default(),
         },
     };

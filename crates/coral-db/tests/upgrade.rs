@@ -883,6 +883,212 @@ fn registration_row(id: &str) -> String {
     )
 }
 
+/// The step that adds 1-based Turn numbers on `sub_agent_turns` and Sub-agent
+/// provenance on `task_interactions`.
+const SUB_AGENT_TURN_PROVENANCE: i64 = 94;
+
+/// Existing Sub-agent Turns from before step 0094:
+/// - two legacy rows with `NULL` start time (ordered by `id` before timed rows),
+/// - two rows with the same `started_at_unix_nanos` (ordered by `id`),
+/// - one later timed row on the same Sub-agent,
+/// - one Turn on a second Sub-agent in the same Workspace, and
+/// - one Turn in another Workspace.
+const ROWS_BEFORE_SUB_AGENT_TURN_PROVENANCE: &str = r#"
+    INSERT INTO workspace_records
+        (id, display_name, state, lifecycle_version, created_at_unix_nanos, updated_at_unix_nanos)
+    VALUES
+        ('ws1', 'One', 'active', 1, 1, 1),
+        ('ws2', 'Two', 'active', 1, 1, 1);
+    INSERT INTO task_records
+        (id, workspace_id, principal_id, principal_kind, intent, started_at_unix_nanos,
+         last_activity_at_unix_nanos)
+    VALUES
+        ('task-one-two-three', 'ws1', 'user:upgrade', 'user', 'Check data', 1, 1),
+        ('task-four-five-six', 'ws2', 'user:upgrade', 'user', 'Check more', 1, 1);
+    INSERT INTO sub_agent_records
+        (id, workspace_id, task_id, principal_id, principal_kind)
+    VALUES
+        ('alpha-beta-gamma-delta', 'ws1', 'task-one-two-three', 'user:upgrade', 'user'),
+        ('north-south-east-west', 'ws1', 'task-one-two-three', 'user:upgrade', 'user'),
+        ('apple-pear-plum-peach', 'ws2', 'task-four-five-six', 'user:upgrade', 'user');
+    INSERT INTO sub_agent_turns
+        (id, workspace_id, sub_agent_id, state, answer, lease_expires_at_unix_nanos,
+         started_at_unix_nanos, ended_at_unix_nanos)
+    VALUES
+        ('turn-late', 'ws1', 'alpha-beta-gamma-delta', 'completed', 'done', 500, 200, 250),
+        ('turn-tie-b', 'ws1', 'alpha-beta-gamma-delta', 'completed', 'done', 500, 100, 150),
+        ('turn-tie-a', 'ws1', 'alpha-beta-gamma-delta', 'completed', 'done', 500, 100, 120),
+        ('turn-null-b', 'ws1', 'alpha-beta-gamma-delta', 'completed', 'done', 500, NULL, NULL),
+        ('turn-null-a', 'ws1', 'alpha-beta-gamma-delta', 'completed', 'done', 500, NULL, NULL),
+        ('turn-second-agent', 'ws1', 'north-south-east-west', 'completed', 'done', 500, 50, 60),
+        ('turn-other-ws', 'ws2', 'apple-pear-plum-peach', 'completed', 'done', 500, 10, 20);
+    INSERT INTO task_interactions
+        (id, workspace_id, task_id, principal_id, principal_kind, kind, intent,
+         started_at_unix_nanos, completed_at_unix_nanos, outcome, evidence_json)
+    VALUES
+        ('existing-interaction', 'ws1', 'task-one-two-three', 'user:upgrade', 'user',
+         'submit', 'Direct run', 10, 11, 'succeeded', '{"kind":"run","id":"run-one-two-three"}');
+"#;
+
+/// Previous-release inserts that omit the added columns plus one paired row.
+const ROLLING_INSERTS_AFTER_SUB_AGENT_TURN_PROVENANCE: &str = r"
+    INSERT INTO sub_agent_turns
+        (id, workspace_id, sub_agent_id, state, answer, lease_expires_at_unix_nanos,
+         started_at_unix_nanos, ended_at_unix_nanos)
+    VALUES ('turn-prev-release', 'ws1', 'alpha-beta-gamma-delta', 'completed', 'ok', 600, 300, 310);
+    INSERT INTO task_interactions
+        (id, workspace_id, task_id, principal_id, principal_kind, kind, intent,
+         started_at_unix_nanos, outcome)
+    VALUES ('interaction-prev-release', 'ws1', 'task-one-two-three', 'user:upgrade', 'user',
+            'submit', 'Old release', 20, 'unknown');
+    INSERT INTO task_interactions
+        (id, workspace_id, task_id, principal_id, principal_kind, kind, intent,
+         started_at_unix_nanos, outcome, sub_agent_id, sub_agent_turn)
+    VALUES ('interaction-sub-agent', 'ws1', 'task-one-two-three', 'user:upgrade', 'user',
+            'submit', 'Sub-agent run', 21, 'unknown', 'alpha-beta-gamma-delta', 2);
+";
+
+/// Invalid writes that step 0094's CHECK constraints must refuse.
+const INVALID_PROVENANCE_WRITES: [(&str, &str); 5] = [
+    (
+        "zero turn_number on sub_agent_turns",
+        "INSERT INTO sub_agent_turns \
+             (id, workspace_id, sub_agent_id, state, answer, lease_expires_at_unix_nanos, turn_number) \
+         VALUES ('turn-bad-zero', 'ws1', 'alpha-beta-gamma-delta', 'completed', 'ok', 600, 0)",
+    ),
+    (
+        "negative turn_number on sub_agent_turns",
+        "INSERT INTO sub_agent_turns \
+             (id, workspace_id, sub_agent_id, state, answer, lease_expires_at_unix_nanos, turn_number) \
+         VALUES ('turn-bad-neg', 'ws1', 'alpha-beta-gamma-delta', 'completed', 'ok', 600, -1)",
+    ),
+    (
+        "sub_agent_id without sub_agent_turn",
+        "INSERT INTO task_interactions \
+             (id, workspace_id, task_id, principal_id, principal_kind, kind, intent, \
+              started_at_unix_nanos, outcome, sub_agent_id, sub_agent_turn) \
+         VALUES ('bad-id-only', 'ws1', 'task-one-two-three', 'user:upgrade', 'user', \
+                 'submit', 'Bad', 30, 'unknown', 'alpha-beta-gamma-delta', NULL)",
+    ),
+    (
+        "sub_agent_turn without sub_agent_id",
+        "INSERT INTO task_interactions \
+             (id, workspace_id, task_id, principal_id, principal_kind, kind, intent, \
+              started_at_unix_nanos, outcome, sub_agent_id, sub_agent_turn) \
+         VALUES ('bad-turn-only', 'ws1', 'task-one-two-three', 'user:upgrade', 'user', \
+                 'submit', 'Bad', 31, 'unknown', NULL, 1)",
+    ),
+    (
+        "zero sub_agent_turn on task_interactions",
+        "INSERT INTO task_interactions \
+             (id, workspace_id, task_id, principal_id, principal_kind, kind, intent, \
+              started_at_unix_nanos, outcome, sub_agent_id, sub_agent_turn) \
+         VALUES ('bad-turn-zero', 'ws1', 'task-one-two-three', 'user:upgrade', 'user', \
+                 'submit', 'Bad', 32, 'unknown', 'alpha-beta-gamma-delta', 0)",
+    ),
+];
+
+/// A database from before step 0094: the upgrade backfills 1-based `turn_number`
+/// per `(workspace_id, sub_agent_id)` in chronological `(started_at_unix_nanos, id)`
+/// order with `NULL` start times first, keeps nullable columns compatible with
+/// previous-release inserts, and enforces paired and positive CHECK rules on
+/// `sub_agent_turns` and `task_interactions`.
+// Catches: wrong Turn ordering across NULLs or ties, cross-Sub-agent numbering
+// bleed, breaking previous-release inserts that omit the new columns, or missing
+// CHECK constraints on either table.
+#[tokio::test]
+async fn upgrade_backfills_sub_agent_turn_numbers_and_checks_interaction_provenance() {
+    let before = coral_test_support::migration_plan_before(SUB_AGENT_TURN_PROVENANCE);
+    let fixture = TestDatabase::new(&before).await.unwrap();
+    fixture
+        .execute_fixture_sql(ROWS_BEFORE_SUB_AGENT_TURN_PROVENANCE)
+        .await
+        .unwrap();
+    let database = fixture.database();
+    database
+        .migrate(coral_db::migration_plan())
+        .await
+        .expect("apply the upgrade");
+    fixture
+        .execute_fixture_sql(ROLLING_INSERTS_AFTER_SUB_AGENT_TURN_PROVENANCE)
+        .await
+        .expect("rolling-upgrade and paired provenance inserts succeed");
+
+    let mut transaction = database.begin_read_snapshot().await.unwrap();
+    let turns: Vec<(String, String, Option<i32>)> = transaction
+        .fetch_all_sql(
+            "SELECT id, sub_agent_id, turn_number FROM sub_agent_turns \
+             ORDER BY workspace_id, sub_agent_id, turn_number ASC NULLS LAST, id ASC",
+            Values(vec![]),
+        )
+        .await
+        .expect("read backfilled turns");
+    let expected_turns: Vec<(String, String, Option<i32>)> = [
+        ("turn-null-a", "alpha-beta-gamma-delta", Some(1)),
+        ("turn-null-b", "alpha-beta-gamma-delta", Some(2)),
+        ("turn-tie-a", "alpha-beta-gamma-delta", Some(3)),
+        ("turn-tie-b", "alpha-beta-gamma-delta", Some(4)),
+        ("turn-late", "alpha-beta-gamma-delta", Some(5)),
+        ("turn-prev-release", "alpha-beta-gamma-delta", None),
+        ("turn-second-agent", "north-south-east-west", Some(1)),
+        ("turn-other-ws", "apple-pear-plum-peach", Some(1)),
+    ]
+    .into_iter()
+    .map(|(id, agent, number)| (id.to_owned(), agent.to_owned(), number))
+    .collect();
+    assert_eq!(turns, expected_turns);
+
+    let interactions: Vec<(String, Option<String>, Option<i32>)> = transaction
+        .fetch_all_sql(
+            "SELECT id, sub_agent_id, sub_agent_turn FROM task_interactions ORDER BY id ASC",
+            Values(vec![]),
+        )
+        .await
+        .expect("read interaction provenance");
+    assert_eq!(
+        interactions,
+        [
+            ("existing-interaction".into(), None, None),
+            ("interaction-prev-release".into(), None, None),
+            (
+                "interaction-sub-agent".into(),
+                Some("alpha-beta-gamma-delta".into()),
+                Some(2),
+            ),
+        ]
+    );
+    transaction.commit().await.unwrap();
+
+    for (label, bad_sql) in INVALID_PROVENANCE_WRITES {
+        let error = fixture
+            .execute_fixture_sql(bad_sql)
+            .await
+            .expect_err(&format!("{label} must fail CHECK constraint"));
+        assert!(
+            matches!(
+                error,
+                coral_test_support::TestDatabaseError::PostgresAdministration(
+                    sqlx::Error::Database(ref database_error)
+                ) if database_error.is_check_violation()
+            ),
+            "{label}: expected CHECK violation, got {error:?}"
+        );
+    }
+
+    let mut transaction = database.begin_read_snapshot().await.unwrap();
+    let counts: Vec<(i64,)> = transaction
+        .fetch_all_sql(
+            "SELECT COUNT(*) FROM sub_agent_turns \
+             UNION ALL \
+             SELECT COUNT(*) FROM task_interactions",
+            Values(vec![]),
+        )
+        .await
+        .expect("read row counts after denied writes");
+    assert_eq!(counts, [(8,), (3,)], "denied writes changed no rows");
+    transaction.commit().await.unwrap();
+}
+
 /// Asserts that each query reads back exactly one row of three text columns.
 async fn assert_each_row<const N: usize>(
     transaction: &mut Transaction<'_>,

@@ -60,6 +60,11 @@ impl Harness {
                 principal,
                 workspace_id,
                 task_id: TaskId::parse("placeholder-task-word-id").unwrap(),
+                sub_agent: SubAgentOrigin::new(
+                    "placeholder-agent-word-id",
+                    std::num::NonZeroU32::MIN,
+                )
+                .unwrap(),
                 started_runs: std::sync::Mutex::default(),
             },
         };

@@ -2412,6 +2412,243 @@ async fn a_search_retained_with_a_cursor_loads_as_a_first_page() {
     assert_eq!(response, retained);
 }
 
+#[test]
+fn sub_agent_origin_validates_identifier_and_storage_bound() {
+    let valid = SubAgentOrigin::new(
+        "alpha-beta-gamma-delta",
+        std::num::NonZeroU32::new(3).unwrap(),
+    )
+    .expect("valid origin");
+    assert_eq!(valid.sub_agent_id(), "alpha-beta-gamma-delta");
+    assert_eq!(valid.turn().get(), 3);
+
+    for bad_id in [
+        "",
+        "too-short",
+        "workspaces/ws1/subAgents/alpha-beta-gamma-delta",
+        "Alpha-beta-gamma-delta",
+    ] {
+        assert!(
+            matches!(
+                SubAgentOrigin::new(bad_id, std::num::NonZeroU32::MIN),
+                Err(Error::InvalidInput(_))
+            ),
+            "{bad_id}"
+        );
+    }
+    assert!(matches!(
+        SubAgentOrigin::new(
+            "alpha-beta-gamma-delta",
+            std::num::NonZeroU32::new(u32::MAX).unwrap()
+        ),
+        Err(Error::InvalidInput(_))
+    ));
+}
+
+async fn assert_run_submission_origin(
+    fixture: &Fixture,
+    run_id: &coral_run::RunId,
+    expected: Option<&SubAgentOrigin>,
+) {
+    let inspected = fixture
+        .tasks
+        .inspect_run(
+            &fixture.runs,
+            &fixture.actor,
+            &fixture.workspace,
+            run_id,
+            &coral_run::RunInspection::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        inspected.submission.unwrap().interaction.sub_agent.as_ref(),
+        expected
+    );
+    let entries = fixture
+        .tasks
+        .activity_run_entries(
+            &fixture.runs,
+            &fixture.actor,
+            &fixture.workspace,
+            run_id,
+            &coral_run::RunEntryWindow::Start,
+            &coral_run::RunEntryLevel::Every,
+            5,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        entries.submission.unwrap().interaction.sub_agent.as_ref(),
+        expected
+    );
+}
+
+async fn assert_activity_origins(
+    fixture: &Fixture,
+    goal: &Task,
+    expected: &[Option<SubAgentOrigin>],
+) {
+    let identity = TaskIdentity {
+        workspace: fixture.workspace.clone(),
+        task: goal.id().clone(),
+    };
+    let activity = fixture
+        .tasks
+        .activity_interactions(
+            &fixture.runs,
+            &fixture.actor,
+            &identity,
+            &InteractionWindow::Start,
+            10,
+            None,
+        )
+        .await
+        .unwrap();
+    let origins: Vec<_> = activity
+        .rows
+        .iter()
+        .map(|row| row.interaction.sub_agent.clone())
+        .collect();
+    assert_eq!(origins, expected);
+}
+
+// Catches: direct submissions recording Sub-agent provenance and Sub-agent
+// submissions losing `(sub_agent_id, sub_agent_turn)` across Task history
+// reads.
+#[tokio::test]
+async fn submit_persists_sub_agent_origin_atomically_and_leaves_direct_submissions_unset() {
+    let fixture = Fixture::new().await;
+    let first_call = NewTaskCommand::new(
+        fixture.actor.clone(),
+        fixture.workspace.clone(),
+        TaskIntent::parse("Track sub-agent provenance").unwrap(),
+        TaskIntent::parse("Direct first run").unwrap(),
+    );
+    let (goal, first_run) = fixture
+        .commands
+        .submit_new_task(&first_call, "return 1;", 30_000)
+        .await
+        .unwrap();
+    let first_run = first_run.unwrap();
+    let direct_run = fixture
+        .commands
+        .submit(
+            &fixture.call(&goal, "Direct follow-up"),
+            "return 2;",
+            30_000,
+        )
+        .await
+        .unwrap();
+    let origin = SubAgentOrigin::new(
+        "alpha-beta-gamma-delta",
+        std::num::NonZeroU32::new(2).unwrap(),
+    )
+    .unwrap();
+    let sub_agent_run = fixture
+        .commands
+        .submit(
+            &fixture
+                .call(&goal, "Sub-agent child run")
+                .with_sub_agent(origin.clone()),
+            "return 3;",
+            30_000,
+        )
+        .await
+        .unwrap();
+    let rejected_call = fixture
+        .call(&goal, "Sub-agent rejected run")
+        .with_sub_agent(origin.clone());
+    assert!(matches!(
+        fixture
+            .commands
+            .submit(&rejected_call, "return (", 30_000)
+            .await,
+        Err(Error::Run(coral_run::Error::ProgramAdmission(_)))
+    ));
+
+    let expected = [None, None, Some(origin.clone()), Some(origin.clone())];
+    let history = fixture
+        .tasks
+        .interactions(&fixture.actor, &fixture.workspace, goal.id(), None, 10)
+        .await
+        .unwrap();
+    let [_, _, sub_agent_entry, rejected_entry] = history.as_slice() else {
+        panic!("four interactions: {history:?}");
+    };
+    let origins: Vec<_> = history
+        .iter()
+        .map(|entry| entry.sub_agent.clone())
+        .collect();
+    assert_eq!(origins, expected);
+    assert_eq!(rejected_entry.outcome, AttemptOutcome::Rejected);
+
+    let detail = fixture
+        .tasks
+        .interaction(
+            &fixture.actor,
+            &fixture.workspace,
+            goal.id(),
+            &sub_agent_entry.id,
+        )
+        .await
+        .unwrap();
+    assert_eq!(detail.summary.sub_agent.as_ref(), Some(&origin));
+
+    assert_activity_origins(&fixture, &goal, &expected).await;
+    assert_run_submission_origin(&fixture, direct_run.run_id(), None).await;
+    assert_run_submission_origin(&fixture, sub_agent_run.run_id(), Some(&origin)).await;
+    for run in [
+        first_run.run_id(),
+        direct_run.run_id(),
+        sub_agent_run.run_id(),
+    ] {
+        fixture.wait_for_terminal(run).await;
+    }
+}
+
+// Catches: silent decoding when a stored `sub_agent_id` is invalid.
+#[tokio::test]
+async fn corrupt_sub_agent_origin_fails_decoding() {
+    let fixture = Fixture::new().await;
+    let goal = fixture.goal().await;
+    let origin = SubAgentOrigin::new("alpha-beta-gamma-delta", std::num::NonZeroU32::MIN).unwrap();
+    let run = fixture
+        .commands
+        .submit(
+            &fixture.call(&goal, "Sub-agent run").with_sub_agent(origin),
+            "return 1;",
+            30_000,
+        )
+        .await
+        .unwrap();
+    fixture.wait_for_terminal(run.run_id()).await;
+    let history = fixture
+        .tasks
+        .interactions(&fixture.actor, &fixture.workspace, goal.id(), None, 10)
+        .await
+        .unwrap();
+    let [entry] = history.as_slice() else {
+        panic!("one interaction: {history:?}");
+    };
+    fixture
+        .test_database
+        .execute_fixture_sql(&format!(
+            "UPDATE task_interactions SET sub_agent_id = 'not-valid' WHERE id = '{}'",
+            entry.id
+        ))
+        .await
+        .expect("corrupt stored sub_agent_id");
+    assert!(matches!(
+        fixture
+            .tasks
+            .interactions(&fixture.actor, &fixture.workspace, goal.id(), None, 10)
+            .await,
+        Err(Error::CorruptData(_))
+    ));
+}
+
 /// `call`'s Principal at the wall clock, as a Private Tool change names it.
 fn private_tool_context(call: &AttributedCommand) -> coral_tools::PrivateToolChangeContext {
     coral_tools::PrivateToolChangeContext::new(
