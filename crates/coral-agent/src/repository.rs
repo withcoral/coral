@@ -8,7 +8,7 @@ use coral_db::{Database, QueryExecutor, Transaction, UnixNanos};
 use coral_run::RunId;
 use coral_task::TaskId;
 use coral_workspace::{Principal, WorkspaceId};
-use sea_query::{Expr, ExprTrait as _, Iden, OnConflict, Order, Query};
+use sea_query::{Asterisk, Expr, ExprTrait as _, Iden, OnConflict, Order, Query};
 use sqlx::FromRow;
 
 use crate::model::{Message, ModelCall, Role, Usage};
@@ -156,7 +156,7 @@ pub(crate) async fn next_turn_number(
     sub_agent_id: &str,
 ) -> Result<NonZeroU32, Error> {
     let statement = Query::select()
-        .expr(Expr::col(SubAgentTurns::Id).count())
+        .expr(Expr::col(Asterisk).count())
         .from(SubAgentTurns::Table)
         .and_where(Expr::col(SubAgentTurns::WorkspaceId).eq(workspace_id.to_string()))
         .and_where(Expr::col(SubAgentTurns::SubAgentId).eq(sub_agent_id))
