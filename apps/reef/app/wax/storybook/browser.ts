@@ -115,6 +115,14 @@ export async function drag(from: { x: number; y: number }, to: { x: number; y: n
   return true
 }
 
+/** Moves the test browser's own mouse to a point of the viewport. */
+export async function movePointer(to: { x: number; y: number }) {
+  const context = await browser()
+  if (!context) return false
+  await context.cdp().send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...to })
+  return true
+}
+
 /** Moves the test browser's own mouse onto an element, so CSS `:hover` applies to it. */
 export async function hover(element: Element) {
   const context = await browser()

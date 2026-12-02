@@ -32,6 +32,7 @@ import { preciseDuration } from './duration'
 import { TimeBreakdown, useTimeSummary } from './time-breakdown'
 import { RecordLabel, recordIcon, rowDuration, rowLabel, rowStatus } from './record'
 import { RecordTooltip } from './record-tooltip'
+import { GenieMinimap } from './genie-minimap'
 import { findStatus, foundLabel, matchFrom, recordFinder, stepMatch } from './record-find'
 import {
   overview,
@@ -829,6 +830,16 @@ export function Waterfall({
     }
     scrollToRecord(anchor.row.name, { keepVisible: true })
   }
+  /** A record picked above the strip: the axis centres on it, its row shows and it opens. */
+  const pickRecord = (record: WaterfallRecord) => {
+    const { view } = controller.get()
+    const middle = (scale.toAxis(record.start) + endAxis(scale, record.start, record.end)) / 2
+    const half = (view.to - view.from) / 2
+    controller.setView({ from: middle - half, to: middle + half })
+    scrollToRecord(record.row.name, { keepVisible: true })
+    port.current?.focus({ preventScroll: true })
+    open.select(record.row)
+  }
   const renderItem = (item: VirtualWaterfallItem): ReactNode => {
     const { row } = item
     const place = { index: item.index, measure: virtual.measureRow }
@@ -953,32 +964,40 @@ export function Waterfall({
         </div>
       )}
       {shown && (
-        <MinimapStrip
+        <GenieMinimap
           key="minimap"
-          controller={controller}
-          rows={timing.rows}
+          rows={rows}
+          records={recordsByName}
           scale={scale}
-          folded={mode === 'call' && scale.folds.length > 0}
-          complete={progress.complete}
-          matches={matches}
-          current={currentMatch}
-          onPanCommit={onMinimapCommit}
-          windowContent={
-            minimapHint?.root === store.root && (
-              <span
-                key={minimapHint.id}
-                className={styles.minimapClickHint}
-                data-minimap-click-hint=""
-                aria-hidden
-                onAnimationEnd={() =>
-                  setMinimapHint((current) => (current?.id === minimapHint.id ? null : current))
-                }
-              >
-                <Icon name="MousePointerClick" size="20" />
-              </span>
-            )
-          }
-        />
+          selected={selected}
+          onPick={pickRecord}
+        >
+          <MinimapStrip
+            controller={controller}
+            rows={timing.rows}
+            scale={scale}
+            folded={mode === 'call' && scale.folds.length > 0}
+            complete={progress.complete}
+            matches={matches}
+            current={currentMatch}
+            onPanCommit={onMinimapCommit}
+            windowContent={
+              minimapHint?.root === store.root && (
+                <span
+                  key={minimapHint.id}
+                  className={styles.minimapClickHint}
+                  data-minimap-click-hint=""
+                  aria-hidden
+                  onAnimationEnd={() =>
+                    setMinimapHint((current) => (current?.id === minimapHint.id ? null : current))
+                  }
+                >
+                  <Icon name="MousePointerClick" size="20" />
+                </span>
+              )
+            }
+          />
+        </GenieMinimap>
       )}
       {/* Always one line, so the table never moves when a read ends or a gap folds. */}
       {shown && (
