@@ -36,7 +36,9 @@ use rmcp::{RoleClient, ServiceExt as _};
 use serde_json::{Value, json};
 
 use crate::span_field::{self, Declared};
-use crate::{AuthorizeError, ClientError, McpDiscoveryError, PlanError, SendError};
+use crate::{
+    AuthorizeError, ClientError, DispatchAttribution, McpDiscoveryError, PlanError, SendError,
+};
 
 /// A validated, one-use request against an exact retained MCP binding.
 pub struct ReadyMcpDispatch {
@@ -47,6 +49,7 @@ pub struct ReadyMcpDispatch {
     provider: String,
     resources: Arc<McpResources>,
     resource_uri: Option<String>,
+    attribution: Option<DispatchAttribution>,
 }
 
 impl ReadyMcpDispatch {
@@ -106,7 +109,16 @@ impl ReadyMcpDispatch {
             provider: provider.to_string(),
             resources,
             resource_uri,
+            attribution: None,
         })
+    }
+
+    /// Attaches non-secret Run and Invocation identifiers to this planned
+    /// dispatch for optional outbound attribution headers.
+    #[must_use]
+    pub fn with_attribution(mut self, attribution: DispatchAttribution) -> Self {
+        self.attribution = Some(attribution);
+        self
     }
 
     /// Supplies the host-selected bearer credential without changing logical arguments.
@@ -290,16 +302,28 @@ fn request_failure(captured: &Mutex<Option<transport::Captured>>) -> SendError {
 #[derive(Clone)]
 pub struct McpUpstream {
     client: coral_outbound::Client,
+    attribution_headers: bool,
 }
 
 impl McpUpstream {
     /// Builds a sender with the deployment-selected outbound policy.
+    /// Outbound attribution headers stay off unless enabled with
+    /// [`Self::with_attribution_headers`].
     /// # Errors
     /// Returns an HTTP client initialization error.
     pub fn new(policy: coral_outbound::DestinationPolicy) -> Result<Self, ClientError> {
         Ok(Self {
             client: crate::http_client(policy)?,
+            attribution_headers: false,
         })
+    }
+
+    /// Controls whether Tool Invocation sessions send `coral-run-id` and
+    /// `coral-invocation-id` headers on each HTTP request.
+    #[must_use]
+    pub const fn with_attribution_headers(mut self, enabled: bool) -> Self {
+        self.attribution_headers = enabled;
+        self
     }
 
     /// Consumes one request; an explicit tool `isError: true` still resolves.
@@ -333,6 +357,38 @@ impl McpUpstream {
         sent
     }
 
+    fn session_transport(
+        &self,
+        dispatch: &ReadyMcpDispatch,
+        captured: Arc<Mutex<Option<transport::Captured>>>,
+        span: tracing::Span,
+        bytes: Arc<crate::exchange::ExchangeBytes>,
+    ) -> Result<StreamableHttpClientTransport<transport::McpHttpClient>, SendError> {
+        let mut config = StreamableHttpClientTransportConfig::with_uri(
+            dispatch.binding.server_url().to_string(),
+        )
+        .reinit_on_expired_session(false)
+        .max_sse_event_size(dispatch.limits.upstream_bytes());
+        config.retry_config = Arc::new(NeverRetry::default());
+        config.auth_header = dispatch.credential_header()?;
+        let attribution = self
+            .attribution_headers
+            .then(|| dispatch.attribution.clone())
+            .flatten();
+        Ok(StreamableHttpClientTransport::with_client(
+            transport::McpHttpClient {
+                request_headers: dispatch.binding.request_headers().clone(),
+                client: self.client.clone(),
+                limit: dispatch.limits.upstream_bytes(),
+                result: captured,
+                span,
+                bytes: Some(bytes),
+                attribution,
+            },
+            config,
+        ))
+    }
+
     /// One session that sends `dispatch`, each of its requests carrying the
     /// trace context of `span`, its client span.
     async fn send_session(
@@ -341,26 +397,9 @@ impl McpUpstream {
         span: tracing::Span,
         bytes: Arc<crate::exchange::ExchangeBytes>,
     ) -> Result<McpOutcome, SendError> {
-        let mut config = StreamableHttpClientTransportConfig::with_uri(
-            dispatch.binding.server_url().to_string(),
-        )
-        .reinit_on_expired_session(false)
-        .max_sse_event_size(dispatch.limits.upstream_bytes());
-        config.retry_config = Arc::new(NeverRetry::default());
-        config.auth_header = dispatch.credential_header()?;
         let captured = Arc::new(Mutex::new(None));
         let request_error = || request_failure(&captured);
-        let transport = StreamableHttpClientTransport::with_client(
-            transport::McpHttpClient {
-                request_headers: dispatch.binding.request_headers().clone(),
-                client: self.client.clone(),
-                limit: dispatch.limits.upstream_bytes(),
-                result: captured.clone(),
-                span,
-                bytes: Some(bytes),
-            },
-            config,
-        );
+        let transport = self.session_transport(&dispatch, captured.clone(), span, bytes)?;
         let mut info = ClientConfig::default();
         info.protocol_version = serde_json::from_value(json!(dispatch.binding.protocol_version()))
             .map_err(|_invalid_version| SendError::McpProtocolChanged)?;

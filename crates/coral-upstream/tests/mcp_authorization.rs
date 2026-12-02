@@ -70,7 +70,11 @@ async fn service_headers_reach_only_same_origin_resource_metadata() {
     let service = MockServer::start().await;
     let external = MockServer::start().await;
     let mcp = format!("{}/mcp", service.uri());
-    let headers = std::collections::BTreeMap::from([("x-tenant".into(), "team".into())]);
+    let headers = std::collections::BTreeMap::from([
+        ("x-tenant".into(), "team".into()),
+        ("Coral-Run-Id".into(), "spoofed-run".into()),
+        ("Coral-Invocation-Id".into(), "spoofed-invocation".into()),
+    ]);
     for issuer in [&service, &external] {
         mount_json(
             issuer,
@@ -127,6 +131,8 @@ async fn service_headers_reach_only_same_origin_resource_metadata() {
             } else {
                 assert!(!request.headers.contains_key("x-tenant"));
             }
+            assert!(!request.headers.contains_key("coral-run-id"));
+            assert!(!request.headers.contains_key("coral-invocation-id"));
         }
     }
 }

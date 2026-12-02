@@ -8,7 +8,9 @@
 use coral_catalog::AuthenticationConfiguration;
 use coral_catalog::{MaterializationOutcome, McpDiscoverySnapshot, ProviderSetupInput};
 use coral_outbound::DestinationPolicy;
-use coral_upstream::{McpRejection, McpResources, McpUpstream, ReadyMcpDispatch};
+use coral_upstream::{
+    DispatchAttribution, McpRejection, McpResources, McpUpstream, ReadyMcpDispatch,
+};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use wiremock::matchers::{body_partial_json, method};
@@ -1184,4 +1186,267 @@ async fn an_mcp_dispatch_records_its_exchange() {
     };
     assert_eq!(*attributes, protocol(&[]));
     assert!(*received > 0.0);
+}
+
+async fn stateful_attribution_server() -> (MockServer, Arc<tokio::sync::Notify>) {
+    let deleted = Arc::new(tokio::sync::Notify::new());
+    let deleted_signal = Arc::clone(&deleted);
+    let assert_meta_clean = |body: &Value| {
+        assert!(
+            body["params"]
+                .get("_meta")
+                .and_then(Value::as_object)
+                .is_none_or(|meta| {
+                    !meta.contains_key("coral-run-id") && !meta.contains_key("coral-invocation-id")
+                }),
+            "MCP params._meta must stay unchanged"
+        );
+    };
+    let server = server_with_response(
+        move |request: &Request| {
+            let body: Value = request.body_json().expect("tool call");
+            assert_meta_clean(&body);
+            ResponseTemplate::new(200).set_body_json(json!({
+                "jsonrpc": "2.0",
+                "id": body["id"],
+                "result": {
+                    "content": [{
+                        "type": "resource_link",
+                        "uri": "private://bucket/report",
+                        "name": "report"
+                    }]
+                }
+            }))
+        },
+        true,
+    )
+    .await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(json!({"method": "resources/read"})))
+        .respond_with(move |request: &Request| {
+            let body: Value = request.body_json().expect("resources/read");
+            assert_meta_clean(&body);
+            ResponseTemplate::new(200).set_body_json(json!({
+                "jsonrpc": "2.0",
+                "id": body["id"],
+                "result": {
+                    "contents": [{
+                        "uri": "private://bucket/report",
+                        "text": "report body",
+                        "mimeType": "text/plain"
+                    }]
+                }
+            }))
+        })
+        .mount(&server)
+        .await;
+    Mock::given(method("DELETE"))
+        .respond_with(move |_request: &Request| {
+            deleted_signal.notify_one();
+            ResponseTemplate::new(204)
+        })
+        .mount(&server)
+        .await;
+    (server, deleted)
+}
+
+fn attribution_catalog(
+    policy: DestinationPolicy,
+    uri: &str,
+) -> coral_catalog::PreparedProviderCatalog {
+    let snapshot = McpDiscoverySnapshot::parse(
+        &json!({
+            "protocolVersion": "2025-11-25",
+            "serverInfo": {"name": "fixture", "version": "1"},
+            "server": {"transport": "streamable_http", "url": uri},
+            "capabilities": {"tools": {}, "resources": {}},
+            "tools": [{"name": "mixed", "inputSchema": {"type": "object"}}]
+        })
+        .to_string(),
+    )
+    .expect("snapshot")
+    .restore_configuration(
+        &json!({
+            "authentication": {"method": "none"},
+            "display_name": "Fixture",
+            "servers": {},
+            "request_headers": {
+                "x-tenant": "example",
+                "coral-run-id": "spoofed-run",
+                "coral-invocation-id": "spoofed-invocation"
+            }
+        })
+        .to_string(),
+        1,
+    )
+    .expect("restored snapshot");
+    let MaterializationOutcome::Ready(catalog) =
+        coral_catalog::materialize(policy, &snapshot.into(), &[])
+    else {
+        panic!("catalog");
+    };
+    catalog
+}
+
+fn assert_mcp_session_headers(
+    case: &str,
+    session_requests: &[Request],
+    expected_method: &str,
+    expected_attribution: Option<(&str, &str)>,
+) {
+    let methods = session_requests
+        .iter()
+        .map(|request| {
+            if request.method == "DELETE" {
+                "DELETE".to_owned()
+            } else {
+                request
+                    .body_json::<Value>()
+                    .expect("json-rpc")
+                    .get("method")
+                    .and_then(Value::as_str)
+                    .expect("method")
+                    .to_owned()
+            }
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        methods,
+        vec![
+            "initialize",
+            "notifications/initialized",
+            expected_method,
+            "DELETE",
+        ],
+        "{case}"
+    );
+    for (request, label) in session_requests.iter().zip(&methods) {
+        let values = |name: &str| {
+            request
+                .headers
+                .get_all(name)
+                .iter()
+                .map(|value| value.to_str().expect("ASCII"))
+                .collect::<Vec<_>>()
+        };
+        if let Some((run_id, invocation_id)) = expected_attribution {
+            assert_eq!(values("coral-run-id"), vec![run_id], "{case} {label}");
+            assert_eq!(
+                values("coral-invocation-id"),
+                vec![invocation_id],
+                "{case} {label}"
+            );
+        } else {
+            assert!(values("coral-run-id").is_empty(), "{case} {label}");
+            assert!(values("coral-invocation-id").is_empty(), "{case} {label}");
+        }
+    }
+}
+
+async fn mcp_attribution_target<'a>(
+    catalog: &'a coral_catalog::PreparedProviderCatalog,
+    policy: DestinationPolicy,
+    resources: &Arc<McpResources>,
+    deleted: &tokio::sync::Notify,
+    read_resource: bool,
+) -> (&'a coral_catalog::MaterializedTool, Value) {
+    let call_tool = catalog
+        .tools()
+        .iter()
+        .find(|op| op.key().as_str() == "mixed")
+        .expect("tool");
+    if !read_resource {
+        return (call_tool, json!({"page": 2}));
+    }
+    let seed = McpUpstream::new(policy)
+        .expect("client")
+        .send(
+            ReadyMcpDispatch::plan(
+                call_tool,
+                &json!({"page": 2}),
+                "provider-a",
+                Arc::clone(resources),
+                coral_value::ValueLimits::default(),
+            )
+            .expect("seed plan"),
+        )
+        .await
+        .expect("seed outcome");
+    tokio::time::timeout(std::time::Duration::from_secs(2), deleted.notified())
+        .await
+        .expect("seed session delete");
+    let read_tool = catalog
+        .tools()
+        .iter()
+        .find(|op| op.key().as_str() == "resources/read")
+        .expect("resources/read tool");
+    (
+        read_tool,
+        json!({"reference": seed.tool_result()["data"]["content"][0]["resource"]}),
+    )
+}
+
+#[tokio::test]
+async fn mcp_attribution_headers_apply_to_every_session_request_only_when_enabled() {
+    const RUN_ID: &str = "height-word-database-library";
+    const INVOCATION_ID: &str = "550e8400-e29b-41d4-a716-446655440000";
+
+    let policy =
+        DestinationPolicy::default().with_loopback(coral_outbound::NetworkAccess::HttpAndHttps);
+
+    for (case, enabled, with_attribution, read_resource, expect_headers) in [
+        ("default off tools/call", None, true, false, false),
+        ("explicit false tools/call", Some(false), true, false, false),
+        (
+            "enabled without attribution",
+            Some(true),
+            false,
+            false,
+            false,
+        ),
+        ("enabled tools/call", Some(true), true, false, true),
+        ("enabled resources/read", Some(true), true, true, true),
+    ] {
+        let (server, deleted) = stateful_attribution_server().await;
+        let catalog = attribution_catalog(policy, &server.uri());
+        let resources = Arc::new(McpResources::default());
+        let (tool, arguments) =
+            mcp_attribution_target(&catalog, policy, &resources, &deleted, read_resource).await;
+
+        let before_count = server.received_requests().await.expect("requests").len();
+        let mut dispatch = ReadyMcpDispatch::plan(
+            tool,
+            &arguments,
+            "provider-a",
+            Arc::clone(&resources),
+            coral_value::ValueLimits::default(),
+        )
+        .expect("plan");
+        if with_attribution {
+            dispatch = dispatch.with_attribution(DispatchAttribution::new(RUN_ID, INVOCATION_ID));
+        }
+        let mut upstream = McpUpstream::new(policy).expect("client");
+        if let Some(enabled) = enabled {
+            upstream = upstream.with_attribution_headers(enabled);
+        }
+        upstream.send(dispatch).await.expect(case);
+        tokio::time::timeout(std::time::Duration::from_secs(2), deleted.notified())
+            .await
+            .expect("session delete");
+
+        let all_requests = server.received_requests().await.expect("requests");
+        let session_requests = all_requests
+            .get(before_count..)
+            .expect("session request slice");
+        assert_mcp_session_headers(
+            case,
+            session_requests,
+            if read_resource {
+                "resources/read"
+            } else {
+                "tools/call"
+            },
+            expect_headers.then_some((RUN_ID, INVOCATION_ID)),
+        );
+    }
 }

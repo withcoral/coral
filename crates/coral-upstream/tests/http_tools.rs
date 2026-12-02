@@ -12,7 +12,9 @@ use coral_catalog::{
     SchemaGraph,
 };
 use coral_outbound::DestinationPolicy;
-use coral_upstream::{HttpOutcome, HttpUpstream, OutcomeClass, ReadyHttpDispatch};
+use coral_upstream::{
+    DispatchAttribution, HttpOutcome, HttpUpstream, OutcomeClass, ReadyHttpDispatch,
+};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -2605,4 +2607,242 @@ paths:
             "{uri}"
         );
     }
+}
+
+const TEST_RUN_ID: &str = "height-word-database-library";
+const TEST_INVOCATION_ID: &str = "550e8400-e29b-41d4-a716-446655440000";
+
+#[tokio::test]
+async fn http_attribution_headers_strip_caller_values_and_send_only_when_enabled() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/items"))
+        .respond_with(ResponseTemplate::new(204))
+        .mount(&server)
+        .await;
+    let prepared = ready(&format!(
+        r#"
+openapi: 3.1.0
+info: {{title: Attribution, version: "1"}}
+servers: [{{url: {}}}]
+paths:
+  /items:
+    get:
+      operationId: list
+      parameters:
+        - {{name: Coral-Run-Id, in: header, schema: {{type: string}}}}
+        - {{name: CORAL-INVOCATION-ID, in: header, schema: {{type: string}}}}
+        - {{name: X-Kept, in: header, schema: {{type: string}}}}
+      responses:
+        "204": {{description: done}}
+"#,
+        server.uri()
+    ));
+
+    let arguments = serde_json::json!({
+        "Coral-Run-Id": "spoofed-run-id",
+        "CORAL-INVOCATION-ID": "spoofed-invocation-id",
+        "X-Kept": "kept",
+    });
+
+    let cases = [
+        ("default off with attribution", None, true, false),
+        ("explicit false with attribution", Some(false), true, false),
+        ("enabled without attribution", Some(true), false, false),
+        ("enabled with attribution", Some(true), true, true),
+    ];
+
+    for (case, enabled, with_attribution, _) in cases {
+        let mut dispatch = plan(&prepared, &arguments);
+        if with_attribution {
+            dispatch = dispatch
+                .with_attribution(DispatchAttribution::new(TEST_RUN_ID, TEST_INVOCATION_ID));
+        }
+        let mut upstream = HttpUpstream::new(loopback()).expect("HTTP Adapter");
+        if let Some(enabled) = enabled {
+            upstream = upstream.with_attribution_headers(enabled);
+        }
+        let outcome = upstream.send(dispatch).await.expect(case);
+        assert_eq!(outcome.status(), 204, "{case}");
+    }
+
+    let requests = server.received_requests().await.expect("requests");
+    assert_eq!(requests.len(), cases.len());
+    for (request, (case, _, _, expect_headers)) in requests.iter().zip(cases) {
+        assert_eq!(
+            request
+                .headers
+                .get("x-kept")
+                .and_then(|value| value.to_str().ok()),
+            Some("kept"),
+            "{case}"
+        );
+        let values = |name: &str| {
+            request
+                .headers
+                .get_all(name)
+                .iter()
+                .map(|value| value.to_str().expect("ASCII"))
+                .collect::<Vec<_>>()
+        };
+        if expect_headers {
+            assert_eq!(values("coral-run-id"), vec![TEST_RUN_ID], "{case}");
+            assert_eq!(
+                values("coral-invocation-id"),
+                vec![TEST_INVOCATION_ID],
+                "{case}"
+            );
+        } else {
+            assert!(values("coral-run-id").is_empty(), "{case}");
+            assert!(values("coral-invocation-id").is_empty(), "{case}");
+        }
+    }
+}
+
+async fn send_attributed_redirect(server_uri: &str) -> (HttpOutcome, String) {
+    use opentelemetry::trace::TraceContextExt as _;
+    use tracing::Instrument as _;
+    use tracing_opentelemetry::OpenTelemetrySpanExt as _;
+
+    let _capture = coral_telemetry::testing::process_spans();
+    let spec = ready(&format!(
+        r#"
+openapi: 3.1.0
+info: {{title: Redirect attribution, version: "1"}}
+servers: [{{url: {server_uri}}}]
+paths:
+  /start:
+    get:
+      operationId: fetch
+      responses:
+        "204": {{description: done}}
+"#
+    ));
+    let invocation = tracing::info_span!("coral.invocation");
+    let expected_trace = format!(
+        "00-{}-",
+        invocation.context().span().span_context().trace_id()
+    );
+    let outcome = HttpUpstream::new(loopback())
+        .expect("HTTP Adapter")
+        .with_attribution_headers(true)
+        .send(
+            plan(&spec, &serde_json::json!({}))
+                .with_attribution(DispatchAttribution::new(TEST_RUN_ID, TEST_INVOCATION_ID)),
+        )
+        .instrument(invocation)
+        .await
+        .expect("redirect response");
+    (outcome, expected_trace)
+}
+
+fn assert_redirect_hop_headers(
+    request: &wiremock::Request,
+    trace_prefix: &str,
+    expect_attribution: bool,
+    label: &str,
+) {
+    let traceparent = request
+        .headers
+        .get("traceparent")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_else(|| panic!("traceparent missing on {label}"));
+    assert!(
+        traceparent.starts_with(trace_prefix),
+        "unexpected traceparent {traceparent} on {label}"
+    );
+    assert_eq!(
+        request
+            .headers
+            .get("coral-run-id")
+            .and_then(|value| value.to_str().ok()),
+        expect_attribution.then_some(TEST_RUN_ID),
+        "{label}"
+    );
+    assert_eq!(
+        request
+            .headers
+            .get("coral-invocation-id")
+            .and_then(|value| value.to_str().ok()),
+        expect_attribution.then_some(TEST_INVOCATION_ID),
+        "{label}"
+    );
+}
+
+#[tokio::test]
+async fn http_attribution_headers_survive_same_origin_redirects() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/start"))
+        .respond_with(ResponseTemplate::new(307).insert_header("location", "/final"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/final"))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let (outcome, expected_trace) = send_attributed_redirect(&server.uri()).await;
+    assert_eq!(outcome.status(), 204);
+    let requests = server.received_requests().await.expect("requests");
+    assert_eq!(requests.len(), 2);
+    for request in &requests {
+        let label = format!("same-origin hop {}", request.url.path());
+        assert_redirect_hop_headers(request, &expected_trace, true, &label);
+    }
+}
+
+#[tokio::test]
+async fn http_attribution_headers_drop_after_cross_origin_redirect_while_keeping_traceparent() {
+    let source = MockServer::start().await;
+    let sink = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/start"))
+        .respond_with(
+            ResponseTemplate::new(307).insert_header("location", format!("{}/middle", sink.uri())),
+        )
+        .expect(1)
+        .mount(&source)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/middle"))
+        .respond_with(
+            ResponseTemplate::new(307)
+                .insert_header("location", format!("{}/return", source.uri())),
+        )
+        .expect(1)
+        .mount(&sink)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/return"))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&source)
+        .await;
+
+    let (outcome, expected_trace) = send_attributed_redirect(&source.uri()).await;
+    assert_eq!(outcome.status(), 204);
+    assert_eq!(outcome.redirects().len(), 2);
+
+    let source_requests = source.received_requests().await.expect("source requests");
+    let sink_requests = sink.received_requests().await.expect("sink requests");
+    let first = source_requests
+        .iter()
+        .find(|request| request.url.path() == "/start")
+        .expect("first hop");
+    let middle = sink_requests
+        .iter()
+        .find(|request| request.url.path() == "/middle")
+        .expect("cross-origin hop");
+    let returned = source_requests
+        .iter()
+        .find(|request| request.url.path() == "/return")
+        .expect("later hop after cross-origin redirect");
+
+    assert_redirect_hop_headers(first, &expected_trace, true, "first hop");
+    assert_redirect_hop_headers(middle, &expected_trace, false, "cross-origin hop");
+    assert_redirect_hop_headers(returned, &expected_trace, false, "returned hop");
 }
