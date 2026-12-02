@@ -1,18 +1,28 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
-import { createRoutesStub, useLoaderData, useLocation, useNavigate } from 'react-router'
+import {
+  createRoutesStub,
+  useLoaderData,
+  useLocation,
+  useNavigate,
+  useRevalidator,
+} from 'react-router'
 import { expect, waitFor, within } from 'storybook/test'
 import { PageLayout } from '@/wax/components/page-layout'
 import { trail } from '@/views/management/layout'
 import { Activity } from './activity'
 import { ActionReviewSession } from '../actions/review'
-import { activityPage, runRow, taskRow, toolRow } from './fixtures'
+import { activityPage, invocationRow, runRow, taskRow, toolRow } from './fixtures'
+import { ProviderMarksContext } from './call-tool'
 import type { ActivityPage } from './types'
 import {
   click,
   emulateReducedMotion,
   inTestBrowser,
+  hover,
+  unhover,
   press,
   resizeViewport,
+  wheel,
 } from '@/wax/storybook/browser'
 
 // Real keypresses in Chromium: focus order, what the reader sees, and keys that
@@ -22,7 +32,7 @@ import {
 // One open Task, whose waterfall lists the records the keys move through: with `calls=1`,
 // thirty calls first, then three searches and a Run.
 const collect = taskRow('collect', 'Collect invoices')
-const calls = Array.from({ length: 30 }, (_, index) =>
+const calls = Array.from({ length: 140 }, (_, index) =>
   toolRow(collect.name, `c${index + 1}`, { intent: `Call ${index + 1}` }),
 )
 const tasks = [1, 2, 3].map((index) =>
@@ -31,19 +41,35 @@ const tasks = [1, 2, 3].map((index) =>
 const long = runRow('long', collect.name, { actor: 'Long run', intent: 'Long run' })
 // A standalone Run beside the Task in the list, with `standalone=1`.
 const solo = runRow('solo', '', { actor: 'Solo run' })
+const identityPath = 'coral.providers.accounting.invoices.archived.listForReconciliation'
+const identityCall = invocationRow(long.name, 'identity', {
+  task: collect.name,
+  callPath: identityPath,
+})
 
 /** The page the loader returns for the URL: its selection, with the Task's waterfall open. */
 function pageFor(url: URL): ActivityPage {
   const record = url.searchParams.get('record')
-  const children = [...(url.searchParams.has('calls') ? calls : []), ...tasks, long].map(
-    (row, position) => ({ ...row, position }),
-  )
-  const selectedRow = [collect, ...children].find((row) => row.name === record) ?? null
+  const children = url.searchParams.has('identity')
+    ? [long]
+    : [
+        ...(url.searchParams.has('calls')
+          ? calls.slice(0, url.searchParams.has('virtual') ? calls.length : 30)
+          : []),
+        ...tasks,
+        long,
+      ].map((row, position) => ({ ...row, position }))
+  const selectedRow =
+    [collect, ...children, identityCall].find((row) => row.name === record) ?? null
   // The list alone, as the single-pane flow goes back to it, expands nothing.
   const listed = url.searchParams.get('tree') === '1' && !url.searchParams.has('expand')
   return activityPage({
     rows: url.searchParams.has('standalone') ? [collect, solo] : [collect],
-    expanded: listed ? [] : [collect.name],
+    expanded: listed
+      ? []
+      : url.searchParams.has('identity')
+        ? [collect.name, long.name]
+        : [collect.name],
     branches: listed
       ? {}
       : {
@@ -53,37 +79,52 @@ function pageFor(url: URL): ActivityPage {
             next: '',
             unavailable: false,
           },
+          ...(url.searchParams.has('identity')
+            ? {
+                [long.name]: { rows: [identityCall], total: '1', next: '', unavailable: false },
+              }
+            : {}),
         },
     selected: selectedRow?.name ?? null,
     selectedRow,
     detail:
-      selectedRow?.kind === 'task'
-        ? { kind: 'task', task: selectedRow }
-        : selectedRow?.kind === 'tool'
-          ? {
-              kind: 'tool',
-              task: selectedRow.task,
-              interaction: selectedRow,
-              evidence: { kind: 'unknown' },
-            }
-          : selectedRow?.kind === 'run'
+      selectedRow?.kind === 'invocation'
+        ? {
+            kind: 'invocation',
+            invocation: selectedRow,
+            arguments: '{}',
+            result: { kind: 'upstream_outcome', value: '{}' },
+            requests: [],
+            request: null,
+            requestUnavailable: false,
+          }
+        : selectedRow?.kind === 'task'
+          ? { kind: 'task', task: selectedRow }
+          : selectedRow?.kind === 'tool'
             ? {
-                kind: 'run',
-                run: selectedRow,
-                source: Array.from({ length: 120 }, (_, line) => `// line ${line}`).join('\n'),
-                linkedSharedTools: [],
-                linkedPrivateTools: [],
-                // A tall final value: the Run panel shows it open, unlike its source.
-                terminal: {
-                  kind: 'succeeded',
-                  finalValue: JSON.stringify(
-                    Array.from({ length: 60 }, (_, line) => `line ${line}`),
-                    null,
-                    2,
-                  ),
-                },
+                kind: 'tool',
+                task: selectedRow.task,
+                interaction: selectedRow,
+                evidence: { kind: 'unknown' },
               }
-            : null,
+            : selectedRow?.kind === 'run'
+              ? {
+                  kind: 'run',
+                  run: selectedRow,
+                  source: Array.from({ length: 120 }, (_, line) => `// line ${line}`).join('\n'),
+                  linkedSharedTools: [],
+                  linkedPrivateTools: [],
+                  // A tall final value: the Run panel shows it open, unlike its source.
+                  terminal: {
+                    kind: 'succeeded',
+                    finalValue: JSON.stringify(
+                      Array.from({ length: 60 }, (_, line) => `line ${line}`),
+                      null,
+                      2,
+                    ),
+                  },
+                }
+              : null,
   })
 }
 
@@ -105,15 +146,23 @@ function KeyboardRoute() {
   const page = useLoaderData<ActivityPage>()
   const { search } = useLocation()
   const navigate = useNavigate()
+  const revalidator = useRevalidator()
   return (
     <ActionReviewSession request={null}>
       <code aria-label="Address">{search}</code>
       <button type="button" onClick={() => navigate(-1)}>
         History back
       </button>
+      <button type="button" onClick={() => revalidator.revalidate()}>
+        Refresh fixture
+      </button>
       <button type="button">Before the table</button>
       {/* The live route always names its reading window. */}
-      <Activity page={page} windowKey="keyboard" />
+      <ProviderMarksContext
+        value={[{ callRoot: 'coral.providers.accounting', displayName: 'Accounting' }]}
+      >
+        <Activity page={page} windowKey="keyboard" />
+      </ProviderMarksContext>
     </ActionReviewSession>
   )
 }
@@ -424,6 +473,119 @@ export const RevealAndDetailScroll: Story = {
     await heading(opened, 'Task 3')
     await expect(rail()).toBe(opened)
     await expect(opened.scrollTop).toBe(0)
+  },
+}
+
+/** Tab return reveals the same logical cursor; polling and programmatic focus do not. */
+export const FocusReturnAfterScroll: Story = {
+  parameters: {
+    initialEntry: `/workspaces/finance/activity?calls=1&virtual=1&record=${encodeURIComponent(calls[4].name)}`,
+  },
+  play: async ({ canvasElement }) => {
+    loads.open()
+    if (!(await resizeViewport(1200, 800))) return
+    const { canvas, table, row, cursor, address } = await surface(canvasElement)
+    const target = () => row('Call 5')
+    const inView = () => {
+      const box = target().getBoundingClientRect()
+      const head = table
+        .querySelector('[role="columnheader"]')!
+        .closest('[role="rowgroup"]')!
+        .getBoundingClientRect().bottom
+      return (
+        box.top >= head - 1 &&
+        box.bottom <= table.getBoundingClientRect().top + table.clientHeight + 1
+      )
+    }
+    const refresh = async () => {
+      const started = loads.finished
+      // Fixture-only revalidation does not move focus or navigate.
+      canvas.getByRole('button', { name: 'Refresh fixture' }).click()
+      await landed(started + 1)
+    }
+    const scrollAway = async (delta: number) => {
+      const top = table.scrollTop
+      await wheel(table, delta)
+      await waitFor(() => expect(table.scrollTop).toBeGreaterThan(top + delta - 2))
+    }
+    const tabBack = async () => {
+      await press('{Shift>}{Tab}{/Shift}')
+      await expect(canvas.getByRole('button', { name: 'Collapse all records' })).toHaveFocus()
+      await press('{Tab}')
+      await expect(table).toHaveFocus()
+      await waitFor(() => expect(inView(), 'cursor fully visible').toBe(true))
+      await expect(cursor()).toBe('Call 5')
+      await expect(getComputedStyle(target()).boxShadow).not.toBe('none')
+      await expect(address()).toBe(initialAddress)
+    }
+    const details = await within(document.body).findByRole('dialog', { name: 'Activity details' })
+    await waitFor(() =>
+      expect(within(details).getByRole('button', { name: 'Close details' })).toHaveFocus(),
+    )
+    table.focus({ preventScroll: true })
+    await waitFor(() => expect(inView(), 'cursor fully visible').toBe(true))
+    const initialAddress = address()
+    await expect(cursor()).toBe('Call 5')
+    await scrollAway(330)
+    // The logical target still mounts in overscan but its indicator is offscreen.
+    await expect(target()).toBeInTheDocument()
+    await expect(inView()).toBe(false)
+    const away = table.scrollTop
+    await refresh()
+    await expect(table).toHaveFocus()
+    await expect(table.scrollTop).toBeCloseTo(away, 0)
+    await expect(inView()).toBe(false)
+    await tabBack()
+    // A measured, already-visible cursor stays put on another return.
+    const visible = table.scrollTop
+    await tabBack()
+    await expect(table.scrollTop).toBeCloseTo(visible, 0)
+
+    // Outside the virtual window, Tab still reveals by identity, not DOM neighbours.
+    await scrollAway(2200)
+    await waitFor(() => expect(within(table).queryByRole('link', { name: 'Call 5' })).toBeNull())
+    const farAway = table.scrollTop
+    // Native pointer focus on another control, then programmatic preventScroll restoration.
+    await click(canvas.getByRole('button', { name: 'Zoom in' }))
+    await refresh()
+    await expect(table.scrollTop).toBeCloseTo(farAway, 0)
+    table.focus({ preventScroll: true })
+    await refresh()
+    await expect(table.scrollTop).toBeCloseTo(farAway, 0)
+    await expect(within(table).queryByRole('link', { name: 'Call 5' })).toBeNull()
+    await tabBack()
+  },
+}
+
+/** Approved D2-B: compact hover identity, exact Call Path in detail by Enter or click. */
+export const CompactCallIdentityInDetails: Story = {
+  parameters: { initialEntry: '/workspaces/finance/activity?identity=1' },
+  play: async ({ canvasElement }) => {
+    loads.open()
+    if (!(await inTestBrowser())) return
+    const { table, row, screen, rail, address, heading } = await surface(canvasElement)
+    const relative = 'invoices.archived.listForReconciliation'
+    const call = row(`Accounting ${relative}`)
+    await hover(call)
+    await waitFor(() => expect(screen.getByRole('tooltip')).toBeVisible())
+    await expect(screen.getByRole('tooltip')).toHaveTextContent(relative)
+    await expect(screen.getByRole('tooltip')).not.toHaveTextContent(identityPath)
+    await expect(call.querySelector('[title]:not([title=""])')).toBeNull()
+    await unhover(call)
+    await waitFor(() => expect(screen.queryByRole('tooltip')).toBeNull())
+    table.focus({ preventScroll: true })
+    await press('{ArrowDown}{ArrowDown}{Enter}')
+    const opened = await screen.findByRole('dialog', { name: 'Activity details' })
+    await heading(opened, `Accounting ${identityPath}`)
+    await expect(new URLSearchParams(address()).get('record')).toBe(identityCall.name)
+    await expect(table).toHaveFocus()
+    await press('{Escape}')
+    await waitFor(() => expect(rail()).toBeNull())
+    await click(call)
+    await heading(
+      await screen.findByRole('dialog', { name: 'Activity details' }),
+      `Accounting ${identityPath}`,
+    )
   },
 }
 

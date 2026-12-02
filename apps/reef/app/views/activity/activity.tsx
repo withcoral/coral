@@ -1343,6 +1343,7 @@ export function Activity({
         selected={selected}
         holder={markHolder}
         active={activeRecord}
+        cursor={activeStop?.row.name}
         open={opener}
         toggle={actions.toggle}
         foldAll={actions.foldAll}

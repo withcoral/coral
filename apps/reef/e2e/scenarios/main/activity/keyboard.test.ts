@@ -299,6 +299,51 @@ test('The keyboard drives the workspace Activity waterfall, its marks and the ra
       expect(save(last.label)).toBe(SAVES - 1)
       expect(last.inView).toBe(true)
     })
+
+    await step('Only a deliberate Tab return reveals the same offscreen cursor', async () => {
+      const last = (await cursor(page))!
+      const address = page.url()
+      const row = table.locator(`[data-record-key="${last.key}"]`)
+      const top = () => table.evaluate((element) => element.scrollTop)
+      const scrollAway = async (delta: number) => {
+        const before = await top()
+        await table.hover()
+        await page.mouse.wheel(0, -delta)
+        await expect.poll(top).toBeLessThan(before - delta + 2)
+      }
+      const tabBack = async () => {
+        await page.keyboard.press('Shift+Tab')
+        await expect
+          .poll(() =>
+            page
+              .getByRole('button', { name: 'Collapse all records' })
+              .evaluate((element) => element === document.activeElement),
+          )
+          .toBe(true)
+        await page.keyboard.press('Tab')
+        await expect.poll(() => cursor(page)).toMatchObject({ key: last.key, inView: true })
+        expect(await tableFocused(page)).toBe(true)
+        expect(await row.evaluate((element) => getComputedStyle(element).boxShadow)).not.toBe(
+          'none',
+        )
+        expect(page.url()).toBe(address)
+      }
+      // Still mounted in overscan, but its focus indicator is outside the viewport.
+      await scrollAway(250)
+      expect(await row.count()).toBe(1)
+      expect((await cursor(page))?.inView).toBe(false)
+      await tabBack()
+      // A logical target outside the mounted window uses the same reveal path.
+      await scrollAway(1600)
+      await expect.poll(() => row.count()).toBe(0)
+      const away = await top()
+      await page.getByRole('button', { name: 'Zoom in', exact: true }).click()
+      expect(await top()).toBe(away)
+      await table.focus()
+      expect(await top()).toBe(away)
+      expect(await row.count()).toBe(0)
+      await tabBack()
+    })
   })
 })
 

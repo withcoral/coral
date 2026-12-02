@@ -73,6 +73,21 @@ export async function click(element: Element) {
   return true
 }
 
+/** Scrolls over an element with the browser's native wheel, without assigning offsets. */
+export async function wheel(element: Element, deltaY: number) {
+  const context = await browser()
+  if (!context) return false
+  const box = element.getBoundingClientRect()
+  await context.cdp().send('Input.dispatchMouseEvent', {
+    type: 'mouseWheel',
+    x: box.left + box.width / 2,
+    y: box.top + box.height / 2,
+    deltaX: 0,
+    deltaY,
+  })
+  return true
+}
+
 /** Drags with the real mouse, including the browser's native text-selection behavior. */
 export async function drag(from: { x: number; y: number }, to: { x: number; y: number }) {
   const context = await browser()

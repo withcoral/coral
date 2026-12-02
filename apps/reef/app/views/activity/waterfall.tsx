@@ -2,6 +2,7 @@ import {
   memo,
   useContext,
   useEffect,
+  useEffectEvent,
   useImperativeHandle,
   useMemo,
   useRef,
@@ -506,6 +507,8 @@ export interface WaterfallProps {
   holder: string | null
   /** The record the keyboard cursor rests on, while focus is in the table. */
   active: string | null
+  /** Logical keyboard target even while focus is outside the table. */
+  cursor?: string
   open: RecordOpener
   toggle: (name: string) => void
   /** Collapses, or expands, every group of the waterfall at once. */
@@ -538,6 +541,7 @@ export function Waterfall({
   selected,
   holder,
   active,
+  cursor,
   open,
   toggle,
   foldAll,
@@ -676,6 +680,61 @@ export function Waterfall({
     paused,
     estimateSize: estimateRowHeight,
   })
+
+  const revealCursor = useEffectEvent(() => {
+    if (paused || !cursor) return
+    // Marks use their containing row. Activity already resolves collapsed cursors;
+    // focus neither expands groups nor selects a different record.
+    const host = rows.find(
+      (row) =>
+        row.kind === 'record' &&
+        (row.row.name === cursor || row.marks.some((mark) => mark.row.name === cursor)),
+    )
+    if (host?.kind === 'record') scrollToRecord(host.row.name, { reveal: true })
+  })
+  // Only the focus transition caused by this Tab is reveal intent. Focus restored by
+  // dialogs, reconnects or history (and pointer focus) must keep the reading position.
+  useEffect(() => {
+    const table = port.current
+    if (!table) return
+    const document = table.ownerDocument
+    let tab: KeyboardEvent | undefined
+    let expiry: ReturnType<typeof setTimeout>
+    const clear = () => {
+      tab = undefined
+      clearTimeout(expiry)
+    }
+    const keydown = (event: KeyboardEvent) => {
+      clear()
+      if (!event.isTrusted || event.key !== 'Tab' || event.altKey || event.ctrlKey || event.metaKey)
+        return
+      tab = event
+      // Native sequential focus happens in this key's default action, not a later task.
+      expiry = setTimeout(clear, 0)
+    }
+    const focus = (event: FocusEvent) => {
+      const intent = tab
+      clear()
+      if (
+        !intent ||
+        intent.defaultPrevented ||
+        event.target !== table ||
+        event.relatedTarget !== intent.target ||
+        (intent.target instanceof Node && table.contains(intent.target))
+      )
+        return
+      revealCursor()
+    }
+    document.addEventListener('keydown', keydown)
+    document.addEventListener('focusin', focus)
+    document.addEventListener('pointerdown', clear, true)
+    return () => {
+      clear()
+      document.removeEventListener('keydown', keydown)
+      document.removeEventListener('focusin', focus)
+      document.removeEventListener('pointerdown', clear, true)
+    }
+  }, [])
 
   const [minimapHint, setMinimapHint] = useState<{ id: number; root: string } | null>(null)
   const hintNumber = useRef(0)

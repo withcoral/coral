@@ -132,9 +132,14 @@ export function useVirtualWaterfall({
       const item = records.get(name)
       return item ? virtual.isIndexVisible(item.index, { depth: item.depth }) : false
     },
-    scrollToRecord: (name: string, options?: { keepVisible?: boolean }) => {
+    scrollToRecord: (name: string, options?: { keepVisible?: boolean; reveal?: boolean }) => {
       const item = records.get(name)
-      if (item) virtual.scrollToIndex(item.index, { depth: item.depth, ...options })
+      if (!item) return
+      // Mounted rows have measured geometry: reveal only the clipped portion. An
+      // unmounted target uses the existing estimate/mount/measurement settling path.
+      if (options?.reveal && port.current?.querySelector(`[data-index="${item.index}"]`))
+        virtual.revealIndex(item.index, { depth: item.depth })
+      else virtual.scrollToIndex(item.index, { depth: item.depth, ...options })
     },
   }
 }
