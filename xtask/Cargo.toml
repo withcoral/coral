@@ -31,7 +31,6 @@ url.workspace = true
 urlencoding.workspace = true
 uuid.workspace = true
 
-jsonschema.workspace = true
 reqwest.workspace = true
 
 [dev-dependencies]

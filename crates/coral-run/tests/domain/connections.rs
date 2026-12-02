@@ -386,7 +386,7 @@ async fn move_to_shared_account(waiting: &WaitingConnection) {
 #[tokio::test(flavor = "multi_thread")]
 async fn connection_gate_losses_settle_the_invocation_once_without_sending() {
     for loss in GateLoss::ALL {
-        let waiting = WaitingConnection::new().await;
+        let waiting = Box::pin(WaitingConnection::new()).await;
         loss.apply(&waiting).await;
         let terminal = waiting.terminal().await;
         assert_final_code(&terminal, loss.code());
@@ -430,7 +430,7 @@ async fn an_ended_request_records_one_terminal_event_and_replays_unchanged() {
         GateLoss::Route,
         GateLoss::Disconnect,
     ] {
-        let waiting = WaitingConnection::new().await;
+        let waiting = Box::pin(WaitingConnection::new()).await;
         let pending = waiting.revision().await;
         loss.apply(&waiting).await;
         waiting.terminal().await;
@@ -567,7 +567,7 @@ async fn a_declined_or_expired_request_does_not_bind_a_later_connection() {
             coral_provider::account::ConnectionState::Expired,
         ),
     ] {
-        let waiting = WaitingConnection::new().await;
+        let waiting = Box::pin(WaitingConnection::new()).await;
         let connecting = waiting.start_connecting().await;
         loss.apply(&waiting).await;
         waiting.terminal().await;
@@ -609,7 +609,7 @@ async fn a_declined_or_expired_request_does_not_bind_a_later_connection() {
 /// revive the request or its Invocation.
 #[tokio::test(flavor = "multi_thread")]
 async fn disconnect_blocks_a_waiting_request_before_its_credentials_arrive() {
-    let waiting = WaitingConnection::new().await;
+    let waiting = Box::pin(WaitingConnection::new()).await;
     let connecting = waiting.start_connecting().await;
     GateLoss::Disconnect.apply(&waiting).await;
     assert_eq!(
@@ -639,7 +639,7 @@ async fn disconnect_blocks_a_waiting_request_before_its_credentials_arrive() {
 /// User's connection request, nor see its lifecycle events.
 #[tokio::test(flavor = "multi_thread")]
 async fn connection_requests_are_concealed_from_other_users() {
-    let waiting = WaitingConnection::new().await;
+    let waiting = Box::pin(WaitingConnection::new()).await;
     let (accounts, scope, request) = (&waiting.accounts, waiting.scope(), waiting.request.id);
     let stranger = change(
         waiting

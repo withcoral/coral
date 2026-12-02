@@ -399,7 +399,7 @@ impl Scan<'_> {
         signatures
             .iter()
             .map(|signature| match signature {
-                TSSignature::TSPropertySignature(property) if !property.computed => {
+                TSSignature::TSPropertySignature(property) => {
                     property_name(&property.key).map_or(Member::Opaque, |name| Member::Property {
                         name,
                         optional: property.optional,
@@ -453,26 +453,27 @@ fn binding_name(pattern: &BindingPattern<'_>) -> String {
     }
 }
 
-/// A property's name, quoted only when it is not a plain identifier.
+/// A property's name, quoted only when it is not a plain identifier. A
+/// computed key (`[key]`), which oxc gives as an expression, has no name, even
+/// when it is a literal.
 fn property_name(key: &PropertyKey<'_>) -> Option<String> {
     match key {
         PropertyKey::StaticIdentifier(identifier) => Some(identifier.name.to_string()),
-        other => match other.as_expression()? {
-            Expression::StringLiteral(string) => {
-                let value = string.value.as_str()?;
-                let plain =
-                    value.chars().next().is_some_and(|first| {
-                        !first.is_ascii_digit() && is_identifier_character(first)
-                    }) && value.chars().all(is_identifier_character);
-                if plain {
-                    Some(value.to_string())
-                } else {
-                    serde_json::to_string(value).ok()
-                }
+        PropertyKey::StaticStringLiteral(string) => {
+            let value = string.value.as_str()?;
+            let plain = value
+                .chars()
+                .next()
+                .is_some_and(|first| !first.is_ascii_digit() && is_identifier_character(first))
+                && value.chars().all(is_identifier_character);
+            if plain {
+                Some(value.to_string())
+            } else {
+                serde_json::to_string(value).ok()
             }
-            Expression::NumericLiteral(number) => number.raw.map(|raw| raw.to_string()),
-            _ => None,
-        },
+        }
+        PropertyKey::StaticNumericLiteral(number) => number.raw.map(|raw| raw.to_string()),
+        _ => None,
     }
 }
 

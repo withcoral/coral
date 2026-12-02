@@ -641,8 +641,12 @@ pub(in crate::auth) mod tests {
         );
         let mut hmac = Header::new(Algorithm::HS256);
         hmac.kid = Some("symmetric".into());
-        let hmac_token =
-            encode(&hmac, &claims, &EncodingKey::from_secret(b"secret")).expect("HMAC token");
+        let hmac_token = encode(
+            &hmac,
+            &claims,
+            &EncodingKey::from_secret(b"secret").expect("HMAC key"),
+        )
+        .expect("HMAC token");
         let hmac_key = json!({"kty":"oct", "k":"c2VjcmV0", "kid":"symmetric", "alg":"HS256"});
         assert_eq!(
             validate(&hmac_token, "HS256", &[hmac_key]),
@@ -854,8 +858,12 @@ pub(in crate::auth) mod tests {
         );
         let mut hmac = Header::new(Algorithm::HS256);
         hmac.kid = Some("key-1".into());
-        let forged = encode(&hmac, &base, &EncodingKey::from_secret(b"not-a-public-key"))
-            .expect("forged token");
+        let forged = encode(
+            &hmac,
+            &base,
+            &EncodingKey::from_secret(b"not-a-public-key").expect("HMAC key"),
+        )
+        .expect("forged token");
         assert_eq!(
             check(Some(&forged), &[rsa_key()]),
             Err(TokenRejection::Algorithm)
