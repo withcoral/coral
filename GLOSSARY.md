@@ -318,17 +318,18 @@ _Avoid_: Single call, synthetic Run wrapper, Principal-owned Task, Workspace-sha
 aliases for Task
 
 **Sub-agent**: A model that Coral runs to do data work for an agent that calls it. A Sub-agent has no identity and no
-permissions of its own. It runs with the calling agent's permissions inside the calling agent's Task. Every Run it
-starts stays accountable under that Invoking Principal as the calling agent's Run. It keeps its conversation between
-messages. A Program or MCP caller addresses only the Sub-agent by its four-word `sub_agent_id` and never a Turn.
-Activity history (`ActivityService`) records which Sub-agent (`sub_agent_id`) and 1-based Turn (`sub_agent_turn`,
-starting at `1`) started a child Run. _Avoid_: delegate, data agent, worker, treating a Sub-agent as a Principal
+permissions of its own. It runs with the calling agent's permissions inside the calling agent's Task. The calling
+Invoking Principal stays accountable for every Run the Sub-agent starts. Coral records each such Run as the calling
+agent's Run. It keeps its conversation between messages. A Program or MCP caller addresses only the Sub-agent by its
+four-word `sub_agent_id` and never a Turn. Activity history (`ActivityService`) records which Sub-agent (`sub_agent_id`)
+and Turn number (`sub_agent_turn`, starting at `1`) started each Run. _Avoid_: delegate, data agent, worker, treating a
+Sub-agent as a Principal
 
 **Turn**: The work a Sub-agent does between receiving one message and sending its response, including every model call
 and tool call. A message that the caller sends while a Turn runs joins that Turn. A Sub-agent runs at most one Turn at
 a time. Coral numbers each Sub-agent's Turns from `1` (`sub_agent_turn`). A Program or MCP caller addresses only the
-Sub-agent (`sub_agent_id`) and never a Turn. Activity history (`ActivityService`) records `sub_agent_turn` alongside
-`sub_agent_id` on each child Run that a Turn starts. _Avoid_: Sub-agent Invocation, Run (for a Turn), step
+Sub-agent (`sub_agent_id`) and never a Turn. Activity history (`ActivityService`) records the 1-based `sub_agent_turn`
+and `sub_agent_id` on each Run that a Turn starts. _Avoid_: Sub-agent Invocation, Run (for a Turn), step
 
 **Task identifier**: The name Coral gives a Task when it starts it: four words from Coral's word list, lowercase and
 joined by hyphens, such as `random-big-business-store`. Coral draws the words at random and inserts the Task with them
@@ -752,10 +753,9 @@ The Invocation's full authorized detail and its Approval Request can show its ex
 notifications, and telemetry omit them. Credentials and host-generated authentication data are never Invocation
 arguments.
 
-A deployment's operator can set `[outbound] attribution_headers = true` in `config.toml` (default `false`) to send
-`Coral-Run-Id` and `Coral-Invocation-Id`. Coral sends both headers (bare Run identifier and bare Invocation identifier)
-only on same-origin outbound Provider Tool dispatches. Coral strips both headers on cross-origin redirects. Neither
-header carries a Workspace identifier or credentials.
+With `[outbound] attribution_headers = true` (default `false`), Coral sends `Coral-Run-Id` and `Coral-Invocation-Id` on
+same-origin outbound Provider Tool dispatches. Coral strips both headers on cross-origin redirects and never includes a
+Workspace identifier or credentials.
 
 _Avoid_: Retry attempt, query execution, stored Program
 
@@ -1259,9 +1259,9 @@ reach the Run's stream as wake-ups, not Run Requests.
 _Avoid_: command, signal, mailbox message, request token, idempotency key
 
 **Run Trace**: The Coral-owned trace that every span of one Coral Program Run belongs to. It starts at Run acceptance
-and is separate from the request that started the Run, which it links to. Activity history (`ActivityService`) exposes a
-Run's `trace_id` on every Run. A Run Update (`RunUpdate`, including its MCP projection) includes `trace_id` only on
-failed, timed-out, and interrupted Runs. _Avoid_: Run context, worker trace
+and is separate from the request that started the Run, which it links to. Activity history (`ActivityService`) exposes
+`trace_id` on every Run. A Run Update (`RunUpdate`, including its MCP projection) includes `trace_id` only on failed,
+timed-out, and interrupted Runs. _Avoid_: Run context, worker trace
 
 **Run Output Budget**: The limit on the bytes of Program Emissions, Program Logs, Tool Invocation results, and the Final
 Value that one Coral Program Run may produce. The Run Executor counts each Emission, Log and Final Value against the
