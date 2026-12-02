@@ -1,7 +1,7 @@
 //! An Organization Owner's creation of a Member from an email and change of an email.
 
 use coral_db::UnixNanos;
-use coral_test_support::TestDatabase;
+use coral_test_support::{TestDatabase, trace};
 use sea_query::{Alias, Expr, ExprTrait as _, Query};
 
 use crate::tests::at_version;
@@ -423,13 +423,12 @@ fn first_owner_profile_refuses_invalid_emails_and_names() {
 async fn try_first_owner(db: &coral_db::Database, id: &str, email: &str, name: &str) -> Outcome {
     let profile = FirstOwnerProfile::parse(email, name)?;
     let mut tx = db.begin().await.unwrap();
-    let trace = TraceId::parse(&"a".repeat(32)).unwrap();
     let created = OrganizationModule::create_first_owner_in_transaction(
         &mut tx,
         &user(id),
         &profile,
         UnixNanos::new(42),
-        trace,
+        trace('a'),
     )
     .await?;
     tx.commit().await.unwrap();
@@ -483,7 +482,7 @@ async fn creating_the_first_owner_commits_once_and_refuses_once_an_owner_exists(
     let database = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
     let db = database.database();
     let organization = OrganizationModule::new(db.clone());
-    let trace = TraceId::parse(&"a".repeat(32)).unwrap();
+    let trace = trace('a');
     assert!(!organization.has_owner().await.unwrap());
 
     organization

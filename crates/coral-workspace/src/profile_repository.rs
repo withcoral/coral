@@ -210,7 +210,7 @@ pub(super) async fn insert_owner_profile(
     user: &UserId,
     name: &str,
     email: &str,
-    key: String,
+    key: &str,
 ) -> Result<(), Error> {
     tx.execute(
         Query::insert()

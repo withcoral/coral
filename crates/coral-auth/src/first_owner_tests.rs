@@ -1,10 +1,10 @@
 //! Making the first Organization Owner in one transaction.
 
-use coral_db::{Clock as _, UnixNanos};
-use coral_test_support::{ManualClock, TestDatabase};
+use coral_db::UnixNanos;
+use coral_test_support::{TestDatabase, trace};
 use coral_workspace::{
     AuthorityRefusal, Denial, Error as Workspace, OrganizationLifecycleAction as Action,
-    OrganizationModule, OrganizationRole, TraceId,
+    OrganizationModule, OrganizationRole,
 };
 use sea_query::{Alias, Expr, ExprTrait as _, Order, Query};
 
@@ -14,10 +14,6 @@ use crate::{FirstOwnerError, UserDirectory, user_identifiers};
 const NOW: UnixNanos = UnixNanos::new(1_800_000_000_000_000_000);
 const PASSWORD_A: &str = "correct horse battery";
 const PASSWORD_B: &str = "purple monkey dishwasher";
-
-fn trace(digit: char) -> TraceId {
-    TraceId::parse(&digit.to_string().repeat(32)).unwrap()
-}
 
 type UserRow = (
     String,
@@ -140,7 +136,6 @@ fn expected_owner_state(user_id: &str, name: &str, email: &str) -> WrittenState 
 async fn create_first_owner_writes_owner_profile_user_and_sign_in_credential() {
     let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
     let database = fixture.database();
-    let clock = ManualClock::starting_at(NOW);
     let directory = UserDirectory::new(database.clone());
     let organization = OrganizationModule::new(database.clone());
 
@@ -149,7 +144,7 @@ async fn create_first_owner_writes_owner_profile_user_and_sign_in_credential() {
             "  Ada@Example.test ",
             "  Ada Lovelace  ",
             PASSWORD_A,
-            clock.now(),
+            NOW,
             trace('1'),
         )
         .await
@@ -170,14 +165,9 @@ async fn create_first_owner_writes_owner_profile_user_and_sign_in_credential() {
         expected_owner_state(ada.as_str(), "Ada Lovelace", "Ada@Example.test")
     );
     assert_eq!(
-        sign_in_credentials::check_sign_in(
-            &database,
-            " ADA@example.test ",
-            PASSWORD_A,
-            clock.now()
-        )
-        .await
-        .unwrap(),
+        sign_in_credentials::check_sign_in(&database, " ADA@example.test ", PASSWORD_A, NOW)
+            .await
+            .unwrap(),
         SignInCheck::Matched(ada.clone())
     );
     assert_eq!(
@@ -205,14 +195,13 @@ async fn refusals_write_nothing_and_secrets_never_leak() {
 
     let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
     let database = fixture.database();
-    let clock = ManualClock::starting_at(NOW);
     let directory = UserDirectory::new(database.clone());
     let empty = written_state(&fixture).await;
     let mut outputs = Vec::new();
 
     // Representative refusals before hashing prove rollback and non-leakage.
     let bad_input = directory
-        .create_first_owner("not-an-email", "Ada", PASSWORD_A, clock.now(), trace('2'))
+        .create_first_owner("not-an-email", "Ada", PASSWORD_A, NOW, trace('2'))
         .await
         .unwrap_err();
     assert!(matches!(
@@ -220,13 +209,7 @@ async fn refusals_write_nothing_and_secrets_never_leak() {
         FirstOwnerError::Organization(Workspace::InvalidInput(_))
     ));
     let short_pw = directory
-        .create_first_owner(
-            "ada@example.test",
-            "Ada",
-            "short7!",
-            clock.now(),
-            trace('2'),
-        )
+        .create_first_owner("ada@example.test", "Ada", "short7!", NOW, trace('2'))
         .await
         .unwrap_err();
     assert!(matches!(
@@ -240,20 +223,14 @@ async fn refusals_write_nothing_and_secrets_never_leak() {
     assert_eq!(written_state(&fixture).await, empty);
 
     let owner = directory
-        .create_first_owner(
-            "ada@example.test",
-            "Ada",
-            PASSWORD_A,
-            clock.now(),
-            trace('3'),
-        )
+        .create_first_owner("ada@example.test", "Ada", PASSWORD_A, NOW, trace('3'))
         .await
         .unwrap();
     let after_first = written_state(&fixture).await;
 
     for password in [PASSWORD_B, "short7!"] {
         let error = directory
-            .create_first_owner("bea@example.test", "Bea", password, clock.now(), trace('4'))
+            .create_first_owner("bea@example.test", "Bea", password, NOW, trace('4'))
             .await
             .unwrap_err();
         outputs.push(format!("{error:?} {error}"));
@@ -320,24 +297,11 @@ fn first_owner_error_reports_database_and_workspace_refusal_facts() {
 async fn two_first_owner_calls_at_the_same_moment_make_one_owner_and_refuse_the_other() {
     let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
     let database = fixture.database();
-    let clock = ManualClock::starting_at(NOW);
     let directory = UserDirectory::new(database.clone());
 
     let (first, second) = tokio::join!(
-        directory.create_first_owner(
-            "ada@example.test",
-            "Ada",
-            PASSWORD_A,
-            clock.now(),
-            trace('a')
-        ),
-        directory.create_first_owner(
-            "bea@example.test",
-            "Bea",
-            PASSWORD_B,
-            clock.now(),
-            trace('b')
-        ),
+        directory.create_first_owner("ada@example.test", "Ada", PASSWORD_A, NOW, trace('a')),
+        directory.create_first_owner("bea@example.test", "Bea", PASSWORD_B, NOW, trace('b')),
     );
     let (made, refused, winner, loser) = match (first, second) {
         (Ok(made), Err(refused)) => (
@@ -363,13 +327,13 @@ async fn two_first_owner_calls_at_the_same_moment_make_one_owner_and_refuse_the_
         expected_owner_state(made.user_id().as_str(), winner.0, winner.1)
     );
     assert_eq!(
-        sign_in_credentials::check_sign_in(&database, winner.1, winner.2, clock.now())
+        sign_in_credentials::check_sign_in(&database, winner.1, winner.2, NOW)
             .await
             .unwrap(),
         SignInCheck::Matched(made.user_id().clone())
     );
     assert_eq!(
-        sign_in_credentials::check_sign_in(&database, loser.0, loser.1, clock.now())
+        sign_in_credentials::check_sign_in(&database, loser.0, loser.1, NOW)
             .await
             .unwrap(),
         SignInCheck::Invalid

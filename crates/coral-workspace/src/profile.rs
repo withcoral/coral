@@ -149,11 +149,16 @@ pub(crate) fn email_key(email: &str) -> String {
 pub(crate) async fn insert_owner_profile(
     tx: &mut Transaction<'_>,
     user: &UserId,
-    name: &str,
-    email: &str,
-    key: String,
+    profile: &crate::FirstOwnerProfile<'_>,
 ) -> Result<(), Error> {
-    repository::insert_owner_profile(tx, user, name, email, key).await
+    repository::insert_owner_profile(
+        tx,
+        user,
+        profile.name(),
+        profile.email(),
+        profile.email_key(),
+    )
+    .await
 }
 
 /// Writes the email an Organization Owner gave, which no one verified, and
