@@ -1048,8 +1048,9 @@ export async function setupAction<Published = never>(
             submittedAccount && submittedAccount !== 'none' && setup.authorized
               ? setup.provisionalGrantId || undefined
               : undefined
-        // A save from the account question answers it, so the step it returns to
-        // adds the provider. A discovery save leaves the question as it was.
+        // A save from the account question that gave Coral an account answers it,
+        // so the step it returns to adds the provider. A save without a grant
+        // returns to the question, and a discovery save leaves it as it was.
         const returning =
           draft.kind === 'workspace' &&
           (submittedAccount ? Boolean(draft.accountGrant) : Boolean(draft.returnFromConnect))

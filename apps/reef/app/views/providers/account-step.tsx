@@ -145,6 +145,12 @@ export function AccountStep({
     held && setup.automaticRefresh === false
       ? ' This account cannot refresh automatically. Reconnect when access expires.'
       : ''
+  // What keeping the account in hand means: said on its option, and again on the
+  // add that a sign-in or save from this question starts.
+  const kept = {
+    shared: `${audience.sharedCallers} the account you connected.` + refresh,
+    own: `This account becomes yours. ${audience.others}` + refresh,
+  }
   // A sign-in and typed credentials both connect an account; only OAuth signs in.
   const again = connectAgain(oauth, held)
   const accountField = <input type="hidden" name="account" value={choice} />
@@ -183,17 +189,12 @@ export function AccountStep({
   if (finishing && !result)
     return (
       // The status stands in for the step, centred as the page's other statuses
-      // are. The busy Add provider is the way on before the page runs its script.
+      // are. The add needs no click, so the status offers none.
       <>
         <EmptyPage
           iconName="Loader"
           title={`Adding ${setup.configuration?.values.displayName || 'the provider'}…`}
-          description={
-            (shared
-              ? `${audience.sharedCallers} the account you connected.`
-              : `This account becomes yours. ${audience.others}`) + refresh
-          }
-          action={<div className={styles.emptyRowActions}>{publication.actions}</div>}
+          description={shared ? kept.shared : kept.own}
         />
         {publication.body}
       </>
@@ -250,11 +251,7 @@ export function AccountStep({
                   {accountLabels.fixed}
                 </Typography.BodyLargeStrong>
                 {held && (
-                  <Radio.Item
-                    variant="card"
-                    value="shared-keep"
-                    description={`${audience.sharedCallers} the account you connected.` + refresh}
-                  >
+                  <Radio.Item variant="card" value="shared-keep" description={kept.shared}>
                     Use this account
                   </Radio.Item>
                 )}
@@ -271,11 +268,7 @@ export function AccountStep({
                   {accountLabels.caller}
                 </Typography.BodyLargeStrong>
                 {held && !setup.holdsSecretReferences && (
-                  <Radio.Item
-                    variant="card"
-                    value="own-keep"
-                    description={'This account becomes yours. ' + audience.others + refresh}
-                  >
+                  <Radio.Item variant="card" value="own-keep" description={kept.own}>
                     Connect now with this account
                   </Radio.Item>
                 )}

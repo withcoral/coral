@@ -320,7 +320,7 @@ it.each([
   // Without the return, keeping a sign-in in hand is still a choice to make.
   ['a visit with a sign-in in hand', 'caller', {}, redirectDone, redirectDone, false],
 ] as const)(
-  'adds the provider without asking again after %s',
+  'adds the provider after %s only when that answered the question and Add provider is available',
   async (_case, account, back, before, after, adds, disabled: boolean = false) => {
     const submissions: FormData[] = []
     // What the page showed when the add went out.
