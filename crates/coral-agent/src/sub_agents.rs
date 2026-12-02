@@ -2,7 +2,7 @@
 //! Turn is its work from one message to its answer: it calls the model, runs
 //! the tool calls of each reply, and ends on a reply without one.
 
-use std::num::NonZeroI32;
+use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -142,7 +142,7 @@ impl SubAgents {
             .require_current_at(now)
             .map_err(coral_task::Error::from)?;
         let sub_agent_id = insert_sub_agent(&mut transaction, actor, workspace_id, task_id).await?;
-        let turn_number = repository::FIRST_TURN;
+        let turn_number = NonZeroU32::MIN;
         let turn = RunningTurn::new(
             actor,
             workspace_id,
@@ -552,10 +552,10 @@ impl RunningTurn {
         task_id: TaskId,
         task_telemetry_id: FoundTaskId<'_>,
         sub_agent_id: String,
-        turn_number: NonZeroI32,
+        turn_number: NonZeroU32,
         model: TurnModel,
     ) -> Result<Self, Error> {
-        let sub_agent = SubAgentOrigin::new(&sub_agent_id, turn_number.unsigned_abs())
+        let sub_agent = SubAgentOrigin::new(&sub_agent_id, turn_number)
             .map_err(|_invalid| Error::CorruptData)?;
         Ok(Self {
             trace: TurnTrace::begin(&sub_agent_id, actor, workspace_id, task_telemetry_id),

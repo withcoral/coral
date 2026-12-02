@@ -422,11 +422,11 @@ async fn wait_and_cancel_refuse_a_cursor_of_another_turn() {
 }
 
 // Catches: Turn numbers that skip or miscount Turns with zero Runs, fail when
-// earlier Turns have NULL `turn_number` (rolling upgrade), fail to attach
-// `(sub_agent_id, sub_agent_turn)` atomically inside `exec`, or change
-// `AgentResult` / `AgentStep` fields.
+// earlier Turns have NULL `turn_number` (rolling upgrade), fail to record
+// `(sub_agent_id, sub_agent_turn)` inside `exec`, or change `AgentResult` /
+// `AgentStep` fields.
 #[tokio::test]
-async fn turn_numbers_count_every_turn_and_attach_provenance_atomically_to_runs() {
+async fn turn_numbers_count_every_turn_and_record_provenance_on_runs() {
     use std::num::NonZeroU32;
 
     use coral_task::SubAgentOrigin;
@@ -536,11 +536,11 @@ async fn turn_numbers_count_every_turn_and_attach_provenance_atomically_to_runs(
     );
 }
 
-// Catches: provenance written after `first_wait` instead of atomically inside
-// `submit`, which loses `(sub_agent_id, sub_agent_turn)` when a Turn is
-// canceled while `exec` waits on its Run.
+// Catches: provenance written after `first_wait` instead of in `submit`'s
+// `begin` commit before Run acceptance, which loses `(sub_agent_id,
+// sub_agent_turn)` when a Turn is canceled while `exec` waits on its Run.
 #[tokio::test]
-async fn exec_records_sub_agent_origin_atomically_even_when_turn_is_canceled_mid_wait() {
+async fn exec_records_sub_agent_origin_before_wait_even_when_turn_is_canceled() {
     use std::num::NonZeroU32;
 
     use coral_task::SubAgentOrigin;
@@ -585,7 +585,7 @@ async fn exec_records_sub_agent_origin_atomically_even_when_turn_is_canceled_mid
     };
 
     let expected = SubAgentOrigin::new(&sub_agent_id, NonZeroU32::MIN).unwrap();
-    // Already committed atomically with `submit` while `first_wait` is still blocked.
+    // Already committed in `begin` before Run acceptance and `first_wait`.
     assert_eq!(child_run.sub_agent.as_ref(), Some(&expected));
 
     let canceled = result(

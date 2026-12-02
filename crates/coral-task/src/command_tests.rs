@@ -2518,7 +2518,7 @@ async fn assert_activity_origins(
 // submissions losing `(sub_agent_id, sub_agent_turn)` across Task history
 // reads.
 #[tokio::test]
-async fn submit_persists_sub_agent_origin_atomically_and_leaves_direct_submissions_unset() {
+async fn submit_persists_sub_agent_origin_and_leaves_direct_submissions_unset() {
     let fixture = Fixture::new().await;
     let first_call = NewTaskCommand::new(
         fixture.actor.clone(),

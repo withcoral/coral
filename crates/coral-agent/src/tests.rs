@@ -736,12 +736,15 @@ async fn cancel_ends_a_running_turn_for_good() {
         workspace_id,
         sub_agent_id,
         "2",
-        std::num::NonZeroI32::new(2).unwrap(),
+        std::num::NonZeroU32::new(2).unwrap(),
         NOON,
         lease_end,
     )
     .await;
-    assert!(second.is_err_and(|error| error.is_unique_violation()));
+    assert!(matches!(
+        second,
+        Err(Error::Database(error)) if error.is_unique_violation()
+    ));
     drop(transaction);
     let running = result(call(&*tools, &caller, "agent", by_id.clone()).await);
     assert_eq!(

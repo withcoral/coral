@@ -20,8 +20,7 @@ FROM (
         ) AS turn_number
     FROM sub_agent_turns
 ) AS ranked
-WHERE sub_agent_turns.id = ranked.id
-    AND sub_agent_turns.turn_number IS NULL;
+WHERE sub_agent_turns.id = ranked.id;
 
 ALTER TABLE task_interactions
     ADD COLUMN sub_agent_id TEXT;
