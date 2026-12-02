@@ -95,11 +95,11 @@
   ([ADR 0033](docs/adr/0033-enterprise-code-lives-in-ee-and-runs-only-in-the-enterprise-edition.md),
   [ADR 0047](docs/adr/0047-a-saml-response-is-accepted-only-in-the-browser-that-began-the-sign-in-and-one-store-holds-every-user-identifier.md)).
   Core owns the sealed sign-in cookie, User provisioning, authorization codes,
-  and tokens; a mode owns only its protocol endpoints, `SameSite` choice, and
-  verification. A mode that receives a cross-site POST asks for
-  `SameSite::None` (which core always marks `Secure`), and a response that
-  names no sign-in restarts a fresh sign-in rather than keeping a server-side
-  assertion-ID replay table.
+  and tokens; a mode owns its protocol endpoints, `SameSite` choice, and
+  verification. Do not add a server-side pending-sign-in or assertion-ID replay
+  table: an unsolicited response restarts a fresh sign-in via Reef when
+  configured, or refuses directly
+  ([ADR 0047](docs/adr/0047-a-saml-response-is-accepted-only-in-the-browser-that-began-the-sign-in-and-one-store-holds-every-user-identifier.md)).
 
 ### Enterprise code in `ee/`
 
@@ -234,14 +234,15 @@ has the reasons; `ee/AGENTS.md` has the rules for work inside `ee/`.
   converts at its call edge with `UnixNanos::new` or `.get()`.
 - Give each independently identified entity one stable ID as its sole primary
   key. Use a composite primary key only when the tuple is the domain identity.
-- Every sign-in finds its User through the `user_identifiers` store by
-  `(kind, value)`
-  ([ADR 0047](docs/adr/0047-a-saml-response-is-accepted-only-in-the-browser-that-began-the-sign-in-and-one-store-holds-every-user-identifier.md)).
-  New identity channels add identifier kinds there rather than new lookup
-  tables or columns on `users`. While the rolling-upgrade transition off
-  `users.subject` and `users.issuer` is open, OIDC sign-ins still write those
-  columns and fall back to unlinked `users.subject` rows; non-OIDC Users leave
-  them null.
+- Identity Provider sign-ins look up Users through the `user_identifiers` store
+  by `(kind, value)`
+  ([ADR 0047](docs/adr/0047-a-saml-response-is-accepted-only-in-the-browser-that-began-the-sign-in-and-one-store-holds-every-user-identifier.md));
+  Built-in Sign-in resolves Members by email and Sign-in Credential instead
+  ([ADR 0045](docs/adr/0045-coral-can-sign-people-in-without-an-identity-provider.md)).
+  New identity channels add identifier kinds to `user_identifiers` rather than
+  new lookup tables or columns on `users`. Non-OIDC Users leave `users.issuer`
+  and `users.subject` null; OIDC Users keep them for issuer-affinity checks and
+  `idp_iss`/`idp_sub` token claims.
 - For Workspace-owned data, every externally influenced read or write must
   match both the Workspace and entity identity, even when the entity ID is
   globally unique. Two exceptions find a row with no Workspace, and the

@@ -119,10 +119,11 @@ password from that session. Only a Reef grant can back one. _Avoid_: session tok
 _In Reef_: never named
 
 **User**: A person in the Organization, known by a Coral-issued User ID that never changes. A User holds a User Profile,
-an Organization Membership, and either User Identifiers from an Identity Provider, a Sign-in Credential under Built-in
-Sign-in, or neither before their first sign-in. A User is created by an eligible first sign-in or by an Organization
-Owner's invite (or implicitly as the local Organization Owner in local mode). At sign-in, an email never finds a User
-who already holds a User Identifier, and an email never merges two Users.
+at most one current Organization Membership, and either User Identifiers from an Identity Provider, a Sign-in
+Credential, or neither before their first sign-in. A User is created by an eligible first sign-in, an Organization
+Owner's invite, or an operator or control-plane Owner designation (or implicitly as the local Organization Owner in
+local mode). At sign-in, an email never finds a User who already holds a User Identifier, and an email never merges two
+Users.
 _Avoid_: account (a Provider Account), member (a role), identity
 
 **User Profile**: A User's mutable name and email. A name is never guaranteed unique, and an email is unique only with
@@ -145,7 +146,7 @@ Identifier from an Identity Provider, and it never finds a removed User: an invi
 
 _Avoid_: Email as identity, authentication record, Organization-wide directory access through Workspace Membership
 
-**Identity Provider**: The organization's directory of people, as one Coral deployment knows it. A deployment has at
+**Identity Provider**: The Organization's directory of people, as one Coral deployment knows it. A deployment has at
 most one, and when configured it signs people in by one protocol, OIDC or SAML; a deployment using Built-in Sign-in or
 local mode has none. Coral treats the one it is configured with as the Identity Provider, and does not know what stands
 behind it. It is not a Provider.

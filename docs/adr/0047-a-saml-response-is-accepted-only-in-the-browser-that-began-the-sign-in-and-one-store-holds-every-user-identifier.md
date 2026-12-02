@@ -15,7 +15,8 @@ The decisions behind this record are in [#3475](https://github.com/withcoral/cor
 ## The sign-in cookie is `SameSite=None` under SAML
 
 Coral stores no pending sign-in table on the server: every in-flight sign-in travels in a short-lived, sealed browser
-cookie so any Coral Instance can finish a sign-in another started and only the browser that began it can complete it.
+cookie so any Coral Instance sharing the deployment's session signing key and database can finish a sign-in another
+started and only the browser that began it can complete it.
 Under OIDC, the Identity Provider returns via a top-level GET redirect, so a `SameSite=Lax` cookie arrives with the
 callback. Under SAML, the Identity Provider posts its response from its own origin, and browsers withhold `SameSite=Lax`
 cookies on cross-site POST requests.
@@ -41,10 +42,11 @@ authorization code is issued. Even then, the sign-in issues at most one code, to
 and holding both already requires reading the person's browser or its TLS stream.
 
 A response that names no request (such as an Identity Provider dashboard tile click) has no sign-in cookie and
-therefore no browser binding or replay protection. Coral reads nothing from such a response, signs nobody in, and
-redirects the browser to Reef's fresh sign-in entry (or refuses directly when the deployment has no Reef) so the
-Identity Provider completes an ordinary sign-in that Coral starts in the same browser. Completing that fresh sign-in
-ends any replaced Web Session at Coral.
+therefore no browser binding or replay protection. After parsing only enough of the response to confirm it names no
+request, Coral checks no signature, uses nothing from any assertion or `RelayState`, signs nobody in, and redirects
+the browser to Reef's fresh sign-in entry (or refuses directly when the deployment has no Reef) so the Identity
+Provider completes an ordinary sign-in that Coral starts in the same browser. Completing that fresh sign-in ends
+any replaced Web Session at Coral.
 
 ## One store holds every kind of User Identifier
 
@@ -52,23 +54,25 @@ A User's immutable key is Coral's own User ID. Every name an Identity Provider u
 OIDC Subject, a SAML NameID, and later directory or assertion identifiers—lives in one deployment-wide store mapping
 each kind and value to the User ID. One User Identifier belongs to at most one User, and a User holds at most one of
 each kind. Values are compared byte for byte. For SAML, Coral stores only the `NameID` value (not its format,
-qualifiers, or the Identity Provider's entity ID), so changing an Identity Provider integration or NameID format does
-not orphan existing Users.
+qualifiers, or the Identity Provider's entity ID), so reconfiguring an integration or changing the NameID format
+within that Identity Provider does not orphan existing Users.
 
-Every sign-in resolves its User through one lookup by kind and value. Moving OIDC Subjects off the User table into the
-store follows Coral's rolling-upgrade rule across releases: the first release adds the store, backfills existing
-Subjects, reads the store first with a fallback for Subjects created concurrently by the previous release, and still
-writes the legacy columns for OIDC Users while leaving them empty for non-OIDC Users. A later release reads and writes
-only the store, and a subsequent release can drop the legacy columns. Future identity channels add identifier kinds and
-callers to the same store without adding new lookup tables.
+Identity Provider sign-ins look up a User by kind and value in that store (before any first-sign-in email or password
+join of an unjoined User, [ADR 0045](0045-coral-can-sign-people-in-without-an-identity-provider.md); Built-in Sign-in
+resolves Users by email and a Sign-in Credential instead). When the store does not find an OIDC Subject, Coral falls
+back to the User record's legacy Subject only for a User who holds no identifier in the store yet and links it into
+the store, covering OIDC Users created concurrently by an earlier release during a rolling upgrade. Non-OIDC Users
+leave the optional OIDC issuer and Subject fields on the User record empty; OIDC Users retain them for issuer-affinity
+checks and upstream token attribution as well as compatibility with the previous release.
+Future identity channels add identifier kinds and callers to the same store without adding new lookup tables.
 
 ## Sign-in modes sit behind a core extension point
 
 In keeping with [ADR 0033](0033-enterprise-code-lives-in-ee-and-runs-only-in-the-enterprise-edition.md), core owns the
 User Identifier store, sign-in cookie, User provisioning, consent and Workspace selection, authorization codes, tokens,
-and a general sign-in mode extension point. Core never names SAML. OIDC and Built-in Sign-in
-([ADR 0045](0045-coral-can-sign-people-in-without-an-identity-provider.md)) sit beside registered modes so a deployment
-runs one sign-in mode at a time.
+and a general sign-in mode extension point. Core never names SAML. OIDC sits beside registered modes, and Built-in
+Sign-in ([ADR 0045](0045-coral-can-sign-people-in-without-an-identity-provider.md)) follows the same
+one-mode-at-a-time rule, so a deployment runs one sign-in mode at a time.
 
 Unlike an unavailable Secret Store kind ([ADR 0036](0036-credential-fields-read-from-a-secret-store-by-reference.md)),
 which still lets Coral boot and marks only that store unusable, a build that lacks the configured sign-in mode refuses
