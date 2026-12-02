@@ -47,6 +47,7 @@ export function AnnotatedCodeBlock({
   )
   const viewportRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- `revealKey` says when to reveal the range. A new `range` object alone must not scroll.
     if (!followHighlight || !range) return
     const viewport = viewportRef.current
     const start = viewport?.querySelector<HTMLElement>(`[data-line="${range.startLine}"]`)
@@ -68,6 +69,7 @@ export function AnnotatedCodeBlock({
     viewportRef.current
       ?.querySelector('[aria-current="true"]')
       ?.scrollIntoView?.({ block: 'nearest' })
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Each new `marks` map moves the current match, which this effect reads from the page.
   }, [marks])
   return (
     <ScrollArea viewportRef={viewportRef} viewportClassName={styles.viewport} fade="both">

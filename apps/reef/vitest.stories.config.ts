@@ -17,14 +17,6 @@ const dirname = import.meta.dirname
 export default defineConfig({
   ...shared,
   plugins: [...shared.plugins, storybookTest({ configDir: path.join(dirname, '.storybook') })],
-  resolve: {
-    alias: {
-      ...shared.resolve.alias,
-      // addon-vitest 10 sets each story's viewport through this Vitest 4 path,
-      // which Vitest 5 serves only as `vitest/browser`. Drop with addon-vitest 11.
-      '@vitest/browser/context': 'vitest/browser',
-    },
-  },
   test: {
     // addon-vitest turns these off unless set. `app/wax/storybook/browser.ts` needs both for
     // CDP. The API server listens on localhost only.
