@@ -910,7 +910,7 @@ async fn checks_each_fault() {
     let audience_restriction = part("<saml:AudienceRestriction>", "</saml:AudienceRestriction>");
     let authn_statement = part("<saml:AuthnStatement", "</saml:AuthnStatement>");
     let attribute_statement = part("<saml:AttributeStatement", "</saml:AttributeStatement>");
-    let max_name = "N".repeat(255);
+    let max_name = format!("{}N", "é".repeat(127));
     let max_email = format!("{}@example.test", "e".repeat(320 - "@example.test".len()));
     // The confirmation's `InResponseTo`, and the bound after it.
     let confirmation_request =
