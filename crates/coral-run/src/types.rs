@@ -1466,3 +1466,46 @@ impl RuntimeLimits {
         self.fan_out_limit
     }
 }
+
+/// Outbound settings that process bootstrap resolves for Provider Tool
+/// dispatches: the destination policy and whether Coral sends attribution
+/// headers.
+///
+/// Attribution headers stay off by default until `[outbound]
+/// attribution_headers = true` turns them on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct OutboundSettings {
+    policy: coral_outbound::DestinationPolicy,
+    attribution_headers: bool,
+}
+
+impl OutboundSettings {
+    /// Builds outbound settings for `policy` with attribution headers off.
+    #[must_use]
+    pub const fn new(policy: coral_outbound::DestinationPolicy) -> Self {
+        Self {
+            policy,
+            attribution_headers: false,
+        }
+    }
+
+    /// Controls whether Provider Tool dispatches send `Coral-Run-Id` and
+    /// `Coral-Invocation-Id` headers on same-origin requests.
+    #[must_use]
+    pub const fn with_attribution_headers(mut self, enabled: bool) -> Self {
+        self.attribution_headers = enabled;
+        self
+    }
+
+    /// Returns the outbound destination policy.
+    #[must_use]
+    pub const fn policy(self) -> coral_outbound::DestinationPolicy {
+        self.policy
+    }
+
+    /// Returns whether Provider Tool dispatches send attribution headers.
+    #[must_use]
+    pub const fn attribution_headers(self) -> bool {
+        self.attribution_headers
+    }
+}

@@ -228,8 +228,31 @@ impl TestModules {
         &self,
         compiler: Arc<dyn coral_run_executor::CompilerClient>,
     ) -> RunModule {
+        self.live_runs_with_outbound(
+            crate::OutboundSettings::new(
+                DestinationPolicy::default()
+                    .with_loopback(coral_outbound::NetworkAccess::HttpAndHttps),
+            ),
+            compiler,
+        )
+    }
+
+    /// Production-wired Run Module over this fixture's database with explicit
+    /// `outbound` settings, served on a Run Executor in the test process.
+    pub(crate) async fn live_with_outbound(&self, outbound: crate::OutboundSettings) -> RunModule {
+        let compiler = coral_run_executor::InProcessCompiler::new(crate::IsolateLimits::default())
+            .expect("start the real Program compiler");
+        self.served(self.live_runs_with_outbound(outbound, Arc::new(compiler)))
+            .await
+    }
+
+    fn live_runs_with_outbound(
+        &self,
+        outbound: crate::OutboundSettings,
+        compiler: Arc<dyn coral_run_executor::CompilerClient>,
+    ) -> RunModule {
         let mut runs = RunModule::with_compiler_client(
-            DestinationPolicy::default().with_loopback(coral_outbound::NetworkAccess::HttpAndHttps),
+            outbound,
             self.database.clone(),
             self.workspaces.clone(),
             self.providers.clone(),

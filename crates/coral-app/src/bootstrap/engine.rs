@@ -57,6 +57,9 @@ pub(crate) struct EngineParts {
     /// Run Executor link keep their own until ADR 0027.
     pub(crate) clock: Arc<dyn coral_db::Clock>,
     pub(crate) policy: coral_outbound::DestinationPolicy,
+    /// Whether Provider Tool dispatches send `Coral-Run-Id` and
+    /// `Coral-Invocation-Id` headers on same-origin requests.
+    pub(crate) outbound_attribution_headers: bool,
     pub(crate) runtime_limits: coral_run::RuntimeLimits,
     /// Whether this process has a Sub-agent, whose Tools a Workspace's
     /// Built-in catalog then holds while the Organization has a model.
@@ -452,6 +455,7 @@ impl Engine {
             readiness,
             clock,
             policy,
+            outbound_attribution_headers,
             runtime_limits,
             sub_agent,
             human_interface,
@@ -507,7 +511,8 @@ impl Engine {
         // loop and the Run stream server hold it, so it links people to Reef
         // and saves Private Tools for all of them.
         let runs = coral_run::RunModule::with_compiler_client(
-            policy,
+            coral_run::OutboundSettings::new(policy)
+                .with_attribution_headers(outbound_attribution_headers),
             database.clone(),
             workspaces.clone(),
             providers.clone(),

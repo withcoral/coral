@@ -1391,108 +1391,122 @@ fn assert_mcp_outbound_attribution(requests: &[wiremock::Request], expected: Opt
     }
 }
 
+async fn attribution_http_server() -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/forecast"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"ok": true})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    server
+}
+
+async fn assert_run_module_outbound_attribution(
+    label: &str,
+    outbound: crate::OutboundSettings,
+    attribution_headers: bool,
+) {
+    let http_server = attribution_http_server().await;
+    let mcp_server = attribution_mcp_server().await;
+
+    let fixture = TestModules::new(Arc::new(ImmediateEngine)).await;
+    let runs = fixture.live_with_outbound(outbound).await;
+    let tool = fixture
+        .user_tool_at(
+            &format!("user:attribution-{label}"),
+            "Check outbound attribution headers",
+            &http_server.uri(),
+        )
+        .await;
+    publish_ping_mcp_provider(&fixture, &tool, &mcp_server.uri()).await;
+
+    let accepted = runs
+        .start(
+            &tool.principal,
+            &tool.workspace_id,
+            submission(
+                r#"
+                await coral.providers.weather.getForecast({city: "oslo"});
+                await coral.providers.pinger.ping({});
+                return "done";
+                "#,
+            ),
+        )
+        .await
+        .expect("accept run");
+    let terminal = wait_for_terminal(
+        &runs,
+        &tool.principal,
+        &tool.workspace_id,
+        accepted.run_id(),
+    )
+    .await;
+    assert_eq!(terminal.state(), RunState::Succeeded, "{label}");
+
+    let invocation_ids = retained_events(
+        &runs,
+        &tool.principal,
+        &tool.workspace_id,
+        terminal.run_id(),
+    )
+    .await
+    .into_iter()
+    .filter_map(|event| match event.kind() {
+        RunEventKind::InvocationStarted { invocation_id } => Some(invocation_id.to_string()),
+        _ => None,
+    })
+    .collect::<Vec<_>>();
+    let [http_invocation_id, mcp_invocation_id] = invocation_ids.as_slice() else {
+        panic!("expected two invocations for {label}, got {invocation_ids:?}");
+    };
+    assert_ne!(http_invocation_id, mcp_invocation_id);
+
+    let expected_run_id = accepted.run_id().as_str();
+    assert!(!expected_run_id.contains('/'));
+    assert!(!http_invocation_id.contains('/'));
+    assert!(!mcp_invocation_id.contains('/'));
+
+    let http_requests = http_server
+        .received_requests()
+        .await
+        .expect("http requests");
+    let [http_request] = http_requests.as_slice() else {
+        panic!(
+            "expected one HTTP request for {label}, got {}",
+            http_requests.len()
+        );
+    };
+    let mcp_requests = mcp_server.received_requests().await.expect("mcp requests");
+    assert_outbound_attribution(
+        http_request,
+        attribution_headers.then_some((expected_run_id, http_invocation_id.as_str())),
+    );
+    assert_mcp_outbound_attribution(
+        &mcp_requests,
+        attribution_headers.then_some((expected_run_id, mcp_invocation_id.as_str())),
+    );
+}
+
 #[tokio::test]
-async fn production_upstream_sends_bare_run_and_invocation_ids_only_when_attribution_headers_are_enabled()
+async fn run_module_sends_bare_run_and_invocation_ids_only_when_outbound_attribution_headers_are_enabled()
  {
     let policy =
         DestinationPolicy::default().with_loopback(coral_outbound::NetworkAccess::HttpAndHttps);
 
-    for attribution_headers in [false, true] {
-        let http_server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path("/forecast"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"ok": true})))
-            .expect(1)
-            .mount(&http_server)
-            .await;
-        let mcp_server = attribution_mcp_server().await;
-
-        let mut upstream = crate::invocation::ProductionUpstream::new(policy).unwrap();
-        if attribution_headers {
-            upstream = upstream.with_attribution_headers(true);
-        }
-        let mut fixture = TestModules::with_upstream(
-            Arc::new(crate::engine::V8ProgramEngine::new(crate::IsolateLimits::default()).unwrap()),
-            Arc::new(upstream),
-        )
-        .await;
-        fixture.serve().await;
-        let user_id = if attribution_headers {
-            "user:attribution-on"
-        } else {
-            "user:attribution-off"
-        };
-        let tool = fixture
-            .user_tool_at(
-                user_id,
-                "Check outbound attribution headers",
-                &http_server.uri(),
-            )
-            .await;
-        publish_ping_mcp_provider(&fixture, &tool, &mcp_server.uri()).await;
-
-        let accepted = fixture
-            .runs
-            .start(
-                &tool.principal,
-                &tool.workspace_id,
-                submission(
-                    r#"
-                    await coral.providers.weather.getForecast({city: "oslo"});
-                    await coral.providers.pinger.ping({});
-                    return "done";
-                    "#,
-                ),
-            )
-            .await
-            .expect("accept run");
-        let terminal = wait_for_terminal(
-            &fixture.runs,
-            &tool.principal,
-            &tool.workspace_id,
-            accepted.run_id(),
-        )
-        .await;
-        assert_eq!(terminal.state(), RunState::Succeeded);
-
-        let invocation_ids = retained_events(
-            &fixture.runs,
-            &tool.principal,
-            &tool.workspace_id,
-            terminal.run_id(),
-        )
-        .await
-        .into_iter()
-        .filter_map(|event| match event.kind() {
-            RunEventKind::InvocationStarted { invocation_id } => Some(invocation_id.to_string()),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-        let [http_invocation_id, mcp_invocation_id] = invocation_ids.as_slice() else {
-            panic!("expected two invocations, got {invocation_ids:?}");
-        };
-        assert_ne!(http_invocation_id, mcp_invocation_id);
-
-        let expected_run_id = accepted.run_id().as_str();
-        assert!(!expected_run_id.contains('/'));
-        assert!(!http_invocation_id.contains('/'));
-        assert!(!mcp_invocation_id.contains('/'));
-
-        let http_requests = http_server
-            .received_requests()
-            .await
-            .expect("http requests");
-        let [http_request] = http_requests.as_slice() else {
-            panic!("expected one HTTP request, got {}", http_requests.len());
-        };
-        let mcp_requests = mcp_server.received_requests().await.expect("mcp requests");
-        assert_outbound_attribution(
-            http_request,
-            attribution_headers.then_some((expected_run_id, http_invocation_id.as_str())),
-        );
-        assert_mcp_outbound_attribution(
-            &mcp_requests,
-            attribution_headers.then_some((expected_run_id, mcp_invocation_id.as_str())),
-        );
+    for (label, outbound, attribution_headers) in [
+        ("default", crate::OutboundSettings::new(policy), false),
+        (
+            "false",
+            crate::OutboundSettings::new(policy).with_attribution_headers(false),
+            false,
+        ),
+        (
+            "true",
+            crate::OutboundSettings::new(policy).with_attribution_headers(true),
+            true,
+        ),
+    ] {
+        assert_run_module_outbound_attribution(label, outbound, attribution_headers).await;
     }
 }

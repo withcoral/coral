@@ -220,12 +220,12 @@ pub use summary::{
 pub use types::{
     AppliedOutputCap, CHUNK_BYTES_CAP, CHUNK_EVENTS_CAP, COMBINED_TYPESCRIPT_MAX_BYTES,
     COMPILATION_TIMEOUT, EMITTED_JAVASCRIPT_MAX_BYTES, FanOutLimit, FinalValue, HeldRunId,
-    InvocationId, InvocationResultKind, LINKED_TOOL_MAX_COUNT, PROGRAM_LOG_MESSAGE_MAX_BYTES,
-    PROGRAM_SOURCE_MAX_BYTES, ProgramLogLevel, ProgramSource, ProgramValue, RUN_EVENT_PAGE_MAX,
-    RUN_TIMEOUT_MAX_MS, RunCpuBudget, RunCursor, RunEvent, RunEventKind, RunFailure,
-    RunFailureCode, RunId, RunObservation, RunState, RunSubmission, RunTerminalOutcome, RunTimeout,
-    RunUpdate, RunUpdatePage, RuntimeLimits, SOURCE_MAP_MAX_BYTES, ShutdownDrain, SourceDocument,
-    SourceLocation,
+    InvocationId, InvocationResultKind, LINKED_TOOL_MAX_COUNT, OutboundSettings,
+    PROGRAM_LOG_MESSAGE_MAX_BYTES, PROGRAM_SOURCE_MAX_BYTES, ProgramLogLevel, ProgramSource,
+    ProgramValue, RUN_EVENT_PAGE_MAX, RUN_TIMEOUT_MAX_MS, RunCpuBudget, RunCursor, RunEvent,
+    RunEventKind, RunFailure, RunFailureCode, RunId, RunObservation, RunState, RunSubmission,
+    RunTerminalOutcome, RunTimeout, RunUpdate, RunUpdatePage, RuntimeLimits, SOURCE_MAP_MAX_BYTES,
+    ShutdownDrain, SourceDocument, SourceLocation,
 };
 
 #[cfg(test)]
@@ -305,7 +305,7 @@ impl RunModule {
         let compiler = coral_run_executor::InProcessCompiler::new(limits.isolate())
             .map_err(|error| Error::ProgramRuntimeUnavailable(error.to_string()))?;
         Self::with_compiler_client(
-            policy,
+            OutboundSettings::new(policy),
             database,
             workspaces,
             providers,
@@ -316,11 +316,12 @@ impl RunModule {
     }
 
     /// Builds the runtime as [`Self::new`] does, except that Program
-    /// Admission compiles through `compiler`, the process's one warm compiler.
+    /// Admission compiles through `compiler`, the process's one warm compiler,
+    /// and outbound dispatches follow `outbound`.
     /// # Errors
     /// Returns an initialization error when the HTTP client cannot start.
     pub fn with_compiler_client(
-        policy: coral_outbound::DestinationPolicy,
+        outbound: OutboundSettings,
         database: Arc<Database>,
         workspaces: WorkspaceModule,
         providers: coral_provider::ProviderModule,
@@ -341,7 +342,10 @@ impl RunModule {
             workspaces,
             accounts: None,
             engine: Arc::new(V8ProgramEngine::with_compiler(compiler)),
-            upstream: Arc::new(ProductionUpstream::new(policy)?),
+            upstream: Arc::new(
+                ProductionUpstream::new(outbound.policy())?
+                    .with_attribution_headers(outbound.attribution_headers()),
+            ),
             clock: Arc::new(SystemClock),
             execution_policy: ExecutionPolicy::production(),
             value_limits: coral_value::ValueLimits::default(),
