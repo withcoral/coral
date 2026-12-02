@@ -70,16 +70,16 @@ export function Donut({
   children: ReactNode
   loading?: boolean
 }) {
+  const slices: (DonutPart & { start: number; length: number })[] = []
   let offset = 0
-  const slices = parts.flatMap((part) => {
+  for (const part of parts) {
     if (!Number.isFinite(total) || total <= 0 || !Number.isFinite(part.value) || part.value <= 0)
-      return []
+      continue
     const length = Math.min(part.value / total, 1 - offset)
-    if (length <= 0) return []
-    const start = offset
+    if (length <= 0) continue
+    slices.push({ ...part, start: offset, length })
     offset += length
-    return [{ ...part, start, length }]
-  })
+  }
   const positions = badgePositions(slices.map(({ start, length }) => start + length / 2))
   return (
     <div className={styles.ring}>
