@@ -19,7 +19,7 @@ enum CredentialLinks {
 }
 
 #[derive(sqlx::FromRow)]
-struct OwnerRow {
+struct HolderRow {
     user_id: String,
 }
 
@@ -63,7 +63,7 @@ pub(super) async fn find_live_user(
     verifier: &Verifier,
     now: UnixNanos,
 ) -> Result<Option<UserId>, CredentialLinkError> {
-    let row: Option<OwnerRow> = executor
+    let row: Option<HolderRow> = executor
         .fetch_optional(
             Query::select()
                 .column(CredentialLinks::UserId)

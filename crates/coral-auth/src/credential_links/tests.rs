@@ -316,25 +316,6 @@ async fn a_later_link_keeps_existing_password_until_used_clears_failures_revokes
 
     let (tokens, ada_refresh) = fixture.issue_refresh_grant(&ada, "code-ada").await;
     let (_tokens2, other_refresh) = fixture.issue_refresh_grant(&bea, "code-bea").await;
-    for _ in 0..5 {
-        assert_eq!(
-            sign_in_credentials::check_sign_in(
-                &db,
-                "ada@example.test",
-                WRONG_PW,
-                fixture.clock.now()
-            )
-            .await
-            .unwrap(),
-            SignInCheck::Invalid
-        );
-    }
-    assert!(matches!(
-        sign_in_credentials::check_sign_in(&db, "ada@example.test", FIRST_PW, fixture.clock.now())
-            .await
-            .unwrap(),
-        SignInCheck::Wait(_)
-    ));
 
     // Second use, unknown link, empty link, and expired link are refused without modifying password, name, or Refresh Grants.
     let expiring = fixture.create(&ada).await;
@@ -367,7 +348,29 @@ async fn a_later_link_keeps_existing_password_until_used_clears_failures_revokes
     );
     let ada_refresh = fixture.refresh(&tokens, &ada_refresh).await.unwrap();
 
-    // Consuming a live link replaces the password, updates name, clears failed attempts, and ends Ada's Refresh Grants only.
+    // Trigger an active sign-in wait, then consume a live link immediately (without advancing the clock):
+    // it must clear both the active wait and the failed-attempt count, replace the password, update name,
+    // and end Ada's Refresh Grants only.
+    for _ in 0..5 {
+        assert_eq!(
+            sign_in_credentials::check_sign_in(
+                &db,
+                "ada@example.test",
+                WRONG_PW,
+                fixture.clock.now()
+            )
+            .await
+            .unwrap(),
+            SignInCheck::Invalid
+        );
+    }
+    assert!(matches!(
+        sign_in_credentials::check_sign_in(&db, "ada@example.test", FIRST_PW, fixture.clock.now())
+            .await
+            .unwrap(),
+        SignInCheck::Wait(_)
+    ));
+
     let later_link = fixture.create(&ada).await;
     assert_eq!(
         fixture
@@ -379,6 +382,13 @@ async fn a_later_link_keeps_existing_password_until_used_clears_failures_revokes
     assert_eq!(
         fixture.check_pw(&ada, FIRST_PW).await,
         PasswordCheck::DoesNotMatch
+    );
+    // One wrong password right after consumption must be Invalid (counter reset), never Wait.
+    assert_eq!(
+        sign_in_credentials::check_sign_in(&db, "ada@example.test", WRONG_PW, fixture.clock.now())
+            .await
+            .unwrap(),
+        SignInCheck::Invalid
     );
     assert_eq!(
         sign_in_credentials::check_sign_in(&db, "ada@example.test", SECOND_PW, fixture.clock.now())
@@ -399,17 +409,122 @@ async fn a_later_link_keeps_existing_password_until_used_clears_failures_revokes
 }
 
 #[tokio::test]
+async fn delete_for_access_removal_deletes_only_departing_org_member_link() {
+    let fixture = Fixture::new().await;
+    let db = fixture.database.database();
+    let workspaces = WorkspaceModule::new(db.clone());
+    let ada = fixture.invite("ada@example.test").await;
+    let bea = fixture.invite("bea@example.test").await;
+    let _ada_link = fixture.create(&ada).await;
+    let bea_link = fixture.create(&bea).await;
+
+    let ws = workspaces
+        .create(
+            &change(fixture.owner.clone(), 10, 'a'),
+            coral_workspace::WorkspaceDisplayName::parse("General").unwrap(),
+        )
+        .await
+        .unwrap();
+    let bea_actor = OrganizationModule::new(db.clone())
+        .resolve_user_authority(&bea)
+        .await
+        .unwrap();
+    workspaces
+        .set_membership(
+            &change(fixture.owner.clone(), 11, 'b'),
+            ws.id(),
+            &bea_actor,
+            coral_workspace::WorkspaceRole::Member,
+        )
+        .await
+        .unwrap();
+
+    // Workspace removal deletes nothing.
+    let ws_ctx = change(fixture.owner.clone(), 12, 'c');
+    let mut tx = db.begin().await.unwrap();
+    let prepared_ws = workspaces
+        .prepare_access_removal_in_transaction(
+            &mut tx,
+            &ws_ctx,
+            AccessRemovalTarget::WorkspaceMember(ws.id(), &bea, &IfMatch::any()),
+        )
+        .await
+        .unwrap();
+    super::delete_for_access_removal_in_transaction(&mut tx, &ws_ctx, &prepared_ws)
+        .await
+        .unwrap();
+    workspaces
+        .apply_access_removal_in_transaction(&mut tx, &ws_ctx, prepared_ws)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(fixture.stored_rows().await.len(), 2);
+
+    // A removal prepared in another transaction is rejected without writing.
+    let org_ctx = change(fixture.owner.clone(), 13, 'd');
+    let any = IfMatch::any();
+    let org_target = || AccessRemovalTarget::OrganizationMember {
+        user: &bea,
+        if_match: &any,
+        transfer_to: None,
+    };
+    let mut tx = db.begin().await.unwrap();
+    let stale_prepared = workspaces
+        .prepare_access_removal_in_transaction(&mut tx, &org_ctx, org_target())
+        .await
+        .unwrap();
+    drop(tx);
+    let mut other_tx = db.begin().await.unwrap();
+    assert!(matches!(
+        super::delete_for_access_removal_in_transaction(&mut other_tx, &org_ctx, &stale_prepared)
+            .await,
+        Err(crate::Error::Organization(
+            WorkspaceError::AccessRemovalMismatch
+        ))
+    ));
+    other_tx.commit().await.unwrap();
+    assert_eq!(fixture.stored_rows().await.len(), 2);
+
+    // Organization removal deletes Bea's row and keeps Ada's.
+    let mut tx = db.begin().await.unwrap();
+    let prepared_org = workspaces
+        .prepare_access_removal_in_transaction(&mut tx, &org_ctx, org_target())
+        .await
+        .unwrap();
+    super::delete_for_access_removal_in_transaction(&mut tx, &org_ctx, &prepared_org)
+        .await
+        .unwrap();
+    workspaces
+        .apply_access_removal_in_transaction(&mut tx, &org_ctx, prepared_org)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+
+    let rows = fixture.stored_rows().await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows.first().unwrap().0, ada.as_str());
+    assert!(matches!(
+        fixture
+            .consume(bea_link.value.expose(), "Bea", SECOND_PW)
+            .await,
+        Err(CredentialLinkError::InvalidLink)
+    ));
+}
+
+#[tokio::test]
 async fn consume_refuses_removed_membership_and_corrupt_rows_without_writing() {
     let fixture = Fixture::new().await;
     let bea = fixture.invite("bea@example.test").await;
     let removed_link = fixture.create(&bea).await;
     fixture.remove_member(&bea).await;
+    let before_removed = fixture.stored_rows().await;
     assert!(matches!(
         fixture
             .consume(removed_link.value.expose(), "Bea", SECOND_PW)
             .await,
         Err(CredentialLinkError::InvalidLink)
     ));
+    assert_eq!(fixture.stored_rows().await, before_removed);
     assert_eq!(
         fixture.check_pw(&bea, SECOND_PW).await,
         PasswordCheck::NoCredential
@@ -427,10 +542,12 @@ async fn consume_refuses_removed_membership_and_corrupt_rows_without_writing() {
         "INSERT INTO credential_links (user_id, verifier, expires_at_unix_nanos) VALUES ('', '{}', {end})",
         verifier.as_str()
     )).await.unwrap();
+    let before_corrupt = fixture.stored_rows().await;
     assert!(matches!(
         fixture.consume(corrupt_link, "Bea", SECOND_PW).await,
         Err(CredentialLinkError::CorruptData)
     ));
+    assert_eq!(fixture.stored_rows().await, before_corrupt);
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -11,7 +11,7 @@ use crate::{
     WorkspaceModule, WorkspaceRole,
 };
 
-/// The longest profile name Coral stores, in Unicode scalar values.
+/// The longest name accepted by [`ProfileName::parse`], in Unicode scalar values.
 pub const MAX_PROFILE_NAME_CHARS: usize = 256;
 
 /// A User's display name for their profile, trimmed of surrounding whitespace.

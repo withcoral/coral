@@ -95,6 +95,11 @@ async fn removing_an_organization_membership_deletes_the_credential() {
 
     assert_eq!(check(member.user_id()).await, PasswordCheck::NoCredential);
     assert_eq!(check(owner.user_id()).await, PasswordCheck::Matches);
+    // Rejoining the member must not revive the deleted Credential Link.
+    coral_workspace::OrganizationModule::new(db.clone())
+        .provision_login(&coral_test_support::change(member.clone(), 110, '2'))
+        .await
+        .unwrap();
     assert!(matches!(
         credential_links::consume(&db, member_link.value.expose(), &name, &pw, at).await,
         Err(CredentialLinkError::InvalidLink)
