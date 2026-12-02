@@ -230,7 +230,15 @@ async fn an_email_that_a_current_member_holds_is_refused_and_names_them() {
 async fn refusals_of_an_invite_and_an_email_change_change_nothing() {
     let fixture = Fixture::new().await;
     let (owner, member) = (&fixture.owner, &context("member", OrganizationRole::Member));
-    fixture.organization.provision_login(member).await.unwrap();
+    let disabled_owner = &context("disabled-owner", OrganizationRole::Owner);
+    let gone_actor = &context("gone", OrganizationRole::Owner);
+    let unknown_actor = &context("stranger", OrganizationRole::Owner);
+    let org = &fixture.organization;
+    org.provision_login(member).await.unwrap();
+    org.provision_login(disabled_owner).await.unwrap();
+    org.set_enabled(owner, &user("disabled-owner"), &at_version(1), false)
+        .await
+        .unwrap();
     let (replayed, request) = (RequestId::generate(), RequestId::generate());
     fixture
         .invite_as(
@@ -260,20 +268,28 @@ async fn refusals_of_an_invite_and_an_email_change_change_nothing() {
     let (off, allowed) = (EmailChanges::Off, EmailChanges::On);
 
     // Each refusal by its exact variant, as `Debug` writes it.
+    for (actor, denial) in [
+        (member, "OrganizationOwnerRequired"),
+        (disabled_owner, "OrganizationOwnerRequired"),
+        (gone_actor, "NoOrganizationMembership"),
+        (unknown_actor, "NoOrganizationMembership"),
+    ] {
+        for outcome in [
+            invite(actor, &request, on).await,
+            change(actor, "first", 1, allowed).await,
+        ] {
+            assert_eq!(
+                format!("{outcome:?}"),
+                format!("Err(PermissionDenied({denial}))")
+            );
+        }
+    }
     let refusals = [
-        (
-            invite(member, &request, on).await,
-            "PermissionDenied(OrganizationOwnerRequired)",
-        ),
         (
             invite(owner, &request, Invitations::Off).await,
             "InvitationsOff",
         ),
         (invite(owner, &replayed, on).await, "RequestAlreadyApplied"),
-        (
-            change(member, "first", 1, allowed).await,
-            "PermissionDenied(OrganizationOwnerRequired)",
-        ),
         (change(owner, "first", 1, off).await, "EmailChangesOff"),
         (
             change(owner, "first", 2, allowed).await,
@@ -292,18 +308,16 @@ async fn refusals_of_an_invite_and_an_email_change_change_nothing() {
         assert_eq!(format!("{outcome:?}"), format!("Err({expected})"));
     }
     let long = format!("{}@example.test", "a".repeat(310));
-    let not_emails = [
+    for text in [
         "  ",
         "ada.example.test",
         "@example.test",
         "ada@",
         "a@b@example.test",
-    ];
-    for text in not_emails.iter().copied().chain([
         "ada lovelace@example.test",
         "ada@exa\u{7}mple.test",
         &long,
-    ]) {
+    ] {
         let invited = fixture.invite_as(owner, &request, text, on, "x").await;
         let changed = fixture.change("first", &at_version(1), text).await;
         for outcome in [invited, changed] {

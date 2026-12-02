@@ -127,15 +127,20 @@ enum DirectoryUsers {
     Subject,
 }
 
-/// The Users whose email has `email` as its key and counts for a grant: an
-/// identity provider verified it, or an Organization Owner wrote it. A User
-/// who holds no User Identifier, and no Subject from before the identifier
-/// store, never signed in through an identity provider, so an Owner wrote
-/// their email.
-pub(super) async fn verified_candidates(
+/// Stored email facts for one `user_profiles` row matching a lookup key.
+pub(super) struct EmailCandidate {
+    pub user_id: UserId,
+    pub email_verified: bool,
+    pub has_upstream_identity: bool,
+}
+
+/// Every `user_profiles` row whose normalized key equals `email`, paired with
+/// whether `email_verified = 1` and whether the User holds a `user_identifiers`
+/// row or legacy `users.subject`.
+pub(super) async fn email_candidates(
     tx: &mut Transaction<'_>,
     email: &str,
-) -> Result<Vec<UserId>, Error> {
+) -> Result<Vec<EmailCandidate>, Error> {
     let identifier = Query::select()
         .expr(Expr::val(1_i64))
         .from(UserIdentifiers::Table)
@@ -153,23 +158,28 @@ pub(super) async fn verified_candidates(
         )
         .and_where(Expr::col((DirectoryUsers::Table, DirectoryUsers::Subject)).is_not_null())
         .to_owned();
-    let rows: Vec<(String,)> = tx
+    let rows: Vec<(String, Option<i64>, i64)> = tx
         .fetch_all(
             Query::select()
-                .column(UserProfiles::UserId)
+                .columns([UserProfiles::UserId, UserProfiles::EmailVerified])
+                .expr(
+                    Expr::case(Expr::exists(identifier).or(Expr::exists(subject)), 1_i64)
+                        .finally(0_i64),
+                )
                 .from(UserProfiles::Table)
                 .and_where(Expr::col(UserProfiles::EmailKey).eq(email))
-                .and_where(
-                    Expr::col(UserProfiles::EmailVerified)
-                        .eq(1_i64)
-                        .or(Expr::exists(identifier)
-                            .not()
-                            .and(Expr::exists(subject).not())),
-                )
                 .to_owned(),
         )
         .await?;
-    rows.into_iter().map(|(id,)| UserId::parse(&id)).collect()
+    rows.into_iter()
+        .map(|(id, verified, has_upstream_identity)| {
+            Ok(EmailCandidate {
+                user_id: UserId::parse(&id)?,
+                email_verified: verified == Some(1),
+                has_upstream_identity: has_upstream_identity == 1,
+            })
+        })
+        .collect()
 }
 
 pub(super) async fn members_by_email(
@@ -193,14 +203,16 @@ pub(super) async fn members_by_email(
         .collect()
 }
 
-/// Writes an email that no one verified, keeping the name. A sign-in's
-/// later refresh replaces it only with a newer observation.
+/// Writes an email that no one verified, keeping the name. `observed_at` is
+/// zero because no upstream identity-provider token observation has occurred:
+/// the first upstream sign-in (`iat > 0`, even in the same second or under
+/// clock skew) always refreshes the row, while Owner writes serialize on the
+/// administration guard and overwrite unconditionally.
 pub(super) async fn write_owner_email(
     tx: &mut Transaction<'_>,
     user: &UserId,
     email: &str,
     key: String,
-    at: UnixNanos,
 ) -> Result<(), Error> {
     tx.execute(
         Query::insert()
@@ -217,7 +229,7 @@ pub(super) async fn write_owner_email(
                 email.into(),
                 key.into(),
                 Option::<i64>::None.into(),
-                at.into(),
+                UnixNanos::new(0).into(),
             ])
             .on_conflict(
                 OnConflict::column(UserProfiles::UserId)

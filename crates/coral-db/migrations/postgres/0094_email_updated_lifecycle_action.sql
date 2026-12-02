@@ -7,8 +7,9 @@
 -- this one offers.
 --
 -- NOT VALID skips the row scan that would hold an ACCESS EXCLUSIVE lock on the
--- table; new writes are still checked. lock_timeout makes the migration fail
--- instead of queueing reads and writes behind its lock.
+-- table; new writes are still checked. Reads and writes queue behind the ALTER
+-- while it waits for its lock; lock_timeout bounds that wait to five seconds,
+-- after which the migration fails and the queue clears.
 -- rolling-upgrade: compatible. The new rule admits every value the old one did and one more, so every row an older Coral writes still passes it.
 SET LOCAL lock_timeout = '5s';
 

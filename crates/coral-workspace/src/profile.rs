@@ -122,13 +122,16 @@ impl OrganizationModule {
     }
 }
 
+/// The longest normalized email key Coral stores or looks up, in bytes.
+pub(crate) const MAX_EMAIL_BYTES: usize = 320;
+
 async fn members_by_email_in_set(
     tx: &mut Transaction<'_>,
     email: &str,
     users: Users<'_>,
 ) -> Result<Vec<(UserId, Option<bool>)>, Error> {
     let key = email_key(email);
-    if key.is_empty() || key.len() > 320 {
+    if key.is_empty() || key.len() > MAX_EMAIL_BYTES {
         return Ok(Vec::new());
     }
     repository::members_by_email(tx, &key, users).await
@@ -146,9 +149,8 @@ pub(crate) async fn write_owner_email(
     user: &UserId,
     email: &str,
     key: String,
-    at: UnixNanos,
 ) -> Result<(), Error> {
-    repository::write_owner_email(tx, user, email, key, at).await
+    repository::write_owner_email(tx, user, email, key).await
 }
 
 /// The email stored in a User's profile, as written.
@@ -218,13 +220,19 @@ pub(super) async fn read_listed_profiles(
 
 async fn eligible_matches(tx: &mut Transaction<'_>, email: &str) -> Result<UserId, Error> {
     let mut matched = None;
-    for id in repository::verified_candidates(tx, email).await? {
-        match crate::organization::current_user(tx, &id).await {
+    for candidate in repository::email_candidates(tx, email).await? {
+        // An email counts for a Workspace grant when an identity provider
+        // verified it, or when the User has never joined an identity provider
+        // so an Organization Owner wrote it.
+        if !candidate.email_verified && candidate.has_upstream_identity {
+            continue;
+        }
+        match crate::organization::current_user(tx, &candidate.user_id).await {
             Ok(user) if user.organization_role().is_some() => {
                 if matched.is_some() {
                     return Err(Error::AmbiguousEmail);
                 }
-                matched = Some(id);
+                matched = Some(candidate.user_id);
             }
             Ok(_) | Err(Error::PermissionDenied(crate::Denial::NoOrganizationMembership)) => {}
             Err(error) => return Err(error),
@@ -235,7 +243,7 @@ async fn eligible_matches(tx: &mut Transaction<'_>, email: &str) -> Result<UserI
 
 pub(super) async fn resolve_email(tx: &mut Transaction<'_>, email: &str) -> Result<UserId, Error> {
     let email = email_key(email);
-    if email.is_empty() || email.len() > 320 {
+    if email.is_empty() || email.len() > MAX_EMAIL_BYTES {
         return Err(Error::MembershipNotFound);
     }
     eligible_matches(tx, &email).await

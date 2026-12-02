@@ -16,10 +16,8 @@ use super::{
     OrganizationLifecycleAction, OrganizationMembership, OrganizationModule, absent_target,
     hold_target, next_version, read_membership, repository, require_owner,
 };
+use crate::profile::MAX_EMAIL_BYTES;
 use crate::{ChangeContext, Error, IfMatch, OrganizationRole, RequestId, UserId};
-
-/// The longest email key Coral stores or looks up, in bytes.
-const MAX_EMAIL_BYTES: usize = 320;
 
 /// Whether the deployment lets an Organization Owner invite a person by email:
 /// with Built-in Sign-in, or with an identity provider that has invitations on.
@@ -76,8 +74,7 @@ impl OrganizationModule {
             ));
         }
         repository::record_event(tx, context, user, OrganizationLifecycleAction::Created).await?;
-        crate::profile::write_owner_email(tx, user, email.text, email.key, context.occurred_at())
-            .await?;
+        crate::profile::write_owner_email(tx, user, email.text, email.key).await?;
         read_membership(tx, user).await
     }
 
@@ -129,14 +126,7 @@ impl OrganizationModule {
             version.get(),
         )
         .await?;
-        crate::profile::write_owner_email(
-            &mut tx,
-            user,
-            email.text,
-            email.key,
-            context.occurred_at(),
-        )
-        .await?;
+        crate::profile::write_owner_email(&mut tx, user, email.text, email.key).await?;
         repository::record_event(
             &mut tx,
             context,
