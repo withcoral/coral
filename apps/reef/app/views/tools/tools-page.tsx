@@ -1426,8 +1426,12 @@ function useRevealScroll(
   tool: string | null,
   index: number | undefined,
 ) {
+  // The row's latest index, for the scroll below. This effect comes first, so
+  // the scroll reads the index of the same render.
   const indexRef = useRef(index)
-  indexRef.current = index
+  useEffect(() => {
+    indexRef.current = index
+  })
   const revealed = useRef<{ provider: string | null; tool: string | null }>({
     provider: null,
     tool: null,
@@ -1442,7 +1446,7 @@ function useRevealScroll(
     const target = indexRef.current
     // A tool sits under its provider and group headings; a provider under the head.
     if (target !== undefined) virtual.scrollToIndex(target, { depth: tool ? 2 : 0 })
-    // oxlint-disable-next-line react-hooks/exhaustive-deps -- The selected route, not the virtual handle, owns this scroll.
+    // oxlint-disable-next-line react-hooks/exhaustive-deps, react/exhaustive-effect-dependencies -- The selected route, not the virtual handle, owns this scroll.
   }, [provider, tool])
   return useCallback((providerId: string, toolName: string | null = null) => {
     revealed.current = { provider: providerId, tool: toolName }

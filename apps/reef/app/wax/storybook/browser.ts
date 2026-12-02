@@ -6,12 +6,10 @@
  * it, and throws if it cannot, so a play never passes without the change. Storybook's
  * own UI has no test browser: there each call resolves false (or null, for one that
  * reads) and changes nothing, and the play skips the steps that need it.
- * The Vitest config that runs the stories maps this import to `vitest/browser`, as
- * addon-vitest does.
  */
 async function browser() {
   if (!(globalThis as { __vitest_browser__?: unknown }).__vitest_browser__) return null
-  return import('@vitest/browser/context')
+  return import('vitest/browser')
 }
 
 /** Waits until `applied` holds, or throws after two seconds. */
