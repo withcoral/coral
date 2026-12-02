@@ -499,6 +499,11 @@ impl UserDirectory {
     /// upstream identity-provider identifier, distinguishing an unjoined
     /// invitation from a Member holding a Sign-in Credential.
     ///
+    /// The caller must hold [`OrganizationModule::hold_profile_updates_in_transaction`].
+    /// Holds the matched Member's Organization Membership before checking for a
+    /// Sign-in Credential so a concurrent [`sign_in_credentials::set_in_transaction`]
+    /// cannot commit between the check and the caller's write.
+    ///
     /// # Errors
     ///
     /// Returns a persistence or corrupt-data error.
@@ -506,15 +511,11 @@ impl UserDirectory {
         tx: &mut Transaction<'_>,
         email: &str,
     ) -> Result<UnboundEmailMember, Error> {
-        let candidates = OrganizationModule::current_members_by_email_in_transaction(tx, email)
-            .await?
-            .into_iter()
-            .map(|(id, verified)| (id, verified, false))
-            .collect();
-        match select_unique_email_member(tx, candidates, EmailMatchPolicy::NoUpstreamIdentity)
-            .await?
-        {
+        match select_current_email_member(tx, email, EmailMatchPolicy::NoUpstreamIdentity).await? {
             EmailMemberLookup::Found(user_id) => {
+                if !hold_current_membership_if_present(tx, &user_id).await? {
+                    return Ok(UnboundEmailMember::NotFound);
+                }
                 if sign_in_credentials::exists(&mut *tx, &user_id).await? {
                     Ok(UnboundEmailMember::SignInCredential(user_id))
                 } else {
@@ -529,6 +530,12 @@ impl UserDirectory {
     /// Finds the current unjoined Organization Member (holding neither an
     /// upstream identifier nor a Sign-in Credential) matching `email`.
     ///
+    /// The caller must hold [`OrganizationModule::hold_profile_updates_in_transaction`].
+    /// Holds each unbound candidate's Organization Membership before checking
+    /// for a Sign-in Credential so a concurrent
+    /// [`sign_in_credentials::set_in_transaction`] cannot commit between the
+    /// check and the caller's bind.
+    ///
     /// # Errors
     ///
     /// Returns a persistence or corrupt-data error.
@@ -536,12 +543,7 @@ impl UserDirectory {
         tx: &mut Transaction<'_>,
         email: &str,
     ) -> Result<EmailMemberLookup, Error> {
-        let candidates = OrganizationModule::current_members_by_email_in_transaction(tx, email)
-            .await?
-            .into_iter()
-            .map(|(id, verified)| (id, verified, false))
-            .collect();
-        select_unique_email_member(tx, candidates, EmailMatchPolicy::UnjoinedOnly).await
+        select_current_email_member(tx, email, EmailMatchPolicy::UnjoinedOnly).await
     }
 
     /// Finds the Organization Member (current, or previously joined and removed
@@ -770,6 +772,32 @@ enum EmailMatchPolicy {
     OwnerDesignation,
 }
 
+async fn select_current_email_member(
+    tx: &mut Transaction<'_>,
+    email: &str,
+    policy: EmailMatchPolicy,
+) -> Result<EmailMemberLookup, Error> {
+    let candidates = OrganizationModule::current_members_by_email_in_transaction(tx, email)
+        .await?
+        .into_iter()
+        .map(|(id, verified)| (id, verified, false))
+        .collect();
+    select_unique_email_member(tx, candidates, policy).await
+}
+
+async fn hold_current_membership_if_present(
+    tx: &mut Transaction<'_>,
+    user_id: &UserId,
+) -> Result<bool, Error> {
+    match OrganizationModule::hold_current_membership_in_transaction(tx, user_id).await {
+        Ok(()) => Ok(true),
+        Err(coral_workspace::Error::PermissionDenied(
+            coral_workspace::Denial::NoOrganizationMembership,
+        )) => Ok(false),
+        Err(error) => Err(Error::Organization(error)),
+    }
+}
+
 async fn select_unique_email_member(
     tx: &mut Transaction<'_>,
     candidates: Vec<(UserId, Option<bool>, bool)>,
@@ -783,6 +811,7 @@ async fn select_unique_email_member(
             EmailMatchPolicy::UnjoinedOnly => {
                 !removed
                     && !has_upstream_identity
+                    && hold_current_membership_if_present(tx, &candidate).await?
                     && !sign_in_credentials::exists(&mut *tx, &candidate).await?
             }
             EmailMatchPolicy::NoUpstreamIdentity => !removed && !has_upstream_identity,
@@ -1398,6 +1427,9 @@ pub(crate) mod tests {
         )
         .await;
         let mut tx = db.begin().await.unwrap();
+        coral_workspace::OrganizationModule::hold_profile_updates_in_transaction(&mut tx)
+            .await
+            .unwrap();
         assert_eq!(
             UserDirectory::find_unjoined_member_by_email_in_transaction(
                 &mut tx,
@@ -1407,6 +1439,229 @@ pub(crate) mod tests {
             .unwrap(),
             super::EmailMemberLookup::Found(sole_unjoined)
         );
+        tx.rollback().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn find_member_without_upstream_identity_classifies_all_four_outcomes() {
+        use crate::sign_in_credentials::NewPassword;
+        use coral_workspace::{OrganizationModule, OrganizationRole, VerifiedUserProfile};
+
+        let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
+        let db = fixture.database();
+        let directory = UserDirectory::new(db.clone());
+        let hash = NewPassword::parse("correct horse battery")
+            .unwrap()
+            .hash()
+            .await
+            .unwrap();
+
+        let unjoined = create_email_member(
+            &fixture,
+            "invited@example.test",
+            OrganizationRole::Member,
+            None,
+        )
+        .await;
+        let credentialed = create_email_member(
+            &fixture,
+            "credentialed@example.test",
+            OrganizationRole::Member,
+            Some(&hash),
+        )
+        .await;
+        let _joined = provisioned(
+            directory
+                .provision_login(
+                    login(ISSUER, "joined-sub", Some("Joined"), 10).with_profile(
+                        VerifiedUserProfile::new(
+                            Some("Joined"),
+                            Some("joined@example.test"),
+                            Some(true),
+                            None,
+                        ),
+                    ),
+                )
+                .await
+                .unwrap(),
+        );
+        let _ambiguous_credentialed = create_email_member(
+            &fixture,
+            "shared@example.test",
+            OrganizationRole::Member,
+            Some(&hash),
+        )
+        .await;
+        let _ambiguous_unjoined = create_email_member(
+            &fixture,
+            "shared@example.test",
+            OrganizationRole::Member,
+            None,
+        )
+        .await;
+
+        let cases = [
+            (
+                "invited@example.test",
+                super::UnboundEmailMember::UnjoinedInvitation(unjoined),
+            ),
+            (
+                "CREDENTIALED@example.test",
+                super::UnboundEmailMember::SignInCredential(credentialed),
+            ),
+            ("joined@example.test", super::UnboundEmailMember::NotFound),
+            ("absent@example.test", super::UnboundEmailMember::NotFound),
+            ("shared@example.test", super::UnboundEmailMember::Ambiguous),
+        ];
+
+        for (email, expected) in cases {
+            let mut tx = db.begin().await.unwrap();
+            OrganizationModule::hold_profile_updates_in_transaction(&mut tx)
+                .await
+                .unwrap();
+            assert_eq!(
+                UserDirectory::find_member_without_upstream_identity_by_email_in_transaction(
+                    &mut tx, email
+                )
+                .await
+                .unwrap(),
+                expected,
+                "{email}"
+            );
+            tx.rollback().await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn email_lookup_serializes_with_in_flight_sign_in_credential_set() {
+        use crate::sign_in_credentials::{self, NewPassword};
+        use coral_workspace::{OrganizationModule, OrganizationRole, VerifiedUserProfile};
+        use std::sync::Arc;
+
+        coral_test_support::database_only!(Postgres);
+
+        let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
+        let db = fixture.database();
+        let hash = NewPassword::parse("correct horse battery")
+            .unwrap()
+            .hash()
+            .await
+            .unwrap();
+        let at = coral_db::UnixNanos::new(200);
+
+        // 1. Concurrent `provision_login` must wait for an in-flight
+        // `sign_in_credentials::set_in_transaction` and must not claim the
+        // User once the credential commits.
+        let login_target = create_email_member(
+            &fixture,
+            "race-login@example.test",
+            OrganizationRole::Member,
+            None,
+        )
+        .await;
+        let set_db = Arc::new(fixture.connect_peer().await.unwrap());
+        let mut set_tx = set_db.begin().await.unwrap();
+        sign_in_credentials::set_in_transaction(&mut set_tx, &login_target, &hash, at)
+            .await
+            .unwrap();
+
+        let login_db = Arc::new(fixture.connect_peer().await.unwrap());
+        let login_task = tokio::spawn(async move {
+            UserDirectory::new(login_db)
+                .provision_login(
+                    login(ISSUER, "race-oidc-sub", Some("Race"), 201).with_profile(
+                        VerifiedUserProfile::new(
+                            Some("Race"),
+                            Some("race-login@example.test"),
+                            Some(true),
+                            None,
+                        ),
+                    ),
+                )
+                .await
+                .unwrap()
+        });
+        wait_for_membership_lock(
+            &db,
+            &|| login_task.is_finished(),
+            "provision_login must wait on organization_authority_records before checking sign_in_credentials",
+        )
+        .await;
+        set_tx.commit().await.unwrap();
+        let provisioned_user = provisioned(login_task.await.unwrap());
+        assert_ne!(provisioned_user, login_target);
+
+        // 2. Concurrent `find_member_without_upstream_identity_by_email_in_transaction`
+        // must wait for an in-flight `sign_in_credentials::set_in_transaction`
+        // and classify the User as `SignInCredential`, not `UnjoinedInvitation`.
+        let sync_target = create_email_member(
+            &fixture,
+            "race-sync@example.test",
+            OrganizationRole::Member,
+            None,
+        )
+        .await;
+        let mut set_tx = set_db.begin().await.unwrap();
+        sign_in_credentials::set_in_transaction(&mut set_tx, &sync_target, &hash, at)
+            .await
+            .unwrap();
+
+        let sync_db = Arc::new(fixture.connect_peer().await.unwrap());
+        let sync_task = tokio::spawn(async move {
+            let mut tx = sync_db.begin().await.unwrap();
+            OrganizationModule::hold_profile_updates_in_transaction(&mut tx)
+                .await
+                .unwrap();
+            let outcome =
+                UserDirectory::find_member_without_upstream_identity_by_email_in_transaction(
+                    &mut tx,
+                    "race-sync@example.test",
+                )
+                .await
+                .unwrap();
+            tx.rollback().await.unwrap();
+            outcome
+        });
+        wait_for_membership_lock(
+            &db,
+            &|| sync_task.is_finished(),
+            "unbound email lookup must wait on organization_authority_records before checking sign_in_credentials",
+        )
+        .await;
+        set_tx.commit().await.unwrap();
+        assert_eq!(
+            sync_task.await.unwrap(),
+            super::UnboundEmailMember::SignInCredential(sync_target)
+        );
+    }
+
+    async fn wait_for_membership_lock(
+        db: &std::sync::Arc<coral_db::Database>,
+        is_finished: &dyn Fn() -> bool,
+        message: &str,
+    ) {
+        loop {
+            assert!(!is_finished(), "{message}");
+            let mut snapshot = db.begin_read_snapshot().await.unwrap();
+            let [(waiting,)]: [(i64,); 1] = snapshot
+                .fetch_all_sql(
+                    "SELECT count(*) FROM pg_locks waiter \
+                     JOIN pg_locks rel ON rel.pid = waiter.pid \
+                     WHERE NOT waiter.granted \
+                       AND rel.database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+                       AND rel.relation = 'organization_authority_records'::regclass",
+                    sea_query::Values(Vec::new()),
+                )
+                .await
+                .unwrap()
+                .try_into()
+                .unwrap();
+            snapshot.rollback().await.unwrap();
+            if waiting > 0 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
     }
 
     async fn create_email_member(

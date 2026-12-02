@@ -33,8 +33,8 @@ pub struct SyncMember<'a> {
     /// Whether the upstream directory has suspended the person.
     pub upstream_disabled: bool,
     /// Whether the person or invitation was removed upstream rather than
-    /// temporarily suspended. Joined Users (including Users holding a Sign-in
-    /// Credential) are still suspended without removing Membership (ADR 0015);
+    /// temporarily suspended. Joined Users and Users holding a Sign-in
+    /// Credential are still suspended without removing Membership (ADR 0015);
     /// unjoined email invitations holding neither an upstream identifier nor a
     /// Sign-in Credential are removed unless they are already the sole
     /// designated Owner of a Workspace.
