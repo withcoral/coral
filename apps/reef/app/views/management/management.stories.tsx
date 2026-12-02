@@ -1284,13 +1284,31 @@ export const FilterOrganizationMembers: Story = {
 export const OrganizationMembersEmpty: Story = {
   render: () => <OrganizationMembersPage {...organizationMembers} memberships={[]} />,
 }
+async function openMemberDialog(
+  canvas: ReturnType<typeof within>,
+  root: HTMLElement,
+  {
+    actionsName,
+    menuItem,
+    dialogName,
+  }: { actionsName: string; menuItem: string; dialogName: string },
+) {
+  await userEvent.click(canvas.getByRole('button', { name: actionsName }))
+  const body = within(root.ownerDocument.body)
+  await userEvent.click(await body.findByRole('menuitem', { name: menuItem }))
+  return body.findByRole('dialog', { name: dialogName })
+}
 export const ChangeOrganizationMemberRole: Story = {
   ...OrganizationMembers,
   play: async ({ canvas, canvasElement }) => {
     const body = within(canvasElement.ownerDocument.body)
-    await userEvent.click(canvas.getByRole('button', { name: 'Actions for Alice Chen' }))
-    await userEvent.click(await body.findByRole('menuitem', { name: 'Change role' }))
-    const dialog = within(await body.findByRole('dialog', { name: "Change Alice Chen's role" }))
+    const dialog = within(
+      await openMemberDialog(canvas, canvasElement, {
+        actionsName: 'Actions for Alice Chen',
+        menuItem: 'Change role',
+        dialogName: "Change Alice Chen's role",
+      }),
+    )
     await userEvent.click(dialog.getByRole('button', { name: 'Role for Alice Chen: Member' }))
     await userEvent.click(await body.findByRole('menuitemradio', { name: 'Owner' }))
     const submit = dialog.getByRole('button', { name: 'Save role' }) as HTMLButtonElement
@@ -1301,9 +1319,13 @@ export const ChangeOrganizationMemberRole: Story = {
     await expect(fields.get('role')).toBe('owner')
     await userEvent.click(dialog.getByRole('button', { name: 'Cancel' }))
 
-    await userEvent.click(canvas.getByRole('button', { name: 'Actions for Jordan Lee' }))
-    await userEvent.click(await body.findByRole('menuitem', { name: 'Change role' }))
-    const selfDialog = within(await body.findByRole('dialog', { name: 'Change your role' }))
+    const selfDialog = within(
+      await openMemberDialog(canvas, canvasElement, {
+        actionsName: 'Actions for Jordan Lee',
+        menuItem: 'Change role',
+        dialogName: 'Change your role',
+      }),
+    )
     await userEvent.click(selfDialog.getByRole('button', { name: 'Role for Jordan Lee: Owner' }))
     await userEvent.click(await body.findByRole('menuitemradio', { name: 'Member' }))
     await waitFor(() =>
@@ -1316,6 +1338,7 @@ export const ChangeOrganizationMemberRole: Story = {
   },
 }
 export const DisableAndEnableOrganizationMember: Story = {
+  parameters: { chromatic: { viewports: [390, 1280] } },
   render: () => (
     <OrganizationMembersPage
       {...organizationMembers}
@@ -1365,9 +1388,13 @@ export const DisableAndEnableOrganizationMember: Story = {
     await expect(upstreamOnlyFields.get('state')).toBe('disabled')
     await userEvent.click(upstreamOnlyDialog.getByRole('button', { name: 'Cancel' }))
 
-    await userEvent.click(canvas.getByRole('button', { name: 'Actions for Jordan Lee' }))
-    await userEvent.click(await body.findByRole('menuitem', { name: 'Disable' }))
-    const disableDialog = within(await body.findByRole('dialog', { name: 'Disable your access' }))
+    const disableDialog = within(
+      await openMemberDialog(canvas, canvasElement, {
+        actionsName: 'Actions for Jordan Lee',
+        menuItem: 'Disable',
+        dialogName: 'Disable your access',
+      }),
+    )
     const disableSubmit = disableDialog.getByRole('button', {
       name: 'Disable',
     }) as HTMLButtonElement
@@ -1378,10 +1405,12 @@ export const DisableAndEnableOrganizationMember: Story = {
     await userEvent.click(disableDialog.getByRole('button', { name: 'Cancel' }))
 
     // Enabling a manually disabled member without upstream suspension restores access directly.
-    await userEvent.click(canvas.getByRole('button', { name: 'Actions for Alice Chen' }))
-    await userEvent.click(await body.findByRole('menuitem', { name: 'Enable' }))
     const directEnableDialog = within(
-      await body.findByRole('dialog', { name: 'Enable Alice Chen' }),
+      await openMemberDialog(canvas, canvasElement, {
+        actionsName: 'Actions for Alice Chen',
+        menuItem: 'Enable',
+        dialogName: 'Enable Alice Chen',
+      }),
     )
     await waitFor(() =>
       expect(
@@ -1402,9 +1431,13 @@ export const DisableAndEnableOrganizationMember: Story = {
     await expect(directEnableFields.get('state')).toBe('enabled')
     await userEvent.click(directEnableDialog.getByRole('button', { name: 'Cancel' }))
 
-    await userEvent.click(canvas.getByRole('button', { name: 'Actions for Sam Rivera' }))
-    await userEvent.click(await body.findByRole('menuitem', { name: 'Enable' }))
-    const enableDialog = within(await body.findByRole('dialog', { name: 'Enable Sam Rivera' }))
+    const enableDialog = within(
+      await openMemberDialog(canvas, canvasElement, {
+        actionsName: 'Actions for Sam Rivera',
+        menuItem: 'Enable',
+        dialogName: 'Enable Sam Rivera',
+      }),
+    )
     await waitFor(() =>
       expect(enableDialog.getByText(/An external directory suspends this person/)).toBeVisible(),
     )
@@ -1418,10 +1451,7 @@ export const DisableAndEnableOrganizationMember: Story = {
 export const RemoveOrganizationMember: Story = {
   ...OrganizationMembers,
   play: async ({ canvas, canvasElement }) => {
-    await userEvent.click(canvas.getByRole('button', { name: 'Actions for Alice Chen' }))
-    const body = within(canvasElement.ownerDocument.body)
-    await userEvent.click(await body.findByRole('menuitem', { name: 'Remove from organization' }))
-    const dialog = await body.findByRole('dialog', { name: 'Remove from organization' })
+    const dialog = await openRemoveAlice(canvas, canvasElement)
     const submit = within(dialog).getByRole('button', {
       name: 'Remove from organization',
     }) as HTMLButtonElement
@@ -1438,10 +1468,11 @@ const soleOwner = {
   ),
 }
 async function openRemoveAlice(canvas: ReturnType<typeof within>, root: HTMLElement) {
-  await userEvent.click(canvas.getByRole('button', { name: 'Actions for Alice Chen' }))
-  const body = within(root.ownerDocument.body)
-  await userEvent.click(await body.findByRole('menuitem', { name: 'Remove from organization' }))
-  return body.findByRole('dialog', { name: 'Remove from organization' })
+  return openMemberDialog(canvas, root, {
+    actionsName: 'Actions for Alice Chen',
+    menuItem: 'Remove from organization',
+    dialogName: 'Remove from organization',
+  })
 }
 // Removing the only owner of a workspace needs a person to take it over first.
 export const RemoveSoleOwner: Story = {

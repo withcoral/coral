@@ -193,7 +193,7 @@ function OrganizationMembershipActions({
                 onChange={(next) => setRole(next === 'owner' ? 'owner' : 'member')}
               />
             </div>
-            {self && role === 'member' && (
+            {self && editableRole === 'owner' && role === 'member' && (
               <Banner variant="warning">
                 Saving this role removes your organization owner access.
               </Banner>

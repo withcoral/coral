@@ -129,11 +129,10 @@ export async function action({ request, context }: Route.ActionArgs) {
   try {
     if (intent === 'setOrganizationMemberRole') {
       const role = organizationMembershipRole(field(form, 'role'))
+      const current =
+        role === OrganizationRole.MEMBER ? await api.getCurrentOrganizationMembership({}) : null
       await api.setOrganizationMembershipRole({ name, etag, role })
-      if (role === OrganizationRole.MEMBER) {
-        const current = await api.getCurrentOrganizationMembership({}).catch(() => null)
-        if (current?.name === name) return redirect('/', { headers: privateHeaders })
-      }
+      if (current?.name === name) return redirect('/', { headers: privateHeaders })
       return data(
         { error: null, credential: null, message: 'Organization role changed.' },
         { headers: privateHeaders },

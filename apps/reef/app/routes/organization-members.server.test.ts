@@ -245,13 +245,16 @@ it('updates another member role in place and redirects when you demote yourself'
     { name: 'organizationMemberships/ada', etag: 'ada', role: OrganizationRole.MEMBER },
   ])
 
-  // A transient failure looking up the current user after the role commit must
-  // not misreport the already-committed role change as failed.
+  // Resolving the actor before the role write fails closed on a transient
+  // lookup error without mutating, so a committed self-demotion always redirects.
   currentLookupFailure = true
-  const transientLookup = await submit('setOrganizationMemberRole', { role: 'member' }, 'ben')
-  expect(transientLookup).toMatchObject({
-    data: { error: null, message: 'Organization role changed.' },
+  const beforeCount = roleUpdates.length
+  const lookupFailed = await submit('setOrganizationMemberRole', { role: 'member' }, 'ada')
+  expect(lookupFailed).toMatchObject({
+    init: { status: 503 },
+    data: { error: "Coral could not change this person's role. Coral is not available." },
   })
+  expect(roleUpdates).toHaveLength(beforeCount)
 })
 
 // Catches: disabling or enabling a member sending the wrong state enum.
