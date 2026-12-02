@@ -1,4 +1,4 @@
-//! An Organization Owner admits a person by email, and changes a User's email.
+//! An Organization Owner creates a Member from an email, and changes a User's email.
 //!
 //! The email is what an Owner wrote: Coral does not check that the person
 //! holds it, so it never marks it verified. No two current members, enabled or
@@ -19,13 +19,13 @@ use super::{
 use crate::profile::MAX_EMAIL_BYTES;
 use crate::{ChangeContext, Error, IfMatch, OrganizationRole, RequestId, UserId};
 
-/// Whether the deployment lets an Organization Owner invite a person by email:
-/// with Built-in Sign-in, or with an identity provider that has invitations on.
+/// Whether the deployment lets an Organization Owner create a Member from an
+/// email before any sign-in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Invitations {
-    /// An Owner may invite.
+pub enum EmailAdmission {
+    /// An Owner may create a Member from an email.
     On,
-    /// No one may invite: [`Error::InvitationsOff`].
+    /// Creating a Member from an email is refused: [`Error::EmailAdmissionOff`].
     Off,
 }
 
@@ -42,14 +42,15 @@ pub enum EmailChanges {
 
 impl OrganizationModule {
     /// Makes `user` an enabled Member whose profile holds `email`, for an
-    /// Organization Owner who invites a person. The User holds no identifier
-    /// and no Sign-in Credential. `user` is a new User ID that the caller made;
-    /// the caller writes the rest of the User in the same transaction.
+    /// Organization Owner admitting a person by email with no sign-in. The
+    /// User holds no identifier and no Sign-in Credential. `user` is a new
+    /// User ID that the caller made; the caller writes the rest of the User in
+    /// the same transaction.
     ///
-    /// `request` runs once: a second invite with it is refused.
+    /// `request` runs once: a second call with it is refused.
     /// # Errors
     /// Denies a caller who is not a current enabled Owner, refuses with
-    /// [`Error::InvitationsOff`], [`Error::InvalidInput`] for a text that is
+    /// [`Error::EmailAdmissionOff`], [`Error::InvalidInput`] for a text that is
     /// not an email, [`Error::RequestAlreadyApplied`], and
     /// [`Error::EmailHeld`]; never commits independently.
     pub async fn create_member_from_email_in_transaction(
@@ -58,12 +59,12 @@ impl OrganizationModule {
         request: &RequestId,
         user: &UserId,
         email: &str,
-        invitations: Invitations,
+        admission: EmailAdmission,
     ) -> Result<OrganizationMembership, Error> {
         repository::hold_administration(tx).await?;
         require_owner(tx, context.actor()).await?;
-        if invitations == Invitations::Off {
-            return Err(Error::InvitationsOff);
+        if admission == EmailAdmission::Off {
+            return Err(Error::EmailAdmissionOff);
         }
         let email = OwnerEmail::parse(email)?;
         crate::management::claim_request(tx, context.actor().user_id(), request).await?;

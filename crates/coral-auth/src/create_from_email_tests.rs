@@ -1,9 +1,9 @@
-//! The User that an Organization Owner's invite creates.
+//! Creating a User from an email, with no sign-in.
 
 use coral_db::UnixNanos;
 use coral_test_support::{TestDatabase, change, provision_user};
 use coral_workspace::{
-    AccessRemovalTarget, Error as Workspace, IfMatch, Invitations, OrganizationRole, RequestId,
+    AccessRemovalTarget, EmailAdmission, Error as Workspace, IfMatch, OrganizationRole, RequestId,
     VerifiedUserProfile, WorkspaceDisplayName, WorkspaceModule, WorkspaceRole,
 };
 use sea_query::{Alias, Query};
@@ -26,26 +26,26 @@ async fn users(fixture: &TestDatabase) -> Vec<(String, Option<String>, Option<St
         .unwrap()
 }
 
-// Catches: an invite that gives the User an issuer, a Subject, a User
-// Identifier or a Sign-in Credential, and one that brings a removed User back
-// instead of creating a new one.
+// Catches: `create_from_email` giving the User an issuer, a Subject, a User
+// Identifier or a Sign-in Credential, or bringing a removed User back instead
+// of creating a new one.
 #[tokio::test]
-async fn an_invite_creates_a_new_user_with_no_identifier_and_no_sign_in_credential() {
+async fn create_from_email_makes_a_new_user_with_no_identifier_and_no_sign_in_credential() {
     let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
     let database = fixture.database();
     let owner = provision_user(database.clone(), "user:owner", OrganizationRole::Owner).await;
     let directory = UserDirectory::new(database.clone());
 
-    let invited = directory
+    let created = directory
         .create_from_email(
             &change(owner.clone(), 10, '2'),
             &RequestId::generate(),
             "ada@example.test",
-            Invitations::On,
+            EmailAdmission::On,
         )
         .await
         .unwrap();
-    let ada = invited.user_id().clone();
+    let ada = created.user_id().clone();
     assert_eq!(
         users(&fixture).await,
         [(ada.as_str().to_owned(), None, None)]
@@ -63,7 +63,7 @@ async fn an_invite_creates_a_new_user_with_no_identifier_and_no_sign_in_credenti
     let mut tx = database.begin().await.unwrap();
     let target = AccessRemovalTarget::OrganizationMember {
         user: &ada,
-        if_match: &IfMatch::version(invited.version()),
+        if_match: &IfMatch::version(created.version()),
         transfer_to: None,
     };
     let prepared = workspaces
@@ -81,19 +81,20 @@ async fn an_invite_creates_a_new_user_with_no_identifier_and_no_sign_in_credenti
             &change(owner, 30, '6'),
             &RequestId::generate(),
             "Ada@Example.test",
-            Invitations::On,
+            EmailAdmission::On,
         )
         .await
         .unwrap();
     assert_ne!(returning.user_id(), &ada);
-    assert_eq!(returning.version(), invited.version());
+    assert_eq!(returning.version(), created.version());
 }
 
-// Catches: Workspace email grants missing an invited User whose `users` row has
-// `subject = NULL`, matching a removed invited User, or losing the User after a
-// same-second OIDC join (`iat <= invite_at`) skips refreshing `email_verified`.
+// Catches: Workspace email grants missing a User created from email whose
+// `users` row has `subject = NULL`, matching a removed User, or losing the User
+// after a same-second OIDC join (`iat <= created_at`) skips refreshing
+// `email_verified`.
 #[tokio::test]
-async fn email_grants_match_invited_user_before_and_after_same_second_join_and_not_after_removal() {
+async fn email_grants_match_user_created_from_email_before_and_after_same_second_join() {
     let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
     let database = fixture.database();
     let owner = provision_user(database.clone(), "user:owner", OrganizationRole::Owner).await;
@@ -118,16 +119,16 @@ async fn email_grants_match_invited_user_before_and_after_same_second_join_and_n
             .await
     };
 
-    let invited = directory
+    let created = directory
         .create_from_email(
             &change(owner.clone(), 10, '2'),
             &RequestId::generate(),
             "ada@example.test",
-            Invitations::On,
+            EmailAdmission::On,
         )
         .await
         .unwrap();
-    let ada = invited.user_id().clone();
+    let ada = created.user_id().clone();
     assert_eq!(
         grant(15, '3', " ADA@example.test ")
             .await
@@ -140,7 +141,7 @@ async fn email_grants_match_invited_user_before_and_after_same_second_join_and_n
     let mut tx = database.begin().await.unwrap();
     let target = AccessRemovalTarget::OrganizationMember {
         user: &ada,
-        if_match: &IfMatch::version(invited.version()),
+        if_match: &IfMatch::version(created.version()),
         transfer_to: None,
     };
     let prepared = workspaces
@@ -162,7 +163,7 @@ async fn email_grants_match_invited_user_before_and_after_same_second_join_and_n
             &change(owner.clone(), 30_500_000_000, '6'),
             &RequestId::generate(),
             "Ada@Example.test",
-            Invitations::On,
+            EmailAdmission::On,
         )
         .await
         .unwrap();
@@ -192,30 +193,31 @@ async fn email_grants_match_invited_user_before_and_after_same_second_join_and_n
     );
 }
 
-// Catches: two invites of one email that both commit because each compared
-// before the other wrote, and a refused invite that leaves a `users` row.
+// Catches: two `create_from_email` calls for one email that both commit because
+// each compared before the other wrote, and a refused call that leaves a
+// `users` row.
 #[tokio::test(flavor = "multi_thread")]
-async fn two_invites_of_one_email_at_the_same_moment_make_one_user() {
+async fn two_creates_from_one_email_at_the_same_moment_make_one_user() {
     let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
     let database = fixture.database();
     let owner = provision_user(database.clone(), "user:owner", OrganizationRole::Owner).await;
     let directory = UserDirectory::new(database);
-    let invite = async |email: &str| {
+    let create = async |email: &str| {
         directory
             .create_from_email(
                 &change(owner.clone(), 10, 'c'),
                 &RequestId::generate(),
                 email,
-                Invitations::On,
+                EmailAdmission::On,
             )
             .await
     };
 
-    let (first, second) = tokio::join!(invite("bea@example.test"), invite("BEA@example.test "));
+    let (first, second) = tokio::join!(create("bea@example.test"), create("BEA@example.test "));
 
     let (made, refused) = match (first, second) {
         (Ok(made), Err(refused)) | (Err(refused), Ok(made)) => (made, refused),
-        other => panic!("one invite commits and the other is refused: {other:?}"),
+        other => panic!("one call commits and the other is refused: {other:?}"),
     };
     assert!(
         matches!(&refused, Error::Organization(Workspace::EmailHeld(held)) if held == made.user_id()),

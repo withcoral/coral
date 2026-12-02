@@ -1,4 +1,4 @@
-//! An Organization Owner's invite by email and change of an email.
+//! An Organization Owner's creation of a Member from an email and change of an email.
 
 use coral_db::UnixNanos;
 use coral_test_support::TestDatabase;
@@ -6,8 +6,8 @@ use sea_query::{Alias, Expr, ExprTrait as _, Query};
 
 use crate::tests::at_version;
 use crate::{
-    AccessRemovalTarget, AuthenticatedUser, ChangeContext, EmailChanges, Error, IfMatch,
-    Invitations, OrganizationLifecycleAction as Action, OrganizationMembership, OrganizationModule,
+    AccessRemovalTarget, AuthenticatedUser, ChangeContext, EmailAdmission, EmailChanges, Error,
+    IfMatch, OrganizationLifecycleAction as Action, OrganizationMembership, OrganizationModule,
     OrganizationRole, RequestId, TraceId, UserId, UserProfile, WorkspaceModule,
 };
 
@@ -44,32 +44,32 @@ impl Fixture {
         }
     }
 
-    async fn invite_as(
+    async fn create_as(
         &self,
         actor: &ChangeContext,
         request: &RequestId,
         email: &str,
-        invitations: Invitations,
+        admission: EmailAdmission,
         id: &str,
     ) -> Outcome {
         let database = self.database.database();
         let mut tx = database.begin().await.unwrap();
-        let invited = OrganizationModule::create_member_from_email_in_transaction(
+        let created = OrganizationModule::create_member_from_email_in_transaction(
             &mut tx,
             actor,
             request,
             &user(id),
             email,
-            invitations,
+            admission,
         )
         .await?;
         tx.commit().await.unwrap();
-        Ok(invited)
+        Ok(created)
     }
 
-    async fn invite(&self, id: &str, email: &str) -> Outcome {
+    async fn create(&self, id: &str, email: &str) -> Outcome {
         let request = RequestId::generate();
-        self.invite_as(&self.owner, &request, email, Invitations::On, id)
+        self.create_as(&self.owner, &request, email, EmailAdmission::On, id)
             .await
     }
 
@@ -139,17 +139,18 @@ impl Fixture {
     }
 }
 
-// Catches: an invite that leaves the User disabled or an Owner, stores the
-// email untrimmed or marks it verified, or records no Event by the Owner.
+// Catches: creating a Member from an email that leaves the User disabled or an
+// Owner, stores the email untrimmed or marks it verified, or records no Event
+// by the Owner.
 #[tokio::test]
-async fn an_invite_makes_an_enabled_member_whose_email_no_one_verified() {
+async fn creating_from_email_makes_an_enabled_member_whose_email_no_one_verified() {
     let fixture = Fixture::new().await;
 
-    let invited = fixture.invite("ada", "  Ada@Example.test ").await.unwrap();
+    let created = fixture.create("ada", "  Ada@Example.test ").await.unwrap();
 
-    assert_eq!(invited.user_id(), &user("ada"));
-    assert_eq!(invited.role(), OrganizationRole::Member);
-    assert!(invited.enabled());
+    assert_eq!(created.user_id(), &user("ada"));
+    assert_eq!(created.role(), OrganizationRole::Member);
+    assert!(created.enabled());
     assert_eq!(
         fixture.email("ada").await,
         (Some("Ada@Example.test".into()), None)
@@ -159,22 +160,22 @@ async fn an_invite_makes_an_enabled_member_whose_email_no_one_verified() {
 }
 
 // Catches: an email that a current member, enabled or disabled, holds given to
-// a second one by an invite or a change; a comparison that minds spaces or
-// ASCII case; and a removed User's email that still counts.
+// a second one by creation or change; a comparison that minds spaces or ASCII
+// case; and a removed User's email that still counts.
 #[tokio::test]
 async fn an_email_that_a_current_member_holds_is_refused_and_names_them() {
     let fixture = Fixture::new().await;
-    fixture.invite("other", "other@example.test").await.unwrap();
+    fixture.create("other", "other@example.test").await.unwrap();
     fixture
-        .invite("enabled", "Held-1@Example.test")
+        .create("enabled", "Held-1@Example.test")
         .await
         .unwrap();
     fixture
-        .invite("disabled", "Held-2@Example.test")
+        .create("disabled", "Held-2@Example.test")
         .await
         .unwrap();
     fixture
-        .invite("suspended", "Held-3@Example.test")
+        .create("suspended", "Held-3@Example.test")
         .await
         .unwrap();
     let disabled = &user("disabled");
@@ -205,29 +206,29 @@ async fn an_email_that_a_current_member_holds_is_refused_and_names_them() {
         ("disabled", "HELD-2@example.test "),
         ("suspended", " held-3@example.TEST "),
     ] {
-        let invited = fixture.invite("second", written).await;
+        let created = fixture.create("second", written).await;
         let changed = fixture.change("other", &at_version(1), written).await;
-        for (operation, outcome) in [("invite", invited), ("change", changed)] {
+        for (operation, outcome) in [("create", created), ("change", changed)] {
             let named = matches!(&outcome, Err(Error::EmailHeld(named)) if named == &user(holder));
             assert!(named, "{holder} {operation}: {outcome:?}");
         }
     }
     assert_eq!(fixture.kept().await, before, "a refusal changes nothing");
 
-    // A removed User holds nothing: the invite makes another User.
+    // A removed User holds nothing: creating from that email makes another User.
     fixture.remove("enabled", &at_version(1)).await;
     fixture
-        .invite("returning", "held-1@example.test")
+        .create("returning", "held-1@example.test")
         .await
         .unwrap();
 }
 
-// Catches: an invite or a change of email without Owner authority, in a
-// deployment that does not allow it, with a text that is not an email, on a
+// Catches: creating from email or changing an email without Owner authority, in
+// a deployment that does not allow it, with a text that is not an email, on a
 // stale or removed Membership, or a second time for one request; and a refused
-// one that writes a Membership, a profile or an Event.
+// call that writes a Membership, a profile or an Event.
 #[tokio::test]
-async fn refusals_of_an_invite_and_an_email_change_change_nothing() {
+async fn refusals_of_creating_from_email_and_changing_email_change_nothing() {
     let fixture = Fixture::new().await;
     let (owner, member) = (&fixture.owner, &context("member", OrganizationRole::Member));
     let disabled_owner = &context("disabled-owner", OrganizationRole::Owner);
@@ -241,23 +242,21 @@ async fn refusals_of_an_invite_and_an_email_change_change_nothing() {
         .unwrap();
     let (replayed, request) = (RequestId::generate(), RequestId::generate());
     fixture
-        .invite_as(
+        .create_as(
             owner,
             &replayed,
             "first@example.test",
-            Invitations::On,
+            EmailAdmission::On,
             "first",
         )
         .await
         .unwrap();
-    fixture.invite("gone", "gone@example.test").await.unwrap();
+    fixture.create("gone", "gone@example.test").await.unwrap();
     fixture.remove("gone", &at_version(1)).await;
     let before = fixture.kept().await;
-    let (on, ada) = (Invitations::On, "ada@example.test");
-    let invite = async |actor: &ChangeContext, request: &RequestId, invitations| {
-        fixture
-            .invite_as(actor, request, ada, invitations, "x")
-            .await
+    let (on, ada) = (EmailAdmission::On, "ada@example.test");
+    let create = async |actor: &ChangeContext, request: &RequestId, admission| {
+        fixture.create_as(actor, request, ada, admission, "x").await
     };
     let change = async |actor: &ChangeContext, id: &str, version, changes| {
         let new = "new@example.test";
@@ -275,7 +274,7 @@ async fn refusals_of_an_invite_and_an_email_change_change_nothing() {
         (unknown_actor, "NoOrganizationMembership"),
     ] {
         for outcome in [
-            invite(actor, &request, on).await,
+            create(actor, &request, on).await,
             change(actor, "first", 1, allowed).await,
         ] {
             assert_eq!(
@@ -286,10 +285,10 @@ async fn refusals_of_an_invite_and_an_email_change_change_nothing() {
     }
     let refusals = [
         (
-            invite(owner, &request, Invitations::Off).await,
-            "InvitationsOff",
+            create(owner, &request, EmailAdmission::Off).await,
+            "EmailAdmissionOff",
         ),
-        (invite(owner, &replayed, on).await, "RequestAlreadyApplied"),
+        (create(owner, &replayed, on).await, "RequestAlreadyApplied"),
         (change(owner, "first", 1, off).await, "EmailChangesOff"),
         (
             change(owner, "first", 2, allowed).await,
@@ -318,9 +317,9 @@ async fn refusals_of_an_invite_and_an_email_change_change_nothing() {
         "ada@exa\u{7}mple.test",
         &long,
     ] {
-        let invited = fixture.invite_as(owner, &request, text, on, "x").await;
+        let created = fixture.create_as(owner, &request, text, on, "x").await;
         let changed = fixture.change("first", &at_version(1), text).await;
-        for outcome in [invited, changed] {
+        for outcome in [created, changed] {
             assert!(
                 matches!(outcome, Err(Error::InvalidInput(_))),
                 "{text:?}: {outcome:?}"
@@ -336,7 +335,7 @@ async fn refusals_of_an_invite_and_an_email_change_change_nothing() {
 #[tokio::test]
 async fn an_email_change_raises_the_membership_version_and_frees_the_old_email() {
     let fixture = Fixture::new().await;
-    let invited = fixture.invite("ada", "ada@example.test").await.unwrap();
+    let created = fixture.create("ada", "ada@example.test").await.unwrap();
     let database = fixture.database.database();
     let mut tx = database.begin().await.unwrap();
     OrganizationModule::hold_profile_updates_in_transaction(&mut tx)
@@ -369,7 +368,7 @@ async fn an_email_change_raises_the_membership_version_and_frees_the_old_email()
 
     assert_eq!(
         changed.version(),
-        invited.version().next().unwrap().next().unwrap()
+        created.version().next().unwrap().next().unwrap()
     );
     assert!(changed.manually_disabled());
     assert_eq!(
@@ -399,5 +398,5 @@ async fn an_email_change_raises_the_membership_version_and_frees_the_old_email()
         .await
         .unwrap();
     assert_eq!(respelled.version(), changed.version().next().unwrap());
-    fixture.invite("bea", "ada@example.test").await.unwrap();
+    fixture.create("bea", "ada@example.test").await.unwrap();
 }

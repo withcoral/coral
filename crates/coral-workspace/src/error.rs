@@ -25,9 +25,9 @@ pub enum Error {
     /// email. It names that User.
     #[error("another person already has this email")]
     EmailHeld(UserId),
-    /// The deployment does not let an Organization Owner invite a person by email.
-    #[error("this deployment does not invite people by email")]
-    InvitationsOff,
+    /// The deployment does not let an Organization Owner create a Member from an email.
+    #[error("this deployment does not create people from an email")]
+    EmailAdmissionOff,
     /// The deployment does not let an Organization Owner change an email:
     /// the identity provider owns it.
     #[error("this deployment does not change emails")]
@@ -123,7 +123,7 @@ impl Error {
             | Self::MembershipAlreadyExists
             | Self::AmbiguousEmail
             | Self::EmailHeld(_)
-            | Self::InvitationsOff
+            | Self::EmailAdmissionOff
             | Self::EmailChangesOff
             | Self::WorkspaceAlreadyActive
             | Self::WorkspaceAlreadyArchived
@@ -183,7 +183,7 @@ impl Error {
             | Self::MembershipAlreadyExists
             | Self::AmbiguousEmail
             | Self::EmailHeld(_)
-            | Self::InvitationsOff
+            | Self::EmailAdmissionOff
             | Self::EmailChangesOff
             | Self::WorkspaceNotFound
             | Self::PermissionDenied(_)

@@ -8,12 +8,12 @@
 //! only removed Membership. No protocol work, remote synchronization, or destructive cleanup
 //! lives here.
 
-#[path = "invitation.rs"]
-mod invitation;
+#[path = "member_email.rs"]
+mod member_email;
 #[path = "organization_repository.rs"]
 mod repository;
 
-pub use invitation::{EmailChanges, Invitations};
+pub use member_email::{EmailAdmission, EmailChanges};
 
 pub(crate) use repository::{current_member_ids, enabled_member_total, removed_member_ids};
 

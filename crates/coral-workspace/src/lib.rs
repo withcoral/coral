@@ -109,11 +109,11 @@ mod agent_types;
 mod error;
 mod organization;
 pub use organization::{
-    EmailChanges, Invitations, OrganizationLifecycleAction, OrganizationLifecycleEvent,
+    EmailAdmission, EmailChanges, OrganizationLifecycleAction, OrganizationLifecycleEvent,
     OrganizationMembership, OrganizationModule, OwnerDesignationChange, UpstreamSyncState,
 };
 #[cfg(test)]
-mod invitation_tests;
+mod member_email_tests;
 #[cfg(test)]
 mod organization_tests;
 mod principal;

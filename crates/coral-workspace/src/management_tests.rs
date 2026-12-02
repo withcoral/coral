@@ -891,40 +891,41 @@ async fn profiles_are_workspace_scoped_and_creator_attribution_survives_removal(
     );
 }
 
-/// An Organization Owner's invite makes a User whom "add people" finds by the
-/// email the Owner wrote, before any sign-in, though no one verified it.
+/// Creating a Member from an email makes a User whom "add people" finds by the
+/// email the Organization Owner wrote, before any sign-in, though no one
+/// verified it.
 #[tokio::test]
-async fn email_grants_find_an_invited_user_before_any_sign_in() {
+async fn email_grants_find_a_member_created_from_email_before_any_sign_in() {
     let (_database, module) = test_module().await;
     let owner = organization_user(
         module.database.clone(),
-        "user:invite-owner",
+        "user:email-admission-owner",
         OrganizationRole::Owner,
     )
     .await;
     let workspace = module
         .create(
             &change(owner.clone(), 10, '1'),
-            WorkspaceDisplayName::parse("Invites").unwrap(),
+            WorkspaceDisplayName::parse("General").unwrap(),
         )
         .await
         .unwrap();
-    let invited = crate::UserId::parse("user:invited").unwrap();
+    let admitted = crate::UserId::parse("user:admitted").unwrap();
     let mut tx = module.database.begin().await.unwrap();
     crate::OrganizationModule::create_member_from_email_in_transaction(
         &mut tx,
         &change(owner.clone(), 20, '2'),
         &RequestId::generate(),
-        &invited,
-        "Invited@Example.test",
-        crate::Invitations::On,
+        &admitted,
+        "Admitted@Example.test",
+        crate::EmailAdmission::On,
     )
     .await
     .unwrap();
     tx.commit().await.unwrap();
 
-    let granted = grant_by_email(&module, &owner, workspace.id(), " invited@example.test")
+    let granted = grant_by_email(&module, &owner, workspace.id(), " admitted@example.test")
         .await
         .unwrap();
-    assert_eq!(granted.user_id(), &invited);
+    assert_eq!(granted.user_id(), &admitted);
 }

@@ -191,7 +191,7 @@ pub(super) fn error(error: coral_workspace::Error) -> Status {
         }
         E::AmbiguousEmail => (tonic::Code::FailedPrecondition, "AMBIGUOUS_EMAIL"),
         E::EmailHeld(_) => (tonic::Code::AlreadyExists, "EMAIL_HELD"),
-        E::InvitationsOff | E::EmailChangesOff => {
+        E::EmailAdmissionOff | E::EmailChangesOff => {
             (tonic::Code::FailedPrecondition, "NOT_ALLOWED_BY_SIGN_IN")
         }
         E::RequestAlreadyApplied => (tonic::Code::FailedPrecondition, "REQUEST_ALREADY_APPLIED"),

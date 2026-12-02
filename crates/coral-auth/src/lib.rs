@@ -65,7 +65,7 @@ use coral_db::{Database, Transaction, UnixNanos};
 use coral_telemetry::safe;
 pub use coral_workspace::UserId;
 use coral_workspace::{
-    AuthenticatedUser, ChangeContext, Invitations, OrganizationMembership, OrganizationModule,
+    AuthenticatedUser, ChangeContext, EmailAdmission, OrganizationMembership, OrganizationModule,
     OrganizationRole, RequestId, TraceId,
 };
 use user_identifiers::LinkOutcome;
@@ -616,10 +616,10 @@ impl UserDirectory {
     /// Creates a User from the email that an Organization Owner gives, with
     /// no sign-in: a new User ID, an enabled Member, and a profile with the
     /// email, which Coral does not mark verified. The User holds no User
-    /// Identifier and no Sign-in Credential. An invite always creates a new
-    /// User: the email of a removed User finds nobody.
+    /// Identifier and no Sign-in Credential. Every call creates a new User:
+    /// the email of a removed User finds nobody.
     ///
-    /// `invitations` is what the deployment's sign-in allows, and `request`
+    /// `admission` is what the deployment's sign-in allows, and `request`
     /// runs once.
     /// # Errors
     /// Returns the refusals of
@@ -631,7 +631,7 @@ impl UserDirectory {
         context: &ChangeContext,
         request: &RequestId,
         email: &str,
-        invitations: Invitations,
+        admission: EmailAdmission,
     ) -> Result<OrganizationMembership, Error> {
         let user = UserId::parse(&uuid::Uuid::new_v4().to_string())?;
         let mut transaction = self.database.begin().await?;
@@ -643,11 +643,11 @@ impl UserDirectory {
             request,
             &user,
             email,
-            invitations,
+            admission,
         )
         .await?;
         // `last_login_at_unix_nanos` cannot be empty, so an unjoined User's row
-        // holds the invite's instant; whether the person has accepted is read
+        // holds the creation instant; whether the person has signed in is read
         // from their Sign-in Credential or User Identifier, never from there.
         repository::insert_user_columns(
             &mut transaction,
@@ -833,7 +833,7 @@ async fn bind_unjoined_user(
 }
 
 #[cfg(test)]
-mod invite_tests;
+mod create_from_email_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {
