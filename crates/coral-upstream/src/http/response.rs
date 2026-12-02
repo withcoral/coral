@@ -311,7 +311,7 @@ impl HttpUpstream {
                     .then(|| Declared::path_template(&binding)),
                 body.as_ref().map(Vec::len),
             );
-            let request = crate::with_host_headers(request, &span, attribution.as_ref())?;
+            let request = crate::prepare_outbound_request(request, &span, attribution.as_ref())?;
             let mut response = request
                 .send()
                 .instrument(span.clone())

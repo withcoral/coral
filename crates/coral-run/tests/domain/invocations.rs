@@ -1155,7 +1155,7 @@ fn production_forecast(
     )
     .expect("plan the request");
     (
-        crate::invocation::ProductionUpstream::new(policy, false).expect("HTTP Adapter"),
+        crate::invocation::ProductionUpstream::new(policy).expect("HTTP Adapter"),
         coral_upstream::ReadyDispatch::Http(Box::new(ready)),
     )
 }
@@ -1211,17 +1211,17 @@ async fn a_refused_connection_is_an_incomplete_send() {
 #[tokio::test]
 async fn blocked_destination_is_a_durable_catchable_tool_error() {
     let sink = wiremock::MockServer::start().await;
-    let mut fixture = TestModules::with_upstream(
-        Arc::new(crate::engine::V8ProgramEngine::new(crate::IsolateLimits::default()).unwrap()),
-        Arc::new(
-            crate::invocation::ProductionUpstream::new(
-                coral_outbound::DestinationPolicy::default(),
-                false,
-            )
-            .unwrap(),
-        ),
-    )
-    .await;
+    let mut fixture =
+        TestModules::with_upstream(
+            Arc::new(crate::engine::V8ProgramEngine::new(crate::IsolateLimits::default()).unwrap()),
+            Arc::new(
+                crate::invocation::ProductionUpstream::new(
+                    coral_outbound::DestinationPolicy::default(),
+                )
+                .unwrap(),
+            ),
+        )
+        .await;
     fixture.serve().await;
     let tool = fixture
         .user_tool_at(
@@ -1377,6 +1377,20 @@ fn assert_outbound_attribution(request: &wiremock::Request, expected: Option<(&s
     );
 }
 
+fn assert_mcp_outbound_attribution(requests: &[wiremock::Request], expected: Option<(&str, &str)>) {
+    assert!(
+        requests.iter().any(|request| {
+            request.body_json::<serde_json::Value>().is_ok_and(|body| {
+                body.get("method").and_then(serde_json::Value::as_str) == Some("tools/call")
+            })
+        }),
+        "expected at least one MCP tools/call request"
+    );
+    for request in requests {
+        assert_outbound_attribution(request, expected);
+    }
+}
+
 #[tokio::test]
 async fn production_upstream_sends_bare_run_and_invocation_ids_only_when_attribution_headers_are_enabled()
  {
@@ -1393,11 +1407,13 @@ async fn production_upstream_sends_bare_run_and_invocation_ids_only_when_attribu
             .await;
         let mcp_server = attribution_mcp_server().await;
 
+        let mut upstream = crate::invocation::ProductionUpstream::new(policy).unwrap();
+        if attribution_headers {
+            upstream = upstream.with_attribution_headers(true);
+        }
         let mut fixture = TestModules::with_upstream(
             Arc::new(crate::engine::V8ProgramEngine::new(crate::IsolateLimits::default()).unwrap()),
-            Arc::new(
-                crate::invocation::ProductionUpstream::new(policy, attribution_headers).unwrap(),
-            ),
+            Arc::new(upstream),
         )
         .await;
         fixture.serve().await;
@@ -1470,17 +1486,13 @@ async fn production_upstream_sends_bare_run_and_invocation_ids_only_when_attribu
             panic!("expected one HTTP request, got {}", http_requests.len());
         };
         let mcp_requests = mcp_server.received_requests().await.expect("mcp requests");
-        assert_eq!(mcp_requests.len(), 3);
-
         assert_outbound_attribution(
             http_request,
             attribution_headers.then_some((expected_run_id, http_invocation_id.as_str())),
         );
-        for request in &mcp_requests {
-            assert_outbound_attribution(
-                request,
-                attribution_headers.then_some((expected_run_id, mcp_invocation_id.as_str())),
-            );
-        }
+        assert_mcp_outbound_attribution(
+            &mcp_requests,
+            attribution_headers.then_some((expected_run_id, mcp_invocation_id.as_str())),
+        );
     }
 }

@@ -341,7 +341,7 @@ impl RunModule {
             workspaces,
             accounts: None,
             engine: Arc::new(V8ProgramEngine::with_compiler(compiler)),
-            upstream: Arc::new(ProductionUpstream::new(policy, false)?),
+            upstream: Arc::new(ProductionUpstream::new(policy)?),
             clock: Arc::new(SystemClock),
             execution_policy: ExecutionPolicy::production(),
             value_limits: coral_value::ValueLimits::default(),

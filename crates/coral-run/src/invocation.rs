@@ -151,18 +151,18 @@ pub(crate) struct ProductionUpstream {
 }
 
 impl ProductionUpstream {
-    pub(crate) fn new(
-        policy: coral_outbound::DestinationPolicy,
-        attribution_headers: bool,
-    ) -> Result<Self, Error> {
+    pub(crate) fn new(policy: coral_outbound::DestinationPolicy) -> Result<Self, Error> {
         Ok(Self {
-            http: coral_upstream::HttpUpstream::new(policy)
-                .map_err(coral_upstream::Error::from)?
-                .with_attribution_headers(attribution_headers),
-            mcp: coral_upstream::McpUpstream::new(policy)
-                .map_err(coral_upstream::Error::from)?
-                .with_attribution_headers(attribution_headers),
+            http: coral_upstream::HttpUpstream::new(policy).map_err(coral_upstream::Error::from)?,
+            mcp: coral_upstream::McpUpstream::new(policy).map_err(coral_upstream::Error::from)?,
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_attribution_headers(mut self, enabled: bool) -> Self {
+        self.http = self.http.with_attribution_headers(enabled);
+        self.mcp = self.mcp.with_attribution_headers(enabled);
+        self
     }
 }
 

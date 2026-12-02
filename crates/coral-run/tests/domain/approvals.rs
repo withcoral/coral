@@ -1163,7 +1163,6 @@ async fn approval_binds_the_selected_account_and_is_not_reusable_by_another_invo
                 crate::invocation::ProductionUpstream::new(
                     DestinationPolicy::default()
                         .with_loopback(coral_outbound::NetworkAccess::HttpAndHttps),
-                    false,
                 )
                 .unwrap(),
             ),

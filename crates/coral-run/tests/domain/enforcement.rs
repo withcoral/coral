@@ -1648,7 +1648,6 @@ async fn a_refresh_wait_parked_by_the_enforcement_point_resumes_on_the_next_chec
                 crate::invocation::ProductionUpstream::new(
                     DestinationPolicy::default()
                         .with_loopback(coral_outbound::NetworkAccess::HttpAndHttps),
-                    false,
                 )
                 .unwrap(),
             ),

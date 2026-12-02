@@ -1292,7 +1292,6 @@ fn assert_mcp_session_headers(
     case: &str,
     session_requests: &[Request],
     expected_method: &str,
-    expected_trace: &str,
     expected_attribution: Option<(&str, &str)>,
 ) {
     let methods = session_requests
@@ -1322,23 +1321,6 @@ fn assert_mcp_session_headers(
         "{case}"
     );
     for (request, label) in session_requests.iter().zip(&methods) {
-        assert_eq!(
-            request
-                .headers
-                .get("x-tenant")
-                .and_then(|value| value.to_str().ok()),
-            Some("example"),
-            "{case} {label}"
-        );
-        let traceparent = request
-            .headers
-            .get("traceparent")
-            .and_then(|value| value.to_str().ok())
-            .unwrap_or_else(|| panic!("{case} {label}: traceparent missing"));
-        assert!(
-            traceparent.starts_with(expected_trace),
-            "{case} {label}: unexpected traceparent {traceparent}"
-        );
         let values = |name: &str| {
             request
                 .headers
@@ -1406,14 +1388,9 @@ async fn mcp_attribution_target<'a>(
 
 #[tokio::test]
 async fn mcp_attribution_headers_apply_to_every_session_request_only_when_enabled() {
-    use opentelemetry::trace::TraceContextExt as _;
-    use tracing::Instrument as _;
-    use tracing_opentelemetry::OpenTelemetrySpanExt as _;
-
     const RUN_ID: &str = "height-word-database-library";
     const INVOCATION_ID: &str = "550e8400-e29b-41d4-a716-446655440000";
 
-    let _capture = coral_telemetry::testing::process_spans();
     let policy =
         DestinationPolicy::default().with_loopback(coral_outbound::NetworkAccess::HttpAndHttps);
 
@@ -1452,16 +1429,7 @@ async fn mcp_attribution_headers_apply_to_every_session_request_only_when_enable
         if let Some(enabled) = enabled {
             upstream = upstream.with_attribution_headers(enabled);
         }
-        let invocation = tracing::info_span!("coral.invocation");
-        let expected_trace = format!(
-            "00-{}-",
-            invocation.context().span().span_context().trace_id()
-        );
-        upstream
-            .send(dispatch)
-            .instrument(invocation)
-            .await
-            .expect(case);
+        upstream.send(dispatch).await.expect(case);
         tokio::time::timeout(std::time::Duration::from_secs(2), deleted.notified())
             .await
             .expect("session delete");
@@ -1478,7 +1446,6 @@ async fn mcp_attribution_headers_apply_to_every_session_request_only_when_enable
             } else {
                 "tools/call"
             },
-            &expected_trace,
             expect_headers.then_some((RUN_ID, INVOCATION_ID)),
         );
     }

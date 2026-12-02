@@ -144,7 +144,7 @@ impl StreamableHttpClient for McpHttpClient {
         if let Some(token) = auth_header {
             request = request.bearer_auth(token);
         }
-        let request = crate::with_host_headers(
+        let request = crate::prepare_outbound_request(
             request.json(&message),
             &self.span,
             self.attribution.as_ref(),
@@ -233,7 +233,7 @@ impl StreamableHttpClient for McpHttpClient {
         if let Some(token) = auth_header {
             request = request.bearer_auth(token);
         }
-        crate::with_host_headers(request, &self.span, self.attribution.as_ref())
+        crate::prepare_outbound_request(request, &self.span, self.attribution.as_ref())
             .map_err(TransportError::Client)?
             .send()
             .await

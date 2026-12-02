@@ -77,43 +77,29 @@ fn set_outbound_attribution_headers(
     Ok(())
 }
 
-fn try_map_headers<E>(
-    request: reqwest::RequestBuilder,
-    map_build_error: impl FnOnce(reqwest::Error) -> E,
-    edit: impl FnOnce(&mut reqwest::header::HeaderMap) -> Result<(), E>,
-) -> Result<reqwest::RequestBuilder, E> {
-    let (client, request) = request.build_split();
-    let mut request = request.map_err(map_build_error)?;
-    edit(request.headers_mut())?;
-    Ok(reqwest::RequestBuilder::from_parts(client, request))
-}
-
 /// Removes any pre-existing Coral attribution headers from `request`.
 fn without_attribution_headers(
     request: reqwest::RequestBuilder,
 ) -> Result<reqwest::RequestBuilder, reqwest::Error> {
-    try_map_headers(
-        request,
-        |error| error,
-        |headers| {
-            strip_outbound_attribution_headers(headers);
-            Ok(())
-        },
-    )
+    let (client, request) = request.build_split();
+    let mut request = request?;
+    strip_outbound_attribution_headers(request.headers_mut());
+    Ok(reqwest::RequestBuilder::from_parts(client, request))
 }
 
-/// Applies host-owned headers to `request`: only the trace context of `span`
+/// Applies outbound host headers to `request`: only the trace context of `span`
 /// (`coral_telemetry::set_outbound_trace_context`), and only Coral's
 /// `coral-run-id` and `coral-invocation-id` headers when `attribution` is set.
-fn with_host_headers(
+fn prepare_outbound_request(
     request: reqwest::RequestBuilder,
     span: &tracing::Span,
     attribution: Option<&DispatchAttribution>,
 ) -> Result<reqwest::RequestBuilder, SendError> {
-    try_map_headers(request, SendError::send, |headers| {
-        coral_telemetry::set_outbound_trace_context(span, headers);
-        set_outbound_attribution_headers(headers, attribution)
-    })
+    let (client, request) = request.build_split();
+    let mut request = request.map_err(SendError::send)?;
+    coral_telemetry::set_outbound_trace_context(span, request.headers_mut());
+    set_outbound_attribution_headers(request.headers_mut(), attribution)?;
+    Ok(reqwest::RequestBuilder::from_parts(client, request))
 }
 
 async fn read_bounded_body(
