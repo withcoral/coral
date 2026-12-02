@@ -29,8 +29,8 @@ use coral_policy::ToolAccessState;
 use coral_provider::{InvocationCaller, ResolvedInvocationTool};
 use coral_telemetry::{metric, safe};
 use coral_upstream::{
-    AuthorizeError, McpRejection, McpResources, PlanError, ReadyDispatch, SendError,
-    UpstreamOutcome,
+    AuthorizeError, DispatchAttribution, McpRejection, McpResources, PlanError, ReadyDispatch,
+    SendError, UpstreamOutcome,
 };
 use coral_workspace::{AuthenticatedPrincipal, Principal};
 use coral_workspace::{WorkspaceId, WorkspaceModule};
@@ -151,10 +151,17 @@ pub(crate) struct ProductionUpstream {
 }
 
 impl ProductionUpstream {
-    pub(crate) fn new(policy: coral_outbound::DestinationPolicy) -> Result<Self, Error> {
+    pub(crate) fn new(
+        policy: coral_outbound::DestinationPolicy,
+        attribution_headers: bool,
+    ) -> Result<Self, Error> {
         Ok(Self {
-            http: coral_upstream::HttpUpstream::new(policy).map_err(coral_upstream::Error::from)?,
-            mcp: coral_upstream::McpUpstream::new(policy).map_err(coral_upstream::Error::from)?,
+            http: coral_upstream::HttpUpstream::new(policy)
+                .map_err(coral_upstream::Error::from)?
+                .with_attribution_headers(attribution_headers),
+            mcp: coral_upstream::McpUpstream::new(policy)
+                .map_err(coral_upstream::Error::from)?
+                .with_attribution_headers(attribution_headers),
         })
     }
 }
@@ -1014,8 +1021,7 @@ impl ToolInvoker {
         if admitted.performed_in_program() {
             return Ok(Dispatch::Performed);
         }
-        self.plan(&admitted.target, arguments)
-            .map(Dispatch::Upstream)
+        self.plan(admitted, arguments).map(Dispatch::Upstream)
     }
 
     /// Performs a Built-in Tool as the invoking Principal after the enforcement
@@ -1119,16 +1125,17 @@ impl ToolInvoker {
 
     fn plan(
         &self,
-        target: &ResolvedInvocationTool,
+        admitted: &AdmittedInvocation,
         arguments: &serde_json::Value,
     ) -> Result<ReadyDispatch, PlanError> {
         ReadyDispatch::plan(
-            target.tool(),
-            target.schema_graph(),
+            admitted.target.tool(),
+            admitted.target.schema_graph(),
             arguments,
-            &target.provider_access().id().to_string(),
+            &admitted.target.provider_access().id().to_string(),
             self.mcp_resources.clone(),
             self.limits,
+            DispatchAttribution::new(admitted.run_id.as_str(), admitted.id.to_string()),
         )
     }
 

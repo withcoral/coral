@@ -1155,7 +1155,7 @@ fn production_forecast(
     )
     .expect("plan the request");
     (
-        crate::invocation::ProductionUpstream::new(policy).expect("HTTP Adapter"),
+        crate::invocation::ProductionUpstream::new(policy, false).expect("HTTP Adapter"),
         coral_upstream::ReadyDispatch::Http(Box::new(ready)),
     )
 }
@@ -1211,17 +1211,17 @@ async fn a_refused_connection_is_an_incomplete_send() {
 #[tokio::test]
 async fn blocked_destination_is_a_durable_catchable_tool_error() {
     let sink = wiremock::MockServer::start().await;
-    let mut fixture =
-        TestModules::with_upstream(
-            Arc::new(crate::engine::V8ProgramEngine::new(crate::IsolateLimits::default()).unwrap()),
-            Arc::new(
-                crate::invocation::ProductionUpstream::new(
-                    coral_outbound::DestinationPolicy::default(),
-                )
-                .unwrap(),
-            ),
-        )
-        .await;
+    let mut fixture = TestModules::with_upstream(
+        Arc::new(crate::engine::V8ProgramEngine::new(crate::IsolateLimits::default()).unwrap()),
+        Arc::new(
+            crate::invocation::ProductionUpstream::new(
+                coral_outbound::DestinationPolicy::default(),
+                false,
+            )
+            .unwrap(),
+        ),
+    )
+    .await;
     fixture.serve().await;
     let tool = fixture
         .user_tool_at(
@@ -1278,4 +1278,209 @@ async fn blocked_destination_is_a_durable_catchable_tool_error() {
         "code": "outbound_destination_rejected", "message": "Provider destination is not permitted"
     }))));
     assert!(sink.received_requests().await.unwrap().is_empty());
+}
+
+async fn attribution_mcp_server() -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(|request: &wiremock::Request| {
+            let body: serde_json::Value = request.body_json().expect("MCP JSON-RPC");
+            let id = body.get("id").cloned().unwrap_or(serde_json::Value::Null);
+            match body
+                .get("method")
+                .and_then(serde_json::Value::as_str)
+                .expect("method")
+            {
+                "initialize" => ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "protocolVersion": "2025-11-25",
+                        "serverInfo": {"name": "fixture", "version": "1"},
+                        "capabilities": {"tools": {}}
+                    }
+                })),
+                "notifications/initialized" => ResponseTemplate::new(202),
+                "tools/call" => ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {"content": [{"type": "text", "text": "pong"}]}
+                })),
+                other => panic!("unexpected MCP method: {other}"),
+            }
+        })
+        .mount(&server)
+        .await;
+    server
+}
+
+async fn publish_ping_mcp_provider(fixture: &TestModules, tool: &ToolFixture, server_uri: &str) {
+    let snapshot = coral_catalog::McpDiscoverySnapshot::parse(
+        &serde_json::json!({
+            "protocolVersion": "2025-11-25",
+            "serverInfo": {"name": "fixture", "version": "1"},
+            "server": {"transport": "streamable_http", "url": server_uri},
+            "capabilities": {"tools": {}},
+            "tools": [{
+                "name": "ping",
+                "inputSchema": {"type": "object"},
+                "annotations": {"readOnlyHint": true}
+            }]
+        })
+        .to_string(),
+    )
+    .expect("MCP snapshot");
+    let context = change(
+        tool.principal.authenticated_user().expect("User").clone(),
+        30,
+        '8',
+    );
+    let setup = fixture
+        .providers
+        .prepare_mcp_fixture(&context, &tool.workspace_id, snapshot)
+        .await
+        .expect("MCP Setup");
+    fixture
+        .providers
+        .publish_workspace_provider(
+            &context,
+            WorkspaceProviderPublicationRequest::new(
+                ManagementRequestId::parse("00000000-0000-0000-0000-000000000099")
+                    .expect("request id"),
+                tool.workspace_id.clone(),
+                setup.id().clone(),
+                ProviderNamespace::parse("pinger").expect("namespace"),
+                CredentialRoute::None,
+            ),
+        )
+        .await
+        .expect("publish MCP provider")
+        .skip_search()
+        .published_provider()
+        .expect("published MCP provider");
+}
+
+fn assert_outbound_attribution(request: &wiremock::Request, expected: Option<(&str, &str)>) {
+    assert_eq!(
+        request
+            .headers
+            .get("coral-run-id")
+            .and_then(|value| value.to_str().ok()),
+        expected.map(|(run_id, _)| run_id)
+    );
+    assert_eq!(
+        request
+            .headers
+            .get("coral-invocation-id")
+            .and_then(|value| value.to_str().ok()),
+        expected.map(|(_, invocation_id)| invocation_id)
+    );
+}
+
+#[tokio::test]
+async fn production_upstream_sends_bare_run_and_invocation_ids_only_when_attribution_headers_are_enabled()
+ {
+    let policy =
+        DestinationPolicy::default().with_loopback(coral_outbound::NetworkAccess::HttpAndHttps);
+
+    for attribution_headers in [false, true] {
+        let http_server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/forecast"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"ok": true})))
+            .expect(1)
+            .mount(&http_server)
+            .await;
+        let mcp_server = attribution_mcp_server().await;
+
+        let mut fixture = TestModules::with_upstream(
+            Arc::new(crate::engine::V8ProgramEngine::new(crate::IsolateLimits::default()).unwrap()),
+            Arc::new(
+                crate::invocation::ProductionUpstream::new(policy, attribution_headers).unwrap(),
+            ),
+        )
+        .await;
+        fixture.serve().await;
+        let user_id = if attribution_headers {
+            "user:attribution-on"
+        } else {
+            "user:attribution-off"
+        };
+        let tool = fixture
+            .user_tool_at(
+                user_id,
+                "Check outbound attribution headers",
+                &http_server.uri(),
+            )
+            .await;
+        publish_ping_mcp_provider(&fixture, &tool, &mcp_server.uri()).await;
+
+        let accepted = fixture
+            .runs
+            .start(
+                &tool.principal,
+                &tool.workspace_id,
+                submission(
+                    r#"
+                    await coral.providers.weather.getForecast({city: "oslo"});
+                    await coral.providers.pinger.ping({});
+                    return "done";
+                    "#,
+                ),
+            )
+            .await
+            .expect("accept run");
+        let terminal = wait_for_terminal(
+            &fixture.runs,
+            &tool.principal,
+            &tool.workspace_id,
+            accepted.run_id(),
+        )
+        .await;
+        assert_eq!(terminal.state(), RunState::Succeeded);
+
+        let invocation_ids = retained_events(
+            &fixture.runs,
+            &tool.principal,
+            &tool.workspace_id,
+            terminal.run_id(),
+        )
+        .await
+        .into_iter()
+        .filter_map(|event| match event.kind() {
+            RunEventKind::InvocationStarted { invocation_id } => Some(invocation_id.to_string()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+        let [http_invocation_id, mcp_invocation_id] = invocation_ids.as_slice() else {
+            panic!("expected two invocations, got {invocation_ids:?}");
+        };
+        assert_ne!(http_invocation_id, mcp_invocation_id);
+
+        let expected_run_id = accepted.run_id().as_str();
+        assert!(!expected_run_id.contains('/'));
+        assert!(!http_invocation_id.contains('/'));
+        assert!(!mcp_invocation_id.contains('/'));
+
+        let http_requests = http_server
+            .received_requests()
+            .await
+            .expect("http requests");
+        let [http_request] = http_requests.as_slice() else {
+            panic!("expected one HTTP request, got {}", http_requests.len());
+        };
+        let mcp_requests = mcp_server.received_requests().await.expect("mcp requests");
+        assert_eq!(mcp_requests.len(), 3);
+
+        assert_outbound_attribution(
+            http_request,
+            attribution_headers.then_some((expected_run_id, http_invocation_id.as_str())),
+        );
+        for request in &mcp_requests {
+            assert_outbound_attribution(
+                request,
+                attribution_headers.then_some((expected_run_id, mcp_invocation_id.as_str())),
+            );
+        }
+    }
 }

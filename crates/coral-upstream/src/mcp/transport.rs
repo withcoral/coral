@@ -94,6 +94,9 @@ pub(super) struct McpHttpClient {
     /// The dispatch the session's request and response bodies add to;
     /// `None` for a session that is no Provider Tool dispatch.
     pub(super) bytes: Option<Arc<ExchangeBytes>>,
+    /// Run and Invocation attribution sent on every HTTP request of a Tool
+    /// Invocation session when enabled; `None` for discovery or when disabled.
+    pub(super) attribution: Option<crate::DispatchAttribution>,
 }
 
 impl StreamableHttpClient for McpHttpClient {
@@ -141,8 +144,12 @@ impl StreamableHttpClient for McpHttpClient {
         if let Some(token) = auth_header {
             request = request.bearer_auth(token);
         }
-        let request =
-            crate::traced(request.json(&message), &self.span).map_err(TransportError::Client)?;
+        let request = crate::with_host_headers(
+            request.json(&message),
+            &self.span,
+            self.attribution.as_ref(),
+        )
+        .map_err(TransportError::Client)?;
         let mut response = request
             .send()
             .await
@@ -226,7 +233,7 @@ impl StreamableHttpClient for McpHttpClient {
         if let Some(token) = auth_header {
             request = request.bearer_auth(token);
         }
-        crate::traced(request, &self.span)
+        crate::with_host_headers(request, &self.span, self.attribution.as_ref())
             .map_err(TransportError::Client)?
             .send()
             .await

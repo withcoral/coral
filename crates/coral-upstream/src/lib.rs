@@ -12,7 +12,7 @@ mod http;
 mod mcp;
 mod span_field;
 
-pub use dispatch::{OutcomeClass, ReadyDispatch, UpstreamOutcome};
+pub use dispatch::{DispatchAttribution, OutcomeClass, ReadyDispatch, UpstreamOutcome};
 pub use http::{HttpDecodeDiagnostic, HttpOutcome, HttpRedirect, HttpUpstream, ReadyHttpDispatch};
 pub use mcp::{
     AuthorizationDiscoveryError, AuthorizationRequirement, BearerChallenge, McpOutcome,
@@ -47,16 +47,73 @@ fn http_client(
     coral_outbound::Client::new(policy, std::time::Duration::from_secs(30)).map_err(ClientError)
 }
 
-/// `request` with only the trace context of `span`, the client span it is
-/// sent in (`coral_telemetry::set_outbound_trace_context`).
-fn traced(
+const CORAL_RUN_ID_HEADER: reqwest::header::HeaderName =
+    reqwest::header::HeaderName::from_static("coral-run-id");
+const CORAL_INVOCATION_ID_HEADER: reqwest::header::HeaderName =
+    reqwest::header::HeaderName::from_static("coral-invocation-id");
+
+/// Removes any pre-existing Coral attribution headers from `headers`.
+fn strip_outbound_attribution_headers(headers: &mut reqwest::header::HeaderMap) {
+    headers.remove(&CORAL_RUN_ID_HEADER);
+    headers.remove(&CORAL_INVOCATION_ID_HEADER);
+}
+
+/// Strips any pre-existing attribution headers and, when `attribution` is
+/// `Some`, sets Coral's `coral-run-id` and `coral-invocation-id` headers.
+fn set_outbound_attribution_headers(
+    headers: &mut reqwest::header::HeaderMap,
+    attribution: Option<&DispatchAttribution>,
+) -> Result<(), SendError> {
+    strip_outbound_attribution_headers(headers);
+    let Some(attribution) = attribution else {
+        return Ok(());
+    };
+    let run_id = reqwest::header::HeaderValue::from_str(attribution.run_id())
+        .map_err(|_error| SendError::Internal)?;
+    let invocation_id = reqwest::header::HeaderValue::from_str(attribution.invocation_id())
+        .map_err(|_error| SendError::Internal)?;
+    headers.insert(CORAL_RUN_ID_HEADER, run_id);
+    headers.insert(CORAL_INVOCATION_ID_HEADER, invocation_id);
+    Ok(())
+}
+
+fn try_map_headers<E>(
+    request: reqwest::RequestBuilder,
+    map_build_error: impl FnOnce(reqwest::Error) -> E,
+    edit: impl FnOnce(&mut reqwest::header::HeaderMap) -> Result<(), E>,
+) -> Result<reqwest::RequestBuilder, E> {
+    let (client, request) = request.build_split();
+    let mut request = request.map_err(map_build_error)?;
+    edit(request.headers_mut())?;
+    Ok(reqwest::RequestBuilder::from_parts(client, request))
+}
+
+/// Removes any pre-existing Coral attribution headers from `request`.
+fn without_attribution_headers(
+    request: reqwest::RequestBuilder,
+) -> Result<reqwest::RequestBuilder, reqwest::Error> {
+    try_map_headers(
+        request,
+        |error| error,
+        |headers| {
+            strip_outbound_attribution_headers(headers);
+            Ok(())
+        },
+    )
+}
+
+/// Applies host-owned headers to `request`: only the trace context of `span`
+/// (`coral_telemetry::set_outbound_trace_context`), and only Coral's
+/// `coral-run-id` and `coral-invocation-id` headers when `attribution` is set.
+fn with_host_headers(
     request: reqwest::RequestBuilder,
     span: &tracing::Span,
+    attribution: Option<&DispatchAttribution>,
 ) -> Result<reqwest::RequestBuilder, SendError> {
-    let (client, request) = request.build_split();
-    let mut request = request.map_err(SendError::send)?;
-    coral_telemetry::set_outbound_trace_context(span, request.headers_mut());
-    Ok(reqwest::RequestBuilder::from_parts(client, request))
+    try_map_headers(request, SendError::send, |headers| {
+        coral_telemetry::set_outbound_trace_context(span, headers);
+        set_outbound_attribution_headers(headers, attribution)
+    })
 }
 
 async fn read_bounded_body(
