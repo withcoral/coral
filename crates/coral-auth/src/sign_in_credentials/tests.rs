@@ -3,7 +3,10 @@ use std::time::Duration;
 use argon2::{Algorithm, Argon2, Params, PasswordHasher as _, Version};
 use coral_db::{Clock as _, UnixNanos};
 use coral_test_support::{ManualClock, TestDatabase, provision_user};
-use coral_workspace::{Denial, IfMatch, OrganizationModule, OrganizationRole, VerifiedUserProfile};
+use coral_workspace::{
+    AccessRemovalTarget, Denial, IfMatch, OrganizationModule, OrganizationRole,
+    VerifiedUserProfile, WorkspaceModule,
+};
 
 use super::{
     NewPassword, PasswordCheck, PasswordHash, PasswordRefusal, SignInCheck, SignInCredentialError,
@@ -92,13 +95,32 @@ impl Fixture {
         .await
     }
 
-    async fn mark_removed(&self, user_id: &str) {
-        self.database
-            .execute_fixture_sql(&format!(
-                "UPDATE organization_authority_records SET removed = 1 WHERE user_id = '{user_id}'"
-            ))
+    async fn attempt(&self, email: &str, presented: &str) -> SignInCheck {
+        self.sign_in(email, presented).await.unwrap()
+    }
+
+    async fn remove_member(&self, user: &UserId) {
+        let db = self.database.database();
+        let workspaces = WorkspaceModule::new(db.clone());
+        let ctx = coral_test_support::change(self.owner.clone(), 9, '9');
+        let mut tx = db.begin().await.unwrap();
+        let prepared = workspaces
+            .prepare_access_removal_in_transaction(
+                &mut tx,
+                &ctx,
+                AccessRemovalTarget::OrganizationMember {
+                    user,
+                    if_match: &IfMatch::any(),
+                    transfer_to: None,
+                },
+            )
             .await
             .unwrap();
+        workspaces
+            .apply_access_removal_in_transaction(&mut tx, &ctx, prepared)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
     }
 
     async fn assert_checks(&self, cases: &[(&UserId, &str, PasswordCheck)]) {
@@ -321,11 +343,7 @@ async fn sign_in_matches_one_current_member_by_email_and_hides_which_part_failed
         ("no credential", "owner@example.com", RIGHT, Invalid),
     ];
     for (name, email, password, expected) in cases {
-        assert_eq!(
-            fixture.sign_in(email, password).await.unwrap(),
-            expected,
-            "{name}"
-        );
+        assert_eq!(fixture.attempt(email, password).await, expected, "{name}");
     }
 
     // A disabled current member still checks (authority is checked later).
@@ -334,10 +352,7 @@ async fn sign_in_matches_one_current_member_by_email_and_hides_which_part_failed
         .set_enabled(&change, &member, &IfMatch::any(), false)
         .await
         .unwrap();
-    assert_eq!(
-        fixture.sign_in(ALICE, RIGHT).await.unwrap(),
-        Matched(member.clone())
-    );
+    assert_eq!(fixture.attempt(ALICE, RIGHT).await, Matched(member.clone()));
 
     // Two current members sharing an email are ambiguous; removing one makes
     // the other unique again, and a removed member cannot sign in.
@@ -349,14 +364,11 @@ async fn sign_in_matches_one_current_member_by_email_and_hides_which_part_failed
     .await;
     fixture.set_email(dup.user_id(), ALICE).await;
     fixture.set(dup.user_id(), RIGHT).await.unwrap();
-    assert_eq!(fixture.sign_in(ALICE, RIGHT).await.unwrap(), Invalid);
-    fixture.mark_removed("user:dup").await;
-    assert_eq!(
-        fixture.sign_in(ALICE, RIGHT).await.unwrap(),
-        Matched(member)
-    );
-    fixture.mark_removed("user:member").await;
-    assert_eq!(fixture.sign_in(ALICE, RIGHT).await.unwrap(), Invalid);
+    assert_eq!(fixture.attempt(ALICE, RIGHT).await, Invalid);
+    fixture.remove_member(dup.user_id()).await;
+    assert_eq!(fixture.attempt(ALICE, RIGHT).await, Matched(member.clone()));
+    fixture.remove_member(&member).await;
+    assert_eq!(fixture.attempt(ALICE, RIGHT).await, Invalid);
 }
 
 /// Five failed attempts in a row trigger a 1s wait, doubling on each further
@@ -407,23 +419,36 @@ async fn failed_attempts_enforce_doubling_waits_and_reset_on_match() {
     ];
     for (name, advance, password, expected) in steps {
         fixture.clock.advance(advance);
-        assert_eq!(
-            fixture.sign_in(ALICE, password).await.unwrap(),
-            expected,
-            "{name}"
-        );
+        assert_eq!(fixture.attempt(ALICE, password).await, expected, "{name}");
     }
 
     // One User's wait does not block another User, and replacing the password clears it.
     assert_eq!(
-        fixture.sign_in("owner@example.com", OTHER).await.unwrap(),
+        fixture.attempt("owner@example.com", OTHER).await,
         Matched(owner)
     );
     fixture.set(&member, OTHER).await.unwrap();
-    assert_eq!(
-        fixture.sign_in(ALICE, OTHER).await.unwrap(),
-        Matched(member)
-    );
+    assert_eq!(fixture.attempt(ALICE, OTHER).await, Matched(member.clone()));
+
+    // Wall-clock step-back never extends a wait past 1 minute or carries a future
+    // free-failure timestamp forward.
+    fixture.clock.set(NOW.saturating_add(s(3600)));
+    assert_eq!(fixture.attempt(ALICE, RIGHT).await, Invalid);
+    fixture.clock.set(NOW);
+    for _ in 0..4 {
+        assert_eq!(fixture.attempt(ALICE, RIGHT).await, Invalid);
+    }
+    fixture.clock.advance(s(1));
+    assert_eq!(fixture.attempt(ALICE, OTHER).await, Matched(member.clone()));
+
+    fixture.clock.set(NOW.saturating_add(s(3600)));
+    for _ in 0..5 {
+        assert_eq!(fixture.attempt(ALICE, RIGHT).await, Invalid);
+    }
+    fixture.clock.set(NOW);
+    assert_eq!(fixture.attempt(ALICE, OTHER).await, Wait(s(1)));
+    fixture.clock.advance(s(1));
+    assert_eq!(fixture.attempt(ALICE, OTHER).await, Matched(member));
 }
 
 /// Two failed attempts at the same moment count as two, and once a wait starts
