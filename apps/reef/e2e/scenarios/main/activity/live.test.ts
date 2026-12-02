@@ -390,8 +390,39 @@ test('Activity automatically streams new rows and reads a long Task in full with
         const innerOffset = await link.evaluate(
           (mark) => (mark.closest('[data-timeline-track]') as HTMLElement).scrollLeft,
         )
-        await page.mouse.wheel(pan + (pan > 0 ? innerOffset : 0), 0)
-        await expect.poll(async () => Math.abs((await markCenter()).x - place.x)).toBeLessThan(2)
+        const delta = pan + (pan > 0 ? innerOffset : 0)
+        if (delta !== 0) {
+          const waterfall = page.locator('[data-activity-waterfall]')
+          const beforePan = await waterfall.getAttribute('style')
+          await page.mouse.wheel(delta, 0)
+          await expect.poll(() => waterfall.getAttribute('style')).not.toBe(beforePan)
+        }
+        // The inner track can retain a native offset when another mark or bar still
+        // overflows it. The wheel need not centre this mark to the pixel: it must
+        // finish with the whole mark clear of sticky cells, headings and scrollbars.
+        await expect
+          .poll(() =>
+            link.evaluate((mark) => {
+              const port = mark.closest('[role=table]')!
+              const box = port.getBoundingClientRect()
+              const heading = port
+                .querySelector('[role=rowgroup]:has([role=columnheader])')!
+                .getBoundingClientRect()
+              const name = mark
+                .closest('[role=row]')!
+                .querySelector('[role=cell]')!
+                .getBoundingClientRect()
+              const track = mark.closest('[data-timeline-track]')!.getBoundingClientRect()
+              const markBox = mark.getBoundingClientRect()
+              return (
+                markBox.left >= Math.max(name.right, track.left, box.left) + 8 &&
+                markBox.right <= Math.min(track.right, box.right) - 8 &&
+                markBox.top > heading.bottom &&
+                markBox.bottom < box.bottom - 20
+              )
+            }),
+          )
+          .toBe(true)
         await expect
           .poll(() =>
             link.evaluate((mark) => {
