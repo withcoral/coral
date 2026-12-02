@@ -406,9 +406,8 @@ export const emptyActions = style({
   minWidth: 0,
   width: '100%',
 })
-// An empty page's actions, such as an ended Setup's or a provider being added:
-// one centred row that wraps on a narrow screen.
-export const emptyRowActions = style({
+// A Setup that ended: its actions in one centred row that wraps on a narrow screen.
+export const endedActions = style({
   alignItems: 'center',
   display: 'flex',
   flexWrap: 'wrap',
