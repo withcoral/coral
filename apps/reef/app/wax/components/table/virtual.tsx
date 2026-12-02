@@ -24,10 +24,7 @@ export interface VirtualRowsHandle {
    * `depth` group headings pinned above it (0 for a top-level heading, 1 for a
    * row directly in a top-level group, and so on).
    */
-  scrollToIndex: (
-    index: number,
-    options?: { depth?: number; align?: 'start' | 'center'; keepVisible?: boolean },
-  ) => void
+  scrollToIndex: (index: number, options?: { depth?: number; keepVisible?: boolean }) => void
   /**
    * Scrolls the least distance that shows the whole row at `index` below the
    * head and its `depth` pinned group headings. A row already in view stays put.
@@ -137,12 +134,8 @@ export function useVirtualRows({
     return {
       range,
       isIndexVisible: (index, { depth = 0 } = {}) => isVisible(laidOut(index), depth),
-      scrollToIndex: (index, { depth = 0, align = 'start', keepVisible = false } = {}) => {
+      scrollToIndex: (index, { depth = 0, keepVisible = false } = {}) => {
         const pinned = pinnedHeight(depth)
-        const desiredTop = (port: HTMLDivElement, height: number) =>
-          align === 'center'
-            ? pinned + Math.max(0, (port.clientHeight - pinned - height) / 2)
-            : pinned
         const mounted = laidOut(index)
         const start = virtualizer.measurementsCache[index]?.start
         if (!mounted && start === undefined) return
@@ -151,20 +144,14 @@ export function useVirtualRows({
         cancelAnimationFrame(settling.current)
         // For a pinned heading, use its painted position rather than the start of its group.
         if (keepVisible && isVisible(mounted, depth)) return
-        if (mounted) {
-          const { port, top, bottom } = mounted
-          port.scrollTop += top - desiredTop(port, bottom - top)
-        } else {
-          const port = scrollRef.current
-          const offset = port ? desiredTop(port, estimateSize(index)) : pinned
-          virtualizer.scrollToOffset(Math.max(0, inPort(start!) - offset), { align: 'start' })
-        }
+        if (mounted) mounted.port.scrollTop += mounted.top - pinned
+        else virtualizer.scrollToOffset(Math.max(0, inPort(start!) - pinned), { align: 'start' })
         let frames = 12
         let steady = 0
         const settle = () => {
           const row = laidOut(index)
           if (row) {
-            const delta = row.top - desiredTop(row.port, row.bottom - row.top)
+            const delta = row.top - pinned
             if (Math.abs(delta) < 1) steady++
             else {
               steady = 0
@@ -202,7 +189,7 @@ export function useVirtualRows({
       measureRow: virtualizer.measureElement,
       totalSize,
     } satisfies VirtualRowsHandle
-  }, [density, estimateSize, range, scrollRef, totalSize, virtualizer])
+  }, [density, range, scrollRef, totalSize, virtualizer])
 }
 
 /**

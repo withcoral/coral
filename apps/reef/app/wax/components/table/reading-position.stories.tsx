@@ -109,8 +109,35 @@ async function reconnect(canvasElement: HTMLElement) {
   await frame()
   await frame()
   await expect(offset()).toBeLessThan(before - 50)
+  // Scroll back, so the record that grows is in full view, under the one at the heading.
+  table.scrollTop -= 64
+  table.dispatchEvent(new Event('scroll'))
+  await frame()
+  await frame()
+  const top = (index: number) =>
+    table.querySelector(`[data-record-key="record-${index}"]`)!.getBoundingClientRect().top -
+    table.getBoundingClientRect().top
+  const [reading, resized, next] = [top(99), top(100), top(101)]
+  const heading = canvas.getByRole('columnheader').getBoundingClientRect()
+  await expect(resized).toBeGreaterThan(heading.bottom - table.getBoundingClientRect().top)
+  await expect(next).toBeLessThan(table.clientHeight)
   await userEvent.click(canvas.getByRole('button', { name: 'Resize visible record' }))
   await waitFor(() => expect(row().getBoundingClientRect().height).toBe(64))
+  await frame()
+  await frame()
+  // It grows down: what you read stays, and only the records under it move.
+  await expect(Math.abs(top(99) - reading)).toBeLessThan(0.5)
+  await expect(Math.abs(top(100) - resized)).toBeLessThan(0.5)
+  await expect(Math.abs(top(101) - next - 32)).toBeLessThan(0.5)
+  // Once it unmounts, only its measured height keeps the records after it in place.
+  const place = () => top(115) + table.scrollTop
+  const placed = place()
+  table.scrollTop += 480
+  table.dispatchEvent(new Event('scroll'))
+  await waitFor(() => expect(row()).toBeNull())
+  await frame()
+  await frame()
+  await expect(Math.abs(place() - placed)).toBeLessThan(0.5)
 }
 
 export const RestoreBeforeMeasurement: Story = {

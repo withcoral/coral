@@ -10,7 +10,6 @@ it('groups the interval-union summary into Programs, Provider calls and Outside 
   render(
     <TimeBreakdown
       root="root"
-      taskTools
       announced
       summary={{
         state: 'ready',
@@ -52,9 +51,7 @@ const empty: TimeSummary = {
 it.each([{ ...empty }, { ...empty, total: 0.4, calls: 0.4 }])(
   'keeps zero categories and precise sub-millisecond values without invalid arcs: $total',
   (summary) => {
-    const { container } = render(
-      <TimeBreakdown root="empty" summary={summary} taskTools={false} announced />,
-    )
+    const { container } = render(<TimeBreakdown root="empty" summary={summary} announced />)
     const chart = screen.getByRole('group', { name: 'Time breakdown chart' })
     expect(within(chart).getAllByRole('listitem')).toHaveLength(3)
     expect(container.innerHTML).not.toMatch(/NaN|Infinity/)
@@ -71,20 +68,13 @@ it.each([{ ...empty }, { ...empty, total: 0.4, calls: 0.4 }])(
 
 it('states no placeholder values while loading and announces loading only when needed', () => {
   const { rerender } = render(
-    <TimeBreakdown
-      root="pending"
-      summary={{ state: 'loading' }}
-      taskTools={false}
-      announced={false}
-    />,
+    <TimeBreakdown root="pending" summary={{ state: 'loading' }} announced={false} />,
   )
   const chart = screen.getByRole('group', { name: 'Time breakdown chart' })
   expect(chart).toHaveAttribute('aria-busy', 'true')
   expect(chart.textContent).not.toMatch(/\d/)
   expect(screen.getByRole('status')).toHaveTextContent('Loading records…')
-  rerender(
-    <TimeBreakdown root="pending" summary={{ state: 'loading' }} taskTools={false} announced />,
-  )
+  rerender(<TimeBreakdown root="pending" summary={{ state: 'loading' }} announced />)
   expect(screen.queryByRole('status')).not.toBeInTheDocument()
 })
 
@@ -92,13 +82,13 @@ it.each([
   ['failed', 'Time is unavailable. The records did not load.'],
   ['unavailable', 'Time is unavailable. Some records are unavailable.'],
 ] as const)('states why %s values cannot show', (state, message) => {
-  render(<TimeBreakdown root="missing" summary={{ state }} taskTools={false} announced />)
+  render(<TimeBreakdown root="missing" summary={{ state }} announced />)
   expect(screen.getByText(message)).toBeInTheDocument()
   expect(screen.queryByRole('group', { name: 'Time breakdown chart' })).not.toBeInTheDocument()
 })
 
 it('holds departed notes for the same root and resets their places for a new root', () => {
-  const props = { root: 'live', taskTools: false, announced: true }
+  const props = { root: 'live', announced: true }
   const { rerender } = render(
     <TimeBreakdown {...props} summary={{ ...empty, ongoing: true, unknownEnds: 1 }} />,
   )
@@ -154,7 +144,6 @@ it.each([
     <TimeBreakdown
       root={root.name}
       summary={timeSummary(store, T0 + 500_000)}
-      taskTools={false}
       rootRow={root}
       announced
     />,

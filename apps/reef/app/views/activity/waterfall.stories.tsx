@@ -1127,7 +1127,15 @@ export const LiveTaskSearches: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
     await holdsTheTable(canvasElement, [
-      { reached: () => expect(canvas.getByText('Programs')).toBeVisible() },
+      {
+        // The search's own row: the breakdown shows the same parts before the search.
+        reached: () =>
+          expect(
+            canvas
+              .getByRole('table', { name: 'Activity records' })
+              .querySelector('[data-record-key$="/interactions/first"]'),
+          ).toBeVisible(),
+      },
       { reached: () => expect(busy(canvasElement)).toBe(true) },
       { reached: () => expect(inProgress(canvasElement)).toBe(false) },
     ])

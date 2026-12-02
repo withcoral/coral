@@ -27,7 +27,7 @@ import { ProviderMarksContext } from './call-tool'
 import { ContextImpact, describeContextImpact } from './context-impact'
 import { contextColumn } from './task-activity.css'
 import { preciseDuration } from './duration'
-import { TimeBreakdown, useTaskTools, useTimeSummary } from './time-breakdown'
+import { TimeBreakdown, useTimeSummary } from './time-breakdown'
 import { RecordLabel, recordIcon, rowDuration, rowLabel, rowStatus } from './record'
 import { RecordTooltip } from './record-tooltip'
 import {
@@ -767,7 +767,6 @@ export function Waterfall({
   // The axis and the breakdown need a record that Coral returned.
   const shown = opened !== null && !store.unavailable
   const timeSummary = useTimeSummary(store, now)
-  const taskTools = useTaskTools(store)
   return (
     <Timeline.Root controller={controller} className={styles.pane} data-activity-waterfall="">
       {opened && (
@@ -794,7 +793,6 @@ export function Waterfall({
           <TimeBreakdown
             root={store.root}
             summary={timeSummary}
-            taskTools={taskTools}
             rootRow={root ?? undefined}
             announced={loadingShown}
           />

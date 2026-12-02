@@ -27,7 +27,7 @@ import {
   viewTicks,
   zoomView,
 } from './range'
-import { foldsIn, type Fold, type Interval, type TimeScale } from './scale'
+import { foldsIn, type Interval, type TimeScale } from './scale'
 import * as styles from './timeline.css'
 
 /** The scale a timeline draws on and the span of its axis that shows. */
@@ -142,7 +142,6 @@ const VIEW_SPAN = property(styles.viewSpan)
 const ITEM_FROM = property(styles.itemFrom)
 const ITEM_LENGTH = property(styles.itemLength)
 const FOLDS_IMAGE = property(styles.foldsImage)
-const LEAD_WIDTH = property(styles.leadWidth)
 const LANE = property(styles.lane)
 const LANE_COUNT = property(styles.laneCount)
 
@@ -240,7 +239,7 @@ export function Root({
   )
 }
 
-/** One row's strip of the axis. Bars, marks and folds go in it. */
+/** One row's strip of the axis. Bars and marks go in it. */
 export function Track({
   children,
   className,
@@ -254,7 +253,6 @@ export function Track({
 }
 
 export type BarColor = keyof typeof styles.barColor
-export type EnclosureHighlight = 'selected' | 'focused' | 'selected-focused'
 
 /** The sides of a parent's interval behind one child track. */
 export function BranchBand({
@@ -266,7 +264,6 @@ export function BranchBand({
   top,
   outlineOnly,
   variant,
-  enclosure,
 }: {
   from: number
   to: number
@@ -276,23 +273,17 @@ export function BranchBand({
   top?: boolean
   outlineOnly?: boolean
   variant?: 'dashed' | 'fill'
-  enclosure?: EnclosureHighlight
 }) {
   return (
     <div
       aria-hidden
-      className={classNames(
-        styles.branchBand,
-        styles.barColor[color],
-        enclosure && styles.enclosure,
-      )}
+      className={classNames(styles.branchBand, styles.barColor[color])}
       style={place(from, Math.max(to - from, 0))}
       data-timeline-branch={end}
       data-timeline-branch-bottom={bottom || undefined}
       data-timeline-branch-top={top || undefined}
       data-timeline-branch-outline={outlineOnly || undefined}
       data-timeline-branch-variant={variant}
-      data-timeline-enclosure={enclosure}
     />
   )
 }
@@ -308,15 +299,9 @@ export interface BarProps {
   end?: BarEnd
   /** A thin line, for a record that only frames others. */
   thin?: boolean
-  /** A bracket frames child records. A dotted line marks time between records. */
-  shape?: keyof typeof styles.barShape
-  /** Extend this bracket's highlight down through its child tracks. */
-  enclosure?: EnclosureHighlight
   /** Hatched: time spent waiting. */
   wait?: boolean
   selected?: boolean
-  /** Sits in the middle of the interval. */
-  center?: ReactNode
   /** Shows after the bar's end, such as the sign of a failure. */
   after?: ReactNode
   /** The exact timing, shown with the shared tooltip's standard hover delay. */
@@ -330,11 +315,8 @@ export function Bar({
   color = 'blue',
   end = 'ended',
   thin = false,
-  shape,
-  enclosure,
   wait = false,
   selected = false,
-  center,
   after,
   title,
 }: BarProps) {
@@ -345,24 +327,13 @@ export function Bar({
         styles.bar[end],
         wait ? styles.waitBar : styles.barColor[color],
         thin && styles.thinBar,
-        shape && styles.barShape[shape],
-        enclosure ? styles.enclosure : selected && styles.selectedBar,
+        selected && styles.selectedBar,
       )}
       style={position}
       aria-description={title}
       data-timeline-bar={wait ? 'wait' : end}
-      data-timeline-shape={shape}
-      data-timeline-enclosure={enclosure}
     >
       {wait && <span className={styles.waitFill} data-timeline-wait-fill aria-hidden />}
-      {shape === 'dotted' && (
-        <span className={styles.dottedStroke} data-timeline-dotted-line aria-hidden />
-      )}
-      {center && (
-        <span className={shape === 'dotted' ? styles.dottedCenter : styles.barCenter} aria-hidden>
-          {center}
-        </span>
-      )}
     </div>
   )
   return (
@@ -426,50 +397,6 @@ export function Mark({
     // `aria-label` names the link.
     <a href={href} {...props} />
   )
-}
-
-/** Compressed gaps, on the visible axis or the full overview, with one shared hover hint. */
-export function Folds({
-  controller,
-  label,
-  center,
-  overview = false,
-}: {
-  controller: TimelineController
-  /** What the compressed gap represents, in the caller's terms. */
-  label: (fold: Fold) => string
-  /** The glyph between the dotted lines; it carries no meaning apart from `label`. */
-  center: ReactNode
-  /** Shows every fold on the full scale rather than only those in the current view. */
-  overview?: boolean
-}) {
-  const { scale, view } = useTimelineView(controller)
-  const range = overview ? { from: 0, to: scale.extent } : view
-  const span = range.to - range.from
-  if (!(span > 0)) return null
-  return foldsIn(scale, range).map((fold) => {
-    const from = Math.max(range.from, fold.at)
-    const to = Math.min(range.to, fold.at + fold.width)
-    const text = label(fold)
-    return (
-      <Tooltip key={fold.from} content={text}>
-        <span
-          role="img"
-          aria-label={text}
-          data-timeline-fold=""
-          className={styles.fold}
-          style={{
-            left: `${(((from + to) / 2 - range.from) / span) * 100}%`,
-            width: `${((to - from) / span) * 100}%`,
-          }}
-        >
-          <span className={styles.foldCenter} aria-hidden>
-            {center}
-          </span>
-        </span>
-      </Tooltip>
-    )
-  })
 }
 
 /** Tick labels across the view. Each reads the time at its own position. */
@@ -695,49 +622,5 @@ export function Minimap({
         {windowContent}
       </div>
     </div>
-  )
-}
-
-/**
- * What leads an interval on its track, such as its icon and controls: it ends where the
- * interval starts, `width` pixels wide, and never starts before the track.
- */
-export function Lead({ at, width, children }: { at: number; width: number; children: ReactNode }) {
-  return (
-    <span
-      className={styles.lead}
-      style={{ ...place(at, 0), [LEAD_WIDTH]: `${width}px` } as CSSProperties}
-      data-timeline-lead=""
-    >
-      {children}
-    </span>
-  )
-}
-
-/**
- * A note about the interval at `at`, under its track, from where a lead `width` pixels
- * wide starts. It never overflows the track's width. It repeats what the record states
- * elsewhere, for the eye, so assistive technology skips it.
- */
-export function Note({
-  at,
-  width,
-  className,
-  children,
-}: {
-  at: number
-  width: number
-  className?: string
-  children: ReactNode
-}) {
-  return (
-    <span
-      className={classNames(styles.note, className)}
-      style={{ ...place(at, 0), [LEAD_WIDTH]: `${width}px` } as CSSProperties}
-      aria-hidden
-      data-timeline-note=""
-    >
-      {children}
-    </span>
   )
 }

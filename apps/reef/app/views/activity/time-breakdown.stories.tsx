@@ -8,7 +8,6 @@ const meta = {
   component: TimeBreakdown,
   args: {
     root: 'example',
-    taskTools: true,
     announced: false,
     summary: {
       state: 'ready',

@@ -1,10 +1,10 @@
-import { createVar, fallbackVar, globalStyle, style, styleVariants } from '@/wax/css'
+import { createVar, fallbackVar, style, styleVariants } from '@/wax/css'
 import { theme } from '@/wax/theme/theme.css'
 
 /** The axis position the view starts at, and how much of the axis it shows. */
 export const viewFrom = createVar()
 export const viewSpan = createVar()
-/** Where a bar, a mark or a fold starts on the axis, and how long it is. */
+/** Where a bar or a mark starts on the axis, and how long it is. */
 export const itemFrom = createVar()
 export const itemLength = createVar()
 
@@ -162,95 +162,6 @@ export const bar = styleVariants({
 })
 /** A thin bar for a record that only frames others, such as a Task. */
 export const thinBar = style({ height: 4 })
-export const barShape = styleVariants({
-  bracket: {
-    borderEndStartRadius: 0,
-    borderEndEndRadius: 0,
-    borderBlockStart: bracketStroke,
-    borderInlineStart: bracketStroke,
-    selectors: {
-      '&[data-timeline-shape="bracket"]': { backgroundColor: bracketTint },
-      '&[data-timeline-bar="ended"]': { borderInlineEnd: bracketStroke },
-      '&[data-timeline-bar="ongoing"][data-timeline-shape="bracket"]::before': { content: 'none' },
-    },
-  },
-  dotted: {
-    selectors: {
-      '&[data-timeline-shape="dotted"]': {
-        backgroundColor: 'transparent',
-        borderRadius: 0,
-        height: 0,
-        containerType: 'inline-size',
-        containerName: 'timeline-dotted',
-        pointerEvents: 'none',
-      },
-    },
-  },
-})
-const enclosureBackdrop = createVar()
-const enclosureSelection = createVar()
-const enclosureFocus = createVar()
-const enclosureRing = createVar()
-const selectionRing = `0 0 0 1px ${enclosureBackdrop}, 0 0 0 3px ${enclosureSelection}`
-
-/** Draw one ring across the parent cap, the sides, and the last child's bottom. */
-export const enclosure = style({
-  vars: {
-    [enclosureBackdrop]: theme.surface.mainContent,
-    [enclosureSelection]: theme.content.primary,
-    [enclosureFocus]: theme.stroke.focused,
-  },
-  selectors: {
-    '&[data-timeline-enclosure="selected"]': { vars: { [enclosureRing]: selectionRing } },
-    '&[data-timeline-enclosure="focused"]': {
-      vars: { [enclosureRing]: `0 0 0 3px ${enclosureBackdrop}, 0 0 0 5px ${enclosureFocus}` },
-    },
-    '&[data-timeline-enclosure="selected-focused"]': {
-      vars: { [enclosureRing]: `${selectionRing}, 0 0 0 5px ${enclosureFocus}` },
-    },
-    '&::after': {
-      content: '""',
-      position: 'absolute',
-      insetBlock: 0,
-      insetInline: -2,
-      pointerEvents: 'none',
-      borderRadius: 'inherit',
-      boxShadow: enclosureRing,
-      zIndex: 2,
-      forcedColorAdjust: 'none',
-    },
-  },
-  '@media': {
-    '(forced-colors: active)': {
-      vars: {
-        [enclosureBackdrop]: 'Canvas',
-        [enclosureSelection]: 'CanvasText',
-        [enclosureFocus]: 'Highlight',
-      },
-    },
-  },
-})
-// Extend the ring past each shared seam before clipping, so its end shadows cannot
-// leave an antialiased line across the children at fractional row coordinates.
-globalStyle(`${barShape.bracket}${enclosure}::after`, {
-  insetBlockStart: -2,
-  insetBlockEnd: -5,
-  clipPath: 'inset(-5px -5px 5px)',
-})
-globalStyle(`${branchBand}${enclosure}::after`, {
-  insetBlock: -5,
-  clipPath: 'inset(5px -5px)',
-})
-globalStyle(`${branchBand}${enclosure}[data-timeline-branch-bottom]::after`, {
-  insetBlockEnd: -2,
-  clipPath: 'inset(5px -5px -5px)',
-})
-globalStyle(
-  `${enclosure}:is([data-timeline-bar="ongoing"], [data-timeline-branch="ongoing"])::after`,
-  {
-    insetInlineEnd: 0,
-  },
-)
 const MINIMAL_SIZE_FOR_VISIBILITY = 8
 /** A wait uses its actual scaled width, including when it is narrower than a bar. */
 export const waitBar = style({
@@ -277,44 +188,6 @@ export const selectedBar = style({
   outline: `2px solid ${theme.content.primary}`,
   outlineOffset: 1,
 })
-
-export const barCenter = style({
-  position: 'absolute',
-  top: 0,
-  left: '50%',
-  transform: 'translate(-50%, -50%)',
-  display: 'flex',
-  alignItems: 'center',
-  gap: 2,
-  paddingInline: 3,
-  borderRadius: 3,
-  backgroundColor: theme.surface.mainContent,
-})
-
-export const dottedStroke = style({
-  display: 'none',
-  position: 'absolute',
-  insetInline: 0,
-  top: '50%',
-  transform: 'translateY(-50%)',
-  borderBlockStart: `2px dotted ${barFill}`,
-  pointerEvents: 'auto',
-  '@container': {
-    'timeline-dotted (min-width: 16px)': { display: 'block' },
-  },
-})
-
-export const dottedCenter = style([
-  barCenter,
-  {
-    display: 'none',
-    top: '50%',
-    pointerEvents: 'auto',
-    '@container': {
-      'timeline-dotted (min-width: 32px)': { display: 'flex' },
-    },
-  },
-])
 
 /** What follows a bar's end, such as the sign of a failure. It never shrinks the bar. */
 export const after = style({
@@ -411,33 +284,6 @@ export const mark = styleVariants({
       },
     },
   ],
-})
-
-/** One compressed gap, shared by the overview and visible axis. */
-export const fold = style({
-  position: 'absolute',
-  insetBlock: 0,
-  transform: 'translateX(-50%)',
-  minWidth: 24,
-  display: 'flex',
-  alignItems: 'center',
-  justifyContent: 'center',
-  gap: 3,
-  color: theme.content.tertiary,
-  selectors: {
-    '&::before, &::after': {
-      content: '""',
-      flex: '1 1 0',
-      minWidth: 2,
-      borderBlockStart: '2px dotted currentColor',
-    },
-  },
-})
-export const foldCenter = style({
-  display: 'inline-flex',
-  flexShrink: 0,
-  backgroundColor: theme.surface.mainContent,
-  borderRadius: '50%',
 })
 
 export const axis = style({
@@ -556,44 +402,4 @@ export const minimapWindow = style({
     '&:focus-visible': { outline: `2px solid ${theme.stroke.focused}`, outlineOffset: -4 },
     '&:active': { cursor: 'grabbing' },
   },
-})
-
-/** How wide a lead is, so it ends where its interval starts. */
-export const leadWidth = createVar()
-/** Where a lead starts: just before its interval, and never before the track. */
-const leadLeft = `max(0px, calc((${itemFrom} - ${viewFrom}) / ${viewSpan} * 100% - ${leadWidth}))`
-/** What leads an interval on its track: it ends where the interval starts. */
-export const lead = style({
-  position: 'absolute',
-  insetBlock: 0,
-  left: leadLeft,
-  width: leadWidth,
-  display: 'flex',
-  alignItems: 'center',
-  justifyContent: 'flex-end',
-  zIndex: 2,
-  // A click on the lead reaches the interval and its track, under it, except on a control.
-  pointerEvents: 'none',
-})
-globalStyle(`${lead} :is(button, a, input)`, { pointerEvents: 'auto' })
-/** The widest a note grows. It then stays inside the track's width. */
-const NOTE_MAX = 360
-/** A note about an interval, under its track, from where its lead starts. */
-export const note = style({
-  position: 'absolute',
-  top: '100%',
-  left: `clamp(0px, ${leadLeft}, calc(100% - ${NOTE_MAX}px))`,
-  maxWidth: NOTE_MAX,
-  zIndex: 6,
-  marginTop: 2,
-  paddingBlock: 2,
-  paddingInline: 6,
-  borderRadius: 4,
-  overflow: 'hidden',
-  textOverflow: 'ellipsis',
-  whiteSpace: 'nowrap',
-  pointerEvents: 'none',
-  backgroundColor: theme.surface.floating,
-  border: `1px solid ${theme.stroke.primary}`,
-  color: theme.content.primary,
 })

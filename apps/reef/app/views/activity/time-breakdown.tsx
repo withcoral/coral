@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { traceChildren, type ActivityTraceStore } from '@/lib/activity-trace'
+import type { ActivityTraceStore } from '@/lib/activity-trace'
 import { Typography } from '@/wax/components'
 import { Donut } from '@/wax/components/charts/donut/donut'
 import { Icon } from '@/wax/components/icon'
@@ -137,8 +137,6 @@ export function TimeBreakdown({
   /** The root the breakdown is of. The places of its notes hold while it shows. */
   root: string
   summary: TimeSummary
-  /** Kept for callers; search and describe now always share the Programs group. */
-  taskTools: boolean
   /** The root's own record: whether it goes on, and whether it is a Task that ended. */
   rootRow?: ActivityRow
   /** Whether another status already says that records load. */
@@ -189,16 +187,6 @@ export function TimeBreakdown({
         </Typography.BodySmall>
       )}
     </div>
-  )
-}
-
-/** Whether the root is a Task with a tool call of its own, such as a search. */
-export function useTaskTools(store: ActivityTraceStore) {
-  return useMemo(
-    () =>
-      store.rootRow?.kind === 'task' &&
-      traceChildren(store, store.root).some((row) => row.kind === 'tool'),
-    [store],
   )
 }
 

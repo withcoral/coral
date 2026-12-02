@@ -3,7 +3,6 @@ import { useMemo, useState } from 'react'
 import { expect, userEvent, waitFor, within } from 'storybook/test'
 
 import { click, drag, hover, press, resizeViewport } from '@/wax/storybook/browser'
-import { Icon } from '@/wax/components/icon'
 import * as Timeline from './index'
 
 interface Span {
@@ -66,21 +65,10 @@ function Demo({ spans, end, folded }: { spans: Span[]; end: number; folded: bool
             flagged={span.color === 'red'}
           />
         ))}
-        <Timeline.Folds
-          controller={controller}
-          overview
-          center={<Icon name="BrainCog" size="14" color="secondary" />}
-          label={(fold) => `${seconds(fold.to - fold.from)} compressed`}
-        />
       </Timeline.Minimap>
       <div style={{ height: 24 }}>
         <Timeline.Track>
           <Timeline.Axis controller={controller} format={seconds} />
-          <Timeline.Folds
-            controller={controller}
-            center={<Icon name="BrainCog" size="14" color="secondary" />}
-            label={(fold) => `${seconds(fold.to - fold.from)} compressed`}
-          />
         </Timeline.Track>
       </div>
       {spans.map((span) => (
@@ -373,7 +361,7 @@ export const BarTooltip: Story = {
   },
 }
 
-/** A long gap folds to a band that says what it hides. The label still reads true time. */
+/** A long gap folds to a shaded band on every track. The label still reads true time. */
 export const Folded: Story = {
   args: {
     end: 600_000,
@@ -385,18 +373,18 @@ export const Folded: Story = {
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
-    const folds = await waitFor(() => {
-      const elements = canvas.getAllByRole('img', { name: '592.00s compressed' })
-      expect(elements).toHaveLength(2)
-      return elements
-    })
-    for (const fold of folds) expect(fold).not.toHaveAttribute('title')
+    const early = canvas.getByRole('group', { name: 'Early' })
+    await waitFor(() =>
+      expect(
+        getComputedStyle(early.querySelector('[data-timeline-track]')!).backgroundImage,
+      ).toContain('linear-gradient'),
+    )
     await expect(range(canvasElement)).toHaveTextContent('0.00s – 600.00s')
     // Both bars keep their length: each is 4 s of the 8 s the axis spends on work.
-    const early = barShares(canvas.getByRole('group', { name: 'Early' }))
+    const first = barShares(early)
     const late = barShares(canvas.getByRole('group', { name: 'Late' }))
-    expect(early[1] - early[0]).toBeCloseTo(late[1] - late[0], 2)
-    expect(early[1] - early[0]).toBeGreaterThan(0.4)
+    expect(first[1] - first[0]).toBeCloseTo(late[1] - late[0], 2)
+    expect(first[1] - first[0]).toBeGreaterThan(0.4)
   },
 }
 
