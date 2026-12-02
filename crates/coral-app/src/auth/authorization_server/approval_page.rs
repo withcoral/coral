@@ -299,6 +299,27 @@ fn choice_rows(choices: &[Choice<'_>]) -> String {
     rows
 }
 
+/// Serves `body` as an authorization-server HTML page with the approval page's
+/// security headers: no script, no framing, no cache, and `same-origin`
+/// referrer policy so a same-origin form POST preserves its `Origin` while
+/// cross-origin navigations leak no referrer.
+pub(super) fn html_page(body: String) -> Response {
+    (
+        StatusCode::OK,
+        approval_page_security_headers(),
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (
+                header::CONTENT_SECURITY_POLICY,
+                CONTENT_SECURITY_POLICY.as_str(),
+            ),
+            (header::X_FRAME_OPTIONS, "DENY"),
+        ],
+        body,
+    )
+        .into_response()
+}
+
 /// Renders the approval page for one pending authorization.
 ///
 /// `Cancel` comes before `Allow` in the form because the first submit button
@@ -362,20 +383,7 @@ pub(super) fn response(
             _ => return None,
         }
     }
-    let mut response = (
-        StatusCode::OK,
-        approval_page_security_headers(),
-        [
-            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
-            (
-                header::CONTENT_SECURITY_POLICY,
-                CONTENT_SECURITY_POLICY.as_str(),
-            ),
-            (header::X_FRAME_OPTIONS, "DENY"),
-        ],
-        body,
-    )
-        .into_response();
+    let mut response = html_page(body);
     response.headers_mut().insert(
         header::SET_COOKIE,
         approval_cookie_header(browser_binding, secure_cookie)?,

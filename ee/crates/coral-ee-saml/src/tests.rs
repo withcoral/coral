@@ -9,8 +9,9 @@ use coral_db::{Clock as _, UnixNanos};
 use coral_edition::test_fixtures::SwitchedEdition;
 use coral_edition::{Edition, EditionCheck};
 use coral_sign_in::{
-    ModeEnvironment, ModeRequest, ModeSettings, Named, PersonIdentifier, RefusalError, SameSite,
-    SettingError, SignInMode, SignInModeFactory as _, SignInValue,
+    ModeEnvironment, ModeRequest, ModeSettings, Named, PersonIdentifier, RefusalError,
+    RequestMethod, SameSite, SettingError, SignInClient, SignInMode, SignInModeFactory as _,
+    SignInValue,
 };
 use coral_test_support::ManualClock;
 use url::Url;
@@ -390,7 +391,10 @@ async fn refuses_each_sign_in_while_community() {
         assert_eq!(mode.serves_static_assets(), !refused, "{edition:?}");
         let begun = mode.begin(&sign_in, clock.now()).await;
         let named = mode.names(&request(&malformed), clock.now());
-        let Err(checked) = mode.check(&request(&good), &sign_in, &clock).await else {
+        let Err(checked) = mode
+            .check(&request(&good), &sign_in, &SignInClient::Web, &clock)
+            .await
+        else {
             panic!("{edition:?}: the mode proves a person");
         };
         let Named::Refused(named) = named else {
@@ -799,6 +803,8 @@ fn response_signed(edits: &[(&str, &str)]) -> String {
 /// A POST of `body` at the URL that receives the response.
 fn request(body: &str) -> ModeRequest<'_> {
     ModeRequest {
+        segment: "acs",
+        method: RequestMethod::Post,
         query: "",
         body: body.as_bytes(),
     }
@@ -2253,7 +2259,10 @@ async fn checks_each_fault() {
             (Named::NoSignIn(refusal), NotRequested) => (refusal, NOT_REQUESTED),
             (Named::SignIn(named), Checked(code)) => {
                 assert_eq!(named, sign_in, "{row}");
-                let Err(refusal) = mode.check(&request(&body), &sign_in, &clock).await else {
+                let Err(refusal) = mode
+                    .check(&request(&body), &sign_in, &SignInClient::Web, &clock)
+                    .await
+                else {
                     panic!("{row}: the mode proves a person");
                 };
                 (refusal, code)
@@ -2261,7 +2270,8 @@ async fn checks_each_fault() {
             (Named::SignIn(named), Proven(person)) => {
                 assert_eq!(named, sign_in, "{row}");
                 assert_proven(
-                    mode.check(&request(&body), &sign_in, &clock).await,
+                    mode.check(&request(&body), &sign_in, &SignInClient::Web, &clock)
+                        .await,
                     person,
                     row,
                 );
@@ -2278,6 +2288,8 @@ async fn checks_each_fault() {
 
     // Only the body counts: a response in the query is no response.
     let in_query = ModeRequest {
+        segment: "acs",
+        method: RequestMethod::Post,
         query: &good,
         body: b"",
     };
@@ -2296,7 +2308,10 @@ async fn checks_each_fault() {
     // `check` reads the request again, and finds the same sign-in that
     // `names` gave core.
     let other = SignInValue::new(SIGN_IN.replace('A', "B"));
-    let Err(refusal) = mode.check(&request(&good), &other, &clock).await else {
+    let Err(refusal) = mode
+        .check(&request(&good), &other, &SignInClient::Web, &clock)
+        .await
+    else {
         panic!("another sign-in proves a person");
     };
     assert_refused(&refusal, NO_SIGN_IN, "another sign-in");
@@ -2306,12 +2321,13 @@ async fn checks_each_fault() {
 /// the name Coral shows, and its email, which counts as verified when there
 /// is one. A failure names `case`.
 fn assert_proven(
-    checked: Result<coral_sign_in::ProvenPerson, coral_sign_in::Refusal>,
+    checked: Result<coral_sign_in::Checked, coral_sign_in::Refusal>,
     person: Person,
     case: &str,
 ) {
     let proven = match checked {
-        Ok(proven) => proven,
+        Ok(coral_sign_in::Checked::Person(proven)) => proven,
+        Ok(coral_sign_in::Checked::Page(_)) => panic!("{case}: returned a page, not a person"),
         Err(refusal) => panic!("{case}: refused, {}", refusal.description()),
     };
     assert_eq!(
@@ -2383,7 +2399,8 @@ async fn reads_the_configured_attributes() {
     ];
     for (case, body, person) in cases {
         assert_proven(
-            mode.check(&request(&body), &sign_in, &clock).await,
+            mode.check(&request(&body), &sign_in, &SignInClient::Web, &clock)
+                .await,
             person,
             case,
         );
@@ -2445,7 +2462,12 @@ async fn allows_a_minute_of_skew() {
             };
             let case = format!("{bound}, {seconds}s outside");
             let checked = mode
-                .check(&request(&body), &sign_in, &ManualClock::starting_at(now))
+                .check(
+                    &request(&body),
+                    &sign_in,
+                    &SignInClient::Web,
+                    &ManualClock::starting_at(now),
+                )
                 .await;
             if passes {
                 assert_proven(checked, ADA, &case);
@@ -2526,7 +2548,9 @@ async fn reads_the_clock_once() {
     let ticking = Ticking(std::sync::atomic::AtomicI64::new(last.get()));
     let second_after = ManualClock::starting_at(day_start(2030, 1, 2));
     assert_proven(
-        dated.check(&request(&body), &sign_in, &ticking).await,
+        dated
+            .check(&request(&body), &sign_in, &SignInClient::Web, &ticking)
+            .await,
         ADA,
         "at its last instant, with a clock past it after its first reading",
     );
@@ -2542,7 +2566,10 @@ async fn reads_the_clock_once() {
             "saml_validity 2030-01-02T00:00:00Z",
         ),
     ] {
-        let Err(refusal) = mode.check(&request(&body), &sign_in, &second_after).await else {
+        let Err(refusal) = mode
+            .check(&request(&body), &sign_in, &SignInClient::Web, &second_after)
+            .await
+        else {
             panic!("{case}: the mode proves a person");
         };
         assert_refused_as(&refusal, description, case);
