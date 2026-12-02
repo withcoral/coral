@@ -327,7 +327,8 @@ components:
 }
 
 /// A recursive schema cannot be inlined without end. Catches an inliner that
-/// loops, and one that drops the reference where the cycle closes.
+/// loops, one that drops the reference where the cycle closes, and one that
+/// leaves a reference in a key beside it.
 #[test]
 fn a_ref_back_to_a_target_being_inlined_stays_as_written() {
     let fixture = Fixture::new();
@@ -366,6 +367,10 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/Node"
+        parent:
+          $ref: "#/components/schemas/Node"
+          x-label:
+            $ref: "#/components/schemas/Name"
     Name:
       type: string
 "##,
@@ -396,6 +401,13 @@ Leaf:
     assert_eq!(
         node["properties"]["children"]["items"],
         serde_json::json!({"$ref": "#/components/schemas/Node"})
+    );
+    assert_eq!(
+        node["properties"]["parent"],
+        serde_json::json!({
+            "$ref": "#/components/schemas/Node",
+            "x-label": {"type": "string"},
+        })
     );
     // The component itself is inlined the same way, from its own start.
     assert_eq!(

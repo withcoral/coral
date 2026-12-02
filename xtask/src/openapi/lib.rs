@@ -356,8 +356,9 @@ impl<'a> Inliner<'a> {
                 };
                 let target = resolve_ref(base_uri, reference)?;
                 if self.inlining.contains(&target) {
-                    // The reference closes a cycle: it stays as written.
-                    return Ok(value.clone());
+                    // The reference closes a cycle: it stays as written. The
+                    // keys beside it are inlined like any other.
+                    return self.inline_members(object, base_uri).map(Value::Object);
                 }
                 let contents = self.contents(&target).ok_or_else(|| {
                     OpenApiToolsError::UnresolvedRefTarget {
