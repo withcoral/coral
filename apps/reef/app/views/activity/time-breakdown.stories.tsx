@@ -1,5 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import { expect, waitFor, within } from 'storybook/test'
+import { resizeViewport } from '@/wax/storybook/browser'
 import { TimeBreakdown } from './time-breakdown'
 
 const meta = {
@@ -90,4 +91,91 @@ export const SinglePart: Story = {
       calls: 12_000,
     },
   },
+}
+
+/** The 24px round badges retain a 6px edge gap, including across twelve o'clock. */
+const separatedBadges: Story['play'] = async ({ canvasElement, userEvent }) => {
+  const chart = within(canvasElement).getByRole('group', { name: 'Time breakdown chart' })
+  const segments = within(chart).getAllByRole('button', { name: / · / })
+  expect(segments).toHaveLength(3)
+  for (const width of [900, 390]) {
+    await resizeViewport(width, 700)
+    const badges = segments.map((segment) => segment.lastElementChild!)
+    const boxes = badges.map((badge) => badge.getBoundingClientRect())
+    for (let i = 0; i < boxes.length; i++) {
+      for (let j = i + 1; j < boxes.length; j++) {
+        const a = boxes[i]!
+        const b = boxes[j]!
+        const distance = Math.hypot(
+          a.x + a.width / 2 - b.x - b.width / 2,
+          a.y + a.height / 2 - b.y - b.height / 2,
+        )
+        expect(distance - (a.width + b.width) / 2).toBeGreaterThanOrEqual(6)
+      }
+    }
+    for (const [i, badge] of badges.entries()) {
+      const box = boxes[i]!
+      expect(
+        document
+          .elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)
+          ?.closest('[role="button"]'),
+      ).toBe(segments[i])
+      const description = segments[i]!.getAttribute('aria-label')!
+      await userEvent.hover(badge)
+      await waitFor(() => expect(within(document.body).getByText(description)).toBeVisible())
+      await userEvent.unhover(badge)
+      segments[i]!.focus()
+      await waitFor(() => expect(within(document.body).getByText(description)).toBeVisible())
+      await userEvent.keyboard('{Escape}')
+      await userEvent.pointer({ keys: '[TouchA]', target: badge })
+      await waitFor(() => expect(within(document.body).getByText(description)).toBeVisible())
+      await userEvent.keyboard('{Escape}')
+      segments[i]!.blur()
+    }
+  }
+}
+
+export const TwoTinyParts: Story = {
+  args: {
+    summary: {
+      ...meta.args.summary,
+      total: 5_000,
+      programs: 11,
+      discovery: 0,
+      calls: 1,
+      waiting: 0,
+      agentModel: 4_988,
+    },
+  },
+  play: separatedBadges,
+}
+
+export const TinyPartsAcrossTop: Story = {
+  args: {
+    summary: {
+      ...meta.args.summary,
+      total: 5_000,
+      programs: 1,
+      discovery: 0,
+      calls: 4_988,
+      waiting: 0,
+      agentModel: 11,
+    },
+  },
+  play: separatedBadges,
+}
+
+export const ProgramsDominant: Story = {
+  args: {
+    summary: {
+      ...meta.args.summary,
+      total: 5_000,
+      programs: 4_988,
+      discovery: 0,
+      calls: 11,
+      waiting: 0,
+      agentModel: 1,
+    },
+  },
+  play: separatedBadges,
 }
