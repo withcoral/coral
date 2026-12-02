@@ -326,6 +326,139 @@ components:
     );
 }
 
+/// A recursive schema cannot be inlined without end. Catches an inliner that
+/// loops, and one that drops the reference where the cycle closes.
+#[test]
+fn a_ref_back_to_a_target_being_inlined_stays_as_written() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "openapi.yaml",
+        r##"
+openapi: 3.1.0
+info: {title: Test, version: "1"}
+paths:
+  /nodes:
+    get:
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Node"
+  /trees:
+    get:
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: schemas.yaml#/Tree
+components:
+  schemas:
+    Node:
+      type: object
+      properties:
+        name:
+          $ref: "#/components/schemas/Name"
+        children:
+          type: array
+          items:
+            $ref: "#/components/schemas/Node"
+    Name:
+      type: string
+"##,
+    );
+    fixture.write(
+        "schemas.yaml",
+        r##"
+Tree:
+  type: object
+  properties:
+    left:
+      $ref: "#/Tree"
+    leaf:
+      $ref: "#/Leaf"
+Leaf:
+  type: integer
+"##,
+    );
+
+    let hydrated =
+        hydrate_openapi_from_location(&fixture.path("openapi.yaml").display().to_string())
+            .expect("hydrate succeeds");
+
+    let node = &hydrated["paths"]["/nodes"]["get"]["responses"]["200"]["content"]["application/json"]
+        ["schema"];
+    assert_eq!(node["type"], "object");
+    assert_eq!(node["properties"]["name"]["type"], "string");
+    assert_eq!(
+        node["properties"]["children"]["items"],
+        serde_json::json!({"$ref": "#/components/schemas/Node"})
+    );
+    // The component itself is inlined the same way, from its own start.
+    assert_eq!(
+        hydrated["components"]["schemas"]["Node"]["properties"]["children"]["items"]["properties"]
+            ["children"]["items"],
+        serde_json::json!({"$ref": "#/components/schemas/Node"})
+    );
+    let tree = &hydrated["paths"]["/trees"]["get"]["responses"]["200"]["content"]["application/json"]
+        ["schema"];
+    assert_eq!(tree["properties"]["leaf"]["type"], "integer");
+    assert_eq!(
+        tree["properties"]["left"],
+        serde_json::json!({"$ref": "#/Tree"})
+    );
+}
+
+/// Catches an inliner that drops the keys beside a `$ref`, lets them replace
+/// the target's own, or leaves a reference inside one of them.
+#[test]
+fn keys_beside_a_ref_are_kept_unless_the_target_defines_them() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "openapi.yaml",
+        r##"
+openapi: 3.1.0
+info: {title: Test, version: "1"}
+paths:
+  /pets:
+    get:
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+          description: beside the ref
+          headers:
+            X-Limit:
+              $ref: "#/components/headers/Limit"
+          x-tags:
+            $ref: "#/components/x-lists/tags"
+            x-note: dropped
+components:
+  responses:
+    Ok:
+      description: from the target
+  headers:
+    Limit:
+      schema: {type: integer}
+  x-lists:
+    tags: [a, b]
+"##,
+    );
+
+    let hydrated =
+        hydrate_openapi_from_location(&fixture.path("openapi.yaml").display().to_string())
+            .expect("hydrate succeeds");
+
+    let response = &hydrated["paths"]["/pets"]["get"]["responses"]["200"];
+    assert_eq!(response["description"], "from the target");
+    assert_eq!(response["headers"]["X-Limit"]["schema"]["type"], "integer");
+    assert!(response.get("$ref").is_none());
+    // A target that is not an object replaces the whole reference object.
+    assert_eq!(response["x-tags"], serde_json::json!(["a", "b"]));
+}
+
 #[test]
 fn missing_reachable_external_refs_fail() {
     let fixture = Fixture::new();

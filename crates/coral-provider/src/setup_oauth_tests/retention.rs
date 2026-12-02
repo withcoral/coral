@@ -678,12 +678,12 @@ async fn discovery_replacement_requires_exact_grant_and_obsolete_callbacks_canno
 
 #[tokio::test]
 async fn late_client_bootstrap_cannot_overwrite_a_newer_pending_authorization() {
-    bootstrap_cannot_overwrite(false).await;
+    Box::pin(bootstrap_cannot_overwrite(false)).await;
 }
 
 #[tokio::test]
 async fn late_client_bootstrap_cannot_overwrite_a_newer_authorized_grant() {
-    bootstrap_cannot_overwrite(true).await;
+    Box::pin(bootstrap_cannot_overwrite(true)).await;
 }
 
 #[expect(

@@ -764,7 +764,7 @@ impl MixedActions {
 /// any page, and detaching that Run leaves the request actionable.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_queue_counts_each_shared_request_once_across_waiters_runs_and_pages() {
-    let mixed = MixedActions::new().await;
+    let mixed = Box::pin(MixedActions::new()).await;
     let (runs, user, scope) = (&mixed.runs, mixed.user(), mixed.scope());
     let rows = mixed.waiting_rows().await;
     assert_eq!(
@@ -841,7 +841,7 @@ async fn the_queue_counts_each_shared_request_once_across_waiters_runs_and_pages
 /// would make `SQLite` prepare the statement again on every execution.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_workspace_count_reads_only_pending_invocations_on_sqlite() {
-    let mixed = MixedActions::new().await;
+    let mixed = Box::pin(MixedActions::new()).await;
     if mixed.fixture.database.system() != coral_db::DatabaseSystem::Sqlite {
         return;
     }
@@ -993,7 +993,7 @@ async fn a_connection_request_shared_by_different_tools_names_no_tool() {
 /// and is the same on every Event page. Waiting adds no Run Events.
 #[tokio::test(flavor = "multi_thread")]
 async fn required_actions_name_their_request_and_ignore_event_paging() {
-    let mixed = MixedActions::new().await;
+    let mixed = Box::pin(MixedActions::new()).await;
     let (runs, user, scope, waiting) = (&mixed.runs, mixed.user(), mixed.scope(), &mixed.waiting);
     let connection_actions = waiting
         .required_actions()
@@ -1086,7 +1086,7 @@ async fn required_actions_name_their_request_and_ignore_event_paging() {
 /// User's actions or their Run.
 #[tokio::test(flavor = "multi_thread")]
 async fn human_actions_are_concealed_from_owners_and_agents() {
-    let mixed = MixedActions::new().await;
+    let mixed = Box::pin(MixedActions::new()).await;
     let (runs, scope) = (&mixed.runs, mixed.scope());
     let other_owner = AuthenticatedPrincipal::user(
         mixed
@@ -1153,7 +1153,7 @@ async fn human_actions_are_concealed_from_owners_and_agents() {
 /// no Run Event and exposes no credential.
 #[tokio::test(flavor = "multi_thread")]
 async fn connecting_hands_waiting_invocations_to_approval_without_a_run_event() {
-    let mixed = MixedActions::new().await;
+    let mixed = Box::pin(MixedActions::new()).await;
     let (runs, user, scope) = (&mixed.runs, mixed.user(), mixed.scope());
     let before = retained_events(runs, user, scope, &mixed.run).await;
     let handoff = mixed.connect().await;
@@ -1183,7 +1183,7 @@ async fn connecting_hands_waiting_invocations_to_approval_without_a_run_event() 
 /// waited on, and the Run detail stays bound to the original connection.
 #[tokio::test(flavor = "multi_thread")]
 async fn cancellation_clears_actions_but_keeps_each_invocations_requests() {
-    let mixed = MixedActions::new().await;
+    let mixed = Box::pin(MixedActions::new()).await;
     let (runs, user, scope) = (&mixed.runs, mixed.user(), mixed.scope());
     let rows = mixed.waiting_rows().await;
     mixed.connect().await;
