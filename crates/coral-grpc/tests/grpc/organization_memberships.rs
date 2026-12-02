@@ -224,3 +224,347 @@ async fn removing_an_organization_membership_answers_a_stale_etag_as_a_mismatch(
         assert_eq!(etag().await.as_deref(), Some("1"), "{sent:?}");
     }
 }
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "single table-driven gRPC contract check for role and manual state RPCs"
+)]
+// Catches: unspecified or unknown proto enum values defaulting silently,
+// non-Owner or absent-target status leaks, `LAST_ORGANIZATION_OWNER` or stale
+// etags mapping to the wrong reason, or self-demotion failing to return its
+// updated projection.
+async fn setting_organization_membership_role_and_state_validates_inputs_and_maps_refusals() {
+    let f = Fixture::new().await;
+    let db = f.database.database();
+    let mut client = f.organization_memberships();
+    let owner = f.token(&f.owner, "reef");
+    let member = f.token(&f.member, "reef");
+    let earlier_uuid = uuid::Uuid::new_v4().to_string();
+    let before_refusals = client
+        .list_organization_memberships(request(
+            management::ListOrganizationMembershipsRequest::default(),
+            &owner,
+            "reef",
+        ))
+        .await
+        .unwrap()
+        .into_inner()
+        .memberships;
+
+    for (name, etag, role, expected) in [
+        (
+            "",
+            "1",
+            management::OrganizationRole::Owner as i32,
+            (tonic::Code::InvalidArgument, "INVALID_ARGUMENT"),
+        ),
+        (
+            "users/member",
+            "1",
+            management::OrganizationRole::Owner as i32,
+            (tonic::Code::InvalidArgument, "INVALID_ARGUMENT"),
+        ),
+        (
+            "organizationMemberships/member/extra",
+            "1",
+            management::OrganizationRole::Owner as i32,
+            (tonic::Code::InvalidArgument, "INVALID_ARGUMENT"),
+        ),
+        (
+            "organizationMemberships/member",
+            "",
+            management::OrganizationRole::Owner as i32,
+            (tonic::Code::InvalidArgument, "INVALID_ARGUMENT"),
+        ),
+        (
+            "organizationMemberships/member",
+            "0",
+            management::OrganizationRole::Owner as i32,
+            (tonic::Code::InvalidArgument, "INVALID_ARGUMENT"),
+        ),
+        (
+            "organizationMemberships/member",
+            "1",
+            management::OrganizationRole::Unspecified as i32,
+            (tonic::Code::InvalidArgument, "INVALID_ARGUMENT"),
+        ),
+        (
+            "organizationMemberships/member",
+            "1",
+            99,
+            (tonic::Code::InvalidArgument, "INVALID_ARGUMENT"),
+        ),
+        (
+            "organizationMemberships/member",
+            "2",
+            management::OrganizationRole::Owner as i32,
+            (tonic::Code::Aborted, "ETAG_MISMATCH"),
+        ),
+        (
+            "organizationMemberships/member",
+            earlier_uuid.as_str(),
+            management::OrganizationRole::Owner as i32,
+            (tonic::Code::Aborted, "ETAG_MISMATCH"),
+        ),
+        (
+            "organizationMemberships/absent",
+            "1",
+            management::OrganizationRole::Owner as i32,
+            (tonic::Code::NotFound, "NOT_FOUND"),
+        ),
+        (
+            "organizationMemberships/owner",
+            "1",
+            management::OrganizationRole::Member as i32,
+            (tonic::Code::FailedPrecondition, "LAST_ORGANIZATION_OWNER"),
+        ),
+    ] {
+        let err = client
+            .set_organization_membership_role(request(
+                management::SetOrganizationMembershipRoleRequest {
+                    name: name.into(),
+                    etag: etag.into(),
+                    role,
+                },
+                &owner,
+                "reef",
+            ))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            (err.code(), error_reason(&err).as_str()),
+            expected,
+            "role({name:?}, {etag:?}, {role})"
+        );
+    }
+
+    for (name, etag, state, expected) in [
+        (
+            "",
+            "1",
+            management::OrganizationMembershipState::Disabled as i32,
+            (tonic::Code::InvalidArgument, "INVALID_ARGUMENT"),
+        ),
+        (
+            "organizationMemberships/member",
+            "",
+            management::OrganizationMembershipState::Disabled as i32,
+            (tonic::Code::InvalidArgument, "INVALID_ARGUMENT"),
+        ),
+        (
+            "organizationMemberships/member",
+            "1",
+            management::OrganizationMembershipState::Unspecified as i32,
+            (tonic::Code::InvalidArgument, "INVALID_ARGUMENT"),
+        ),
+        (
+            "organizationMemberships/member",
+            "1",
+            99,
+            (tonic::Code::InvalidArgument, "INVALID_ARGUMENT"),
+        ),
+        (
+            "organizationMemberships/member",
+            "2",
+            management::OrganizationMembershipState::Disabled as i32,
+            (tonic::Code::Aborted, "ETAG_MISMATCH"),
+        ),
+        (
+            "organizationMemberships/member",
+            earlier_uuid.as_str(),
+            management::OrganizationMembershipState::Disabled as i32,
+            (tonic::Code::Aborted, "ETAG_MISMATCH"),
+        ),
+        (
+            "organizationMemberships/absent",
+            "1",
+            management::OrganizationMembershipState::Disabled as i32,
+            (tonic::Code::NotFound, "NOT_FOUND"),
+        ),
+        (
+            "organizationMemberships/owner",
+            "1",
+            management::OrganizationMembershipState::Disabled as i32,
+            (tonic::Code::FailedPrecondition, "LAST_ORGANIZATION_OWNER"),
+        ),
+    ] {
+        let err = client
+            .set_organization_membership_enabled(request(
+                management::SetOrganizationMembershipEnabledRequest {
+                    name: name.into(),
+                    etag: etag.into(),
+                    state,
+                },
+                &owner,
+                "reef",
+            ))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            (err.code(), error_reason(&err).as_str()),
+            expected,
+            "state({name:?}, {etag:?}, {state})"
+        );
+    }
+
+    // Non-Owners receive PERMISSION_DENIED for both present and absent targets.
+    for target in [
+        "organizationMemberships/member",
+        "organizationMemberships/absent",
+    ] {
+        let role_err = client
+            .set_organization_membership_role(request(
+                management::SetOrganizationMembershipRoleRequest {
+                    name: target.into(),
+                    etag: "1".into(),
+                    role: management::OrganizationRole::Owner as i32,
+                },
+                &member,
+                "reef",
+            ))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            (role_err.code(), error_reason(&role_err).as_str()),
+            (tonic::Code::PermissionDenied, "PERMISSION_DENIED"),
+            "{target}"
+        );
+        let state_err = client
+            .set_organization_membership_enabled(request(
+                management::SetOrganizationMembershipEnabledRequest {
+                    name: target.into(),
+                    etag: "1".into(),
+                    state: management::OrganizationMembershipState::Disabled as i32,
+                },
+                &member,
+                "reef",
+            ))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            (state_err.code(), error_reason(&state_err).as_str()),
+            (tonic::Code::PermissionDenied, "PERMISSION_DENIED"),
+            "{target}"
+        );
+    }
+    let after_refusals = client
+        .list_organization_memberships(request(
+            management::ListOrganizationMembershipsRequest::default(),
+            &owner,
+            "reef",
+        ))
+        .await
+        .unwrap()
+        .into_inner()
+        .memberships;
+    assert_eq!(
+        after_refusals, before_refusals,
+        "refused role and state requests must leave stored memberships unchanged"
+    );
+
+    // Promote `member` to Owner, then have `owner` self-demote to Member.
+    let promoted = client
+        .set_organization_membership_role(request(
+            management::SetOrganizationMembershipRoleRequest {
+                name: "organizationMemberships/member".into(),
+                etag: "1".into(),
+                role: management::OrganizationRole::Owner as i32,
+            },
+            &owner,
+            "reef",
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(promoted.role, management::OrganizationRole::Owner as i32);
+    assert_eq!(promoted.etag, "2");
+    assert_eq!(promoted.profile.unwrap().user, "users/member");
+
+    let self_demoted = client
+        .set_organization_membership_role(request(
+            management::SetOrganizationMembershipRoleRequest {
+                name: "organizationMemberships/owner".into(),
+                etag: "1".into(),
+                role: management::OrganizationRole::Member as i32,
+            },
+            &owner,
+            "reef",
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(
+        self_demoted.role,
+        management::OrganizationRole::Member as i32
+    );
+    assert_eq!(self_demoted.etag, "2");
+    assert_eq!(self_demoted.profile.unwrap().user, "users/owner");
+
+    // Promoted `member` toggles `owner`'s manual state, projecting both flags.
+    let disabled = client
+        .set_organization_membership_enabled(request(
+            management::SetOrganizationMembershipEnabledRequest {
+                name: "organizationMemberships/owner".into(),
+                etag: self_demoted.etag,
+                state: management::OrganizationMembershipState::Disabled as i32,
+            },
+            &member,
+            "reef",
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(!disabled.enabled);
+    assert_eq!(disabled.manually_disabled, Some(true));
+    assert_eq!(disabled.upstream_disabled, Some(false));
+
+    let restored = client
+        .set_organization_membership_enabled(request(
+            management::SetOrganizationMembershipEnabledRequest {
+                name: "organizationMemberships/owner".into(),
+                etag: disabled.etag,
+                state: management::OrganizationMembershipState::Enabled as i32,
+            },
+            &member,
+            "reef",
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(restored.enabled);
+    assert_eq!(restored.manually_disabled, Some(false));
+    assert_eq!(restored.upstream_disabled, Some(false));
+
+    let disabled_again = client
+        .set_organization_membership_enabled(request(
+            management::SetOrganizationMembershipEnabledRequest {
+                name: "organizationMemberships/owner".into(),
+                etag: restored.etag,
+                state: management::OrganizationMembershipState::Disabled as i32,
+            },
+            &member,
+            "reef",
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(!disabled_again.enabled);
+    let upstream = set_upstream(&db, f.owner.user_id(), true, 10).await;
+    let manual_cleared = client
+        .set_organization_membership_enabled(request(
+            management::SetOrganizationMembershipEnabledRequest {
+                name: "organizationMemberships/owner".into(),
+                etag: upstream.version.to_string(),
+                state: management::OrganizationMembershipState::Enabled as i32,
+            },
+            &member,
+            "reef",
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(!manual_cleared.enabled);
+    assert_eq!(manual_cleared.manually_disabled, Some(false));
+    assert_eq!(manual_cleared.upstream_disabled, Some(true));
+}

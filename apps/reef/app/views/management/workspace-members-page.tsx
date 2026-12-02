@@ -68,7 +68,7 @@ export function WorkspaceMembersPage({
   const rows = Array.from(members, ([user, person]) => ({
     key: user,
     profile: person.profile,
-    role: person.owner ? 'Owner' : 'Member',
+    role: person.owner ? ('Owner' as const) : ('Member' as const),
     enabled: person.enabled,
     actions: person.member && active && (owner || person.member.user === w.currentUser) && (
       <MembershipActions

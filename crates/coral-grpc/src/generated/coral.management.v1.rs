@@ -13073,6 +13073,32 @@ pub struct DeleteOrganizationMembershipRequest {
     #[prost(string, tag = "3")]
     pub transfer_to: ::prost::alloc::string::String,
 }
+/// Changes a current Organization Membership's role.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SetOrganizationMembershipRoleRequest {
+    /// Canonical Organization Membership name: organizationMemberships/{user}.
+    #[prost(string, tag = "1")]
+    pub name: ::prost::alloc::string::String,
+    /// Required current concurrency token.
+    #[prost(string, tag = "2")]
+    pub etag: ::prost::alloc::string::String,
+    /// Target role; unspecified and unknown values are rejected.
+    #[prost(enumeration = "OrganizationRole", tag = "3")]
+    pub role: i32,
+}
+/// Manually disables or re-enables a current Organization Membership.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SetOrganizationMembershipEnabledRequest {
+    /// Canonical Organization Membership name: organizationMemberships/{user}.
+    #[prost(string, tag = "1")]
+    pub name: ::prost::alloc::string::String,
+    /// Required current concurrency token.
+    #[prost(string, tag = "2")]
+    pub etag: ::prost::alloc::string::String,
+    /// Target manual state; unspecified and unknown values are rejected.
+    #[prost(enumeration = "OrganizationMembershipState", tag = "3")]
+    pub state: i32,
+}
 /// Organization roles do not come from Workspace designation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
 #[repr(i32)]
@@ -13106,6 +13132,39 @@ impl OrganizationRole {
         }
     }
 }
+/// Manual Organization Membership state, separate from upstream directory suspension.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum OrganizationMembershipState {
+    /// Not supplied; invalid in Membership state updates.
+    Unspecified = 0,
+    /// Clears manual disablement; upstream suspension still blocks access if set.
+    Enabled = 1,
+    /// Manually disables the Membership and revokes active Refresh Grants and Web Sessions.
+    Disabled = 2,
+}
+impl OrganizationMembershipState {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "ORGANIZATION_MEMBERSHIP_STATE_UNSPECIFIED",
+            Self::Enabled => "ORGANIZATION_MEMBERSHIP_STATE_ENABLED",
+            Self::Disabled => "ORGANIZATION_MEMBERSHIP_STATE_DISABLED",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "ORGANIZATION_MEMBERSHIP_STATE_UNSPECIFIED" => Some(Self::Unspecified),
+            "ORGANIZATION_MEMBERSHIP_STATE_ENABLED" => Some(Self::Enabled),
+            "ORGANIZATION_MEMBERSHIP_STATE_DISABLED" => Some(Self::Disabled),
+            _ => None,
+        }
+    }
+}
 /// Generated client implementations.
 pub mod organization_membership_service_client {
     #![allow(
@@ -13117,7 +13176,7 @@ pub mod organization_membership_service_client {
     )]
     use tonic::codegen::*;
     use tonic::codegen::http::Uri;
-    /// Current Organization Owner inspection and atomic offboarding.
+    /// Current Organization Owner inspection, role/state administration, and atomic offboarding.
     #[derive(Debug, Clone)]
     pub struct OrganizationMembershipServiceClient<T> {
         inner: tonic::client::Grpc<T>,
@@ -13262,6 +13321,68 @@ pub mod organization_membership_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
+        /// Changes a Membership's role with an exact etag.
+        pub async fn set_organization_membership_role(
+            &mut self,
+            request: impl tonic::IntoRequest<super::SetOrganizationMembershipRoleRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::OrganizationMembership>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/coral.management.v1.OrganizationMembershipService/SetOrganizationMembershipRole",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new(
+                        "coral.management.v1.OrganizationMembershipService",
+                        "SetOrganizationMembershipRole",
+                    ),
+                );
+            self.inner.unary(req, path, codec).await
+        }
+        /// Manually disables or re-enables a Membership with an exact etag.
+        pub async fn set_organization_membership_enabled(
+            &mut self,
+            request: impl tonic::IntoRequest<
+                super::SetOrganizationMembershipEnabledRequest,
+            >,
+        ) -> std::result::Result<
+            tonic::Response<super::OrganizationMembership>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/coral.management.v1.OrganizationMembershipService/SetOrganizationMembershipEnabled",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new(
+                        "coral.management.v1.OrganizationMembershipService",
+                        "SetOrganizationMembershipEnabled",
+                    ),
+                );
+            self.inner.unary(req, path, codec).await
+        }
         /// Removes authority and current private work in one domain transaction.
         pub async fn delete_organization_membership(
             &mut self,
@@ -13321,13 +13442,29 @@ pub(crate) mod organization_membership_service_server {
             tonic::Response<super::ListOrganizationMembershipsResponse>,
             tonic::Status,
         >;
+        /// Changes a Membership's role with an exact etag.
+        async fn set_organization_membership_role(
+            &self,
+            request: tonic::Request<super::SetOrganizationMembershipRoleRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::OrganizationMembership>,
+            tonic::Status,
+        >;
+        /// Manually disables or re-enables a Membership with an exact etag.
+        async fn set_organization_membership_enabled(
+            &self,
+            request: tonic::Request<super::SetOrganizationMembershipEnabledRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::OrganizationMembership>,
+            tonic::Status,
+        >;
         /// Removes authority and current private work in one domain transaction.
         async fn delete_organization_membership(
             &self,
             request: tonic::Request<super::DeleteOrganizationMembershipRequest>,
         ) -> std::result::Result<tonic::Response<()>, tonic::Status>;
     }
-    /// Current Organization Owner inspection and atomic offboarding.
+    /// Current Organization Owner inspection, role/state administration, and atomic offboarding.
     #[derive(Debug)]
     pub struct OrganizationMembershipServiceServer<T> {
         inner: Arc<T>,
@@ -13502,6 +13639,118 @@ pub(crate) mod organization_membership_service_server {
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = ListOrganizationMembershipsSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/coral.management.v1.OrganizationMembershipService/SetOrganizationMembershipRole" => {
+                    #[allow(non_camel_case_types)]
+                    struct SetOrganizationMembershipRoleSvc<
+                        T: OrganizationMembershipService,
+                    >(
+                        pub Arc<T>,
+                    );
+                    impl<
+                        T: OrganizationMembershipService,
+                    > tonic::server::UnaryService<
+                        super::SetOrganizationMembershipRoleRequest,
+                    > for SetOrganizationMembershipRoleSvc<T> {
+                        type Response = super::OrganizationMembership;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<
+                                super::SetOrganizationMembershipRoleRequest,
+                            >,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as OrganizationMembershipService>::set_organization_membership_role(
+                                        &inner,
+                                        request,
+                                    )
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = SetOrganizationMembershipRoleSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/coral.management.v1.OrganizationMembershipService/SetOrganizationMembershipEnabled" => {
+                    #[allow(non_camel_case_types)]
+                    struct SetOrganizationMembershipEnabledSvc<
+                        T: OrganizationMembershipService,
+                    >(
+                        pub Arc<T>,
+                    );
+                    impl<
+                        T: OrganizationMembershipService,
+                    > tonic::server::UnaryService<
+                        super::SetOrganizationMembershipEnabledRequest,
+                    > for SetOrganizationMembershipEnabledSvc<T> {
+                        type Response = super::OrganizationMembership;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<
+                                super::SetOrganizationMembershipEnabledRequest,
+                            >,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as OrganizationMembershipService>::set_organization_membership_enabled(
+                                        &inner,
+                                        request,
+                                    )
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = SetOrganizationMembershipEnabledSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(

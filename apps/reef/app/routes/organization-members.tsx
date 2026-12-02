@@ -1,4 +1,5 @@
-import { data } from 'react-router'
+import { Code, ConnectError } from '@connectrpc/connect'
+import { data, redirect } from 'react-router'
 import type { Route } from './+types/organization-members'
 import {
   actionFailure,
@@ -12,6 +13,7 @@ import {
 } from '@/lib/management.server'
 import {
   type OrganizationMembership,
+  OrganizationMembershipState,
   OrganizationRole,
 } from '@/generated/coral/management/v1/organization_membership_pb'
 import { OrganizationMembersPage } from '@/views/management/organization-members-page'
@@ -40,19 +42,19 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     const soleOwner = soleOwnerWorkspaces(workspaces)
     return data(
       {
-        memberships: result.memberships.map((m) => ({
-          name: m.name,
-          etag: m.etag,
-          profile: memberProfile(m),
-          role:
-            m.role === OrganizationRole.OWNER
-              ? 'Owner'
-              : m.role === OrganizationRole.MEMBER
-                ? 'Member'
-                : 'Unknown',
-          enabled: m.enabled,
-          soleOwnerOf: soleOwner.get(memberProfile(m).user) ?? [],
-        })),
+        memberships: result.memberships.map((m) => {
+          const profile = memberProfile(m)
+          return {
+            name: m.name,
+            etag: m.etag,
+            profile,
+            role: organizationRoleLabel(m.role),
+            enabled: m.enabled,
+            manuallyDisabled: m.manuallyDisabled ?? !m.enabled,
+            upstreamDisabled: m.upstreamDisabled ?? false,
+            soleOwnerOf: soleOwner.get(profile.user) ?? [],
+          }
+        }),
         candidates,
         currentUser: memberProfile(current).user,
         nextPage: result.nextPageToken,
@@ -65,27 +67,90 @@ export async function loader({ request, context }: Route.LoaderArgs) {
   }
 }
 
+function organizationRoleLabel(role: OrganizationRole): 'Owner' | 'Member' | 'Unknown' {
+  if (role === OrganizationRole.OWNER) return 'Owner'
+  if (role === OrganizationRole.MEMBER) return 'Member'
+  return 'Unknown'
+}
+
 function memberProfile(membership: OrganizationMembership) {
   const profile = membership.profile
   if (!profile?.user) throw new Response('Missing organization member profile', { status: 503 })
   return profileView(profile, profile.user)
 }
 
+const MEMBERSHIP_NAME = /^organizationMemberships\/[^/]+$/
+
+const failurePrefix: Record<string, string> = {
+  setOrganizationMemberRole: "Coral could not change this person's role. ",
+  setOrganizationMemberEnabled: "Coral could not change this person's access. ",
+  removeOrganizationMember: 'Coral cannot remove this organization membership. ',
+}
+
+function organizationMembershipRole(value: string): OrganizationRole {
+  switch (value) {
+    case 'owner':
+      return OrganizationRole.OWNER
+    case 'member':
+      return OrganizationRole.MEMBER
+    default:
+      throw new Response('Invalid Organization Membership role', {
+        status: 400,
+        headers: privateHeaders,
+      })
+  }
+}
+
+function organizationMembershipState(value: string): OrganizationMembershipState {
+  switch (value) {
+    case 'enabled':
+      return OrganizationMembershipState.ENABLED
+    case 'disabled':
+      return OrganizationMembershipState.DISABLED
+    default:
+      throw new Response('Invalid Organization Membership state', {
+        status: 400,
+        headers: privateHeaders,
+      })
+  }
+}
+
 export async function action({ request, context }: Route.ActionArgs) {
   assertPeopleManagement(context)
   const form = await mutationForm(request, context)
-  if (field(form, 'intent') !== 'removeOrganizationMember')
-    throw new Response('Invalid action', { status: 400 })
-  // The person who takes over the workspaces this member alone owns, if any.
-  const transferTo = form.has('transferTo') ? field(form, 'transferTo') : ''
-  if (transferTo && !/^organizationMemberships\/[^/]+$/.test(transferTo))
-    throw new Response('Invalid target', { status: 400 })
+  const intent = field(form, 'intent')
+  if (!Object.hasOwn(failurePrefix, intent))
+    throw new Response('Invalid action', { status: 400, headers: privateHeaders })
+  const name = field(form, 'name')
+  if (!MEMBERSHIP_NAME.test(name))
+    throw new Response('Invalid target', { status: 400, headers: privateHeaders })
+  const etag = field(form, 'etag')
+  const api = management(context).organizationMemberships
   try {
-    await management(context).organizationMemberships.deleteOrganizationMembership({
-      name: field(form, 'name'),
-      etag: field(form, 'etag'),
-      transferTo,
-    })
+    if (intent === 'setOrganizationMemberRole') {
+      const role = organizationMembershipRole(field(form, 'role'))
+      await api.setOrganizationMembershipRole({ name, etag, role })
+      if (role === OrganizationRole.MEMBER) {
+        const current = await api.getCurrentOrganizationMembership({}).catch(() => null)
+        if (current?.name === name) return redirect('/', { headers: privateHeaders })
+      }
+      return data(
+        { error: null, credential: null, message: 'Organization role changed.' },
+        { headers: privateHeaders },
+      )
+    }
+    if (intent === 'setOrganizationMemberEnabled') {
+      const state = organizationMembershipState(field(form, 'state'))
+      await api.setOrganizationMembershipEnabled({ name, etag, state })
+      const message =
+        state === OrganizationMembershipState.DISABLED ? 'Member disabled.' : 'Member enabled.'
+      return data({ error: null, credential: null, message }, { headers: privateHeaders })
+    }
+    // The person who takes over the workspaces this member alone owns, if any.
+    const transferTo = form.has('transferTo') ? field(form, 'transferTo') : ''
+    if (transferTo && !MEMBERSHIP_NAME.test(transferTo))
+      throw new Response('Invalid target', { status: 400, headers: privateHeaders })
+    await api.deleteOrganizationMembership({ name, etag, transferTo })
     return data(
       {
         error: null,
@@ -95,7 +160,17 @@ export async function action({ request, context }: Route.ActionArgs) {
       { headers: privateHeaders },
     )
   } catch (error) {
-    return actionFailure(error, 'Coral cannot remove this organization membership. ')
+    // During a rolling upgrade, an older Coral Instance does not serve the new
+    // role and state methods yet (ADR 0046).
+    if (error instanceof ConnectError && error.code === Code.Unimplemented)
+      return data(
+        {
+          error: 'Wait for the Coral upgrade to finish. Then try again.',
+          credential: null,
+        },
+        { status: 501, headers: privateHeaders },
+      )
+    return actionFailure(error, failurePrefix[intent])
   }
 }
 

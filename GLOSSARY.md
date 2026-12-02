@@ -38,8 +38,8 @@ _Avoid_: Workspace Membership, administrator, inherited Workspace authority, rol
 **User Disablement**: The suspension of a User's Organization Membership, either manually by an Organization Owner or
 from an upstream identity directory. A Membership is enabled only while neither holds: reactivating upstream does not
 clear a manual disablement, and enabling in Reef does not clear an upstream suspension. Disablement prevents new
-authenticated requests and later upstream dispatches by that User, including those from already accepted Runs; upstream
-suspension also ends the User's Refresh Grants. It does not delete the User's stable identity, Workspace Memberships,
+authenticated requests and later upstream dispatches by that User, including those from already accepted Runs, and ends
+the User's Refresh Grants and Web Sessions. It does not delete the User's stable identity, Workspace Memberships,
 current Private Tools, or retained history. A disabled designated Owner is still the Owner on record. Disablement is
 distinct from Membership removal, and signing in again cannot undo it. It does not disable a Workspace-owned Agent
 merely because the User created the Agent or provisioned its Provider Accounts. _Avoid_: User deletion, automatic
@@ -101,7 +101,7 @@ sign-in, and a refresh cannot change them.
 
 Each refresh spends one single-use refresh token and returns its successor. Presenting a spent token ends the grant. A
 refresh rechecks enabled Organization Membership and, for a Workspace-scoped grant, Workspace Membership. It never
-consults the upstream identity provider. Removing either Membership or suspending the User upstream ends the grants that
+consults the upstream identity provider. Removing either Membership or disabling the User ends the grants that
 it supported, and rejoining or reactivating revives none. A new Sign-in Credential ends every grant of the User, except
 the grant of the Web Session from which the person changed their password. Ending a grant stops only refresh: access
 tokens already issued keep their expiry.
@@ -114,7 +114,7 @@ browser's Reef session cookie carries that handle. Reef resolves the handle into
 request, so the session outlives its access tokens. Resolving changes nothing, so any number of requests and Reef
 processes share one session. A Web Session ends at the earlier of its own maximum age and its grant's absolute expiry,
 and never extends. Signing out ends the session and its grant. So do revocation, replay of its spent refresh token,
-Membership removal, upstream suspension, and a new Sign-in Credential for the User, unless the person changed their
+Membership removal, User Disablement, and a new Sign-in Credential for the User, unless the person changed their
 password from that session. Only a Reef grant can back one. _Avoid_: session token, browser session, refresh cookie
 _In Reef_: never named
 
