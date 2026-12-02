@@ -151,24 +151,7 @@ export async function startIdentityProvider(
         }
         response.setHeader('Cache-Control', 'no-store')
         const url = new URL(request.url!, origin)
-        if (url.pathname === '/.well-known/oauth-client' && request.method === 'GET') {
-          sendJSON(response, {
-            client_id: `${origin}/.well-known/oauth-client`,
-            client_name: 'Reel fixture',
-            redirect_uris: [`${origin}/fixture/callback`],
-            grant_types: ['authorization_code'],
-            response_types: ['code'],
-            token_endpoint_auth_method: 'none',
-          })
-          return
-        }
-        if (url.pathname === '/fixture/callback' && request.method === 'GET') {
-          response.setHeader('Content-Type', 'text/html; charset=utf-8')
-          response.end(
-            '<!doctype html><title>Fixture callback</title><h1>Fixture authorization received</h1>',
-          )
-          return
-        }
+        if (serveFixtureOAuthClient(request, response, url, origin)) return
         if (url.pathname === '/fixture/accounts' && request.method === 'POST') {
           if (
             !validOrigin(request, origin) ||
@@ -306,4 +289,35 @@ async function readBody(request: IncomingMessage) {
 function sendJSON(response: ServerResponse, value: unknown) {
   response.setHeader('Content-Type', 'application/json')
   response.end(JSON.stringify(value))
+}
+
+/**
+ * Serves the trusted loopback OAuth client metadata and callback page that
+ * `actors.ts` uses to mint genuine Coral bearer credentials in tests.
+ */
+export function serveFixtureOAuthClient(
+  request: IncomingMessage,
+  response: ServerResponse,
+  url: URL,
+  origin: string,
+): boolean {
+  if (url.pathname === '/.well-known/oauth-client' && request.method === 'GET') {
+    sendJSON(response, {
+      client_id: `${origin}/.well-known/oauth-client`,
+      client_name: 'Reel fixture',
+      redirect_uris: [`${origin}/fixture/callback`],
+      grant_types: ['authorization_code'],
+      response_types: ['code'],
+      token_endpoint_auth_method: 'none',
+    })
+    return true
+  }
+  if (url.pathname === '/fixture/callback' && request.method === 'GET') {
+    response.setHeader('Content-Type', 'text/html; charset=utf-8')
+    response.end(
+      '<!doctype html><title>Fixture callback</title><h1>Fixture authorization received</h1>',
+    )
+    return true
+  }
+  return false
 }

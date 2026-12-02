@@ -213,3 +213,63 @@ export class LocalPostgres {
     return { url: address.href, close }
   }
 }
+
+/**
+ * Provisions an isolated sibling disposable database on the Postgres server
+ * named by `postgresURL` so an independent scenario stack never collides with
+ * the runner's shared stack.
+ */
+export async function provisionSiblingDatabase(
+  postgresURL: string | undefined,
+  env: NodeJS.ProcessEnv,
+): Promise<{ postgresURL: string | undefined; close: () => Promise<void> }> {
+  if (!postgresURL) return { postgresURL: undefined, close: async () => {} }
+  const base = new URL(postgresURL)
+  const database = `coral_test_${randomUUID().replaceAll('-', '_')}`
+  const host = base.hostname.replace(/^\[|\]$/g, '')
+  const port = base.port || '5432'
+  const user = decodeURIComponent(base.username || 'postgres')
+  const password = decodeURIComponent(base.password || '')
+  const pgEnv = { ...env, ...(password ? { PGPASSWORD: password } : {}) }
+  try {
+    await exec('createdb', ['-h', host, '-p', port, '-U', user, database], {
+      env: pgEnv,
+      timeout: 120_000,
+    })
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      const local = new LocalPostgres(env)
+      const localOrigin = new URL(await local.url()).host
+      if (localOrigin !== base.host) {
+        throw new Error(
+          'Install PostgreSQL client tools (createdb and dropdb) to provision sibling databases against E2E_POSTGRES_URL',
+        )
+      }
+      const provisioned = await local.provision()
+      return { postgresURL: provisioned.url, close: provisioned.close }
+    }
+    try {
+      await exec('dropdb', ['--if-exists', '--force', '-h', host, '-p', port, '-U', user, database], {
+        env: pgEnv,
+        timeout: 120_000,
+      })
+    } catch {
+      throw new Error(`Postgres setup and cleanup failed; remove disposable database ${database}`)
+    }
+    throw new Error('Postgres database creation failed; the disposable database was removed')
+  }
+  const isolated = new URL(postgresURL)
+  isolated.pathname = `/${database}`
+  let closing: Promise<void> | undefined
+  const close = () =>
+    (closing ??= exec(
+      'dropdb',
+      ['--if-exists', '--force', '-h', host, '-p', port, '-U', user, database],
+      { env: pgEnv, timeout: 120_000 },
+    )
+      .then(() => {})
+      .catch(() => {
+        throw new Error(`Postgres cleanup failed; remove disposable database ${database}`)
+      }))
+  return { postgresURL: isolated.href, close }
+}
