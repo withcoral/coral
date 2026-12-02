@@ -47,8 +47,8 @@ use coral_db::{Clock, UnixNanos};
 use coral_edition::{EditionCheck, EnterpriseFeature, EnterpriseFeatureId};
 use coral_sign_in::{
     ModeEnvironment, ModeName, ModeRequest, ModeSettings, ModeUrl, Named, PersonIdentifier,
-    ProvenPerson, Refusal, SameSite, SettingError, SignInMode, SignInModeFactory, SignInValue,
-    StaticAsset,
+    ProvenPerson, Refusal, RefusalCode, SameSite, SettingError, SignInMode, SignInModeFactory,
+    SignInValue, StaticAsset, refusal_code,
 };
 use url::Url;
 
@@ -62,7 +62,6 @@ mod response;
 mod settings;
 mod signature;
 
-use request::RequestTarget;
 use response::{Request, Response};
 use settings::Settings;
 use signature::Signatures;
@@ -96,65 +95,63 @@ const ASSERTION: &str = "urn:oasis:names:tc:SAML:2.0:assertion";
 const POST_BINDING: &str = "urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST";
 
 /// The code of a sign-in that the Community Edition refuses.
-const NEEDS_ENTERPRISE: &str = "saml_needs_enterprise";
+const NEEDS_ENTERPRISE: RefusalCode = refusal_code!("saml_needs_enterprise");
 
 /// The code of a response that names no sign-in of this browser: its
 /// `InResponseTo` is not `_` followed by a value, or the browser has no live
 /// sign-in cookie for that value.
-const NO_SIGN_IN: &str = "saml_no_sign_in";
+const NO_SIGN_IN: RefusalCode = refusal_code!("saml_no_sign_in");
 
-/// The code of a response that Coral cannot read.
-const MALFORMED: &str = "saml_malformed";
+/// The code of a response that Coral cannot read, or whose assertion holds
+/// no `AuthnStatement`.
+const MALFORMED: RefusalCode = refusal_code!("saml_malformed");
 
 /// The code of a response that Coral did not ask for, in a deployment with
 /// no web interface to begin a sign-in.
-const NOT_REQUESTED: &str = "saml_not_requested";
+const NOT_REQUESTED: RefusalCode = refusal_code!("saml_not_requested");
 
 /// The code of a response whose status is not `Success`.
-const STATUS: &str = "saml_status";
+const STATUS: RefusalCode = refusal_code!("saml_status");
 
 /// The code of a response that holds an encrypted assertion.
-const ENCRYPTED: &str = "saml_encrypted";
+const ENCRYPTED: RefusalCode = refusal_code!("saml_encrypted");
 
 /// The code of a response whose signature does not hold.
-const SIGNATURE: &str = "saml_signature";
+const SIGNATURE: RefusalCode = refusal_code!("saml_signature");
 
 /// The code of a signature whose digest or signature method Coral does not
 /// accept.
-const SIGNATURE_ALGORITHM: &str = "saml_signature_algorithm";
+const SIGNATURE_ALGORITHM: RefusalCode = refusal_code!("saml_signature_algorithm");
 
 /// The code of a signature that only a certificate outside its dates
 /// verifies.
-const CERTIFICATE_EXPIRED: &str = "saml_certificate_expired";
+const CERTIFICATE_EXPIRED: RefusalCode = refusal_code!("saml_certificate_expired");
 
 /// The code of an assertion whose issuer, or the response's, is not the
 /// Identity Provider.
-const ISSUER: &str = "saml_issuer";
+const ISSUER: RefusalCode = refusal_code!("saml_issuer");
 
 /// The code of an assertion that has not exactly one `Subject`, bearer
 /// `SubjectConfirmation` and `SubjectConfirmationData`, or whose
 /// confirmation is not for Coral's URL that receives the response, and of a
 /// response whose `Destination` is another URL.
-const RECIPIENT: &str = "saml_recipient";
+const RECIPIENT: RefusalCode = refusal_code!("saml_recipient");
 
 /// The code of an assertion that does not answer the sign-in whose cookie
 /// the browser holds.
-const REQUEST_ID: &str = "saml_request_id";
+const REQUEST_ID: RefusalCode = refusal_code!("saml_request_id");
 
 /// The code of an assertion that Coral's clock is not inside, and of one
 /// with more than one `Conditions`, a confirmation with no `NotOnOrAfter`,
 /// or a time that does not read.
-const VALIDITY: &str = "saml_validity";
+const VALIDITY: RefusalCode = refusal_code!("saml_validity");
 
 /// The code of an assertion that is not for Coral, or that holds a
 /// condition Coral does not know.
-const AUDIENCE: &str = "saml_audience";
+const AUDIENCE: RefusalCode = refusal_code!("saml_audience");
 
 /// The code of an assertion whose `NameID` Coral does not accept.
-const NAME_ID: &str = "saml_name_id";
-
-/// The code of a request that Coral could not write.
-const REQUEST_FAILED: &str = "saml_request";
+const NAME_ID: RefusalCode = refusal_code!("saml_name_id");
 
 /// Builds the SAML mode, which works only while `edition` says Enterprise.
 pub struct SamlModeFactory {
@@ -253,13 +250,13 @@ impl SignInMode for SamlMode {
         if !self.edition.is_enterprise() {
             return Err(Refusal::new(NEEDS_ENTERPRISE, now));
         }
-        RequestTarget {
-            sign_in_url: &self.settings.sign_in_url,
-            acs_url: &self.acs_url,
-            coral_entity_id: &self.coral_entity_id,
-        }
-        .redirect(sign_in, now)
-        .map_err(|_error| Refusal::failed(REQUEST_FAILED))
+        Ok(request::redirect(
+            &self.settings.sign_in_url,
+            &self.acs_url,
+            &self.coral_entity_id,
+            sign_in,
+            now,
+        ))
     }
 
     /// Checks 1 to 3: the form, the XML, and the request the response

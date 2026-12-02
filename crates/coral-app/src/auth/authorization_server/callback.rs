@@ -1683,19 +1683,13 @@ mod tests {
         let form = "sign_in_refused 1970-01-01T00:00:00Z";
         for (refusal, error, description, logged) in [
             (
-                coral_sign_in::Refusal::new("sign_in_refused", epoch),
+                coral_sign_in::Refusal::new(coral_sign_in::refusal_code!("sign_in_refused"), epoch),
                 "access_denied",
                 form,
                 Some("sign_in_refused"),
             ),
             (
-                coral_sign_in::Refusal::new("Not a code", epoch),
-                "access_denied",
-                coral_sign_in::DENIED,
-                None,
-            ),
-            (
-                coral_sign_in::Refusal::failed("mode_failed"),
+                coral_sign_in::Refusal::failed(coral_sign_in::refusal_code!("mode_failed")),
                 "server_error",
                 "authorization failed",
                 None,
