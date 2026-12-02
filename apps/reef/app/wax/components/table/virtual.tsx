@@ -1,6 +1,6 @@
 import { useVirtualizer } from '@tanstack/react-virtual'
 import type { ReactNode, Ref, RefObject } from 'react'
-import { useEffect, useMemo, useRef } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 
 import { Cell } from './cell'
 import {
@@ -84,6 +84,18 @@ export function useVirtualRows({
     initialRect: { width: 1000, height: 720 },
     overscan,
   })
+  // The virtualizer moves the scroll position when a row above the view changes height.
+  // A table that keeps a reading position restores it from its rows after every change,
+  // so both would move what you read by the same height. The virtualizer asks here at
+  // each change: the reading position owns it while the table keeps one, and without
+  // one the virtualizer's own rule applies.
+  useLayoutEffect(() => {
+    Object.defineProperty(virtualizer, 'shouldAdjustScrollPositionOnItemSizeChange', {
+      configurable: true,
+      get: () =>
+        scrollRef.current?.hasAttribute('data-reading-position') ? () => false : undefined,
+    })
+  }, [scrollRef, virtualizer])
   const items = virtualizer.getVirtualItems()
   const first = items[0]?.index ?? 0
   const last = items[items.length - 1]?.index ?? -1

@@ -70,6 +70,7 @@ export class ReadingPosition extends Component<ReadingPositionProps> {
   private frame = 0
   private intentFrame = 0
   private resize?: ResizeObserver
+  private portSize?: string
 
   registerWindow = (element: HTMLElement, props: ReadingWindow) => {
     this.windows.set(element, props)
@@ -435,7 +436,11 @@ export class ReadingPosition extends Component<ReadingPositionProps> {
     if (saved && Math.abs(port.scrollTop - saved.top) > 1) this.capture()
     this.sizeWindows()
     this.restore()
-    this.keepRevealed()
+    // Rows report here too, and each update observes them anew, which reports them again.
+    // Only a port that changed size brings the revealed record back into view.
+    const size = `${port.clientWidth}x${port.clientHeight}`
+    if (this.portSize !== undefined && this.portSize !== size) this.keepRevealed()
+    this.portSize = size
     this.schedule()
   }
   componentDidMount() {

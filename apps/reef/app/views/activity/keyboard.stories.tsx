@@ -301,6 +301,10 @@ export const TaskFromListOrTimeline: Story = {
     await expect(address()).toContain(`expand=${encodeURIComponent(collect.name)}`)
 
     // Enter on the Task in the list closes the child rail and returns focus to the table.
+    // Let the rail's initial focus land before moving it to the list.
+    await waitFor(() =>
+      expect(within(fromChild).getByRole('button', { name: 'Close details' })).toHaveFocus(),
+    )
     listed.focus()
     await press('{Enter}')
     await waitFor(() => expect(rail()).toBeNull())
@@ -338,6 +342,10 @@ export const ListEnterThenClick: Story = {
     await click(row('Task 2'))
     const open = await within(document.body).findByRole('dialog', { name: 'Activity details' })
     await heading(open, 'Task 2')
+    // The heading can paint before the rail takes its initial focus.
+    await waitFor(() =>
+      expect(within(open).getByRole('button', { name: 'Close details' })).toHaveFocus(),
+    )
     listed('Collect invoices').focus()
     await press('{Enter}')
     await waitFor(() => expect(rail()).toBeNull())

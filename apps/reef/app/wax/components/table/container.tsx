@@ -223,6 +223,9 @@ export function Container({
           )}
           ref={readingRef}
           role="table"
+          // The reading position corrects every change above what shows. `useVirtualRows`
+          // reads this, so its virtualizer does not correct the same change again.
+          data-reading-position={readingKey && !readingPaused ? '' : undefined}
           tabIndex={focusable ? 0 : undefined}
           onScroll={onScroll}
           style={
