@@ -187,10 +187,40 @@ test('An owner publishes a private tool, a member’s agent finds and calls it, 
           .getByRole('row')
           .filter({ has: page.getByRole('link', { name: SHARED_CALL_PATH, exact: true }) }),
       )
-      // The nested call opens its detail, which names the call and revision that made it.
-      const nested = table.getByRole('link', { name: /lookup/ })
+      const nested = table.getByRole('link', { name: 'Directory lookup', exact: true })
+      const record = new URL((await nested.getAttribute('href'))!, page.url()).searchParams.get(
+        'record',
+      )
+      expect(record?.startsWith(`workspaces/${id}/invocations/`)).toBe(true)
+      expect(
+        await nested.evaluate((link) =>
+          link.closest('[role="row"]')?.getAttribute('data-record-key'),
+        ),
+      ).toBe(record)
+      // Auto-scroll can leave this last call under the scrollbar's hover hit area.
+      // Reach it with native scrolling before clicking, rather than clicking the scroll control.
+      await table.hover()
+      await page.mouse.wheel(0, 300)
+      await nested.hover()
+      await expect
+        .poll(() =>
+          nested.evaluate((link) => {
+            const rect = link.getBoundingClientRect()
+            const port = link.closest('[role="table"]')!.getBoundingClientRect()
+            return (
+              rect.top >= port.top &&
+              rect.bottom <= port.bottom &&
+              document
+                .elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)
+                ?.closest('a') === link
+            )
+          }),
+        )
+        .toBe(true)
       await nested.click()
+      await expect.poll(() => new URL(page.url()).searchParams.get('record')).toBe(record)
       const detail = page.getByRole('dialog')
+      // The selected call's detail must retain the exact source and revision attribution.
       await detail.getByText('Called from', { exact: true }).waitFor()
       await detail.getByText(`${SHARED_CALL_PATH}, revision 2`, { exact: false }).waitFor()
     })
