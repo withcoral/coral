@@ -13,6 +13,8 @@
 //! - [`set_in_transaction`] sets or replaces the Sign-in Credential of a
 //!   current member of the Organization, enabled or disabled.
 //! - [`check`] compares a presented password with the stored hash.
+//! - [`check_sign_in`] checks an email and password at an instant, counts
+//!   failed attempts in a row, and enforces the wait between them.
 //! - [`delete_in_transaction`] deletes one, and
 //!   [`delete_for_access_removal_in_transaction`] deletes the one of a User
 //!   whose Organization Membership a removal ends.
@@ -29,9 +31,10 @@ mod repository;
 mod tests;
 
 use std::fmt;
+use std::time::Duration;
 
 use argon2::{Algorithm, Argon2, Params, PasswordHasher as _, PasswordVerifier as _, Version};
-use coral_db::{Database, Transaction, UnixNanos};
+use coral_db::{Database, RowLock, Transaction, UnixNanos};
 use coral_workspace::{ChangeContext, OrganizationModule, PreparedAccessRemoval};
 use unicode_normalization::UnicodeNormalization as _;
 use zeroize::Zeroizing;
@@ -49,6 +52,17 @@ const PARAMS: Params = match Params::new(19 * 1024, 2, 1, None) {
     Ok(params) => params,
     Err(_) => panic!("the Argon2 parameters are valid"),
 };
+
+/// A dummy Argon2id PHC string with [`PARAMS`], used when an email matches no
+/// single current member, a member has no Sign-in Credential, or a password is
+/// over [`MAX_PASSWORD_CHARS`], so those refusals do the same work as a wrong
+/// password. Its verification result is never accepted.
+const DUMMY_HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+
+/// Failed attempts in a row before a wait begins.
+const FREE_FAILED_ATTEMPTS: i64 = 5;
+/// The longest wait between failed attempts.
+const MAX_WAIT: Duration = Duration::from_secs(60);
 
 /// A failure of the store. It never holds a password or a hash.
 #[derive(Debug, thiserror::Error)]
@@ -138,6 +152,20 @@ pub enum PasswordCheck {
     NoCredential,
 }
 
+/// What a sign-in check by email and password found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SignInCheck {
+    /// The email and password match this current Organization Member's Sign-in
+    /// Credential.
+    Matched(UserId),
+    /// The email matched no single current Organization Member, the Member
+    /// holds no Sign-in Credential, or the password did not match.
+    Invalid,
+    /// Too many failed attempts in a row; wait the given span before trying
+    /// again.
+    Wait(Duration),
+}
+
 /// Sets or replaces the Sign-in Credential of `user`, and clears the count of
 /// failed attempts. The User may be disabled, but must hold a current
 /// Organization Membership, which this holds through the caller's commit.
@@ -181,6 +209,165 @@ pub async fn check(
     tokio::task::spawn_blocking(move || verify_blocking(presented.as_bytes(), &stored))
         .await
         .map_err(|_join_error| SignInCredentialError::Hashing)?
+}
+
+/// Checks `email` and `presented` at `now` against the one current
+/// Organization Member with that email, trimming spaces and ignoring ASCII
+/// case.
+///
+/// A wrong email, an ambiguous email, a Member with no Sign-in Credential, and
+/// a wrong password each return [`SignInCheck::Invalid`] after the same
+/// Argon2id work, computed off the Tokio runtime and never inside a database
+/// transaction. Failed attempts in a row are counted per User: after 5, the
+/// next attempt waits 1 second, doubling up to 1 minute. An attempt during the
+/// wait is refused with [`SignInCheck::Wait`] carrying the time that is left,
+/// without changing the count. A match resets the count.
+///
+/// # Errors
+///
+/// [`SignInCredentialError::CorruptData`] for a stored hash that cannot be
+/// checked, [`SignInCredentialError::Database`] or
+/// [`SignInCredentialError::Organization`] when persistence fails, and
+/// [`SignInCredentialError::Hashing`] when verification cannot run.
+pub async fn check_sign_in(
+    database: &Database,
+    email: &str,
+    presented: &str,
+    now: UnixNanos,
+) -> Result<SignInCheck, SignInCredentialError> {
+    let candidate = read_sign_in_candidate(database, email).await?;
+    let presented = normalize(presented);
+    let Some((user_id, stored)) = candidate else {
+        verify_dummy(presented).await?;
+        return Ok(SignInCheck::Invalid);
+    };
+    if let Some(remaining) = wait_remaining(stored.failed_attempts, stored.last_failed_at, now) {
+        return Ok(SignInCheck::Wait(remaining));
+    }
+    let checked_set_at = stored.set_at;
+    let (checked_hash, verified) = if presented.chars().count() > MAX_PASSWORD_CHARS {
+        verify_dummy(presented).await?;
+        (stored.password_hash, PasswordCheck::DoesNotMatch)
+    } else {
+        let stored_hash = stored.password_hash;
+        tokio::task::spawn_blocking(move || {
+            let outcome = verify_blocking(presented.as_bytes(), &stored_hash);
+            outcome.map(|check| (stored_hash, check))
+        })
+        .await
+        .map_err(|_join_error| SignInCredentialError::Hashing)??
+    };
+    commit_sign_in_outcome(
+        database,
+        user_id,
+        &checked_hash,
+        checked_set_at,
+        verified,
+        now,
+    )
+    .await
+}
+
+async fn commit_sign_in_outcome(
+    database: &Database,
+    user_id: UserId,
+    checked_hash: &PasswordHash,
+    checked_set_at: UnixNanos,
+    verified: PasswordCheck,
+    now: UnixNanos,
+) -> Result<SignInCheck, SignInCredentialError> {
+    let mut tx = database.begin().await?;
+    let Some(current) = repository::find_credential(&mut tx, &user_id, RowLock::Exclusive).await?
+    else {
+        tx.commit().await?;
+        return Ok(SignInCheck::Invalid);
+    };
+    if current.password_hash.0 != checked_hash.0 || current.set_at != checked_set_at {
+        tx.commit().await?;
+        return Ok(SignInCheck::Invalid);
+    }
+    if let Some(remaining) = wait_remaining(current.failed_attempts, current.last_failed_at, now) {
+        tx.commit().await?;
+        return Ok(SignInCheck::Wait(remaining));
+    }
+    let outcome = match verified {
+        PasswordCheck::Matches => {
+            if current.failed_attempts != 0 || current.last_failed_at.is_some() {
+                repository::set_failures(&mut tx, &user_id, 0, None).await?;
+            }
+            SignInCheck::Matched(user_id)
+        }
+        PasswordCheck::DoesNotMatch => {
+            let next_attempts = current.failed_attempts.max(0).saturating_add(1);
+            let last_failed_at = current
+                .last_failed_at
+                .map_or(now, |previous| previous.max(now));
+            repository::set_failures(&mut tx, &user_id, next_attempts, Some(last_failed_at))
+                .await?;
+            SignInCheck::Invalid
+        }
+        PasswordCheck::NoCredential => unreachable!("checked against a stored hash"),
+    };
+    tx.commit().await?;
+    Ok(outcome)
+}
+
+fn wait_for_failures(failed_attempts: i64) -> Duration {
+    if failed_attempts < FREE_FAILED_ATTEMPTS {
+        return Duration::ZERO;
+    }
+    let shift = u32::try_from(failed_attempts - FREE_FAILED_ATTEMPTS).unwrap_or(u32::MAX);
+    let seconds = 1_u64.checked_shl(shift).unwrap_or(u64::MAX);
+    Duration::from_secs(seconds).min(MAX_WAIT)
+}
+
+fn wait_remaining(
+    failed_attempts: i64,
+    last_failed_at: Option<UnixNanos>,
+    now: UnixNanos,
+) -> Option<Duration> {
+    let wait = wait_for_failures(failed_attempts);
+    if wait.is_zero() {
+        return None;
+    }
+    let last = last_failed_at?;
+    let ready_at = last.saturating_add(wait);
+    let remaining = ready_at.saturating_duration_since(now).min(wait);
+    (!remaining.is_zero()).then_some(remaining)
+}
+
+async fn read_sign_in_candidate(
+    database: &Database,
+    email: &str,
+) -> Result<Option<(UserId, repository::StoredCredential)>, SignInCredentialError> {
+    let mut tx = database.begin_read_snapshot().await?;
+    let mut members =
+        OrganizationModule::current_members_by_email_in_transaction(&mut tx, email).await?;
+    let candidate = if members.len() == 1 {
+        let (user_id, _) = members.remove(0);
+        repository::find_credential(&mut tx, &user_id, RowLock::None)
+            .await?
+            .map(|credential| (user_id, credential))
+    } else {
+        None
+    };
+    tx.commit().await?;
+    Ok(candidate)
+}
+
+async fn verify_dummy(presented: Zeroizing<String>) -> Result<(), SignInCredentialError> {
+    tokio::task::spawn_blocking(move || verify_dummy_blocking(presented.as_bytes()))
+        .await
+        .map_err(|_join_error| SignInCredentialError::Hashing)?
+}
+
+fn verify_dummy_blocking(presented: &[u8]) -> Result<(), SignInCredentialError> {
+    let dummy = argon2::PasswordHash::new(DUMMY_HASH)
+        .map_err(|_undecodable| SignInCredentialError::Hashing)?;
+    match Argon2::default().verify_password(presented, &dummy) {
+        Ok(()) | Err(argon2::password_hash::Error::PasswordInvalid) => Ok(()),
+        Err(_unusable) => Err(SignInCredentialError::Hashing),
+    }
 }
 
 /// Deletes the Sign-in Credential of `user`, and says whether there was one.
