@@ -327,6 +327,25 @@ impl OrganizationModule {
         hold_user(tx, user_id).await.map(|_held| ())
     }
 
+    /// Authorizes `actor` as a current enabled Organization Owner and holds
+    /// `target`'s current Organization Membership (enabled or disabled)
+    /// through the caller's commit.
+    /// # Errors
+    /// Denies a caller who is not a current enabled Owner with
+    /// [`Error::PermissionDenied`] before inspecting `target`, and refuses an
+    /// unknown or removed `target` with [`Error::OrganizationMembershipNotFound`].
+    pub async fn hold_owner_target_in_transaction(
+        tx: &mut Transaction<'_>,
+        actor: &AuthenticatedUser,
+        target: &UserId,
+    ) -> Result<(), Error> {
+        repository::hold_administration(tx).await?;
+        require_owner(tx, actor).await?;
+        hold_target(tx, actor, target).await?;
+        read_membership(tx, target).await.map_err(absent_target)?;
+        Ok(())
+    }
+
     /// Holds current Owner authority through the caller's administrative commit.
     /// # Errors
     /// Denies missing, disabled, and non-Owner Membership; never commits independently.

@@ -266,6 +266,10 @@ impl AccessLifecycleModule {
             tx, context, &prepared,
         )
         .await?;
+        coral_auth::credential_links::delete_for_access_removal_in_transaction(
+            tx, context, &prepared,
+        )
+        .await?;
         self.workspaces
             .apply_access_removal_in_transaction(tx, context, prepared)
             .await?;

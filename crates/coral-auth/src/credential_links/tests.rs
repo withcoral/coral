@@ -1,0 +1,510 @@
+use std::time::Duration;
+
+use coral_db::{Clock as _, UnixNanos};
+use coral_test_support::{ManualClock, TestDatabase, change, provision_user};
+use coral_workspace::{
+    AccessRemovalTarget, AuthenticatedUser, AuthorityRefusal, Denial, EmailAdmission,
+    Error as WorkspaceError, IfMatch, OrganizationModule, OrganizationRole, ProfileName, RequestId,
+    WorkspaceModule,
+};
+use sea_query::{Alias, Query};
+
+use super::{CREDENTIAL_LINK_LIFETIME, CredentialLinkError, Verifier};
+use crate::authorization_codes::{AuthorizationCodes, AuthorizationGrant, CodeRedemption};
+use crate::oauth_clients::test_support::authenticated;
+use crate::sign_in_credentials::{self, NewPassword, PasswordCheck, SignInCheck};
+use crate::user_tokens::{AccessTarget, RefreshRequest, TokenRefusal, UserTokens};
+use crate::{SessionTokenIssuer, UserDirectory, UserId};
+
+const NOW: UnixNanos = UnixNanos::new(1_800_000_000_000_000_000);
+const FIRST_PW: &str = "correct horse battery";
+const SECOND_PW: &str = "staple mountain river";
+const WRONG_PW: &str = "not the right password";
+const CLIENT_ID: &str = "https://client.example.test/oauth/client.json";
+const REDIRECT_URI: &str = "http://127.0.0.1:14554/callback";
+const RESOURCE: &str = "https://mcp.example.test/mcp";
+
+struct Fixture {
+    database: TestDatabase,
+    clock: ManualClock,
+    owner: AuthenticatedUser,
+    member: AuthenticatedUser,
+}
+
+impl Fixture {
+    async fn new() -> Self {
+        let database = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
+        let db = database.database();
+        let owner = provision_user(db.clone(), "user:owner", OrganizationRole::Owner).await;
+        let member = provision_user(db, "user:member", OrganizationRole::Member).await;
+        Self {
+            database,
+            clock: ManualClock::starting_at(NOW),
+            owner,
+            member,
+        }
+    }
+
+    async fn invite(&self, email: &str) -> UserId {
+        UserDirectory::new(self.database.database())
+            .create_from_email(
+                &change(self.owner.clone(), 5, '1'),
+                &RequestId::generate(),
+                email,
+                EmailAdmission::On,
+            )
+            .await
+            .unwrap()
+            .user_id()
+            .clone()
+    }
+
+    async fn create(&self, target: &UserId) -> super::IssuedCredentialLink {
+        super::create(
+            &self.database.database(),
+            &self.owner,
+            target,
+            self.clock.now(),
+        )
+        .await
+        .unwrap()
+    }
+
+    async fn consume(
+        &self,
+        link: &str,
+        name: &str,
+        pw: &str,
+    ) -> Result<UserId, CredentialLinkError> {
+        super::consume(
+            &self.database.database(),
+            link,
+            &ProfileName::parse(name).unwrap(),
+            &NewPassword::parse(pw).unwrap(),
+            self.clock.now(),
+        )
+        .await
+    }
+
+    async fn remove_member(&self, user: &UserId) {
+        let db = self.database.database();
+        let workspaces = WorkspaceModule::new(db.clone());
+        let ctx = change(self.owner.clone(), 99, '9');
+        let mut tx = db.begin().await.unwrap();
+        let target = AccessRemovalTarget::OrganizationMember {
+            user,
+            if_match: &IfMatch::any(),
+            transfer_to: None,
+        };
+        let prepared = workspaces
+            .prepare_access_removal_in_transaction(&mut tx, &ctx, target)
+            .await
+            .unwrap();
+        workspaces
+            .apply_access_removal_in_transaction(&mut tx, &ctx, prepared)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    async fn check_pw(&self, user: &UserId, pw: &str) -> PasswordCheck {
+        sign_in_credentials::check(&self.database.database(), user, pw)
+            .await
+            .unwrap()
+    }
+
+    async fn issue_refresh_grant(&self, user: &UserId, code: &str) -> (UserTokens, String) {
+        let db = self.database.database();
+        let issuer = SessionTokenIssuer::new(
+            Some("https://auth.example.test"),
+            coral_test_support::p256_pkcs8(),
+            Duration::from_mins(5),
+        )
+        .unwrap();
+        let client = authenticated(db.clone(), CLIENT_ID).await;
+        let grant = AuthorizationGrant {
+            user_id: user.as_str().to_owned(),
+            client_id: client.client_id().to_owned(),
+            redirect_uri: REDIRECT_URI.to_owned(),
+            code_challenge: "challenge-1".to_owned(),
+            resource: RESOURCE.to_owned(),
+            workspace_id: None,
+            refresh_eligible: true,
+        };
+        AuthorizationCodes::new(db.clone())
+            .issue(code, &format!("state-{code}"), &grant, self.clock.now())
+            .await
+            .unwrap();
+        let tokens = UserTokens::new(db, issuer);
+        let redemption = CodeRedemption {
+            client: &client,
+            redirect_uri: REDIRECT_URI,
+            code_challenge: "challenge-1",
+            resource: RESOURCE,
+        };
+        let redeemed = tokens
+            .redeem_code(code, redemption, AccessTarget::Resource, self.clock.now())
+            .await
+            .unwrap();
+        (tokens, redeemed.refresh_token.unwrap().expose().to_owned())
+    }
+
+    async fn refresh(
+        &self,
+        tokens: &UserTokens,
+        refresh_token: &str,
+    ) -> Result<String, TokenRefusal> {
+        let client = authenticated(self.database.database(), CLIENT_ID).await;
+        let req = RefreshRequest {
+            client: &client,
+            resource: Some(RESOURCE),
+            audience: None,
+        };
+        tokens
+            .refresh(refresh_token, req, self.clock.now())
+            .await
+            .map(|r| r.refresh_token.unwrap().expose().to_owned())
+    }
+
+    async fn profile(&self, user: &UserId) -> coral_workspace::UserProfile {
+        let org = OrganizationModule::new(self.database.database());
+        let actor = org.resolve_user_authority(user).await.unwrap();
+        org.inspect_current_membership(&actor).await.unwrap().1
+    }
+
+    async fn stored_rows(&self) -> Vec<(String, String, UnixNanos)> {
+        self.database
+            .database()
+            .fetch_all(
+                Query::select()
+                    .columns(["user_id", "verifier", "expires_at_unix_nanos"].map(Alias::new))
+                    .from(Alias::new("credential_links"))
+                    .order_by(Alias::new("user_id"), sea_query::Order::Asc)
+                    .to_owned(),
+            )
+            .await
+            .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn create_stores_only_verifier_sets_7_day_expiry_replaces_older_and_denials_write_nothing() {
+    let fixture = Fixture::new().await;
+    let db = fixture.database.database();
+    let org = OrganizationModule::new(db.clone());
+    let disabled_owner =
+        provision_user(db.clone(), "user:disabled-owner", OrganizationRole::Owner).await;
+    org.set_enabled(
+        &change(fixture.owner.clone(), 2, '2'),
+        disabled_owner.user_id(),
+        &IfMatch::any(),
+        false,
+    )
+    .await
+    .unwrap();
+    let removed = fixture.invite("removed@example.test").await;
+    fixture.remove_member(&removed).await;
+
+    let ada = fixture.invite("ada@example.test").await;
+    let first = fixture.create(&ada).await;
+    let expected_end = NOW.checked_add(CREDENTIAL_LINK_LIFETIME).unwrap();
+    assert_eq!(first.expires_at, expected_end);
+    let initial_rows = fixture.stored_rows().await;
+    let (stored_user, stored_verifier, _) = initial_rows.first().unwrap();
+    assert_eq!(
+        (initial_rows.len(), stored_user.as_str()),
+        (1, ada.as_str())
+    );
+    assert!(!stored_verifier.contains(first.value.expose()));
+
+    // Denied create calls write nothing and leave Ada's existing link intact.
+    let stranger_id = UserId::parse("user:stranger").unwrap();
+    let stranger = AuthenticatedUser::without_organization_membership(stranger_id.clone());
+    let non_owner = super::create(&db, &fixture.member, &ada, NOW)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        non_owner,
+        CredentialLinkError::Organization(WorkspaceError::PermissionDenied(
+            Denial::OrganizationOwnerRequired
+        ))
+    ));
+    assert_eq!(
+        non_owner.workspace_refusal(),
+        Some(AuthorityRefusal::PermissionDenied)
+    );
+    assert!(matches!(
+        super::create(&db, &disabled_owner, &ada, NOW).await,
+        Err(CredentialLinkError::Organization(
+            WorkspaceError::PermissionDenied(Denial::OrganizationOwnerRequired)
+        ))
+    ));
+    assert!(matches!(
+        super::create(&db, &stranger, &ada, NOW).await,
+        Err(CredentialLinkError::Organization(
+            WorkspaceError::PermissionDenied(Denial::NoOrganizationMembership)
+        ))
+    ));
+    for target in [&stranger_id, &removed] {
+        assert!(matches!(
+            super::create(&db, &fixture.owner, target, NOW).await,
+            Err(CredentialLinkError::Organization(
+                WorkspaceError::OrganizationMembershipNotFound
+            ))
+        ));
+    }
+    assert!(matches!(
+        super::create(&db, &fixture.owner, &ada, UnixNanos::new(i64::MAX)).await,
+        Err(CredentialLinkError::ClockOutOfRange)
+    ));
+    assert_eq!(fixture.stored_rows().await, initial_rows);
+
+    // A second link ends the first; the second still works 1 ns before 7 days.
+    fixture.clock.advance(Duration::from_secs(60));
+    let second = fixture.create(&ada).await;
+    assert_ne!(first.value.expose(), second.value.expose());
+    assert_eq!(fixture.stored_rows().await.len(), 1);
+    assert!(matches!(
+        fixture.consume(first.value.expose(), "Ada", FIRST_PW).await,
+        Err(CredentialLinkError::InvalidLink)
+    ));
+
+    fixture
+        .clock
+        .set(UnixNanos::new(second.expires_at.get() - 1));
+    assert_eq!(
+        fixture
+            .consume(second.value.expose(), "  Ada Lovelace  ", FIRST_PW)
+            .await
+            .unwrap(),
+        ada
+    );
+    assert_eq!(
+        fixture.check_pw(&ada, FIRST_PW).await,
+        PasswordCheck::Matches
+    );
+    let profile = fixture.profile(&ada).await;
+    assert_eq!(
+        (profile.name.as_deref(), profile.email.as_deref()),
+        (Some("Ada Lovelace"), Some("ada@example.test"))
+    );
+
+    let db_err = CredentialLinkError::Database(coral_db::Error::WriterBusy);
+    assert!(db_err.database_error().is_some());
+    let _inner = db_err.into_database_error().unwrap();
+    let _other = CredentialLinkError::InvalidLink
+        .into_database_error()
+        .unwrap_err();
+}
+
+#[tokio::test]
+async fn a_later_link_keeps_existing_password_until_used_clears_failures_revokes_grants_and_refusals_write_nothing()
+ {
+    let fixture = Fixture::new().await;
+    let db = fixture.database.database();
+    let ada = fixture.invite("ada@example.test").await;
+    let bea = fixture.invite("bea@example.test").await;
+
+    let first_link = fixture.create(&ada).await;
+    assert_eq!(
+        fixture
+            .consume(first_link.value.expose(), "Ada Lovelace", FIRST_PW)
+            .await
+            .unwrap(),
+        ada
+    );
+
+    let (tokens, ada_refresh) = fixture.issue_refresh_grant(&ada, "code-ada").await;
+    let (_tokens2, other_refresh) = fixture.issue_refresh_grant(&bea, "code-bea").await;
+    for _ in 0..5 {
+        assert_eq!(
+            sign_in_credentials::check_sign_in(
+                &db,
+                "ada@example.test",
+                WRONG_PW,
+                fixture.clock.now()
+            )
+            .await
+            .unwrap(),
+            SignInCheck::Invalid
+        );
+    }
+    assert!(matches!(
+        sign_in_credentials::check_sign_in(&db, "ada@example.test", FIRST_PW, fixture.clock.now())
+            .await
+            .unwrap(),
+        SignInCheck::Wait(_)
+    ));
+
+    // Second use, unknown link, empty link, and expired link are refused without modifying password, name, or Refresh Grants.
+    let expiring = fixture.create(&ada).await;
+    assert_eq!(
+        fixture.check_pw(&ada, FIRST_PW).await,
+        PasswordCheck::Matches
+    );
+    let ada_refresh = fixture.refresh(&tokens, &ada_refresh).await.unwrap();
+
+    for bad_link in ["", "coral_cl_unknown", first_link.value.expose()] {
+        assert!(matches!(
+            fixture.consume(bad_link, "Hijack", SECOND_PW).await,
+            Err(CredentialLinkError::InvalidLink)
+        ));
+    }
+    fixture.clock.advance(CREDENTIAL_LINK_LIFETIME);
+    assert!(matches!(
+        fixture
+            .consume(expiring.value.expose(), "Hijack", SECOND_PW)
+            .await,
+        Err(CredentialLinkError::InvalidLink)
+    ));
+    assert_eq!(
+        fixture.check_pw(&ada, FIRST_PW).await,
+        PasswordCheck::Matches
+    );
+    assert_eq!(
+        fixture.profile(&ada).await.name.as_deref(),
+        Some("Ada Lovelace")
+    );
+    let ada_refresh = fixture.refresh(&tokens, &ada_refresh).await.unwrap();
+
+    // Consuming a live link replaces the password, updates name, clears failed attempts, and ends Ada's Refresh Grants only.
+    let later_link = fixture.create(&ada).await;
+    assert_eq!(
+        fixture
+            .consume(later_link.value.expose(), "Ada Byron", SECOND_PW)
+            .await
+            .unwrap(),
+        ada
+    );
+    assert_eq!(
+        fixture.check_pw(&ada, FIRST_PW).await,
+        PasswordCheck::DoesNotMatch
+    );
+    assert_eq!(
+        sign_in_credentials::check_sign_in(&db, "ada@example.test", SECOND_PW, fixture.clock.now())
+            .await
+            .unwrap(),
+        SignInCheck::Matched(ada.clone())
+    );
+    let profile = fixture.profile(&ada).await;
+    assert_eq!(
+        (profile.name.as_deref(), profile.email.as_deref()),
+        (Some("Ada Byron"), Some("ada@example.test"))
+    );
+    assert_eq!(
+        fixture.refresh(&tokens, &ada_refresh).await.unwrap_err(),
+        TokenRefusal::InvalidGrant
+    );
+    fixture.refresh(&tokens, &other_refresh).await.unwrap();
+}
+
+#[tokio::test]
+async fn consume_refuses_removed_membership_and_corrupt_rows_without_writing() {
+    let fixture = Fixture::new().await;
+    let bea = fixture.invite("bea@example.test").await;
+    let removed_link = fixture.create(&bea).await;
+    fixture.remove_member(&bea).await;
+    assert!(matches!(
+        fixture
+            .consume(removed_link.value.expose(), "Bea", SECOND_PW)
+            .await,
+        Err(CredentialLinkError::InvalidLink)
+    ));
+    assert_eq!(
+        fixture.check_pw(&bea, SECOND_PW).await,
+        PasswordCheck::NoCredential
+    );
+
+    let corrupt_link = "coral_cl_corrupt_fixture";
+    let verifier = Verifier::of_non_empty(corrupt_link);
+    let end = fixture
+        .clock
+        .now()
+        .checked_add(CREDENTIAL_LINK_LIFETIME)
+        .unwrap()
+        .get();
+    fixture.database.execute_fixture_sql(&format!(
+        "INSERT INTO credential_links (user_id, verifier, expires_at_unix_nanos) VALUES ('', '{}', {end})",
+        verifier.as_str()
+    )).await.unwrap();
+    assert!(matches!(
+        fixture.consume(corrupt_link, "Bea", SECOND_PW).await,
+        Err(CredentialLinkError::CorruptData)
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_concurrent_consumes_of_one_link_commit_only_once() {
+    let fixture = Fixture::new().await;
+    let ada = fixture.invite("ada@example.test").await;
+    let link = fixture.create(&ada).await;
+
+    let (first, second) = tokio::join!(
+        fixture.consume(link.value.expose(), "First Name", FIRST_PW),
+        fixture.consume(link.value.expose(), "Second Name", SECOND_PW),
+    );
+    let (winner_pw, winner_name, loser_err) = match (first, second) {
+        (Ok(user), Err(err)) => {
+            assert_eq!(user, ada);
+            (FIRST_PW, "First Name", err)
+        }
+        (Err(err), Ok(user)) => {
+            assert_eq!(user, ada);
+            (SECOND_PW, "Second Name", err)
+        }
+        other => panic!("exactly one consume must commit: {other:?}"),
+    };
+    assert!(
+        matches!(loser_err, CredentialLinkError::InvalidLink),
+        "{loser_err:?}"
+    );
+    assert_eq!(
+        fixture.check_pw(&ada, winner_pw).await,
+        PasswordCheck::Matches
+    );
+    assert_eq!(
+        fixture.profile(&ada).await.name.as_deref(),
+        Some(winner_name)
+    );
+}
+
+#[tokio::test]
+async fn debug_errors_logs_and_spans_hold_no_secret() {
+    use tracing_subscriber::layer::SubscriberExt as _;
+
+    let export = coral_telemetry::testing::ExportCapture::default();
+    let spans = coral_telemetry::testing::SpanCapture::exporting_to(&export);
+    let _subscriber = tracing::subscriber::set_default(
+        tracing_subscriber::registry()
+            .with(export.log_layer())
+            .with(spans.layer()),
+    );
+
+    let fixture = Fixture::new().await;
+    let issued = fixture.create(fixture.member.user_id()).await;
+    let raw = issued.value.expose().to_owned();
+    let verifier = Verifier::of_non_empty(&raw);
+    let stored_verifier = fixture.stored_rows().await.first().unwrap().1.clone();
+
+    let outputs = [
+        format!("{issued:?} {:?} {verifier:?}", issued.value),
+        format!("{:?}", fixture.consume(&raw, "Ada", FIRST_PW).await),
+        format!("{:?}", fixture.consume(&raw, "Ada", FIRST_PW).await),
+        format!("{0:?} {0}", CredentialLinkError::InvalidLink),
+        format!("{0:?} {0}", CredentialLinkError::Hashing),
+        format!("{0:?} {0}", CredentialLinkError::ClockOutOfRange),
+        format!("{0:?} {0}", CredentialLinkError::Generation),
+        format!("{0:?} {0}", CredentialLinkError::CorruptData),
+        export.text(),
+    ];
+    for output in outputs {
+        for secret in [
+            raw.as_str(),
+            stored_verifier.as_str(),
+            FIRST_PW,
+            "coral_cl_",
+        ] {
+            assert!(!output.contains(secret), "{secret} leaked in: {output}");
+        }
+    }
+}

@@ -11,6 +11,42 @@ use crate::{
     WorkspaceModule, WorkspaceRole,
 };
 
+/// The longest profile name Coral stores, in Unicode scalar values.
+pub const MAX_PROFILE_NAME_CHARS: usize = 256;
+
+/// A User's display name for their profile, trimmed of surrounding whitespace.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfileName(String);
+
+impl ProfileName {
+    /// Trims surrounding whitespace and checks that the name is non-empty,
+    /// has no control characters, and has at most [`MAX_PROFILE_NAME_CHARS`]
+    /// characters.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidInput`] if the name violates those rules.
+    pub fn parse(written: &str) -> Result<Self, Error> {
+        let trimmed = written.trim();
+        if trimmed.is_empty()
+            || trimmed.chars().any(char::is_control)
+            || trimmed.chars().count() > MAX_PROFILE_NAME_CHARS
+        {
+            return Err(Error::InvalidInput(
+                "name must be non-empty, have no control characters, and be at most 256 characters"
+                    .into(),
+            ));
+        }
+        Ok(Self(trimmed.to_owned()))
+    }
+
+    /// The validated, trimmed name.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 /// Mutable, non-authorizing presentation attributes. No authentication evidence.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UserProfile {
@@ -92,6 +128,19 @@ impl OrganizationModule {
             observed_at,
         )
         .await
+    }
+
+    /// Writes the User's profile name without changing their email or
+    /// verification state. The caller must hold the User's Organization
+    /// Membership (or profile updates); never commits independently.
+    /// # Errors
+    /// Returns persistence failures.
+    pub async fn set_profile_name_in_transaction(
+        tx: &mut Transaction<'_>,
+        user: &UserId,
+        name: &ProfileName,
+    ) -> Result<(), Error> {
+        repository::write_name(tx, user, name.as_str()).await
     }
 
     /// Current Organization Members (enabled or disabled, never removed) whose

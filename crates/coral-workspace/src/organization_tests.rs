@@ -972,3 +972,109 @@ async fn unjoined_invitation_removal_succeeds_without_an_enabled_owner_and_prote
         .unwrap();
     assert_eq!(sole_owners.len(), 1);
 }
+
+#[tokio::test]
+async fn owner_target_hold_and_profile_name_enforce_authority_and_preserve_email() {
+    let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
+    let db = fixture.database();
+    let org = OrganizationModule::new(db.clone());
+    let (owner, member, disabled_owner) = (
+        context("owner", OrganizationRole::Owner),
+        context("member", OrganizationRole::Member),
+        context("disabled-owner", OrganizationRole::Owner),
+    );
+    for ctx in [&owner, &member, &disabled_owner] {
+        org.provision_login(ctx).await.unwrap();
+    }
+    org.set_enabled(
+        &owner,
+        disabled_owner.actor().user_id(),
+        &IfMatch::any(),
+        false,
+    )
+    .await
+    .unwrap();
+    let stranger = UserId::parse("stranger").unwrap();
+    let stranger_actor = AuthenticatedUser::without_organization_membership(stranger.clone());
+
+    for target in [
+        member.actor().user_id(),
+        disabled_owner.actor().user_id(),
+        owner.actor().user_id(),
+    ] {
+        let mut tx = db.begin().await.unwrap();
+        OrganizationModule::hold_owner_target_in_transaction(&mut tx, owner.actor(), target)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+    for (label, actor, target, denial) in [
+        (
+            "non-owner",
+            member.actor(),
+            &stranger,
+            Some(crate::Denial::OrganizationOwnerRequired),
+        ),
+        (
+            "disabled owner",
+            disabled_owner.actor(),
+            member.actor().user_id(),
+            Some(crate::Denial::OrganizationOwnerRequired),
+        ),
+        (
+            "unknown actor",
+            &stranger_actor,
+            member.actor().user_id(),
+            Some(crate::Denial::NoOrganizationMembership),
+        ),
+        ("unknown target", owner.actor(), &stranger, None),
+    ] {
+        let mut tx = db.begin().await.unwrap();
+        let err = OrganizationModule::hold_owner_target_in_transaction(&mut tx, actor, target)
+            .await
+            .unwrap_err();
+        match denial {
+            Some(want) => assert!(
+                matches!(err, crate::Error::PermissionDenied(got) if got == want),
+                "{label}: {err:?}"
+            ),
+            None => assert!(
+                matches!(err, crate::Error::OrganizationMembershipNotFound),
+                "{label}: {err:?}"
+            ),
+        }
+    }
+
+    for bad in ["", "   ", "Ada\nLovelace", "Ada\0", &"a".repeat(257)] {
+        assert!(
+            matches!(
+                crate::ProfileName::parse(bad),
+                Err(crate::Error::InvalidInput(_))
+            ),
+            "{bad:?}"
+        );
+    }
+    let name = crate::ProfileName::parse("  Ada Lovelace  ").unwrap();
+    let invited = UserId::parse("invited").unwrap();
+    let mut tx = db.begin().await.unwrap();
+    OrganizationModule::create_member_from_email_in_transaction(
+        &mut tx,
+        &owner,
+        &crate::RequestId::generate(),
+        &invited,
+        "ada@example.test",
+        crate::EmailAdmission::On,
+    )
+    .await
+    .unwrap();
+    OrganizationModule::set_profile_name_in_transaction(&mut tx, &invited, &name)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let actor = org.resolve_user_authority(&invited).await.unwrap();
+    let (_, profile) = org.inspect_current_membership(&actor).await.unwrap();
+    assert_eq!(
+        (profile.name.as_deref(), profile.email.as_deref()),
+        (Some("Ada Lovelace"), Some("ada@example.test"))
+    );
+}
