@@ -117,15 +117,21 @@ Run is accepted, so a call before that write is not refused: see what we accepte
 
 ### 2. A Sub-agent runs with its caller's permissions
 
-**Serves points 7 and 11.**
+**Serves points 5, 7 and 11.**
 
 We will give a Sub-agent no identity and no permissions of its own. It runs with the permissions of the agent that
-called it, inside that agent's Task. Each Run it starts is recorded as the calling agent's Run and is checked by the
-same Policy Enforcement Point.
+called it, inside that agent's Task. Coral records each Run it starts as the calling agent's Run, accountable under that
+Invoking Principal. Coral checks every such Run at the same Policy Enforcement Point.
+
+Activity history records which Sub-agent and 1-based Turn started each child Run. `coral-agent` passes
+`(sub_agent_id, sub_agent_turn)` as optional plain data on `coral-task`'s submission command inside the Run submission
+transaction. That transaction stores that provenance atomically with the Run. Activity history leaves both unset on
+standalone Runs and direct lead or User Runs. Core crates keep no dependency on `coral-agent` (point 5) and never query
+the Sub-agent's tables. A Program or MCP caller addresses only `sub_agent_id` and never a Turn.
 
 Because those Runs belong to the lead's own Task, the lead can check an answer for itself. Each result of `coral.agent`
-lists the steps the Sub-agent took. A step that started a Run holds the intent the Sub-agent gave for it and its
-`run_id`, and nothing else. The lead reads that Run's Events and Final Value with `wait`.
+lists the steps the Sub-agent took. An `AgentStep` that started a Run holds only `{ intent, run_id }`. The lead reads
+that Run's Events and Final Value with `wait`.
 
 **Rejected:**
 
@@ -133,6 +139,9 @@ lists the steps the Sub-agent took. A step that started a Run holds the intent t
 - **A summary under the steps of what each Run called**, such as calls for each Provider, refused calls and pages not
   read. It would show a mistake at a glance, but core would need a new read of a Run's calls to supply it. The lead
   reads the Run when it wants that detail.
+- **Querying the Sub-agent's tables from core to attribute child Runs.** Core would read tables that only `coral-agent`
+  owns, breaking point 5. Passing optional plain data on `coral-task`'s submission command keeps core independent and
+  commits provenance atomically with the Run.
 
 ### 3. The Sub-agent calls core's Task and Run modules directly
 
@@ -440,6 +449,8 @@ section, and the URL in it comes from an organization.
   follow.
 - The tickets of [Decide how Coral's agent ships](https://github.com/withcoral/coral/issues/3198) hold the detail
   behind each decision.
+- [Expose per-Invocation timing spans and Run attribution for Upstream Services and harnesses](https://github.com/withcoral/coral/issues/3664)
+  holds the detail for Run attribution and Sub-agent Turn provenance.
 
 ## Appendix: how it works
 
@@ -518,7 +529,9 @@ Core does not know the name of the section. If the config file contains a sectio
 fails.
 
 The Sub-agent's database tables are created by core's migration chain, and their names start with `sub_agent_`. Every
-query that reads or writes them is in the Sub-agent's crate.
+query that reads or writes them is in the Sub-agent's crate. Core records Sub-agent Run provenance from optional plain
+data that `coral-agent` passes on Run submission. Core therefore never reads `sub_agent_*` tables and never depends on
+`coral-agent`.
 
 ### What the Sub-agent's model reads, and where it is written
 
