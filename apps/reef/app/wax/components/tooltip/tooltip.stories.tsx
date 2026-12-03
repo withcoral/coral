@@ -1,12 +1,14 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
 
 import { Info } from 'lucide-react'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { expect, screen, userEvent, waitFor, within } from 'storybook/test'
 
 import { IconButton } from '@/wax/components/button/icon-button'
 import { Icon } from '@/wax/components/icon'
 import { Pill } from '@/wax/components/pill/pill'
+
+import { hover, press, unhover } from '@/wax/storybook/browser'
 
 import { InfoTip } from './info-tip'
 import { Tooltip } from './tooltip'
@@ -32,6 +34,80 @@ export const Default: Story = {
     side: 'top',
   },
 }
+
+function SeparateAnchor({ align, tap }: { align: 'start' | 'end'; tap: boolean }) {
+  const anchor = useRef<HTMLSpanElement>(null)
+  return (
+    <div style={{ padding: 80, display: 'flex', gap: 100 }}>
+      <Tooltip
+        anchor={anchor}
+        align={align}
+        side="bottom"
+        content="Anchored explanation"
+        openOnTap={tap}
+      >
+        <span tabIndex={0} role="button">
+          Summary trigger
+        </span>
+      </Tooltip>
+      <span ref={anchor} style={{ display: 'inline-block', width: 180 }}>
+        Positioning anchor
+      </span>
+    </div>
+  )
+}
+
+function separateAnchorStory(align: 'start' | 'end', tap = false): Story {
+  return {
+    render: () => <SeparateAnchor align={align} tap={tap} />,
+    play: async ({ canvasElement }) => {
+      const canvas = within(canvasElement)
+      const trigger = canvas.getByRole('button', { name: 'Summary trigger' })
+      const anchor = canvas.getByText('Positioning anchor')
+      const checkPosition = async () => {
+        await waitFor(() => {
+          const popup = screen.getByText('Anchored explanation')
+          expect(popup).toBeVisible()
+          const box = popup.getBoundingClientRect()
+          const target = anchor.getBoundingClientRect()
+          expect(
+            Math.abs(
+              box[align === 'start' ? 'left' : 'right'] -
+                target[align === 'start' ? 'left' : 'right'],
+            ),
+          ).toBeLessThan(2)
+          expect(box.top).toBeGreaterThanOrEqual(target.bottom)
+          expect(box.left).toBeGreaterThan(trigger.getBoundingClientRect().right)
+        })
+      }
+      // The anchor positions only: it must not become the hover trigger.
+      if (!(await hover(trigger))) return
+      await checkPosition()
+      await unhover(trigger)
+      await waitFor(() =>
+        expect(screen.queryByText('Anchored explanation')).not.toBeInTheDocument(),
+      )
+      if (tap) {
+        await userEvent.pointer({ keys: '[TouchA]', target: trigger })
+        await checkPosition()
+        await press('{Escape}')
+        trigger.blur()
+        await waitFor(() =>
+          expect(screen.queryByText('Anchored explanation')).not.toBeInTheDocument(),
+        )
+      }
+      // Keyboard focus stays on the trigger, while the popup stays at the separate anchor.
+      await press('{Tab}')
+      trigger.focus()
+      await expect(trigger).toHaveFocus()
+      await checkPosition()
+    },
+  }
+}
+
+export const SeparateAnchorStart = separateAnchorStory('start')
+export const SeparateAnchorEnd = separateAnchorStory('end')
+export const TapSeparateAnchor = separateAnchorStory('start', true)
 
 export const WithIcon: Story = {
   render: () => (

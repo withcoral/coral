@@ -64,9 +64,13 @@ export class ReadingPosition extends Component<ReadingPositionProps> {
   private revealed?: string
   private reported?: string
   private restoring = false
+  // Concealment can unmount the virtual window. Keep its identity and offset until
+  // the remounted rows have measured; intermediate scroll corrections are not intent.
+  private resuming?: { key: string; position: Position; geometry?: string }
   private frame = 0
   private intentFrame = 0
   private resize?: ResizeObserver
+  private portSize?: string
 
   registerWindow = (element: HTMLElement, props: ReadingWindow) => {
     this.windows.set(element, props)
@@ -106,10 +110,16 @@ export class ReadingPosition extends Component<ReadingPositionProps> {
     const { pinnedSelector } = this.props
     const port = this.props.element.current!
     if (!pinnedSelector) return top
-    // Each enclosing group's heading pins above the row while its rows scroll.
+    // Each enclosing group's heading pins above the row while its rows scroll, unless the
+    // table is too short to pin it: the heading then scrolls away with its rows.
     for (let group = row.parentElement; group && group !== port; group = group.parentElement) {
       const heading = group.firstElementChild
-      if (heading !== row && heading instanceof HTMLElement && heading.matches(pinnedSelector))
+      if (
+        heading !== row &&
+        heading instanceof HTMLElement &&
+        heading.matches(pinnedSelector) &&
+        getComputedStyle(heading).position === 'sticky'
+      )
         top += heading.getBoundingClientRect().height
     }
     return top
@@ -168,6 +178,7 @@ export class ReadingPosition extends Component<ReadingPositionProps> {
   }
   private remember(key: string | undefined, position: Position | null) {
     if (!key || !position) return
+    if (this.resuming?.key === key) return
     this.positions.delete(key)
     this.positions.set(key, position)
     while (this.positions.size > 20) this.positions.delete(this.positions.keys().next().value!)
@@ -175,7 +186,13 @@ export class ReadingPosition extends Component<ReadingPositionProps> {
   private capture = () => this.remember(this.props.options.key, this.measure())
   private scroll = () => {
     this.capture()
-    if (this.props.options.key && !this.restoring && !this.props.options.paused && this.visible())
+    if (
+      this.props.options.key &&
+      !this.restoring &&
+      !this.resuming &&
+      !this.props.options.paused &&
+      this.visible()
+    )
       this.props.options.onStartChange?.(this.props.element.current!.scrollTop <= 1)
     this.schedule()
   }
@@ -187,6 +204,7 @@ export class ReadingPosition extends Component<ReadingPositionProps> {
     )
       return
     if (event.type === 'pointerup' && event.target !== this.props.element.current) return
+    this.resuming = undefined
     if (
       (event instanceof WheelEvent && event.deltaY > 0) ||
       (event instanceof KeyboardEvent && ['ArrowDown', 'PageDown', 'End', ' '].includes(event.key))
@@ -224,7 +242,7 @@ export class ReadingPosition extends Component<ReadingPositionProps> {
     const { key, paused, followStart, reveal, onStartChange, onLost } = this.props.options
     if (!port || !key || paused || !this.visible()) return
     this.restoring = true
-    const saved = this.positions.get(key)
+    const saved = this.resuming?.key === key ? this.resuming.position : this.positions.get(key)
     if (saved) {
       const available = new Map(this.rows().map((row) => [row.dataset.recordKey!, row]))
       const anchor = saved.anchors.find((item) => available.has(item.key))
@@ -239,23 +257,44 @@ export class ReadingPosition extends Component<ReadingPositionProps> {
         port.scrollTop += gapTop - port.getBoundingClientRect().top - saved.gap!.offset
       else {
         port.scrollTop = saved.top
-        if (saved.anchors.length) onLost?.()
+        if (saved.anchors.length && !this.resuming) onLost?.()
       }
       port.scrollLeft = saved.left
     } else if (reset) port.scrollTop = 0
     if (reveal && this.revealed !== reveal) {
       const row = this.rows().find((item) => item.dataset.recordKey === reveal)
       if (row) {
-        const box = this.anchorBox(row)
-        const bottom = port.getBoundingClientRect().top + port.clientHeight
-        const top = this.revealTop(row)
-        if (box.top < top || box.height > bottom - top) port.scrollTop += box.top - top
-        else if (box.bottom > bottom) port.scrollTop += box.bottom - bottom
+        this.bringIntoView(row)
         this.revealed = reveal
         onStartChange?.(port.scrollTop <= 1)
       }
     }
     if (followStart && port.scrollTop > 1) onStartChange?.(false)
+    this.capture()
+  }
+  /** Scrolls the least that shows `row` in full, under the headings pinned above it. */
+  private bringIntoView(row: HTMLElement) {
+    const port = this.props.element.current!
+    const box = this.anchorBox(row)
+    const bottom = port.getBoundingClientRect().top + port.clientHeight
+    const top = this.revealTop(row)
+    if (box.top < top || box.height > bottom - top) port.scrollTop += box.top - top
+    else if (box.bottom > bottom) port.scrollTop += box.bottom - bottom
+  }
+  /**
+   * A port that changes size, as when a panel opens beside it, never cuts the revealed
+   * record while it is on screen. A record the reader scrolled away from stays away.
+   */
+  private keepRevealed() {
+    const port = this.props.element.current
+    const { key, paused, reveal } = this.props.options
+    if (!port || !key || paused || !reveal || this.revealed !== reveal) return
+    const row = this.rows().find((item) => item.dataset.recordKey === reveal)
+    if (!row) return
+    const box = this.anchorBox(row)
+    const bottom = port.getBoundingClientRect().top + port.clientHeight
+    if (box.bottom <= this.headingBottom() || box.top >= bottom) return
+    this.bringIntoView(row)
     this.capture()
   }
   private sizeWindows() {
@@ -358,6 +397,33 @@ export class ReadingPosition extends Component<ReadingPositionProps> {
   private schedule = () => {
     cancelAnimationFrame(this.frame)
     this.frame = requestAnimationFrame(() => {
+      const pending = this.resuming
+      if (pending && !this.props.options.paused && this.visible()) {
+        this.restore()
+        const rows = this.rows()
+        // Restoring the offset first mounts the virtual window on its next render.
+        // Do not replace the retained identity while that window is still absent.
+        if (rows.length) {
+          const port = this.props.element.current!
+          const anchor = pending.position.anchors
+            .map(({ key }) => rows.find((row) => row.dataset.recordKey === key))
+            .find((row) => row !== undefined)
+          const geometry = JSON.stringify([
+            port.scrollTop,
+            port.scrollHeight,
+            anchor?.dataset.recordKey,
+            anchor && this.anchorBox(anchor).top - port.getBoundingClientRect().top,
+          ])
+          if (pending.geometry === geometry) {
+            this.resuming = undefined
+            if (!anchor && pending.position.anchors.length) this.props.options.onLost?.()
+            this.capture()
+          } else {
+            pending.geometry = geometry
+            this.schedule()
+          }
+        }
+      }
       this.restoring = false
       this.inspectWindows()
       this.reportVisible()
@@ -370,6 +436,11 @@ export class ReadingPosition extends Component<ReadingPositionProps> {
     if (saved && Math.abs(port.scrollTop - saved.top) > 1) this.capture()
     this.sizeWindows()
     this.restore()
+    // Rows report here too, and each update observes them anew, which reports them again.
+    // Only a port that changed size brings the revealed record back into view.
+    const size = `${port.clientWidth}x${port.clientHeight}`
+    if (this.portSize !== undefined && this.portSize !== size) this.keepRevealed()
+    this.portSize = size
     this.schedule()
   }
   componentDidMount() {
@@ -379,6 +450,9 @@ export class ReadingPosition extends Component<ReadingPositionProps> {
     port.addEventListener('wheel', this.intent, { passive: true })
     port.addEventListener('keydown', this.intent)
     port.addEventListener('pointerup', this.intent)
+    // Wax scrollbars are siblings of the viewport. A press on either scrollbar
+    // or its rows gives the reader control before the resulting scroll event.
+    port.parentElement?.addEventListener('pointerdown', this.intent)
     this.resize = new ResizeObserver(this.resized)
     this.observeRows()
     this.sizeWindows()
@@ -386,6 +460,17 @@ export class ReadingPosition extends Component<ReadingPositionProps> {
     this.schedule()
   }
   getSnapshotBeforeUpdate(previous: ReadingPositionProps) {
+    const { key, paused, reveal } = this.props.options
+    if (
+      this.resuming &&
+      (key !== this.resuming.key || (reveal && reveal !== previous.options.reveal))
+    )
+      this.resuming = undefined
+    if (key && key === previous.options.key && paused && !previous.options.paused) {
+      const position = this.measure(previous.options) ?? this.positions.get(key)
+      if (position) this.resuming = { key, position }
+    }
+    if (this.resuming) return null
     return this.measure(previous.options)
   }
   componentDidUpdate(previous: ReadingPositionProps, _state: unknown, snapshot: Position | null) {
@@ -401,6 +486,7 @@ export class ReadingPosition extends Component<ReadingPositionProps> {
     port?.removeEventListener('wheel', this.intent)
     port?.removeEventListener('keydown', this.intent)
     port?.removeEventListener('pointerup', this.intent)
+    port?.parentElement?.removeEventListener('pointerdown', this.intent)
     this.resize?.disconnect()
     cancelAnimationFrame(this.frame)
     cancelAnimationFrame(this.intentFrame)

@@ -8,13 +8,21 @@ const units = ['B', 'kB', 'MB', 'GB', 'TB', 'PB', 'EB'] as const
  * One element renders every state, so a live update pops the new value in.
  * A partial total sums only finished work and changes when running work ends.
  */
-export function ContextImpact({ bytes, partial = false }: { bytes?: string; partial?: boolean }) {
+export function ContextImpact({
+  bytes,
+  partial = false,
+  showTitle = true,
+}: {
+  bytes?: string
+  partial?: boolean
+  showTitle?: boolean
+}) {
   const impact = bytes === undefined ? undefined : describeContextImpact(BigInt(bytes), partial)
   return (
     <Typography.CodeSmallInline
       variant={impact?.variant ?? 'tertiary'}
       aria-label={impact?.meaning ?? 'Context impact unavailable'}
-      title={impact?.title ?? 'A complete measurement is unavailable.'}
+      title={showTitle ? (impact?.title ?? 'A complete measurement is unavailable.') : undefined}
     >
       <NumberPopIn value={impact?.label ?? '—'} />
     </Typography.CodeSmallInline>

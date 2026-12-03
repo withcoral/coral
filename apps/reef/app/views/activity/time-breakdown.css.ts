@@ -1,0 +1,37 @@
+import { style } from '@vanilla-extract/css'
+
+/** What the breakdown says: its parts and its notes, or why no value shows. */
+export const content = style({
+  display: 'flex',
+  flexDirection: 'column',
+  gap: 8,
+  minWidth: 0,
+  paddingBlock: 8,
+})
+export const chart = style({
+  display: 'flex',
+  alignItems: 'center',
+  flexWrap: 'wrap',
+  gap: 12,
+})
+/** Compact legend beside the ring; it wraps below when space is limited. */
+export const parts = style({
+  display: 'grid',
+  gap: 5,
+  alignItems: 'center',
+  margin: 0,
+  padding: 0,
+  listStyle: 'none',
+})
+export const part = style({
+  display: 'grid',
+  gridTemplateColumns: 'max-content 1fr minmax(52px, max-content)',
+  gap: 8,
+  alignItems: 'center',
+})
+export const icon = style({ display: 'flex', alignItems: 'center' })
+/** A part's name with the control that explains it. */
+export const label = style({ display: 'inline-flex', alignItems: 'center', gap: 4 })
+/** A line that holds its room, unseen, until it shows. */
+export const placeholder = style({ visibility: 'hidden' })
+export const number = style({ textAlign: 'end', fontVariantNumeric: 'tabular-nums' })

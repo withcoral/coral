@@ -1,0 +1,716 @@
+import type { Meta, StoryObj } from '@storybook/react-vite'
+import { createRoutesStub, Outlet, useLoaderData } from 'react-router'
+import { expect, spyOn, waitFor, within } from 'storybook/test'
+import { Sidebar } from '@/components/sidebar'
+import { AppFrame } from '@/wax/components/app-frame'
+import { BreadcrumbRoot } from '@/wax/components/breadcrumbs/breadcrumbs'
+import { LiveActivity } from '@/routes/activity-live'
+import { PageLayout } from '@/wax/components/page-layout'
+import { trail } from '@/views/management/layout'
+import { coral } from '@/lib/activity-trace.test-support'
+import linearIcon from '../../../recipes/linear/logo.svg'
+import linearDarkIcon from '../../../recipes/linear/logo-dark.svg'
+import {
+  click,
+  drag,
+  inTestBrowser,
+  press,
+  recordAnimations,
+  resizeViewport,
+} from '@/wax/storybook/browser'
+import { workspace } from './fixtures'
+import { instant, traceCall, traceEvent, traceRun, traceTask } from './trace-fixtures'
+import { programAt } from './side-panel-fixtures'
+import {
+  approvalStats,
+  freezeApprovalStatsClock,
+  type ApprovalStatsState,
+} from './approval-stats.story-support'
+import type { ActivityPage, ActivityRow, RunDetail } from './types'
+import type { ProviderMark } from './call-tool'
+
+// Fictional data. Add a Task and its Runs here; each parent key owns its child window.
+const providers: readonly ProviderMark[] = [
+  {
+    callRoot: 'coral.providers.linear',
+    displayName: 'Linear',
+    icons: { light: linearIcon, dark: linearDarkIcon },
+  },
+]
+const completed = traceTask({
+  intent: 'Summarize the open support queue',
+  endedAt: instant(12_000),
+})
+const ongoing = traceTask({
+  name: `${workspace}/tasks/research`,
+  intent: 'Investigate recurring support themes',
+  outcome: 'open',
+  startedAt: instant(20_000),
+  endedAt: null,
+})
+// Anchor the last run near the fixture's present and leave time for the agent between runs.
+const auditEnd = 94_000
+const auditRunCount = 24
+let auditRunEnd = auditEnd - 1_000
+const auditTimings = Array.from({ length: auditRunCount }, (_, reverseIndex) => {
+  const index = auditRunCount - 1 - reverseIndex
+  const end = auditRunEnd
+  const from = end - (7_200 + (index % 5) * 650)
+  auditRunEnd = from - (index === 3 ? 24_000 : 10_000 + (index % 6) * 2_000)
+  return { from, end }
+}).toReversed()
+const audit = traceTask({
+  name: `${workspace}/tasks/support-audit`,
+  intent: 'Audit support history',
+  startedAt: instant(auditTimings[0]!.from - 1_000),
+  endedAt: instant(auditEnd),
+})
+const source = [
+  'const issues = await coral.private.collectIssues({ limit: 20 })',
+  'coral.emit({ count: issues.length })',
+  "console.log('Collected issues', issues.length)",
+  'return { count: issues.length }',
+].join('\n')
+const children: Record<string, ActivityRow[]> = {}
+const runs = (task: typeof completed, count: number, start: number, running = false) =>
+  Array.from({ length: count }, (_, i) => {
+    const from = start + i * 4_000
+    const run = traceRun(
+      `${task.name.split('/').at(-1)}-${i + 1}`,
+      from,
+      running && i === count - 1 ? null : from + 2_700,
+      {
+        task: task.name,
+        actor: `Inspect support batch ${i + 1}`,
+        intent: `Inspect support batch ${i + 1}`,
+        contextImpactBytes: String(-4200 - i * 240),
+      },
+    )
+    const call = traceCall(
+      run,
+      `${i}-${task.name.split('/').at(-1)}-collect`,
+      [from + 100, from + 120, from + 1_700],
+      {
+        toolKind: 'private',
+        provider: '',
+        tool: 'collectIssues',
+        callPath: 'coral.private.collectIssues',
+        sourceLocation: programAt('coral.private.collectIssues', source),
+      },
+    )
+    const nested = traceCall(
+      run,
+      `${i}-${task.name.split('/').at(-1)}-list`,
+      [from + 300, from + 320, from + 1_400],
+      {
+        callPath: 'coral.providers.linear.listIssues',
+        parent: { invocation: call.name, callPath: call.callPath, toolKind: 'private' },
+      },
+    )
+    children[run.name] = [
+      call,
+      {
+        ...traceEvent(run, 1, from + 1_800, 'program.emitted'),
+        sourceLocation: programAt('coral.emit', source),
+      },
+      { ...traceEvent(run, 2, from + 2_000), sourceLocation: programAt('console.log', source) },
+    ]
+    children[call.name] = [nested]
+    return run
+  })
+children[completed.name] = runs(completed, 2, 1_000)
+children[ongoing.name] = runs(ongoing, 5, 21_000, true)
+const auditLookups = ['listIssues', 'getIssue', 'listComments']
+const auditDirectLookups = [...auditLookups, 'getUser']
+const auditFollowUps = ['listIssueLabels', 'listProjects', 'getTeam']
+const auditProgram = (withPrivateCall: boolean) =>
+  [
+    ...auditDirectLookups.map((tool) => `await coral.providers.linear.${tool}({})`),
+    ...(withPrivateCall ? ['await coral.private.collectIssues({ limit: 20 })'] : []),
+    "console.log('Collected issues', 20)",
+    ...auditFollowUps.map((tool) => `await coral.providers.linear.${tool}({})`),
+    'coral.emit({ count: 20 })',
+  ].join('\n')
+const directAuditSource = auditProgram(false)
+const mixedAuditSource = auditProgram(true)
+const auditSources = new Map<string, string>()
+children[audit.name] = auditTimings.map(({ from, end }, index) => {
+  const batch = index + 1
+  const id = `support-audit-${batch}`
+  const run = traceRun(id, from, end, {
+    task: audit.name,
+    intent: `Audit support batch ${batch}`,
+    contextImpactBytes: String(-3200 - index * 190),
+  })
+  const collect =
+    index % 3 === 0
+      ? undefined
+      : traceCall(run, `${id}-collect`, [from + 100, from + 200, from + 4_200], {
+          toolKind: 'private',
+          provider: '',
+          tool: 'collectIssues',
+          callPath: 'coral.private.collectIssues',
+          sourceLocation: programAt('coral.private.collectIssues', source),
+        })
+  const mixed = batch === 1
+  const runSource = collect ? source : mixed ? mixedAuditSource : directAuditSource
+  auditSources.set(run.name, runSource)
+  const lookups = (collect ? auditLookups : auditDirectLookups).map((tool, operation) => {
+    const start = from + 280 + operation * 950
+    const callPath = `coral.providers.linear.${tool}`
+    return traceCall(run, `${id}-${tool}`, [start, start + 40, start + 720 + (index % 4) * 220], {
+      tool,
+      callPath,
+      ...(collect
+        ? { parent: { invocation: collect.name, callPath: collect.callPath, toolKind: 'private' } }
+        : { sourceLocation: programAt(callPath, runSource) }),
+    })
+  })
+  if (collect) children[collect.name] = lookups
+  const middle: ActivityRow[] = []
+  if (mixed) {
+    const privateCall = traceCall(
+      run,
+      `${id}-collect`,
+      [from + 3_950, from + 4_050, from + 5_100],
+      {
+        toolKind: 'private',
+        provider: '',
+        tool: 'collectIssues',
+        callPath: 'coral.private.collectIssues',
+        sourceLocation: programAt('coral.private.collectIssues', runSource),
+      },
+    )
+    children[privateCall.name] = [
+      traceCall(run, `${id}-collect-listIssues`, [from + 4_180, from + 4_220, from + 4_900], {
+        parent: {
+          invocation: privateCall.name,
+          callPath: privateCall.callPath,
+          toolKind: 'private',
+        },
+      }),
+    ]
+    middle.push(privateCall)
+  }
+  const followUp = auditFollowUps.map((tool, operation) => {
+    const start = from + (mixed ? 5_250 : 4_400) + operation * 640
+    const callPath = `coral.providers.linear.${tool}`
+    return traceCall(run, `${id}-${tool}`, [start, start + 80, start + 460 + (index % 3) * 160], {
+      tool,
+      callPath,
+      ...(collect ? {} : { sourceLocation: programAt(callPath, runSource) }),
+    })
+  })
+  children[run.name] = [
+    ...(collect ? [collect] : lookups),
+    ...middle,
+    traceEvent(run, 1, from + (mixed ? 5_150 : 4_250)),
+    ...followUp,
+    traceEvent(run, 2, end - 100, 'program.emitted'),
+  ]
+  return run
+})
+const roots = [ongoing, completed, audit]
+// Move the entire recorded chronology together: the ongoing Run starts about a minute
+// before this fixture loads, while every child retains its own offset and ordering.
+const shift = Date.now() - Date.parse(instant(97_000))
+const recent = (at: string) => new Date(Date.parse(at) + shift).toISOString()
+for (const row of [...roots, ...Object.values(children).flat()]) {
+  row.startedAt = recent(row.startedAt)
+  if ('endedAt' in row && row.endedAt) row.endedAt = recent(row.endedAt)
+  if (row.kind === 'run' && row.state === 'running') row.durationNanos = '60000000000'
+  if (row.kind === 'invocation' && row.dispatchedAt) row.dispatchedAt = recent(row.dispatchedAt)
+  if (row.kind === 'tool' && row.completedAt) row.completedAt = recent(row.completedAt)
+}
+const fake = coral(children, roots)
+const allRows = [...roots, ...Object.values(children).flat()]
+const runContext = (run: Extract<ActivityRow, { kind: 'run' }>): RunDetail => ({
+  kind: 'run',
+  run,
+  source: auditSources.get(run.name) ?? source,
+  linkedPrivateTools: [],
+  linkedSharedTools: [],
+  terminal:
+    run.state === 'running'
+      ? { kind: 'unavailable' }
+      : { kind: 'succeeded', finalValue: '{"count":20}' },
+})
+/** The same loader serves route navigation and the trace reader's fetcher. */
+function load(request: Request): ActivityPage {
+  const query = new URL(request.url).searchParams
+  const page = fake.load(query)
+  const row = allRows.find((item) => item.name === query.get('record'))
+  if (!row) return page
+  const parent =
+    row.kind === 'run'
+      ? row
+      : 'run' in row
+        ? allRows.find((item) => item.kind === 'run' && item.name === row.run)
+        : undefined
+  const context = parent?.kind === 'run' ? runContext(parent) : undefined
+  let detail: ActivityPage['detail'] = null
+  if (row.kind === 'task') detail = { kind: 'task', task: row }
+  if (row.kind === 'run') detail = runContext(row)
+  if (row.kind === 'invocation')
+    detail = {
+      kind: 'invocation',
+      invocation: row,
+      context,
+      arguments: '{"limit":20}',
+      result: { kind: 'upstream_outcome', value: '{"count":20}' },
+      requests: [],
+      request: null,
+      requestUnavailable: false,
+    }
+  if (row.kind === 'output')
+    detail = {
+      kind: 'output',
+      run: row.run,
+      context,
+      event:
+        row.eventKind === 'program.emitted'
+          ? {
+              kind: 'program.emitted',
+              sequence: row.name.split('/').at(-1)!,
+              occurredAt: row.startedAt,
+              value: '{"count":20}',
+            }
+          : {
+              kind: 'program.logged',
+              sequence: row.name.split('/').at(-1)!,
+              occurredAt: row.startedAt,
+              level: 'info',
+              message: 'Collected issues 20',
+            },
+    }
+  return { ...page, selected: row.name, selectedRow: row, detail }
+}
+const fixtureWorkspace = {
+  path: '/workspaces/finance',
+  displayName: 'Finance',
+  effectiveRole: 'owner',
+  state: 'active',
+  mcpEndpoint: 'https://coral.example.com/mcp',
+  connectEndpoint: 'https://coral.example.com/mcp',
+  etag: 'fixture',
+} as const
+// Storybook cannot import the route modules' server-only dependencies. Reuse the shell's
+// actual layout and navigation components around the real Activity route content instead.
+function Shell() {
+  return (
+    <AppFrame
+      navigation={
+        <Sidebar
+          initialIsMinimized={false}
+          workspace={fixtureWorkspace}
+          workspaces={[fixtureWorkspace]}
+        />
+      }
+    >
+      <BreadcrumbRoot
+        value={{
+          id: 'workspace',
+          type: 'link',
+          text: fixtureWorkspace.displayName,
+          to: fixtureWorkspace.path,
+        }}
+      >
+        <Outlet />
+      </BreadcrumbRoot>
+    </AppFrame>
+  )
+}
+function Route() {
+  const page = useLoaderData<ActivityPage>()
+  return (
+    <PageLayout variant="split" breadcrumbs={trail([], 'Activity')}>
+      <LiveActivity initial={page} providers={providers} />
+    </PageLayout>
+  )
+}
+const activityStub = (loader: typeof load) =>
+  createRoutesStub([
+    {
+      path: '/',
+      Component: Shell,
+      children: [
+        {
+          path: 'workspaces/finance/activity',
+          loader: ({ request }) => ({
+            ...loader(request),
+            workspace: fixtureWorkspace,
+          }),
+          Component: Route,
+        },
+      ],
+    },
+  ])
+const Stub = activityStub(load)
+const approvalExamples = {
+  pending: approvalStats('pending'),
+  declined: approvalStats('declined'),
+  approved: approvalStats('approved'),
+}
+const approvalStubs = {
+  pending: activityStub(approvalExamples.pending.load),
+  declined: activityStub(approvalExamples.declined.load),
+  approved: activityStub(approvalExamples.approved.load),
+}
+function ActivityFullPage({
+  initialEntry = '/workspaces/finance/activity',
+  approvalState,
+}: {
+  initialEntry?: string
+  approvalState?: ApprovalStatsState
+}) {
+  const Routes = approvalState ? approvalStubs[approvalState] : Stub
+  return (
+    <div style={{ height: '100vh', display: 'flex', flexDirection: 'column' }}>
+      <Routes initialEntries={[initialEntry]} />
+    </div>
+  )
+}
+const meta = {
+  title: 'Activity/Full page',
+  component: ActivityFullPage,
+  parameters: { layout: 'fullscreen' },
+  beforeEach: () => {
+    // No backend: keep observation open; route and fetcher reads use the stub loader.
+    const fetch = spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
+      const stream = new ReadableStream({
+        start(controller) {
+          const heartbeat = () =>
+            controller.enqueue(new TextEncoder().encode('data: {"kind":"heartbeat"}\n\n'))
+          heartbeat()
+          const timer = setInterval(heartbeat, 5000)
+          init?.signal?.addEventListener(
+            'abort',
+            () => {
+              clearInterval(timer)
+              controller.close()
+            },
+            { once: true },
+          )
+        },
+      })
+      return new Response(stream, { headers: { 'Content-Type': 'text/event-stream' } })
+    })
+    return () => fetch.mockRestore()
+  },
+} satisfies Meta<typeof ActivityFullPage>
+export default meta
+type Story = StoryObj<typeof meta>
+export const Representative: Story = {}
+/** The current Activity page, opened on the completed task for stats design review. */
+export const DonutStats: Story = {
+  args: {
+    initialEntry: `/workspaces/finance/activity?tree=1&record=${encodeURIComponent(completed.name)}&expand=${encodeURIComponent(completed.name)}`,
+  },
+}
+/** Current full-page review, with a fixed clock and the exact recorded approval selected. */
+function approvalStatsStory(state: ApprovalStatsState): Story {
+  const example = approvalExamples[state]
+  return {
+    beforeEach: freezeApprovalStatsClock,
+    args: { approvalState: state, initialEntry: example.initialEntry },
+    parameters: {
+      docs: {
+        description: {
+          story:
+            state === 'pending'
+              ? 'Pending at the fixed clock: 10s pre-dispatch wait, no provider dispatch.'
+              : state === 'declined'
+                ? 'Denied after an 8s pre-dispatch wait. The call never dispatches.'
+                : 'Approved after an 8s pre-dispatch wait, then a separately recorded 1.5s successful provider call.',
+        },
+      },
+    },
+    play: async ({ canvasElement }) => {
+      const canvas = within(canvasElement)
+      const chart = await canvas.findByRole('group', { name: 'Time breakdown chart' })
+      await waitFor(() => expect(chart).not.toHaveAttribute('aria-busy', 'true'))
+      const parts = within(chart).getByRole('list', { name: 'Time by part' })
+      const times =
+        state === 'pending'
+          ? ['1.00s', '0ms', '11.0s']
+          : state === 'declined'
+            ? ['2.00s', '0ms', '10.0s']
+            : ['1.50s', '1.50s', '9.00s']
+      for (const [index, label] of ['Programs', 'Provider calls', 'Outside Coral'].entries())
+        await expect(within(parts).getByText(label).closest('li')).toHaveTextContent(times[index]!)
+      await expect(within(chart).getByText('12.0s')).toBeVisible()
+      const review = await within(canvasElement.ownerDocument.body).findByRole('region', {
+        name: /^Review /,
+      })
+      await waitFor(() => expect(review).toBeVisible())
+      await expect(
+        within(review.querySelector('header')!).getByText(
+          state === 'pending'
+            ? 'Approval required'
+            : state === 'declined'
+              ? 'Declined'
+              : 'Approved',
+        ),
+      ).toBeVisible()
+      if (state !== 'pending') await expect(review).toHaveTextContent(example.request.comment!)
+      if (state === 'pending')
+        await expect(canvas.getByText('Work is in progress. These values change.')).toBeVisible()
+    },
+  }
+}
+export const ApprovalPending: Story = { ...approvalStatsStory('pending'), name: 'Approval pending' }
+export const ApprovalDeniedAfterWait: Story = {
+  ...approvalStatsStory('declined'),
+  name: 'Approval denied after 8s',
+}
+export const ApprovalApprovedAfterWait: Story = {
+  ...approvalStatsStory('approved'),
+  name: 'Approval approved after 8s',
+}
+export const VirtualizedTimelineChecks: Story = {
+  args: {
+    initialEntry: `/workspaces/finance/activity?tree=1&record=${encodeURIComponent(audit.name)}&expand=${encodeURIComponent(audit.name)}`,
+  },
+  play: async ({ canvasElement }) => {
+    if (!(await inTestBrowser())) return
+    await resizeViewport(1512, 982)
+    const table = await within(canvasElement).findByRole('table', { name: 'Activity records' })
+    const first = () => table.querySelector('[data-record-key$="/runs/support-audit-1"]')
+    const last = () => table.querySelector('[data-record-key$="/runs/support-audit-24"]')
+    const mounted = () => table.querySelectorAll('[data-record-key]').length
+    await waitFor(() => expect(first()).toBeInTheDocument())
+    expect(last()).not.toBeInTheDocument()
+    expect(mounted()).toBeLessThan(80)
+
+    table.scrollTop = table.scrollHeight
+    await waitFor(() => {
+      expect(last()).toBeInTheDocument()
+      expect(first()).not.toBeInTheDocument()
+      expect(mounted()).toBeLessThan(80)
+    })
+  },
+}
+export const MinimapAndHeaderStackingChecks: Story = {
+  args: {
+    initialEntry: `/workspaces/finance/activity?tree=1&record=${encodeURIComponent(completed.name)}&expand=${encodeURIComponent(completed.name)}`,
+  },
+  play: async ({ canvasElement, userEvent }) => {
+    if (!(await inTestBrowser())) return
+    await resizeViewport(1512, 982)
+    const canvas = within(canvasElement)
+    const tasks = await canvas.findByRole('table', { name: 'Tasks and runs' })
+    await userEvent.click(within(tasks).getByRole('link', { name: 'Audit support history' }))
+    const table = await canvas.findByRole('table', { name: 'Activity records' })
+    const records = within(table)
+    const [mark] = await records.findAllByRole('link', { name: 'emission #2' })
+    const head = records
+      .getByRole('columnheader', { name: 'Timeline' })
+      .closest('[role="rowgroup"]')!
+    const center = ({ top, bottom }: DOMRect) => (top + bottom) / 2
+    table.scrollTop += center(mark!.getBoundingClientRect()) - center(head.getBoundingClientRect())
+    // A mark under the header must stay behind it and must not intercept its pointer.
+    await waitFor(() => {
+      const box = mark!.getBoundingClientRect()
+      const y = center(box)
+      const header = head.getBoundingClientRect()
+      expect(y).toBeGreaterThanOrEqual(header.top)
+      expect(y).toBeLessThanOrEqual(header.bottom)
+      expect(head.contains(document.elementFromPoint((box.left + box.right) / 2, y))).toBe(true)
+    })
+    for (let step = 0; step < 3; step++)
+      await userEvent.click(canvas.getByRole('button', { name: 'Zoom in' }))
+    const minimap = canvas.getByRole('slider', { name: 'Visible time range' })
+    minimap.focus()
+    await press('{Shift>}{ArrowLeft}{ArrowLeft}{ArrowLeft}{/Shift}')
+    table.scrollTop = 0
+    const start = minimap.getAttribute('aria-valuenow')
+    await press('{ArrowRight}')
+    await waitFor(() => expect(minimap.getAttribute('aria-valuenow')).not.toBe(start))
+    // Revealing the first row can align its border by one CSS pixel.
+    expect(table.scrollTop).toBeLessThanOrEqual(1)
+    await press('{Shift>}{ArrowRight}{/Shift}')
+    await waitFor(() => expect(table.scrollTop).toBeGreaterThan(0))
+  },
+}
+/** A pointer pan changes time, not the reader's vertical position; a click opts into the jump. */
+export const MinimapPointerNavigationChecks: Story = {
+  args: {
+    initialEntry: `/workspaces/finance/activity?tree=1&record=${encodeURIComponent(audit.name)}&expand=${encodeURIComponent(audit.name)}`,
+  },
+  play: async ({ canvasElement, userEvent }) => {
+    if (!(await inTestBrowser())) return
+    await resizeViewport(1512, 982)
+    const canvas = within(canvasElement)
+    const table = await canvas.findByRole('table', { name: 'Activity records' })
+    await within(table).findAllByRole('link')
+    for (let step = 0; step < 3; step++)
+      await userEvent.click(canvas.getByRole('button', { name: 'Zoom in' }))
+    const minimap = canvas.getByRole('slider', { name: 'Visible time range' })
+    minimap.focus({ preventScroll: true })
+    table.scrollTop = 0
+    const top = table.scrollTop
+    const strip = minimap.parentElement!.getBoundingClientRect()
+    const window = minimap.getBoundingClientRect()
+    await drag(
+      { x: window.left + window.width / 2, y: window.top + window.height / 2 },
+      { x: strip.right - 8, y: window.top + window.height / 2 },
+    )
+    await expect(table.scrollTop).toBe(top)
+    await waitFor(() =>
+      expect(canvasElement.querySelector('[data-minimap-click-hint]')).toBeInTheDocument(),
+    )
+    await waitFor(
+      () =>
+        expect(canvasElement.querySelector('[data-minimap-click-hint]')).not.toBeInTheDocument(),
+      { timeout: 3000 },
+    )
+    await click(minimap)
+    await waitFor(() => expect(table.scrollTop).toBeGreaterThan(top))
+    await waitFor(() =>
+      expect(canvasElement.querySelector('[data-minimap-click-hint]')).not.toBeInTheDocument(),
+    )
+  },
+}
+
+/** Browser checks live separately so the named preview opens untouched. */
+export const OneLineTableChecks: Story = {
+  args: {
+    initialEntry: `/workspaces/finance/activity?tree=1&record=${encodeURIComponent(ongoing.name)}&expand=${encodeURIComponent(ongoing.name)}`,
+  },
+  play: async ({ canvasElement, userEvent }) => {
+    if (!(await inTestBrowser())) return
+    await resizeViewport(1440, 900)
+    const canvas = within(canvasElement)
+    const tasks = await canvas.findByRole('table', { name: 'Tasks and runs' })
+    const table = await canvas.findByRole('table', { name: 'Activity records' })
+    await userEvent.click(
+      within(tasks).getByRole('link', { name: 'Summarize the open support queue' }),
+    )
+    await waitFor(() =>
+      expect(
+        within(table).queryByRole('link', { name: 'Inspect support batch 5' }),
+      ).not.toBeInTheDocument(),
+    )
+    await userEvent.click(
+      within(tasks).getByRole('link', { name: 'Investigate recurring support themes' }),
+    )
+    await within(table).findByRole('link', { name: 'Inspect support batch 5' })
+    for (const label of ['RECORD', 'DUR', 'CONTEXT'])
+      await expect(within(table).getByText(label)).toBeVisible()
+    const run = within(table).getByRole('link', { name: 'Inspect support batch 1' })
+    const row = run.closest('[role="row"]')!
+    const bar = row.querySelector('[data-timeline-bar]')!
+    await expect(bar.getBoundingClientRect().top).toBeLessThan(run.getBoundingClientRect().bottom)
+    await expect(within(row as HTMLElement).getByText('2.7s')).toBeVisible()
+    const child = () => table.querySelector('[data-record-key$="/0-research-list"]')
+    const group = within(row as HTMLElement)
+    await waitFor(() => expect(child()).toBeInTheDocument())
+    await userEvent.click(group.getByRole('button', { name: 'Collapse record' }))
+    await waitFor(() => expect(child()).not.toBeInTheDocument())
+    await userEvent.click(group.getByRole('button', { name: 'Expand record' }))
+    await waitFor(() => expect(child()).toBeInTheDocument())
+    await userEvent.click(run)
+    // The rail animates in, so check it until it shows, not once.
+    await waitFor(() =>
+      expect(within(canvasElement.ownerDocument.body).getByRole('dialog')).toBeVisible(),
+    )
+    await expect(table).toHaveFocus()
+    await press('[Space]')
+    await waitFor(() => expect(child()).not.toBeInTheDocument())
+    await press('[Space]')
+    await waitFor(() => expect(child()).toBeInTheDocument())
+  },
+}
+/** Browser-only interaction coverage; the preview story above never drives itself. */
+export const InteractiveChecks: Story = {
+  ...Representative,
+  play: async ({ canvasElement, userEvent }) => {
+    if (!(await inTestBrowser())) return
+    await resizeViewport(1440, 900)
+    const canvas = within(canvasElement)
+    await expect(await canvas.findByRole('link', { name: 'Tools' })).toBeVisible()
+    await expect(canvas.getByRole('link', { name: 'Activity' })).toHaveAttribute(
+      'href',
+      '/workspaces/finance/activity',
+    )
+    const tasks = within(await canvas.findByRole('table', { name: 'Tasks and runs' }))
+    await waitFor(() =>
+      expect(
+        tasks.getByRole('link', { name: 'Investigate recurring support themes' }),
+      ).toBeVisible(),
+    )
+    await userEvent.click(tasks.getByRole('link', { name: 'Summarize the open support queue' }))
+    await waitFor(() =>
+      expect(fake.calls.some((query) => query.getAll('expand').includes(completed.name))).toBe(
+        true,
+      ),
+    )
+    await expect(await canvas.findByRole('table', { name: 'Activity records' })).toBeVisible()
+    await expect(await canvas.findByText('Inspect support batch 1')).toBeVisible()
+    await waitFor(() => expect(fake.calls.some((query) => query.get('load') === 'page')).toBe(true))
+    await userEvent.click(canvas.getByText('Inspect support batch 1'))
+    const runRow = canvasElement
+      .querySelector('[data-record-link][href*="invoices-1"]')!
+      .closest('[role="row"]')!
+    await waitFor(() => expect(runRow).toHaveAttribute('aria-selected', 'true'))
+    const timeline = canvas.getByRole('table', { name: 'Activity records' })
+    const childRow = await waitFor(() => {
+      const row = timeline.querySelector<HTMLElement>('[data-record-key$="/0-invoices-list"]')
+      expect(row).toBeInTheDocument()
+      return row!
+    })
+    for (const shape of ['circle', 'diamond']) {
+      await waitFor(() => {
+        const mark = childRow.querySelector<HTMLElement>(`[data-timeline-mark="${shape}"]`)!
+        expect(mark).not.toBeNull()
+        const box = mark.getBoundingClientRect()
+        expect(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)).toBe(mark)
+      })
+    }
+    const log = within(childRow).getByRole('link', { name: 'log #2' })
+    await userEvent.click(log)
+    await expect(
+      await within(canvasElement.ownerDocument.body).findByText('Collected issues 20'),
+    ).toBeVisible()
+    await userEvent.click(
+      within(timeline).getAllByRole('link', { name: 'coral.private.collectIssues' })[0]!,
+    )
+    const motion = recordAnimations((target) =>
+      Boolean(target.closest('[aria-label="Selected record"]')),
+    )
+    try {
+      // The nested call is loaded by the trace reader, outside the Run's own window.
+      timeline.focus({ preventScroll: true })
+      await press('{ArrowDown}')
+      await waitFor(() => expect(childRow).toHaveAttribute('aria-selected', 'true'))
+      await waitFor(() =>
+        expect(
+          motion.started.some(
+            ({ note, transforms }) =>
+              note && transforms.join(',') === 'translateY(100%),translateY(0)',
+          ),
+        ).toBe(true),
+      )
+    } finally {
+      motion.stop()
+    }
+    for (const name of ['emission #1', 'log #2']) {
+      await press('{ArrowDown}')
+      await waitFor(() =>
+        expect(within(childRow).getByRole('link', { name })).toHaveAttribute(
+          'aria-current',
+          'true',
+        ),
+      )
+    }
+    // With no siblings at either tool level, → goes to the enclosing Run's next sibling.
+    timeline.focus({ preventScroll: true })
+    await press('{ArrowRight}')
+    await waitFor(() =>
+      expect(timeline.querySelector('[data-record-key$="/runs/invoices-2"]')).toHaveAttribute(
+        'aria-selected',
+        'true',
+      ),
+    )
+  },
+}
