@@ -4,7 +4,7 @@ import {
   arcAngles,
   capture,
   easeOutTime,
-  GENIE_DEFAULTS as settings,
+  SEEKER_DEFAULTS as settings,
   makeRoom,
   scrubDensity,
   scrubSpeed,
@@ -13,9 +13,9 @@ import {
   STEP_MS,
   windowAt,
   zoneOf,
-} from './genie-arc'
+} from './seeker-arc'
 
-// Intent: the requested "Semicircle Genie" reference. The expected values are worked by hand
+// Intent: the requested semicircle reference. The expected values are worked by hand
 // from its numbers: a 16 px capture, 5 lifted records, 44 px radii, a 65% gap falloff, and
 // scrub speeds of 3 and 24 px/s.
 

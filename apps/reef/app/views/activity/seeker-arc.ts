@@ -1,11 +1,11 @@
 /**
- * The geometry and motion of the overview genie. Places are pixels along the overview
+ * The geometry and motion of the overview seeker. Places are pixels along the overview
  * strip; heights are pixels from the middle line of the resting dots, negative upwards.
  */
 
-export type GenieCircle = 'invisible' | 'line' | 'radial' | 'dotted' | 'halo' | 'double'
+export type SeekerCircle = 'invisible' | 'line' | 'radial' | 'dotted' | 'halo' | 'double'
 
-export interface GenieSettings {
+export interface SeekerSettings {
   restSize: number
   iconSize: number
   /** The part of its way to the arc that an icon travels at its resting size, from 0 to 1. */
@@ -20,13 +20,13 @@ export interface GenieSettings {
   /** Scrub speeds in pixels per second, at the edge of the inner part and at the outer edge. */
   innerSpeed: number
   outerSpeed: number
-  circle: GenieCircle
+  circle: SeekerCircle
   dismissWhenEmpty: boolean
   baseline: boolean
   scrubOverlay: boolean
 }
 
-export const GENIE_DEFAULTS: GenieSettings = {
+export const SEEKER_DEFAULTS: SeekerSettings = {
   restSize: 2,
   iconSize: 24,
   tinyPath: 2 / 3,
@@ -65,14 +65,14 @@ export const backdropRadius = (radius: number, iconSize: number) => radius + ico
 /** How far from the arc's centre the pointer still holds it, past each radius. */
 const holdPadding = (iconSize: number) => Math.max(12, iconSize / 2 + 3) + 6
 
-export interface GeniePointer {
+export interface SeekerPointer {
   x: number
   y: number
   /** Over the overview strip itself, which the window follows directly. */
   onStrip: boolean
 }
 
-export interface GenieArc {
+export interface SeekerArc {
   /** Where the capture window is on the strip. */
   place: number
   /** Where the arc is drawn: the window's place, kept far enough from the ends to fit. */
@@ -103,7 +103,7 @@ export function apart(places: readonly number[]) {
   return places.map((place) => (last = Math.max(place, last + APART)))
 }
 
-export const arcCenter = (place: number, width: number, settings: GenieSettings) => {
+export const arcCenter = (place: number, width: number, settings: SeekerSettings) => {
   const margin = backdropRadius(settings.radiusX, settings.iconSize)
   return Math.max(margin, Math.min(place, width - margin))
 }
@@ -113,9 +113,9 @@ export function windowAt(
   places: readonly number[],
   place: number,
   width: number,
-  settings: GenieSettings,
+  settings: SeekerSettings,
   first?: number,
-): GenieArc {
+): SeekerArc {
   const center = arcCenter(place, width, settings)
   const reach = backdropRadius(settings.radiusX, settings.iconSize)
   const within = Math.min(settings.capture, settings.radiusX - 1)
@@ -143,7 +143,7 @@ export function windowAt(
 }
 
 /** Whether the pointer is on the open arc or in the scrub strip under it, which keeps it. */
-function holds(arc: GenieArc, pointer: GeniePointer, settings: GenieSettings) {
+function holds(arc: SeekerArc, pointer: SeekerPointer, settings: SeekerSettings) {
   const padding = holdPadding(settings.iconSize)
   return (
     !pointer.onStrip &&
@@ -158,25 +158,25 @@ function holds(arc: GenieArc, pointer: GeniePointer, settings: GenieSettings) {
 /** The arc under the pointer, given the arc that was open before it moved. */
 export function capture(
   places: readonly number[],
-  pointer: GeniePointer,
-  open: GenieArc | null,
+  pointer: SeekerPointer,
+  open: SeekerArc | null,
   width: number,
-  settings: GenieSettings,
-): GenieArc | null {
+  settings: SeekerSettings,
+): SeekerArc | null {
   const held = open && holds(open, pointer, settings) ? open : null
   if (!held && !pointer.onStrip && Math.abs(pointer.y) > LINE_REACH) return null
   const arc = windowAt(places, held?.place ?? clamp(pointer.x, 0, width), width, settings)
   return arc.available || held || pointer.onStrip ? arc : null
 }
 
-export type GenieZone = 'idle' | 'strip' | 'arc' | 'inner' | 'outer'
+export type SeekerZone = 'idle' | 'strip' | 'arc' | 'inner' | 'outer'
 
 /** Where the pointer is on an open arc: `inner` and `outer` are the scrub strip under it. */
 export function zoneOf(
-  arc: GenieArc | null,
-  pointer: GeniePointer | null,
-  settings: GenieSettings,
-): GenieZone {
+  arc: SeekerArc | null,
+  pointer: SeekerPointer | null,
+  settings: SeekerSettings,
+): SeekerZone {
   if (!arc || !pointer) return 'idle'
   if (pointer.onStrip) return 'strip'
   const offset = Math.abs(pointer.x - arc.center)
@@ -192,7 +192,7 @@ const strength = (offset: number) => clamp((offset - STILL_PART) / (1 - STILL_PA
  * The scrub speed, in pixels per second of a 400 px strip, with its sign, for a pointer
  * `offset` horizontal radii from the arc's centre.
  */
-export function scrubSpeed(offset: number, settings: GenieSettings) {
+export function scrubSpeed(offset: number, settings: SeekerSettings) {
   const response = strength(Math.abs(offset)) ** 2.35
   const boundary = strength(INNER_PART) ** 2.35
   const { innerSpeed, outerSpeed } = settings
@@ -213,13 +213,13 @@ export const scrubDensity = (available: number) =>
  */
 export function scrubTo(
   places: readonly number[],
-  open: GenieArc,
+  open: SeekerArc,
   place: number,
   width: number,
-  settings: GenieSettings,
+  settings: SeekerSettings,
   sinceChange: number,
-): GenieArc {
-  const changes = (arc: GenieArc) =>
+): SeekerArc {
+  const changes = (arc: SeekerArc) =>
     Math.max(
       arc.captured.filter((index) => !open.captured.includes(index)).length,
       open.captured.filter((index) => !arc.captured.includes(index)).length,
@@ -241,7 +241,7 @@ export function scrubTo(
 }
 
 /** Whether the pointer is in the jump strip that starts at `edge` and runs away from the arc. */
-export function inSnapStrip(pointer: GeniePointer, edge: number, direction: number) {
+export function inSnapStrip(pointer: SeekerPointer, edge: number, direction: number) {
   if (pointer.onStrip || pointer.y < -SCRUB_ABOVE_LINE || pointer.y > SCRUB_BELOW) return false
   const distance = (pointer.x - edge) * direction
   return distance > 0 && distance <= SNAP_MARGIN
@@ -253,9 +253,9 @@ export function inSnapStrip(pointer: GeniePointer, edge: number, direction: numb
  */
 export function snapTarget(
   places: readonly number[],
-  arc: GenieArc,
-  pointer: GeniePointer,
-  settings: GenieSettings,
+  arc: SeekerArc,
+  pointer: SeekerPointer,
+  settings: SeekerSettings,
 ) {
   const direction = Math.sign(pointer.x - arc.center)
   const reach = settings.radiusX + settings.iconSize / 2
@@ -280,12 +280,12 @@ export interface ArcPoint {
   y: number
 }
 
-export const pointAt = (center: number, angle: number, settings: GenieSettings): ArcPoint => ({
+export const pointAt = (center: number, angle: number, settings: SeekerSettings): ArcPoint => ({
   x: center + settings.radiusX * Math.sin(angle),
   y: -settings.radiusY * Math.cos(angle),
 })
 
-export const angleOf = (point: ArcPoint, center: number, settings: GenieSettings) =>
+export const angleOf = (point: ArcPoint, center: number, settings: SeekerSettings) =>
   Math.atan2((point.x - center) / settings.radiusX, -point.y / settings.radiusY)
 
 /** The angles of `count` lifted icons: they fill the arc, with the widest gaps in the middle. */

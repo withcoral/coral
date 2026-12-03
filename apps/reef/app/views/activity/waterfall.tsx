@@ -32,7 +32,7 @@ import { preciseDuration } from './duration'
 import { TimeBreakdown, useTimeSummary } from './time-breakdown'
 import { RecordLabel, recordIcon, rowDuration, rowLabel, rowStatus } from './record'
 import { RecordTooltip } from './record-tooltip'
-import { GenieMinimap } from './genie-minimap'
+import { Seeker } from './seeker'
 import { findStatus, foundLabel, matchFrom, recordFinder, stepMatch } from './record-find'
 import {
   overview,
@@ -964,7 +964,7 @@ export function Waterfall({
         </div>
       )}
       {shown && (
-        <GenieMinimap
+        <Seeker
           key="minimap"
           rows={rows}
           records={recordsByName}
@@ -997,7 +997,7 @@ export function Waterfall({
               )
             }
           />
-        </GenieMinimap>
+        </Seeker>
       )}
       {/* Always one line, so the table never moves when a read ends or a gap folds. */}
       {shown && (

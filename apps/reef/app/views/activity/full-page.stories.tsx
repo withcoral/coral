@@ -6,8 +6,8 @@ import { Sidebar } from '@/components/sidebar'
 import { AppFrame } from '@/wax/components/app-frame'
 import { BreadcrumbRoot } from '@/wax/components/breadcrumbs/breadcrumbs'
 import { LiveActivity } from '@/routes/activity-live'
-import { GENIE_DEFAULTS, type GenieSettings } from './genie-arc'
-import { GenieSettingsContext } from './genie-minimap'
+import { SEEKER_DEFAULTS, type SeekerSettings } from './seeker-arc'
+import { SeekerSettingsContext } from './seeker'
 import { PageLayout } from '@/wax/components/page-layout'
 import { trail } from '@/views/management/layout'
 import { coral } from '@/lib/activity-trace.test-support'
@@ -1040,25 +1040,25 @@ export const FindWithDetailsChecks: Story = {
   },
 }
 
-// Intent: the requested "Semicircle Genie" reference above the overview strip, with the
+// Intent: the requested semicircle reference above the overview strip, with the
 // requested blurred background over the controls that reaches 8 px past the icons.
-const genieOf = async (canvasElement: HTMLElement) => {
+const seekerOf = async (canvasElement: HTMLElement) => {
   const group = await within(canvasElement).findByRole('group', {
     name: 'Records on the overview',
   })
   const dot = (id: string) =>
-    group.querySelector<HTMLElement>(`[data-genie-record$="/${id}"]`) as HTMLElement
-  const arc = group.querySelector<HTMLElement>('[data-genie-arc]')!
-  const lifted = () => [...group.querySelectorAll<HTMLElement>('[data-genie-lifted]')]
+    group.querySelector<HTMLElement>(`[data-seeker-record$="/${id}"]`) as HTMLElement
+  const arc = group.querySelector<HTMLElement>('[data-seeker-arc]')!
+  const lifted = () => [...group.querySelectorAll<HTMLElement>('[data-seeker-lifted]')]
   return {
     group,
     dot,
     dots: () => within(group).queryAllByRole('button'),
     lifted,
-    liftedIds: () => lifted().map((icon) => icon.dataset.genieRecord!.split('/').at(-1)),
+    liftedIds: () => lifted().map((icon) => icon.dataset.seekerRecord!.split('/').at(-1)),
     /** The counts beside the arc, left then right, as they show. */
     more: () =>
-      [...group.querySelectorAll<HTMLElement>('[data-genie-more]')].map((badge) =>
+      [...group.querySelectorAll<HTMLElement>('[data-seeker-more]')].map((badge) =>
         badge.hidden ? '' : badge.textContent,
       ),
     arc,
@@ -1080,153 +1080,153 @@ const tenth = [
   'support-audit-10-listProjects',
 ]
 
-export const OverviewGeniePointerChecks: Story = {
+export const OverviewSeekerPointerChecks: Story = {
   args: { initialEntry: auditEntry },
   play: async ({ canvasElement, userEvent }) => {
     if (!(await inTestBrowser())) return
     await resizeViewport(1440, 900)
     const canvas = within(canvasElement)
     const table = await canvas.findByRole('table', { name: 'Activity records' })
-    const genie = await genieOf(canvasElement)
-    await waitFor(() => expect(genie.dot('support-audit-24-getTeam')).not.toBeNull())
-    expect(within(genie.group).queryByRole('button', { name: 'Audit support history' })).toBeNull()
+    const seeker = await seekerOf(canvasElement)
+    await waitFor(() => expect(seeker.dot('support-audit-24-getTeam')).not.toBeNull())
+    expect(within(seeker.group).queryByRole('button', { name: 'Audit support history' })).toBeNull()
 
     // A dot sits where its record starts on the axis, as its bar in the table does.
-    const run = genie.dot('runs/support-audit-2')
+    const run = seeker.dot('runs/support-audit-2')
     const row = table.querySelector('[data-record-key$="/runs/support-audit-2"]')!
     const track = row.querySelector('[data-timeline-track]')!.getBoundingClientRect()
     const bar = row.querySelector('[data-timeline-bar]')!.getBoundingClientRect()
-    const axis = genie.group.getBoundingClientRect()
+    const axis = seeker.group.getBoundingClientRect()
     expect((middle(run).x - axis.left) / axis.width).toBeCloseTo(
       (bar.left - track.left) / track.width,
       2,
     )
 
     // A clear lane under the dots, over the strip and under the controls.
-    const dots = middle(genie.dot('support-audit-10-getUser'))
+    const dots = middle(seeker.dot('support-audit-10-getUser'))
     const strip = canvas.getByRole('slider', { name: 'Visible time range' }).parentElement!
     const controls = canvas.getByRole('group', { name: 'Timeline controls' })
     expect(strip.getBoundingClientRect().top - dots.y).toBeCloseTo(15, 0)
     expect(controls.getBoundingClientRect().bottom).toBeLessThanOrEqual(axis.top)
-    expect(genie.arc).not.toBeVisible()
+    expect(seeker.arc).not.toBeVisible()
 
     // The arc lifts the 5 records nearest the pointer and counts the other 3 beside it.
     await movePointer(dots)
-    await waitFor(() => expect(genie.liftedIds()).toEqual(tenth))
-    expect(genie.more()).toEqual(['+2', '+1'])
+    await waitFor(() => expect(seeker.liftedIds()).toEqual(tenth))
+    expect(seeker.more()).toEqual(['+2', '+1'])
     expect(
-      within(genie.group)
+      within(seeker.group)
         .getAllByRole('img', { name: /more records/ })
         .map((badge) => badge.getAttribute('aria-label')),
     ).toEqual(['2 more records on the left', '1 more records on the right'])
-    expect(within(genie.group).queryByRole('tooltip')).toBeNull()
-    await waitFor(() => expect(genie.arc).toBeVisible())
+    expect(within(seeker.group).queryByRole('tooltip')).toBeNull()
+    await waitFor(() => expect(seeker.arc).toBeVisible())
     // They fill the arc, 44 px around its centre, in timeline order.
     const apex = await waitFor(() => {
-      const top = genie.apex()!
+      const top = seeker.apex()!
       expect(middle(top).y).toBeCloseTo(dots.y - 44, 0)
-      expect(genie.lifted()[0]!.getBoundingClientRect().left).toBeLessThan(genie.center() - 50)
-      expect(middle(genie.lifted()[4]!).x - genie.center()).toBeCloseTo(42, 0)
+      expect(seeker.lifted()[0]!.getBoundingClientRect().left).toBeLessThan(seeker.center() - 50)
+      expect(middle(seeker.lifted()[4]!).x - seeker.center()).toBeCloseTo(42, 0)
       return top
     })
     // The background ends 8 px past the icon at the top of the arc.
     await waitFor(() =>
-      expect(apex.getBoundingClientRect().top - genie.arc.getBoundingClientRect().top).toBeCloseTo(
+      expect(apex.getBoundingClientRect().top - seeker.arc.getBoundingClientRect().top).toBeCloseTo(
         8,
         0,
       ),
     )
 
     // Out in the scrub strip the arc does not jump to the pointer: it creeps toward it.
-    await movePointer({ x: genie.center() + 30, y: dots.y })
-    expect(genie.liftedIds()).toContain('support-audit-10-getUser')
-    await waitFor(() => expect(genie.more()).not.toEqual(['+2', '+1']), { timeout: 4000 })
-    expect(genie.liftedIds().every((id) => id!.startsWith('support-audit-10'))).toBe(true)
+    await movePointer({ x: seeker.center() + 30, y: dots.y })
+    expect(seeker.liftedIds()).toContain('support-audit-10-getUser')
+    await waitFor(() => expect(seeker.more()).not.toEqual(['+2', '+1']), { timeout: 4000 })
+    expect(seeker.liftedIds().every((id) => id!.startsWith('support-audit-10'))).toBe(true)
 
     // Just past the scrub edge, it jumps on to the next records inside that end.
     await movePointer({ x: dots.x, y: dots.y + 60 })
     await movePointer(dots)
-    await waitFor(() => expect(genie.liftedIds()).toEqual(tenth))
-    await movePointer({ x: genie.center() + 60, y: dots.y })
+    await waitFor(() => expect(seeker.liftedIds()).toEqual(tenth))
+    await movePointer({ x: seeker.center() + 60, y: dots.y })
     await waitFor(() =>
-      expect(genie.liftedIds().every((id) => id!.startsWith('support-audit-11-'))).toBe(true),
+      expect(seeker.liftedIds().every((id) => id!.startsWith('support-audit-11-'))).toBe(true),
     )
-    await expect(genie.lifted()).toHaveLength(5)
+    await expect(seeker.lifted()).toHaveLength(5)
 
     // Over the strip itself the arc follows the pointer directly, over empty time too.
     const stripY = strip.getBoundingClientRect().top + 8
-    await movePointer({ x: middle(genie.dot('support-audit-20-getIssue')).x, y: stripY })
+    await movePointer({ x: middle(seeker.dot('support-audit-20-getIssue')).x, y: stripY })
     await waitFor(() =>
-      expect(genie.liftedIds().every((id) => id!.startsWith('support-audit-20'))).toBe(true),
+      expect(seeker.liftedIds().every((id) => id!.startsWith('support-audit-20'))).toBe(true),
     )
     await movePointer({ x: axis.left + 86, y: stripY })
-    await waitFor(() => expect(genie.lifted()).toHaveLength(0))
-    expect(genie.arc).toBeVisible()
-    expect(genie.more()).toEqual(['', ''])
+    await waitFor(() => expect(seeker.lifted()).toHaveLength(0))
+    expect(seeker.arc).toBeVisible()
+    expect(seeker.more()).toEqual(['', ''])
 
     // A hovered icon shows its card, and the others make a little room for it.
     await movePointer({ x: dots.x, y: dots.y + 60 })
     await movePointer(dots)
-    await waitFor(() => expect(genie.liftedIds()).toEqual(tenth))
+    await waitFor(() => expect(seeker.liftedIds()).toEqual(tenth))
     const top = await waitFor(() => {
-      expect(middle(genie.apex()!).y).toBeCloseTo(dots.y - 44, 0)
-      return genie.apex()!
+      expect(middle(seeker.apex()!).y).toBeCloseTo(dots.y - 44, 0)
+      return seeker.apex()!
     })
-    const beside = genie.lifted()[genie.lifted().indexOf(top) + 1]!
+    const beside = seeker.lifted()[seeker.lifted().indexOf(top) + 1]!
     const was = await waitFor(() => {
       const x = middle(beside).x
-      expect(x - genie.center()).toBeGreaterThan(30)
+      expect(x - seeker.center()).toBeGreaterThan(30)
       return x
     })
     await movePointer(middle(top))
-    const card = await within(genie.group).findByRole('tooltip')
+    const card = await within(seeker.group).findByRole('tooltip')
     // It names the record, and the Run it is in.
     const [call, parent] = top.getAttribute('aria-label')!.split(' · ')
     expect(card).toHaveTextContent(call!.split('.').at(-1)!)
     expect(card).toHaveTextContent(`in${parent}`)
     expect(card.getBoundingClientRect().bottom).toBeLessThanOrEqual(
-      genie.arc.getBoundingClientRect().top,
+      seeker.arc.getBoundingClientRect().top,
     )
     await waitFor(() => expect(middle(beside).x).toBeGreaterThan(was + 1))
 
     // Between two icons the pointer is over the controls, and the arc holds its records.
-    const between = { x: genie.center(), y: dots.y - 24 }
+    const between = { x: seeker.center(), y: dots.y - 24 }
     expect(between.y).toBeLessThan(controls.getBoundingClientRect().bottom)
-    expect(document.elementFromPoint(between.x, between.y)).toBe(genie.arc)
+    expect(document.elementFromPoint(between.x, between.y)).toBe(seeker.arc)
     await movePointer(between)
-    await waitFor(() => expect(within(genie.group).queryByRole('tooltip')).toBeNull())
-    expect(genie.liftedIds()).toEqual(tenth)
+    await waitFor(() => expect(within(seeker.group).queryByRole('tooltip')).toBeNull())
+    expect(seeker.liftedIds()).toEqual(tenth)
 
-    // Leaving the genie closes it.
+    // Leaving the seeker closes it.
     await movePointer({ x: dots.x, y: table.getBoundingClientRect().bottom - 20 })
-    await waitFor(() => expect(genie.lifted()).toHaveLength(0))
-    await waitFor(() => expect(genie.arc).not.toBeVisible())
+    await waitFor(() => expect(seeker.lifted()).toHaveLength(0))
+    await waitFor(() => expect(seeker.arc).not.toBeVisible())
 
     // A collapsed Run keeps its own dot and gives up its calls' dots.
-    const before = genie.dots().length
+    const before = seeker.dots().length
     const first = table.querySelector<HTMLElement>('[data-record-key$="/runs/support-audit-1"]')!
     await userEvent.click(within(first).getByRole('button', { name: 'Collapse record' }))
-    await waitFor(() => expect(genie.dots()).toHaveLength(before - 9))
-    expect(genie.dot('runs/support-audit-1')).not.toBeNull()
+    await waitFor(() => expect(seeker.dots()).toHaveLength(before - 9))
+    expect(seeker.dot('runs/support-audit-1')).not.toBeNull()
 
     // A click on an icon centres the view on its record, shows its row and opens it.
     for (let step = 0; step < 3; step++)
       await userEvent.click(canvas.getByRole('button', { name: 'Zoom in' }))
     const places = new Map(
-      genie.dots().map((dot) => [dot.getAttribute('data-genie-record')!, middle(dot).x]),
+      seeker.dots().map((dot) => [dot.getAttribute('data-seeker-record')!, middle(dot).x]),
     )
-    const far = genie.dot('support-audit-20-getIssue')
+    const far = seeker.dot('support-audit-20-getIssue')
     expect(table.querySelector('[data-record-key$="/support-audit-20-getIssue"]')).toBeNull()
     await movePointer({ x: middle(far).x, y: dots.y })
     const icon = await waitFor(() => {
-      const raised = genie.apex()!
+      const raised = seeker.apex()!
       expect(middle(raised).y).toBeCloseTo(dots.y - 44, 0)
       return raised
     })
-    const picked = icon.getAttribute('data-genie-record')!
+    const picked = icon.getAttribute('data-seeker-record')!
     await click(icon)
     await waitFor(() => expect(icon).toHaveAttribute('aria-current', 'true'))
-    expect(genie.lifted()).toHaveLength(0)
+    expect(seeker.lifted()).toHaveLength(0)
     await waitFor(() =>
       expect(table.querySelector(`[data-record-key="${picked}"]`)).toHaveAttribute(
         'aria-selected',
@@ -1246,24 +1246,24 @@ export const OverviewGeniePointerChecks: Story = {
 
 // Intent: the reported fault. Scrubbing to the next record lets one record off the arc and one
 // on, each change in its turn, however crowded the dots are.
-export const OverviewGenieCrowdChecks: Story = {
+export const OverviewSeekerCrowdChecks: Story = {
   args: { initialEntry: auditEntry },
   play: async ({ canvasElement }) => {
     if (!(await inTestBrowser())) return
     await resizeViewport(1440, 900)
-    const genie = await genieOf(canvasElement)
-    await waitFor(() => expect(genie.dot('support-audit-24-getTeam')).not.toBeNull())
-    const dots = middle(genie.dot('support-audit-10-getUser'))
+    const seeker = await seekerOf(canvasElement)
+    await waitFor(() => expect(seeker.dot('support-audit-24-getTeam')).not.toBeNull())
+    const dots = middle(seeker.dot('support-audit-10-getUser'))
     await movePointer(dots)
-    await waitFor(() => expect(genie.liftedIds()).toEqual(tenth))
-    const changes: { at: number; ids: ReturnType<typeof genie.liftedIds> }[] = [
+    await waitFor(() => expect(seeker.liftedIds()).toEqual(tenth))
+    const changes: { at: number; ids: ReturnType<typeof seeker.liftedIds> }[] = [
       { at: 0, ids: tenth },
     ]
     const watch = new MutationObserver(() => {
-      const ids = genie.liftedIds()
+      const ids = seeker.liftedIds()
       if (ids.join() !== changes.at(-1)!.ids.join()) changes.push({ at: performance.now(), ids })
     })
-    watch.observe(genie.group, { subtree: true, attributeFilter: ['data-genie-lifted'] })
+    watch.observe(seeker.group, { subtree: true, attributeFilter: ['data-seeker-lifted'] })
     // A busy page: up to the first change, each frame's work starts 80 ms after the frame's
     // own time, so that change is drawn late and the ones after it on time.
     const frames = window.requestAnimationFrame
@@ -1274,7 +1274,7 @@ export const OverviewGenieCrowdChecks: Story = {
         draw(time)
       })
     try {
-      await movePointer({ x: genie.center() - 52, y: dots.y })
+      await movePointer({ x: seeker.center() - 52, y: dots.y })
       await waitFor(() => expect(changes.length).toBeGreaterThan(3), { timeout: 4000 })
     } finally {
       window.requestAnimationFrame = frames
@@ -1291,25 +1291,25 @@ export const OverviewGenieCrowdChecks: Story = {
 }
 
 // Intent: the reported fault. The circle's translation and the icons stay together.
-export const OverviewGenieSyncChecks: Story = {
+export const OverviewSeekerSyncChecks: Story = {
   args: { initialEntry: auditEntry },
   play: async ({ canvasElement, userEvent }) => {
     if (!(await inTestBrowser())) return
     await resizeViewport(1440, 900)
     const canvas = within(canvasElement)
-    const genie = await genieOf(canvasElement)
-    await waitFor(() => expect(genie.dot('support-audit-24-getTeam')).not.toBeNull())
+    const seeker = await seekerOf(canvasElement)
+    await waitFor(() => expect(seeker.dot('support-audit-24-getTeam')).not.toBeNull())
     // With every Run closed, a window holds one record, at the top of its circle.
     await userEvent.click(canvas.getByRole('button', { name: 'Collapse all records' }))
-    await waitFor(() => expect(genie.dots()).toHaveLength(24))
+    await waitFor(() => expect(seeker.dots()).toHaveLength(24))
     const strip = canvas.getByRole('slider', { name: 'Visible time range' }).parentElement!
-    const rest = middle(genie.dot('runs/support-audit-10'))
+    const rest = middle(seeker.dot('runs/support-audit-10'))
     const y = strip.getBoundingClientRect().top + 8
     await movePointer({ x: rest.x - 6, y })
-    await waitFor(() => expect(middle(genie.lifted()[0]!).y).toBeCloseTo(rest.y - 44, 0))
-    await waitFor(() => expect(genie.center()).toBeCloseTo(rest.x - 6, 0))
+    await waitFor(() => expect(middle(seeker.lifted()[0]!).y).toBeCloseTo(rest.y - 44, 0))
+    await waitFor(() => expect(seeker.center()).toBeCloseTo(rest.x - 6, 0))
     // Read in the very change that redraws the circle, before anything could ease after it.
-    const path = genie.group.querySelector('[data-genie-path="arc"]')!
+    const path = seeker.group.querySelector('[data-seeker-path="arc"]')!
     const apart = new Promise<number[]>((resolve) => {
       const watch = new MutationObserver(() => {
         watch.disconnect()
@@ -1317,8 +1317,8 @@ export const OverviewGenieSyncChecks: Story = {
         const [, from, to] = /L ([\d.]+) [\d.]+ A [\d. ]+? 0 0 1 ([\d.]+)/.exec(
           path.getAttribute('d')!,
         )!
-        const circle = genie.group.getBoundingClientRect().left + (Number(from) + Number(to)) / 2
-        resolve([drawn.height, middle(genie.lifted()[0]!).x - circle, genie.center() - circle])
+        const circle = seeker.group.getBoundingClientRect().left + (Number(from) + Number(to)) / 2
+        resolve([drawn.height, middle(seeker.lifted()[0]!).x - circle, seeker.center() - circle])
       })
       watch.observe(path, { attributeFilter: ['d'] })
     })
@@ -1331,25 +1331,25 @@ export const OverviewGenieSyncChecks: Story = {
 }
 
 /** A click on the dots' line, where the apex's record rests, picks that record. */
-export const OverviewGenieLineChecks: Story = {
+export const OverviewSeekerLineChecks: Story = {
   args: { initialEntry: auditEntry },
   play: async ({ canvasElement, userEvent }) => {
     if (!(await inTestBrowser())) return
     await resizeViewport(1440, 900)
     const table = await within(canvasElement).findByRole('table', { name: 'Activity records' })
-    const genie = await genieOf(canvasElement)
-    await waitFor(() => expect(genie.dot('support-audit-24-getTeam')).not.toBeNull())
+    const seeker = await seekerOf(canvasElement)
+    await waitFor(() => expect(seeker.dot('support-audit-24-getTeam')).not.toBeNull())
     // With every Run closed, each has one dot, 30 px from the next.
     await userEvent.click(
       within(canvasElement).getByRole('button', { name: 'Collapse all records' }),
     )
-    await waitFor(() => expect(genie.dots()).toHaveLength(24))
-    const dot = genie.dot('runs/support-audit-10')
+    await waitFor(() => expect(seeker.dots()).toHaveLength(24))
+    const dot = seeker.dot('runs/support-audit-10')
     const rest = middle(dot)
     await movePointer(rest)
     await waitFor(() => expect(middle(dot).y).toBeCloseTo(rest.y - 44, 0))
-    expect(genie.liftedIds()).toEqual(['support-audit-10'])
-    expect(genie.more()).toEqual(['', ''])
+    expect(seeker.liftedIds()).toEqual(['support-audit-10'])
+    expect(seeker.more()).toEqual(['', ''])
     await clickAt(rest)
     await waitFor(() =>
       expect(table.querySelector('[data-record-key$="/runs/support-audit-10"]')).toHaveAttribute(
@@ -1361,11 +1361,11 @@ export const OverviewGenieLineChecks: Story = {
 }
 
 /** The settings of the reference, as controls. The app keeps the defaults. */
-export const OverviewGenieSettings: StoryObj<
-  ComponentProps<typeof ActivityFullPage> & GenieSettings
+export const OverviewSeekerSettings: StoryObj<
+  ComponentProps<typeof ActivityFullPage> & SeekerSettings
 > = {
   args: {
-    ...GENIE_DEFAULTS,
+    ...SEEKER_DEFAULTS,
     initialEntry: auditEntry,
     circle: 'invisible',
     baseline: true,
@@ -1379,50 +1379,50 @@ export const OverviewGenieSettings: StoryObj<
     },
   },
   render: ({ initialEntry, ...settings }) => (
-    <GenieSettingsContext value={settings}>
+    <SeekerSettingsContext value={settings}>
       <ActivityFullPage initialEntry={initialEntry} />
-    </GenieSettingsContext>
+    </SeekerSettingsContext>
   ),
   play: async ({ canvasElement }) => {
     if (!(await inTestBrowser())) return
     await resizeViewport(1440, 900)
-    const genie = await genieOf(canvasElement)
-    await waitFor(() => expect(genie.dot('support-audit-24-getTeam')).not.toBeNull())
-    const dots = middle(genie.dot('support-audit-10-getUser'))
-    const line = genie.group.querySelector('[data-genie-path="arc"]')!
-    const baseline = genie.group.querySelector('[data-genie-path="baseline"]')!
-    const scrub = genie.group.querySelector('[data-genie-scrub]')!
-    const axis = genie.group.getBoundingClientRect()
+    const seeker = await seekerOf(canvasElement)
+    await waitFor(() => expect(seeker.dot('support-audit-24-getTeam')).not.toBeNull())
+    const dots = middle(seeker.dot('support-audit-10-getUser'))
+    const line = seeker.group.querySelector('[data-seeker-path="arc"]')!
+    const baseline = seeker.group.querySelector('[data-seeker-path="baseline"]')!
+    const scrub = seeker.group.querySelector('[data-seeker-scrub]')!
+    const axis = seeker.group.getBoundingClientRect()
     await movePointer(dots)
-    await waitFor(() => expect(genie.lifted()).toHaveLength(5))
+    await waitFor(() => expect(seeker.lifted()).toHaveLength(5))
     // The icons lift with no circle, over the line that opens under them and the scrub strip.
     expect(line).not.toBeVisible()
     expect(baseline.getAttribute('d')!.match(/M/g)).toHaveLength(2)
     expect(scrub).toBeVisible()
     // Over empty time there is nothing to show.
     await movePointer({ x: axis.left + 86, y: dots.y + 20 })
-    await waitFor(() => expect(genie.lifted()).toHaveLength(0))
-    await waitFor(() => expect(genie.arc).not.toBeVisible())
+    await waitFor(() => expect(seeker.lifted()).toHaveLength(0))
+    await waitFor(() => expect(seeker.arc).not.toBeVisible())
   },
 }
 
-export const OverviewGenieKeyboardChecks: Story = {
+export const OverviewSeekerKeyboardChecks: Story = {
   args: { initialEntry: auditEntry },
   play: async ({ canvasElement }) => {
     if (!(await inTestBrowser())) return
     await resizeViewport(1440, 900)
-    const genie = await genieOf(canvasElement)
-    await waitFor(() => expect(genie.dot('support-audit-1-getTeam')).not.toBeNull())
-    const dots = () => genie.dots()
+    const seeker = await seekerOf(canvasElement)
+    await waitFor(() => expect(seeker.dot('support-audit-1-getTeam')).not.toBeNull())
+    const dots = () => seeker.dots()
     const stops = () => dots().filter((dot) => dot.tabIndex === 0)
     expect(stops()).toEqual([dots()[0]])
     // Focus as Tab would bring it, so the browser shows it as keyboard focus.
     dots()[0]!.focus({ focusVisible: true } as FocusOptions)
     await press('{ArrowRight}')
     await expect(dots()[1]).toHaveFocus()
-    const card = await within(genie.group).findByRole('tooltip')
-    await waitFor(() => expect(dots()[1]).toHaveAttribute('data-genie-lifted'))
-    expect(genie.lifted()).toHaveLength(5)
+    const card = await within(seeker.group).findByRole('tooltip')
+    await waitFor(() => expect(dots()[1]).toHaveAttribute('data-seeker-lifted'))
+    expect(seeker.lifted()).toHaveLength(5)
     expect(dots()[1]).toHaveAttribute('aria-describedby', card.id)
     expect(stops()).toEqual([dots()[1]])
     await press('{End}')
@@ -1432,11 +1432,11 @@ export const OverviewGenieKeyboardChecks: Story = {
     await press('{Home}')
     await expect(dots()[0]).toHaveFocus()
     await press('{ArrowRight}')
-    await within(genie.group).findByRole('tooltip')
+    await within(seeker.group).findByRole('tooltip')
     await press('{Escape}')
-    await waitFor(() => expect(within(genie.group).queryByRole('tooltip')).toBeNull())
+    await waitFor(() => expect(within(seeker.group).queryByRole('tooltip')).toBeNull())
     await expect(dots()[1]).toHaveFocus()
-    const picked = dots()[1]!.getAttribute('data-genie-record')!
+    const picked = dots()[1]!.getAttribute('data-seeker-record')!
     await press('{Enter}')
     const table = await within(canvasElement).findByRole('table', { name: 'Activity records' })
     await waitFor(() =>
@@ -1449,20 +1449,20 @@ export const OverviewGenieKeyboardChecks: Story = {
 }
 
 /** Work in progress lays the dots out again as time passes. The open arc stays with them. */
-export const OverviewGenieLiveChecks: Story = {
+export const OverviewSeekerLiveChecks: Story = {
   args: {
     initialEntry: `/workspaces/finance/activity?tree=1&record=${encodeURIComponent(ongoing.name)}&expand=${encodeURIComponent(ongoing.name)}`,
   },
   play: async ({ canvasElement }) => {
     if (!(await inTestBrowser())) return
     await resizeViewport(1440, 900)
-    const genie = await genieOf(canvasElement)
-    await waitFor(() => expect(genie.dot('runs/research-4')).not.toBeNull())
-    const run = genie.dot('runs/research-4')
+    const seeker = await seekerOf(canvasElement)
+    await waitFor(() => expect(seeker.dot('runs/research-4')).not.toBeNull())
+    const run = seeker.dot('runs/research-4')
     // Where the dot rests on the strip, which lifting it does not move.
     const rest = run.offsetLeft
     await movePointer(middle(run))
-    await waitFor(() => expect(run).toHaveAttribute('data-genie-lifted'))
+    await waitFor(() => expect(run).toHaveAttribute('data-seeker-lifted'))
     // So much time passes at once that the next tick of the clock moves the dot 40 px left,
     // past the 16 px that a window left in place would reach. A Storybook spy reads the time
     // itself, so the clock is replaced by hand.
@@ -1473,7 +1473,7 @@ export const OverviewGenieLiveChecks: Story = {
       await waitFor(
         () => {
           expect(rest - run.offsetLeft).toBeGreaterThan(30)
-          expect(run).toHaveAttribute('data-genie-lifted')
+          expect(run).toHaveAttribute('data-seeker-lifted')
         },
         { timeout: 3000 },
       )

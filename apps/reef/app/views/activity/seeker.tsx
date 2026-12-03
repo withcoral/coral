@@ -29,7 +29,7 @@ import {
   capture,
   easeOutTime,
   END_ANGLE,
-  GENIE_DEFAULTS,
+  SEEKER_DEFAULTS,
   inSnapStrip,
   makeRoom,
   pointAt,
@@ -41,14 +41,14 @@ import {
   windowAt,
   zoneOf,
   type ArcPoint,
-  type GenieArc,
-  type GeniePointer,
-  type GenieSettings,
-} from './genie-arc'
-import * as styles from './genie-minimap.css'
+  type SeekerArc,
+  type SeekerPointer,
+  type SeekerSettings,
+} from './seeker-arc'
+import * as styles from './seeker.css'
 
-/** The knobs of the genie. Stories change them; the app keeps the defaults. */
-export const GenieSettingsContext = createContext(GENIE_DEFAULTS)
+/** The knobs of the seeker. Stories change them; the app keeps the defaults. */
+export const SeekerSettingsContext = createContext(SEEKER_DEFAULTS)
 
 /** How long an icon travels between its dot and the arc. */
 const TRAVEL_MS = 160
@@ -109,7 +109,7 @@ const MarkerButton = memo(function MarkerButton({
       size="22"
       className={styles.marker}
       style={{ [property(styles.x)]: x } as CSSProperties}
-      data-genie-record={name}
+      data-seeker-record={name}
       ariaLabel={label}
       aria-current={current || undefined}
       aria-describedby={describedBy}
@@ -162,22 +162,22 @@ const MarkerButton = memo(function MarkerButton({
   )
 })
 
-/** What the pointer and the keyboard hold of the genie. */
+/** What the pointer and the keyboard hold of the seeker. */
 interface Held {
   pointer: { clientX: number; clientY: number } | null
   /** The record under keyboard focus. */
   focus: string | null
-  arc: GenieArc | null
+  arc: SeekerArc | null
   /** The record at the top of the arc, and where the window is from its dot. */
   anchor: { name: string; dx: number } | null
 }
 
 /** The lifted icon under a pointer on the arc, as its place in the arc, or -1. */
 function hoveredSlot(
-  pointer: GeniePointer,
-  arc: GenieArc,
+  pointer: SeekerPointer,
+  arc: SeekerArc,
   angles: readonly number[],
-  settings: GenieSettings,
+  settings: SeekerSettings,
 ) {
   const hit = Math.max(13, settings.iconSize / 2 + 4)
   const half = settings.iconSize / 2
@@ -207,22 +207,22 @@ function hoveredSlot(
 }
 
 /** Writes the open arc on the page without a render, which a thousand dots make too slow. */
-function genieView(node: HTMLElement, settings: GenieSettings) {
+function seekerView(node: HTMLElement, settings: SeekerSettings) {
   const buttons = [...node.querySelectorAll('button')]
   const part = <E extends Element>(selector: string) => node.querySelector<E>(selector)
-  const backdrop = part<HTMLElement>('[data-genie-arc]')!
-  const guide = part<SVGPathElement>('[data-genie-path="arc"]')!
-  const rim = part<SVGPathElement>('[data-genie-path="rim"]')!
-  const baseline = part<SVGPathElement>('[data-genie-path="baseline"]')
-  const gapLine = part<SVGPathElement>('[data-genie-path="gap"]')
-  const scrub = part<HTMLElement>('[data-genie-scrub]')
-  const more = [...node.querySelectorAll<HTMLElement>('[data-genie-more]')]
+  const backdrop = part<HTMLElement>('[data-seeker-arc]')!
+  const guide = part<SVGPathElement>('[data-seeker-path="arc"]')!
+  const rim = part<SVGPathElement>('[data-seeker-path="rim"]')!
+  const baseline = part<SVGPathElement>('[data-seeker-path="baseline"]')
+  const gapLine = part<SVGPathElement>('[data-seeker-path="gap"]')
+  const scrub = part<HTMLElement>('[data-seeker-scrub]')
+  const more = [...node.querySelectorAll<HTMLElement>('[data-seeker-more]')]
   const raised = new Set<HTMLButtonElement>()
   // Where the timeline line opens, which it keeps while the arc fades out.
   let gap: { left: number; right: number } | null = null
   const lower = (button: HTMLButtonElement) => {
     for (const name of liftedProperties) button.style.removeProperty(name)
-    delete button.dataset.genieLifted
+    delete button.dataset.seekerLifted
     raised.delete(button)
   }
   /** The arc from one end to the other, in the coordinates of the guide, whose foot is the line. */
@@ -240,7 +240,7 @@ function genieView(node: HTMLElement, settings: GenieSettings) {
   return {
     clear: () => raised.forEach(lower),
     draw(
-      arc: GenieArc | null,
+      arc: SeekerArc | null,
       angles: readonly number[],
       hovered: number,
       places: readonly number[],
@@ -271,12 +271,12 @@ function genieView(node: HTMLElement, settings: GenieSettings) {
           layerProperty,
           String(slot === hovered ? 200 : 100 - Math.abs(slot - apexSlot)),
         )
-        button.dataset.genieLifted = 'true'
+        button.dataset.seekerLifted = 'true'
         raised.add(button)
       })
 
       const visible = Boolean(arc && (arc.captured.length || !settings.dismissWhenEmpty))
-      node.toggleAttribute('data-genie-open', visible)
+      node.toggleAttribute('data-seeker-open', visible)
       if (visible) {
         gap = arc!.captured.length
           ? {
@@ -311,7 +311,7 @@ function genieView(node: HTMLElement, settings: GenieSettings) {
         }
       }
       for (const badge of more) {
-        const side = badge.dataset.genieMore as 'left' | 'right'
+        const side = badge.dataset.seekerMore as 'left' | 'right'
         const count = arc?.hidden[side] ?? 0
         badge.hidden = !count
         if (!count) continue
@@ -327,9 +327,9 @@ function genieView(node: HTMLElement, settings: GenieSettings) {
 /**
  * A dot for each record the timeline shows, above the overview strip it wraps. Pointing at
  * the strip or at the dots lifts the records nearest the pointer onto a semicircle, over
- * what is above the genie.
+ * what is above the seeker.
  */
-export function GenieMinimap({
+export function Seeker({
   rows,
   records,
   scale,
@@ -347,9 +347,9 @@ export function GenieMinimap({
   /** The overview strip. */
   children: ReactNode
 }) {
-  const settings = useContext(GenieSettingsContext)
+  const settings = useContext(SeekerSettingsContext)
   const providers = useContext(ProviderMarksContext)
-  const genie = useRef<HTMLDivElement>(null)
+  const seeker = useRef<HTMLDivElement>(null)
   const overlay = useRef<HTMLDivElement>(null)
   const strip = useRef<HTMLDivElement>(null)
   const [focused, setFocused] = useState<string>()
@@ -414,11 +414,11 @@ export function GenieMinimap({
   )
 
   useLayoutEffect(() => {
-    const root = genie.current
+    const root = seeker.current
     const node = overlay.current
     const below = strip.current
     if (!root || !node || !below) return
-    const view = genieView(node, settings)
+    const view = seekerView(node, settings)
     const names = markers.map(({ record }) => record.row.name)
     const state = held.current
     let frame = 0
@@ -433,7 +433,7 @@ export function GenieMinimap({
       cancelAnimationFrame(frame)
       frame = requestAnimationFrame(update)
     }
-    const pointerIn = (box: DOMRect): GeniePointer | null => {
+    const pointerIn = (box: DOMRect): SeekerPointer | null => {
       if (!state.pointer) return null
       const { clientX, clientY } = state.pointer
       const map = below.getBoundingClientRect()
@@ -574,7 +574,7 @@ export function GenieMinimap({
   const reach = backdropRadius(settings.radiusX, settings.iconSize)
   const height = backdropRadius(settings.radiusY, settings.iconSize)
   return (
-    <div ref={genie} className={styles.genie}>
+    <div ref={seeker} className={styles.seeker}>
       <div
         ref={overlay}
         className={styles.overlay}
@@ -591,24 +591,26 @@ export function GenieMinimap({
             [property(styles.growDuration)]: `${TRAVEL_MS - delay}ms`,
           } as CSSProperties
         }
-        data-genie-circle={settings.circle}
+        data-seeker-circle={settings.circle}
         role="group"
         aria-label="Records on the overview"
       >
-        <span className={styles.backdrop} data-genie-arc="" aria-hidden />
+        <span className={styles.backdrop} data-seeker-arc="" aria-hidden />
         {settings.baseline && (
           <svg className={styles.baseline} aria-hidden>
-            <path data-genie-path="baseline" />
-            <path className={styles.baselineGap} data-genie-path="gap" />
+            <path data-seeker-path="baseline" />
+            <path className={styles.baselineGap} data-seeker-path="gap" />
           </svg>
         )}
         <svg className={styles.guide} aria-hidden>
-          <path data-genie-path="arc" />
-          <path className={styles.innerRim} data-genie-path="rim" />
+          <path data-seeker-path="arc" />
+          <path className={styles.innerRim} data-seeker-path="rim" />
         </svg>
-        {settings.scrubOverlay && <span className={styles.scrubLayer} data-genie-scrub="" hidden />}
+        {settings.scrubOverlay && (
+          <span className={styles.scrubLayer} data-seeker-scrub="" hidden />
+        )}
         {(['left', 'right'] as const).map((side) => (
-          <span key={side} className={styles.more} data-genie-more={side} role="img" hidden />
+          <span key={side} className={styles.more} data-seeker-more={side} role="img" hidden />
         ))}
         {markers.map((marker, index) => {
           const name = marker.record.row.name

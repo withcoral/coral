@@ -3,7 +3,7 @@ import { popup } from '@/wax/components/tooltip/tooltip.css'
 import { darkTheme } from '@/wax/theme/theme-dark.css'
 import { lightTheme } from '@/wax/theme/theme-light.css'
 import { theme } from '@/wax/theme/theme.css'
-import { SCRUB_BELOW } from './genie-arc'
+import { SCRUB_BELOW } from './seeker-arc'
 
 /** The room over the dots' middle line that the dots' row takes in the layout. */
 export const SCRUB_ABOVE = 14
@@ -42,7 +42,7 @@ const named = (variable: string) => variable.slice(4, -1)
 const arcX = `calc(${travel} * (${fallbackVar(offset, '0px')} + ${radiusX} * sin(${angle} * 1rad)))`
 const arcY = `calc(-1 * ${travel} * ${radiusY} * cos(${angle} * 1rad))`
 
-export const genie = style({ minWidth: 0 })
+export const seeker = style({ minWidth: 0 })
 
 export const overlay = style({
   position: 'relative',
@@ -55,8 +55,8 @@ export const overlay = style({
   '@media': { '(hover: none)': { display: 'none' } },
 })
 
-const open = `${overlay}[data-genie-open]`
-const circle = (name: string) => `${overlay}[data-genie-circle="${name}"]`
+const open = `${overlay}[data-seeker-open]`
+const circle = (name: string) => `${overlay}[data-seeker-circle="${name}"]`
 
 // The arc, its connectors and its background rise and fade together.
 const rises = style({
@@ -67,7 +67,7 @@ const rises = style({
 
 /**
  * The half ellipse behind the arc, blurred over the controls. It takes the pointer while the
- * arc is open, so a pointer that travels between icons over the controls stays in the genie.
+ * arc is open, so a pointer that travels between icons over the controls stays in the seeker.
  */
 export const backdrop = style([
   rises,
@@ -248,7 +248,7 @@ globalStyle(`${overlay} ${marker}`, {
 globalStyle(`${overlay} ${glyph}`, {
   '@media': { [motion]: { transition: `transform ${growDuration} ease-in` } },
 })
-globalStyle(`${overlay} ${marker}[data-genie-lifted]`, {
+globalStyle(`${overlay} ${marker}[data-seeker-lifted]`, {
   '@media': {
     [motion]: {
       transition: [
@@ -259,7 +259,7 @@ globalStyle(`${overlay} ${marker}[data-genie-lifted]`, {
     },
   },
 })
-globalStyle(`${overlay} ${marker}[data-genie-lifted] ${glyph}`, {
+globalStyle(`${overlay} ${marker}[data-seeker-lifted] ${glyph}`, {
   '@media': { [motion]: { transition: `transform ${growDuration} ease-out ${growDelay}` } },
 })
 
