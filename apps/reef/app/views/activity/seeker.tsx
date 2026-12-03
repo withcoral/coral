@@ -564,20 +564,26 @@ export function Seeker({
       // A pick opens the detail panel, which can resize the strip under the arc.
       close()
     }
-    // A new layout moves the dots: the open window goes with the record at its top.
-    const apex = state.anchor ? names.indexOf(state.anchor.name) : -1
-    if (state.arc && state.anchor && apex >= 0) {
-      const { width } = node.getBoundingClientRect()
-      const place = windowPlaces(width)[apex]! + state.anchor.dx
-      state.arc = { ...state.arc, place, center: arcCenter(place, width, settings) }
+    // A new layout or width moves the dots: the open window goes with the record at its top.
+    const follow = () => {
+      const apex = state.anchor ? names.indexOf(state.anchor.name) : -1
+      if (state.arc && state.anchor && apex >= 0) {
+        const { width } = node.getBoundingClientRect()
+        const place = windowPlaces(width)[apex]! + state.anchor.dx
+        state.arc = { ...state.arc, place, center: arcCenter(place, width, settings) }
+      }
+      update()
     }
+    const resized = new ResizeObserver(follow)
+    resized.observe(node)
     redraw.current = () => update()
-    update()
+    follow()
     root.addEventListener('pointermove', move)
     root.addEventListener('pointerleave', close)
     root.addEventListener('click', press)
     return () => {
       cancelAnimationFrame(frame)
+      resized.disconnect()
       redraw.current = () => {}
       view.clear()
       root.removeEventListener('pointermove', move)

@@ -969,7 +969,7 @@ export function Waterfall({
           rows={rows}
           records={recordsByName}
           scale={scale}
-          selected={selected}
+          selected={holder ?? selected}
           onPick={pickRecord}
         >
           <MinimapStrip

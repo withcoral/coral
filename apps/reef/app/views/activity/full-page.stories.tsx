@@ -1510,3 +1510,47 @@ export const OverviewSeekerDismissChecks: Story = {
     }
   },
 }
+
+// Intent: the requested reference marks the selected record on the line. A selected Event has
+// no dot of its own, so the dot of the record whose row holds its selection is marked.
+const auditEvent = children[children[audit.name]![0]!.name]!.find((row) => row.kind === 'output')!
+export const OverviewSeekerEventChecks: Story = {
+  args: {
+    initialEntry: `/workspaces/finance/activity?tree=1&record=${encodeURIComponent(auditEvent.name)}&expand=${encodeURIComponent(audit.name)}&expand=${encodeURIComponent(children[audit.name]![0]!.name)}`,
+  },
+  play: async ({ canvasElement }) => {
+    if (!(await inTestBrowser())) return
+    await resizeViewport(1440, 900)
+    const seeker = await seekerOf(canvasElement)
+    const table = await within(canvasElement).findByRole('table', { name: 'Activity records' })
+    // The Event came while this call ran: the call's row holds the selection.
+    const holder = 'invocations/support-audit-1-collect-listIssues'
+    await waitFor(() =>
+      expect(table.querySelector(`[data-record-key$="${holder}"]`)).toHaveAttribute(
+        'aria-selected',
+        'true',
+      ),
+    )
+    await waitFor(() => expect(seeker.dot(holder)).toHaveAttribute('aria-current', 'true'))
+  },
+}
+
+// Intent: the requested circle stays with its record, when the page changes width too.
+export const OverviewSeekerResizeChecks: Story = {
+  args: { initialEntry: auditEntry },
+  play: async ({ canvasElement }) => {
+    if (!(await inTestBrowser())) return
+    await resizeViewport(1440, 900)
+    const seeker = await seekerOf(canvasElement)
+    await waitFor(() => expect(seeker.dot('support-audit-24-getTeam')).not.toBeNull())
+    const dot = seeker.dot('runs/support-audit-10')
+    // Where the dot rests on the line, which lifting it does not move, against the circle.
+    const off = () => seeker.center() - seeker.group.getBoundingClientRect().left - dot.offsetLeft
+    dot.focus({ focusVisible: true } as FocusOptions)
+    await waitFor(() => expect(Math.abs(off())).toBeLessThan(1.5))
+    const rest = dot.offsetLeft
+    await resizeViewport(1200, 900)
+    await waitFor(() => expect(rest - dot.offsetLeft).toBeGreaterThan(20))
+    await waitFor(() => expect(Math.abs(off())).toBeLessThan(1.5))
+  },
+}
