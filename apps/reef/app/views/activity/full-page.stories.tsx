@@ -745,7 +745,7 @@ async function openAudit(canvasElement: HTMLElement) {
   return { canvas, tasks, table, row, current, ticks, field, button, dialog }
 }
 
-/** Find in task marks its matches, counts them and steps through them, as in the plan. */
+/** The request: search in a task marks its matches and gives a way to step through them. */
 export const FindInTaskChecks: Story = {
   ...Representative,
   play: async ({ canvasElement, userEvent }) => {
@@ -793,13 +793,13 @@ export const FindInTaskChecks: Story = {
     // A zoomed time axis moves to a match outside it and keeps its zoom.
     await userEvent.click(field)
     for (let step = 0; step < 3; step++) await userEvent.click(button('Zoom in'))
-    const window = canvas.getByRole('slider', { name: 'Visible time range' })
-    const before = window.getBoundingClientRect()
+    const shown = canvas.getByRole('slider', { name: 'Visible time range' })
+    const before = shown.getBoundingClientRect()
     await userEvent.click(field)
     await press('{Shift>}{Enter}{Enter}{Enter}{/Shift}')
     await current('support-audit-23-listComments')
     await waitFor(() => {
-      const after = window.getBoundingClientRect()
+      const after = shown.getBoundingClientRect()
       expect(after.left).toBeGreaterThan(before.right)
       expect(Math.abs(after.width - before.width)).toBeLessThan(1)
     })

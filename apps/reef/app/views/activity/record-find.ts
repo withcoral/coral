@@ -21,7 +21,10 @@ export function foundLabel(
   const names = owner
     ? [
         owner.relativePath,
-        `${owner.provider.callRoot.split('.').at(-1)}.${owner.relativePath}`,
+        // Before a tool, the Built-in Provider's own root makes the full path.
+        ...(owner.provider.callRoot.includes('.')
+          ? [`${owner.provider.callRoot.split('.').at(-1)}.${owner.relativePath}`]
+          : []),
         `${owner.provider.displayName} · ${owner.relativePath}`,
         // Every provider call's path starts with "coral.", so "c" would match them all.
         ...(query.text.toLowerCase().includes('coral.') ? [name] : []),
@@ -45,7 +48,7 @@ export function findRecords(
   )
 }
 
-/** Where the record or mark named `at` sits in `rows`, or -1. */
+/** A mark has no row of its own: it sits where the record that holds it does. */
 const place = (rows: readonly WaterfallRow[], at: string | undefined) =>
   at === undefined
     ? -1
@@ -74,10 +77,12 @@ export function stepMatch(
 ) {
   const from = place(rows, at)
   if (from < 0) return by > 0 ? matches[0] : matches.at(-1)
+  // The keys visit a record before its marks, so one step back from a mark reaches it.
+  const onMark = rows[from]?.kind === 'record' && rows[from].row.name !== at
   const next =
     by > 0
       ? matches.find((match) => rows.indexOf(match) > from)
-      : matches.findLast((match) => rows.indexOf(match) < from)
+      : matches.findLast((match) => rows.indexOf(match) < (onMark ? from + 1 : from))
   return next ?? (by > 0 ? matches[0] : matches.at(-1))
 }
 

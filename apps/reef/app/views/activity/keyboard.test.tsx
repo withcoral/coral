@@ -505,6 +505,26 @@ it('a step or Escape with an unsent comment asks first', async () => {
   expect(record()).toBe(search.name)
 })
 
+// Catches: stepping to a match in Find opening its group behind the discard question.
+it('a step in Find with an unsent comment asks before the table changes', async () => {
+  const { user, table, record } = await renderActivity(withRunCall(opened(reminder.name)))
+  const call = () => table.querySelector(`[data-record-key="${sent.name}"]`)
+  await user.type(screen.getByRole('searchbox', { name: 'Find in task' }), 'mail')
+  await user.click(collapseAll())
+  expect(call()).toBeNull()
+  await user.type(within(rail()!).getByRole('textbox', { name: 'Comment (optional)' }), 'Check it')
+  const step = () => user.click(screen.getByRole('button', { name: 'Next match' }))
+  await step()
+  await user.click(within(await confirmation()).getByRole('button', { name: 'Keep editing' }))
+  expect(call()).toBeNull()
+  expect(record()).toBe(reminder.name)
+
+  await step()
+  await user.click(within(await confirmation()).getByRole('button', { name: 'Discard comment' }))
+  await waitFor(() => expect(record()).toBe(sent.name))
+  expect(call()).not.toBeNull()
+})
+
 it('Discard after Escape closes the rail onto the record it showed', async () => {
   const { user, table, record, cursor } = await renderActivity(opened(reminder.name))
   await user.type(within(rail()!).getByRole('textbox', { name: 'Comment (optional)' }), 'Check it')

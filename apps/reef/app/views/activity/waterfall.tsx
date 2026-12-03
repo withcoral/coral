@@ -537,9 +537,10 @@ export interface WaterfallProps {
   foldAll: (collapse: boolean) => void
   /**
    * Takes you to a record Find matched: opens the records around it and moves the cursor
-   * there. With `follow`, open details move to it too.
+   * there. With `follow`, open details move to it too. Answers false when the review asks
+   * about an unsent comment first.
    */
-  goTo: (record: WaterfallRecord, follow: boolean) => void
+  goTo: (record: WaterfallRecord, follow: boolean) => boolean
   /** A group is collapsed, so Expand all has work. */
   canExpand: boolean
   /** A group in view is open, so Collapse all has work. */
@@ -726,9 +727,7 @@ export function Waterfall({
   // A match to bring into view, once the records around it have opened.
   const [jump, setJump] = useState<{ name: string } | null>(null)
   const goToMatch = (match: WaterfallRecord | undefined, follow: boolean) => {
-    if (!match) return
-    goTo(match, follow)
-    setJump({ name: match.row.name })
+    if (match && goTo(match, follow)) setJump({ name: match.row.name })
   }
   const showJump = useEffectEvent((name: string) => {
     const time = selectedTime(timing.rows, name, to)
@@ -1040,7 +1039,7 @@ export function Waterfall({
               setFindText(text)
               const next = filterQuery(text)
               const found = findRecords(timing.rows, next, providers)
-              // Typing never changes what is open.
+              // Typing leaves open details on their record.
               goToMatch(matchFrom(timing.rows, found, cursor), false)
             }}
             status={query.text ? findStatus(matches.length, currentAt, progress.complete) : ''}

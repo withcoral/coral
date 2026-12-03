@@ -120,9 +120,10 @@ interface RowActions {
   moveTo: (target: StopPosition) => void
   /**
    * Takes you to a record Find matched: opens the records around it, and moves there. Without
-   * `follow`, open details stay on their record.
+   * `follow`, open details stay on their record. Answers false when it only asked the review
+   * about an unsent comment.
    */
-  goTo: (record: WaterfallRecord, follow: boolean) => void
+  goTo: (record: WaterfallRecord, follow: boolean) => boolean
 }
 /** The rail token a navigation's state carries, if any. */
 const railToken = (state: unknown) =>
@@ -782,9 +783,16 @@ export function Activity({
     moveTo,
     goTo: ({ row, parents }, follow) => {
       const current = latest.current
+      const target = { name: row.name, parents }
+      // With an unsent comment the review asks first, and the records stay as they are.
+      if (follow && current.open && current.unsent) {
+        moveTo(target)
+        return false
+      }
       const names = new Set([...current.collapsed].filter((name) => !parents.includes(name)))
       if (names.size !== current.collapsed.size) setFolded((value) => ({ ...value, names }))
-      if (follow || !current.open) moveTo({ name: row.name, parents })
+      if (follow || !current.open) moveTo(target)
+      return true
     },
   }))
   useEffect(() => {

@@ -1,5 +1,5 @@
-// Find in task: what it matches and where a step lands, as the accepted plan for search
-// within an open task states them.
+// Find in task, the request to search inside an open task, mark the matches and step
+// through them: what typed text matches and where a step lands.
 
 import { describe, expect, it } from 'vitest'
 import { filterQuery } from '@/wax/utils/filter-query'
@@ -7,7 +7,10 @@ import { findRecords, findStatus, foundLabel, matchFrom, stepMatch } from './rec
 import { waterfall } from './trace'
 import { traceCall, traceEvent, traceRun, traceStore, traceTask, traceTool } from './trace-fixtures'
 
-const providers = [{ callRoot: 'coral.providers.linear', displayName: 'Linear Cloud' }]
+const providers = [
+  { callRoot: 'coral.providers.linear', displayName: 'Linear Cloud' },
+  { callRoot: 'coral', displayName: 'Workspace' },
+]
 
 const task = traceTask()
 const run = traceRun('a', 1_000, 9_000, { intent: 'Check the onboarding list' })
@@ -26,6 +29,12 @@ describe('what a record is found by', () => {
     ['the full path once the text says coral.', call, 'coral.prov', call.callPath],
     ['not the full path before that', call, 'coral', null],
     ['not the start every provider path shares', call, 'providers', null],
+    [
+      'not a built-in call by its path before that',
+      { ...call, callPath: 'coral.search' },
+      'l.sea',
+      null,
+    ],
     ['not its ID', call, 'inv-7', null],
     ['a run intent', run, 'onboarding', 'Check the onboarding list'],
     ['the label a run shows', submitted, 'interviews', 'Summarize interviews'],
@@ -46,10 +55,11 @@ const first = traceRun('first', 100, 900, { intent: 'alpha sweep' })
 const quiet = traceRun('quiet', 1_000, 2_000, { intent: 'beta' })
 const last = traceRun('last', 3_000, 4_000, { intent: 'alpha report' })
 const log = traceEvent(quiet, 2, 1_500)
+const holder = traceCall(quiet, 'q', [1_100, 1_100, 1_200])
 const { rows } = waterfall(
   traceStore(task, {
     [task.name]: [first, quiet, last],
-    [quiet.name]: [traceCall(quiet, 'q', [1_100, 1_100, 1_200]), log],
+    [quiet.name]: [holder, log],
   }),
   new Set<string>(),
   0,
@@ -80,16 +90,18 @@ describe('the matches of a task', () => {
     expect(stepMatch(rows, found('alpha'), at, by)?.row.name).toBe(to)
   })
 
-  it.each([
-    ['the match you are on', last.name, last.name],
-    ['the next one below you', quiet.name, last.name],
-    ['the first when you are nowhere', undefined, first.name],
-  ])('goes, as you type, to %s', (_, at, to) => {
-    expect(matchFrom(rows, found('alpha'), at)?.row.name).toBe(to)
+  it('steps back from a mark to the matching record that holds it', () => {
+    // The call holds the mark, and it is not the first match.
+    expect(stepMatch(rows, found('l'), log.name, -1)?.row.name).toBe(holder.name)
   })
 
-  it('goes, as you type, back to the first when none is below you', () => {
-    expect(matchFrom(rows, found('sweep'), last.name)?.row.name).toBe(first.name)
+  it.each([
+    ['the match you are on', 'alpha', last.name, last.name],
+    ['the next one below you', 'alpha', quiet.name, last.name],
+    ['the first when you are nowhere', 'alpha', undefined, first.name],
+    ['the first when none is below you', 'sweep', last.name, first.name],
+  ])('goes, as you type, to %s', (_, text, at, to) => {
+    expect(matchFrom(rows, found(text), at)?.row.name).toBe(to)
   })
 })
 
