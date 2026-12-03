@@ -16,5 +16,14 @@
 -- step before, the drop would wait for a change that holds its Workspace
 -- row, while that change waits for the Agent row that the fill holds.
 --
+-- lock_timeout bounds the drop's wait to five seconds. Then this step fails
+-- and the queue behind it clears: the Coral that ran it does not start, and
+-- its next start applies this step alone, since the step before is committed.
+--
+-- The migration lint bans a dropped table, for the clients that still use
+-- it. The line below names the step after which no Coral does.
+-- squawk-ignore-file ban-drop-table
 -- rolling-upgrade: unused since step 0090, in v1.12.0. Coral stopped reading and writing workspace_resource_metadata.
+SET LOCAL lock_timeout = '5s';
+
 DROP TABLE workspace_resource_metadata;

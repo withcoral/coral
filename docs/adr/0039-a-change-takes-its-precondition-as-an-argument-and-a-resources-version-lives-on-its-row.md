@@ -53,7 +53,9 @@ same request, and the second is refused.
   on what a change is checked against: each reads only what the one before it writes.
 - The drop is a required stop. On Postgres, Coral applies it only to a database that a Coral from 1.12.0 or later
   has started on, and it tells the operator to start 1.12.0 first. Afterwards no Coral from before 1.12.0 starts on
-  the database, on Postgres or SQLite.
+  the database, on Postgres or SQLite. That proves that a Coral from 1.12.0 started, not that every older one has
+  stopped: the database keeps no record of the Coral Instances that serve it. An instance from before 1.12.0 that
+  still serves when the table goes fails every change it makes, so the operator stops those first.
 - On `main` the steps merged one at a time, and each finished its rollout before the next merged. Nothing in the code
   enforces that order. A deployment that tracks `main` and skips a build has the window below.
 
