@@ -511,7 +511,7 @@ impl Engine {
         // loop and the Run stream server hold it, so it links people to Reef
         // and saves Private Tools for all of them.
         let runs = coral_run::RunModule::with_compiler_client(
-            coral_run::OutboundSettings::new(policy)
+            coral_run::RunOutbound::new(policy)
                 .with_attribution_headers(outbound_attribution_headers),
             database.clone(),
             workspaces.clone(),

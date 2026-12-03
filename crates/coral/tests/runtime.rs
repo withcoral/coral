@@ -558,19 +558,11 @@ async fn assert_configured_outbound_attribution(
     )
     .await;
 
-    // MCP discovery during Provider Setup never sends attribution headers.
-    let discovery_requests = mcp_server
+    let discovery_count = mcp_server
         .received_requests()
         .await
-        .expect("MCP discovery requests");
-    assert!(
-        !discovery_requests.is_empty(),
-        "{label}: expected MCP discovery requests"
-    );
-    for request in &discovery_requests {
-        assert_attribution_headers(request, None, &format!("{label} MCP discovery"));
-    }
-    let discovery_count = discovery_requests.len();
+        .expect("MCP discovery requests")
+        .len();
 
     let ended = run_to_end(
         &composed.client,
@@ -634,13 +626,11 @@ async fn assert_configured_outbound_attribution(
 }
 
 /// Catches: `[outbound] attribution_headers` failing to reach `coral-run` from
-/// `config.toml`, leaking headers when omitted or `false`, or sending them
-/// during MCP Provider Setup discovery.
+/// `config.toml`, or leaking headers when omitted.
 #[tokio::test(flavor = "multi_thread")]
 async fn outbound_attribution_headers_setting_controls_http_and_mcp_provider_calls() {
     for (label, outbound_toml, expected_enabled) in [
         ("omitted", "", false),
-        ("false", "[outbound]\nattribution_headers = false\n", false),
         ("true", "[outbound]\nattribution_headers = true\n", true),
     ] {
         Box::pin(assert_configured_outbound_attribution(

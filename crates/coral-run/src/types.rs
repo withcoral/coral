@@ -1473,13 +1473,13 @@ impl RuntimeLimits {
 ///
 /// Attribution headers stay off by default until `[outbound]
 /// attribution_headers = true` turns them on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct OutboundSettings {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunOutbound {
     policy: coral_outbound::DestinationPolicy,
     attribution_headers: bool,
 }
 
-impl OutboundSettings {
+impl RunOutbound {
     /// Builds outbound settings for `policy` with attribution headers off.
     #[must_use]
     pub const fn new(policy: coral_outbound::DestinationPolicy) -> Self {
