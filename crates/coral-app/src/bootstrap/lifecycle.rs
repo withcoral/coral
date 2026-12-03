@@ -7,8 +7,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
-use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, State};
+use axum::body::to_bytes;
+use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -64,6 +64,9 @@ pub enum LifecycleServerError {
 /// Invalid operator token supplied via `listeners.lifecycle.token_env`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum LifecycleTokenError {
+    /// No bearer tokens were supplied.
+    #[error("requires at least one bearer token")]
+    Missing,
     /// Fewer than [`MIN_LIFECYCLE_TOKEN_CHARS`] characters.
     #[error("is under 32 characters")]
     TooShort,
@@ -75,7 +78,7 @@ pub(crate) enum LifecycleTokenError {
 /// SHA-256 verifiers for the bearer tokens configured on `[listeners.lifecycle]`.
 ///
 /// Raw token values are zeroized immediately after hashing and never retained.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(crate) struct LifecycleCredentials {
     verifiers: Arc<Vec<[u8; 32]>>,
 }
@@ -109,13 +112,15 @@ impl LifecycleCredentials {
             let digest: [u8; 32] = Sha256::digest(token.as_bytes()).into();
             verifiers.push(digest);
         }
+        if verifiers.is_empty() {
+            return Err((0, LifecycleTokenError::Missing));
+        }
         Ok(Self {
             verifiers: Arc::new(verifiers),
         })
     }
 
-    /// Number of configured bearer tokens (`0` when bound on loopback behind
-    /// operator mTLS termination).
+    /// Number of configured bearer tokens (`1`, or `2` during secret rotation).
     #[cfg(test)]
     #[must_use]
     pub(crate) fn len(&self) -> usize {
@@ -126,7 +131,7 @@ impl LifecycleCredentials {
     #[must_use]
     pub(crate) fn admits(&self, authorization: Option<&str>) -> bool {
         if self.verifiers.is_empty() {
-            return true;
+            return false;
         }
         let Some((scheme, token)) = authorization.and_then(|value| value.split_once(' ')) else {
             return false;
@@ -390,14 +395,24 @@ fn health_routes(router: Router, readiness: ListenerReadiness) -> Router {
         )
 }
 
-fn check_bearer(headers: &HeaderMap, credentials: &LifecycleCredentials) -> Option<Response> {
-    let presented = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok());
-    if credentials.admits(presented) {
-        None
-    } else {
-        Some(
+fn admit_lifecycle_post(
+    headers: &HeaderMap,
+    credentials: &LifecycleCredentials,
+) -> Option<Response> {
+    if headers.contains_key(header::ORIGIN) || headers.contains_key("sec-fetch-site") {
+        return Some(error_response(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "browser requests are not permitted",
+        ));
+    }
+    let mut auth_values = headers.get_all(header::AUTHORIZATION).iter();
+    let presented = match (auth_values.next(), auth_values.next()) {
+        (Some(value), None) => value.to_str().ok(),
+        _ => None,
+    };
+    if !credentials.admits(presented) {
+        return Some(
             (
                 StatusCode::UNAUTHORIZED,
                 [(header::WWW_AUTHENTICATE, "Bearer")],
@@ -407,18 +422,42 @@ fn check_bearer(headers: &HeaderMap, credentials: &LifecycleCredentials) -> Opti
                 }),
             )
                 .into_response(),
-        )
+        );
     }
+    if !has_json_content_type(headers) {
+        return Some(error_response(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "unsupported_media_type",
+            "content-type must be application/json",
+        ));
+    }
+    None
 }
 
-async fn sync_member(
-    State(state): State<LifecycleHttpState>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    if let Some(unauthorized) = check_bearer(&headers, &state.credentials) {
-        return unauthorized;
+fn has_json_content_type(headers: &HeaderMap) -> bool {
+    let mut values = headers.get_all(header::CONTENT_TYPE).iter();
+    let (Some(value), None) = (values.next(), values.next()) else {
+        return false;
+    };
+    value.to_str().is_ok_and(|value| {
+        value
+            .split(';')
+            .next()
+            .is_some_and(|media_type| media_type.trim().eq_ignore_ascii_case("application/json"))
+    })
+}
+
+async fn sync_member(State(state): State<LifecycleHttpState>, request: Request) -> Response {
+    if let Some(rejected) = admit_lifecycle_post(request.headers(), &state.credentials) {
+        return rejected;
     }
+    let Ok(body) = to_bytes(request.into_body(), BODY_LIMIT_BYTES).await else {
+        return error_response(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "payload_too_large",
+            "request body must be at most 16 KiB",
+        );
+    };
     let Ok(payload) = serde_json::from_slice::<SyncMemberRequest>(&body) else {
         return error_response(
             StatusCode::BAD_REQUEST,
@@ -487,14 +526,17 @@ async fn sync_member(
     }
 }
 
-async fn designate_owner(
-    State(state): State<LifecycleHttpState>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    if let Some(unauthorized) = check_bearer(&headers, &state.credentials) {
-        return unauthorized;
+async fn designate_owner(State(state): State<LifecycleHttpState>, request: Request) -> Response {
+    if let Some(rejected) = admit_lifecycle_post(request.headers(), &state.credentials) {
+        return rejected;
     }
+    let Ok(body) = to_bytes(request.into_body(), BODY_LIMIT_BYTES).await else {
+        return error_response(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "payload_too_large",
+            "request body must be at most 16 KiB",
+        );
+    };
     let Ok(payload) = serde_json::from_slice::<DesignateOwnerRequest>(&body) else {
         return error_response(
             StatusCode::BAD_REQUEST,
