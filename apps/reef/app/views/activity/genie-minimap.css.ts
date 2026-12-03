@@ -84,9 +84,10 @@ export const backdrop = style([
         pointerEvents: 'auto',
         transform: 'translateX(-50%) scaleY(1)',
       },
+      // From the overview strip's own background. The blur stays, so the controls under it
+      // do not read through the icons.
       [`${circle('radial')} &`]: {
-        background: `radial-gradient(ellipse 50% 100% at 50% 100%, ${theme.surface.floating}, transparent)`,
-        backdropFilter: 'none',
+        background: `radial-gradient(ellipse 50% 100% at 50% 100%, ${theme.surface.onMainContent}, transparent)`,
         boxShadow: 'none',
       },
       // The icons lift with no circle. The ground still takes the pointer.
