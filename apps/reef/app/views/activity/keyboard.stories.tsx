@@ -248,7 +248,7 @@ export const FocusOrder: Story = {
     await expect(canvas.getByRole('button', { name: 'Live' })).toHaveFocus()
     // Each stop on the way, in order: the list's record, the Task header's live toggle,
     // the time breakdown's info control, the controls of the axis, the overview, the buttons
-    // that expand or collapse every record, then the table.
+    // that expand or collapse every record, Find, then the table.
     const stops = [
       canvas.getByRole('table', { name: 'Tasks and runs' }).querySelector('a[href]'),
       canvas.getByRole('button', { name: 'Follow this task' }),
@@ -264,6 +264,7 @@ export const FocusOrder: Story = {
       canvas.getByRole('slider', { name: 'Visible time range' }),
       canvas.getByRole('button', { name: 'Expand all records' }),
       canvas.getByRole('button', { name: 'Collapse all records' }),
+      canvas.getByRole('searchbox', { name: 'Find in task' }),
       table,
     ]
     for (const stop of stops) {
@@ -510,7 +511,7 @@ export const FocusReturnAfterScroll: Story = {
     }
     const tabBack = async () => {
       await press('{Shift>}{Tab}{/Shift}')
-      await expect(canvas.getByRole('button', { name: 'Collapse all records' })).toHaveFocus()
+      await expect(canvas.getByRole('searchbox', { name: 'Find in task' })).toHaveFocus()
       await press('{Tab}')
       await expect(table).toHaveFocus()
       await waitFor(() => expect(inView(), 'cursor fully visible').toBe(true))

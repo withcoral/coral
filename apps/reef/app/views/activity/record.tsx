@@ -1,6 +1,8 @@
 import { toolOwner } from '@/lib/call-root'
 import type { IconName } from '@/wax/components/icon'
 import type * as Table from '@/wax/components/table'
+import { HighlightedMatches } from '@/wax/components/highlighted-matches'
+import type { FilterQuery } from '@/wax/utils/filter-query'
 import { CallTool, type ProviderMark } from './call-tool'
 import { duration, ElapsedDuration } from './duration'
 import { invocationOutcomeLabels, resultUnknown } from './labels'
@@ -20,12 +22,31 @@ export function rowLabel(row: ActivityRow): string {
       return row.label
   }
 }
-/** A record's name. A call names its tool as every list of calls does. */
-export function RecordLabel({ row, showTitle }: { row: ActivityRow; showTitle?: boolean }) {
+/**
+ * A record's name. A call names its tool as every list of calls does. `found` is the name
+ * Find matched it by, shown instead with the matches marked.
+ */
+export function RecordLabel({
+  row,
+  showTitle,
+  found,
+}: {
+  row: ActivityRow
+  showTitle?: boolean
+  found?: { text: string; query: FilterQuery }
+}) {
+  const marked = found && (
+    <HighlightedMatches
+      text={found.text}
+      highlights={found.query.ranges(found.text).map((range) => ({ range }))}
+    />
+  )
   return row.kind === 'invocation' ? (
-    <CallTool callPath={rowLabel(row)} showTitle={showTitle} />
+    <CallTool callPath={rowLabel(row)} showTitle={showTitle}>
+      {marked}
+    </CallTool>
   ) : (
-    rowLabel(row)
+    (marked ?? rowLabel(row))
   )
 }
 const toolIcons = new Map<string, IconName>([

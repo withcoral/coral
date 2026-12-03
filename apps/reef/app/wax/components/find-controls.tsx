@@ -9,6 +9,7 @@ import * as styles from './find-controls.css'
  */
 export function FindControls({
   label,
+  placeholder = 'Find',
   query,
   onQueryChange,
   status,
@@ -17,6 +18,8 @@ export function FindControls({
 }: {
   /** What Find searches; the field is named "Find in" it. */
   label: string
+  /** Says what the field searches, where the page does not make it plain. */
+  placeholder?: string
   query: string
   onQueryChange: (next: string) => void
   /** What Find says it found, such as "1 of 3". */
@@ -32,7 +35,7 @@ export function FindControls({
           type="search"
           icon="Search"
           ariaLabel={`Find in ${label}`}
-          placeholder="Find"
+          placeholder={placeholder}
           value={query}
           onChange={onQueryChange}
           onKeyDown={(event) => {

@@ -334,6 +334,14 @@ export const activeRow = style({
   outline: '2px solid transparent',
   outlineOffset: -2,
 })
+// A found row keeps its tint under the pointer, when open and as a pinned heading. The tint
+// is an image over the row's own color, so a pinned heading stays opaque.
+const foundTint = `color-mix(in srgb, ${theme.content.warningBackground} 45%, transparent)`
+export const foundRow = style({
+  selectors: {
+    '&&&&, &&&&:hover': { backgroundImage: `linear-gradient(${foundTint}, ${foundTint})` },
+  },
+})
 // A table that takes focus shows it, unless a cursor or selected row already marks the target.
 const focusedRow = '[role="row"]:is([data-active], [aria-selected="true"])'
 export const focusableTable = style({

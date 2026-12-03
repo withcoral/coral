@@ -389,6 +389,31 @@ export const minimapSpanFlagged = style({
     },
   },
 })
+export const minimapMatch = style({
+  position: 'absolute',
+  insetBlockEnd: 0,
+  left,
+  width: 2,
+  height: 7,
+  marginInlineStart: -1,
+  backgroundColor: theme.content.warning,
+  pointerEvents: 'none',
+  zIndex: 1,
+})
+export const minimapMatchCurrent = style({
+  insetBlockStart: 0,
+  height: 'auto',
+  backgroundColor: theme.stroke.focused,
+  zIndex: 2,
+  '::before': {
+    content: '""',
+    position: 'absolute',
+    insetBlockStart: 0,
+    insetInlineStart: -3,
+    borderInline: '4px solid transparent',
+    borderBlockStart: `5px solid ${theme.stroke.focused}`,
+  },
+})
 export const minimapWindow = style({
   position: 'absolute',
   insetBlock: 0,

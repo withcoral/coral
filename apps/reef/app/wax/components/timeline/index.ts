@@ -4,6 +4,7 @@ export {
   BranchBand,
   Mark,
   Minimap,
+  MinimapMatch,
   MinimapSpan,
   Root,
   Track,

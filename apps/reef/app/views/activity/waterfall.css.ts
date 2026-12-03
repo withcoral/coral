@@ -53,17 +53,22 @@ export const breakdown = style({
   minHeight: 0,
   overflowY: 'auto',
 })
-/** One line that is always there: what loads, or how to read the axis. */
+/**
+ * The line above the table, always there: the folding buttons, Find and what loads. Only a
+ * failed read in a narrow waterfall takes a second line.
+ */
 export const status = style({
   display: 'flex',
+  flexWrap: 'wrap',
   alignItems: 'center',
-  gap: 4,
+  columnGap: 8,
   flexShrink: 0,
-  height: 22,
+  minHeight: 32,
   minWidth: 0,
-  overflow: 'hidden',
   whiteSpace: 'nowrap',
 })
+/** The loading line gives its room to Find, down to nothing, and never takes a second line. */
+export const loadingStatus = style({ flex: '1 1 0', minWidth: 0, overflow: 'hidden' })
 /** The table always has room for its heading and a few records. */
 export const table = style({
   display: 'flex',
