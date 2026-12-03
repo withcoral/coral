@@ -784,14 +784,17 @@ export function Activity({
     goTo: ({ row, parents }, follow) => {
       const current = latest.current
       const target = { name: row.name, parents }
+      // Moving to the record the details already show would drop the request they review,
+      // and an unsent comment on it with that.
+      const move = current.open ? follow && row.name !== current.cursor?.name : true
       // With an unsent comment the review asks first, and the records stay as they are.
-      if (follow && current.open && current.unsent) {
+      if (move && current.open && current.unsent) {
         moveTo(target)
         return false
       }
       const names = new Set([...current.collapsed].filter((name) => !parents.includes(name)))
       if (names.size !== current.collapsed.size) setFolded((value) => ({ ...value, names }))
-      if (follow || !current.open) moveTo(target)
+      if (move) moveTo(target)
       return true
     },
   }))

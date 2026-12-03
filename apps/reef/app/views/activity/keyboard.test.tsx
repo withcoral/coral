@@ -525,6 +525,19 @@ it('a step in Find with an unsent comment asks before the table changes', async 
   expect(call()).not.toBeNull()
 })
 
+// Catches: a step in Find that lands on the open record asking to discard the comment on it.
+it('a step in Find onto the open record keeps its unsent comment', async () => {
+  const { user, record } = await renderActivity(opened(reminder.name))
+  const comment = within(rail()!).getByRole('textbox', { name: 'Comment (optional)' })
+  await user.type(comment, 'Check it')
+  await user.type(screen.getByRole('searchbox', { name: 'Find in task' }), 'reminder')
+  expect(screen.getByText('1 of 1 so far')).toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: 'Next match' }))
+  expect(screen.queryByRole('dialog', { name: 'Discard your comment?' })).toBeNull()
+  expect(record()).toBe(reminder.name)
+  expect(comment).toHaveValue('Check it')
+})
+
 it('Discard after Escape closes the rail onto the record it showed', async () => {
   const { user, table, record, cursor } = await renderActivity(opened(reminder.name))
   await user.type(within(rail()!).getByRole('textbox', { name: 'Comment (optional)' }), 'Check it')
