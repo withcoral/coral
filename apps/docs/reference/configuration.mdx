@@ -113,7 +113,7 @@ The setting applies when Coral sets up a new OAuth client. It does not change a 
 
 When you set `attribution_headers = true`, Coral attaches two non-secret headers to each outbound provider tool call:
 
-- `Coral-Run-Id`: the bare four-word run identifier.
+- `Coral-Run-Id`: the bare run identifier, such as `height-word-database-library`.
 - `Coral-Invocation-Id`: the bare UUID of that tool call.
 
 Coral drops both headers if an HTTP redirect crosses to another origin. Coral does not send either header during MCP provider setup discovery.
