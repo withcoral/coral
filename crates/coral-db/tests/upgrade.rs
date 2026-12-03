@@ -885,9 +885,9 @@ fn registration_row(id: &str) -> String {
 
 /// The step that adds 1-based Turn numbers on `sub_agent_turns` and Sub-agent
 /// provenance on `task_interactions`.
-const SUB_AGENT_TURN_PROVENANCE: i64 = 94;
+const SUB_AGENT_TURN_PROVENANCE: i64 = 95;
 
-/// Existing Sub-agent Turns from before step 0094:
+/// Existing Sub-agent Turns from before step 0095:
 /// - two legacy rows with `NULL` start time (ordered by `id` before timed rows),
 /// - two rows with the same `started_at_unix_nanos` (ordered by `id`),
 /// - one later timed row on the same Sub-agent,
@@ -948,7 +948,7 @@ const ROLLING_INSERTS_AFTER_SUB_AGENT_TURN_PROVENANCE: &str = r"
             'submit', 'Sub-agent run', 21, 'unknown', 'alpha-beta-gamma-delta', 2);
 ";
 
-/// Invalid writes that step 0094's CHECK constraints must refuse.
+/// Invalid writes that step 0095's CHECK constraints must refuse.
 const INVALID_PROVENANCE_WRITES: [(&str, &str); 5] = [
     (
         "zero turn_number on sub_agent_turns",
@@ -988,7 +988,7 @@ const INVALID_PROVENANCE_WRITES: [(&str, &str); 5] = [
     ),
 ];
 
-/// A database from before step 0094: the upgrade backfills 1-based `turn_number`
+/// A database from before step 0095: the upgrade backfills 1-based `turn_number`
 /// per `(workspace_id, sub_agent_id)` in chronological `(started_at_unix_nanos, id)`
 /// order with `NULL` start times first, keeps nullable columns compatible with
 /// previous-release inserts, and enforces paired and positive CHECK rules on

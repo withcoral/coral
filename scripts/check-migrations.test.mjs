@@ -205,3 +205,77 @@ test('a table rebuild in the SQLite half of an additive step passes', async (t) 
   const result = repo.check()
   assert.equal(result.status, 0, result.stderr)
 })
+
+test('a checkout that gives two steps the same version fails', async (t) => {
+  const cases = [
+    [
+      'crates/coral-db/migrations/0010_runs.sql',
+      'crates/coral-db/migrations/0010_tasks.sql',
+    ],
+    [
+      'crates/coral-db/migrations/0010_runs.sql',
+      'crates/coral-db/migrations/postgres/0010_tasks.sql',
+    ],
+    [
+      'crates/coral-db/migrations/postgres/0010_runs.sql',
+      'crates/coral-db/migrations/postgres/010_tasks.sql',
+    ],
+  ]
+  for (const [first, second] of cases) {
+    const repo = await repository(t, '1.0.0-beta.11')
+    await repo.write(first, runs)
+    await repo.write(second, 'CREATE TABLE tasks (id TEXT PRIMARY KEY);\n')
+    const result = repo.check()
+    assert.equal(result.status, 1, result.stderr)
+    assert.match(result.stderr, /these migrations share version 10; give each step its own version/)
+  }
+})
+
+test('renumbering a migration that collided when added to main passes while keeping the earlier step fixed', async (t) => {
+  const earlierPostgres = 'crates/coral-db/migrations/postgres/0010_earlier.sql'
+  const earlierSqlite = 'crates/coral-db/migrations/sqlite/0010_earlier.sql'
+  const colliding = 'crates/coral-db/migrations/0010_colliding.sql'
+  const renumbered = 'crates/coral-db/migrations/0011_colliding.sql'
+
+  const repo = await repository(t, '1.0.0-beta.11')
+  repo.git('switch', '--quiet', 'main')
+  await repo.write(earlierPostgres, runs)
+  await repo.write(earlierSqlite, runs)
+  repo.git('add', '-A')
+  repo.git('commit', '--quiet', '-m', 'add step 0010 for both databases')
+  await repo.write(colliding, 'CREATE TABLE tasks (id TEXT PRIMARY KEY);\n')
+  repo.git('add', '-A')
+  repo.git('commit', '--quiet', '-m', 'add colliding step 0010')
+
+  const reset = () => {
+    repo.git('reset', '--quiet', '--hard', 'main')
+    repo.git('clean', '-fdq')
+  }
+
+  // Unfixed main fails the duplicate-version check.
+  repo.git('switch', '--quiet', '-c', 'check-colliding', 'main')
+  const unfixed = repo.check()
+  assert.equal(unfixed.status, 1, unfixed.stderr)
+  assert.match(unfixed.stderr, /these migrations share version 10/)
+
+  // Moving the earlier step that databases could already have applied fails.
+  reset()
+  repo.git('mv', earlierPostgres, 'crates/coral-db/migrations/postgres/0011_earlier.sql')
+  repo.git('mv', earlierSqlite, 'crates/coral-db/migrations/sqlite/0011_earlier.sql')
+  const movedEarlier = repo.check()
+  assert.equal(movedEarlier.status, 1, movedEarlier.stderr)
+  assert.match(movedEarlier.stderr, /must not change[\s\S]*0010_earlier\.sql/)
+
+  // Editing the colliding file in place fails.
+  reset()
+  await repo.write(colliding, 'CREATE TABLE tasks (id TEXT);\n')
+  const edited = repo.check()
+  assert.equal(edited.status, 1, edited.stderr)
+  assert.match(edited.stderr, /must not change[\s\S]*0010_colliding\.sql/)
+
+  // Renumbering the colliding migration above main's highest version passes.
+  reset()
+  repo.git('mv', colliding, renumbered)
+  const fixed = repo.check()
+  assert.equal(fixed.status, 0, fixed.stderr)
+})
