@@ -1083,7 +1083,32 @@ export const OverviewGeniePointerChecks: Story = {
 
     // The first Run and its nine calls start within a few pixels of each other.
     const near = genie.dot('support-audit-1-getIssue')
-    const dots = { x: middle(near).x, y: axis.top + axis.height / 2 }
+    const dots = middle(near)
+    // The scrub area: a clear lane under the dots, over the strip and under the controls.
+    const strip = canvas.getByRole('slider', { name: 'Visible time range' }).parentElement!
+    const controls = canvas.getByRole('group', { name: 'Timeline controls' })
+    expect(strip.getBoundingClientRect().top - dots.y).toBeCloseTo(15, 0)
+    expect(controls.getBoundingClientRect().bottom).toBeLessThanOrEqual(axis.top)
+    // The pointer can arrive well under or over the dots, and drift there while it moves
+    // slowly along them: the arc follows from record to record.
+    const apexName = () =>
+      genie
+        .lifted()
+        .find((dot) => Math.abs(middle(dot).x - middle(genie.arc).x) < 1)
+        ?.getAttribute('data-genie-record')
+    for (const dy of [13, -11]) {
+      await movePointer({ x: dots.x, y: dots.y + 40 })
+      await waitFor(() => expect(genie.lifted()).toHaveLength(0))
+      await movePointer({ x: dots.x, y: dots.y + dy })
+      await waitFor(() => expect(genie.lifted().length).toBeGreaterThan(0))
+      const first = await waitFor(() => {
+        expect(apexName()).toBeTruthy()
+        return apexName()
+      })
+      for (let step = 1; step <= 6; step++) await movePointer({ x: dots.x + step, y: dots.y + dy })
+      await waitFor(() => expect(apexName()).not.toBe(first))
+      expect(genie.lifted().length).toBeGreaterThan(0)
+    }
     await movePointer(dots)
     await waitFor(() => expect(genie.lifted()).toHaveLength(5))
     // The arc fades in.
@@ -1118,7 +1143,6 @@ export const OverviewGeniePointerChecks: Story = {
 
     // Between two icons the pointer is over the controls, and the arc stays.
     const between = { x: center(), y: dots.y - 24 }
-    const controls = canvas.getByRole('group', { name: 'Timeline controls' })
     expect(between.y).toBeLessThan(controls.getBoundingClientRect().bottom)
     expect(document.elementFromPoint(between.x, between.y)).toBe(genie.arc)
     await movePointer(between)
@@ -1126,7 +1150,7 @@ export const OverviewGeniePointerChecks: Story = {
     expect(genie.lifted()).toEqual(lifted)
 
     // Down onto the strip closes it, and so does leaving to the side.
-    await movePointer({ x: dots.x, y: axis.bottom + 14 })
+    await movePointer({ x: dots.x, y: strip.getBoundingClientRect().top + 8 })
     await waitFor(() => expect(genie.lifted()).toHaveLength(0))
     expect(genie.arc).not.toBeVisible()
     await movePointer(dots)
@@ -1171,8 +1195,8 @@ export const OverviewGeniePointerChecks: Story = {
     // Opening the record narrows the strip, so compare places as parts of its width.
     const place = (places.get(picked)! - axis.left) / axis.width
     await waitFor(() => {
-      const strip = view.parentElement!.getBoundingClientRect()
-      expect((middle(view).x - strip.left) / strip.width).toBeCloseTo(place, 2)
+      const narrowed = view.parentElement!.getBoundingClientRect()
+      expect((middle(view).x - narrowed.left) / narrowed.width).toBeCloseTo(place, 2)
     })
     await expect(await within(canvasElement.ownerDocument.body).findByRole('dialog')).toBeVisible()
   },
@@ -1229,10 +1253,9 @@ export const OverviewGenieLiveChecks: Story = {
     const genie = await genieOf(canvasElement)
     await waitFor(() => expect(genie.dot('runs/research-4')).not.toBeNull())
     const run = genie.dot('runs/research-4')
-    const axis = genie.group.getBoundingClientRect()
     // Where the dot rests on the strip, which lifting it does not move.
     const rest = run.offsetLeft
-    await movePointer({ x: middle(run).x, y: axis.top + axis.height / 2 })
+    await movePointer(middle(run))
     await waitFor(() => expect(run).toHaveAttribute('data-genie-lifted'))
     // Many times the Task's age passes at once, so the next tick of the clock moves the dot
     // well past the 16 px that the resting pointer reaches. A Storybook spy reads the time

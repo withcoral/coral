@@ -25,6 +25,8 @@ import * as styles from './genie-minimap.css'
 const CAPTURE_RADIUS = 16
 /** The pointer above this height over the dots' middle line is on its way to an icon. */
 const CLIMB_HEIGHT = 12
+/** Over a lifted icon, it is on its way from this height already. */
+const ICON_CLIMB_HEIGHT = 6
 
 interface Arc {
   center: number
@@ -320,14 +322,14 @@ export function GenieMinimap({
         const box = node.getBoundingClientRect()
         const px = event.clientX - box.left
         // From the dots' middle line, negative upwards.
-        const py = event.clientY - box.bottom + styles.ROW_HEIGHT / 2
+        const py = event.clientY - box.bottom + styles.SCRUB_BELOW
         // The strip below keeps its own pointer.
-        if (py > styles.ROW_HEIGHT / 2) return close()
+        if (py > styles.SCRUB_BELOW) return close()
         // Keep the icons in place while the pointer travels up and across them.
         const climbing =
           arc &&
           ((py < -CLIMB_HEIGHT && Math.hypot(px - arc.center, py) <= styles.BACKDROP_RADIUS) ||
-            (icon && py < -styles.ROW_HEIGHT / 2))
+            (icon && py < -ICON_CLIMB_HEIGHT))
         // A card belongs to a lifted icon. Over the dots, icons only pass under the pointer.
         actions.preview(climbing ? (icon?.getAttribute('data-genie-record') ?? null) : null)
         if (!climbing) open(px, py, box.width)

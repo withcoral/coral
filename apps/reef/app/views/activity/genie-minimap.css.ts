@@ -4,8 +4,15 @@ import { darkTheme } from '@/wax/theme/theme-dark.css'
 import { lightTheme } from '@/wax/theme/theme-light.css'
 import { theme } from '@/wax/theme/theme.css'
 
-/** Pixels. The row of dots is all the room the genie takes; the arc opens over what is above. */
-export const ROW_HEIGHT = 12
+/**
+ * Pixels around the middle line of the dots where the pointer scrubs: it can drift this far
+ * while it moves slowly along them. The room below parts the dots from the strip, which pans
+ * when you press it. The room above lies in the gap under the controls.
+ */
+export const SCRUB_ABOVE = 14
+export const SCRUB_BELOW = 15
+/** How far the disc and a dot's own row reach on each side of that line. */
+const HALF_ROW = 6
 export const ARC_RADIUS = 44
 export const ICON_SIZE = 24
 /** The blurred disc reaches 8 px past the lifted icons, which sit centred on the arc. */
@@ -15,7 +22,6 @@ const DOT_SIZE = 2
 const HIT_SIZE = 6
 const GLYPH_SIZE = 18
 const CARD_WIDTH = 280
-const baseline = ROW_HEIGHT / 2
 
 export const emphasis = createVar()
 export const layer = createVar()
@@ -34,7 +40,8 @@ export const genie = style({ minWidth: 0 })
 
 export const overlay = style({
   position: 'relative',
-  height: ROW_HEIGHT,
+  height: SCRUB_ABOVE + SCRUB_BELOW,
+  marginBlockStart: HALF_ROW - SCRUB_ABOVE,
   // The strip's border: a dot then sits at its record's place on the strip's own axis.
   marginInline: 1,
   zIndex: 2,
@@ -50,9 +57,9 @@ const appear = keyframes({ from: { opacity: 0 }, to: { opacity: 1 } })
  */
 export const backdrop = style({
   position: 'absolute',
-  bottom: 0,
+  bottom: SCRUB_BELOW - HALF_ROW,
   width: 2 * BACKDROP_RADIUS,
-  height: BACKDROP_RADIUS + baseline,
+  height: BACKDROP_RADIUS + HALF_ROW,
   transform: 'translateX(-50%)',
   borderRadius: `${BACKDROP_RADIUS}px ${BACKDROP_RADIUS}px 0 0`,
   backgroundColor: `color-mix(in srgb, ${theme.surface.floating} 65%, transparent)`,
@@ -68,7 +75,7 @@ export const backdrop = style({
 
 export const arcLine = style({
   position: 'absolute',
-  bottom: baseline,
+  bottom: HALF_ROW,
   left: BACKDROP_RADIUS - ARC_RADIUS,
   width: 2 * ARC_RADIUS,
   height: ARC_RADIUS,
@@ -81,7 +88,7 @@ export const arcLine = style({
 export const marker = style({
   vars: { [emphasis]: '0', [layer]: '1' },
   insetInlineStart: markerPosition,
-  top: '50%',
+  top: SCRUB_ABOVE,
   transform: `translate(calc(-50% + ${fallbackVar(shift, '0px')}), calc(-50% + ${fallbackVar(lift, '0px')})) scale(calc(${hitSize} / ${GLYPH_SIZE}))`,
   width: GLYPH_SIZE,
   height: GLYPH_SIZE,
@@ -138,7 +145,7 @@ export const card = style([
   popup,
   {
     position: 'absolute',
-    bottom: BACKDROP_RADIUS + baseline,
+    bottom: BACKDROP_RADIUS + SCRUB_BELOW,
     insetInlineStart: `clamp(0px, ${markerPosition}, 100% - ${CARD_WIDTH}px)`,
     width: 'max-content',
     maxWidth: `min(${CARD_WIDTH}px, 100%)`,
