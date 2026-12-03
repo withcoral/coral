@@ -80,6 +80,7 @@ pub use commands::TaskCommands;
 pub use interaction::{
     AttemptEvidence, AttemptFailure, AttemptKind, AttemptOutcome, AttributedCommand,
     DiscoveryContext, InteractionDetail, InteractionId, InteractionSummary, NewTaskCommand,
+    SubAgentOrigin,
 };
 pub use retention::HISTORY_RETENTION;
 

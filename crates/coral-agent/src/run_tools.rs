@@ -15,7 +15,9 @@ use coral_run::{
     RequiredActor, RunCursor, RunEvent, RunEventKind, RunFailure, RunFailureCode, RunId, RunModule,
     RunObservation, RunState, RunTerminalOutcome, RunUpdate,
 };
-use coral_task::{AttributedCommand, TASK_INTENT_MAX_CHARS, TaskCommands, TaskId, TaskIntent};
+use coral_task::{
+    AttributedCommand, SubAgentOrigin, TASK_INTENT_MAX_CHARS, TaskCommands, TaskId, TaskIntent,
+};
 use coral_telemetry::safe;
 use coral_workspace::{AuthenticatedPrincipal, AuthorityRefusal, WorkspaceId};
 use serde::de::DeserializeOwned;
@@ -47,6 +49,8 @@ pub(crate) struct Caller {
     pub(crate) principal: AuthenticatedPrincipal,
     pub(crate) workspace_id: WorkspaceId,
     pub(crate) task_id: TaskId,
+    /// Bare Sub-agent identifier and 1-based Turn number attached to child Runs.
+    pub(crate) sub_agent: SubAgentOrigin,
     /// The Runs that this caller's `exec` calls started, each from its
     /// acceptance on.
     pub(crate) started_runs: Mutex<Vec<RunId>>,
@@ -114,7 +118,8 @@ impl RunTools {
             caller.workspace_id.clone(),
             caller.task_id.clone(),
             intent,
-        );
+        )
+        .with_sub_agent(caller.sub_agent.clone());
         let timeout_ms = exec.run_timeout_ms.unwrap_or(EXEC_DEFAULT_RUN_TIMEOUT_MS);
         let accepted = self
             .commands
