@@ -465,6 +465,7 @@ export function GenieMinimap({
       }
       const zone = jumped ? 'arc' : zoneOf(open, pointer, settings)
       let moving = false
+      let stepped = false
       if (open && pointer && (zone === 'inner' || zone === 'outer')) {
         const elapsed = time ? Math.min(0.05, (now - time) / 1000) : 0
         const target = scrubDensity(open.available)
@@ -477,7 +478,7 @@ export function GenieMinimap({
         )
         moving = speed < 0 ? open.place > 0 : speed > 0 && open.place < end
         const next = scrubTo(dots, open, place, width, settings, now - changed)
-        if (next.captured.join() !== open.captured.join()) changed = now
+        stepped = next.captured.join() !== open.captured.join()
         open = next
       } else density = 1
       const focus = state.focus === null ? -1 : names.indexOf(state.focus)
@@ -509,6 +510,9 @@ export function GenieMinimap({
         drawn = { group, angles }
       } else drawn = null
       view.draw(arc, angles, hovered, places(width), width)
+      // Timed once drawn: a busy page runs a frame's work well after the frame's own time `now`,
+      // and the next change must still wait its whole turn on screen.
+      if (stepped) changed = performance.now()
 
       const over = arc && hovered >= 0 ? names[arc.captured[hovered]!]! : null
       setPreview(pointer ? over : focus >= 0 ? names[focus]! : null)

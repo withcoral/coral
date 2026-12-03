@@ -1264,14 +1264,27 @@ export const OverviewGenieCrowdChecks: Story = {
       if (ids.join() !== changes.at(-1)!.ids.join()) changes.push({ at: performance.now(), ids })
     })
     watch.observe(genie.group, { subtree: true, attributeFilter: ['data-genie-lifted'] })
-    await movePointer({ x: genie.center() - 52, y: dots.y })
-    await waitFor(() => expect(changes.length).toBeGreaterThan(3), { timeout: 4000 })
-    watch.disconnect()
+    // A busy page: up to the first change, each frame's work starts 80 ms after the frame's
+    // own time, so that change is drawn late and the ones after it on time.
+    const frames = window.requestAnimationFrame
+    window.requestAnimationFrame = (draw) =>
+      frames.call(window, (time) => {
+        const late = performance.now() + 80
+        while (changes.length === 1 && performance.now() < late);
+        draw(time)
+      })
+    try {
+      await movePointer({ x: genie.center() - 52, y: dots.y })
+      await waitFor(() => expect(changes.length).toBeGreaterThan(3), { timeout: 4000 })
+    } finally {
+      window.requestAnimationFrame = frames
+      watch.disconnect()
+    }
     changes.slice(1).forEach(({ at, ids }, step) => {
       const before = changes[step]!.ids
       expect(ids.filter((id) => !before.includes(id)).length).toBeLessThanOrEqual(1)
       expect(before.filter((id) => !ids.includes(id)).length).toBeLessThanOrEqual(1)
-      // 250 ms apart, less the jitter between the frame's clock and this one.
+      // 250 ms apart as drawn, less the jitter of the two clock readings.
       if (step) expect(at - changes[step]!.at).toBeGreaterThan(230)
     })
   },
