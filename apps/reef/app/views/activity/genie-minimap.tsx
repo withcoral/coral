@@ -22,6 +22,7 @@ import type { WaterfallRecord, WaterfallRow } from './trace'
 import type { ActivityRow } from './types'
 import {
   angleOf,
+  apart,
   arcAngles,
   arcCenter,
   backdropRadius,
@@ -35,6 +36,7 @@ import {
   SCRUB_BELOW,
   scrubDensity,
   scrubSpeed,
+  scrubTo,
   snapTarget,
   windowAt,
   zoneOf,
@@ -408,9 +410,11 @@ export function GenieMinimap({
     let frame = 0
     let time = 0
     let density = 1
+    let changed = -Infinity
     let jump: ReturnType<typeof snapTarget> = null
     let drawn: { group: string; angles: number[] } | null = null
     const places = (width: number) => markers.map(({ x }) => x * width)
+    const windowPlaces = (width: number) => apart(places(width))
     const schedule = () => {
       cancelAnimationFrame(frame)
       frame = requestAnimationFrame(update)
@@ -434,7 +438,7 @@ export function GenieMinimap({
       const box = node!.getBoundingClientRect()
       const { width } = box
       if (!width) return
-      const dots = places(width)
+      const dots = windowPlaces(width)
       const pointer = pointerIn(box)
       let open = pointer ? state.arc : null
       let jumped = Boolean(jump && pointer && inSnapStrip(pointer, jump.edge, jump.direction))
@@ -452,12 +456,15 @@ export function GenieMinimap({
         const target = scrubDensity(open.available)
         density = elapsed ? density + (target - density) * (1 - Math.exp(-10 * elapsed)) : target
         const speed = scrubSpeed((pointer.x - open.center) / settings.radiusX, settings)
+        const end = Math.max(width, dots.at(-1) ?? 0)
         const place = Math.min(
-          width,
+          end,
           Math.max(0, open.place + speed * density * (width / 400) * elapsed),
         )
-        moving = speed < 0 ? place > 0 : speed > 0 && place < width
-        open = { ...open, place }
+        moving = speed < 0 ? open.place > 0 : speed > 0 && open.place < end
+        const next = scrubTo(dots, open, place, width, settings, now - changed)
+        if (next.captured.join() !== open.captured.join()) changed = now
+        open = next
       } else density = 1
       const focus = state.focus === null ? -1 : names.indexOf(state.focus)
       const arc = pointer
@@ -487,7 +494,7 @@ export function GenieMinimap({
         if (hovered >= 0) angles = makeRoom(angles, hovered)
         drawn = { group, angles }
       } else drawn = null
-      view.draw(arc, angles, hovered, dots, width)
+      view.draw(arc, angles, hovered, places(width), width)
 
       const over = arc && hovered >= 0 ? names[arc.captured[hovered]!]! : null
       setPreview(pointer ? over : focus >= 0 ? names[focus]! : null)
@@ -527,7 +534,7 @@ export function GenieMinimap({
     const apex = state.anchor ? names.indexOf(state.anchor.name) : -1
     if (state.arc && state.anchor && apex >= 0) {
       const { width } = node.getBoundingClientRect()
-      const place = places(width)[apex]! + state.anchor.dx
+      const place = windowPlaces(width)[apex]! + state.anchor.dx
       state.arc = { ...state.arc, place, center: arcCenter(place, width, settings) }
     }
     redraw.current = () => update()

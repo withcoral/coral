@@ -1244,6 +1244,39 @@ export const OverviewGeniePointerChecks: Story = {
   },
 }
 
+// Intent: the reported fault. Scrubbing to the next record lets one record off the arc and one
+// on, each change in its turn, however crowded the dots are.
+export const OverviewGenieCrowdChecks: Story = {
+  args: { initialEntry: auditEntry },
+  play: async ({ canvasElement }) => {
+    if (!(await inTestBrowser())) return
+    await resizeViewport(1440, 900)
+    const genie = await genieOf(canvasElement)
+    await waitFor(() => expect(genie.dot('support-audit-24-getTeam')).not.toBeNull())
+    const dots = middle(genie.dot('support-audit-10-getUser'))
+    await movePointer(dots)
+    await waitFor(() => expect(genie.liftedIds()).toEqual(tenth))
+    const changes: { at: number; ids: ReturnType<typeof genie.liftedIds> }[] = [
+      { at: 0, ids: tenth },
+    ]
+    const watch = new MutationObserver(() => {
+      const ids = genie.liftedIds()
+      if (ids.join() !== changes.at(-1)!.ids.join()) changes.push({ at: performance.now(), ids })
+    })
+    watch.observe(genie.group, { subtree: true, attributeFilter: ['data-genie-lifted'] })
+    await movePointer({ x: genie.center() - 52, y: dots.y })
+    await waitFor(() => expect(changes.length).toBeGreaterThan(3), { timeout: 4000 })
+    watch.disconnect()
+    changes.slice(1).forEach(({ at, ids }, step) => {
+      const before = changes[step]!.ids
+      expect(ids.filter((id) => !before.includes(id)).length).toBeLessThanOrEqual(1)
+      expect(before.filter((id) => !ids.includes(id)).length).toBeLessThanOrEqual(1)
+      // 250 ms apart, less the jitter between the frame's clock and this one.
+      if (step) expect(at - changes[step]!.at).toBeGreaterThan(230)
+    })
+  },
+}
+
 /** A click on the dots' line, where the apex's record rests, picks that record. */
 export const OverviewGenieLineChecks: Story = {
   args: { initialEntry: auditEntry },

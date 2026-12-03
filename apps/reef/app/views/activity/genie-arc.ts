@@ -89,6 +89,20 @@ export interface GenieArc {
 
 const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), max)
 
+/** The time one change of the lifted records stays before the scrub strip makes the next. */
+export const STEP_MS = 250
+/** The least gap between two places, in pixels, far under what the strip shows. */
+const APART = 0.01
+
+/**
+ * The places of the dots, in timeline order, with no two in one spot: parallel records then
+ * enter and leave the window one after the other, and each can be scrubbed to.
+ */
+export function apart(places: readonly number[]) {
+  let last = -Infinity
+  return places.map((place) => (last = Math.max(place, last + APART)))
+}
+
 export const arcCenter = (place: number, width: number, settings: GenieSettings) => {
   const margin = backdropRadius(settings.radiusX, settings.iconSize)
   return Math.max(margin, Math.min(place, width - margin))
@@ -192,6 +206,39 @@ export function scrubSpeed(offset: number, settings: GenieSettings) {
 /** What the number of records in the window does to the scrub speed: crowds go slower. */
 export const scrubDensity = (available: number) =>
   available ? 1 / (1 + (available - 1) * 0.12) : 2.4
+
+/**
+ * The window after the scrub strip moves it toward `place`. It lets at most one record off
+ * the arc and one on, and stays put until the last such change has lasted `STEP_MS`.
+ */
+export function scrubTo(
+  places: readonly number[],
+  open: GenieArc,
+  place: number,
+  width: number,
+  settings: GenieSettings,
+  sinceChange: number,
+): GenieArc {
+  const changes = (arc: GenieArc) =>
+    Math.max(
+      arc.captured.filter((index) => !open.captured.includes(index)).length,
+      open.captured.filter((index) => !arc.captured.includes(index)).length,
+    )
+  const next = windowAt(places, place, width, settings)
+  if (!changes(next)) return next
+  if (sinceChange < STEP_MS) return open
+  if (changes(next) === 1) return next
+  // The move crosses several changes: stop just past the first of them.
+  let before = open.place
+  let after = next
+  for (let step = 0; step < 24 && changes(after) > 1; step++) {
+    const middle = (before + after.place) / 2
+    const arc = windowAt(places, middle, width, settings)
+    if (changes(arc)) after = arc
+    else before = middle
+  }
+  return after
+}
 
 /** Whether the pointer is in the jump strip that starts at `edge` and runs away from the arc. */
 export function inSnapStrip(pointer: GeniePointer, edge: number, direction: number) {
