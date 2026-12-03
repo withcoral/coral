@@ -62,6 +62,7 @@ export const status = style({
   flexWrap: 'wrap',
   alignItems: 'center',
   columnGap: 8,
+  rowGap: 4,
   flexShrink: 0,
   minHeight: 32,
   minWidth: 0,

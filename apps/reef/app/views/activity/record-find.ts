@@ -21,7 +21,7 @@ export function foundLabel(
   const names = owner
     ? [
         owner.relativePath,
-        // Before a tool, the Built-in Provider's own root makes the full path.
+        // A root with no namespace, the Built-in Provider's, makes the full path here.
         ...(owner.provider.callRoot.includes('.')
           ? [`${owner.provider.callRoot.split('.').at(-1)}.${owner.relativePath}`]
           : []),
@@ -58,14 +58,20 @@ const place = (rows: readonly WaterfallRow[], at: string | undefined) =>
           (item.row.name === at || item.marks.some((mark) => mark.row.name === at)),
       )
 
+// One pass over the rows: a broad query matches most of a long trace.
+const among = (rows: readonly WaterfallRow[]) => {
+  const held = new Set(rows)
+  return (match: WaterfallRecord) => held.has(match)
+}
+
 /** The first match at or below `at`, else the first of all: where typing takes you. */
 export function matchFrom(
   rows: readonly WaterfallRow[],
   matches: readonly WaterfallRecord[],
   at: string | undefined,
 ) {
-  const from = place(rows, at)
-  return matches.find((match) => rows.indexOf(match) >= from) ?? matches[0]
+  const from = Math.max(place(rows, at), 0)
+  return matches.find(among(rows.slice(from))) ?? matches[0]
 }
 
 /** The match one step `by` from `at`, around both ends. `at` need not be a match itself. */
@@ -81,8 +87,8 @@ export function stepMatch(
   const onMark = rows[from]?.kind === 'record' && rows[from].row.name !== at
   const next =
     by > 0
-      ? matches.find((match) => rows.indexOf(match) > from)
-      : matches.findLast((match) => rows.indexOf(match) < (onMark ? from + 1 : from))
+      ? matches.find(among(rows.slice(from + 1)))
+      : matches.findLast(among(rows.slice(0, onMark ? from + 1 : from)))
   return next ?? (by > 0 ? matches[0] : matches.at(-1))
 }
 
