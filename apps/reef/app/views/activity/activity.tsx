@@ -786,7 +786,7 @@ export function Activity({
       const target = { name: row.name, parents }
       // Moving to the record the details already show would drop the request they review,
       // and an unsent comment on it with that.
-      const move = current.open ? follow && row.name !== current.cursor?.name : true
+      const move = current.open ? follow && row.name !== current.position?.name : true
       // With an unsent comment the review asks first, and the records stay as they are.
       if (move && current.open && current.unsent) {
         moveTo(target)
