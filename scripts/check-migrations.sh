@@ -61,12 +61,12 @@ if [ -n "$stray" ]; then
   status=1
 fi
 
-# True when the commit on `fork_point` that added `file` gave every database
-# that runs `file` another migration of the same version, so no database could
-# apply that commit's chain. That lets a follow-up renumber or revert the
-# colliding file while keeping the earlier migration at that version fixed.
-collided_when_added() {
-  local file="$1" systems version added_in system count
+# True when `file` collided on every database that runs it in every first-parent
+# commit on `fork_point` since it was added, so no database created from main
+# could apply it. That lets a follow-up renumber or revert the colliding file
+# while keeping any migration that was ever runnable fixed.
+collided_since_added() {
+  local file="$1" systems version added_in commit system count
   if [[ "$file" =~ ^$chain/postgres/[^/]+\.sql$ ]]; then
     systems="postgres"
   elif [[ "$file" =~ ^$chain/sqlite/[^/]+\.sql$ ]]; then
@@ -78,20 +78,26 @@ collided_when_added() {
   fi
   [[ "$(basename "$file")" =~ ^0*([0-9]+)_ ]] || return 1
   version="${BASH_REMATCH[1]}"
-  added_in="$(git log -n 1 --first-parent -m --diff-filter=A --format='%H' "$fork_point" -- "$file")"
+  added_in="$(git log -n 1 --first-parent --diff-filter=A --format='%H' "$fork_point" -- "$file")"
   [ -n "$added_in" ] || return 1
-  for system in $systems; do
-    count="$(git ls-tree -r --name-only "$added_in" -- "$chain" |
-      grep -cE "^$chain/(($system)/)?0*${version}_[^/]+\.sql$" || true)"
-    [ "${count:-0}" -gt 1 ] || return 1
-  done
+  while IFS= read -r commit; do
+    [ -n "$commit" ] || continue
+    for system in $systems; do
+      count="$(git ls-tree -r --name-only "$commit" -- "$chain" |
+        grep -cE "^$chain/(($system)/)?0*${version}_[^/]+\.sql$" || true)"
+      [ "${count:-0}" -gt 1 ] || return 1
+    done
+  done < <(
+    git rev-list --first-parent "${added_in}..${fork_point}"
+    printf '%s\n' "$added_in"
+  )
   return 0
 }
 
 changed="$(git diff --no-renames --name-status --diff-filter=MDT "$fork_point" -- "$pathspec" |
   while IFS=$'\t' read -r kind file; do
     [ -n "$file" ] || continue
-    if [ "$kind" = D ] && collided_when_added "$file"; then
+    if [ "$kind" = D ] && collided_since_added "$file"; then
       continue
     fi
     printf '%s\n' "$file"

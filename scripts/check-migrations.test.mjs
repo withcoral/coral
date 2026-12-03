@@ -278,4 +278,50 @@ test('renumbering a migration that collided when added to main passes while keep
   repo.git('mv', colliding, renumbered)
   const fixed = repo.check()
   assert.equal(fixed.status, 0, fixed.stderr)
+
+  // Once a later commit removes the earlier step, the survivor is runnable and
+  // can no longer be deleted or renumbered.
+  reset()
+  repo.git('switch', '--quiet', 'main')
+  repo.git('rm', '--quiet', earlierPostgres, earlierSqlite)
+  repo.git('commit', '--quiet', '-m', 'remove earlier step 0010')
+  repo.git('switch', '--quiet', '-c', 'delete-survivor', 'main')
+  repo.git('mv', colliding, renumbered)
+  const movedSurvivor = repo.check()
+  assert.equal(movedSurvivor.status, 1, movedSurvivor.stderr)
+  assert.match(movedSurvivor.stderr, /must not change[\s\S]*0010_colliding\.sql/)
+})
+
+test('a merge commit that introduces a colliding migration keeps the first-parent step fixed', async (t) => {
+  const earlier = 'crates/coral-db/migrations/0010_earlier.sql'
+  const colliding = 'crates/coral-db/migrations/0010_colliding.sql'
+  const renumbered = 'crates/coral-db/migrations/0011_colliding.sql'
+
+  const repo = await repository(t, '1.0.0-beta.11')
+  repo.git('switch', '--quiet', '-c', 'side', 'main')
+  await repo.write(colliding, 'CREATE TABLE tasks (id TEXT PRIMARY KEY);\n')
+  repo.git('add', '-A')
+  repo.git('commit', '--quiet', '-m', 'add colliding step 0010 on side branch')
+
+  repo.git('switch', '--quiet', 'main')
+  await repo.write(earlier, runs)
+  repo.git('add', '-A')
+  repo.git('commit', '--quiet', '-m', 'add step 0010 on main')
+  repo.git('merge', '--quiet', '--no-ff', 'side', '-m', 'merge side branch')
+
+  const reset = () => {
+    repo.git('reset', '--quiet', '--hard', 'main')
+    repo.git('clean', '-fdq')
+  }
+
+  repo.git('switch', '--quiet', '-c', 'fix-merge-collision', 'main')
+  repo.git('mv', earlier, 'crates/coral-db/migrations/0011_earlier.sql')
+  const movedEarlier = repo.check()
+  assert.equal(movedEarlier.status, 1, movedEarlier.stderr)
+  assert.match(movedEarlier.stderr, /must not change[\s\S]*0010_earlier\.sql/)
+
+  reset()
+  repo.git('mv', colliding, renumbered)
+  const fixed = repo.check()
+  assert.equal(fixed.status, 0, fixed.stderr)
 })
