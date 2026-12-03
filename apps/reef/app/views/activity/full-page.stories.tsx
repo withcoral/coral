@@ -1523,7 +1523,7 @@ export const OverviewSeekerEventChecks: Story = {
     await resizeViewport(1440, 900)
     const seeker = await seekerOf(canvasElement)
     const table = await within(canvasElement).findByRole('table', { name: 'Activity records' })
-    // The Event came while this call ran: the call's row holds the selection.
+    // The row the table gives the Event's selection to.
     const holder = 'invocations/support-audit-1-collect-listIssues'
     await waitFor(() =>
       expect(table.querySelector(`[data-record-key$="${holder}"]`)).toHaveAttribute(
