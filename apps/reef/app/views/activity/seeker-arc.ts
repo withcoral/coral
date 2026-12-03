@@ -108,7 +108,7 @@ export const arcCenter = (place: number, width: number, settings: SeekerSettings
   return Math.max(margin, Math.min(place, width - margin))
 }
 
-/** The records a window at `place` lifts, nearest first on the tie of two places. */
+/** The window at `place`. It lifts the records nearest it, and `first`, when given, before any. */
 export function windowAt(
   places: readonly number[],
   place: number,

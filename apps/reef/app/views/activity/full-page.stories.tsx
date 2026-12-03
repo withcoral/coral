@@ -1116,9 +1116,9 @@ export const OverviewSeekerPointerChecks: Story = {
     expect(seeker.more()).toEqual(['+2', '+1'])
     expect(
       within(seeker.group)
-        .getAllByRole('img', { name: /more records/ })
+        .getAllByRole('img', { name: /more record/ })
         .map((badge) => badge.getAttribute('aria-label')),
-    ).toEqual(['2 more records on the left', '1 more records on the right'])
+    ).toEqual(['2 more records on the left', '1 more record on the right'])
     expect(within(seeker.group).queryByRole('tooltip')).toBeNull()
     await waitFor(() => expect(seeker.arc).toBeVisible())
     // They fill the arc, 44 px around its centre, in timeline order.
@@ -1406,6 +1406,7 @@ export const OverviewSeekerSettings: StoryObj<
   },
 }
 
+// Intent: the requested record keys: one Tab stop, arrows, Home, End, Enter, and Escape.
 export const OverviewSeekerKeyboardChecks: Story = {
   args: { initialEntry: auditEntry },
   play: async ({ canvasElement }) => {
@@ -1477,6 +1478,33 @@ export const OverviewSeekerLiveChecks: Story = {
         },
         { timeout: 3000 },
       )
+    } finally {
+      Date.now = now
+    }
+  },
+}
+
+// Intent: the requested Escape key dismisses the record card, while work in progress too.
+export const OverviewSeekerDismissChecks: Story = {
+  args: OverviewSeekerLiveChecks.args,
+  play: async ({ canvasElement }) => {
+    if (!(await inTestBrowser())) return
+    await resizeViewport(1440, 900)
+    const seeker = await seekerOf(canvasElement)
+    await waitFor(() => expect(seeker.dot('runs/research-4')).not.toBeNull())
+    const run = seeker.dot('runs/research-4')
+    const rest = run.offsetLeft
+    run.focus({ focusVisible: true } as FocusOptions)
+    await within(seeker.group).findByRole('tooltip')
+    await press('{Escape}')
+    await waitFor(() => expect(within(seeker.group).queryByRole('tooltip')).toBeNull())
+    // The next tick of the clock lays the dots out again.
+    const now = Date.now
+    const jump = ((now() - Date.parse(ongoing.startedAt)) * 40) / (rest - 40)
+    Date.now = () => now() + jump
+    try {
+      await waitFor(() => expect(rest - run.offsetLeft).toBeGreaterThan(30), { timeout: 3000 })
+      expect(within(seeker.group).queryByRole('tooltip')).toBeNull()
     } finally {
       Date.now = now
     }

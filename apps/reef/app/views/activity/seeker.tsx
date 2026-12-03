@@ -167,6 +167,8 @@ interface Held {
   pointer: { clientX: number; clientY: number } | null
   /** The record under keyboard focus. */
   focus: string | null
+  /** The record whose card Escape put away, until another record or none takes its place. */
+  dismissed: string | null
   arc: SeekerArc | null
   /** The record at the top of the arc, and where the window is from its dot. */
   anchor: { name: string; dx: number } | null
@@ -316,7 +318,10 @@ function seekerView(node: HTMLElement, settings: SeekerSettings) {
         badge.hidden = !count
         if (!count) continue
         badge.textContent = `+${count}`
-        badge.setAttribute('aria-label', `${count} more records on the ${side}`)
+        badge.setAttribute(
+          'aria-label',
+          `${count} more record${count === 1 ? '' : 's'} on the ${side}`,
+        )
         const direction = side === 'left' ? -1 : 1
         badge.style.left = `${arc!.center + direction * settings.radiusX * 0.55}px`
       }
@@ -388,7 +393,13 @@ export function Seeker({
 
   // Live work lays the markers out again each second, so what the pointer and the keyboard
   // hold outlives the layout.
-  const held = useRef<Held>({ pointer: null, focus: null, arc: null, anchor: null })
+  const held = useRef<Held>({
+    pointer: null,
+    focus: null,
+    dismissed: null,
+    arc: null,
+    anchor: null,
+  })
   const redraw = useRef(() => {})
   const latest = useRef({ onPick })
   useEffect(() => {
@@ -397,7 +408,10 @@ export function Seeker({
   const actions = useMemo(
     () => ({
       preview: setPreview,
-      dismiss: (name: string) => setPreview((current) => (current === name ? null : current)),
+      dismiss: (name: string) => {
+        held.current.dismissed = name
+        setPreview((current) => (current === name ? null : current))
+      },
       focus: (name: string, visible: boolean) => {
         setFocused(name)
         held.current.focus = visible ? name : null
@@ -515,7 +529,9 @@ export function Seeker({
       if (stepped) changed = performance.now()
 
       const over = arc && hovered >= 0 ? names[arc.captured[hovered]!]! : null
-      setPreview(pointer ? over : focus >= 0 ? names[focus]! : null)
+      const shown = pointer ? over : focus >= 0 ? names[focus]! : null
+      if (shown !== state.dismissed) state.dismissed = null
+      setPreview(shown === state.dismissed ? null : shown)
       if (moving) schedule()
     }
     const close = () => {
