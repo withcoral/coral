@@ -29,9 +29,17 @@ A user in Coral can have different roles. Each role allows certain actions.
 | Be added to a workspace as an owner or member by another user |          ✓          |         ✓          |
 | See all organization members                                  |          —          |         ✓          |
 | Remove a user from the organization                           |          —          |         ✓          |
+| Change a member's organization role                           |          —          |         ✓          |
+| Disable and enable a member                                   |          —          |         ✓          |
 | See all workspaces                                            |          —          |         ✓          |
 | Manage workspace owners for all workspaces                    |          —          |         ✓          |
 | Archive and restore workspaces                                |          —          |         ✓          |
+
+Organization owners manage members in **Settings**, under **Members**. Open **Settings** from the account menu. Each member's actions menu offers **Change role**, **Disable** or **Enable**, and **Remove from organization**.
+
+Disabling a member signs them out immediately. It also stops their new runs and their tool calls that Coral has not sent yet. When you enable them again, they must sign in again. If an external directory suspended the member, the menu shows **Disable in Coral** instead. The member then stays disabled even after the directory restores them.
+
+Coral refuses to demote, disable or remove the last enabled organization owner.
 
 ### At workspace level
 
