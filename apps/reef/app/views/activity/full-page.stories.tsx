@@ -1277,6 +1277,46 @@ export const OverviewGenieCrowdChecks: Story = {
   },
 }
 
+// Intent: the reported fault. The circle's translation and the icons stay together.
+export const OverviewGenieSyncChecks: Story = {
+  args: { initialEntry: auditEntry },
+  play: async ({ canvasElement, userEvent }) => {
+    if (!(await inTestBrowser())) return
+    await resizeViewport(1440, 900)
+    const canvas = within(canvasElement)
+    const genie = await genieOf(canvasElement)
+    await waitFor(() => expect(genie.dot('support-audit-24-getTeam')).not.toBeNull())
+    // With every Run closed, a window holds one record, at the top of its circle.
+    await userEvent.click(canvas.getByRole('button', { name: 'Collapse all records' }))
+    await waitFor(() => expect(genie.dots()).toHaveLength(24))
+    const strip = canvas.getByRole('slider', { name: 'Visible time range' }).parentElement!
+    const rest = middle(genie.dot('runs/support-audit-10'))
+    const y = strip.getBoundingClientRect().top + 8
+    await movePointer({ x: rest.x - 6, y })
+    await waitFor(() => expect(middle(genie.lifted()[0]!).y).toBeCloseTo(rest.y - 44, 0))
+    await waitFor(() => expect(genie.center()).toBeCloseTo(rest.x - 6, 0))
+    // Read in the very change that redraws the circle, before anything could ease after it.
+    const path = genie.group.querySelector('[data-genie-path="arc"]')!
+    const apart = new Promise<number[]>((resolve) => {
+      const watch = new MutationObserver(() => {
+        watch.disconnect()
+        const drawn = path.getBoundingClientRect()
+        const [, from, to] = /L ([\d.]+) [\d.]+ A [\d. ]+? 0 0 1 ([\d.]+)/.exec(
+          path.getAttribute('d')!,
+        )!
+        const circle = genie.group.getBoundingClientRect().left + (Number(from) + Number(to)) / 2
+        resolve([drawn.height, middle(genie.lifted()[0]!).x - circle, genie.center() - circle])
+      })
+      watch.observe(path, { attributeFilter: ['d'] })
+    })
+    await movePointer({ x: rest.x + 6, y })
+    const [height, icon, background] = await apart
+    expect(height).toBeGreaterThan(40)
+    expect(Math.abs(icon!)).toBeLessThan(0.5)
+    expect(Math.abs(background!)).toBeLessThan(0.5)
+  },
+}
+
 /** A click on the dots' line, where the apex's record rests, picks that record. */
 export const OverviewGenieLineChecks: Story = {
   args: { initialEntry: auditEntry },

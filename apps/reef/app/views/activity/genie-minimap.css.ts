@@ -18,10 +18,12 @@ const TRAVEL = '160ms'
 export const emphasis = createVar()
 export const layer = createVar()
 export const x = createVar()
-export const shift = createVar()
-export const lift = createVar()
+export const offset = createVar()
+export const travel = createVar({ syntax: '<number>', inherits: false, initialValue: '0' })
+export const angle = createVar({ syntax: '<number>', inherits: false, initialValue: '0' })
 export const restSize = createVar()
 export const iconSize = createVar()
+export const radiusX = createVar()
 export const radiusY = createVar()
 export const backdropWidth = createVar()
 export const backdropHeight = createVar()
@@ -35,6 +37,10 @@ const size = `calc(${restSize} + (${iconSize} - ${restSize}) * ${emphasis})`
 const hitSize = `max(${HIT_SIZE}, ${size})`
 const markerPosition = `calc(100% * ${x})`
 const motion = '(prefers-reduced-motion: no-preference)'
+const named = (variable: string) => variable.slice(4, -1)
+// A lifted icon's place on the arc, from its dot: `angle` is in radians from the top.
+const arcX = `calc(${travel} * (${fallbackVar(offset, '0px')} + ${radiusX} * sin(${angle} * 1rad)))`
+const arcY = `calc(-1 * ${travel} * ${radiusY} * cos(${angle} * 1rad))`
 
 export const genie = style({ minWidth: 0 })
 
@@ -99,7 +105,7 @@ export const backdrop = style([
     },
     '@media': {
       [motion]: {
-        transition: ['opacity', 'transform', 'visibility', 'left']
+        transition: ['opacity', 'transform', 'visibility']
           .map((name) => `${name} ${TRAVEL} ease-out`)
           .join(', '),
       },
@@ -196,7 +202,7 @@ export const marker = style({
   vars: { [emphasis]: '0', [layer]: '1' },
   insetInlineStart: markerPosition,
   top: SCRUB_ABOVE,
-  translate: `calc(-50% + ${fallbackVar(shift, '0px')}) calc(-50% + ${fallbackVar(lift, '0px')})`,
+  translate: `calc(-50% + ${arcX}) calc(-50% + ${arcY})`,
   scale: `calc(${hitSize} / ${GLYPH_SIZE})`,
   width: GLYPH_SIZE,
   height: GLYPH_SIZE,
@@ -230,11 +236,12 @@ export const glyph = style({
 })
 
 // An icon stays tiny for the first part of its way up, and is tiny again at the same point
-// on its way down.
+// on its way down. Only its way and its angle ease: it follows the arc's centre at once, as
+// the circle does, and goes from slot to slot along the circle.
 globalStyle(`${overlay} ${marker}`, {
   '@media': {
     [motion]: {
-      transition: `translate ${TRAVEL} ease-in, scale ${growDuration} ease-in`,
+      transition: `${named(travel)} ${TRAVEL} ease-in, scale ${growDuration} ease-in`,
     },
   },
 })
@@ -244,7 +251,11 @@ globalStyle(`${overlay} ${glyph}`, {
 globalStyle(`${overlay} ${marker}[data-genie-lifted]`, {
   '@media': {
     [motion]: {
-      transition: `translate ${TRAVEL} ease-out, scale ${growDuration} ease-out ${growDelay}`,
+      transition: [
+        `${named(travel)} ${TRAVEL} ease-out`,
+        `${named(angle)} ${TRAVEL} ease-out`,
+        `scale ${growDuration} ease-out ${growDelay}`,
+      ].join(', '),
     },
   },
 })

@@ -58,9 +58,11 @@ const APEX_CLICK = 14
 const property = (variable: string) => variable.slice(4, -1)
 const emphasisProperty = property(styles.emphasis)
 const layerProperty = property(styles.layer)
-const shiftProperty = property(styles.shift)
-const liftProperty = property(styles.lift)
-const markerProperties = [emphasisProperty, layerProperty, shiftProperty, liftProperty]
+const offsetProperty = property(styles.offset)
+const travelProperty = property(styles.travel)
+const angleProperty = property(styles.angle)
+// A lowered icon keeps its offset and its angle: it goes down from where it was on the arc.
+const liftedProperties = [emphasisProperty, layerProperty, travelProperty]
 const image = (url: string) => `url(${JSON.stringify(url)})`
 
 const runTitle = (run: Extract<ActivityRow, { kind: 'run' }>) =>
@@ -219,7 +221,7 @@ function genieView(node: HTMLElement, settings: GenieSettings) {
   // Where the timeline line opens, which it keeps while the arc fades out.
   let gap: { left: number; right: number } | null = null
   const lower = (button: HTMLButtonElement) => {
-    for (const name of markerProperties) button.style.removeProperty(name)
+    for (const name of liftedProperties) button.style.removeProperty(name)
     delete button.dataset.genieLifted
     raised.delete(button)
   }
@@ -247,11 +249,23 @@ function genieView(node: HTMLElement, settings: GenieSettings) {
       const lifted = new Set(arc?.captured.map((index) => buttons[index]!))
       for (const button of raised) if (!lifted.has(button)) lower(button)
       const apexSlot = arc ? arc.captured.indexOf(arc.apex) : -1
+      const place = (index: number, slot: number) => {
+        const { style } = buttons[index]!
+        style.setProperty(offsetProperty, `${arc!.center - places[index]!}px`)
+        style.setProperty(angleProperty, String(angles[slot]!))
+      }
+      const rising =
+        arc?.captured.flatMap((index, slot) =>
+          raised.has(buttons[index]!) ? [] : [[index, slot]],
+        ) ?? []
+      for (const [index, slot] of rising) place(index!, slot!)
+      // A rising icon takes its place on the arc before it is lifted, so that it goes
+      // straight there rather than round from the place it had last.
+      if (rising.length) void getComputedStyle(buttons[rising[0]![0]!]!).translate
       arc?.captured.forEach((index, slot) => {
         const button = buttons[index]!
-        const point = pointAt(arc.center, angles[slot]!, settings)
-        button.style.setProperty(shiftProperty, `${point.x - places[index]!}px`)
-        button.style.setProperty(liftProperty, `${point.y}px`)
+        place(index, slot)
+        button.style.setProperty(travelProperty, '1')
         button.style.setProperty(emphasisProperty, '1')
         button.style.setProperty(
           layerProperty,
@@ -564,6 +578,7 @@ export function GenieMinimap({
           {
             [property(styles.restSize)]: settings.restSize,
             [property(styles.iconSize)]: settings.iconSize,
+            [property(styles.radiusX)]: `${settings.radiusX}px`,
             [property(styles.radiusY)]: `${settings.radiusY}px`,
             [property(styles.backdropWidth)]: `${2 * reach}px`,
             [property(styles.backdropHeight)]: `${height}px`,
