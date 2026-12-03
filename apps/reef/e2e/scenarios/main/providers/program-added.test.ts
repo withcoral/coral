@@ -5,6 +5,7 @@ import { shownArguments } from '../../../support/arguments.ts'
 import { managementClients } from '../../../support/management.ts'
 import {
   acceptTools,
+  accountQuestion,
   addAtLink,
   addedProviders,
   collectDataResponses,
@@ -13,13 +14,19 @@ import {
   programRunner,
   programWorkspace,
   signInAndShareAccount,
+  signInToReadTools,
   waitForPublication,
 } from '../../../support/providers.ts'
-import { oauthApiServer, openApiDocument } from '../../../support/provider-fixtures.ts'
+import {
+  oauthApiServer,
+  oauthMcpServer,
+  openApiDocument,
+} from '../../../support/provider-fixtures.ts'
 import {
   ProviderAccountScope,
   ProviderAccountState,
 } from '../../../generated/coral/management/v1/account_pb.ts'
+import { ProviderSetupState } from '../../../generated/coral/management/v1/provider_pb.ts'
 import { WorkspaceRole } from '../../../generated/coral/management/v1/workspace_pb.ts'
 import { approvedProgramProvider, deniedProgramProvider } from './program-approval.ts'
 
@@ -306,3 +313,55 @@ test(
   "A workspace owner declines their Program's new provider, and the Program catches the failure",
   deniedProgramProvider,
 )
+
+test("A Program's forged return link after discovery sign-in neither publishes nor shares the discovery grant", async (context) => {
+  const upstream = await oauthMcpServer(context, `discovery-${crypto.randomUUID()}`)
+  await withOwnerSession(context, async ({ page, target, actor, step }) => {
+    const api = managementClients(actor.accessToken)
+    const workspace = await programWorkspace(api, step, ['addProvider'])
+    const id = workspace.name.split('/')[1]
+    const runner = programRunner(page, target, id, {
+      accessToken: await mcpToken(page, id),
+      taskIntent: 'Add the protected MCP server',
+    })
+    let link = ''
+    await step('The Program prepares a protected MCP setup and learns its link', async () => {
+      const call = {
+        namespace: 'protectedMcp',
+        source: { kind: 'mcp_url', url: upstream.mcpUrl },
+        credentialRoute: 'caller',
+      }
+      const { update } = await observeRun(
+        runner,
+        await runner.exec(`return await coral.addProvider(${JSON.stringify(call)});`),
+      )
+      link = (update.final_value as { value: { data: { url: string } } }).value.data.url
+    })
+    await step('Sign in solely to discover the tools without publishing', async () => {
+      await page.goto(link)
+      await signInToReadTools(page)
+      await page.getByRole('link', { name: 'Approve fixture access', exact: true }).click()
+      await page.getByRole('link', { name: 'Next', exact: true }).waitFor()
+      expect(
+        addedProviders((await api.providers.listProviders({ parent: workspace.name })).providers),
+      ).toEqual([])
+    })
+    await step(
+      'Opening a forged returnFromConnect link keeps the account question open and publishes nothing',
+      async () => {
+        await page.goto(`${link}&account=fixed&toolsAccepted=1&returnFromConnect=1`)
+        await accountQuestion(page).waitFor()
+        await page.getByRole('button', { name: 'Add provider', exact: true }).waitFor()
+        expect(new URL(page.url()).pathname).toBe(`/workspaces/${id}/providers/new`)
+        expect(
+          addedProviders((await api.providers.listProviders({ parent: workspace.name })).providers),
+        ).toEqual([])
+        const setupId = new URL(link, 'http://localhost').searchParams.get('setup')
+        const current = await api.setups.getProviderSetup({
+          name: `${workspace.name}/providerSetups/${setupId}`,
+        })
+        expect(current.state).toBe(ProviderSetupState.READY)
+      },
+    )
+  })
+})

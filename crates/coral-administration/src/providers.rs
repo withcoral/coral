@@ -10,7 +10,7 @@ use coral_provider::{
     Committed, CoralDefinedProvider, Error, Provider, ProviderDisplayName, ProviderId,
     ProviderModule, ProviderPublication, ProviderRegenerationPublication,
     ProviderRegenerationRequest, ProviderRenamer, SearchChange,
-    WorkspaceProviderPublicationRequest,
+    WorkspaceProviderPublicationRequest, WorkspaceProviderPublisher,
 };
 use coral_search::SearchIndex;
 use coral_telemetry::safe;
@@ -287,5 +287,18 @@ impl ProviderRenamer for ProviderWorkflow {
         display_name: ProviderDisplayName,
     ) -> Result<Provider, Error> {
         Self::rename_provider(self, context, workspace, provider, if_match, display_name).await
+    }
+}
+
+/// Setup authorizations that settle into creation publish through this workflow,
+/// so Universal Search indexes their Generation just as `PublishProvider` does.
+#[async_trait::async_trait]
+impl WorkspaceProviderPublisher for ProviderWorkflow {
+    async fn publish_workspace_provider(
+        &self,
+        context: &ChangeContext,
+        request: WorkspaceProviderPublicationRequest,
+    ) -> Result<ProviderPublication, Error> {
+        Self::publish_workspace_provider(self, context, request).await
     }
 }

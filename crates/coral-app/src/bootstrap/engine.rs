@@ -497,6 +497,7 @@ impl Engine {
             search.modules(&database, &workspaces, &clock);
         let provider_workflow =
             coral_administration::ProviderWorkflow::new(providers.clone(), search_index.clone());
+        let accounts = accounts.with_provider_publisher(Arc::new(provider_workflow.clone()));
         install_coral_providers(&provider_workflow, clock.now()).await?;
         let RunExecutors {
             link,

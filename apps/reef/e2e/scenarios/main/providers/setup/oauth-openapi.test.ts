@@ -9,7 +9,6 @@ import {
   collectDataResponses,
   confirmConfiguration,
   createWorkspace,
-  nextPublication,
   openTool,
   openProviderSettings,
   programRunner,
@@ -103,11 +102,9 @@ test('OpenAPI OAuth with one shared account: consent, resume, forged callbacks, 
       expect(upstream.counts.tokens).toBe(0)
     })
     await step('Approving exchanges the code exactly once', async () => {
-      const published = nextPublication(page)
       await page.getByRole('link', { name: 'Approve fixture access', exact: true }).click()
       // The sign-in answered the account question, so the callback adds the
       // provider with the shared account rather than ask again.
-      expect((await published).get('account')).toBe('fixed')
       await waitForPublication(page)
       expect(upstream.counts.tokens).toBe(1)
       const wrongCode = new URL(callback!)

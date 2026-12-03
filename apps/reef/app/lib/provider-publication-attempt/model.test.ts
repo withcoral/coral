@@ -114,16 +114,40 @@ describe('attemptProgress', () => {
     expect(attemptProgress(acceptTools(attempt), ready).stage).toBe('account')
   })
 
-  it('keeps personal grant review after accepting tools and returning from sign-in', () => {
+  it('ignores a forged returnFromConnect parameter and keeps discovery grants unpromoted', () => {
     const attempt = parseAttempt(
       'workspace',
-      new URLSearchParams({ setup: setup.id, account: 'caller', returnFromConnect: '1' }),
+      new URLSearchParams({
+        setup: setup.id,
+        account: 'fixed',
+        toolsAccepted: '1',
+        returnFromConnect: '1',
+      }),
     )
-    const accepted = acceptTools(attempt)
-    const returned = parseAttempt('workspace', attemptParams(accepted))
-    expect(attemptProgress(returned, { ...setup, state: 'ready', authorized: true }).stage).toBe(
+    expect('returnFromConnect' in attempt).toBe(false)
+    expect(attemptParams(attempt).has('returnFromConnect')).toBe(false)
+    expect(attemptProgress(attempt, { ...setup, state: 'ready', authorized: true }).stage).toBe(
       'account',
     )
+  })
+
+  it('surfaces a failed setup publication on an active attempt instead of ending as consumed', () => {
+    const attempt = acceptTools(parseAttempt('workspace', new URLSearchParams({ setup: setup.id })))
+    expect(
+      attemptProgress(attempt, {
+        ...setup,
+        state: 'consumed',
+        publicationResult: {
+          outcome: 'failed',
+          provider: '',
+          diagnostic: 'A provider already uses this namespace.',
+        },
+      }),
+    ).toMatchObject({
+      stage: 'publish',
+      ended: null,
+      canRevise: false,
+    })
   })
 
   // Catches: the agent's setup link skipping the tools, landing on
@@ -314,47 +338,98 @@ describe('accepting the listed tools', () => {
 /** A Setup a Program's addProvider call prepared, asking for `route`. */
 const requested = (route: 'fixed' | 'caller') => ({ request: { namespace: 'weather', route } })
 
+const pendingPublish = (
+  route: 'fixed' | 'caller' | null,
+  state: 'pending' | 'failed' | 'succeeded' = 'pending',
+) => ({
+  authorization: {
+    state,
+    requestedScopes: [],
+    bootstrap: 'manual' as const,
+    failure: state === 'failed' ? 'access_denied' : '',
+    clientId: 'client',
+    expiresAt: '',
+    publish: {
+      requestId: '22222222-2222-4222-8222-222222222222',
+      namespace: 'weather',
+      route,
+    },
+  },
+})
+
 describe('accountStep', () => {
   const grant = '33333333-3333-4333-8333-333333333333'
   const setup = { ...mcpSetup, state: 'ready' as const }
   const held = { authorized: true, provisionalGrantId: grant }
-  // Catches: the return from Connect not reopening the question on the account
-  // in hand, a Program's Setup treated differently on that return, or the
-  // question opening on an outcome nobody chose. The step owns whether it adds.
+  // Catches: an unfinished sign-in from the account question losing the
+  // connect option on reload, a discovery sign-in reopening as an answered
+  // connect, or the question opening on an outcome nobody chose.
   it.each([
-    ['nothing chosen yet', '', {}, 'shared-connect'],
-    ['nothing chosen, a sign-in in hand', '', held, 'own-keep'],
-    ['a shared account', 'account=fixed', {}, 'shared-connect'],
-    ['a shared account in hand', 'account=fixed', held, 'shared-keep'],
-    ['own accounts, later', 'account=caller', {}, 'own-later'],
-    ['own accounts, after Connect', 'account=caller&returnFromConnect=1', {}, 'own-connect'],
-    ['own accounts, back from Connect', 'account=caller&returnFromConnect=1', held, 'own-keep'],
-    ['shared, back from Connect', 'account=fixed&returnFromConnect=1', held, 'shared-keep'],
-    ["the Program's shared account", '', requested('fixed'), 'shared-connect'],
-    ["the Program's shared account in hand", '', { ...requested('fixed'), ...held }, 'shared-keep'],
-    ["the Program's own accounts", '', requested('caller'), 'own-connect'],
+    ['nothing chosen yet', '', {}, false, 'shared-connect'],
+    ['nothing chosen, a sign-in in hand', '', held, false, 'own-keep'],
+    ['a shared account', 'account=fixed', {}, false, 'shared-connect'],
+    ['a shared account in hand', 'account=fixed', held, false, 'shared-keep'],
+    ['own accounts, later', 'account=caller', {}, false, 'own-later'],
     [
-      "the Program's own accounts, back from Connect",
-      'account=caller&returnFromConnect=1',
-      { ...requested('caller'), ...held },
-      'own-keep',
+      'own accounts, connect sign-in pending',
+      'account=caller',
+      pendingPublish('caller'),
+      true,
+      'own-connect',
     ],
     [
-      "a Program's route this Reef does not know, back from Connect",
-      'account=caller&returnFromConnect=1',
-      { request: { namespace: 'weather', route: null }, ...held },
-      'own-keep',
+      'own accounts, connect sign-in pending against an older Coral without publish',
+      'account=caller',
+      {
+        authorization: {
+          ...pendingPublish('caller').authorization,
+          publish: undefined,
+        },
+      },
+      true,
+      'own-connect',
     ],
     [
-      "the Program's shared account, back from Connect",
-      'account=fixed&returnFromConnect=1',
+      'own accounts, connect sign-in failed',
+      'account=caller',
+      pendingPublish('caller', 'failed'),
+      true,
+      'own-connect',
+    ],
+    [
+      'shared account, connect sign-in pending',
+      'account=fixed',
+      pendingPublish('fixed'),
+      true,
+      'shared-connect',
+    ],
+    ["the Program's shared account", '', requested('fixed'), false, 'shared-connect'],
+    [
+      "the Program's shared account in hand",
+      '',
       { ...requested('fixed'), ...held },
+      false,
       'shared-keep',
     ],
-  ] as const)('for %s', (_, query, over, plan) => {
+    ["the Program's own accounts", '', requested('caller'), false, 'own-connect'],
+    [
+      "a Program's route this Reef does not know, with discovery grant",
+      'account=caller',
+      { request: { namespace: 'weather', route: null }, ...held },
+      false,
+      'own-keep',
+    ],
+    [
+      "forged returnFromConnect on the Program's shared account",
+      'account=fixed&returnFromConnect=1',
+      { ...requested('fixed'), ...held },
+      false,
+      'shared-keep',
+    ],
+  ] as const)('for %s', (_, query, over, reopens, plan) => {
     const attempt = parseAttempt('workspace', new URLSearchParams(`setup=${setup.id}&${query}`))
     expect(accountStep(attempt, { ...setup, ...over })).toEqual({
-      reopens: query.includes('returnFromConnect'),
+      reopens,
       plan,
     })
   })

@@ -419,6 +419,37 @@ describe('architecture', () => {
     ).toEqual([])
   })
 
+  it('never submits a form or router mutation from a render effect', () => {
+    // PolicyRequest is mounted only for items enqueued by an explicit click on mutations.submit.
+    const clickQueuedEffectFiles = new Set(['views/providers/policy-mutations.tsx'])
+    const violations = filesUnder(appDir, (name) => /\.tsx?$/.test(name))
+      .filter((file) => !/\.(?:test|spec|stories)\.tsx?$/.test(file) && !file.endsWith('.css.ts'))
+      .flatMap((file) => {
+        const relative = path.relative(appDir, file)
+        if (clickQueuedEffectFiles.has(relative)) return []
+        const source = fs.readFileSync(file, 'utf8')
+        const submitBindings = [...source.matchAll(/\bconst\s+(\w+)\s*=\s*useSubmit\s*\(/g)].map(
+          (match) => match[1],
+        )
+        const callsUseSubmit = (body: string) =>
+          submitBindings.some((name) => new RegExp(`\\b${name}\\s*\\(`).test(body))
+        return effectHooks
+          .filter((hook) =>
+            hookArguments(source, hook).some(
+              (body) => /\.(?:requestSubmit|submit)\s*\(/.test(body) || callsUseSubmit(body),
+            ),
+          )
+          .map((hook) => `${relative} -> ${hook} auto-submits a form or mutation`)
+      })
+
+    expect(
+      violations,
+      'A GET navigation must never auto-submit a form: URL parameters carry no proof of user ' +
+        'consent, and the page supplies its own CSRF token. Commit multi-step mutations on ' +
+        'Coral when the user submits the step that starts them.',
+    ).toEqual([])
+  })
+
   it('keeps third party stylesheets in a layer', () => {
     const importedRaw = filesUnder(appDir, (name) => /\.tsx?$/.test(name)).flatMap((file) =>
       importsFrom(fs.readFileSync(file, 'utf8'))

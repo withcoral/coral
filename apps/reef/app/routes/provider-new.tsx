@@ -1,4 +1,4 @@
-import { data, useNavigation } from 'react-router'
+import { data, redirect, useNavigation } from 'react-router'
 import { useAuthorizationProgress } from '@/lib/use-authorization-progress'
 import { inProgress } from '@/lib/provider-publication-attempt/model'
 import type { Route } from './+types/provider-new'
@@ -13,7 +13,7 @@ import { offeredSecretStores } from '@/lib/credential-fields.server'
 import { callbackRedirectUri } from '@/lib/provider-publication-attempt/setup.server'
 import { adHocSource, RECIPE_PARAM, SOURCE_PARAM, URL_PARAM } from '@/lib/provider-recipes/choice'
 import { RECIPE_CHOICES, recipeById, recipeChoiceById } from '@/lib/provider-recipes/library.server'
-import { listAllProviders } from '@/lib/providers.server'
+import { listAllProviders, providerPath } from '@/lib/providers.server'
 import {
   recipeConfiguration,
   recipeDocumentationUrl,
@@ -67,6 +67,18 @@ export async function loader({ request, context, params }: Route.LoaderArgs) {
       { recovery: parsed.state === 'frozen' },
     )
     const { setup, attempt } = await loadAttempt(api, parent, parsed)
+    // A device or loopback sign-in adds the provider in the background; once
+    // Coral records that publication, the waiting stepper tab opens the provider.
+    if (
+      parsed.state === 'draft' &&
+      parsed.toolsAccepted &&
+      setup?.state === 'consumed' &&
+      setup.publicationResult?.outcome === 'succeeded' &&
+      setup.publicationResult.provider
+    )
+      return redirect(providerPath(workspace.path, setup.publicationResult.provider), {
+        headers: privateHeaders,
+      })
     const callbackUrl = callbackRedirectUri(request, context)
     const chosen = recipeById(attempt.recipe)
     // Configuration refuses a namespace or name another provider has, before the person goes on to sign in.

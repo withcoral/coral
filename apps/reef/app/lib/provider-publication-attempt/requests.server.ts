@@ -1,11 +1,11 @@
 import { Code, ConnectError } from '@connectrpc/connect'
 import { data, redirect, type RouterContextProvider } from 'react-router'
-import { ProviderPublicationOutcome } from '@/generated/coral/management/v1/provider_pb'
 import { field, privateHeaders, type ManagementApi } from '@/lib/management.server'
 import { providerPath, providerFailure, routeFromLabel } from '@/lib/providers.server'
 import {
   callbackRedirectUri,
   prepareSetup,
+  publicationOutcomeResponse,
   setupAction,
   setupName,
   setupView,
@@ -169,6 +169,21 @@ export async function attemptAction(
   }
   if (intent === 'publish') return publishAttempt(api, target, form)
   const attempt = requestAttempt(target.kind, new URL(request.url).searchParams, '', 400)
+  const publishChecked = (frozen: PublicationAttempt) =>
+    publishFrozen(
+      api,
+      target,
+      requestAttempt(
+        target.kind,
+        attemptParams(
+          frozen.kind === 'update'
+            ? { ...frozen, account: undefined, accountGrant: undefined }
+            : frozen,
+        ),
+        '',
+        400,
+      ),
+    )
   return setupAction(
     api,
     request,
@@ -180,28 +195,19 @@ export async function attemptAction(
     target.kind === 'update' ? target.successPath : target.basePath,
     target.kind === 'update'
       ? {
+          kind: 'update',
           account: target.account,
           // Save sends the request identity of the configuration form, so the
           // same request decoding protects it.
           // Save keeps the account setting: an account the URL still carries
           // from an earlier step never reaches the publication.
-          publish: (frozen) =>
-            publishFrozen(
-              api,
-              target,
-              requestAttempt(
-                target.kind,
-                attemptParams(
-                  frozen.kind === 'update'
-                    ? { ...frozen, account: undefined, accountGrant: undefined }
-                    : frozen,
-                ),
-                '',
-                400,
-              ),
-            ),
+          publish: publishChecked,
         }
-      : undefined,
+      : {
+          kind: 'workspace',
+          workspacePath: target.workspacePath,
+          publish: publishChecked,
+        },
   )
 }
 
@@ -252,25 +258,11 @@ async function publishFrozen(
             accountGrant: attempt.accountGrant ?? '',
           },
     )
-    if (publication.outcome === ProviderPublicationOutcome.SUCCEEDED) {
-      const destination =
-        target.kind === 'update'
-          ? target.successPath
-          : providerPath(target.workspacePath, publication.provider)
-      return redirect(destination, {
-        headers: privateHeaders,
-      })
-    }
-    return data(
-      {
-        error: null,
-        credential: null,
-        failed:
-          publication.diagnostic?.message ||
-          `Coral could not ${updating ? 'update' : 'add'} this provider.`,
-      },
-      { headers: privateHeaders },
-    )
+    const destination =
+      target.kind === 'update'
+        ? target.successPath
+        : providerPath(target.workspacePath, publication.provider)
+    return publicationOutcomeResponse(publication, destination, updating)
   } catch (error) {
     // Action data can leave the browser at the draft URL. Redirect so reload and
     // Retry retain this request even when the Coral response (not Reef HTTP) is lost.

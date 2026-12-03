@@ -293,6 +293,9 @@ impl Fixture {
         .unwrap();
         // Search notification tests drive the workflow at its owner.
         let search_index = coral_search::SearchIndex::inert(database.clone());
+        let provider_workflow =
+            coral_administration::ProviderWorkflow::new(providers.clone(), search_index.clone());
+        let accounts = accounts.with_provider_publisher(Arc::new(provider_workflow.clone()));
         let shared_tools = coral_tools::SharedToolModule::new(
             database.clone(),
             workspaces.clone(),
@@ -326,10 +329,7 @@ impl Fixture {
                     database.clone(),
                     workspaces.clone(),
                 ),
-                provider_workflow: coral_administration::ProviderWorkflow::new(
-                    providers.clone(),
-                    search_index.clone(),
-                ),
+                provider_workflow,
                 workspace_workflow: coral_administration::WorkspaceWorkflow::new(
                     database.clone(),
                     workspaces.clone(),
