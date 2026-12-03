@@ -229,7 +229,10 @@ impl TestModules {
         compiler: Arc<dyn coral_run_executor::CompilerClient>,
     ) -> RunModule {
         let mut runs = RunModule::with_compiler_client(
-            DestinationPolicy::default().with_loopback(coral_outbound::NetworkAccess::HttpAndHttps),
+            crate::RunOutbound::new(
+                DestinationPolicy::default()
+                    .with_loopback(coral_outbound::NetworkAccess::HttpAndHttps),
+            ),
             self.database.clone(),
             self.workspaces.clone(),
             self.providers.clone(),

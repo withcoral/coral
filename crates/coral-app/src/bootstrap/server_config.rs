@@ -380,6 +380,12 @@ impl DeploymentConfig {
         self.outbound.mcp_oauth_client_bootstrap()
     }
 
+    /// Whether Coral sends `Coral-Run-Id` and `Coral-Invocation-Id` on
+    /// same-origin Provider Tool calls.
+    pub(crate) const fn outbound_attribution_headers(&self) -> bool {
+        self.outbound.attribution_headers
+    }
+
     /// How often the search index's reconcile task runs a pass.
     pub(crate) fn search_reconcile_interval(&self) -> std::time::Duration {
         self.search_reconcile_interval
@@ -674,6 +680,9 @@ struct OutboundSettings {
     /// How Coral identifies itself to an upstream MCP authorization server when
     /// nobody enters a client ID: the identity it presents, not what it may reach.
     mcp_oauth_client_bootstrap: McpOAuthClientBootstrapSetting,
+    /// Sends `Coral-Run-Id` and `Coral-Invocation-Id` on same-origin Provider
+    /// Tool calls when `true`.
+    attribution_headers: bool,
 }
 
 impl OutboundSettings {
@@ -1808,6 +1817,35 @@ client_secret = 'test-secret'
     }
 
     #[test]
+    fn the_outbound_section_controls_outbound_attribution_headers() {
+        for authenticated_deployment in [false, true] {
+            for (field, expected) in [
+                ("", false),
+                ("[outbound]\n", false),
+                ("[outbound]\nattribution_headers = false\n", false),
+                ("[outbound]\nattribution_headers = true\n", true),
+            ] {
+                let raw = if authenticated_deployment {
+                    authenticated(
+                        &format!(
+                            "{field}[listeners.mcp]\npublic_url = 'https://mcp.example.test'\n"
+                        ),
+                        "",
+                    )
+                } else {
+                    format!("{field}{WEB}")
+                };
+                let config = validated(&raw).expect("valid configuration");
+                assert_eq!(
+                    config.outbound_attribution_headers(),
+                    expected,
+                    "authenticated={authenticated_deployment} {field:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn the_outbound_section_selects_the_mcp_oauth_client_bootstrap_policy() {
         use coral_provider::account::ClientBootstrapPolicy;
         for authenticated_deployment in [false, true] {
@@ -2393,6 +2431,14 @@ client_secret = 'test-secret'
                 "[outbound]\nprivate_networks = false",
                 "outbound.private_networks: wanted string or table",
             ),
+            (
+                "[outbound]\nattribution_headers = 'true'",
+                "outbound.attribution_headers: unsupported value",
+            ),
+            (
+                "[outbound]\nattribution_headers = 1",
+                "outbound.attribution_headers: unsupported value",
+            ),
         ] {
             assert_refused(
                 &section(raw).expect_err(raw),
@@ -2411,6 +2457,10 @@ client_secret = 'test-secret'
             (
                 format!("[outbound]\nloopback = '{SECRET}'"),
                 "outbound.loopback",
+            ),
+            (
+                format!("[outbound]\nattribution_headers = '{SECRET}'"),
+                "outbound.attribution_headers",
             ),
             (
                 format!("[listeners.mcp]\nbind = '{SECRET}'"),
