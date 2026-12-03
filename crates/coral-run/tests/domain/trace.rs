@@ -650,6 +650,240 @@ async fn a_failed_run_and_its_coral_failure_name_the_run_trace() {
     assert_eq!(succeeded_detail.trace_id, None);
 }
 
+/// Every Run with a valid stored Run Trace exposes its `trace_id` on
+/// `RunSummary` in every lifecycle state, while `RunUpdate` and `RunDetail`
+/// keep `trace_id` diagnostic-only (failed, timed out, interrupted). A missing
+/// or malformed stored `trace_parent` yields `None` without corrupting reads.
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one table covers all six Run states plus missing and invalid stored traces"
+)]
+async fn run_summary_carries_trace_id_for_every_state_while_run_update_stays_diagnostic_only() {
+    use super::run_streams::{started_as, taker};
+
+    capture();
+    let fixture = TestModules::new(v8_engine()).await;
+    let (workspace_id, principal) = fixture
+        .user_scope("user:summary-trace", "Summary trace across states")
+        .await;
+    let start_clock = 1_000_000_000_000_i64;
+    fixture.clock.next.store(start_clock, Ordering::SeqCst);
+
+    // 1. Canceled.
+    let canceled_id = fixture
+        .runs
+        .start(&principal, &workspace_id, submission("return 1;"))
+        .await
+        .expect("accept canceled Run")
+        .run_id()
+        .clone();
+    fixture
+        .runs
+        .cancel(
+            &principal,
+            &workspace_id,
+            &canceled_id,
+            &immediate(None, 10),
+        )
+        .await
+        .expect("cancel Run");
+
+    // 2. TimedOut and 3. Interrupted via real stream starts + sweeper.
+    let live_taker = taker(coral_run_executor::Kind::Dialed);
+    let lapsed_exec = "0b9d6c1e-2f3a-4b5c-8d7e-9f0a1b2c3d4e";
+    for (id, lease_until) in [
+        (live_taker.run_executor_id, start_clock + 60_000_000_000),
+        (lapsed_exec, start_clock - 1),
+    ] {
+        assert_eq!(
+            fixture
+                .inject_fault(&format!(
+                    "INSERT INTO run_executors (id, kind, lease_until) \
+                     VALUES ('{id}', 'dialed', {lease_until})"
+                ))
+                .await,
+            1
+        );
+    }
+    let lapsed_taker = crate::run_repository::Taker {
+        run_executor_id: lapsed_exec,
+        run_executor_kind: coral_run_executor::Kind::Dialed,
+    };
+    let (timed_out_id, _, timed_out_stream) = started_as(
+        &fixture.runs,
+        (&principal, &workspace_id),
+        "return 1;",
+        &live_taker,
+        || fixture.clock.next.load(Ordering::SeqCst),
+    )
+    .await;
+    drop(timed_out_stream);
+    assert_eq!(
+        fixture
+            .inject_fault(&format!(
+                "UPDATE program_run_records \
+                 SET deadline_at_unix_nanos = accepted_at_unix_nanos \
+                 WHERE id = '{timed_out_id}'"
+            ))
+            .await,
+        1
+    );
+    let (interrupted_id, _, interrupted_stream) = started_as(
+        &fixture.runs,
+        (&principal, &workspace_id),
+        "return 1;",
+        &lapsed_taker,
+        || fixture.clock.next.load(Ordering::SeqCst),
+    )
+    .await;
+    drop(interrupted_stream);
+    fixture.runs.sweep_runs().await.expect("sweep runs");
+
+    // 4. Running: started on a live scripted stream so the live Run Executor below does not take it.
+    let (live_running_id, _, _held_stream) = started_as(
+        &fixture.runs,
+        (&principal, &workspace_id),
+        "return 1;",
+        &live_taker,
+        || fixture.clock.next.load(Ordering::SeqCst),
+    )
+    .await;
+
+    // 5. Succeeded and 6. Failed on a live Run Executor.
+    let live = fixture.live(None).await;
+    let succeeded_id = live
+        .start(&principal, &workspace_id, submission("return 1;"))
+        .await
+        .expect("accept succeeded Run")
+        .run_id()
+        .clone();
+    wait_for_terminal(&live, &principal, &workspace_id, &succeeded_id).await;
+    let failed_id = live
+        .start(
+            &principal,
+            &workspace_id,
+            submission("throw new Error('summary-trace-failure');"),
+        )
+        .await
+        .expect("accept failed Run")
+        .run_id()
+        .clone();
+    wait_for_terminal(&live, &principal, &workspace_id, &failed_id).await;
+
+    let cases = [
+        (&live_running_id, RunState::Running, false),
+        (&succeeded_id, RunState::Succeeded, false),
+        (&failed_id, RunState::Failed, true),
+        (&canceled_id, RunState::Canceled, false),
+        (&timed_out_id, RunState::TimedOut, true),
+        (&interrupted_id, RunState::Interrupted, true),
+    ];
+
+    let mut tx = fixture.database.begin_read_snapshot().await.unwrap();
+    let authority = fixture
+        .workspaces
+        .history_authority_in_transaction(
+            &mut tx,
+            &principal,
+            &coral_workspace::HistoryScope::Personal(Some(workspace_id.clone())),
+        )
+        .await
+        .unwrap();
+    let now = fixture.clock.now_unix_nanos().unwrap();
+    let batch = crate::history_repository::run_summaries(
+        &mut tx,
+        &authority,
+        cases.iter().map(|(id, _, _)| (&workspace_id, *id)),
+        now,
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+
+    for (run_id, expected_state, diagnostic_expected) in cases {
+        let record = fixture.run_record(&workspace_id, run_id).await;
+        assert_eq!(record.state, expected_state, "{run_id}");
+        let expected_trace = record.trace.expect("stored RunTrace").trace_id();
+
+        let detail = fixture
+            .runs
+            .inspect_run(
+                &principal,
+                &workspace_id,
+                run_id,
+                &crate::RunInspection::default(),
+            )
+            .await
+            .expect("inspect_run");
+        assert_eq!(detail.summary.trace_id.as_ref(), Some(&expected_trace));
+        assert_eq!(
+            detail.trace_id.as_ref(),
+            diagnostic_expected.then_some(&expected_trace),
+            "RunDetail.trace_id for {expected_state:?}"
+        );
+
+        let entries = fixture
+            .runs
+            .activity_entries(
+                &principal,
+                &workspace_id,
+                run_id,
+                &crate::RunEntryWindow::Start,
+                &crate::RunEntryLevel::Every,
+                10,
+                None,
+            )
+            .await
+            .expect("activity_entries");
+        assert_eq!(entries.run.trace_id.as_ref(), Some(&expected_trace));
+
+        let from_batch = batch.of(&workspace_id, run_id).expect("batch summary");
+        assert_eq!(from_batch.trace_id.as_ref(), Some(&expected_trace));
+
+        let update = fixture
+            .runs
+            .observe(&principal, &workspace_id, run_id, &immediate(None, 10))
+            .await
+            .expect("observe");
+        assert_eq!(
+            update.trace_id(),
+            diagnostic_expected.then_some(&expected_trace),
+            "RunUpdate.trace_id for {expected_state:?}"
+        );
+    }
+
+    // Missing and malformed stored `trace_parent` yield `None` without corrupting reads.
+    for (label, sql_value) in [("null", "NULL"), ("malformed", "'not-a-valid-traceparent'")] {
+        let run_id = live
+            .start(&principal, &workspace_id, submission("return 2;"))
+            .await
+            .expect("accept trace edge case")
+            .run_id()
+            .clone();
+        wait_for_terminal(&live, &principal, &workspace_id, &run_id).await;
+        assert_eq!(
+            fixture
+                .inject_fault(&format!(
+                    "UPDATE program_run_records SET trace_parent = {sql_value} WHERE id = '{run_id}'"
+                ))
+                .await,
+            1
+        );
+        let detail = fixture
+            .runs
+            .inspect_run(
+                &principal,
+                &workspace_id,
+                &run_id,
+                &crate::RunInspection::default(),
+            )
+            .await
+            .expect("inspect_run succeeds despite missing/invalid trace_parent");
+        assert_eq!(detail.summary.trace_id, None, "{label}");
+    }
+}
+
 /// A later request about a Run keeps its own trace and links to the Run
 /// Trace once Coral has found the Run visible to its caller: a wait, an
 /// approval decision and a cancellation. A caller who may not see the Run

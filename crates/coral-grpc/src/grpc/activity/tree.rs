@@ -162,8 +162,7 @@ pub(super) async fn entries(
         .await
         .map_err(error)?;
     let page = history.execution;
-    let mut run = execution::run(&page.run);
-    run.task = execution::task_reference(history.submission.as_ref());
+    let run = execution::run_with_task_attribution(&page.run, history.submission.as_ref());
     let submission = history.submission.as_ref().map(|value| {
         let mut summary = execution::submission(value);
         summary.position = history.submission_position;
@@ -225,8 +224,8 @@ pub(super) async fn event(
         )
         .await
         .map_err(error)?;
-    let mut run = execution::run(&history.execution.run);
-    run.task = execution::task_reference(history.submission.as_ref());
+    let run =
+        execution::run_with_task_attribution(&history.execution.run, history.submission.as_ref());
     Ok(Response::new(wire::InspectRunEventResponse {
         context_impact_bytes: Some(history.execution.context_impact_bytes),
         event: Some(execution::event(&workspace, &history.execution.event)),

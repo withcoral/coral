@@ -2,11 +2,13 @@
 //! matches the Workspace, and a read that a caller asks for matches the
 //! caller too.
 
+use std::num::NonZeroU32;
+
 use coral_db::{Database, QueryExecutor, Transaction, UnixNanos};
 use coral_run::RunId;
 use coral_task::TaskId;
 use coral_workspace::{Principal, WorkspaceId};
-use sea_query::{Expr, ExprTrait as _, Iden, OnConflict, Order, Query};
+use sea_query::{Asterisk, Expr, ExprTrait as _, Iden, OnConflict, Order, Query};
 use sqlx::FromRow;
 
 use crate::model::{Message, ModelCall, Role, Usage};
@@ -42,6 +44,7 @@ enum SubAgentTurns {
     UnreadMessages,
     StartedAtUnixNanos,
     EndedAtUnixNanos,
+    TurnNumber,
 }
 
 #[derive(Iden)]
@@ -144,6 +147,32 @@ pub(crate) async fn started_by_sub_agent(
     Ok(row.is_some())
 }
 
+/// The next 1-based chronological Turn number for the Sub-agent: `1` plus the
+/// count of existing Turns in this Workspace. Call inside a transaction that
+/// already holds the Sub-agent's open Task row.
+pub(crate) async fn next_turn_number(
+    executor: impl QueryExecutor,
+    workspace_id: &WorkspaceId,
+    sub_agent_id: &str,
+) -> Result<NonZeroU32, Error> {
+    let statement = Query::select()
+        .expr(Expr::col(Asterisk).count())
+        .from(SubAgentTurns::Table)
+        .and_where(Expr::col(SubAgentTurns::WorkspaceId).eq(workspace_id.to_string()))
+        .and_where(Expr::col(SubAgentTurns::SubAgentId).eq(sub_agent_id))
+        .to_owned();
+    let (existing,) = executor
+        .fetch_optional::<(i64,)>(statement)
+        .await?
+        .ok_or(Error::CorruptData)?;
+    existing
+        .checked_add(1)
+        .and_then(|value| i32::try_from(value).ok())
+        .and_then(|value| u32::try_from(value).ok())
+        .and_then(NonZeroU32::new)
+        .ok_or(Error::CorruptData)
+}
+
 /// Inserts the Sub-agent's running Turn, started at `now` and held until
 /// `lease_expires_at`.
 pub(crate) async fn insert_turn(
@@ -151,15 +180,18 @@ pub(crate) async fn insert_turn(
     workspace_id: &WorkspaceId,
     sub_agent_id: &str,
     turn_id: &str,
+    turn_number: NonZeroU32,
     now: UnixNanos,
     lease_expires_at: UnixNanos,
-) -> Result<(), coral_db::Error> {
+) -> Result<(), Error> {
+    let turn_number = i32::try_from(turn_number.get()).map_err(|_overflow| Error::CorruptData)?;
     let statement = Query::insert()
         .into_table(SubAgentTurns::Table)
         .columns([
             SubAgentTurns::Id,
             SubAgentTurns::WorkspaceId,
             SubAgentTurns::SubAgentId,
+            SubAgentTurns::TurnNumber,
             SubAgentTurns::State,
             SubAgentTurns::StartedAtUnixNanos,
             SubAgentTurns::LeaseExpiresAtUnixNanos,
@@ -168,6 +200,7 @@ pub(crate) async fn insert_turn(
             Expr::val(turn_id),
             Expr::val(workspace_id.to_string()),
             Expr::val(sub_agent_id),
+            Expr::val(turn_number),
             Expr::val(RUNNING),
             Expr::val(now),
             Expr::val(lease_expires_at),

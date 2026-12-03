@@ -158,7 +158,6 @@ impl ProductionUpstream {
         })
     }
 
-    #[cfg(test)]
     pub(crate) fn with_attribution_headers(mut self, enabled: bool) -> Self {
         self.http = self.http.with_attribution_headers(enabled);
         self.mcp = self.mcp.with_attribution_headers(enabled);

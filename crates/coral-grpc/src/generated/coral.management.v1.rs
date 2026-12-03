@@ -5835,6 +5835,12 @@ pub struct ActivityInteraction {
     /// workspaces/{workspace}/agents/{agent} if an Agent made the call; empty for a User.
     #[prost(string, tag = "9")]
     pub agent: ::prost::alloc::string::String,
+    /// Bare 4-word Sub-agent ID when a Sub-agent made the call; empty otherwise.
+    #[prost(string, tag = "12")]
+    pub sub_agent_id: ::prost::alloc::string::String,
+    /// 1-based Turn number on that Sub-agent when a Sub-agent made the call; zero otherwise.
+    #[prost(uint32, tag = "13")]
+    pub sub_agent_turn: u32,
 }
 /// One Task and a page of its interactions.
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -5923,6 +5929,17 @@ pub struct ActivityRun {
     /// Run that ended before it started.
     #[prost(int64, optional, tag = "16")]
     pub execution_started_at_unix_nanos: ::core::option::Option<i64>,
+    /// 32-character lowercase hex W3C trace ID of the Run Trace; empty when no valid Run Trace was stored.
+    #[prost(string, tag = "17")]
+    pub trace_id: ::prost::alloc::string::String,
+    /// Bare 4-word Sub-agent ID when a Sub-agent started the Run and its Task submission is visible;
+    /// empty otherwise and in action or approval lists.
+    #[prost(string, tag = "18")]
+    pub sub_agent_id: ::prost::alloc::string::String,
+    /// 1-based Turn number on that Sub-agent when a Sub-agent started the Run and its Task submission
+    /// is visible; zero otherwise and in action or approval lists.
+    #[prost(uint32, tag = "19")]
+    pub sub_agent_turn: u32,
 }
 /// Summary of one Tool call.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -6688,7 +6705,7 @@ pub struct ActivityRequiredAction {
     #[prost(message, optional, tag = "1")]
     pub action: ::core::option::Option<ActivityActionSummary>,
     /// A Run that waits on the request. For a shared connection request, the Run whose
-    /// deadline comes first. Its action_page is absent.
+    /// deadline comes first. Its action_page is absent, sub_agent_id is empty, and sub_agent_turn is zero.
     #[prost(message, optional, tag = "2")]
     pub run: ::core::option::Option<ActivityRun>,
 }
@@ -6741,7 +6758,7 @@ pub struct ActivitySettledApproval {
     /// The Provider's current display name, or "Unavailable provider" if it was removed.
     #[prost(string, tag = "7")]
     pub provider_label: ::prost::alloc::string::String,
-    /// The Run that asked. Its action_page is absent.
+    /// The Run that asked. Its action_page is absent, sub_agent_id is empty, and sub_agent_turn is zero.
     #[prost(message, optional, tag = "8")]
     pub run: ::core::option::Option<ActivityRun>,
 }

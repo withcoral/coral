@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Fails when this checkout edits, renames or deletes a migration that is on
-# main, adds one whose version does not sort after every version on main, or
-# adds one where no ledger reads it. Databases record applied migrations by
-# checksum, so either change breaks a database created from an earlier main.
+# main, adds one whose version does not sort after every version on main,
+# gives two steps the same version, or adds one where no ledger reads it.
+# Databases record applied migrations by checksum, so changing an applied
+# migration breaks a database created from an earlier main.
 #
 # Also fails when a migration it adds can break an older Coral that still runs
 # during a rolling upgrade, unless the migration declares why that Coral keeps
@@ -60,7 +61,47 @@ if [ -n "$stray" ]; then
   status=1
 fi
 
-changed="$(git diff --no-renames --name-only --diff-filter=MDT "$fork_point" -- "$pathspec")"
+# True when `file` collided on every database that runs it in every first-parent
+# commit on `fork_point` since it was added, so no database created from main
+# could apply it. That lets a follow-up renumber or revert the colliding file
+# while keeping any migration that was ever runnable fixed.
+collided_since_added() {
+  local file="$1" systems version added_in commit system count
+  if [[ "$file" =~ ^$chain/postgres/[^/]+\.sql$ ]]; then
+    systems="postgres"
+  elif [[ "$file" =~ ^$chain/sqlite/[^/]+\.sql$ ]]; then
+    systems="sqlite"
+  elif [[ "$file" =~ ^$chain/[^/]+\.sql$ ]]; then
+    systems="postgres sqlite"
+  else
+    return 1
+  fi
+  [[ "$(basename "$file")" =~ ^0*([0-9]+)_ ]] || return 1
+  version="${BASH_REMATCH[1]}"
+  added_in="$(git log -n 1 --first-parent --diff-filter=A --format='%H' "$fork_point" -- "$file")"
+  [ -n "$added_in" ] || return 1
+  while IFS= read -r commit; do
+    [ -n "$commit" ] || continue
+    for system in $systems; do
+      count="$(git ls-tree -r --name-only "$commit" -- "$chain" |
+        grep -cE "^$chain/(($system)/)?0*${version}_[^/]+\.sql$" || true)"
+      [ "${count:-0}" -gt 1 ] || return 1
+    done
+  done < <(
+    git rev-list --first-parent "${added_in}..${fork_point}"
+    printf '%s\n' "$added_in"
+  )
+  return 0
+}
+
+changed="$(git diff --no-renames --name-status --diff-filter=MDT "$fork_point" -- "$pathspec" |
+  while IFS=$'\t' read -r kind file; do
+    [ -n "$file" ] || continue
+    if [ "$kind" = D ] && collided_since_added "$file"; then
+      continue
+    fi
+    printf '%s\n' "$file"
+  done)"
 if [ -n "$changed" ]; then
   echo "check-migrations: these migrations are on $base_ref and must not change; add a new migration instead:" >&2
   echo "$changed" | sed 's/^/  /' >&2
@@ -85,6 +126,24 @@ while IFS= read -r file; do
     status=1
   fi
 done <<<"$added"
+
+present="$(git ls-files --cached --others --exclude-standard -- "$pathspec" |
+  { grep -E "$chain_runs" || true; } | sort -u | while IFS= read -r file; do
+  if [ -f "$file" ]; then
+    printf '%s\n' "$file"
+  fi
+done)"
+duplicate_versions="$(for system in postgres sqlite; do
+  printf '%s\n' "$present" |
+    sed -nE "s#^$chain/(($system)/)?0*([0-9]+)_[^/]+\.sql\$#\3#p" |
+    sort -n | uniq -d
+done | sort -nu)"
+while IFS= read -r version; do
+  [ -n "$version" ] || continue
+  echo "check-migrations: these migrations share version $version; give each step its own version:" >&2
+  printf '%s\n' "$present" | grep -E "^$chain/((postgres|sqlite)/)?0*${version}_[^/]+\.sql$" | sed 's/^/  /' >&2
+  status=1
+done <<<"$duplicate_versions"
 
 # With `[search] semantic_search_enabled = false`, Coral starts on a Postgres
 # without pgvector, and the chain must too. The vector table lives outside the

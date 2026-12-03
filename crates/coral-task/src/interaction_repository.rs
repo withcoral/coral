@@ -1,12 +1,14 @@
 use crate::{
     AttemptEvidence, AttemptFailure, AttemptKind, AttemptOutcome, AttributedCommand, Error,
-    InteractionDetail, InteractionId, InteractionSummary, TaskId, TaskIdentity, TaskIntent,
+    InteractionDetail, InteractionId, InteractionSummary, SubAgentOrigin, TaskId, TaskIdentity,
+    TaskIntent,
 };
 use coral_db::{Transaction, UnixNanos};
 use coral_workspace::WorkspaceId;
 use sea_query::{Condition, Expr, ExprTrait as _, Iden, Order, Query};
 use sqlx::FromRow;
 use std::collections::BTreeMap;
+use std::num::NonZeroU32;
 
 /// Bounded submission attribution for already-selected Runs. Task reauthorizes these
 /// rows independently without loading Task feedback or interaction evidence.
@@ -79,6 +81,8 @@ enum TaskInteractions {
     ResponseBytes,
     RunId,
     PrivateToolId,
+    SubAgentId,
+    SubAgentTurn,
 }
 
 #[derive(FromRow)]
@@ -94,6 +98,8 @@ struct SummaryRow {
     completed_at_unix_nanos: Option<UnixNanos>,
     outcome: String,
     run_id: Option<String>,
+    sub_agent_id: Option<String>,
+    sub_agent_turn: Option<i32>,
 }
 impl SummaryRow {
     fn decode(self) -> Result<InteractionSummary, Error> {
@@ -104,6 +110,22 @@ impl SummaryRow {
             "rejected" => AttemptOutcome::Rejected,
             _ => return Err(Error::CorruptData("invalid attempt outcome".into())),
         };
+        let sub_agent =
+            match (self.sub_agent_id, self.sub_agent_turn) {
+                (None, None) => None,
+                (Some(id), Some(turn)) => {
+                    let turn = u32::try_from(turn)
+                        .ok()
+                        .and_then(NonZeroU32::new)
+                        .ok_or_else(|| Error::CorruptData("invalid sub-agent turn".into()))?;
+                    Some(SubAgentOrigin::new(&id, turn).map_err(|_invalid| {
+                        Error::CorruptData("invalid sub-agent origin".into())
+                    })?)
+                }
+                (Some(_), None) | (None, Some(_)) => {
+                    return Err(Error::CorruptData("inconsistent sub-agent origin".into()));
+                }
+            };
         Ok(InteractionSummary {
             context_impact_bytes: self.response_bytes,
             workspace: WorkspaceId::parse(&self.workspace_id)?,
@@ -122,6 +144,7 @@ impl SummaryRow {
                 .as_deref()
                 .map(coral_run::RunId::parse)
                 .transpose()?,
+            sub_agent,
         })
     }
 }
@@ -133,6 +156,9 @@ pub(super) async fn insert(
     kind: AttemptKind,
     now: UnixNanos,
 ) -> Result<(), Error> {
+    let (sub_agent_id, sub_agent_turn) = call.sub_agent.as_ref().map_or((None, None), |origin| {
+        (Some(origin.sub_agent_id()), Some(origin.turn_i32()))
+    });
     transaction
         .execute_change(
             Query::insert()
@@ -147,6 +173,8 @@ pub(super) async fn insert(
                     TaskInteractions::Intent,
                     TaskInteractions::StartedAtUnixNanos,
                     TaskInteractions::Outcome,
+                    TaskInteractions::SubAgentId,
+                    TaskInteractions::SubAgentTurn,
                 ])
                 .values_panic([
                     Expr::val(id.to_string()),
@@ -158,6 +186,8 @@ pub(super) async fn insert(
                     Expr::val(call.intent.as_str()),
                     Expr::val(now),
                     Expr::val("unknown"),
+                    Expr::val(sub_agent_id),
+                    Expr::val(sub_agent_turn),
                 ])
                 .to_owned(),
         )
@@ -513,6 +543,8 @@ fn summary_select() -> sea_query::SelectStatement {
             TaskInteractions::Outcome,
             TaskInteractions::ResponseBytes,
             TaskInteractions::RunId,
+            TaskInteractions::SubAgentId,
+            TaskInteractions::SubAgentTurn,
         ])
         .from(TaskInteractions::Table)
         .to_owned()
