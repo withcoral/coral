@@ -1,4 +1,5 @@
 import {
+  createContext,
   memo,
   useContext,
   useEffect,
@@ -19,61 +20,45 @@ import type { TimeScale } from '@/wax/components/timeline'
 import { RecordTooltip } from './record-tooltip'
 import type { WaterfallRecord, WaterfallRow } from './trace'
 import type { ActivityRow } from './types'
+import {
+  angleOf,
+  arcAngles,
+  arcCenter,
+  backdropRadius,
+  capture,
+  easeOutTime,
+  END_ANGLE,
+  GENIE_DEFAULTS,
+  inSnapStrip,
+  makeRoom,
+  pointAt,
+  SCRUB_BELOW,
+  scrubDensity,
+  scrubSpeed,
+  snapTarget,
+  windowAt,
+  zoneOf,
+  type ArcPoint,
+  type GenieArc,
+  type GeniePointer,
+  type GenieSettings,
+} from './genie-arc'
 import * as styles from './genie-minimap.css'
 
-/** How near a dot the pointer opens the arc, in pixels. */
-const CAPTURE_RADIUS = 16
-/** The pointer above this height over the dots' middle line is on its way to an icon. */
-const CLIMB_HEIGHT = 12
-/** Over a lifted icon, it is on its way from this height already. */
-const ICON_CLIMB_HEIGHT = 6
+/** The knobs of the genie. Stories change them; the app keeps the defaults. */
+export const GenieSettingsContext = createContext(GENIE_DEFAULTS)
 
-interface Arc {
-  center: number
-  apex: number
-  neighbors: [number[], number[]]
-}
-
-function captureArc(
-  positions: readonly number[],
-  x: number,
-  y: number,
-  width: number,
-): Arc | undefined {
-  const candidates = positions.flatMap((position, index) => {
-    const distance = Math.hypot(x - position, y)
-    return distance <= CAPTURE_RADIUS ? [{ index, distance }] : []
-  })
-  const apex = candidates.reduce<(typeof candidates)[number] | undefined>(
-    (nearest, candidate) =>
-      !nearest || candidate.distance < nearest.distance ? candidate : nearest,
-    undefined,
-  )
-  if (!apex) return
-  const edge = styles.BACKDROP_RADIUS
-  return {
-    center: Math.max(edge, Math.min(positions[apex.index]!, width - edge)),
-    apex: apex.index,
-    // The arc has room for two neighbors per side at the enlarged size.
-    neighbors: [
-      candidates
-        .filter(({ index }) => index < apex.index)
-        .slice(-2)
-        .toReversed()
-        .map(({ index }) => index),
-      candidates
-        .filter(({ index }) => index > apex.index)
-        .slice(0, 2)
-        .map(({ index }) => index),
-    ],
-  }
-}
+/** How long an icon travels between its dot and the arc. */
+const TRAVEL_MS = 160
+/** How near the apex's dot a click on the dots' line picks the apex. */
+const APEX_CLICK = 14
 
 const property = (variable: string) => variable.slice(4, -1)
 const emphasisProperty = property(styles.emphasis)
 const layerProperty = property(styles.layer)
 const shiftProperty = property(styles.shift)
 const liftProperty = property(styles.lift)
+const markerProperties = [emphasisProperty, layerProperty, shiftProperty, liftProperty]
 const image = (url: string) => `url(${JSON.stringify(url)})`
 
 const runTitle = (run: Extract<ActivityRow, { kind: 'run' }>) =>
@@ -90,7 +75,8 @@ interface Marker {
 interface MarkerActions {
   preview: (name: string | null) => void
   dismiss: (name: string) => void
-  focus: (name: string) => void
+  focus: (name: string, visible: boolean) => void
+  blur: (name: string) => void
   select: (record: WaterfallRecord) => void
 }
 
@@ -128,11 +114,8 @@ const MarkerButton = memo(function MarkerButton({
         // Live work can move the icon between press and release; the click stays its own.
         if (event.button === 0) event.currentTarget.setPointerCapture(event.pointerId)
       }}
-      onFocus={(event) => {
-        actions.focus(name)
-        if (event.currentTarget.matches(':focus-visible')) actions.preview(name)
-      }}
-      onBlur={() => actions.dismiss(name)}
+      onFocus={(event) => actions.focus(name, event.currentTarget.matches(':focus-visible'))}
+      onBlur={() => actions.blur(name)}
       onClick={() => {
         actions.preview(null)
         actions.select(record)
@@ -175,9 +158,160 @@ const MarkerButton = memo(function MarkerButton({
   )
 })
 
+/** What the pointer and the keyboard hold of the genie. */
+interface Held {
+  pointer: { clientX: number; clientY: number } | null
+  /** The record under keyboard focus. */
+  focus: string | null
+  arc: GenieArc | null
+  /** The record at the top of the arc, and where the window is from its dot. */
+  anchor: { name: string; dx: number } | null
+}
+
+/** The lifted icon under a pointer on the arc, as its place in the arc, or -1. */
+function hoveredSlot(
+  pointer: GeniePointer,
+  arc: GenieArc,
+  angles: readonly number[],
+  settings: GenieSettings,
+) {
+  const hit = Math.max(13, settings.iconSize / 2 + 4)
+  const half = settings.iconSize / 2
+  const icons = angles.map((angle) => pointAt(arc.center, angle, settings))
+  const nearest = (from: ArcPoint, within: number) => {
+    let best = hit
+    let slot = -1
+    icons.forEach((icon, index) => {
+      const distance = Math.hypot(from.x - icon.x, from.y - icon.y)
+      const inside =
+        Math.abs(pointer.x - icon.x) <= within && Math.abs(pointer.y - icon.y) <= within
+      if (distance < best && inside) {
+        best = distance
+        slot = index
+      }
+    })
+    return slot
+  }
+  if (pointer.y < -3) {
+    const slot = nearest(
+      pointAt(arc.center, angleOf(pointer, arc.center, settings), settings),
+      half,
+    )
+    if (slot >= 0) return slot
+  }
+  return nearest(pointer, hit)
+}
+
+/** Writes the open arc on the page without a render, which a thousand dots make too slow. */
+function genieView(node: HTMLElement, settings: GenieSettings) {
+  const buttons = [...node.querySelectorAll('button')]
+  const part = <E extends Element>(selector: string) => node.querySelector<E>(selector)
+  const backdrop = part<HTMLElement>('[data-genie-arc]')!
+  const guide = part<SVGPathElement>('[data-genie-path="arc"]')!
+  const rim = part<SVGPathElement>('[data-genie-path="rim"]')!
+  const baseline = part<SVGPathElement>('[data-genie-path="baseline"]')
+  const gapLine = part<SVGPathElement>('[data-genie-path="gap"]')
+  const scrub = part<HTMLElement>('[data-genie-scrub]')
+  const more = [...node.querySelectorAll<HTMLElement>('[data-genie-more]')]
+  const raised = new Set<HTMLButtonElement>()
+  // Where the timeline line opens, which it keeps while the arc fades out.
+  let gap: { left: number; right: number } | null = null
+  const lower = (button: HTMLButtonElement) => {
+    for (const name of markerProperties) button.style.removeProperty(name)
+    delete button.dataset.genieLifted
+    raised.delete(button)
+  }
+  /** The arc from one end to the other, in the coordinates of the guide, whose foot is the line. */
+  const section = (center: number, inset: number) => {
+    const radii = {
+      ...settings,
+      radiusX: settings.radiusX - inset,
+      radiusY: settings.radiusY - inset,
+    }
+    const from = pointAt(center, -END_ANGLE, radii)
+    const to = pointAt(center, END_ANGLE, radii)
+    const top = settings.radiusY
+    return `${from.x} ${top + from.y} A ${radii.radiusX} ${radii.radiusY} 0 0 1 ${to.x} ${top + to.y}`
+  }
+  return {
+    clear: () => raised.forEach(lower),
+    draw(
+      arc: GenieArc | null,
+      angles: readonly number[],
+      hovered: number,
+      places: readonly number[],
+      width: number,
+    ) {
+      const lifted = new Set(arc?.captured.map((index) => buttons[index]!))
+      for (const button of raised) if (!lifted.has(button)) lower(button)
+      const apexSlot = arc ? arc.captured.indexOf(arc.apex) : -1
+      arc?.captured.forEach((index, slot) => {
+        const button = buttons[index]!
+        const point = pointAt(arc.center, angles[slot]!, settings)
+        button.style.setProperty(shiftProperty, `${point.x - places[index]!}px`)
+        button.style.setProperty(liftProperty, `${point.y}px`)
+        button.style.setProperty(emphasisProperty, '1')
+        button.style.setProperty(
+          layerProperty,
+          String(slot === hovered ? 200 : 100 - Math.abs(slot - apexSlot)),
+        )
+        button.dataset.genieLifted = 'true'
+        raised.add(button)
+      })
+
+      const visible = Boolean(arc && (arc.captured.length || !settings.dismissWhenEmpty))
+      node.toggleAttribute('data-genie-open', visible)
+      if (visible) {
+        gap = arc!.captured.length
+          ? {
+              left: Math.max(0, places[arc!.captured[0]!]! - settings.restSize / 2),
+              right: Math.min(width, places[arc!.captured.at(-1)!]! + settings.restSize / 2),
+            }
+          : null
+        backdrop.style.left = `${arc!.center}px`
+        const curve = section(arc!.center, 0)
+        const foot = settings.radiusY
+        guide.setAttribute(
+          'd',
+          settings.circle === 'radial'
+            ? ''
+            : gap
+              ? `M ${gap.left} ${foot} L ${curve} L ${gap.right} ${foot}`
+              : `M ${curve}`,
+        )
+        rim.setAttribute('d', settings.circle === 'double' ? `M ${section(arc!.center, 3)}` : '')
+      }
+      baseline?.setAttribute(
+        'd',
+        gap ? `M 0 0 H ${gap.left} M ${gap.right} 0 H ${width}` : `M 0 0 H ${width}`,
+      )
+      gapLine?.setAttribute('d', gap ? `M ${gap.left} 0 H ${gap.right}` : '')
+      if (scrub) {
+        scrub.hidden = !arc
+        const reach = settings.radiusX + settings.iconSize / 2
+        if (arc) {
+          scrub.style.left = `${arc.center - reach}px`
+          scrub.style.width = `${2 * reach}px`
+        }
+      }
+      for (const badge of more) {
+        const side = badge.dataset.genieMore as 'left' | 'right'
+        const count = arc?.hidden[side] ?? 0
+        badge.hidden = !count
+        if (!count) continue
+        badge.textContent = `+${count}`
+        badge.setAttribute('aria-label', `${count} more records on the ${side}`)
+        const direction = side === 'left' ? -1 : 1
+        badge.style.left = `${arc!.center + direction * settings.radiusX * 0.55}px`
+      }
+    },
+  }
+}
+
 /**
  * A dot for each record the timeline shows, above the overview strip it wraps. Pointing at
- * the dots lifts the nearest records onto a semicircle, over what is above the genie.
+ * the strip or at the dots lifts the records nearest the pointer onto a semicircle, over
+ * what is above the genie.
  */
 export function GenieMinimap({
   rows,
@@ -194,13 +328,14 @@ export function GenieMinimap({
   scale: TimeScale
   selected: string | null
   onPick: (record: WaterfallRecord) => void
-  /** The overview strip. The pointer leaves the genie when it moves down onto it. */
+  /** The overview strip. */
   children: ReactNode
 }) {
+  const settings = useContext(GenieSettingsContext)
   const providers = useContext(ProviderMarksContext)
   const genie = useRef<HTMLDivElement>(null)
   const overlay = useRef<HTMLDivElement>(null)
-  const backdrop = useRef<HTMLSpanElement>(null)
+  const strip = useRef<HTMLDivElement>(null)
   const [focused, setFocused] = useState<string>()
   const [preview, setPreview] = useState<string | null>(null)
   const tooltipId = useId()
@@ -235,6 +370,10 @@ export function GenieMinimap({
     markers.find(({ record }) => record.row.name === (focused ?? selected)) ?? markers[0]
   const note = preview !== selected && markers.find(({ record }) => record.row.name === preview)
 
+  // Live work lays the markers out again each second, so what the pointer and the keyboard
+  // hold outlives the layout.
+  const held = useRef<Held>({ pointer: null, focus: null, arc: null, anchor: null })
+  const redraw = useRef(() => {})
   const latest = useRef({ onPick })
   useEffect(() => {
     latest.current = { onPick }
@@ -243,131 +382,208 @@ export function GenieMinimap({
     () => ({
       preview: setPreview,
       dismiss: (name: string) => setPreview((current) => (current === name ? null : current)),
-      focus: setFocused,
+      focus: (name: string, visible: boolean) => {
+        setFocused(name)
+        held.current.focus = visible ? name : null
+        redraw.current()
+      },
+      blur: (name: string) => {
+        if (held.current.focus === name) held.current.focus = null
+        setPreview((current) => (current === name ? null : current))
+        redraw.current()
+      },
       select: (record: WaterfallRecord) => latest.current.onPick(record),
     }),
     [],
   )
 
-  // The record at the top of the open arc, and where the pointer was from its dot. Live work
-  // lays the markers out again each second and moves the dots, so the arc follows its record
-  // instead of closing under a pointer that holds still.
-  const opened = useRef<{ name: string; dx: number; y: number } | null>(null)
   useLayoutEffect(() => {
     const root = genie.current
     const node = overlay.current
-    const disc = backdrop.current
-    if (!root || !node || !disc) return
-    const buttons = [...node.querySelectorAll('button')]
-    const raised = new Set<HTMLButtonElement>()
-    let arc: Arc | undefined
+    const below = strip.current
+    if (!root || !node || !below) return
+    const view = genieView(node, settings)
+    const names = markers.map(({ record }) => record.row.name)
+    const state = held.current
     let frame = 0
-    const settle = () => {
-      for (const button of raised) {
-        for (const name of [emphasisProperty, layerProperty, shiftProperty, liftProperty])
-          button.style.removeProperty(name)
-        delete button.dataset.genieLifted
-      }
-      raised.clear()
+    let time = 0
+    let density = 1
+    let jump: ReturnType<typeof snapTarget> = null
+    let drawn: { group: string; angles: number[] } | null = null
+    const places = (width: number) => markers.map(({ x }) => x * width)
+    const schedule = () => {
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(update)
     }
-    const open = (px: number, py: number, width: number) => {
-      const places = markers.map(({ x }) => x * width)
-      settle()
-      arc = captureArc(places, px, py, width)
-      disc.hidden = !arc
-      opened.current = arc
-        ? { name: markers[arc.apex]!.record.row.name, dx: px - places[arc.apex]!, y: py }
-        : null
-      if (!arc) return
-      const { center, apex, neighbors } = arc
-      disc.style.left = `${center}px`
-      const raise = (index: number, angle: number, depth: number) => {
-        const button = buttons[index]!
-        const radius = styles.ARC_RADIUS
-        button.style.setProperty(
-          shiftProperty,
-          `${center + radius * Math.sin(angle) - places[index]!}px`,
-        )
-        button.style.setProperty(liftProperty, `${-radius * Math.cos(angle)}px`)
-        button.style.setProperty(emphasisProperty, '1')
-        button.style.setProperty(layerProperty, String(100 - depth))
-        button.dataset.genieLifted = 'true'
-        raised.add(button)
+    const pointerIn = (box: DOMRect): GeniePointer | null => {
+      if (!state.pointer) return null
+      const { clientX, clientY } = state.pointer
+      const map = below.getBoundingClientRect()
+      return {
+        x: clientX - box.left,
+        y: clientY - box.bottom + SCRUB_BELOW,
+        onStrip:
+          clientX >= map.left &&
+          clientX <= map.right &&
+          clientY >= map.top &&
+          clientY <= map.bottom,
       }
-      raise(apex, 0, 0)
-      neighbors.forEach((side, index) => {
-        const direction = index === 0 ? -1 : 1
-        const step = side.length === 1 ? 0.87 : 0.78
-        let angle = 0
-        side.forEach((marker, depth) => {
-          angle += direction * step * 0.68 ** depth
-          raise(marker, angle, depth + 1)
-        })
-      })
+    }
+    function update(now = performance.now()) {
+      cancelAnimationFrame(frame)
+      const box = node!.getBoundingClientRect()
+      const { width } = box
+      if (!width) return
+      const dots = places(width)
+      const pointer = pointerIn(box)
+      let open = pointer ? state.arc : null
+      let jumped = Boolean(jump && pointer && inSnapStrip(pointer, jump.edge, jump.direction))
+      if (!jumped) {
+        jump = open && pointer ? snapTarget(dots, open, pointer, settings) : null
+        if (open && jump) {
+          open = { ...open, place: jump.place }
+          jumped = true
+        }
+      }
+      const zone = jumped ? 'arc' : zoneOf(open, pointer, settings)
+      let moving = false
+      if (open && pointer && (zone === 'inner' || zone === 'outer')) {
+        const elapsed = time ? Math.min(0.05, (now - time) / 1000) : 0
+        const target = scrubDensity(open.available)
+        density = elapsed ? density + (target - density) * (1 - Math.exp(-10 * elapsed)) : target
+        const speed = scrubSpeed((pointer.x - open.center) / settings.radiusX, settings)
+        const place = Math.min(
+          width,
+          Math.max(0, open.place + speed * density * (width / 400) * elapsed),
+        )
+        moving = speed < 0 ? place > 0 : speed > 0 && place < width
+        open = { ...open, place }
+      } else density = 1
+      const focus = state.focus === null ? -1 : names.indexOf(state.focus)
+      const arc = pointer
+        ? capture(dots, pointer, open, width, settings)
+        : focus >= 0
+          ? windowAt(dots, dots[focus]!, width, settings, focus)
+          : null
+      const active = jumped ? 'arc' : zoneOf(arc, pointer, settings)
+      // A window that just came under the scrub strip starts to move on the next frame.
+      moving ||= zone === 'idle' && (active === 'inner' || active === 'outer')
+      time = moving ? now : 0
+      state.arc = arc
+      state.anchor =
+        arc && arc.apex >= 0 ? { name: names[arc.apex]!, dx: arc.place - dots[arc.apex]! } : null
+
+      let angles = arc ? arcAngles(arc.captured.length, settings.falloff) : []
+      let hovered = -1
+      if (arc && pointer && active === 'arc') {
+        const group = arc.captured.map((index) => names[index]).join()
+        // The pointer is read against the icons as they were drawn, with the room they made.
+        hovered = hoveredSlot(
+          pointer,
+          arc,
+          drawn?.group === group ? drawn.angles : angles,
+          settings,
+        )
+        if (hovered >= 0) angles = makeRoom(angles, hovered)
+        drawn = { group, angles }
+      } else drawn = null
+      view.draw(arc, angles, hovered, dots, width)
+
+      const over = arc && hovered >= 0 ? names[arc.captured[hovered]!]! : null
+      setPreview(pointer ? over : focus >= 0 ? names[focus]! : null)
+      if (moving) schedule()
     }
     const close = () => {
       cancelAnimationFrame(frame)
-      settle()
-      arc = undefined
-      opened.current = null
-      disc.hidden = true
-      actions.preview(null)
+      state.pointer = null
+      state.arc = null
+      state.anchor = null
+      jump = null
+      update()
     }
-    const point = (event: PointerEvent) => {
-      if (event.buttons) return
-      const icon =
-        event.target instanceof Element ? event.target.closest('[data-genie-lifted]') : null
-      cancelAnimationFrame(frame)
-      frame = requestAnimationFrame(() => {
+    const move = (event: PointerEvent) => {
+      if (event.pointerType === 'touch') return
+      // A press on the strip drags its window: the arc would cover what the drag shows.
+      if (event.buttons) {
+        if (below.contains(event.target as Node)) close()
+        return
+      }
+      state.pointer = { clientX: event.clientX, clientY: event.clientY }
+      schedule()
+    }
+    const press = (event: MouseEvent) => {
+      const { arc } = state
+      const target = event.target as Element
+      if (arc && arc.apex >= 0 && node.contains(target) && !target.closest('button')) {
         const box = node.getBoundingClientRect()
-        const px = event.clientX - box.left
-        // From the dots' middle line, negative upwards.
-        const py = event.clientY - box.bottom + styles.SCRUB_BELOW
-        // The strip below keeps its own pointer.
-        if (py > styles.SCRUB_BELOW) return close()
-        // Keep the icons in place while the pointer travels up and across them.
-        const climbing =
-          arc &&
-          ((py < -CLIMB_HEIGHT && Math.hypot(px - arc.center, py) <= styles.BACKDROP_RADIUS) ||
-            (icon && py < -ICON_CLIMB_HEIGHT))
-        // A card belongs to a lifted icon. Over the dots, icons only pass under the pointer.
-        actions.preview(climbing ? (icon?.getAttribute('data-genie-record') ?? null) : null)
-        if (!climbing) open(px, py, box.width)
-      })
+        const x = event.clientX - box.left - places(box.width)[arc.apex]!
+        const y = event.clientY - box.bottom + SCRUB_BELOW
+        if (Math.hypot(x, y) < APEX_CLICK) latest.current.onPick(markers[arc.apex]!.record)
+      }
+      // A pick opens the detail panel, which can resize the strip under the arc.
+      close()
     }
-    const last = opened.current
-    const apex = last ? markers.findIndex(({ record }) => record.row.name === last.name) : -1
-    if (last && apex >= 0) {
+    // A new layout moves the dots: the open window goes with the record at its top.
+    const apex = state.anchor ? names.indexOf(state.anchor.name) : -1
+    if (state.arc && state.anchor && apex >= 0) {
       const { width } = node.getBoundingClientRect()
-      open(markers[apex]!.x * width + last.dx, last.y, width)
-    } else {
-      opened.current = null
-      disc.hidden = true
+      const place = places(width)[apex]! + state.anchor.dx
+      state.arc = { ...state.arc, place, center: arcCenter(place, width, settings) }
     }
-    root.addEventListener('pointermove', point)
+    redraw.current = () => update()
+    update()
+    root.addEventListener('pointermove', move)
     root.addEventListener('pointerleave', close)
-    // A pick opens the detail panel, which can resize the strip under the arc.
-    root.addEventListener('click', close)
+    root.addEventListener('click', press)
     return () => {
       cancelAnimationFrame(frame)
-      settle()
-      root.removeEventListener('pointermove', point)
+      redraw.current = () => {}
+      view.clear()
+      root.removeEventListener('pointermove', move)
       root.removeEventListener('pointerleave', close)
-      root.removeEventListener('click', close)
+      root.removeEventListener('click', press)
     }
-  }, [actions, markers])
+  }, [markers, settings])
 
+  const delay = TRAVEL_MS * easeOutTime(settings.tinyPath)
+  const reach = backdropRadius(settings.radiusX, settings.iconSize)
+  const height = backdropRadius(settings.radiusY, settings.iconSize)
   return (
     <div ref={genie} className={styles.genie}>
       <div
         ref={overlay}
         className={styles.overlay}
+        style={
+          {
+            [property(styles.restSize)]: settings.restSize,
+            [property(styles.iconSize)]: settings.iconSize,
+            [property(styles.radiusY)]: `${settings.radiusY}px`,
+            [property(styles.backdropWidth)]: `${2 * reach}px`,
+            [property(styles.backdropHeight)]: `${height}px`,
+            [property(styles.cardBottom)]: `${height + SCRUB_BELOW}px`,
+            [property(styles.growDelay)]: `${delay}ms`,
+            [property(styles.growDuration)]: `${TRAVEL_MS - delay}ms`,
+          } as CSSProperties
+        }
+        data-genie-circle={settings.circle}
         role="group"
         aria-label="Records on the overview"
       >
-        <span ref={backdrop} className={styles.backdrop} data-genie-arc="" aria-hidden hidden>
-          <span className={styles.arcLine} />
-        </span>
+        <span className={styles.backdrop} data-genie-arc="" aria-hidden />
+        {settings.baseline && (
+          <svg className={styles.baseline} aria-hidden>
+            <path data-genie-path="baseline" />
+            <path className={styles.baselineGap} data-genie-path="gap" />
+          </svg>
+        )}
+        <svg className={styles.guide} aria-hidden>
+          <path data-genie-path="arc" />
+          <path className={styles.innerRim} data-genie-path="rim" />
+        </svg>
+        {settings.scrubOverlay && <span className={styles.scrubLayer} data-genie-scrub="" hidden />}
+        {(['left', 'right'] as const).map((side) => (
+          <span key={side} className={styles.more} data-genie-more={side} role="img" hidden />
+        ))}
         {markers.map((marker, index) => {
           const name = marker.record.row.name
           return (
@@ -397,7 +613,7 @@ export function GenieMinimap({
           </div>
         )}
       </div>
-      {children}
+      <div ref={strip}>{children}</div>
     </div>
   )
 }

@@ -71,6 +71,18 @@ export async function click(element: Element) {
   return true
 }
 
+/** Clicks a point of the viewport with the test browser's own mouse, whatever lies there. */
+export async function clickAt(at: { x: number; y: number }) {
+  const context = await browser()
+  if (!context) return false
+  const cdp = context.cdp()
+  const press = { ...at, button: 'left' as const, clickCount: 1 }
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...at })
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...press, buttons: 1 })
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...press })
+  return true
+}
+
 /** Scrolls over an element with the browser's native wheel, without assigning offsets. */
 export async function wheel(element: Element, deltaY: number) {
   const context = await browser()
