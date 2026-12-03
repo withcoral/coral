@@ -1016,6 +1016,42 @@ async fn lifecycle_http_bearer_authentication_rotation_and_status_mapping() {
         assert_eq!(dup_ct.status(), 415, "{route} duplicate content-type");
     }
 
+    // Bodies exceeding 16 KiB are rejected with 413 JSON errors without mutating state.
+    let oversized_name = "x".repeat(17 * 1024);
+    for (route, oversized_body) in [
+        (
+            "owners/designate",
+            serde_json::json!({
+                "email": "unmodified@example.test",
+                "name": oversized_name
+            }),
+        ),
+        (
+            "members/sync",
+            serde_json::json!({
+                "idp_iss": "https://idp.example.test",
+                "idp_sub": oversized_name,
+                "email": "unmodified@example.test",
+                "upstream_disabled": true
+            }),
+        ),
+    ] {
+        let oversized_resp = client
+            .post(format!("{base}/lifecycle/v1/{route}"))
+            .bearer_auth(token_primary)
+            .json(&oversized_body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(oversized_resp.status(), 413, "{route} oversized body");
+        let error_json: serde_json::Value = oversized_resp.json().await.unwrap();
+        assert_eq!(
+            error_json.get("error").and_then(serde_json::Value::as_str),
+            Some("payload_too_large"),
+            "{route} oversized error payload"
+        );
+    }
+
     // None of the rejected requests above provisioned `unmodified@example.test`, and
     // `application/json; charset=utf-8` is accepted.
     let untouched: serde_json::Value = client
