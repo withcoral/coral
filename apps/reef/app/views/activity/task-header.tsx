@@ -31,11 +31,12 @@ export function TaskHeader({
       <DetailHeader
         title={task.intent}
         status={task.outcome}
+        statusOnIcon
         heading="h2"
         sticky={false}
         actions={actions}
       />
-      <DescriptionList.List density="inline">
+      <DescriptionList.List density="dense">
         {/* The Task's stored total, as its row in the list shows it: — when unavailable. */}
         <DescriptionList.Row label="Context">
           <ContextImpact bytes={task.contextImpactBytes} partial={task.contextImpactPartial} />

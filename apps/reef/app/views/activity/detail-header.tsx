@@ -52,6 +52,7 @@ export function DetailHeader({
   sticky,
   heading,
   showStatus = true,
+  statusOnIcon = false,
   meta,
   provider,
   actions,
@@ -65,6 +66,9 @@ export function DetailHeader({
   heading?: 'h2' | 'h3'
   /** False when the title already says what the record is, so a badge would only repeat it. */
   showStatus?: boolean
+  /** No badge: the icon alone shows the state, and carries its name. Only for states whose
+   * icons differ in shape. */
+  statusOnIcon?: boolean
   /** More about the record under its title, such as a live deadline. */
   meta?: ReactNode
   /** A call's provider. Its logo leads the title in place of the state icon. */
@@ -76,6 +80,7 @@ export function DetailHeader({
   return (
     <PanelHeader
       icon={provider ? undefined : icons[tone]}
+      iconLabel={statusOnIcon ? label : undefined}
       tone={tone}
       title={provider ? <CallTitle callPath={title} provider={provider} /> : title}
       heading={heading}
@@ -83,7 +88,7 @@ export function DetailHeader({
       details={meta}
       status={
         <>
-          {showStatus && <StatusPill state={status} label={label} />}
+          {showStatus && !statusOnIcon && <StatusPill state={status} label={label} />}
           {actions}
         </>
       }

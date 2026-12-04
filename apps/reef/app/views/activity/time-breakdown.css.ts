@@ -6,9 +6,15 @@ import { createContainer, style } from '@vanilla-extract/css'
  */
 export const compactTime = createContainer()
 const compact = `${compactTime} (max-width: 735px) or (max-height: 440px)`
+/** The room the breakdown itself has. */
+const room = createContainer()
+/** Narrower than this, the three times do not fit on one line, so they stack evenly. */
+const oneLine = `${room} (max-width: 559px)`
 
 /** What the breakdown says: its parts and its notes, or why no value shows. */
 export const content = style({
+  containerName: room,
+  containerType: 'inline-size',
   display: 'flex',
   flexDirection: 'column',
   gap: 8,
@@ -31,6 +37,8 @@ export const parts = style({
   listStyle: 'none',
   '@container': {
     [compact]: { display: 'flex', flexWrap: 'wrap', columnGap: 24, rowGap: 4 },
+    // Declared after the one line, which it undoes. A stacked grid keeps the values aligned.
+    [oneLine]: { display: 'grid', justifyContent: 'start' },
   },
 })
 export const ring = style({ '@container': { [compact]: { display: 'none' } } })

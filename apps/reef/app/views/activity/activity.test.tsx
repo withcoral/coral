@@ -490,11 +490,22 @@ it('ends the detail of a record outside the list without a link back to it', () 
     />,
     { entry: '/activity?record=x' },
   )
-  // A Task states its details in the header above its waterfall, never in a rail.
-  expect(screen.queryByRole('dialog', { name: 'Activity details' })).toBeNull()
+  // A Task states its details in the header above its waterfall, never below it.
+  expect(screen.queryByRole('region', { name: 'Activity details' })).toBeNull()
   const header = screen.getByRole('region', { name: 'Task' })
   expect(within(header).getByRole('heading', { level: 2, name: goal.intent })).toBeInTheDocument()
   expect(screen.queryByRole('link', { name: 'Reveal record' })).toBeNull()
+})
+
+// Intent: layout feedback on #3717, the Task header states its outcome on its icon alone.
+// Catches: a badge that repeats the icon, or an icon that no longer names the outcome.
+it('states a Task outcome on its header icon, with no badge beside it', () => {
+  renderRoute(<Activity page={activityPage({ rows: [], selectedRow: goal })} />, {
+    entry: '/activity',
+  })
+  const header = within(screen.getByRole('region', { name: 'Task' }))
+  expect(header.getByRole('img', { name: goal.outcome })).toBeInTheDocument()
+  expect(header.queryByText(goal.outcome)).toBeNull()
 })
 
 const recordNames = () =>
@@ -819,7 +830,7 @@ it('asks for the children that end where ↑ stopped, from a record below them',
   })
   const trace = reader(absorbPage(openTrace(goal.name), page))
   renderRoute(<Activity page={page} trace={trace} />, { entry: '/activity?record=x' })
-  // The rail shows the record, so the keys start from it.
+  // The details show the record, so the keys start from it.
   const rail = await screen.findByRole('dialog')
   act(() => rail.focus())
   await user.keyboard('{ArrowUp}')
