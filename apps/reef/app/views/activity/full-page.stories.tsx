@@ -575,6 +575,10 @@ export const TaskDrawerChecks: Story = {
     const narrowed = await within(reopened).findByRole('region', { name: 'Activity details' })
     await userEvent.click(within(reopened).getByRole('button', { name: 'Full screen' }))
     await resizeViewport(800, 900)
+    // The narrow drawer has rendered once it offers no full screen to leave.
+    await waitFor(() =>
+      expect(within(reopened).queryByRole('button', { name: 'Exit full screen' })).toBeNull(),
+    )
     narrowed.focus()
     await press('{Escape}')
     await waitFor(() => expect(narrowed).not.toBeInTheDocument())
