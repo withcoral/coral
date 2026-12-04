@@ -30,6 +30,10 @@ export async function resizeViewport(width: number, height: number) {
     `a ${width}×${height} viewport`,
     () => window.innerWidth === width && window.innerHeight === height,
   )
+  // The window reports its new size before the page renders at it. A ResizeObserver reports
+  // only the change between two renders, so a second resize before the next one would hide
+  // both from it. The first frame runs ahead of that render and the second one after it.
+  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
   return true
 }
 
