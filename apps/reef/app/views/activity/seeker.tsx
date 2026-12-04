@@ -329,6 +329,15 @@ function seekerView(node: HTMLElement, settings: SeekerSettings) {
   }
 }
 
+/** The height in the window above which `node` does not show: the top of what scrolls it. */
+function cutAbove(node: Element) {
+  let top = 0
+  for (let at = node.parentElement; at; at = at.parentElement)
+    if (getComputedStyle(at).overflowY !== 'visible')
+      top = Math.max(top, at.getBoundingClientRect().top)
+  return top
+}
+
 /**
  * A dot for each record the timeline shows, above the overview strip it wraps. Pointing at
  * the strip or at the dots lifts the records nearest the pointer onto a semicircle, over
@@ -360,6 +369,7 @@ export function Seeker({
   const [focused, setFocused] = useState<string>()
   const [preview, setPreview] = useState<string | null>(null)
   const tooltipId = useId()
+  const card = useRef<HTMLDivElement>(null)
   const markers = useMemo(
     () =>
       rows
@@ -592,6 +602,16 @@ export function Seeker({
     }
   }, [markers, settings])
 
+  // Every render, since the card's height and the room above it change with its record.
+  useLayoutEffect(() => {
+    const node = card.current
+    if (!node || !overlay.current || !strip.current) return
+    node.style.top = node.style.bottom = ''
+    if (node.getBoundingClientRect().top >= cutAbove(node)) return
+    node.style.bottom = 'auto'
+    node.style.top = `${strip.current.getBoundingClientRect().bottom - overlay.current.getBoundingClientRect().top}px`
+  })
+
   const delay = TRAVEL_MS * easeOutTime(settings.tinyPath)
   const reach = backdropRadius(settings.radiusX, settings.iconSize)
   const height = backdropRadius(settings.radiusY, settings.iconSize)
@@ -651,6 +671,7 @@ export function Seeker({
         })}
         {note && (
           <div
+            ref={card}
             role="tooltip"
             id={tooltipId}
             className={styles.card}

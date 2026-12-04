@@ -1196,9 +1196,12 @@ export const OverviewSeekerPointerChecks: Story = {
     const [call, parent] = top.getAttribute('aria-label')!.split(' · ')
     expect(card).toHaveTextContent(call!.split('.').at(-1)!)
     expect(card).toHaveTextContent(`in${parent}`)
-    expect(card.getBoundingClientRect().bottom).toBeLessThanOrEqual(
-      seeker.arc.getBoundingClientRect().top,
+    // The card shows whole. The drawer has no room for it above the arc here, so it opens
+    // under the strip, clear of the icons.
+    expect(card.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+      strip.getBoundingClientRect().bottom,
     )
+    expect(card.getBoundingClientRect().bottom).toBeLessThanOrEqual(window.innerHeight)
     await waitFor(() => expect(middle(beside).x).toBeGreaterThan(was + 1))
 
     // Between two icons the pointer is over the controls, and the arc holds its records.

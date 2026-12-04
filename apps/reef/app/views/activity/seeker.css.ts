@@ -286,7 +286,7 @@ export const card = style([
     insetInlineStart: `clamp(0px, ${markerPosition}, 100% - ${CARD_WIDTH}px)`,
     width: 'max-content',
     maxWidth: `min(${CARD_WIDTH}px, 100%)`,
-    marginBlockEnd: 3,
+    marginBlock: 3,
     zIndex: 1_001,
     pointerEvents: 'none',
   },
