@@ -5,9 +5,10 @@ import {
   formWindowStep,
   navigationDecision,
   permissionGranted,
+  SURFACE,
+  themeSourceForColor,
   windowOpenDecision,
 } from './content-policy'
-import { SURFACE } from './local-pages'
 
 /** How long a hidden form window may stay hidden before Desktop closes it. */
 const FORM_WINDOW_TIMEOUT_MS = 60_000
@@ -164,6 +165,7 @@ export function installContentGuards(
 }
 
 export function createMainWindow(icon: string): BrowserWindow {
+  const isMac = process.platform === 'darwin'
   const window = new BrowserWindow({
     width: 1280,
     height: 860,
@@ -171,16 +173,19 @@ export function createMainWindow(icon: string): BrowserWindow {
     minHeight: 520,
     title: 'Coral',
     icon,
-    ...(process.platform === 'darwin'
+    ...(isMac
       ? {
           titleBarStyle: 'hidden',
           trafficLightPosition: { x: 18, y: 20 },
           titleBarOverlay: { height: 42 },
+          vibrancy: 'sidebar',
+          visualEffectState: 'active',
         }
       : {}),
-    // Shown once its first page has drawn, on Reef's own surface color.
+    // Shown once its first page has drawn. On macOS, a transparent window
+    // backdrop lets the native vibrancy material show through the sidebar.
     show: false,
-    backgroundColor: surface(),
+    backgroundColor: isMac ? '#00000000' : surface(),
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false,
@@ -190,5 +195,14 @@ export function createMainWindow(icon: string): BrowserWindow {
   // Reef pages have no titles of their own, and Electron would otherwise keep
   // the title of whichever page last set one.
   window.on('page-title-updated', (event) => event.preventDefault())
+  // Keep native window chrome and vibrancy material matched to Reef's explicit
+  // theme choice, returning to the OS appearance when Reef uses the system theme
+  // or the window closes.
+  window.webContents.on('did-change-theme-color', (_event, color) => {
+    nativeTheme.themeSource = themeSourceForColor(color)
+  })
+  window.once('closed', () => {
+    nativeTheme.themeSource = 'system'
+  })
   return window
 }

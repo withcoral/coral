@@ -7,7 +7,7 @@ import { FRAME_LINE_PX } from './constants'
 const MOBILE = `screen and (max-width: ${breakpoints.mobile})`
 
 export const layout = style({
-  backgroundColor: theme.surface.main,
+  backgroundColor: 'transparent',
   display: 'flex',
   height: '100dvh',
   overflow: 'hidden',

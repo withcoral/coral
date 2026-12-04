@@ -1,6 +1,8 @@
 import { style } from '@/wax/css'
 import { TOP_BAR_CENTRE_PX } from '@/wax/components/app-frame'
 import { utils } from '@/wax/styles/utils'
+import { darkTheme } from '@/wax/theme/theme-dark.css'
+import { lightTheme } from '@/wax/theme/theme-light.css'
 import { animation, theme, zIndex } from '@/wax/theme/theme.css'
 
 const SIDEBAR_PADDING_BLOCK_PX = 11
@@ -23,14 +25,55 @@ export const sidebar = style({
   minWidth: 0,
   paddingBlock: SIDEBAR_PADDING_BLOCK_PX,
   paddingInline: SIDEBAR_PADDING_INLINE_PX,
+  position: 'relative',
   gap: 16,
   zIndex: zIndex.navigation,
+  // On the web (`titlebar-area-height` is 0px), fills 100% so the sidebar keeps
+  // its solid `surface.main`. On macOS Desktop (`titlebar-area-height > 0`),
+  // clamps to 0px so the native window vibrancy shines through the tint below.
+  '::before': {
+    backgroundColor: theme.surface.main,
+    content: '""',
+    insetBlock: 0,
+    insetInlineStart: 0,
+    pointerEvents: 'none',
+    position: 'absolute',
+    width: 'clamp(0px, calc((1px - env(titlebar-area-height, 0px)) * 1000), 100%)',
+    zIndex: -1,
+  },
+  // Translucent tint only when Reef's active theme matches the OS appearance
+  // that drives macOS's `NSVisualEffectView`; an explicit theme override keeps
+  // the solid `surface.main` fallback so contrast never washes out.
+  '@media': {
+    '(prefers-color-scheme: light)': {
+      selectors: {
+        [`${lightTheme} &`]: {
+          backgroundColor: `color-mix(in srgb, ${theme.surface.main} 24%, transparent)`,
+        },
+      },
+    },
+    '(prefers-color-scheme: dark)': {
+      selectors: {
+        [`${darkTheme} &`]: {
+          backgroundColor: `color-mix(in srgb, ${theme.surface.main} 65%, transparent)`,
+        },
+      },
+    },
+  },
 })
 // Collapsed, the strip keeps left-edge alignment so icons never shift
 // horizontally, and blends its surface into the main canvas with no divider.
 export const minimized = style({
   backgroundColor: theme.surface.mainContent,
   flexBasis: COLLAPSED_SIDEBAR_WIDTH_PX,
+  selectors: {
+    '&&&': {
+      backgroundColor: theme.surface.mainContent,
+    },
+    '&::before': {
+      backgroundColor: theme.surface.mainContent,
+    },
+  },
 })
 // Only a toggle animates the width and background, never a page load.
 const { panel } = animation
@@ -38,19 +81,39 @@ export const resized = style({
   overflowX: 'clip',
   transition: `flex-basis ${panel.open} ${panel.ease}, background-color ${panel.open} ${panel.ease}`,
   selectors: {
+    '&::before': {
+      transition: `background-color ${panel.open} ${panel.ease}`,
+    },
     [`&${minimized}`]: {
       transition: `flex-basis ${panel.close} ${panel.ease}, background-color ${panel.close} ${panel.ease}`,
+    },
+    [`&${minimized}::before`]: {
+      transition: `background-color ${panel.close} ${panel.ease}`,
     },
   },
   '@media': {
     '(prefers-reduced-motion: reduce)': {
       transition: 'none',
-      selectors: { [`&${minimized}`]: { transition: 'none' } },
+      selectors: {
+        '&::before': { transition: 'none' },
+        [`&${minimized}`]: { transition: 'none' },
+        [`&${minimized}::before`]: { transition: 'none' },
+      },
     },
   },
 })
-// In the drawer the sidebar fills the popup, and looks as it does on a desktop.
-export const drawer = style({ flex: 1, height: 'auto', minHeight: 0 })
+// In the drawer the sidebar fills the popup, and stays solid over the page.
+export const drawer = style({
+  backgroundColor: theme.surface.main,
+  flex: 1,
+  height: 'auto',
+  minHeight: 0,
+  selectors: {
+    '&&&': {
+      backgroundColor: theme.surface.main,
+    },
+  },
+})
 // A masthead: on macOS Desktop the brand sits beneath the traffic lights and
 // the pinned toggle; on the web it sits on the top row with the toggle at its
 // end when expanded and beneath its mark when collapsed, so the mark never

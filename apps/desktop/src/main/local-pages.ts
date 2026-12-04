@@ -1,11 +1,11 @@
 // Reef's own mark, inlined at build time, so Desktop keeps no copy of it.
 import coralMark from '../../../reef/public/app-icon.svg'
 
+import { SURFACE } from './content-policy'
 import type { ProcessExit } from './process'
 import type { Failure, Role } from './supervisor'
 
-/** Reef's main canvas surface, so the window matches Reef before and after it loads. */
-export const SURFACE = { light: '#FFFFFF', dark: '#131314' } as const
+export { SURFACE }
 
 /** The page the window shows while Coral starts. */
 export function startingPage(): string {

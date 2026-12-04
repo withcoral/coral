@@ -13,6 +13,12 @@ resetStyle('body', {
   minHeight: '100vh',
 })
 
+// Leave the root surface transparent beneath an AppFrame so a native window
+// vibrancy backdrop can shine through the expanded sidebar.
+resetStyle('body:has([data-sidebar-minimized])', {
+  backgroundColor: 'transparent',
+})
+
 resetStyle('::selection', {
   backgroundColor: theme.content.selection,
   color: theme.content.primary,
