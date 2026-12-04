@@ -1,5 +1,5 @@
 use super::status::invalid;
-use super::workspaces::{change, error, page, profile};
+use super::workspaces::{auth_error, change, error, invite_mode, page, profile};
 use super::{GrpcServices, management as wire};
 use coral_workspace::{IfMatch, OrganizationRole, UserId};
 use tonic::{Request, Response, Status};
@@ -30,7 +30,16 @@ fn membership(
         etag: membership.version().to_string(),
         upstream_disabled: Some(membership.upstream_disabled()),
         manually_disabled: Some(membership.manually_disabled()),
+        has_sign_in_credential: None,
+        has_user_identifier: None,
     }
+}
+
+fn listed_membership(listed: coral_auth::ListedOrganizationMember) -> wire::OrganizationMembership {
+    let mut view = membership((listed.membership, listed.profile));
+    view.has_sign_in_credential = Some(listed.has_sign_in_credential);
+    view.has_user_identifier = Some(listed.has_user_identifier);
+    view
 }
 
 fn parse_role(value: i32) -> Result<OrganizationRole, Status> {
@@ -73,12 +82,12 @@ impl wire::organization_membership_service_server::OrganizationMembershipService
         let actor = self.management_user(&request).await?;
         let input = request.into_inner();
         let values = self
-            .organization
-            .list_memberships(&actor)
+            .user_directory
+            .list_organization_memberships(&actor)
             .await
-            .map_err(error)?
+            .map_err(auth_error)?
             .into_iter()
-            .map(membership)
+            .map(listed_membership)
             .collect();
         let (memberships, next_page_token) = page(
             values,
@@ -90,6 +99,8 @@ impl wire::organization_membership_service_server::OrganizationMembershipService
         Ok(Response::new(wire::ListOrganizationMembershipsResponse {
             memberships,
             next_page_token,
+            invite_mode: invite_mode(self.invite_mode).into(),
+            can_change_email: self.invite_mode.can_change_email(),
         }))
     }
 

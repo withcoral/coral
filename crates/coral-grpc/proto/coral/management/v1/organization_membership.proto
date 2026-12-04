@@ -59,6 +59,10 @@ message OrganizationMembership {
   optional bool upstream_disabled = 6;
   // Whether an Organization Owner manually disabled this Membership.
   optional bool manually_disabled = 7;
+  // Whether the User holds a Sign-in Credential.
+  optional bool has_sign_in_credential = 8;
+  // Whether the User holds a User Identifier from an identity provider.
+  optional bool has_user_identifier = 9;
 }
 
 // Inspects the authenticated User's own current Membership and profile.
@@ -78,6 +82,10 @@ message ListOrganizationMembershipsResponse {
   repeated OrganizationMembership memberships = 1;
   // Empty at end.
   string next_page_token = 2;
+  // How an Organization Owner invites people in this deployment.
+  InviteMode invite_mode = 3;
+  // Whether an Organization Owner can change a Member's email.
+  bool can_change_email = 4;
 }
 
 // Removes Membership and current private work while preserving retained history.

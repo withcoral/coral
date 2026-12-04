@@ -4,8 +4,10 @@
 //! Nothing observes these rows, so the writes use `execute`, not
 //! `execute_change`: they must not wake activity observers or Run waits.
 
+use std::collections::HashSet;
+
 use coral_db::{QueryExecutor, RowLock, Transaction, UnixNanos};
-use sea_query::{Expr, ExprTrait as _, Iden, OnConflict, Query};
+use sea_query::{ColumnRef, Expr, ExprTrait as _, Iden, OnConflict, Query};
 
 use super::PasswordHash;
 use crate::UserId;
@@ -125,6 +127,27 @@ pub(super) async fn find_credential(
         failed_attempts: row.failed_attempts,
         last_failed_at: row.last_failed_at_unix_nanos,
     }))
+}
+
+/// Every current Organization Member holding a Sign-in Credential, read in one
+/// statement.
+pub(super) async fn current_member_holders(
+    tx: &mut Transaction<'_>,
+) -> Result<HashSet<UserId>, crate::Error> {
+    let mut query = Query::select();
+    query
+        .column(SignInCredentials::UserId)
+        .from(SignInCredentials::Table);
+    coral_workspace::organization_member_repository::restrict_current_members(
+        &mut query,
+        ColumnRef::Column(SignInCredentials::UserId.into()),
+    );
+    crate::repository::fetch_user_id_set(
+        tx,
+        query,
+        "Sign-in Credential row has invalid Coral User identity",
+    )
+    .await
 }
 
 /// Whether `user` holds a Sign-in Credential.

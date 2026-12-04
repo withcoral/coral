@@ -3,12 +3,13 @@
 use coral_db::UnixNanos;
 use coral_test_support::{TestDatabase, change, provision_user};
 use coral_workspace::{
-    AccessRemovalTarget, EmailAdmission, Error as Workspace, IfMatch, OrganizationRole, RequestId,
-    VerifiedUserProfile, WorkspaceDisplayName, WorkspaceModule, WorkspaceRole,
+    EmailAdmission, Error as Workspace, IfMatch, OrganizationRole, RequestId, VerifiedUserProfile,
+    WorkspaceDisplayName, WorkspaceModule, WorkspaceRole,
 };
 use sea_query::{Alias, Query};
 
 use crate::sign_in_credentials::{self, PasswordCheck};
+use crate::tests::remove_organization_member;
 use crate::{Error, LoginProvisioning, UserDirectory, VerifiedLogin, user_identifiers};
 
 /// The `issuer` and `subject` of each `users` row, by User ID.
@@ -58,23 +59,13 @@ async fn create_from_email_makes_a_new_user_with_no_identifier_and_no_sign_in_cr
     let check = sign_in_credentials::check(&database, &ada, "any password at all").await;
     assert_eq!(check.unwrap(), PasswordCheck::NoCredential);
 
-    let workspaces = WorkspaceModule::new(database.clone());
-    let removal = change(owner.clone(), 20, '4');
-    let mut tx = database.begin().await.unwrap();
-    let target = AccessRemovalTarget::OrganizationMember {
-        user: &ada,
-        if_match: &IfMatch::version(created.version()),
-        transfer_to: None,
-    };
-    let prepared = workspaces
-        .prepare_access_removal_in_transaction(&mut tx, &removal, target)
-        .await
-        .unwrap();
-    workspaces
-        .apply_access_removal_in_transaction(&mut tx, &removal, prepared)
-        .await
-        .unwrap();
-    tx.commit().await.unwrap();
+    remove_organization_member(
+        database.clone(),
+        &change(owner.clone(), 20, '4'),
+        &ada,
+        &IfMatch::version(created.version()),
+    )
+    .await;
 
     let returning = directory
         .create_from_email(
@@ -137,22 +128,13 @@ async fn email_grants_match_user_created_from_email_before_and_after_same_second
         &ada
     );
 
-    let removal = change(owner.clone(), 20, '4');
-    let mut tx = database.begin().await.unwrap();
-    let target = AccessRemovalTarget::OrganizationMember {
-        user: &ada,
-        if_match: &IfMatch::version(created.version()),
-        transfer_to: None,
-    };
-    let prepared = workspaces
-        .prepare_access_removal_in_transaction(&mut tx, &removal, target)
-        .await
-        .unwrap();
-    workspaces
-        .apply_access_removal_in_transaction(&mut tx, &removal, prepared)
-        .await
-        .unwrap();
-    tx.commit().await.unwrap();
+    remove_organization_member(
+        database.clone(),
+        &change(owner.clone(), 20, '4'),
+        &ada,
+        &IfMatch::version(created.version()),
+    )
+    .await;
     assert!(matches!(
         grant(25, '5', "ada@example.test").await,
         Err(Workspace::MembershipNotFound)

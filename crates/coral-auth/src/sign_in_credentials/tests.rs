@@ -3,10 +3,7 @@ use std::time::Duration;
 use argon2::{Algorithm, Argon2, Params, PasswordHasher as _, Version};
 use coral_db::{Clock as _, UnixNanos};
 use coral_test_support::{ManualClock, TestDatabase, provision_user};
-use coral_workspace::{
-    AccessRemovalTarget, Denial, IfMatch, OrganizationModule, OrganizationRole,
-    VerifiedUserProfile, WorkspaceModule,
-};
+use coral_workspace::{Denial, IfMatch, OrganizationModule, OrganizationRole, VerifiedUserProfile};
 
 use super::{
     NewPassword, PasswordCheck, PasswordHash, PasswordRefusal, SignInCheck, SignInCredentialError,
@@ -100,27 +97,13 @@ impl Fixture {
     }
 
     async fn remove_member(&self, user: &UserId) {
-        let db = self.database.database();
-        let workspaces = WorkspaceModule::new(db.clone());
-        let ctx = coral_test_support::change(self.owner.clone(), 9, '9');
-        let mut tx = db.begin().await.unwrap();
-        let prepared = workspaces
-            .prepare_access_removal_in_transaction(
-                &mut tx,
-                &ctx,
-                AccessRemovalTarget::OrganizationMember {
-                    user,
-                    if_match: &IfMatch::any(),
-                    transfer_to: None,
-                },
-            )
-            .await
-            .unwrap();
-        workspaces
-            .apply_access_removal_in_transaction(&mut tx, &ctx, prepared)
-            .await
-            .unwrap();
-        tx.commit().await.unwrap();
+        crate::tests::remove_organization_member(
+            self.database.database(),
+            &coral_test_support::change(self.owner.clone(), 9, '9'),
+            user,
+            &IfMatch::any(),
+        )
+        .await;
     }
 
     async fn assert_checks(&self, cases: &[(&UserId, &str, PasswordCheck)]) {
