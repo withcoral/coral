@@ -52,6 +52,32 @@ function TimeChart({ summary }: { summary: TimeSummary }) {
       aria-label="Time breakdown chart"
       aria-busy={!ready || undefined}
     >
+      <div className={styles.ring}>
+        <Donut
+          total={ready?.total ?? 0}
+          loading={!ready}
+          parts={
+            ready
+              ? parts.map((part) => ({
+                  label: part.label,
+                  value: part.time ?? 0,
+                  color: part.color,
+                  badge: <Icon name={part.icon} size="14" />,
+                  description: `${part.label} · ${preciseDuration(part.time ?? 0)} · ${share(part.time ?? 0, ready.total)}`,
+                }))
+              : []
+          }
+        >
+          {ready ? (
+            <Typography.BodySmallStrong>{preciseDuration(ready.total)}</Typography.BodySmallStrong>
+          ) : (
+            <span aria-hidden>
+              <SkeletonText variant="bodySmallStrong" width="42px" />
+            </span>
+          )}
+          <Typography.BodySmall variant="secondary">Total time</Typography.BodySmall>
+        </Donut>
+      </div>
       <div className={styles.legend}>
         <ul className={styles.parts} aria-label="Time by part" aria-busy={!ready || undefined}>
           {parts.map(({ label, icon, color, time, explanation }) => (
@@ -88,32 +114,6 @@ function TimeChart({ summary }: { summary: TimeSummary }) {
             )}
           </span>
         </div>
-      </div>
-      <div className={styles.ring}>
-        <Donut
-          total={ready?.total ?? 0}
-          loading={!ready}
-          parts={
-            ready
-              ? parts.map((part) => ({
-                  label: part.label,
-                  value: part.time ?? 0,
-                  color: part.color,
-                  badge: <Icon name={part.icon} size="14" />,
-                  description: `${part.label} · ${preciseDuration(part.time ?? 0)} · ${share(part.time ?? 0, ready.total)}`,
-                }))
-              : []
-          }
-        >
-          {ready ? (
-            <Typography.BodySmallStrong>{preciseDuration(ready.total)}</Typography.BodySmallStrong>
-          ) : (
-            <span aria-hidden>
-              <SkeletonText variant="bodySmallStrong" width="42px" />
-            </span>
-          )}
-          <Typography.BodySmall variant="secondary">Total time</Typography.BodySmall>
-        </Donut>
       </div>
     </div>
   )

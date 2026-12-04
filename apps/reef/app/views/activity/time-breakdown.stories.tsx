@@ -35,11 +35,12 @@ export const Ready: Story = {
       expect(within(document.body).getByText('Programs · 3.16s · 26%')).toBeVisible(),
     )
     await userEvent.unhover(ring.querySelector('span')!)
-    // The parts and their explanations come before the ring.
-    for (const part of ['Programs', 'Provider calls', 'Outside Coral']) {
-      await userEvent.tab()
-      await expect(canvas.getByRole('button', { name: `About ${part}` })).toHaveFocus()
-    }
+    // The ring leads the breakdown, left of the parts and their explanations.
+    const parts = canvas.getByRole('list', { name: 'Time by part' })
+    await expect(ring.closest('[aria-label="Time breakdown chart"]')).toContainElement(parts)
+    await expect(ring.querySelector('span')!.getBoundingClientRect().right).toBeLessThanOrEqual(
+      parts.querySelector('li')!.querySelector('svg')!.getBoundingClientRect().left,
+    )
     await userEvent.tab()
     await expect(ring).toHaveFocus()
     await waitFor(() =>

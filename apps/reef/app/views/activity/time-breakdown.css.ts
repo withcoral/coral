@@ -27,7 +27,7 @@ export const chart = style({
   flexWrap: 'wrap',
   gap: 12,
 })
-/** Compact legend beside the ring; it wraps below when space is limited. */
+/** Compact legend beside the ring; it wraps below the ring when space is limited. */
 export const legend = style({
   display: 'grid',
   gap: 5,
@@ -40,7 +40,12 @@ export const legend = style({
 })
 /** The parts take their places in the legend, where the whole time can follow them. */
 export const parts = style({ display: 'contents', margin: 0, padding: 0, listStyle: 'none' })
-export const ring = style({ '@container': { [compactTimes]: { display: 'none' } } })
+// The ring leads the breakdown. The pull takes back half of the Donut's side room, so
+// its leftmost badge lines up with the left edge of what is above and below it.
+export const ring = style({
+  marginInlineStart: -4,
+  '@container': { [compactTimes]: { display: 'none' } },
+})
 export const part = style({
   display: 'grid',
   gridTemplateColumns: 'max-content 1fr minmax(52px, max-content)',
