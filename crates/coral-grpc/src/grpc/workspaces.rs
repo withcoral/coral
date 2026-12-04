@@ -557,11 +557,25 @@ mod tests {
             assert_ne!(status.code(), Code::Unavailable, "{label}");
             assert_eq!(reported(status), reported(alone), "{label}");
         }
-        assert_eq!(
-            super::administration_error(Administration::Database(coral_db::Error::WriterBusy))
-                .code(),
-            Code::Unavailable
-        );
+        for (wrapped, alone) in [
+            (
+                Administration::Database(coral_db::Error::WriterBusy),
+                crate::grpc::status::unavailable(),
+            ),
+            (
+                Administration::Auth(coral_auth::Error::Database(coral_db::Error::WriterBusy)),
+                super::auth_error(coral_auth::Error::Database(coral_db::Error::WriterBusy)),
+            ),
+            (
+                Administration::Auth(coral_auth::Error::CorruptData("bad".into())),
+                super::auth_error(coral_auth::Error::CorruptData("bad".into())),
+            ),
+        ] {
+            let label = format!("{wrapped:?}");
+            let status = super::administration_error(wrapped);
+            assert_eq!(status.code(), Code::Unavailable, "{label}");
+            assert_eq!(reported(status), reported(alone), "{label}");
+        }
     }
 
     /// Reef names these reasons in management forms (`apps/reef/app/lib/management.server.ts`).

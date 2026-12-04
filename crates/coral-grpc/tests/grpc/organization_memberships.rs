@@ -593,7 +593,7 @@ async fn provision_oidc_member(
 async fn arrange_directory_combinations(
     f: &Fixture,
     hash: &coral_auth::sign_in_credentials::PasswordHash,
-) -> [(String, (Option<bool>, Option<bool>)); 4] {
+) -> [(String, (Option<bool>, Option<bool>)); 5] {
     let db = f.database.database();
     let directory = coral_auth::UserDirectory::new(db.clone());
     let credentialed = directory
@@ -620,6 +620,10 @@ async fn arrange_directory_combinations(
     }
     tx.commit().await.unwrap();
     [
+        (
+            format!("organizationMemberships/{}", f.owner.user_id()),
+            (Some(false), Some(false)),
+        ),
         (
             format!("organizationMemberships/{}", f.member.user_id()),
             (Some(false), Some(false)),
@@ -741,6 +745,11 @@ async fn people_management_capabilities_and_member_flags_project_across_invite_m
         assert_eq!(listed.invite_mode, expected_mode, "{configured:?}");
         assert_eq!(
             listed.can_change_email, expected_can_change_email,
+            "{configured:?}"
+        );
+        assert_eq!(
+            listed.memberships.len(),
+            expected_members.len(),
             "{configured:?}"
         );
         let by_name: std::collections::HashMap<_, _> = listed
