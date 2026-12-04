@@ -568,3 +568,199 @@ async fn setting_organization_membership_role_and_state_validates_inputs_and_map
     assert_eq!(manual_cleared.manually_disabled, Some(false));
     assert_eq!(manual_cleared.upstream_disabled, Some(true));
 }
+
+async fn provision_oidc_member(
+    directory: &coral_auth::UserDirectory,
+    subject: &str,
+    name: &str,
+    at: i64,
+) -> UserId {
+    match directory
+        .provision_login(coral_auth::VerifiedLogin::oidc(
+            "https://issuer.test",
+            subject,
+            Some(name),
+            coral_db::UnixNanos::new(at),
+        ))
+        .await
+        .unwrap()
+    {
+        coral_auth::LoginProvisioning::Provisioned(id) => id,
+        other => panic!("expected provisioned OIDC user, got {other:?}"),
+    }
+}
+
+async fn arrange_directory_combinations(
+    f: &Fixture,
+    hash: &coral_auth::sign_in_credentials::PasswordHash,
+) -> [(String, (Option<bool>, Option<bool>)); 4] {
+    let db = f.database.database();
+    let directory = coral_auth::UserDirectory::new(db.clone());
+    let credentialed = directory
+        .create_from_email(
+            &change(&f.owner),
+            &RequestId::generate(),
+            "credential@example.test",
+            coral_workspace::EmailAdmission::On,
+        )
+        .await
+        .unwrap();
+    let oidc_user = provision_oidc_member(&directory, "oidc-sub", "Oidc", 2).await;
+    let both_user = provision_oidc_member(&directory, "both-sub", "Both", 3).await;
+    let mut tx = db.begin().await.unwrap();
+    for user in [credentialed.user_id(), &both_user] {
+        coral_auth::sign_in_credentials::set_in_transaction(
+            &mut tx,
+            user,
+            hash,
+            coral_db::UnixNanos::new(4),
+        )
+        .await
+        .unwrap();
+    }
+    tx.commit().await.unwrap();
+    [
+        (
+            format!("organizationMemberships/{}", f.member.user_id()),
+            (Some(false), Some(false)),
+        ),
+        (
+            format!("organizationMemberships/{}", credentialed.user_id()),
+            (Some(true), Some(false)),
+        ),
+        (
+            format!("organizationMemberships/{oidc_user}"),
+            (Some(false), Some(true)),
+        ),
+        (
+            format!("organizationMemberships/{both_user}"),
+            (Some(true), Some(true)),
+        ),
+    ]
+}
+
+async fn assert_member_workspace_invite_mode(f: &Fixture, member_token: &str, expected_mode: i32) {
+    let mut ws = f.workspace_service();
+    let got = ws
+        .get_workspace(request(
+            management::GetWorkspaceRequest {
+                name: format!("workspaces/{}", f.workspace.id()),
+            },
+            member_token,
+            "reef",
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(got.invite_mode, expected_mode);
+
+    let member_workspaces = ws
+        .list_workspaces(request(
+            management::ListWorkspacesRequest::default(),
+            member_token,
+            "reef",
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(
+        member_workspaces.workspaces.first().unwrap().invite_mode,
+        expected_mode
+    );
+}
+
+// Catches: `invite_mode`, `can_change_email`, `has_sign_in_credential`, or
+// `has_user_identifier` projecting the wrong wire value in any deployment mode,
+// ordinary enabled Organization Members not seeing `invite_mode` on `Workspace`,
+// or `ListOrganizationMemberships` opening to non-Owners.
+#[tokio::test]
+async fn people_management_capabilities_and_member_flags_project_across_invite_modes() {
+    let hash = coral_auth::sign_in_credentials::NewPassword::parse("correct horse battery")
+        .unwrap()
+        .hash()
+        .await
+        .unwrap();
+    for (configured, expected_mode, expected_can_change_email) in [
+        (
+            coral_workspace::InviteMode::None,
+            management::InviteMode::None as i32,
+            false,
+        ),
+        (
+            coral_workspace::InviteMode::CredentialLink,
+            management::InviteMode::CredentialLink as i32,
+            true,
+        ),
+        (
+            coral_workspace::InviteMode::IdentityProvider,
+            management::InviteMode::IdentityProvider as i32,
+            false,
+        ),
+    ] {
+        let f = Fixture::with_invite_mode(configured).await;
+        let expected_members = arrange_directory_combinations(&f, &hash).await;
+        let owner = f.token(&f.owner, "reef");
+        let member = f.token(&f.member, "reef");
+        let mut org = f.organization_memberships();
+
+        let denied = org
+            .list_organization_memberships(request(
+                management::ListOrganizationMembershipsRequest::default(),
+                &member,
+                "reef",
+            ))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            (denied.code(), error_reason(&denied).as_str()),
+            DENIED,
+            "{configured:?}"
+        );
+
+        let own = org
+            .get_current_organization_membership(request(
+                management::GetCurrentOrganizationMembershipRequest::default(),
+                &member,
+                "reef",
+            ))
+            .await
+            .unwrap()
+            .into_inner();
+        assert_eq!(own.has_sign_in_credential, None, "{configured:?}");
+        assert_eq!(own.has_user_identifier, None, "{configured:?}");
+
+        let listed = org
+            .list_organization_memberships(request(
+                management::ListOrganizationMembershipsRequest::default(),
+                &owner,
+                "reef",
+            ))
+            .await
+            .unwrap()
+            .into_inner();
+        assert_eq!(listed.invite_mode, expected_mode, "{configured:?}");
+        assert_eq!(
+            listed.can_change_email, expected_can_change_email,
+            "{configured:?}"
+        );
+        let by_name: std::collections::HashMap<_, _> = listed
+            .memberships
+            .iter()
+            .map(|m| {
+                (
+                    m.name.as_str(),
+                    (m.has_sign_in_credential, m.has_user_identifier),
+                )
+            })
+            .collect();
+        for (name, expected_flags) in &expected_members {
+            assert_eq!(
+                by_name.get(name.as_str()).copied(),
+                Some(*expected_flags),
+                "{configured:?} {name}"
+            );
+        }
+
+        assert_member_workspace_invite_mode(&f, &member, expected_mode).await;
+    }
+}

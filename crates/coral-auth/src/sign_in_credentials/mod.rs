@@ -441,6 +441,12 @@ pub(crate) async fn exists(
     repository::exists(executor, user).await
 }
 
+pub(crate) async fn current_member_holders(
+    tx: &mut Transaction<'_>,
+) -> Result<std::collections::HashSet<UserId>, crate::Error> {
+    repository::current_member_holders(tx).await
+}
+
 /// Deletes the Sign-in Credential of the User whose Organization Membership
 /// the removal ends, in the removal's transaction. A removal of a Workspace
 /// Membership or of an Agent deletes nothing.

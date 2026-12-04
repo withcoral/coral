@@ -626,6 +626,7 @@ impl Engine {
         .with_clock(Arc::clone(clock));
         coral_grpc::Dependencies {
             organization: coral_workspace::OrganizationModule::new(database.clone()),
+            user_directory: coral_auth::UserDirectory::new(database.clone()),
             // A publish and a removal tell the search index after they commit.
             shared_tool_workflow: coral_administration::SharedToolWorkflow::new(
                 database.clone(),

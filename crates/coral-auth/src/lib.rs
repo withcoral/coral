@@ -363,6 +363,20 @@ impl Error {
     }
 }
 
+/// One current Organization Membership alongside its safe profile and
+/// authentication directory presence for Owner directory inspection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListedOrganizationMember {
+    /// Current Organization Membership role, state, and concurrency version.
+    pub membership: OrganizationMembership,
+    /// Safe display name and email profile.
+    pub profile: coral_workspace::UserProfile,
+    /// Whether the User holds a Sign-in Credential.
+    pub has_sign_in_credential: bool,
+    /// Whether the User holds a User Identifier from an identity provider.
+    pub has_user_identifier: bool,
+}
+
 /// Transactional directory for stable Coral User identities.
 #[derive(Clone)]
 pub struct UserDirectory {
@@ -709,6 +723,38 @@ impl UserDirectory {
         transaction.commit().await?;
         Ok(membership)
     }
+
+    /// Lists current Organization Memberships with their safe profiles and
+    /// whether each User holds a Sign-in Credential or a User Identifier.
+    ///
+    /// # Errors
+    ///
+    /// Denies absent, disabled, or non-Owner authority before reading the
+    /// directory, or returns a persistence or corrupt-data failure.
+    pub async fn list_organization_memberships(
+        &self,
+        actor: &AuthenticatedUser,
+    ) -> Result<Vec<ListedOrganizationMember>, Error> {
+        let mut tx = self.database.begin_read_snapshot().await?;
+        let memberships =
+            OrganizationModule::list_memberships_in_transaction(&mut tx, actor).await?;
+        let credentials = sign_in_credentials::current_member_holders(&mut tx).await?;
+        let identifiers = repository::current_member_identifier_holders(&mut tx).await?;
+        tx.commit().await?;
+        Ok(memberships
+            .into_iter()
+            .map(|(membership, profile)| {
+                let has_sign_in_credential = credentials.contains(membership.user_id());
+                let has_user_identifier = identifiers.contains(membership.user_id());
+                ListedOrganizationMember {
+                    membership,
+                    profile,
+                    has_sign_in_credential,
+                    has_user_identifier,
+                }
+            })
+            .collect())
+    }
 }
 
 /// The User of a login, and whether this login made it.
@@ -912,6 +958,8 @@ async fn bind_unjoined_user(
 
 #[cfg(test)]
 mod create_from_email_tests;
+#[cfg(test)]
+mod organization_memberships_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {
@@ -1837,5 +1885,32 @@ pub(crate) mod tests {
                 panic!("expected provisioned login")
             }
         }
+    }
+
+    pub(crate) async fn remove_organization_member(
+        database: std::sync::Arc<coral_db::Database>,
+        removal: &coral_workspace::ChangeContext,
+        user: &super::UserId,
+        if_match: &coral_workspace::IfMatch,
+    ) {
+        let workspaces = coral_workspace::WorkspaceModule::new(database.clone());
+        let mut tx = database.begin().await.unwrap();
+        let prepared = workspaces
+            .prepare_access_removal_in_transaction(
+                &mut tx,
+                removal,
+                coral_workspace::AccessRemovalTarget::OrganizationMember {
+                    user,
+                    if_match,
+                    transfer_to: None,
+                },
+            )
+            .await
+            .unwrap();
+        workspaces
+            .apply_access_removal_in_transaction(&mut tx, removal, prepared)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
     }
 }

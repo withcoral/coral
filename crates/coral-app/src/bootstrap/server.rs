@@ -555,6 +555,7 @@ impl PrivateListeners {
                 authentication: self.authentication,
                 clock: self.clock,
                 mcp_origin: mcp_origin.clone(),
+                invite_mode: coral_workspace::InviteMode::None,
                 readiness: engine.readiness().probe(),
                 stopping: stopping.clone(),
             },

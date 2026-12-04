@@ -5,8 +5,10 @@
 //! one also finds a User there. The store for User Identifiers finds every User
 //! at sign-in in this release.
 
+use std::collections::HashSet;
+
 use coral_db::{QueryExecutor, RowLock, Transaction};
-use sea_query::{Expr, ExprTrait as _, Iden, Query};
+use sea_query::{ColumnRef, Expr, ExprTrait as _, Iden, Query, UnionType};
 
 use crate::user_identifiers::repository::UserIdentifiers;
 use crate::{Error, UserId, VerifiedLogin};
@@ -181,6 +183,54 @@ pub(super) async fn bind_unjoined_user_columns(
     }
     transaction.execute(update).await?;
     Ok(())
+}
+
+/// Executes `query` (selecting a single `user_id` column) and parses the rows
+/// into a [`HashSet<UserId>`].
+pub(crate) async fn fetch_user_id_set(
+    tx: &mut Transaction<'_>,
+    query: sea_query::SelectStatement,
+    corrupt_message: &'static str,
+) -> Result<HashSet<UserId>, Error> {
+    let rows: Vec<UserIdRow> = tx.fetch_all(query).await?;
+    rows.into_iter()
+        .map(|row| {
+            UserId::parse(&row.user_id).map_err(|_error| Error::CorruptData(corrupt_message.into()))
+        })
+        .collect()
+}
+
+/// Every current Organization Member holding a User Identifier in the store or
+/// a Subject from before the store on `users.subject`, read in one statement.
+pub(super) async fn current_member_identifier_holders(
+    tx: &mut Transaction<'_>,
+) -> Result<HashSet<UserId>, Error> {
+    let mut legacy = Query::select();
+    legacy
+        .column(Users::UserId)
+        .from(Users::Table)
+        .and_where(Expr::col(Users::Subject).is_not_null());
+    coral_workspace::organization_member_repository::restrict_current_members(
+        &mut legacy,
+        ColumnRef::Column(Users::UserId.into()),
+    );
+
+    let mut identifiers = Query::select();
+    identifiers
+        .column(UserIdentifiers::UserId)
+        .from(UserIdentifiers::Table);
+    coral_workspace::organization_member_repository::restrict_current_members(
+        &mut identifiers,
+        ColumnRef::Column(UserIdentifiers::UserId.into()),
+    );
+    identifiers.union(UnionType::Distinct, legacy);
+
+    fetch_user_id_set(
+        tx,
+        identifiers,
+        "authentication directory row has invalid Coral User identity",
+    )
+    .await
 }
 
 /// Whether `users` holds a legacy or OIDC `subject` for `user_id`.

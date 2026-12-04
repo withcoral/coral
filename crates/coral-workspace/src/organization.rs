@@ -13,7 +13,9 @@ mod member_email;
 #[path = "organization_repository.rs"]
 mod repository;
 
-pub use member_email::{EmailAdmission, EmailChanges};
+pub use member_email::{EmailAdmission, EmailChanges, InviteMode};
+
+pub use repository::restrict_current_members;
 
 pub(crate) use repository::{current_member_ids, enabled_member_total, removed_member_ids};
 
@@ -633,11 +635,23 @@ impl OrganizationModule {
         actor: &AuthenticatedUser,
     ) -> Result<Vec<(OrganizationMembership, crate::UserProfile)>, Error> {
         let mut tx = self.database.begin_read_snapshot().await?;
-        require_owner(&mut tx, actor).await?;
-        let memberships = repository::current_memberships(&mut tx).await?;
-        let profiles =
-            crate::profile::read_listed_profiles(&mut tx, Users::OrganizationMembers).await?;
+        let listed = Self::list_memberships_in_transaction(&mut tx, actor).await?;
         tx.commit().await?;
+        Ok(listed)
+    }
+
+    /// Lists current Membership and safe profile evidence inside the caller's
+    /// read snapshot.
+    /// # Errors
+    /// Denies absent, disabled, or non-Owner authority before reading the directory;
+    /// never writes or commits.
+    pub async fn list_memberships_in_transaction(
+        tx: &mut Transaction<'_>,
+        actor: &AuthenticatedUser,
+    ) -> Result<Vec<(OrganizationMembership, crate::UserProfile)>, Error> {
+        require_owner(tx, actor).await?;
+        let memberships = repository::current_memberships(tx).await?;
+        let profiles = crate::profile::read_listed_profiles(tx, Users::OrganizationMembers).await?;
         Ok(memberships
             .into_iter()
             .map(|membership| {

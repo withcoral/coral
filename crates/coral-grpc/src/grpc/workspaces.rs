@@ -94,6 +94,7 @@ impl GrpcServices {
         {
             view.organization_mcp_endpoint = format!("{origin}/mcp");
         }
+        view.invite_mode = invite_mode(self.invite_mode).into();
         view
     }
 }
@@ -128,6 +129,7 @@ fn workspace(evidence: &WorkspaceEvidence, meta: ResourceMetadata) -> wire::Work
         current_user_profile: None,
         mcp_endpoint: String::new(),
         organization_mcp_endpoint: String::new(),
+        invite_mode: wire::InviteMode::Unspecified.into(),
         etag: meta.version.to_string(),
         create_time: meta.created_at.map(timestamp),
         update_time: meta.updated_at.map(timestamp),
@@ -140,6 +142,14 @@ pub(super) fn profile(profile: coral_workspace::UserProfile) -> wire::UserProfil
         display_name: profile.name.unwrap_or_default(),
         email: profile.email.unwrap_or_default(),
         local: profile.local,
+    }
+}
+
+pub(super) const fn invite_mode(mode: coral_workspace::InviteMode) -> wire::InviteMode {
+    match mode {
+        coral_workspace::InviteMode::None => wire::InviteMode::None,
+        coral_workspace::InviteMode::CredentialLink => wire::InviteMode::CredentialLink,
+        coral_workspace::InviteMode::IdentityProvider => wire::InviteMode::IdentityProvider,
     }
 }
 
@@ -219,6 +229,13 @@ pub(super) fn error(error: coral_workspace::Error) -> Status {
     safe_status(code, reason)
 }
 
+pub(super) fn auth_error(error: coral_auth::Error) -> Status {
+    match error {
+        coral_auth::Error::Organization(error) => self::error(error),
+        coral_auth::Error::CorruptData(_) | coral_auth::Error::Database(_) => status::unavailable(),
+    }
+}
+
 /// The status of one coral-administration failure. An error that wraps
 /// another module's reports what that error reports alone.
 pub(super) fn administration_error(error: coral_administration::Error) -> Status {
@@ -228,13 +245,11 @@ pub(super) fn administration_error(error: coral_administration::Error) -> Status
         E::Provider(error) => super::providers::error(error),
         E::Tools(error) => super::authored_tools::error(error),
         E::Policy(error) => super::policies::error(error),
+        E::Auth(error) => self::auth_error(error),
         E::UndefinedSecretStore => {
             safe_status(tonic::Code::FailedPrecondition, "SECRET_STORE_NOT_DEFINED")
         }
-        // An auth error reaches the adapter only here, wrapped, when access
-        // removal fails to retire a Refresh Grant. The adapter has no mapper
-        // of its own for it.
-        E::Database(_) | E::Auth(_) => status::unavailable(),
+        E::Database(_) => status::unavailable(),
     }
 }
 /// The size of the page a list request asks for: zero selects the default of
@@ -526,6 +541,14 @@ mod tests {
             (
                 Administration::Policy(coral_policy::Error::ToolNotFound),
                 crate::grpc::policies::error(coral_policy::Error::ToolNotFound),
+            ),
+            (
+                Administration::Auth(coral_auth::Error::Organization(E::EmailHeld(
+                    coral_workspace::UserId::parse("held").unwrap(),
+                ))),
+                super::auth_error(coral_auth::Error::Organization(E::EmailHeld(
+                    coral_workspace::UserId::parse("held").unwrap(),
+                ))),
             ),
         ];
         for (wrapped, alone) in cases {

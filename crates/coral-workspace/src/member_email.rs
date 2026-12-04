@@ -19,6 +19,28 @@ use super::{
 use crate::profile::MAX_EMAIL_BYTES;
 use crate::{ChangeContext, Error, IfMatch, OrganizationRole, RequestId, UserId};
 
+/// How an Organization Owner invites people in this deployment.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum InviteMode {
+    /// Sign-in admits people without an invitation, or sign-in is off.
+    #[default]
+    None,
+    /// Built-in Sign-in: an invite issues a one-time Credential Link.
+    CredentialLink,
+    /// Identity-provider invitations: an invite creates the User by email so
+    /// their first verified sign-in joins it.
+    IdentityProvider,
+}
+
+impl InviteMode {
+    /// Whether an Organization Owner may change a Member's email: only with
+    /// Built-in Sign-in.
+    #[must_use]
+    pub const fn can_change_email(self) -> bool {
+        matches!(self, Self::CredentialLink)
+    }
+}
+
 /// Whether the deployment lets an Organization Owner create a Member from an
 /// email before any sign-in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -30,6 +30,8 @@ use tonic::{Request, Response, Status};
 pub struct Dependencies {
     /// Organization Membership inspection.
     pub organization: coral_workspace::OrganizationModule,
+    /// User directory inspection, Sign-in Credential presence, and User Identifier presence.
+    pub user_directory: coral_auth::UserDirectory,
     /// Workspace and Organization authority.
     pub workspaces: WorkspaceModule,
     /// Provider setup, publication, and lifecycle.
@@ -86,6 +88,8 @@ pub struct TransportContext {
     /// Canonical, validated MCP origin, published once after the companion binds.
     /// Until publication, Workspace responses contain an empty MCP endpoint.
     pub mcp_origin: Arc<std::sync::OnceLock<String>>,
+    /// How an Organization Owner invites people in this deployment.
+    pub invite_mode: coral_workspace::InviteMode,
     /// Application-owned readiness calculation, including caching and bounded waiting.
     pub readiness: crate::ReadinessProbe,
     /// True once the application stops the listener; a dropped sender reads
@@ -100,13 +104,8 @@ pub struct TransportContext {
 /// domain modules. Failures become bounded statuses, never raw domain error text.
 #[must_use]
 pub fn routes(dependencies: Dependencies, context: TransportContext) -> tonic::service::Routes {
-    let services = GrpcServices::new(
-        dependencies,
-        context.authentication,
-        context.clock,
-        context.mcp_origin,
-        context.stopping,
-    );
+    let readiness = Arc::clone(&context.readiness);
+    let services = GrpcServices::new(dependencies, context);
     let mut routes = tonic::service::Routes::default()
         .add_service(
             management::activity_service_server::ActivityServiceServer::new(services.clone())
@@ -189,16 +188,18 @@ pub fn routes(dependencies: Dependencies, context: TransportContext) -> tonic::s
     *dispatch = coral_telemetry::trace_grpc_routes(dispatch.clone());
     // Health probes are added after tracing, so they open no span.
     routes.add_service(tonic_health::pb::health_server::HealthServer::new(
-        crate::health::AggregateHealthService::new(context.readiness),
+        crate::health::AggregateHealthService::new(readiness),
     ))
 }
 
 #[derive(Clone)]
 struct GrpcServices {
     organization: coral_workspace::OrganizationModule,
+    user_directory: coral_auth::UserDirectory,
     authentication: PrincipalAuthentication,
     clock: Arc<dyn Clock>,
     mcp_origin: Arc<std::sync::OnceLock<String>>,
+    invite_mode: coral_workspace::InviteMode,
     stopping: tokio::sync::watch::Receiver<bool>,
     workspaces: WorkspaceModule,
     providers: coral_provider::ProviderModule,
@@ -222,19 +223,15 @@ struct GrpcServices {
 }
 
 impl GrpcServices {
-    fn new(
-        dependencies: Dependencies,
-        authentication: PrincipalAuthentication,
-        clock: Arc<dyn Clock>,
-        mcp_origin: Arc<std::sync::OnceLock<String>>,
-        stopping: tokio::sync::watch::Receiver<bool>,
-    ) -> Self {
+    fn new(dependencies: Dependencies, context: TransportContext) -> Self {
         Self {
             organization: dependencies.organization,
-            authentication,
-            clock,
-            mcp_origin,
-            stopping,
+            user_directory: dependencies.user_directory,
+            authentication: context.authentication,
+            clock: context.clock,
+            mcp_origin: context.mcp_origin,
+            invite_mode: context.invite_mode,
+            stopping: context.stopping,
             workspaces: dependencies.workspaces,
             providers: dependencies.providers,
             provider_workflow: dependencies.provider_workflow,

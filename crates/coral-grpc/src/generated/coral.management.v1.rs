@@ -9206,6 +9206,9 @@ pub struct Workspace {
     /// Workspace when they sign in. Empty when sign-in is not configured.
     #[prost(string, tag = "13")]
     pub organization_mcp_endpoint: ::prost::alloc::string::String,
+    /// How an Organization Owner invites people in this deployment.
+    #[prost(enumeration = "InviteMode", tag = "14")]
+    pub invite_mode: i32,
 }
 /// First-party creation request.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -9336,6 +9339,43 @@ impl WorkspaceRole {
             "WORKSPACE_ROLE_UNSPECIFIED" => Some(Self::Unspecified),
             "WORKSPACE_ROLE_OWNER" => Some(Self::Owner),
             "WORKSPACE_ROLE_MEMBER" => Some(Self::Member),
+            _ => None,
+        }
+    }
+}
+/// How an Organization Owner invites people in this deployment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum InviteMode {
+    /// Not supplied or not recognized by this client.
+    Unspecified = 0,
+    /// Sign-in admits people without an invitation, or sign-in is off.
+    None = 1,
+    /// Built-in Sign-in: an invite issues a one-time Credential Link.
+    CredentialLink = 2,
+    /// Identity-provider invitations: an invite creates the User by email before sign-in.
+    IdentityProvider = 3,
+}
+impl InviteMode {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "INVITE_MODE_UNSPECIFIED",
+            Self::None => "INVITE_MODE_NONE",
+            Self::CredentialLink => "INVITE_MODE_CREDENTIAL_LINK",
+            Self::IdentityProvider => "INVITE_MODE_IDENTITY_PROVIDER",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "INVITE_MODE_UNSPECIFIED" => Some(Self::Unspecified),
+            "INVITE_MODE_NONE" => Some(Self::None),
+            "INVITE_MODE_CREDENTIAL_LINK" => Some(Self::CredentialLink),
+            "INVITE_MODE_IDENTITY_PROVIDER" => Some(Self::IdentityProvider),
             _ => None,
         }
     }
@@ -13081,6 +13121,12 @@ pub struct OrganizationMembership {
     /// Whether an Organization Owner manually disabled this Membership.
     #[prost(bool, optional, tag = "7")]
     pub manually_disabled: ::core::option::Option<bool>,
+    /// Whether the User holds a Sign-in Credential.
+    #[prost(bool, optional, tag = "8")]
+    pub has_sign_in_credential: ::core::option::Option<bool>,
+    /// Whether the User holds a User Identifier from an identity provider.
+    #[prost(bool, optional, tag = "9")]
+    pub has_user_identifier: ::core::option::Option<bool>,
 }
 /// Inspects the authenticated User's own current Membership and profile.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
@@ -13104,6 +13150,12 @@ pub struct ListOrganizationMembershipsResponse {
     /// Empty at end.
     #[prost(string, tag = "2")]
     pub next_page_token: ::prost::alloc::string::String,
+    /// How an Organization Owner invites people in this deployment.
+    #[prost(enumeration = "InviteMode", tag = "3")]
+    pub invite_mode: i32,
+    /// Whether an Organization Owner can change a Member's email.
+    #[prost(bool, tag = "4")]
+    pub can_change_email: bool,
 }
 /// Removes Membership and current private work while preserving retained history.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
