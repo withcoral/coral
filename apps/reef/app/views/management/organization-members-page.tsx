@@ -13,7 +13,6 @@ interface OrganizationMembershipView {
   profile: PersonView
   role: 'Owner' | 'Member' | 'Unknown'
   enabled: boolean
-  manuallyDisabled: boolean
   upstreamDisabled: boolean
   /** The workspaces this person alone owns, by display name. */
   soleOwnerOf: string[]
@@ -43,11 +42,7 @@ export function OrganizationMembersPage({
           profile: m.profile,
           role: m.role,
           enabled: m.enabled,
-          stateTitle: m.upstreamDisabled
-            ? m.manuallyDisabled
-              ? 'Disabled in Coral and by an external directory'
-              : 'Disabled by an external directory'
-            : undefined,
+          stateTitle: m.upstreamDisabled ? 'Disabled by an external directory' : undefined,
           actions: (
             <OrganizationMembershipActions
               membership={m}
@@ -80,11 +75,10 @@ function OrganizationMembershipActions({
   form: FormContext
 }) {
   const editableRole = m.role === 'Owner' ? 'owner' : m.role === 'Member' ? 'member' : null
-  const [action, setAction] = useState<'role' | 'state' | 'remove' | null>(null)
+  const [action, setAction] = useState<'role' | 'remove' | null>(null)
   const [role, setRole] = useState<'owner' | 'member'>(editableRole ?? 'member')
   const [transferTo, setTransferTo] = useState('')
   const transfer = m.soleOwnerOf.length > 0
-  const { manuallyDisabled, upstreamDisabled } = m
   const self = m.profile.user === currentUser
   const trigger = useRef<HTMLButtonElement>(null)
   const label = personLabel(m.profile)
@@ -98,27 +92,6 @@ function OrganizationMembershipActions({
         ? 'Choose your role in this organization.'
         : 'Choose their role in this organization.',
     },
-    state: manuallyDisabled
-      ? {
-          title: `Enable ${label}`,
-          submit: 'Enable',
-          intent: 'setOrganizationMemberEnabled',
-          destructive: false,
-          description: upstreamDisabled
-            ? `Enable ${label} in Coral.`
-            : `Enable ${label} to restore their organization access. They must sign in again.`,
-        }
-      : {
-          title: self ? 'Disable your access' : `Disable ${label}`,
-          submit: 'Disable',
-          intent: 'setOrganizationMemberEnabled',
-          destructive: true,
-          description: upstreamDisabled
-            ? `Disable ${label} in Coral. Access stays disabled even if the external directory restores them.`
-            : self
-              ? 'Disabling your membership signs you out immediately. It stops new runs and unsent tool calls.'
-              : `Disabling ${label} signs them out immediately. It stops new runs and unsent tool calls.`,
-        },
     remove: {
       title: 'Remove from organization',
       submit: 'Remove from organization',
@@ -153,9 +126,6 @@ function OrganizationMembershipActions({
               Change role
             </Menu.Item>
           )}
-          <Menu.Item onClick={() => setAction('state')}>
-            {manuallyDisabled ? 'Enable' : upstreamDisabled ? 'Disable in Coral' : 'Disable'}
-          </Menu.Item>
           <Menu.Item
             onClick={() => {
               setTransferTo('')
@@ -196,17 +166,6 @@ function OrganizationMembershipActions({
             {self && editableRole === 'owner' && role === 'member' && (
               <Banner variant="warning">
                 Saving this role removes your organization owner access.
-              </Banner>
-            )}
-          </>
-        )}
-        {action === 'state' && (
-          <>
-            <input type="hidden" name="state" value={manuallyDisabled ? 'enabled' : 'disabled'} />
-            {manuallyDisabled && upstreamDisabled && (
-              <Banner variant="warning">
-                An external directory suspends this person. They cannot sign in until the directory
-                restores them.
               </Banner>
             )}
           </>

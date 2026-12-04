@@ -13,7 +13,6 @@ import {
 } from '@/lib/management.server'
 import {
   type OrganizationMembership,
-  OrganizationMembershipState,
   OrganizationRole,
 } from '@/generated/coral/management/v1/organization_membership_pb'
 import { OrganizationMembersPage } from '@/views/management/organization-members-page'
@@ -50,7 +49,6 @@ export async function loader({ request, context }: Route.LoaderArgs) {
             profile,
             role: organizationRoleLabel(m.role),
             enabled: m.enabled,
-            manuallyDisabled: m.manuallyDisabled ?? !m.enabled,
             upstreamDisabled: m.upstreamDisabled ?? false,
             soleOwnerOf: soleOwner.get(profile.user) ?? [],
           }
@@ -83,7 +81,6 @@ const MEMBERSHIP_NAME = /^organizationMemberships\/[^/]+$/
 
 const failurePrefix: Record<string, string> = {
   setOrganizationMemberRole: "Coral could not change this person's role. ",
-  setOrganizationMemberEnabled: "Coral could not change this person's access. ",
   removeOrganizationMember: 'Coral cannot remove this organization membership. ',
 }
 
@@ -95,20 +92,6 @@ function organizationMembershipRole(value: string): OrganizationRole {
       return OrganizationRole.MEMBER
     default:
       throw new Response('Invalid Organization Membership role', {
-        status: 400,
-        headers: privateHeaders,
-      })
-  }
-}
-
-function organizationMembershipState(value: string): OrganizationMembershipState {
-  switch (value) {
-    case 'enabled':
-      return OrganizationMembershipState.ENABLED
-    case 'disabled':
-      return OrganizationMembershipState.DISABLED
-    default:
-      throw new Response('Invalid Organization Membership state', {
         status: 400,
         headers: privateHeaders,
       })
@@ -138,13 +121,6 @@ export async function action({ request, context }: Route.ActionArgs) {
         { headers: privateHeaders },
       )
     }
-    if (intent === 'setOrganizationMemberEnabled') {
-      const state = organizationMembershipState(field(form, 'state'))
-      await api.setOrganizationMembershipEnabled({ name, etag, state })
-      const message =
-        state === OrganizationMembershipState.DISABLED ? 'Member disabled.' : 'Member enabled.'
-      return data({ error: null, credential: null, message }, { headers: privateHeaders })
-    }
     // The person who takes over the workspaces this member alone owns, if any.
     const transferTo = form.has('transferTo') ? field(form, 'transferTo') : ''
     if (transferTo && !MEMBERSHIP_NAME.test(transferTo))
@@ -160,7 +136,7 @@ export async function action({ request, context }: Route.ActionArgs) {
     )
   } catch (error) {
     // During a rolling upgrade, an older Coral Instance does not serve the new
-    // role and state methods yet (ADR 0046).
+    // role method yet (ADR 0046).
     if (error instanceof ConnectError && error.code === Code.Unimplemented)
       return data(
         {
