@@ -3,6 +3,7 @@ import { createTheme } from '@/wax/css'
 import { utils } from '@/wax/styles/utils'
 import { paletteDark } from '@/wax/base/palette/palette-dark'
 import { fontFamily } from '@/wax/theme/font.css'
+import { SURFACE } from '@/wax/theme/surface'
 import { theme } from '@/wax/theme/theme.css'
 
 export const darkThemeValues = {
@@ -217,7 +218,7 @@ export const darkThemeValues = {
   },
   stroke: {
     control: paletteDark.GrayAlpha['09'],
-    floating: paletteDark.Gray['06'],
+    floating: paletteDark.GrayAlpha['04'],
     focused: paletteDark.CoralGreen['11'],
     mainContent: paletteDark.GrayAlpha['02'],
     primary: paletteDark.GrayAlpha['03'],
@@ -225,11 +226,12 @@ export const darkThemeValues = {
   },
   surface: {
     backdrop: paletteDark.BlackAlpha['08'],
-    card: paletteDark.GrayAlpha['02'],
-    cardHover: paletteDark.GrayAlpha['04'],
-    floating: paletteDark.Gray['04'],
-    main: paletteDark.Gray['02'],
-    mainContent: paletteDark.Gray['03'],
+    card: paletteDark.GrayAlpha['03'],
+    cardHover: paletteDark.GrayAlpha['05'],
+    floating: '#1F2023',
+    // Lighter side navigation beside a deeper dark main canvas.
+    main: '#1E1F22',
+    mainContent: SURFACE.dark,
     onMainContent: paletteDark.GrayAlpha['02'],
     onMainContentHover: paletteDark.GrayAlpha['03'],
     onMainContentSubtle: paletteDark.GrayAlpha['01'],

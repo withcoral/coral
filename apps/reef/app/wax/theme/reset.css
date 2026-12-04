@@ -257,6 +257,18 @@
     text-decoration: inherit;
   }
 
+  /* Keep interactive controls clickable inside draggable window headers */
+  a,
+  button,
+  input,
+  select,
+  textarea,
+  summary,
+  [role='button'] {
+    app-region: no-drag;
+    -webkit-app-region: no-drag;
+  }
+
   /* @starting-style is not supported by vanilla-extract */
   dialog {
     @starting-style {

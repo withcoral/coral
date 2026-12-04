@@ -253,11 +253,7 @@ function SidebarContents({
         Boolean(d.also && location.pathname.startsWith(d.also))
   // The current Workspace's pages. A page outside any Workspace shows none.
   const destinations = workspace && (
-    <div
-      role="group"
-      aria-label={workspace.displayName}
-      className={isMinimized ? styles.railDestinations : styles.destinations}
-    >
+    <div role="group" aria-label={workspace.displayName} className={styles.destinations}>
       {workspaceDestinations(workspace, people, actionCounts?.[workspace.path]).map((d) => (
         <SidebarButton
           key={d.to}
@@ -299,7 +295,7 @@ function SidebarContents({
   )
   return (
     <>
-      <div className={isMinimized ? styles.rail : styles.workspace}>
+      <div className={styles.workspace}>
         {!inSettings && (
           <WorkspaceSwitcher
             workspace={workspace}
@@ -309,20 +305,17 @@ function SidebarContents({
             isMinimized={isMinimized}
           />
         )}
-        {isMinimized ? (
-          navigation
-        ) : (
-          // Only the pages scroll, so the switcher and the footer stay put.
-          <ScrollArea.Container
-            className={styles.destinationsScroll}
-            constrainWidth
-            height="auto"
-            scrollDirection="vertical"
-            width="calc(100% + 12px)"
-          >
-            {navigation}
-          </ScrollArea.Container>
-        )}
+        {/* Keep one scroll container mounted across expanded and collapsed states
+            so toggling never unmounts the navigation links. */}
+        <ScrollArea.Container
+          className={styles.destinationsScroll}
+          constrainWidth
+          height="auto"
+          scrollDirection="vertical"
+          width="calc(100% + 12px)"
+        >
+          {navigation}
+        </ScrollArea.Container>
       </div>
       <div className={styles.footer}>
         {release}
@@ -485,14 +478,14 @@ function WorkspaceSwitcher({
           render={
             <SidebarButton
               ref={trigger}
-              icon={shown ? avatar(shown, isMinimized ? '28' : '20') : icon}
+              icon={shown ? avatar(shown, '20') : icon}
               trailingIcon="ChevronDown"
               badge={elsewhere?.badge}
-              variant={shown ? 'default' : 'muted'}
+              variant={shown ? 'prominent' : 'muted'}
               isMinimized={isMinimized}
               aria-label={label}
               title={label}
-              className={isMinimized ? styles.railTile : styles.switcher}
+              className={styles.switcher}
             />
           }
         >

@@ -41,7 +41,7 @@ export const POPUP_PADDING_PX = 4
 export const popup = style({
   backgroundColor: theme.surface.floating,
   border: `1px solid ${theme.stroke.floating}`,
-  borderRadius: '10px',
+  borderRadius: '12px',
   boxShadow: theme.elevation.e3,
   display: 'flex',
   flexDirection: 'column',
@@ -86,7 +86,7 @@ export const item = style({
       cursor: 'not-allowed',
     },
     '&[data-highlighted]': {
-      backgroundColor: theme.surface.onMainContent,
+      backgroundColor: theme.sidebar.button.selected,
     },
   },
 })

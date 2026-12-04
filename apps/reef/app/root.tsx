@@ -16,7 +16,7 @@ import './wax/theme/global.css'
 import { darkTheme } from './wax/theme/theme-dark.css'
 import { lightTheme } from './wax/theme/theme-light.css'
 import { PageTitleRoot } from './wax/components/page-title'
-import { THEME_STORAGE_KEY, useTheme } from './wax/theme/theme-provider'
+import { THEME_COLORS, THEME_STORAGE_KEY, useTheme } from './wax/theme/theme-provider'
 
 export const links = () => [
   // Discover body and heading fonts before the first text paint, not during layout.
@@ -50,13 +50,27 @@ export function Layout({ children }: { children: React.ReactNode }) {
 }
 
 function ThemedBody({ children }: { children: React.ReactNode }) {
-  const { theme, themeClass } = useTheme()
+  const { theme, themeClass, themePreference } = useTheme()
   // A server-rendered page shows before React attaches its handlers. React runs
   // this effect after every route's effects, so the marker means input works.
   // Reel's waitForHydration reads it.
   useEffect(() => {
     document.documentElement.dataset.hydrated = ''
   }, [])
+
+  useEffect(() => {
+    let meta = document.head.querySelector<HTMLMetaElement>('meta[name="theme-color"]')
+    if (themePreference === 'system') {
+      meta?.remove()
+      return
+    }
+    if (!meta) {
+      meta = document.createElement('meta')
+      meta.name = 'theme-color'
+      document.head.append(meta)
+    }
+    meta.content = THEME_COLORS[themePreference]
+  }, [themePreference])
 
   return (
     <body className={themeClass} style={{ colorScheme: theme }} suppressHydrationWarning>
@@ -73,6 +87,8 @@ function ThemeBootstrapScript() {
 (function () {
   var darkClass = ${JSON.stringify(darkTheme)};
   var lightClass = ${JSON.stringify(lightTheme)};
+  var darkColor = ${JSON.stringify(THEME_COLORS.dark)};
+  var lightColor = ${JSON.stringify(THEME_COLORS.light)};
   var storageKey = ${JSON.stringify(THEME_STORAGE_KEY)};
   function readPreference() {
     try {
@@ -90,6 +106,17 @@ function ThemeBootstrapScript() {
   document.body.classList.remove(darkClass, lightClass);
   document.body.classList.add(theme === 'light' ? lightClass : darkClass);
   document.body.style.colorScheme = theme;
+  var meta = document.head.querySelector('meta[name="theme-color"]');
+  if (preference === 'system') {
+    if (meta) meta.remove();
+  } else {
+    if (!meta) {
+      meta = document.createElement('meta');
+      meta.name = 'theme-color';
+      document.head.append(meta);
+    }
+    meta.content = preference === 'light' ? lightColor : darkColor;
+  }
 })();
 `
   return <script dangerouslySetInnerHTML={{ __html: source }} />

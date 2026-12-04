@@ -3,6 +3,7 @@ import { createTheme } from '@/wax/css'
 import { utils } from '@/wax/styles/utils'
 import { paletteLight } from '@/wax/base/palette/palette-light'
 import { fontFamily } from '@/wax/theme/font.css'
+import { SURFACE } from '@/wax/theme/surface'
 import { staticUtilities, theme } from '@/wax/theme/theme.css'
 
 export const lightThemeValues = {
@@ -113,9 +114,9 @@ export const lightThemeValues = {
     warningBackground: paletteLight.AmberAlpha['03'],
   },
   elevation: {
-    e1: `0 4px 24px 0 ${paletteLight.BlackAlpha['01']}, 0 1px 2px 0 ${paletteLight.BlackAlpha['02']}`,
-    e2: `0 2px 8px 0 ${paletteLight.BlackAlpha['03']}, 0 1px 2px 0 ${paletteLight.BlackAlpha['03']}`,
-    e3: `0 4px 24px 0 ${paletteLight.BlackAlpha['05']}, 0 1px 2px 0 ${paletteLight.BlackAlpha['03']}`,
+    e1: '0 8px 28px 0 rgba(15, 23, 42, 0.045), 0 1px 3px 0 rgba(15, 23, 42, 0.03)',
+    e2: `0 4px 16px 0 ${paletteLight.BlackAlpha['03']}, 0 1px 3px 0 ${paletteLight.BlackAlpha['03']}`,
+    e3: `0 8px 32px 0 ${paletteLight.BlackAlpha['05']}, 0 2px 6px 0 ${paletteLight.BlackAlpha['03']}`,
     e4: `0 32px 96px 0 ${paletteLight.BlackAlpha['08']}, 0 1px 2px 0 ${paletteLight.BlackAlpha['03']}`,
   },
   gradient: {
@@ -206,7 +207,7 @@ export const lightThemeValues = {
     // The primary button's colors: a pending action is your next step, not an error.
     badge: { background: paletteLight.CoralGreen['09'], content: paletteLight.CoralGreen['12'] },
     button: {
-      hover: paletteLight.GrayAlpha['02'],
+      hover: utils.opacify('#000000', 4),
       selected: paletteLight.GrayAlpha['03'],
     },
     buttonAccent: {
@@ -217,9 +218,9 @@ export const lightThemeValues = {
   },
   stroke: {
     control: paletteLight.GrayAlpha['09'],
-    floating: paletteLight.GrayAlpha['03'],
+    floating: paletteLight.GrayAlpha['04'],
     focused: paletteLight.CoralGreen['10'],
-    mainContent: paletteLight.GrayAlpha['04'],
+    mainContent: paletteLight.GrayAlpha['03'],
     primary: paletteLight.GrayAlpha['03'],
     secondary: paletteLight.GrayAlpha['03'],
   },
@@ -228,8 +229,9 @@ export const lightThemeValues = {
     card: staticUtilities.white,
     cardHover: paletteLight.GrayAlpha['01'],
     floating: staticUtilities.white,
-    main: paletteLight.Gray['03'],
-    mainContent: paletteLight.Gray['01'],
+    // Subtle warm off-white side navigation beside a pure white main canvas.
+    main: '#F7F7F5',
+    mainContent: SURFACE.light,
     onMainContent: paletteLight.GrayAlpha['02'],
     onMainContentHover: paletteLight.GrayAlpha['04'],
     onMainContentSubtle: paletteLight.GrayAlpha['01'],
