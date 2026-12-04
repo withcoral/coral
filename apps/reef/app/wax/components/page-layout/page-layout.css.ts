@@ -39,11 +39,12 @@ export const topBar = style({
   paddingInline: 24,
   transition: `margin-inline-start ${animation.panel.close} ${animation.panel.ease}, padding-inline-start ${animation.panel.close} ${animation.panel.ease}`,
   selectors: {
-    // Start the draggable top bar after the pinned sidebar toggle: in Chromium,
-    // a later DOM element with `app-region: drag` overrides an earlier element's
+    // Start the draggable top bar after the pinned sidebar toggle when inset
+    // window controls push it past the 58px collapsed icon rail: in Chromium, a
+    // later DOM element with `app-region: drag` overrides an earlier element's
     // `no-drag` regardless of z-index.
     'body:has([data-sidebar-minimized="true"]) &': {
-      marginInlineStart: 'calc(max(12px, env(titlebar-area-x, 0px)) + 30px)',
+      marginInlineStart: 'max(0px, calc(env(titlebar-area-x, 0px) + 30px - 58px))',
       paddingInlineStart: 18,
     },
   },

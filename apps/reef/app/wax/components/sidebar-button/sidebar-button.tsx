@@ -10,6 +10,7 @@ import {
   badgeEnter,
   badgeExit,
   badgeStyles,
+  customIconStyles,
   disabledClass,
   iconStyles,
   sidebarButton,
@@ -84,12 +85,24 @@ export function SidebarButton<T extends ElementType = 'button'>(
       {typeof icon === 'string' ? (
         <Icon className={iconStyles({ variant })} color="inherit" name={icon} size="18" />
       ) : (
-        icon
+        <span className={customIconStyles}>{icon}</span>
       )}
-      {!isMinimized && children && <span className={textStyles({ variant })}>{children}</span>}
+      {children && (
+        <span
+          aria-hidden={isMinimized || undefined}
+          className={textStyles({ isMinimized, variant })}
+        >
+          {children}
+        </span>
+      )}
       <SidebarBadge badge={badge} isMinimized={isMinimized} />
-      {!isMinimized && trailingIcon && (
-        <Icon className={trailingIconStyles} color="tertiary" name={trailingIcon} size="16" />
+      {trailingIcon && (
+        <Icon
+          className={trailingIconStyles({ isMinimized })}
+          color="tertiary"
+          name={trailingIcon}
+          size="16"
+        />
       )}
     </Component>
   )

@@ -87,25 +87,12 @@ export const menuAvatar = style({
 })
 // Keeps a count clear of the menu item's edge, as its check mark is.
 export const menuCount = style({ display: 'flex', flexShrink: 0, marginInlineEnd: 4 })
-// Collapsed, the switcher is the current Workspace's avatar, with its pages
-// beneath it.
-export const rail = style({
-  alignItems: 'center',
-  display: 'flex',
-  flex: 1,
-  flexDirection: 'column',
-  gap: 8,
-  minHeight: 0,
-  overflowY: 'auto',
-  scrollbarWidth: 'none',
-})
-// A 34px square holds the 28px avatar, larger than the icons beneath it.
-export const railTile = style({ borderRadius: 10, height: 34, paddingBlock: 0 })
 // The release notice and the help and account menus are rows like the pages above them.
 export const footer = style({ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 })
 export const railDestinations = style({
-  alignItems: 'center',
+  alignItems: 'flex-start',
   display: 'flex',
   flexDirection: 'column',
   gap: 2,
+  paddingInlineEnd: 12,
 })

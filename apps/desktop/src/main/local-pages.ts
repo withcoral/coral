@@ -5,7 +5,7 @@ import type { ProcessExit } from './process'
 import type { Failure, Role } from './supervisor'
 
 /** Reef's main canvas surface, so the window matches Reef before and after it loads. */
-export const SURFACE = { light: '#F5F6F8', dark: '#131314' } as const
+export const SURFACE = { light: '#FFFFFF', dark: '#131314' } as const
 
 /** The page the window shows while Coral starts. */
 export function startingPage(): string {

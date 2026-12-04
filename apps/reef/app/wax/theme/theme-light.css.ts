@@ -230,9 +230,9 @@ export const lightThemeValues = {
     card: staticUtilities.white,
     cardHover: paletteLight.GrayAlpha['01'],
     floating: staticUtilities.white,
-    // Lighter side navigation beside a subtly darker main canvas.
-    main: staticUtilities.white,
-    mainContent: '#F5F6F8',
+    // Subtle warm off-white side navigation beside a pure white main canvas.
+    main: '#F7F7F5',
+    mainContent: staticUtilities.white,
     onMainContent: paletteLight.GrayAlpha['02'],
     onMainContentHover: paletteLight.GrayAlpha['04'],
     onMainContentSubtle: paletteLight.GrayAlpha['01'],

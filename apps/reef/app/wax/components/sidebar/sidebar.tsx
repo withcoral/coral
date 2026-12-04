@@ -31,10 +31,10 @@ interface SidebarProps {
 
 /**
  * The navigation of an app, for the `navigation` of an `AppFrame`: a masthead
- * with the brand and the collapse toggle, above the app's own pages and menus.
- * On a desktop it stays beside the page and hides completely when collapsed,
- * leaving its expand toggle beside the window controls. On a phone it is a
- * drawer that the page's top bar opens.
+ * with the brand and a stationary collapse toggle, above the app's own pages
+ * and menus. On a desktop it stays beside the page and collapses to a narrow
+ * icon strip that blends into the main canvas. On a phone it is a drawer that
+ * the page's top bar opens.
  */
 export function Sidebar({ brandLabel, home, isMinimized, onToggle, children }: SidebarProps) {
   const location = useLocation()
@@ -82,7 +82,6 @@ function Navigation({
     <>
       <nav
         aria-label={label}
-        aria-hidden={isMinimized || undefined}
         className={classNames(
           styles.sidebar,
           isMinimized && styles.minimized,
@@ -91,17 +90,17 @@ function Navigation({
         )}
         data-sidebar-minimized={isMinimized}
       >
-        {!isMinimized && (
-          <>
-            <div className={styles.masthead}>
-              <Link to={home} className={styles.identity} aria-label={label}>
-                <Brand label={brandLabel} />
-              </Link>
-              {mobile && <NavigationClose />}
-            </div>
-            {children(false)}
-          </>
-        )}
+        <div className={classNames(styles.masthead, isMinimized && styles.mastheadMinimized)}>
+          <Link
+            to={home}
+            className={classNames(styles.identity, isMinimized && styles.identityMinimized)}
+            aria-label={label}
+          >
+            <Brand compact={isMinimized} label={brandLabel} />
+          </Link>
+          {mobile && <NavigationClose />}
+        </div>
+        {children(isMinimized)}
       </nav>
       {!mobile && (
         <div className={styles.toggleFloating}>
