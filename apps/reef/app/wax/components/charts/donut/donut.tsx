@@ -12,9 +12,15 @@ export interface DonutPart {
   description: string
 }
 
+const center = styles.size / 2
+const outerRadius = center - styles.inset
+const innerRadius = outerRadius - styles.thickness
+/** The middle of the ring's width, which the badges sit on. */
+const badgeRadius = (outerRadius + innerRadius) / 2
+
 const ringPoint = (radius: number, fraction: number) => {
   const angle = fraction * 2 * Math.PI - Math.PI / 2
-  return { x: 60 + radius * Math.cos(angle), y: 60 + radius * Math.sin(angle) }
+  return { x: center + radius * Math.cos(angle), y: center + radius * Math.sin(angle) }
 }
 
 /**
@@ -26,7 +32,10 @@ const ringPoint = (radius: number, fraction: number) => {
  */
 function badgePositions(midpoints: readonly number[]) {
   if (midpoints.length < 2) return midpoints
-  const minimum = Math.min(Math.asin((24 + 6 + 1 / 16) / (2 * 51)) / Math.PI, 1 / midpoints.length)
+  const minimum = Math.min(
+    Math.asin((24 + 6 + 1 / 16) / (2 * badgeRadius)) / Math.PI,
+    1 / midpoints.length,
+  )
   const gaps = midpoints.map((point, i) => (midpoints[i + 1] ?? midpoints[0]! + 1) - point)
   const deficit = gaps.reduce((sum, gap) => sum + Math.max(0, minimum - gap), 0)
   if (!deficit) return midpoints
@@ -55,7 +64,7 @@ const arc = (radius: number, from: number, to: number, sweep: 0 | 1) =>
 /** Two half-arcs also draw a complete circle when just one part fills the ring. */
 function sliceShape(start: number, length: number) {
   const end = start + length
-  return `path("M ${point(57, start)} ${arc(57, start, end, 1)} L ${point(45, end)} ${arc(45, end, start, 0)} Z")`
+  return `path("M ${point(outerRadius, start)} ${arc(outerRadius, start, end, 1)} L ${point(innerRadius, end)} ${arc(innerRadius, end, start, 0)} Z")`
 }
 
 /** A compact part-to-whole chart. Its caller owns category meanings and the legend. */
@@ -91,7 +100,7 @@ export function Donut({
       )}
       {!loading &&
         slices.map(({ label, color, badge, description, start, length }, index) => {
-          const { x, y } = ringPoint(51, positions[index]!)
+          const { x, y } = ringPoint(badgeRadius, positions[index]!)
           return (
             <Tooltip key={label} content={description} delay={120} openOnTap>
               <span role="button" tabIndex={0} className={styles.segment} aria-label={description}>

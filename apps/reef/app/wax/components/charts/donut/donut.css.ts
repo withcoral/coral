@@ -1,25 +1,31 @@
 import { style } from '@/wax/css'
 import { theme } from '@/wax/theme/theme.css'
 
+/** The side of the chart's square, in px, which the slices and badges are drawn in. */
+export const size = 102
+/** The ring's room inside that square, and its width. */
+export const inset = 3
+export const thickness = 10
+const radius = size / 2 - inset
+
 // Keep badges and their focus outlines inside a clipping parent's content box.
 export const ring = style({
   position: 'relative',
-  width: 120,
-  height: 120,
+  width: size,
+  height: size,
   margin: 8,
   flex: 'none',
 })
 export const track = style({
   position: 'absolute',
-  inset: 3,
-  border: `12px solid ${theme.surface.onMainContent}`,
+  inset,
+  border: `${thickness}px solid ${theme.surface.onMainContent}`,
   borderRadius: '50%',
 })
 export const loadingRing = style({
   position: 'absolute',
-  inset: 3,
-  maskImage:
-    'radial-gradient(circle at center, transparent 44px, black 45px 56px, transparent 57px)',
+  inset,
+  maskImage: `radial-gradient(circle at center, transparent ${radius - thickness - 1}px, black ${radius - thickness}px ${radius - 1}px, transparent ${radius}px)`,
 })
 export const segment = style({
   position: 'absolute',
