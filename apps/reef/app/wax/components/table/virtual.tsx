@@ -1,6 +1,6 @@
 import { useVirtualizer } from '@tanstack/react-virtual'
 import type { ReactNode, Ref, RefObject } from 'react'
-import { useEffect, useMemo, useRef } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 
 import { Cell } from './cell'
 import {
@@ -24,12 +24,14 @@ export interface VirtualRowsHandle {
    * `depth` group headings pinned above it (0 for a top-level heading, 1 for a
    * row directly in a top-level group, and so on).
    */
-  scrollToIndex: (index: number, options?: { depth?: number }) => void
+  scrollToIndex: (index: number, options?: { depth?: number; keepVisible?: boolean }) => void
   /**
    * Scrolls the least distance that shows the whole row at `index` below the
    * head and its `depth` pinned group headings. A row already in view stays put.
    */
   revealIndex: (index: number, options?: { depth?: number }) => void
+  /** Whether any of the row is visible below the table head and its pinned group headings. */
+  isIndexVisible: (index: number, options?: { depth?: number }) => boolean
   /** The height, in pixels, that the rows from `first` to `last` inclusive take. */
   extent: (first: number, last: number) => number
   /** Goes on every mounted row with `data-index`, so its real height replaces the estimate. */
@@ -56,6 +58,8 @@ export function useVirtualRows({
   density = 'default',
   estimateSize,
   scrollRef,
+  getItemKey,
+  enabled = true,
   overscan = 16,
 }: {
   /** Rows in the flat list, headings included. */
@@ -66,16 +70,32 @@ export function useVirtualRows({
   estimateSize: (index: number) => number
   /** The `Table.Container` that scrolls. */
   scrollRef: RefObject<HTMLDivElement | null>
+  getItemKey?: (index: number) => string | number
+  enabled?: boolean
   overscan?: number
 }): VirtualRowsHandle {
   // oxlint-disable-next-line react/incompatible-library -- TanStack Virtual owns scroll measurements; the handle below is what crosses the compiler boundary.
   const virtualizer = useVirtualizer({
     count,
+    enabled,
     estimateSize,
+    ...(getItemKey ? { getItemKey } : {}),
     getScrollElement: () => scrollRef.current,
     initialRect: { width: 1000, height: 720 },
     overscan,
   })
+  // The virtualizer moves the scroll position when a row above the view changes height.
+  // A table that keeps a reading position restores it from its rows after every change,
+  // so both would move what you read by the same height. The virtualizer asks here at
+  // each change: the reading position owns it while the table keeps one, and without
+  // one the virtualizer's own rule applies.
+  useLayoutEffect(() => {
+    Object.defineProperty(virtualizer, 'shouldAdjustScrollPositionOnItemSizeChange', {
+      configurable: true,
+      get: () =>
+        scrollRef.current?.hasAttribute('data-reading-position') ? () => false : undefined,
+    })
+  }, [scrollRef, virtualizer])
   const items = virtualizer.getVirtualItems()
   const first = items[0]?.index ?? 0
   const last = items[items.length - 1]?.index ?? -1
@@ -105,21 +125,39 @@ export function useVirtualRows({
       const row = port.querySelector<HTMLElement>(`[data-index="${index}"]`)
       // A pinned heading reports where it sticks; its group starts where it lies.
       const anchor = row?.hasAttribute('data-pinned-heading') ? row.parentElement : row
-      if (!anchor) return undefined
-      const top =
-        anchor.getBoundingClientRect().top - port.getBoundingClientRect().top - port.clientTop
-      return { port, top, bottom: top + row!.getBoundingClientRect().height }
+      if (!row || !anchor) return undefined
+      const box = row.getBoundingClientRect()
+      const edge = port.getBoundingClientRect().top + port.clientTop
+      const top = (anchor === row ? box.top : anchor.getBoundingClientRect().top) - edge
+      return {
+        port,
+        top,
+        bottom: top + box.height,
+        paintedTop: box.top - edge,
+        paintedBottom: box.bottom - edge,
+      }
     }
+    const isVisible = (mounted: ReturnType<typeof laidOut>, depth: number) =>
+      Boolean(
+        mounted &&
+        mounted.paintedBottom > pinnedHeight(depth) &&
+        mounted.paintedTop < mounted.port.clientHeight,
+      )
     return {
       range,
-      scrollToIndex: (index, { depth = 0 } = {}) => {
+      isIndexVisible: (index, { depth = 0 } = {}) => isVisible(laidOut(index), depth),
+      scrollToIndex: (index, { depth = 0, keepVisible = false } = {}) => {
         const pinned = pinnedHeight(depth)
+        const mounted = laidOut(index)
         const start = virtualizer.measurementsCache[index]?.start
-        if (start === undefined) return
+        if (!mounted && start === undefined) return
         // The estimate mounts the rows around the target; the frames after it
         // correct against the target's real position as those rows measure.
         cancelAnimationFrame(settling.current)
-        virtualizer.scrollToOffset(Math.max(0, inPort(start) - pinned), { align: 'start' })
+        // For a pinned heading, use its painted position rather than the start of its group.
+        if (keepVisible && isVisible(mounted, depth)) return
+        if (mounted) mounted.port.scrollTop += mounted.top - pinned
+        else virtualizer.scrollToOffset(Math.max(0, inPort(start!) - pinned), { align: 'start' })
         let frames = 12
         let steady = 0
         const settle = () => {

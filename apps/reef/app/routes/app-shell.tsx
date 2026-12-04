@@ -15,6 +15,7 @@ import { loadActionCounts } from '@/lib/action-count.server'
 import { LocalDeploymentContext } from '@/lib/deployment'
 import { EditionContext } from '@/lib/edition'
 import { editionView } from '@/lib/edition.server'
+import { runtimeConfigContext } from '@/lib/runtime-config.server'
 import { ActionSignalContext, useActionSignal } from '@/lib/use-action-signal'
 import { memberWorkspaces } from '@/lib/workspace-route.server'
 import { WorkspaceState } from '@/generated/coral/management/v1/workspace_pb'
@@ -56,6 +57,7 @@ export async function loader({ request, context }: Route.LoaderArgs) {
         edition,
         organizationOwner,
         secretStoresEnabled,
+        consoleUrl: context.get(runtimeConfigContext).consoleUrl,
         newerRelease:
           organizationOwner && release?.release
             ? { version: release.release.version, notesUrl: release.release.notesUrl }
@@ -123,6 +125,7 @@ export default function AppShell({ loaderData }: Route.ComponentProps) {
                 area={inSettings ? 'settings' : 'work'}
                 organizationOwner={loaderData.organizationOwner}
                 secretStoresEnabled={loaderData.secretStoresEnabled}
+                consoleUrl={loaderData.consoleUrl}
                 newerRelease={loaderData.newerRelease}
                 userName={loaderData.userName}
                 initialIsMinimized={rootData?.sidebarIsMinimized ?? false}

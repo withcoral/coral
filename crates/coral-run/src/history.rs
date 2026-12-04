@@ -68,6 +68,8 @@ pub struct RunSummary {
     pub duration: i64,
     /// Current human work exists.
     pub requires_action: bool,
+    /// W3C Run Trace identifier; absent when no valid Run Trace was stored.
+    pub trace_id: Option<coral_telemetry::TraceId>,
 }
 /// Arguments/result-free Invocation summary.
 #[derive(Clone, Debug)]

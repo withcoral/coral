@@ -3,7 +3,9 @@ import { writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { join } from 'node:path'
 
+import type { FixtureAddress } from './config.ts'
 import { startIdentityProvider, type AuthenticationTarget } from './oidc-fixture.ts'
+import { startSamlIdentityProvider, type SamlIdentityProvider } from './saml-fixture.ts'
 
 export type PortReservation = Awaited<ReturnType<typeof reservePort>>
 
@@ -40,19 +42,14 @@ export interface SessionLifetimes {
   webSessionMaxAgeSeconds?: number
 }
 
-/**
- * Prepares sign-in for the Coral Instances whose state roots are `stateDirs`.
- * Each gets the same session key and configuration; only its auth listener's
- * port differs. Behind a proxy, `front` names the public auth and MCP origins
- * every instance advertises, and each binds MCP to a free port of its own.
- */
 export async function prepareAuthenticatedTarget(
   stateDirs: string[],
   front?: { authURL: string; mcpURL: string },
   session: SessionLifetimes = {},
+  saml?: { tlsFixtures?: FixtureAddress },
 ) {
   const reservations: PortReservation[] = []
-  let provider: Awaited<ReturnType<typeof startIdentityProvider>> | undefined
+  let provider: { close: () => Promise<void> } | undefined
   const close = async () => {
     const outcomes = await Promise.allSettled([
       ...reservations.map((reservation) => reservation.release()),
@@ -77,7 +74,45 @@ export async function prepareAuthenticatedTarget(
     const mcp = front ? undefined : await reserve()
     const authURL = front?.authURL ?? auth[0].url
     const mcpURL = front?.mcpURL ?? mcp!.url
-    const idp = (provider = await startIdentityProvider(`${authURL}/auth/oidc/callback`, web.url))
+    const q = JSON.stringify
+    let samlProvider: SamlIdentityProvider | undefined
+    let clientOrigin: string
+    let owner: AuthenticationTarget['owner']
+    let providerConfig: string
+    let coralEnv: Record<string, string>
+    if (saml) {
+      samlProvider = await startSamlIdentityProvider({
+        coralOrigin: authURL,
+        tlsFixtures: saml.tlsFixtures,
+      })
+      provider = samlProvider
+      clientOrigin = samlProvider.clientOrigin
+      owner = {
+        subject: samlProvider.owner.nameId,
+        label: samlProvider.owner.name,
+        email: samlProvider.owner.email,
+      }
+      providerConfig = `[auth.provider]
+mode = 'saml'
+idp_entity_id = ${q(samlProvider.idpEntityId)}
+sign_in_url = ${q(samlProvider.signInURL)}
+certificates = [${q(samlProvider.certificatePem)}]
+bootstrap_owner_name_id = ${q(samlProvider.owner.nameId)}
+`
+      coralEnv = {}
+    } else {
+      const idp = await startIdentityProvider(`${authURL}/auth/oidc/callback`, web.url)
+      provider = idp
+      clientOrigin = idp.origin
+      owner = idp.owner
+      providerConfig = `[auth.provider]
+issuer = ${q(idp.origin)}
+client_id = ${q(idp.clientId)}
+client_secret_env = 'E2E_OIDC_CLIENT_SECRET'
+bootstrap_owner_subject = ${q(idp.owner.subject)}
+`
+      coralEnv = { E2E_OIDC_CLIENT_SECRET: idp.clientSecret }
+    }
     const { privateKey } = generateKeyPairSync('ec', {
       namedCurve: 'prime256v1',
       privateKeyEncoding: { format: 'der', type: 'pkcs8' },
@@ -85,7 +120,6 @@ export async function prepareAuthenticatedTarget(
     })
     for (const stateDir of stateDirs)
       await writeFile(join(stateDir, 'session.pk8'), privateKey, { mode: 0o600 })
-    const q = JSON.stringify
     const config = (index: number) => `
 [listeners.grpc]
 bind = '127.0.0.1:0'
@@ -100,26 +134,22 @@ public_url = ${q(web.url)}
 [auth]
 # Loopback web navigation does not confer HTTPS metadata client trust.
 # OAuth resources and trusted clients remain explicit.
-allowed_audiences = [${q(web.url)}, ${q(idp.origin)}]
-trusted_clients = [${q(`${web.url}/.well-known/oauth-client`)}, ${q(`${idp.origin}/.well-known/oauth-client`)}]
+allowed_audiences = [${q(web.url)}, ${q(clientOrigin)}]
+trusted_clients = [${q(`${web.url}/.well-known/oauth-client`)}, ${q(`${clientOrigin}/.well-known/oauth-client`)}]
 [auth.session]
 signing_key_file = 'session.pk8'
 access_token_ttl_seconds = ${session.accessTokenTtlSeconds ?? 3600}
-[auth.provider]
-issuer = ${q(idp.origin)}
-client_id = ${q(idp.clientId)}
-client_secret_env = 'E2E_OIDC_CLIENT_SECRET'
-bootstrap_owner_subject = ${q(idp.owner.subject)}
-`
+${providerConfig}`
     const authentication: AuthenticationTarget = {
       issuerURL: authURL,
-      oidcURL: idp.origin,
-      owner: idp.owner,
+      oidcURL: clientOrigin,
+      owner,
     }
     return {
       config,
       authentication,
-      coralEnv: { E2E_OIDC_CLIENT_SECRET: idp.clientSecret },
+      saml: samlProvider,
+      coralEnv,
       webEnv: {
         PORT: String(web.port),
         CORAL_WEB_AUTH_MODE: 'required',

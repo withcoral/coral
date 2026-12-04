@@ -966,7 +966,7 @@ mod tests {
         let wrong_algorithm = encode(
             &wrong_algorithm_header,
             &original,
-            &EncodingKey::from_secret(b"test-only-HMAC-key-that-is-long-enough"),
+            &EncodingKey::from_secret(b"test-only-HMAC-key-that-is-long-enough").unwrap(),
         )
         .unwrap();
         verifier

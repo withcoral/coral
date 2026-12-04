@@ -242,9 +242,11 @@ async fn discover(
             limit,
             result: captured.clone(),
             // Discovery is not a Provider Tool dispatch: it sends no trace
-            // context, and its bytes are no upstream exchange.
+            // context or attribution headers, and its bytes are no upstream
+            // exchange.
             span: tracing::Span::none(),
             bytes: None,
+            attribution: None,
         },
         config,
     );

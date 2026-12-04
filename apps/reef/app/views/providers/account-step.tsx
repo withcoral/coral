@@ -14,6 +14,7 @@ import {
 import { Banner, Button, Inputs, Radio, Typography } from '@/wax/components'
 import * as Dialog from '@/wax/components/dialog'
 import { DocumentSubmitButton } from '@/components/document-submit-button'
+import { EmptyPage } from '@/components/empty-page/empty-page'
 import { Fields } from '@/views/management/forms'
 import { accountLabels, connectAgain, useAccountAudience } from './account-labels'
 import { OAuthApplicationBlock } from './oauth-application'
@@ -35,8 +36,11 @@ import * as styles from './providers.css'
 /**
  * Account: choose runtime use after discovery. Shared use requires sign-in;
  * separate use can connect now, retain the reviewed grant, or connect later.
+ * The question is asked once: the sign-in or the save that answers it also
+ * adds the provider, and each button says so.
  */
-const SIGN_IN_ACTION = 'Sign in and share the account'
+const SIGN_IN_ACTION = 'Sign in and add provider'
+const SAVE_ACTION = 'Save and add provider'
 
 /**
  * Whose account the provider uses, as two columns of outcomes: one shared
@@ -141,6 +145,12 @@ export function AccountStep({
     held && setup.automaticRefresh === false
       ? ' This account cannot refresh automatically. Reconnect when access expires.'
       : ''
+  // What keeping the account in hand means: said on its option, and again on the
+  // add that a sign-in or save from this question starts.
+  const kept = {
+    shared: `${audience.sharedCallers} the account you connected.` + refresh,
+    own: `This account becomes yours. ${audience.others}` + refresh,
+  }
   // A sign-in and typed credentials both connect an account; only OAuth signs in.
   const again = connectAgain(oauth, held)
   const accountField = <input type="hidden" name="account" value={choice} />
@@ -149,12 +159,21 @@ export function AccountStep({
       Back
     </Button.InternalLink>
   )
-  // Starting a sign-in from this question can be the answer. Once it lands,
-  // add the provider as Add provider would, rather than ask again.
-  const answered =
-    !frozen && oauth && keeping && opening.publishOnReturn && authorization?.state === 'succeeded'
+  // Connecting from this question is the answer. Back with the account in hand,
+  // the step adds the provider as Add provider would, and shows that in place
+  // of the question it already asked. A sign-in counts once it has succeeded.
+  // Typed credentials count once saved from here: only that save names its
+  // grant in the URL. A token entered to read the tools keeps the return, after
+  // a revisited configuration or in a link, but answers nothing.
+  const finishing =
+    !frozen &&
+    !disabled &&
+    opening.reopens &&
+    keeping &&
+    held &&
+    (oauth ? authorization?.state === 'succeeded' : attempt.accountGrant === grant)
   const publication = usePublication({
-    submitNow: answered,
+    submitNow: finishing,
     attempt: submission,
     setup,
     basePath,
@@ -165,6 +184,28 @@ export function AccountStep({
     backPath,
   })
   if (method === null) return <UnknownMethod title="Account" back={back} />
+  // A reload sends the add again under a new request id; Coral refuses it when
+  // the first was refused or already added it.
+  if (finishing && !result)
+    return (
+      // The status stands in for the step, centred as the page's other statuses
+      // are. The add needs no click, so the status offers none.
+      <>
+        <EmptyPage
+          iconName="Loader"
+          title={`Adding ${setup.configuration?.values.displayName || 'the provider'}…`}
+          description={shared ? kept.shared : kept.own}
+        />
+        {publication.body}
+      </>
+    )
+  // A failure shows its banner in the step, and the question stays answered.
+  if (finishing)
+    return (
+      <StepFrame title="Account" actions={publication.actions}>
+        {publication.body}
+      </StepFrame>
+    )
   const question = (
     <>
       {/* A provider that takes no credentials has one answer, shown as the one
@@ -210,11 +251,7 @@ export function AccountStep({
                   {accountLabels.fixed}
                 </Typography.BodyLargeStrong>
                 {held && (
-                  <Radio.Item
-                    variant="card"
-                    value="shared-keep"
-                    description={`${audience.sharedCallers} the account you connected.` + refresh}
-                  >
+                  <Radio.Item variant="card" value="shared-keep" description={kept.shared}>
                     Use this account
                   </Radio.Item>
                 )}
@@ -231,11 +268,7 @@ export function AccountStep({
                   {accountLabels.caller}
                 </Typography.BodyLargeStrong>
                 {held && !setup.holdsSecretReferences && (
-                  <Radio.Item
-                    variant="card"
-                    value="own-keep"
-                    description={'This account becomes yours. ' + audience.others + refresh}
-                  >
+                  <Radio.Item variant="card" value="own-keep" description={kept.own}>
                     Connect now with this account
                   </Radio.Item>
                 )}
@@ -330,7 +363,7 @@ export function AccountStep({
                   Cancel
                 </Button.TextButton>
                 <DocumentSubmitButton form={secretFormId} disabled={pending}>
-                  {shared ? 'Save and share the account' : 'Save your account'}
+                  {SAVE_ACTION}
                 </DocumentSubmitButton>
               </Dialog.Actions>
             </Dialog.Popup>
@@ -367,8 +400,10 @@ export function AccountStep({
           </Dialog.Portal>
         </Dialog.Root>
       ) : (
+        // An individual account's sign-in, or Next for an answer that needs none.
+        // The shared account confirms its sign-in in the dialog above.
         <DocumentSubmitButton form={formId} disabled={pending || unstartable}>
-          {signingIn && oauth ? signInLabel(setup) : 'Next'}
+          {signingIn && oauth ? SIGN_IN_ACTION : 'Next'}
         </DocumentSubmitButton>
       )}
     </>

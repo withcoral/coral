@@ -2,16 +2,12 @@
 //! them before its next model call, and before it ends with an answer. Once
 //! the Turn has ended, a new Turn answers them and continues the thread.
 
-use std::sync::Mutex;
-
 use coral_workspace::{AuthenticatedPrincipal, WorkspaceId};
 use tracing::Instrument as _;
 
 use super::{Error, RunningTurn, SubAgents, TURN_LEASE, ThreadEntry, TurnFailure, TurnState};
 use crate::model::Message;
 use crate::repository;
-use crate::run_tools::Caller;
-use crate::telemetry::TurnTrace;
 
 /// How often a message tries again after another call started a Turn first.
 const MESSAGE_ATTEMPTS: usize = 3;
@@ -132,25 +128,24 @@ impl SubAgents {
         authority
             .require_current_at(now)
             .map_err(coral_task::Error::from)?;
-        let trace = TurnTrace::begin(sub_agent_id, actor, workspace_id, task.telemetry_id());
-        let turn = RunningTurn {
-            trace,
-            id: uuid::Uuid::new_v4().to_string(),
-            sub_agent_id: sub_agent_id.to_owned(),
+        let turn_number =
+            repository::next_turn_number(&mut transaction, workspace_id, sub_agent_id).await?;
+        let turn = RunningTurn::new(
+            actor,
+            workspace_id,
+            task_id,
+            task.telemetry_id(),
+            sub_agent_id.to_owned(),
+            turn_number,
             model,
-            caller: Caller {
-                principal: actor.clone(),
-                workspace_id: workspace_id.clone(),
-                task_id,
-                started_runs: Mutex::default(),
-            },
-        };
+        )?;
         let lease_end = now.saturating_add(TURN_LEASE);
         repository::insert_turn(
             &mut transaction,
             workspace_id,
             sub_agent_id,
             &turn.id,
+            turn_number,
             now,
             lease_end,
         )

@@ -12,12 +12,20 @@ const DEFAULT_MAX_WIDTH = 300
 
 interface TooltipBaseProps {
   children: React.ReactElement<Record<string, unknown>>
+  /** Positions against this element while the child remains the hover/focus trigger. */
+  anchor?: BaseTooltip.Positioner.Props['anchor']
+  align?: 'start' | 'center' | 'end'
   className?: string
   content: React.ReactNode
   delay?: number
   maxWidth?: number
   side?: 'bottom' | 'left' | 'right' | 'top'
   sideOffset?: number
+  /**
+   * Hears when the tip opens and closes. Base UI links no tip to its trigger, so a trigger
+   * that the tip describes refers to the tip's content only while this says it is open.
+   */
+  onOpenChange?: (open: boolean) => void
 }
 
 export type TooltipProps = TooltipBaseProps &
@@ -37,6 +45,8 @@ export type TooltipProps = TooltipBaseProps &
 
 export function Tooltip({
   children,
+  anchor,
+  align = 'center',
   className,
   content,
   delay = 400,
@@ -45,22 +55,28 @@ export function Tooltip({
   showOnlyWhenTruncated = false,
   side = 'top',
   sideOffset = 8,
+  onOpenChange,
 }: TooltipProps) {
   if (openOnTap)
     return (
       <TapTooltip
+        anchor={anchor}
+        align={align}
         className={className}
         content={content}
         delay={delay}
         maxWidth={maxWidth}
         side={side}
         sideOffset={sideOffset}
+        onOpenChange={onOpenChange}
       >
         {children}
       </TapTooltip>
     )
   return (
     <HoverTooltip
+      anchor={anchor}
+      align={align}
       className={className}
       content={content}
       delay={delay}
@@ -68,6 +84,7 @@ export function Tooltip({
       showOnlyWhenTruncated={showOnlyWhenTruncated}
       side={side}
       sideOffset={sideOffset}
+      onOpenChange={onOpenChange}
     >
       {children}
     </HoverTooltip>
@@ -80,14 +97,22 @@ export function Tooltip({
  */
 function TapTooltip({
   children,
+  anchor,
+  align,
   className,
   content,
   delay,
   maxWidth,
   side,
   sideOffset,
-}: Required<Omit<TooltipBaseProps, 'className'>> & { className?: string }) {
-  const [open, setOpen] = useState(false)
+  onOpenChange,
+}: Required<Omit<TooltipBaseProps, 'className' | 'anchor' | 'onOpenChange'>> &
+  Pick<TooltipBaseProps, 'className' | 'anchor' | 'onOpenChange'>) {
+  const [open, setOpenState] = useState(false)
+  const setOpen = (next: boolean) => {
+    setOpenState(next)
+    onOpenChange?.(next)
+  }
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
       <Popover.Trigger
@@ -101,7 +126,13 @@ function TapTooltip({
         render={children}
       />
       <Popover.Portal>
-        <Popover.Positioner className={styles.positioner} side={side} sideOffset={sideOffset}>
+        <Popover.Positioner
+          anchor={anchor}
+          align={align}
+          className={styles.positioner}
+          side={side}
+          sideOffset={sideOffset}
+        >
           <Popover.Popup
             className={classNames(styles.popup, className)}
             initialFocus={false}
@@ -120,6 +151,8 @@ function TapTooltip({
 /** The tooltip that opens on hover and focus only. */
 function HoverTooltip({
   children,
+  anchor,
+  align,
   className,
   content,
   delay,
@@ -127,9 +160,13 @@ function HoverTooltip({
   showOnlyWhenTruncated,
   side,
   sideOffset,
-}: Required<Omit<TooltipBaseProps, 'className'> & { showOnlyWhenTruncated: boolean }> & {
-  className?: string
-}) {
+  onOpenChange,
+}: Required<
+  Omit<TooltipBaseProps, 'className' | 'anchor' | 'onOpenChange'> & {
+    showOnlyWhenTruncated: boolean
+  }
+> &
+  Pick<TooltipBaseProps, 'className' | 'anchor' | 'onOpenChange'>) {
   const [trigger, setTrigger] = useState<HTMLElement | null>(null)
   const isTruncated = useTruncationDetection(trigger, showOnlyWhenTruncated)
   const disabled = showOnlyWhenTruncated && !isTruncated
@@ -141,13 +178,19 @@ function HoverTooltip({
 
   return (
     <BaseTooltip.Provider delay={delay}>
-      <BaseTooltip.Root disabled={disabled}>
+      <BaseTooltip.Root disabled={disabled} onOpenChange={(open) => onOpenChange?.(open)}>
         <BaseTooltip.Trigger
           ref={composedRef}
           render={children as React.ReactElement<Record<string, unknown>>}
         />
         <BaseTooltip.Portal>
-          <BaseTooltip.Positioner className={styles.positioner} side={side} sideOffset={sideOffset}>
+          <BaseTooltip.Positioner
+            anchor={anchor}
+            align={align}
+            className={styles.positioner}
+            side={side}
+            sideOffset={sideOffset}
+          >
             <BaseTooltip.Popup
               className={classNames(styles.popup, className)}
               style={{ maxWidth: maxWidth }}

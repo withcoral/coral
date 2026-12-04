@@ -108,8 +108,13 @@ impl FanOutRun {
             .with_fan_out_limit(FanOutLimit::new(setup.limit).expect("a limit"));
         let mut kept = None;
         if let Some(oauth) = setup.oauth {
-            let (directory, accounts) =
-                oauth_account(&fixture, &tool, &oauth.server, &oauth.token_url).await;
+            let (directory, accounts) = Box::pin(oauth_account(
+                &fixture,
+                &tool,
+                &oauth.server,
+                &oauth.token_url,
+            ))
+            .await;
             runs = runs.with_accounts(accounts);
             kept = Some((oauth.server, directory));
         }

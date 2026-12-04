@@ -93,7 +93,7 @@ export async function separateUserAccount(choice: 'connect' | 'retry', context: 
         // the grant it replaces, and never shares the account it produces.
         // That sign-in answers the question, so it adds the provider.
         await chooseAccount(page, 'own-connect')
-        await page.getByRole('button', { name: 'Sign in again', exact: true }).click()
+        await page.getByRole('button', { name: 'Sign in and add provider', exact: true }).click()
         const published = nextPublication(page)
         await approveConsent()
         const form = await published

@@ -671,6 +671,32 @@ describe('secret entry', () => {
     expect(request.credentialValues).toEqual({ token: 'typed-canary' })
   })
 
+  // Catches: a save from the account question returning to the question it
+  // answered, so the person picks the same account again before Add provider.
+  it.each([
+    ['the shared account', 'fixed', true, true],
+    ['your own account', 'caller', true, true],
+    ['a save Coral holds no grant for', 'fixed', false, false],
+    ['a discovery save', '', true, false],
+  ] as const)(
+    'returns %s to the step that its answer calls for',
+    async (_, account, authorized, adds) => {
+      const grant = '33333333-3333-4333-8333-333333333333'
+      authorizeProviderSetup.mockResolvedValue(
+        create(ProviderSetupSchema, { authorized, provisionalGrantId: authorized ? grant : '' }),
+      )
+      const form = entry([['token', 'typed-canary']])
+      if (account) form.set('account', account)
+
+      const response = (await submit(form)) as Response
+
+      const next = new URL(response.headers.get('Location')!, 'http://127.0.0.1').searchParams
+      expect(next.get('returnFromConnect')).toBe(adds ? '1' : null)
+      expect(next.get('accountGrant')).toBe(adds ? grant : null)
+      expect(next.get('account')).toBe(account || null)
+    },
+  )
+
   // Catches: the setup dialog saying less than the authorization page does.
   it('says what to do when the store refuses a reference', async () => {
     authorizeProviderSetup.mockRejectedValue(

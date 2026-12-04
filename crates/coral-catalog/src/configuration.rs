@@ -194,6 +194,8 @@ pub fn normalize_request_headers(
                 | "content-length"
                 | "content-type"
                 | "cookie"
+                | "coral-invocation-id"
+                | "coral-run-id"
                 | "host"
                 | "keep-alive"
                 | "proxy-authorization"

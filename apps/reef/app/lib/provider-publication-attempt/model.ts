@@ -438,23 +438,23 @@ export type AccountPlan =
 
 /**
  * The account question's one decision: whether it opens again on the return
- * from Connect, the outcome it opens on, and whether that sign-in adds the
- * provider as soon as it lands.
+ * from Connect, and the outcome it opens on.
  *
  * The return reopens it even though the URL names an account, so the sign-in
- * just made can be kept as that account.
+ * just made can be kept as that account. This decides only what the question
+ * opens on. AccountStep decides whether to add the provider in its place: it
+ * does once it holds the account that the question's own sign-in or save made,
+ * whoever prepared the Setup.
  *
  * A sign-in in hand is kept by default, whichever route the attempt names. A
  * route not chosen yet is the one the Program asked for. A Program's own-account
  * Setup opens on Connect: a confidential application takes its secret only at
- * that sign-in, so connecting later could not add the provider. A Program's
- * Setup never adds itself: the person confirms the finished provider with
- * Add provider.
+ * that sign-in, so connecting later could not add the provider.
  */
 export function accountStep(
   attempt: CreationAttempt,
   setup: SetupView,
-): { reopens: boolean; plan: AccountPlan; publishOnReturn: boolean } {
+): { reopens: boolean; plan: AccountPlan } {
   const held = setup.authorized && Boolean(setup.provisionalGrantId)
   // A sign-in that names a secret store can only become the shared account.
   const ownHeld = held && !setup.holdsSecretReferences
@@ -477,11 +477,7 @@ export function accountStep(
           : held
             ? 'shared-keep'
             : 'shared-connect'
-  return {
-    reopens: returning && !credentialFree,
-    plan,
-    publishOnReturn: returning && !setup.request,
-  }
+  return { reopens: returning && !credentialFree, plan }
 }
 
 /**

@@ -1,5 +1,31 @@
 # Changelog
 
+## [1.14.0](https://github.com/withcoral/coral/compare/v1.13.1...v1.14.0) (2026-12-03)
+
+
+### Features
+
+* **activity:** expose trace_id and Sub-agent Turn provenance on ActivityService ([#3691](https://github.com/withcoral/coral/issues/3691)) ([44591ef](https://github.com/withcoral/coral/commit/44591ef3c3c2086b2004a4fccdb7e0cd7c2e35dc))
+* **auth:** add upstream identity sync and Organization Owner recovery ([#3652](https://github.com/withcoral/coral/issues/3652)) ([03a83d8](https://github.com/withcoral/coral/commit/03a83d8752abd79addd57e7fd61892a892a0d95c))
+* **auth:** provision initial General workspace for bootstrap owner ([#3651](https://github.com/withcoral/coral/issues/3651)) ([1edfde2](https://github.com/withcoral/coral/commit/1edfde22462ecb3c77835f38c2bbaf96326a4f88)), closes [#3617](https://github.com/withcoral/coral/issues/3617)
+* **auth:** sign in with SAML in the Enterprise Edition ([#3653](https://github.com/withcoral/coral/issues/3653)) ([93281bf](https://github.com/withcoral/coral/commit/93281bf760b12c1efbf8fe52466f163451e24d36))
+* **chart:** send telemetry from coral and Reef to the customer's Collector ([#3640](https://github.com/withcoral/coral/issues/3640)) ([669604c](https://github.com/withcoral/coral/commit/669604c938f2dcfdf15269ff84fac6ff0813e17b))
+* **config:** add [outbound] attribution_headers setting and docs ([#3690](https://github.com/withcoral/coral/issues/3690)) ([71c72ba](https://github.com/withcoral/coral/commit/71c72bab7ed77476c97c18fbda4a3dfc2511d470))
+* **run:** reserve and send opt-in outbound attribution headers ([#3687](https://github.com/withcoral/coral/issues/3687)) ([f4d3bec](https://github.com/withcoral/coral/commit/f4d3beccf74938c03eff0e0ca25509de1d73d994))
+* **ui:** change organization member role and enablement ([#3682](https://github.com/withcoral/coral/issues/3682)) ([60cca5a](https://github.com/withcoral/coral/commit/60cca5a2a18cc85c94cd91e47a242a6f7dca654e))
+* **ui:** link account menu to external organization console ([#3670](https://github.com/withcoral/coral/issues/3670)) ([cdd8f2f](https://github.com/withcoral/coral/commit/cdd8f2ff7c4903d8bf56be8a935fc6e1a3892379))
+
+
+### Bug Fixes
+
+* **auth:** harden SAML assertion checks and compile-time refusal codes ([#3689](https://github.com/withcoral/coral/issues/3689)) ([bce91bd](https://github.com/withcoral/coral/commit/bce91bd26b8bf54e6d1131fc331c8591184d76ea))
+* **auth:** require bearer tokens and JSON requests on lifecycle listener ([#3698](https://github.com/withcoral/coral/issues/3698)) ([9d37942](https://github.com/withcoral/coral/commit/9d37942f06e0027fb177a38e16d3e7375fd20877))
+* **auth:** serialize bootstrap General provisioning with workspace creation ([#3656](https://github.com/withcoral/coral/issues/3656)) ([c96af84](https://github.com/withcoral/coral/commit/c96af84b3867a37c6619633d2cdeb6e080983736))
+* **chart:** fail the upgrade gate when GitHub does not list the releases ([#3648](https://github.com/withcoral/coral/issues/3648)) ([17fb148](https://github.com/withcoral/coral/commit/17fb148328d7e5a28c42cae9f101f1258ea7555b))
+* **deps:** update Rust dependencies and clear nine security advisories ([#3662](https://github.com/withcoral/coral/issues/3662)) ([3b504a9](https://github.com/withcoral/coral/commit/3b504a9b9ee26de450b1e92e35b36f7a740be012))
+* **ui:** ask whose account a provider uses only once ([#3669](https://github.com/withcoral/coral/issues/3669)) ([8455df7](https://github.com/withcoral/coral/commit/8455df77dd0dc1c3aa35adf0fc7c9e83ab832d8b))
+* **ui:** show no button while a provider is being added ([#3685](https://github.com/withcoral/coral/issues/3685)) ([d6aef11](https://github.com/withcoral/coral/commit/d6aef11eec3fbc4d91033c42775783e1c30e0cb8))
+
 ## [1.13.1](https://github.com/withcoral/coral/compare/v1.13.0...v1.13.1) (2026-12-01)
 
 

@@ -179,6 +179,7 @@ fn task(task: &coral_task::Task) -> wire::ActivityTask {
     }
 }
 fn interaction(parent: &str, value: &coral_task::InteractionSummary) -> wire::ActivityInteraction {
+    let (sub_agent_id, sub_agent_turn) = execution::sub_agent_fields(value.sub_agent.as_ref());
     wire::ActivityInteraction {
         position: None,
         context_impact_bytes: value.context_impact_bytes,
@@ -208,6 +209,8 @@ fn interaction(parent: &str, value: &coral_task::InteractionSummary) -> wire::Ac
                 parent.split("/tasks/").next().unwrap_or_default()
             )
         }),
+        sub_agent_id,
+        sub_agent_turn,
     }
 }
 
@@ -623,9 +626,11 @@ impl wire::activity_service_server::ActivityService for GrpcServices {
                     let mut summary = interaction(&input.name, &row.interaction);
                     summary.position = Some(page.offset + index as u64);
                     summary.run = row.run.as_ref().map(|run| {
-                        let mut value = execution::run(run);
-                        value.task.clone_from(&input.name);
-                        value
+                        execution::run_in_task(
+                            run,
+                            input.name.clone(),
+                            row.interaction.sub_agent.as_ref(),
+                        )
                     });
                     summary
                 })

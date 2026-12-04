@@ -24,14 +24,23 @@ export function useToolOwner(callPath: string) {
 /**
  * A call's tool, named one way wherever Reef lists calls: its provider's logo, then the
  * tool's path inside that provider. A call whose provider is gone shows its full Call Path.
- * The full Call Path is on hover either way.
+ * Native titles show the full Call Path unless the caller supplies its own compact summary.
+ * Activity keeps summaries compact; open detail to read the full identity.
  */
-export function CallTool({ callPath, size }: { callPath: string; size?: 'default' | 'small' }) {
+export function CallTool({
+  callPath,
+  size,
+  showTitle = true,
+}: {
+  callPath: string
+  size?: 'default' | 'small'
+  showTitle?: boolean
+}) {
   const owner = useToolOwner(callPath)
   return (
     <ToolName
       size={size}
-      title={callPath}
+      title={showTitle ? callPath : undefined}
       provider={
         owner ? { name: owner.provider.displayName, icons: owner.provider.icons } : undefined
       }

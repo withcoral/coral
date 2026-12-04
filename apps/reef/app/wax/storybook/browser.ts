@@ -6,12 +6,10 @@
  * it, and throws if it cannot, so a play never passes without the change. Storybook's
  * own UI has no test browser: there each call resolves false (or null, for one that
  * reads) and changes nothing, and the play skips the steps that need it.
- * The Vitest config that runs the stories maps this import to `vitest/browser`, as
- * addon-vitest does.
  */
 async function browser() {
   if (!(globalThis as { __vitest_browser__?: unknown }).__vitest_browser__) return null
-  return import('@vitest/browser/context')
+  return import('vitest/browser')
 }
 
 /** Waits until `applied` holds, or throws after two seconds. */
@@ -70,6 +68,50 @@ export async function click(element: Element) {
   const context = await browser()
   if (!context) return false
   await context.userEvent.click(element)
+  return true
+}
+
+/** Scrolls over an element with the browser's native wheel, without assigning offsets. */
+export async function wheel(element: Element, deltaY: number) {
+  const context = await browser()
+  if (!context) return false
+  const box = element.getBoundingClientRect()
+  await context.cdp().send('Input.dispatchMouseEvent', {
+    type: 'mouseWheel',
+    x: box.left + box.width / 2,
+    y: box.top + box.height / 2,
+    deltaX: 0,
+    deltaY,
+  })
+  return true
+}
+
+/** Drags with the real mouse, including the browser's native text-selection behavior. */
+export async function drag(from: { x: number; y: number }, to: { x: number; y: number }) {
+  const context = await browser()
+  if (!context) return false
+  const cdp = context.cdp()
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...from })
+  await cdp.send('Input.dispatchMouseEvent', {
+    type: 'mousePressed',
+    button: 'left',
+    buttons: 1,
+    clickCount: 1,
+    ...from,
+  })
+  try {
+    for (let step = 1; step <= 10; step++) {
+      await cdp.send('Input.dispatchMouseEvent', {
+        type: 'mouseMoved',
+        button: 'left',
+        buttons: 1,
+        x: from.x + ((to.x - from.x) * step) / 10,
+        y: from.y + ((to.y - from.y) * step) / 10,
+      })
+    }
+  } finally {
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', ...to })
+  }
   return true
 }
 

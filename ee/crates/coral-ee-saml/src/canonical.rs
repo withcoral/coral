@@ -31,6 +31,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use coral_sign_in::RefusalCode;
 use roxmltree::{NS_XML_URI, Node, NodeType};
 
 use crate::SIGNATURE;
@@ -99,7 +100,7 @@ pub(crate) fn canonical_form(
     element: Node<'_, '_>,
     omitted: Option<Node<'_, '_>>,
     inclusive: &InclusivePrefixes<'_>,
-) -> Result<String, &'static str> {
+) -> Result<String, RefusalCode> {
     let mut canonicalizer = Canonicalizer {
         source: element.document().input_text(),
         inclusive,
@@ -172,7 +173,7 @@ struct Attribute<'a, 'input> {
 
 impl<'a, 'input: 'a> Canonicalizer<'a, 'input, '_> {
     /// Writes the start tag of `element` and opens it.
-    fn start(&mut self, element: Node<'a, 'input>) -> Result<(), &'static str> {
+    fn start(&mut self, element: Node<'a, 'input>) -> Result<(), RefusalCode> {
         let name = written_name(self.source, element.range().start + 1)?;
         let prefix = prefix_of(name, element.tag_name().name())?;
         let mut used = vec![(prefix, element.tag_name().namespace().unwrap_or(""))];
@@ -311,7 +312,7 @@ impl<'a, 'input: 'a> Canonicalizer<'a, 'input, '_> {
 
 /// The name that starts at byte `start` of `source`, as the input wrote it.
 /// A name ends before whitespace, `=`, `/` or `>`.
-fn written_name(source: &str, start: usize) -> Result<&str, &'static str> {
+fn written_name(source: &str, start: usize) -> Result<&str, RefusalCode> {
     source
         .get(start..)
         .and_then(|rest| {
@@ -325,7 +326,7 @@ fn written_name(source: &str, start: usize) -> Result<&str, &'static str> {
 
 /// The prefix of `name`, as written, whose local part the parse found to
 /// be `local`. A name that does not end so is refused.
-fn prefix_of<'n>(name: &'n str, local: &str) -> Result<Option<&'n str>, &'static str> {
+fn prefix_of<'n>(name: &'n str, local: &str) -> Result<Option<&'n str>, RefusalCode> {
     match name.strip_suffix(local) {
         Some("") => Ok(None),
         Some(rest) => rest

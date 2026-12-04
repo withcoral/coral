@@ -21,7 +21,7 @@ async fn user_authentication_reloads_authority_without_provisioning_or_local_fal
         principal.authenticated_user().unwrap().organization_role(),
         Some(OrganizationRole::Owner)
     );
-    let changed = fixture
+    let (changed, _) = fixture
         .organization
         .set_role(
             &fixture.other,

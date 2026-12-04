@@ -1,6 +1,19 @@
 import classNames from 'classnames'
-import type { CSSProperties, MouseEvent, MouseEventHandler, PropsWithChildren, Ref } from 'react'
+import {
+  useCallback,
+  useId,
+  useRef,
+  useState,
+  type CSSProperties,
+  type MouseEvent,
+  type MouseEventHandler,
+  type PropsWithChildren,
+  type ReactNode,
+  type Ref,
+} from 'react'
 import { useHref, useNavigate } from 'react-router'
+import { Tooltip } from '@/wax/components/tooltip'
+import { useComposedRefs } from '@/wax/utils/compose-refs'
 
 import { ROW_CONTROLS } from './constants'
 import * as styles from './table.css'
@@ -11,14 +24,25 @@ export type RowProps = PropsWithChildren<{
   'aria-level'?: number
   /** Indicates the row whose exact detail is open. */
   selected?: boolean
-  /** Marks the row the keyboard cursor rests on, which then takes focus. It reads apart from `selected`. */
+  /** Marks the keyboard cursor independently of selection; the table's controller owns focus. */
   active?: boolean
   /** Stable identity for reading-position preservation, never an authority grant. */
   recordKey?: string
   /** A left-edge marker with an exact text description, independent of selection. */
   status?: { tone: 'success' | 'error' | 'warning' | 'neutral'; label: string }
+  /** Suppress the native status tooltip when the row supplies its own hover card. */
+  statusTooltip?: boolean
+  /**
+   * One rich summary on hover or focus anywhere in the row, without an extra DOM wrapper.
+   * While it shows, it describes the row after the row's status.
+   */
+  tooltip?: ReactNode
+  /** A selector within this row to position its tooltip against; hover still covers the row. */
+  tooltipAnchor?: string
   /** Opens the row's detail; the row shows a pointer. */
   onClick?: MouseEventHandler<HTMLDivElement>
+  /** A second action on the row, such as fitting a chart to it. It never replaces `onClick`. */
+  onDoubleClick?: MouseEventHandler<HTMLDivElement>
   /**
    * Makes the whole row a link to this path. A click anywhere in the row follows
    * it, except on a control or link inside the row, which keeps its own behavior.
@@ -71,13 +95,34 @@ function RowElement({
   active = false,
   recordKey,
   status,
+  statusTooltip = true,
+  tooltip,
+  tooltipAnchor,
   onClick,
+  onDoubleClick,
   'aria-busy': busy,
   'aria-level': level,
   'data-index': index,
   'data-pinned-heading': pinnedHeading,
 }: Omit<RowProps, 'to' | 'preventScrollReset'>) {
-  return (
+  const rowRef = useRef<HTMLDivElement>(null)
+  const composedRef = useComposedRefs(ref, rowRef)
+  const anchor = useCallback(() => {
+    const row = rowRef.current
+    return (tooltipAnchor ? row?.querySelector<HTMLElement>(tooltipAnchor) : null) ?? row
+  }, [tooltipAnchor])
+  // Base UI links no tooltip to its trigger, so the row refers to its summary itself, and
+  // only while the summary is mounted: a closed one leaves no id that points at nothing.
+  const [summaryOpen, setSummaryOpen] = useState(false)
+  // Base UI reports no close when its tooltip unmounts while open. Without a summary, forget
+  // that it was open, so a summary given back later starts closed and refers to nothing.
+  if (!tooltip && summaryOpen) setSummaryOpen(false)
+  const id = useId()
+  const summaryId = `${id}-summary`
+  const statusId = `${id}-status`
+  const describedBy =
+    tooltip && summaryOpen ? (status ? `${statusId} ${summaryId}` : summaryId) : undefined
+  const element = (
     <div
       className={classNames(
         styles.row,
@@ -87,24 +132,51 @@ function RowElement({
         status && styles.markedRow,
         className,
       )}
-      ref={ref}
+      ref={composedRef}
       role="row"
       aria-busy={busy}
       aria-level={level}
       onClick={onClick}
+      onDoubleClick={onDoubleClick}
       style={style}
       aria-selected={selected || undefined}
       data-status={status?.tone}
       data-active={active || undefined}
-      // The cursor row takes focus, so the keys reach it wherever focus was.
-      tabIndex={active ? -1 : undefined}
+      // A row can take programmatic focus without adding another Tab stop.
+      tabIndex={active || tooltip ? -1 : undefined}
       data-record-key={recordKey}
       data-index={index}
       data-pinned-heading={pinnedHeading}
+      // A description by reference replaces this one, so the open summary names the status too.
       aria-description={status?.label}
-      title={status?.label}
+      aria-describedby={describedBy}
+      title={!tooltip && statusTooltip ? status?.label : undefined}
     >
       {children}
+      {tooltip && status && (
+        // Hidden, so it adds nothing to the row's name, but a reference still reads it.
+        <span id={statusId} hidden>
+          {status.label}
+        </span>
+      )}
     </div>
+  )
+  return tooltip ? (
+    <Tooltip
+      anchor={tooltipAnchor ? anchor : undefined}
+      align={tooltipAnchor ? 'start' : 'center'}
+      content={
+        <div role="tooltip" id={summaryId}>
+          {tooltip}
+        </div>
+      }
+      maxWidth={420}
+      side="bottom"
+      onOpenChange={setSummaryOpen}
+    >
+      {element}
+    </Tooltip>
+  ) : (
+    element
   )
 }

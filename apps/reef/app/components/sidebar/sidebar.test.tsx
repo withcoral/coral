@@ -156,6 +156,53 @@ test.each<[string, boolean, string | null]>([
   expect(settings?.getAttribute('href') ?? null).toBe(href)
 })
 
+// Catches: offering the console switcher when no console URL is configured or in a
+// local deployment, hiding it from organization members, opening a new tab instead of
+// switching in place, or showing a separate billing link Reef cannot authorize.
+test.each<[string, RenderOptions, string[]]>([
+  [
+    'console URL unset',
+    { consoleUrl: null, organizationOwner: true },
+    ['Appearance', 'Settings', 'Sign out'],
+  ],
+  [
+    'console URL empty',
+    { consoleUrl: '', organizationOwner: true },
+    ['Appearance', 'Settings', 'Sign out'],
+  ],
+  [
+    'local deployment with console URL set',
+    {
+      auth: { mode: 'disabled' },
+      consoleUrl: 'https://console.withcoral.com',
+      organizationOwner: true,
+    },
+    ['Appearance', 'Settings', 'Local user'],
+  ],
+  [
+    'signed-in member with console URL set',
+    { consoleUrl: 'https://console.withcoral.com', organizationOwner: false },
+    ['Appearance', 'Switch organization', 'Sign out'],
+  ],
+  [
+    'signed-in owner with console URL set',
+    { consoleUrl: 'https://console.withcoral.com', organizationOwner: true },
+    ['Appearance', 'Settings', 'Switch organization', 'Sign out'],
+  ],
+])('the account menu for %s shows the expected items', async (_, options, expectedItems) => {
+  render('/workspaces/ops/approvals', options)
+  await userEvent.click(screen.getByRole('button', { name: /^Open account menu/ }))
+  await screen.findByRole('menuitem', { name: 'Appearance' })
+  expect(screen.getAllByRole('menuitem').map((item) => item.textContent)).toEqual(expectedItems)
+  const consoleLink = screen.queryByRole('menuitem', { name: 'Switch organization' })
+  if (expectedItems.includes('Switch organization')) {
+    expect(consoleLink).toHaveAttribute('href', 'https://console.withcoral.com/organizations')
+    expect(consoleLink).not.toHaveAttribute('target')
+  } else {
+    expect(consoleLink).toBeNull()
+  }
+})
+
 // Catches: the organization's settings keeping the workspace's switcher and pages.
 test('in the organization settings their nav takes the place of the switcher and the pages', () => {
   render('/organization/workspaces', { area: 'settings', organizationOwner: true })
@@ -465,6 +512,7 @@ interface RenderOptions {
   auth?: BrowserAuth
   userName?: string
   organizationOwner?: boolean
+  consoleUrl?: string | null
 }
 
 function render(initialEntry: string, options: RenderOptions = {}) {
@@ -479,6 +527,7 @@ function render(initialEntry: string, options: RenderOptions = {}) {
         auth={options.auth ?? signedIn}
         area={options.area}
         organizationOwner={options.organizationOwner ?? false}
+        consoleUrl={options.consoleUrl}
         userName={options.userName}
         initialIsMinimized={options.minimized ?? false}
         workspaces={active}

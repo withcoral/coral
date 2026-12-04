@@ -7,7 +7,7 @@ import { darkTheme } from '@/wax/theme/theme-dark.css'
 import { lightTheme } from '@/wax/theme/theme-light.css'
 import { theme } from '@/wax/theme/theme.css'
 
-import { hover, paintedPixels, unhover } from '@/wax/storybook/browser'
+import { hover, paintedPixels, press, unhover } from '@/wax/storybook/browser'
 import { AddRow } from './add-row'
 import { Body } from './body'
 import { Cell } from './cell'
@@ -70,6 +70,186 @@ function ExampleTable({ density }: { density: TableDensity }) {
     </Container>
   )
 }
+
+/** The same selector resolves within each row, including a pinned record heading. */
+export const RowTooltipAnchors: Story = {
+  render: () => (
+    <div style={{ display: 'flex', height: 240 }}>
+      <Container
+        ariaLabel="Anchored records"
+        layout="scroll"
+        columns={[
+          { label: 'Record', width: 'minmax(200px, 1fr)' },
+          { label: 'Duration', width: 160 },
+        ]}
+      >
+        <Head />
+        <Body>
+          <Row tooltip="First summary" tooltipAnchor="[data-summary-anchor]">
+            <Cell>First record</Cell>
+            <Cell>
+              <span data-summary-anchor>First duration</span>
+            </Cell>
+          </Row>
+          <Group
+            label="Pinned record"
+            heading={
+              <>
+                <Cell>Pinned record</Cell>
+                <Cell>
+                  <span data-summary-anchor>Pinned duration</span>
+                </Cell>
+              </>
+            }
+            headingRow={{
+              recordKey: 'pinned',
+              tooltip: 'Pinned summary',
+              tooltipAnchor: '[data-summary-anchor]',
+            }}
+          >
+            {recordRows('Child', 20)}
+          </Group>
+        </Body>
+      </Container>
+    </div>
+  ),
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    const table = canvas.getByRole('table', { name: 'Anchored records' })
+    const check = async (name: string, summary: string) => {
+      const nameCell = canvas.getByRole('cell', { name })
+      const row = nameCell.closest<HTMLElement>('[role="row"]')!
+      const cells = within(row).getAllByRole('cell')
+      // Hover either end of the row, not merely the positioning anchor.
+      for (const cell of cells) {
+        if (!(await hover(cell))) return
+        await waitFor(() => {
+          const popup = within(document.body).getByText(summary)
+          expect(popup).toBeVisible()
+          const box = popup.closest('[data-open]')!.getBoundingClientRect()
+          const anchor = row.querySelector('[data-summary-anchor]')!.getBoundingClientRect()
+          expect(Math.abs(box.left - anchor.left)).toBeLessThan(2)
+          expect(box.top).toBeGreaterThanOrEqual(anchor.bottom)
+          expect(box.left).toBeGreaterThan(nameCell.getBoundingClientRect().left + 100)
+        })
+        await unhover(cell)
+        await waitFor(() =>
+          expect(within(document.body).queryByText(summary)).not.toBeInTheDocument(),
+        )
+      }
+      await press('{Tab}')
+      row.focus()
+      await waitFor(() => expect(within(document.body).getByText(summary)).toBeVisible())
+      // Base UI links no tooltip to its trigger: the row refers to its open summary itself.
+      await waitFor(() => expect(row).toHaveAccessibleDescription(summary))
+      row.blur()
+      await waitFor(() =>
+        expect(within(document.body).queryByText(summary)).not.toBeInTheDocument(),
+      )
+      // A closed summary leaves no reference to an element that is gone.
+      expect(row).not.toHaveAttribute('aria-describedby')
+    }
+    await check('First record', 'First summary')
+    table.scrollTop = 200
+    await waitFor(() =>
+      expect(canvas.getByText('Pinned record').getBoundingClientRect().top).toBeLessThan(
+        canvas.getByText('Child 10').getBoundingClientRect().top,
+      ),
+    )
+    await check('Pinned record', 'Pinned summary')
+  },
+}
+
+function FocusExample({ scroll }: { scroll: boolean }) {
+  const [state, setState] = useState<'rest' | 'selected' | 'active'>('rest')
+  const [cursor, setCursor] = useState(0)
+  const [opened, setOpened] = useState('none')
+  return (
+    <div
+      onKeyDown={(event) => {
+        if (event.key === 'ArrowDown') {
+          event.preventDefault()
+          setCursor((value) => Math.min(value + 1, 1))
+          setState('active')
+        }
+        if (event.key === 'Enter' && state === 'active') setOpened(`Record ${cursor + 1}`)
+      }}
+    >
+      <button type="button" onClick={() => setState('rest')}>
+        Rest
+      </button>
+      <button type="button" onClick={() => setState('selected')}>
+        Select
+      </button>
+      <output aria-label="Opened record">{opened}</output>
+      <div style={{ display: 'flex', height: 200 }}>
+        <Container
+          ariaLabel="Focus records"
+          focusable
+          {...(scroll ? { layout: 'scroll' as const } : { layout: 'fixed' as const })}
+          columns={[{ label: 'Record', width: 'fill' }]}
+        >
+          <Head />
+          <Body>
+            {[0, 1].map((index) => (
+              <Row
+                key={index}
+                active={state === 'active' && index === cursor}
+                selected={state === 'selected' && index === 0}
+              >
+                <Cell>Record {index + 1}</Cell>
+              </Row>
+            ))}
+          </Body>
+        </Container>
+      </div>
+    </div>
+  )
+}
+
+function focusRingStory(scroll: boolean): Story {
+  return {
+    render: () => <FocusExample scroll={scroll} />,
+    play: async ({ canvasElement }) => {
+      const canvas = within(canvasElement)
+      const table = canvas.getByRole('table', { name: 'Focus records' })
+      const surfaces = scroll ? [table, table.parentElement!] : [table]
+      const focus = async () => {
+        if (!(await press('{Tab}'))) return false
+        table.focus()
+        expect(table).toHaveFocus()
+        expect(table.matches(':focus-visible')).toBe(true)
+        return true
+      }
+      if (!(await focus())) return
+      // No row indicator yet: keyboard users still need the outer ring.
+      for (const surface of surfaces)
+        expect(getComputedStyle(surface).outlineStyle).not.toBe('none')
+      await userEvent.click(canvas.getByRole('button', { name: 'Select' }))
+      await focus()
+      const selected = canvas.getByRole('row', { name: 'Record 1' })
+      expect(selected).toHaveAttribute('aria-selected', 'true')
+      expect(getComputedStyle(selected).boxShadow).not.toBe('none')
+      for (const surface of surfaces) expect(getComputedStyle(surface).outlineStyle).toBe('none')
+      // Suppressing a duplicate ring never disables the caller's arrow/Enter cursor.
+      await press('{ArrowDown}')
+      const active = canvas.getByRole('row', { name: 'Record 2' })
+      await waitFor(() => expect(active).toHaveAttribute('data-active', 'true'))
+      expect(getComputedStyle(active).boxShadow).not.toBe('none')
+      for (const surface of surfaces) expect(getComputedStyle(surface).outlineStyle).toBe('none')
+      expect(table).toHaveFocus()
+      await press('{Enter}')
+      expect(canvas.getByLabelText('Opened record')).toHaveTextContent('Record 2')
+      await userEvent.click(canvas.getByRole('button', { name: 'Rest' }))
+      await focus()
+      for (const surface of surfaces)
+        expect(getComputedStyle(surface).outlineStyle).not.toBe('none')
+    },
+  }
+}
+
+export const FixedTableRowFocus = focusRingStory(false)
+export const ScrollTableRowFocus = focusRingStory(true)
 
 export const Grouped: Story = {
   render: () => (
@@ -659,6 +839,67 @@ export const PinnedGroupReadout: Story = {
   },
 }
 
+/**
+ * A scroll table too short to show a row under its pinned headings lets the headings
+ * scroll with their rows instead, so every row can still show in full. Taller, they pin.
+ */
+export const ShortTableUnpinsHeadings: Story = {
+  render: function Render() {
+    const [height, setHeight] = useState(300)
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+        <button type="button" onClick={() => setHeight((value) => (value === 300 ? 120 : 300))}>
+          Resize
+        </button>
+        <div style={{ height, display: 'flex', flexDirection: 'column' }}>
+          <Container
+            ariaLabel="Records"
+            layout="scroll"
+            columns={[
+              { label: 'Record', width: 'minmax(240px, 1fr)' },
+              { label: 'Requests', width: 120, align: 'right' },
+            ]}
+          >
+            <Head />
+            <Group label="Linear provider">
+              <Group label="Issue tools">
+                {TOOLS.map((tool, index) => (
+                  <Row key={tool}>
+                    <Cell>linear.{tool}</Cell>
+                    <Cell mono>{index}</Cell>
+                  </Row>
+                ))}
+              </Group>
+            </Group>
+          </Container>
+        </div>
+      </div>
+    )
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    const table = canvas.getByRole('table', { name: 'Records' })
+    const headings = () => [...table.querySelectorAll<HTMLElement>('[data-pinned-heading]')]
+    const positions = () => headings().map((heading) => getComputedStyle(heading).position)
+    await expect(positions()).toEqual(['sticky', 'sticky'])
+    await userEvent.click(canvas.getByRole('button', { name: 'Resize' }))
+    await waitFor(() => expect(positions()).toEqual(['static', 'static']))
+    // Every row can scroll into view in full, below the column headings only.
+    const head = table.querySelector('[role="columnheader"]')!.closest('[role="rowgroup"]')!
+    for (const row of table.querySelectorAll<HTMLElement>(
+      '[role="row"]:not([data-pinned-heading])',
+    )) {
+      if (head.contains(row)) continue
+      row.scrollIntoView({ block: 'end' })
+      const box = row.getBoundingClientRect()
+      await expect(box.top).toBeGreaterThanOrEqual(head.getBoundingClientRect().bottom - 1)
+      await expect(box.bottom).toBeLessThanOrEqual(table.getBoundingClientRect().bottom + 1)
+    }
+    await userEvent.click(canvas.getByRole('button', { name: 'Resize' }))
+    await waitFor(() => expect(positions()).toEqual(['sticky', 'sticky']))
+  },
+}
+
 function NestedGroups({ depth }: { depth: number }) {
   if (depth <= 0) {
     return (
@@ -1145,6 +1386,80 @@ export const PinnedReadingAnchor: Story = {
     await userEvent.click(canvas.getByRole('button', { name: 'Reveal Child 30' }))
     await waitFor(() => expect(top('Child 30')).toBeGreaterThanOrEqual(beneath()))
     await expect(top('Child 30')).toBeLessThanOrEqual(beneath() + 1)
+  },
+}
+
+function ResizedPortExample() {
+  const [height, setHeight] = useState(300)
+  const [reveal, setReveal] = useState<string>()
+  return (
+    <>
+      <Button.TextButton onClick={() => setReveal('Record 30')}>Reveal Record 30</Button.TextButton>
+      <Button.TextButton onClick={() => setHeight((value) => (value === 300 ? 140 : 300))}>
+        Resize
+      </Button.TextButton>
+      <div style={{ height, display: 'flex' }}>
+        <Container
+          ariaLabel="Resized reading"
+          columns={[{ label: 'Record', width: 'fill' }]}
+          density="compact"
+          layout="scroll"
+          readingKey="resized"
+          revealRecord={reveal}
+        >
+          <Head />
+          <Body>
+            {Array.from({ length: 60 }, (_, index) => (
+              <Row key={index} recordKey={`Record ${index + 1}`}>
+                <Cell>Record {index + 1}</Cell>
+              </Row>
+            ))}
+          </Body>
+        </Container>
+      </div>
+    </>
+  )
+}
+/**
+ * A port that changes size, as when a panel docks beside it, never cuts the record it
+ * revealed while that record is on screen. A record the reader scrolled away from stays
+ * away.
+ */
+export const RevealedSurvivesResize: Story = {
+  render: () => <ResizedPortExample />,
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    const port = canvas.getByRole('table', { name: 'Resized reading' })
+    const row = () => within(port).getByText('Record 30').closest('[role=row]')!
+    const box = () => {
+      const [record, view] = [row().getBoundingClientRect(), port.getBoundingClientRect()]
+      return { top: record.top - view.top, bottom: record.bottom - view.top }
+    }
+    const resize = () => userEvent.click(canvas.getByRole('button', { name: 'Resize' }))
+    // How tall the port is when small.
+    await resize()
+    await waitFor(() => expect(port.clientHeight).toBeLessThan(200))
+    const small = port.clientHeight
+    await resize()
+    await waitFor(() => expect(port.clientHeight).toBeGreaterThan(200))
+    await userEvent.click(canvas.getByRole('button', { name: 'Reveal Record 30' }))
+    await waitFor(() => expect(box().bottom).toBeLessThanOrEqual(port.clientHeight + 1))
+    // The reader leaves it where the last line of the small port cuts it in two.
+    port.scrollTop += (box().top + box().bottom) / 2 - small
+    port.dispatchEvent(new Event('scroll'))
+    await resize()
+    await waitFor(() => expect(port.clientHeight).toBe(small))
+    await waitFor(() => expect(box().bottom).toBeLessThanOrEqual(small + 1))
+    await expect(box().top).toBeGreaterThan(0)
+
+    // The reader scrolls away from it. A resize then leaves the port where it is.
+    port.scrollTop = 0
+    port.dispatchEvent(new Event('scroll'))
+    await resize()
+    await waitFor(() => expect(port.clientHeight).toBeGreaterThan(200))
+    await resize()
+    await waitFor(() => expect(port.clientHeight).toBe(small))
+    await expect(port.scrollTop).toBe(0)
   },
 }
 

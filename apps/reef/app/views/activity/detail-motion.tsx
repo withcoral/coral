@@ -31,8 +31,10 @@ export class DetailMotion extends Component<
   {
     /** The selected record's identity. */
     record: string | undefined
-    /** Its position among its Run's records, when known. */
+    /** Its position in the Run's own history, when known. */
     position: number | undefined
+    /** The loaded timeline's order when the Run's own history lacks either position. */
+    compareRecords?: (from: string, to: string) => number
     children: React.ReactNode
   },
   object,
@@ -43,24 +45,28 @@ export class DetailMotion extends Component<
   private running: Animation[] = []
 
   override getSnapshotBeforeUpdate(previous: DetailMotion['props']): Snapshot | null {
-    const { record, position } = this.props
+    const { record, position, compareRecords } = this.props
     const stage = this.stage.current
     if (
       !stage ||
+      !record ||
+      !previous.record ||
       record === previous.record ||
-      position === undefined ||
-      previous.position === undefined ||
-      position === previous.position ||
       typeof stage.animate !== 'function' ||
       window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
     )
       return null
+    const order =
+      position !== undefined && previous.position !== undefined
+        ? position - previous.position
+        : compareRecords?.(previous.record, record)
+    if (!order) return null
     const { transform } = getComputedStyle(stage)
     const offset = transform === 'none' ? 0 : new DOMMatrixReadOnly(transform).m42
     return {
       card: copyDetail(stage),
       from: offset ? `translateY(${offset}px)` : 'translateY(0)',
-      direction: position > previous.position ? 1 : -1,
+      direction: order > 0 ? 1 : -1,
     }
   }
 

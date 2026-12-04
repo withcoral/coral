@@ -139,8 +139,12 @@ impl Fixture {
         )
     }
 
-    /// The member signs in for `target` and gets a refresh token.
-    async fn sign_in(&self, target: AccessTarget) -> String {
+    /// `user` signs in for `target` and gets `(access_token, refresh_token)`.
+    async fn sign_in_user(
+        &self,
+        user: &coral_workspace::UserId,
+        target: AccessTarget,
+    ) -> (String, String) {
         let index = self
             .sign_ins
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -151,7 +155,7 @@ impl Fixture {
             _ => "https://reef.example.test".to_owned(),
         };
         let grant = AuthorizationGrant {
-            user_id: self.member.user_id().to_string(),
+            user_id: user.to_string(),
             client_id: CLIENT.into(),
             redirect_uri: "http://127.0.0.1/callback".into(),
             code_challenge: "challenge".into(),
@@ -184,7 +188,15 @@ impl Fixture {
             )
             .await
             .unwrap();
-        issued.refresh_token.unwrap().expose().to_owned()
+        (
+            issued.access_token.access_token,
+            issued.refresh_token.unwrap().expose().to_owned(),
+        )
+    }
+
+    /// The member signs in for `target` and gets a refresh token.
+    async fn sign_in(&self, target: AccessTarget) -> String {
+        self.sign_in_user(self.member.user_id(), target).await.1
     }
 
     /// Refreshes `token` and returns its successor, or the refusal.
@@ -210,6 +222,30 @@ impl Fixture {
             )
             .await
             .unwrap();
+    }
+
+    async fn set_upstream(
+        &self,
+        user: &coral_workspace::UserId,
+        disabled: bool,
+        at: i64,
+    ) -> coral_workspace::UpstreamSyncState {
+        let db = self.database.database();
+        let mut tx = db.begin().await.unwrap();
+        OrganizationModule::hold_profile_updates_in_transaction(&mut tx)
+            .await
+            .unwrap();
+        let state = OrganizationModule::set_upstream_disabled_in_transaction(
+            &mut tx,
+            user,
+            disabled,
+            coral_db::UnixNanos::new(at),
+            &coral_workspace::TraceId::parse(&"2".repeat(32)).unwrap(),
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        state
     }
 }
 
@@ -321,5 +357,400 @@ async fn a_removal_racing_a_refresh_leaves_nothing_refreshable() {
             Err(TokenRefusal::InvalidGrant),
             "round {round}"
         );
+    }
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "single table test verifies disablement, grant/session retirement, and upstream_disabled across oidc, saml, and built-in"
+)]
+// Catches: manual disablement leaving Refresh Grants or Web Sessions alive,
+// re-enablement bypassing `upstream_disabled` or reviving retired grants, or
+// disabling the last enabled Organization Owner mutating state or retiring grants.
+#[tokio::test]
+async fn disabling_an_organization_member_retires_grants_and_sessions_across_sign_in_modes() {
+    use coral_auth::sign_in_credentials::{self, NewPassword, PasswordCheck};
+    use coral_auth::{
+        AuthenticationError, PrincipalAuthentication, PrivateAudience, WorkspaceFixedBy,
+    };
+    use coral_test_support::ManualClock;
+    use coral_workspace::{OrganizationRole, TraceId, VerifiedUserProfile};
+
+    let fixture = Fixture::new().await;
+    let db = fixture.database.database();
+    let clock = Arc::new(ManualClock::starting_at(coral_db::UnixNanos::new(NOW + 2)));
+    let authentication = PrincipalAuthentication::new(
+        &fixture.issuer,
+        fixture.organization.clone(),
+        fixture.workspaces.clone(),
+        clock,
+    );
+    let directory = UserDirectory::new(db.clone());
+    let ws_resource = format!(
+        "https://mcp.example.test/workspaces/{}/mcp",
+        fixture.workspace
+    );
+
+    // Refusing disablement of the last enabled Organization Owner leaves their
+    // grants, Web Session, version, and enabled state untouched.
+    let (_, owner_rt) = fixture
+        .sign_in_user(fixture.owner.user_id(), AccessTarget::Reef)
+        .await;
+    let (_, owner_session_rt) = fixture
+        .sign_in_user(fixture.owner.user_id(), AccessTarget::Reef)
+        .await;
+    let owner_session = fixture
+        .tokens
+        .start_web_session(
+            &owner_session_rt,
+            &fixture.client,
+            Duration::from_hours(1),
+            coral_db::UnixNanos::new(NOW + 2),
+        )
+        .await
+        .unwrap()
+        .handle;
+    let last_owner_refusal = fixture
+        .administration
+        .set_organization_member_enabled(
+            &change(&fixture.owner),
+            fixture.owner.user_id(),
+            &IfMatch::version(coral_db::Version::new(1).unwrap()),
+            false,
+        )
+        .await;
+    assert!(matches!(
+        last_owner_refusal,
+        Err(crate::Error::Workspace(
+            coral_workspace::Error::LastOrganizationOwner
+        ))
+    ));
+    let (owner_after, _) = fixture
+        .organization
+        .inspect_current_membership(&fixture.owner)
+        .await
+        .unwrap();
+    assert_eq!(owner_after.version().get(), 1);
+    assert!(owner_after.enabled());
+    fixture
+        .refresh(&fixture.tokens, &owner_rt)
+        .await
+        .expect("refused disablement keeps the Owner's Refresh Grant");
+    fixture
+        .tokens
+        .web_session_token(
+            owner_session.expose(),
+            &fixture.client,
+            coral_db::UnixNanos::new(NOW + 3),
+        )
+        .await
+        .expect("refused disablement keeps the Owner's Web Session");
+
+    let password = "correct horse battery";
+    let password_hash = NewPassword::parse(password).unwrap().hash().await.unwrap();
+
+    for mode in ["oidc", "saml", "built-in"] {
+        let user_id = match mode {
+            "oidc" => match directory
+                .provision_login(
+                    VerifiedLogin::oidc(
+                        "https://idp.example.test",
+                        "oidc-target",
+                        Some("OIDC Member"),
+                        coral_db::UnixNanos::new(10),
+                    )
+                    .with_profile(VerifiedUserProfile::new(
+                        Some("OIDC Member"),
+                        Some("oidc@example.test"),
+                        Some(true),
+                        None,
+                    )),
+                )
+                .await
+                .unwrap()
+            {
+                LoginProvisioning::Provisioned(id) => id,
+                other => panic!("expected provisioned OIDC user, got {other:?}"),
+            },
+            "saml" => match directory
+                .provision_login(
+                    VerifiedLogin::name_id(
+                        "saml-target@example.test",
+                        Some("SAML Member"),
+                        coral_db::UnixNanos::new(11),
+                    )
+                    .with_profile(VerifiedUserProfile::new(
+                        Some("SAML Member"),
+                        Some("saml@example.test"),
+                        Some(true),
+                        None,
+                    )),
+                )
+                .await
+                .unwrap()
+            {
+                LoginProvisioning::Provisioned(id) => id,
+                other => panic!("expected provisioned SAML user, got {other:?}"),
+            },
+            "built-in" => {
+                let mut tx = db.begin().await.unwrap();
+                OrganizationModule::hold_profile_updates_in_transaction(&mut tx)
+                    .await
+                    .unwrap();
+                let id = UserDirectory::create_preprovisioned_user_in_transaction(
+                    &mut tx,
+                    Some("Built-in Member"),
+                    coral_db::UnixNanos::new(12),
+                )
+                .await
+                .unwrap();
+                OrganizationModule::provision_login_in_transaction(
+                    &mut tx,
+                    &ChangeContext::new(
+                        AuthenticatedUser::organization_member(
+                            id.clone(),
+                            OrganizationRole::Member,
+                        ),
+                        coral_db::UnixNanos::new(12),
+                        TraceId::parse(&"1".repeat(32)).unwrap(),
+                    ),
+                )
+                .await
+                .unwrap();
+                OrganizationModule::refresh_profile_in_transaction(
+                    &mut tx,
+                    &id,
+                    VerifiedUserProfile::new(
+                        Some("Built-in Member"),
+                        Some("builtin@example.test"),
+                        Some(true),
+                        None,
+                    ),
+                    coral_db::UnixNanos::new(12),
+                )
+                .await
+                .unwrap();
+                sign_in_credentials::set_in_transaction(
+                    &mut tx,
+                    &id,
+                    &password_hash,
+                    coral_db::UnixNanos::new(12),
+                )
+                .await
+                .unwrap();
+                tx.commit().await.unwrap();
+                id
+            }
+            _ => unreachable!(),
+        };
+
+        let user = fixture
+            .organization
+            .resolve_user_authority(&user_id)
+            .await
+            .unwrap();
+        fixture
+            .workspaces
+            .set_membership(
+                &change(&fixture.owner),
+                &fixture.workspace,
+                &user,
+                WorkspaceRole::Member,
+            )
+            .await
+            .unwrap();
+
+        let (reef_jwt, reef_rt) = fixture.sign_in_user(&user_id, AccessTarget::Reef).await;
+        let (ws_jwt, ws_rt) = fixture
+            .sign_in_user(
+                &user_id,
+                AccessTarget::WorkspaceResource(fixture.workspace.clone()),
+            )
+            .await;
+        let (_, session_rt) = fixture.sign_in_user(&user_id, AccessTarget::Reef).await;
+        let web_session = fixture
+            .tokens
+            .start_web_session(
+                &session_rt,
+                &fixture.client,
+                Duration::from_hours(1),
+                coral_db::UnixNanos::new(NOW + 2),
+            )
+            .await
+            .unwrap()
+            .handle;
+
+        authentication
+            .authenticate_user(Some(&reef_jwt), PrivateAudience::Reef.as_str())
+            .await
+            .expect(mode);
+        authentication
+            .authenticate(
+                WorkspaceFixedBy::Url(&fixture.workspace),
+                Some(&ws_jwt),
+                &ws_resource,
+            )
+            .await
+            .expect(mode);
+
+        let (disabled, profile) = fixture
+            .administration
+            .set_organization_member_enabled(
+                &change(&fixture.owner),
+                &user_id,
+                &IfMatch::version(coral_db::Version::new(1).unwrap()),
+                false,
+            )
+            .await
+            .expect(mode);
+        assert!(!disabled.enabled(), "{mode}");
+        assert!(disabled.manually_disabled(), "{mode}");
+        assert!(!disabled.upstream_disabled(), "{mode}");
+        assert_eq!(&profile.user_id, &user_id, "{mode}");
+
+        // Access tokens, Web Sessions, and Refresh Grants are blocked immediately.
+        assert_eq!(
+            authentication
+                .authenticate_user(Some(&reef_jwt), PrivateAudience::Reef.as_str())
+                .await
+                .unwrap_err(),
+            AuthenticationError::Unauthenticated,
+            "{mode}"
+        );
+        assert_eq!(
+            authentication
+                .authenticate(
+                    WorkspaceFixedBy::Url(&fixture.workspace),
+                    Some(&ws_jwt),
+                    &ws_resource,
+                )
+                .await
+                .unwrap_err(),
+            AuthenticationError::Unauthenticated,
+            "{mode}"
+        );
+        assert_eq!(
+            fixture
+                .tokens
+                .web_session_token(
+                    web_session.expose(),
+                    &fixture.client,
+                    coral_db::UnixNanos::new(NOW + 3),
+                )
+                .await
+                .err(),
+            Some(TokenRefusal::InvalidGrant),
+            "{mode}"
+        );
+        for rt in [&reef_rt, &ws_rt] {
+            assert_eq!(
+                fixture.refresh(&fixture.tokens, rt).await,
+                Err(TokenRefusal::InvalidGrant),
+                "{mode}"
+            );
+        }
+        if mode == "built-in" {
+            assert_eq!(
+                sign_in_credentials::check(&db, &user_id, password)
+                    .await
+                    .unwrap(),
+                PasswordCheck::Matches,
+                "manual disablement preserves Sign-in Credentials"
+            );
+        }
+
+        // Direct manual re-enablement (`upstream_disabled = false`) immediately
+        // restores access while keeping retired Refresh Grants and Web Sessions dead.
+        let (re_enabled, _) = fixture
+            .administration
+            .set_organization_member_enabled(
+                &change(&fixture.owner),
+                &user_id,
+                &IfMatch::version(disabled.version()),
+                true,
+            )
+            .await
+            .expect(mode);
+        assert!(re_enabled.enabled(), "{mode}");
+        assert!(!re_enabled.manually_disabled(), "{mode}");
+        authentication
+            .authenticate_user(Some(&reef_jwt), PrivateAudience::Reef.as_str())
+            .await
+            .expect(mode);
+        authentication
+            .authenticate(
+                WorkspaceFixedBy::Url(&fixture.workspace),
+                Some(&ws_jwt),
+                &ws_resource,
+            )
+            .await
+            .expect(mode);
+        assert_eq!(
+            fixture.refresh(&fixture.tokens, &reef_rt).await,
+            Err(TokenRefusal::InvalidGrant),
+            "{mode}: direct re-enablement never revives a retired grant"
+        );
+        assert_eq!(
+            fixture
+                .tokens
+                .web_session_token(
+                    web_session.expose(),
+                    &fixture.client,
+                    coral_db::UnixNanos::new(NOW + 4),
+                )
+                .await
+                .err(),
+            Some(TokenRefusal::InvalidGrant),
+            "{mode}: direct re-enablement never revives a retired Web Session"
+        );
+
+        // Disable manually again, suspend upstream, then re-enable manually:
+        // `manually_disabled` clears without clearing `upstream_disabled`, so access stays blocked.
+        let (disabled_again, _) = fixture
+            .administration
+            .set_organization_member_enabled(
+                &change(&fixture.owner),
+                &user_id,
+                &IfMatch::version(re_enabled.version()),
+                false,
+            )
+            .await
+            .expect(mode);
+        let upstream = fixture.set_upstream(&user_id, true, 20).await;
+        assert_eq!(
+            upstream.version,
+            disabled_again.version().next().unwrap(),
+            "{mode}"
+        );
+
+        let (still_upstream_disabled, _) = fixture
+            .administration
+            .set_organization_member_enabled(
+                &change(&fixture.owner),
+                &user_id,
+                &IfMatch::version(upstream.version),
+                true,
+            )
+            .await
+            .expect(mode);
+        assert!(!still_upstream_disabled.manually_disabled(), "{mode}");
+        assert!(still_upstream_disabled.upstream_disabled(), "{mode}");
+        assert!(!still_upstream_disabled.enabled(), "{mode}");
+        assert_eq!(
+            authentication
+                .authenticate_user(Some(&reef_jwt), PrivateAudience::Reef.as_str())
+                .await
+                .unwrap_err(),
+            AuthenticationError::Unauthenticated,
+            "{mode}"
+        );
+
+        // Once upstream suspension is lifted, access returns.
+        fixture.set_upstream(&user_id, false, 21).await;
+
+        authentication
+            .authenticate_user(Some(&reef_jwt), PrivateAudience::Reef.as_str())
+            .await
+            .expect(mode);
     }
 }

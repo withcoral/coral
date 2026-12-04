@@ -888,7 +888,10 @@ fn workspace_tool_failure(error: coral_workspace::Error) -> ToolFailure {
         | coral_workspace::Error::CorruptData(_)
         | coral_workspace::Error::Database(_)
         | coral_workspace::Error::EventFields(_)
-        | coral_workspace::Error::AmbiguousEmail => ToolFailure::internal(),
+        | coral_workspace::Error::AmbiguousEmail
+        | coral_workspace::Error::EmailHeld(_)
+        | coral_workspace::Error::EmailAdmissionOff
+        | coral_workspace::Error::EmailChangesOff => ToolFailure::internal(),
     }
 }
 

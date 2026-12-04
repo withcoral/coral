@@ -37,7 +37,7 @@ test('Local provider OAuth completes on Coral’s loopback callback listener', a
       // Only you and your agents share the account in a local deployment.
       await page
         .getByRole('dialog', { name: 'Share this account with your agents?', exact: true })
-        .getByRole('button', { name: 'Sign in and share the account', exact: true })
+        .getByRole('button', { name: 'Sign in and add provider', exact: true })
         .click()
       await page.getByRole('link', { name: 'Approve fixture access', exact: true }).waitFor()
       const callback = new URL(new URL(page.url()).searchParams.get('redirect_uri')!)

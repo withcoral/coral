@@ -4,12 +4,15 @@ import { coralWebAuthConfig } from '@/auth/config.server'
 import type { AuthConfig } from '@/auth/types'
 
 import { resolveCoralEndpoint, type CoralEndpointPolicy } from './coral-endpoint.server'
+import { isExplicitLoopbackUrl } from './loopback.server'
 
 const STARTUP_REQUEST = new Request('http://127.0.0.1')
 
 export interface CoralWebRuntimeConfig {
   auth: AuthConfig
   endpoint: CoralEndpointPolicy
+  /** External organization console base URL without a trailing slash; null when unset. */
+  consoleUrl: string | null
   /** Where a local build asks upstream OAuth to return; empty uses the request origin. */
   upstreamOAuthCallbackUrl: string
   /** The MCP clients that may have a Coral plugin; Reef does not check it. Empty offers none. */
@@ -38,9 +41,33 @@ export function readCoralWebRuntimeConfig(): CoralWebRuntimeConfig {
   return {
     auth,
     endpoint,
+    consoleUrl: consoleBaseUrl(process.env.CORAL_WEB_CONSOLE_URL),
     upstreamOAuthCallbackUrl: process.env.CORAL_UPSTREAM_OAUTH_CALLBACK_URL ?? '',
     clientsWithAvailablePlugins: clientNames(process.env.AGENTS_WITH_AVAILABLE_PLUGINS ?? ''),
   }
+}
+
+function consoleBaseUrl(value: string | undefined): string | null {
+  const configured = value?.trim()
+  if (!configured) return null
+  let url: URL
+  try {
+    url = new URL(configured)
+  } catch {
+    throw new Error('CORAL_WEB_CONSOLE_URL must be an absolute HTTP(S) URL')
+  }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') {
+    throw new Error('CORAL_WEB_CONSOLE_URL must be an absolute HTTP(S) URL')
+  }
+  if (url.username || url.password || configured.includes('?') || configured.includes('#')) {
+    throw new Error(
+      'CORAL_WEB_CONSOLE_URL must not include credentials, a query string, or a fragment',
+    )
+  }
+  if (url.protocol === 'http:' && !isExplicitLoopbackUrl(url)) {
+    throw new Error('CORAL_WEB_CONSOLE_URL must use HTTPS or explicit-loopback HTTP')
+  }
+  return `${url.origin}${url.pathname.replace(/\/+$/, '')}`
 }
 
 const MAX_CLIENT_NAMES = 8

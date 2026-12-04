@@ -423,17 +423,20 @@ impl RunningRuntime {
     ///
     /// Returns every listener that failed to stop.
     pub async fn shutdown(self) -> Result<(), RuntimeError> {
-        let Self {
-            grpc,
-            auth_support,
-            mcp_http,
-            lifecycle,
-            grpc_authentication_enabled: _,
-        } = self;
-        grpc.drain_runs().await;
-        shutdown_components(grpc, auth_support, Some(mcp_http), lifecycle)
-            .await
-            .map_err(RuntimeError::Stop)
+        Box::pin(async move {
+            let Self {
+                grpc,
+                auth_support,
+                mcp_http,
+                lifecycle,
+                grpc_authentication_enabled: _,
+            } = self;
+            grpc.drain_runs().await;
+            shutdown_components(grpc, auth_support, Some(mcp_http), lifecycle)
+                .await
+                .map_err(RuntimeError::Stop)
+        })
+        .await
     }
 }
 

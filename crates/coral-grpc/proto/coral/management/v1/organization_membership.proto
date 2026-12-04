@@ -4,7 +4,7 @@ package coral.management.v1;
 import "coral/management/v1/workspace.proto";
 import "google/protobuf/empty.proto";
 
-// Current Organization Owner inspection and atomic offboarding.
+// Current Organization Owner inspection, role/state administration, and atomic offboarding.
 service OrganizationMembershipService {
   // Own current Membership and profile; does not read the administration directory.
   rpc GetCurrentOrganizationMembership(GetCurrentOrganizationMembershipRequest) returns (OrganizationMembership) {
@@ -14,6 +14,10 @@ service OrganizationMembershipService {
   rpc ListOrganizationMemberships(ListOrganizationMembershipsRequest) returns (ListOrganizationMembershipsResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
   }
+  // Changes a Membership's role with an exact etag.
+  rpc SetOrganizationMembershipRole(SetOrganizationMembershipRoleRequest) returns (OrganizationMembership);
+  // Manually disables or re-enables a Membership with an exact etag.
+  rpc SetOrganizationMembershipEnabled(SetOrganizationMembershipEnabledRequest) returns (OrganizationMembership);
   // Removes authority and current private work in one domain transaction.
   rpc DeleteOrganizationMembership(DeleteOrganizationMembershipRequest) returns (google.protobuf.Empty);
 }
@@ -26,6 +30,16 @@ enum OrganizationRole {
   ORGANIZATION_ROLE_OWNER = 1;
   // Ordinary Member with no Organization administration authority.
   ORGANIZATION_ROLE_MEMBER = 2;
+}
+
+// Manual Organization Membership state, separate from upstream directory suspension.
+enum OrganizationMembershipState {
+  // Not supplied; invalid in Membership state updates.
+  ORGANIZATION_MEMBERSHIP_STATE_UNSPECIFIED = 0;
+  // Clears manual disablement; upstream suspension still blocks access if set.
+  ORGANIZATION_MEMBERSHIP_STATE_ENABLED = 1;
+  // Manually disables the Membership and revokes active Refresh Grants and Web Sessions.
+  ORGANIZATION_MEMBERSHIP_STATE_DISABLED = 2;
 }
 
 // Current Membership, including disabled Users; never private work.
@@ -75,4 +89,24 @@ message DeleteOrganizationMembershipRequest {
   // organizationMemberships/{user} that becomes the designated Owner of every
   // Workspace the removed User solely owns. Required when one exists.
   string transfer_to = 3;
+}
+
+// Changes a current Organization Membership's role.
+message SetOrganizationMembershipRoleRequest {
+  // Canonical Organization Membership name: organizationMemberships/{user}.
+  string name = 1;
+  // Required current concurrency token.
+  string etag = 2;
+  // Target role; unspecified and unknown values are rejected.
+  OrganizationRole role = 3;
+}
+
+// Manually disables or re-enables a current Organization Membership.
+message SetOrganizationMembershipEnabledRequest {
+  // Canonical Organization Membership name: organizationMemberships/{user}.
+  string name = 1;
+  // Required current concurrency token.
+  string etag = 2;
+  // Target manual state; unspecified and unknown values are rejected.
+  OrganizationMembershipState state = 3;
 }

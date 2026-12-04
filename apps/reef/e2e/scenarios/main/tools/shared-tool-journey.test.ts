@@ -54,10 +54,12 @@ async function publishPrivateTool(page: Page, workspace: string, replaces: numbe
 const callSharedTool = (agent: ReturnType<typeof programRunner>) =>
   agent.exec(`return await ${SHARED_CALL_PATH}();`)
 
-/** Opens a record's row on the Run page, as a reader does, so its children show under it. */
-async function openRecord(row: Locator) {
-  await row.getByRole('button', { name: 'Expand record', exact: true }).click()
-  await row.getByRole('button', { name: 'Collapse record', exact: true }).waitFor()
+/** Waits until a record's row on the Run page shows open, with its children under it. */
+async function shownOpen(row: Locator) {
+  // The waterfall opens every record. A row can close once its children are read.
+  await row
+    .getByRole('button', { name: 'Collapse record', exact: true })
+    .waitFor({ timeout: 15_000 })
 }
 
 /** The open shared tool's drawer, once it shows `revision` as current, published by Alice. */
@@ -178,17 +180,47 @@ test('An owner publishes a private tool, a member’s agent finds and calls it, 
     await step('The Run page shows the call the shared tool made inside its own call', async () => {
       await page.goto(`/${run}`)
       const table = page.getByRole('table', { name: 'Activity records', exact: true })
-      // The Run page selects the Run; its calls show once it opens.
-      await openRecord(table.getByRole('row').filter({ hasText: 'Call one Tool' }))
-      await openRecord(
+      // The Run page selects the Run; its waterfall reads its calls.
+      await shownOpen(table.getByRole('row').filter({ hasText: 'Call one Tool' }))
+      await shownOpen(
         table
           .getByRole('row')
           .filter({ has: page.getByRole('link', { name: SHARED_CALL_PATH, exact: true }) }),
       )
-      // The nested call opens its detail, which names the call and revision that made it.
-      const nested = table.getByRole('link', { name: /lookup/ })
+      const nested = table.getByRole('link', { name: 'Directory lookup', exact: true })
+      const record = new URL((await nested.getAttribute('href'))!, page.url()).searchParams.get(
+        'record',
+      )
+      expect(record?.startsWith(`workspaces/${id}/invocations/`)).toBe(true)
+      expect(
+        await nested.evaluate((link) =>
+          link.closest('[role="row"]')?.getAttribute('data-record-key'),
+        ),
+      ).toBe(record)
+      // Auto-scroll can leave this last call under the scrollbar's hover hit area.
+      // Reach it with native scrolling before clicking, rather than clicking the scroll control.
+      await table.hover()
+      await page.mouse.wheel(0, 300)
+      await nested.hover()
+      await expect
+        .poll(() =>
+          nested.evaluate((link) => {
+            const rect = link.getBoundingClientRect()
+            const port = link.closest('[role="table"]')!.getBoundingClientRect()
+            return (
+              rect.top >= port.top &&
+              rect.bottom <= port.bottom &&
+              document
+                .elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)
+                ?.closest('a') === link
+            )
+          }),
+        )
+        .toBe(true)
       await nested.click()
+      await expect.poll(() => new URL(page.url()).searchParams.get('record')).toBe(record)
       const detail = page.getByRole('dialog')
+      // The selected call's detail must retain the exact source and revision attribution.
       await detail.getByText('Called from', { exact: true }).waitFor()
       await detail.getByText(`${SHARED_CALL_PATH}, revision 2`, { exact: false }).waitFor()
     })

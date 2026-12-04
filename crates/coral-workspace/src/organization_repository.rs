@@ -542,6 +542,7 @@ impl EventRow {
             "organization_membership.role_updated" => OrganizationLifecycleAction::RoleUpdated,
             "organization_membership.removed" => OrganizationLifecycleAction::Removed,
             "organization_membership.state_updated" => OrganizationLifecycleAction::StateUpdated,
+            "organization_membership.email_updated" => OrganizationLifecycleAction::EmailUpdated,
             _ => return Err(corrupt()),
         };
         Ok(OrganizationLifecycleEvent {

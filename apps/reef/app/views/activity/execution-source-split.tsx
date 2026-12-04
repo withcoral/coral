@@ -45,6 +45,7 @@ export function ExecutionSourceSplit({
   locatable,
   selectedRow,
   position,
+  compareRecords,
   close,
   children,
 }: {
@@ -64,6 +65,7 @@ export function ExecutionSourceSplit({
    * when known. Between two known positions, the detail slides in that order.
    */
   position?: number
+  compareRecords?: (from: string, to: string) => number
   /** The drawer's close control. The selected record's own sticky header holds it. */
   close?: React.ReactNode
   children: React.ReactNode
@@ -116,7 +118,7 @@ export function ExecutionSourceSplit({
           style={{ flexGrow: splitRatio, flexBasis: 0 }}
         >
           {/* The record's evidence and its decision footer slide together as one card. */}
-          <DetailMotion record={record} position={position}>
+          <DetailMotion record={record} position={position} compareRecords={compareRecords}>
             {/* A labelled Panel, such as a review, names this one region around both its
                 evidence and its decision; without a label it is no region of its own. */}
             <section aria-label={panelLabel} className={styles.detailRegion}>

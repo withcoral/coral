@@ -380,6 +380,12 @@ impl DeploymentConfig {
         self.outbound.mcp_oauth_client_bootstrap()
     }
 
+    /// Whether Coral sends `Coral-Run-Id` and `Coral-Invocation-Id` on
+    /// same-origin Provider Tool calls.
+    pub(crate) const fn outbound_attribution_headers(&self) -> bool {
+        self.outbound.attribution_headers
+    }
+
     /// How often the search index's reconcile task runs a pass.
     pub(crate) fn search_reconcile_interval(&self) -> std::time::Duration {
         self.search_reconcile_interval
@@ -674,6 +680,9 @@ struct OutboundSettings {
     /// How Coral identifies itself to an upstream MCP authorization server when
     /// nobody enters a client ID: the identity it presents, not what it may reach.
     mcp_oauth_client_bootstrap: McpOAuthClientBootstrapSetting,
+    /// Sends `Coral-Run-Id` and `Coral-Invocation-Id` on same-origin Provider
+    /// Tool calls when `true`.
+    attribution_headers: bool,
 }
 
 impl OutboundSettings {
@@ -1009,29 +1018,17 @@ enum TokenEnv {
 }
 
 impl TokenEnv {
-    fn validate_listener(
-        configured: Option<Self>,
-        bind: SocketAddr,
-        setting: &'static str,
-        bind_setting: &'static str,
-    ) -> Result<Vec<String>, AppError> {
-        let names = match configured {
-            None => Vec::new(),
-            Some(Self::One(name)) => vec![name],
-            Some(Self::Rotation(names)) if (1..=2).contains(&names.len()) => names,
-            Some(Self::Rotation(_)) => {
+    fn validate(self, setting: &'static str) -> Result<Vec<String>, AppError> {
+        let names = match self {
+            Self::One(name) => vec![name],
+            Self::Rotation(names) if (1..=2).contains(&names.len()) => names,
+            Self::Rotation(_) => {
                 return Err(refused(
                     setting,
                     "must name one environment variable, or two during a rotation",
                 ));
             }
         };
-        if !is_loopback_ip(bind.ip()) && names.is_empty() {
-            return Err(refused(
-                bind_setting,
-                format_args!("off loopback requires {setting}"),
-            ));
-        }
         names
             .iter()
             .map(|name| {
@@ -1062,12 +1059,16 @@ impl RunExecutorListenerSettings {
     /// operator token, with or without `[auth]`: Coral admits a Run Executor
     /// by its token, never by the network it dials from (ADR 0027).
     fn validate(self) -> Result<RunExecutorListenerConfig, AppError> {
-        let token_env = TokenEnv::validate_listener(
-            self.token_env,
-            self.bind,
-            RUN_EXECUTOR_TOKEN_ENV,
-            "listeners.run_executor.bind",
-        )?;
+        let token_env = match self.token_env {
+            Some(token_env) => token_env.validate(RUN_EXECUTOR_TOKEN_ENV)?,
+            None if is_loopback_ip(self.bind.ip()) => Vec::new(),
+            None => {
+                return Err(refused(
+                    "listeners.run_executor.bind",
+                    format_args!("off loopback requires {RUN_EXECUTOR_TOKEN_ENV}"),
+                ));
+            }
+        };
         Ok(RunExecutorListenerConfig {
             bind: self.bind,
             token_env,
@@ -1132,12 +1133,13 @@ impl LifecycleListenerSettings {
                 "requires [auth]",
             ));
         }
-        let token_env = TokenEnv::validate_listener(
-            self.token_env,
-            self.bind,
-            LIFECYCLE_TOKEN_ENV,
-            "listeners.lifecycle.bind",
-        )?;
+        let Some(token_env) = self.token_env else {
+            return Err(refused(
+                LIFECYCLE_TOKEN_ENV,
+                "must name one environment variable, or two during a rotation",
+            ));
+        };
+        let token_env = token_env.validate(LIFECYCLE_TOKEN_ENV)?;
         Ok(LifecycleListenerConfig {
             bind: self.bind,
             token_env,
@@ -1808,6 +1810,35 @@ client_secret = 'test-secret'
     }
 
     #[test]
+    fn the_outbound_section_controls_outbound_attribution_headers() {
+        for authenticated_deployment in [false, true] {
+            for (field, expected) in [
+                ("", false),
+                ("[outbound]\n", false),
+                ("[outbound]\nattribution_headers = false\n", false),
+                ("[outbound]\nattribution_headers = true\n", true),
+            ] {
+                let raw = if authenticated_deployment {
+                    authenticated(
+                        &format!(
+                            "{field}[listeners.mcp]\npublic_url = 'https://mcp.example.test'\n"
+                        ),
+                        "",
+                    )
+                } else {
+                    format!("{field}{WEB}")
+                };
+                let config = validated(&raw).expect("valid configuration");
+                assert_eq!(
+                    config.outbound_attribution_headers(),
+                    expected,
+                    "authenticated={authenticated_deployment} {field:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn the_outbound_section_selects_the_mcp_oauth_client_bootstrap_policy() {
         use coral_provider::account::ClientBootstrapPolicy;
         for authenticated_deployment in [false, true] {
@@ -2393,6 +2424,14 @@ client_secret = 'test-secret'
                 "[outbound]\nprivate_networks = false",
                 "outbound.private_networks: wanted string or table",
             ),
+            (
+                "[outbound]\nattribution_headers = 'true'",
+                "outbound.attribution_headers: unsupported value",
+            ),
+            (
+                "[outbound]\nattribution_headers = 1",
+                "outbound.attribution_headers: unsupported value",
+            ),
         ] {
             assert_refused(
                 &section(raw).expect_err(raw),
@@ -2411,6 +2450,10 @@ client_secret = 'test-secret'
             (
                 format!("[outbound]\nloopback = '{SECRET}'"),
                 "outbound.loopback",
+            ),
+            (
+                format!("[outbound]\nattribution_headers = '{SECRET}'"),
+                "outbound.attribution_headers",
             ),
             (
                 format!("[listeners.mcp]\nbind = '{SECRET}'"),
@@ -2932,11 +2975,6 @@ client_secret = 'test-secret'
         let public = SocketAddr::from((Ipv4Addr::UNSPECIFIED, 9082));
         for (extra, expected_bind, expected_tokens) in [
             (
-                "[listeners.lifecycle]\nbind = '127.0.0.1:9082'\n",
-                loopback,
-                0,
-            ),
-            (
                 "[listeners.lifecycle]\nbind = '127.0.0.1:9082'\ntoken_env = 'LC_A'\n",
                 loopback,
                 1,
@@ -2971,10 +3009,11 @@ client_secret = 'test-secret'
     }
 
     #[test]
-    fn the_lifecycle_listener_refuses_auth_disabled_public_unauthenticated_and_unusable_tokens() {
+    fn the_lifecycle_listener_refuses_auth_disabled_unauthenticated_and_unusable_tokens() {
+        let valid = "canary-valid-lifecycle-secret-0123456789";
         let short = "canary-short-secret";
         let spaced = "canary-spaced-secret-with-a-space 0123456789";
-        let env = [("SHORT", short), ("SPACED", spaced)];
+        let env = [("VALID", valid), ("SHORT", short), ("SPACED", spaced)];
 
         for (raw, refusal) in [
             (
@@ -2982,11 +3021,22 @@ client_secret = 'test-secret'
                 Refused::Setting("listeners.lifecycle"),
             ),
             (
+                "[listeners.lifecycle]\nbind = '127.0.0.1:9082'\ntoken_env = 'VALID'\n".to_owned(),
+                Refused::Setting("listeners.lifecycle"),
+            ),
+            (
+                authenticated(
+                    &format!("{MCP}[listeners.lifecycle]\nbind = '127.0.0.1:9082'\n"),
+                    "",
+                ),
+                Refused::Setting("listeners.lifecycle.token_env"),
+            ),
+            (
                 authenticated(
                     &format!("{MCP}[listeners.lifecycle]\nbind = '0.0.0.0:9082'\n"),
                     "",
                 ),
-                Refused::Setting("listeners.lifecycle.bind"),
+                Refused::Setting("listeners.lifecycle.token_env"),
             ),
             (
                 authenticated(
@@ -3038,7 +3088,7 @@ client_secret = 'test-secret'
                 panic!("{raw}: lifecycle listener must not resolve");
             };
             let rendered = format!("{error} {error:?}");
-            for secret in [short, spaced, "inline-canary-secret"] {
+            for secret in [valid, short, spaced, "inline-canary-secret"] {
                 assert!(
                     !rendered.contains(secret),
                     "error leaked secret `{secret}`: {rendered}"

@@ -11,7 +11,9 @@ use coral_catalog::{
 use serde_json::{Map, Value};
 use url::Url;
 
-use crate::{AuthorizeError, PlanError, is_json_media_type, media_type_essence};
+use crate::{
+    AuthorizeError, DispatchAttribution, PlanError, is_json_media_type, media_type_essence,
+};
 
 /// A validated one-use HTTP request with a separate, redacted host credential slot.
 #[derive(Debug)]
@@ -32,6 +34,8 @@ pub struct ReadyHttpDispatch {
     /// The graph the resolved Tool holds, shared for response handling.
     pub(super) schema_graph: Arc<SchemaGraph>,
     pub(super) limits: coral_value::ValueLimits,
+    /// Non-secret Run and Invocation attribution for optional outbound headers.
+    pub(super) attribution: Option<DispatchAttribution>,
 }
 
 impl ReadyHttpDispatch {
@@ -150,7 +154,16 @@ impl ReadyHttpDispatch {
             binding: binding.clone(),
             schema_graph: Arc::clone(schema_graph),
             limits,
+            attribution: None,
         })
+    }
+
+    /// Attaches non-secret Run and Invocation identifiers to this planned
+    /// dispatch for optional outbound attribution headers.
+    #[must_use]
+    pub fn with_attribution(mut self, attribution: DispatchAttribution) -> Self {
+        self.attribution = Some(attribution);
+        self
     }
 
     /// Injects an account's Credential Field values only into the catalog-selected

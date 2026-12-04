@@ -16,6 +16,7 @@ import {
   openCustomSource,
   programRunner,
   readTools,
+  nextPublication,
   waitForPublication,
 } from '../../../../support/providers.ts'
 
@@ -59,12 +60,13 @@ test.for(['initial', 'different'] as const)(
           await page.getByRole('button', { name: 'Connect your account', exact: true }).click()
           const dialog = page.getByRole('dialog', { name: 'Connect your account', exact: true })
           await dialog.getByLabel('Token', { exact: true }).fill(personalToken)
-          await dialog.getByRole('button', { name: 'Save your account', exact: true }).click()
-          await page.getByRole('button', { name: 'Add provider', exact: true }).waitFor()
-          grant = new URL(page.url()).searchParams.get('accountGrant')!
+          // The save answers the account question, so it adds the provider with
+          // the account it saved.
+          const published = nextPublication(page)
+          await dialog.getByRole('button', { name: 'Save and add provider', exact: true }).click()
+          grant = (await published).get('accountGrant')!
           expect(grant).toBeTruthy()
           expect(grant).not.toBe(discovery.provisionalGrantId)
-          await page.getByRole('button', { name: 'Add provider', exact: true }).click()
           await waitForPublication(page)
           provider = new URL(page.url()).pathname.slice(1)
           const inspect = (scope: ProviderAccountScope) =>

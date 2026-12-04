@@ -9,6 +9,7 @@ export const divider = style({
   height: 13,
   cursor: 'row-resize',
   touchAction: 'none',
+  userSelect: 'none',
   borderTop: `1px solid ${theme.stroke.secondary}`,
   borderBottom: `1px solid ${theme.stroke.secondary}`,
   background: theme.surface.onMainContentSubtle,
