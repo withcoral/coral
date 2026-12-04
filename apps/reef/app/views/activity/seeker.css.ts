@@ -9,6 +9,8 @@ import { SCRUB_BELOW } from './seeker-arc'
 export const SCRUB_ABOVE = 14
 /** How far the backdrop and a dot's own row reach under that line. */
 const HALF_ROW = 6
+/** The height the dots' row adds above the strip. */
+export const SEEKER_ROW = SCRUB_BELOW + HALF_ROW
 
 const HIT_SIZE = 6
 const GLYPH_SIZE = 18
@@ -47,7 +49,7 @@ export const seeker = style({ minWidth: 0 })
 export const overlay = style({
   position: 'relative',
   height: SCRUB_ABOVE + SCRUB_BELOW,
-  marginBlockStart: HALF_ROW - SCRUB_ABOVE,
+  marginBlockStart: SEEKER_ROW - SCRUB_ABOVE - SCRUB_BELOW,
   // The strip's border: a dot then sits at its record's place on the strip's own axis.
   marginInline: 1,
   zIndex: 2,

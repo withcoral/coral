@@ -1043,12 +1043,22 @@ export const FindWithDetailsChecks: Story = {
 // Intent: the requested semicircle reference above the overview strip, with the
 // requested blurred background over the controls that reaches 8 px past the icons.
 const seekerOf = async (canvasElement: HTMLElement) => {
-  const group = await within(canvasElement).findByRole('group', {
+  await settledDrawer(canvasElement.ownerDocument)
+  const group = await within(canvasElement.ownerDocument.body).findByRole('group', {
     name: 'Records on the overview',
   })
   const dot = (id: string) =>
     group.querySelector<HTMLElement>(`[data-seeker-record$="/${id}"]`) as HTMLElement
   const arc = group.querySelector<HTMLElement>('[data-seeker-arc]')!
+  /** Where the dots of one audit batch, its Run and its calls, are. */
+  const batch = (index: number) =>
+    [...group.querySelectorAll('[data-seeker-record]')]
+      .filter((icon) =>
+        new RegExp(`/support-audit-${index}(-[a-z]+)?$`, 'i').test(
+          icon.getAttribute('data-seeker-record')!,
+        ),
+      )
+      .map((icon) => middle(icon).x)
   const lifted = () => [...group.querySelectorAll<HTMLElement>('[data-seeker-lifted]')]
   return {
     group,
@@ -1062,6 +1072,8 @@ const seekerOf = async (canvasElement: HTMLElement) => {
         badge.hidden ? '' : badge.textContent,
       ),
     arc,
+    /** A place no dot is near: halfway between the third audit batch and the fourth. */
+    emptyTime: () => (Math.max(...batch(3)) + Math.min(...batch(4))) / 2,
     center: () => middle(arc).x,
     apex: () => lifted().find((icon) => Math.abs(middle(icon).x - middle(arc).x) < 1),
   }
@@ -1071,7 +1083,7 @@ const middle = (element: Element) => {
   return { x: box.left + box.width / 2, y: box.top + box.height / 2 }
 }
 const auditEntry = `/workspaces/finance/activity?tree=1&record=${encodeURIComponent(audit.name)}&expand=${encodeURIComponent(audit.name)}`
-/** The tenth audit Run's records: eight dots within 8 px, 30 px from the next Run's. */
+/** The tenth audit Run's records: dots within 10 px of each other, 30 px or more from the next Run's. */
 const tenth = [
   'support-audit-10-getIssue',
   'support-audit-10-listComments',
@@ -1085,7 +1097,7 @@ export const OverviewSeekerPointerChecks: Story = {
   play: async ({ canvasElement, userEvent }) => {
     if (!(await inTestBrowser())) return
     await resizeViewport(1440, 900)
-    const canvas = within(canvasElement)
+    const canvas = within(canvasElement.ownerDocument.body)
     const table = await canvas.findByRole('table', { name: 'Activity records' })
     const seeker = await seekerOf(canvasElement)
     await waitFor(() => expect(seeker.dot('support-audit-24-getTeam')).not.toBeNull())
@@ -1159,7 +1171,7 @@ export const OverviewSeekerPointerChecks: Story = {
     await waitFor(() =>
       expect(seeker.liftedIds().every((id) => id!.startsWith('support-audit-20'))).toBe(true),
     )
-    await movePointer({ x: axis.left + 86, y: stripY })
+    await movePointer({ x: seeker.emptyTime(), y: stripY })
     await waitFor(() => expect(seeker.lifted()).toHaveLength(0))
     expect(seeker.arc).toBeVisible()
     expect(seeker.more()).toEqual(['', ''])
@@ -1296,7 +1308,7 @@ export const OverviewSeekerSyncChecks: Story = {
   play: async ({ canvasElement, userEvent }) => {
     if (!(await inTestBrowser())) return
     await resizeViewport(1440, 900)
-    const canvas = within(canvasElement)
+    const canvas = within(canvasElement.ownerDocument.body)
     const seeker = await seekerOf(canvasElement)
     await waitFor(() => expect(seeker.dot('support-audit-24-getTeam')).not.toBeNull())
     // With every Run closed, a window holds one record, at the top of its circle.
@@ -1336,12 +1348,16 @@ export const OverviewSeekerLineChecks: Story = {
   play: async ({ canvasElement, userEvent }) => {
     if (!(await inTestBrowser())) return
     await resizeViewport(1440, 900)
-    const table = await within(canvasElement).findByRole('table', { name: 'Activity records' })
+    const table = await within(canvasElement.ownerDocument.body).findByRole('table', {
+      name: 'Activity records',
+    })
     const seeker = await seekerOf(canvasElement)
     await waitFor(() => expect(seeker.dot('support-audit-24-getTeam')).not.toBeNull())
     // With every Run closed, each has one dot, 30 px from the next.
     await userEvent.click(
-      within(canvasElement).getByRole('button', { name: 'Collapse all records' }),
+      within(canvasElement.ownerDocument.body).getByRole('button', {
+        name: 'Collapse all records',
+      }),
     )
     await waitFor(() => expect(seeker.dots()).toHaveLength(24))
     const dot = seeker.dot('runs/support-audit-10')
@@ -1392,7 +1408,6 @@ export const OverviewSeekerSettings: StoryObj<
     const line = seeker.group.querySelector('[data-seeker-path="arc"]')!
     const baseline = seeker.group.querySelector('[data-seeker-path="baseline"]')!
     const scrub = seeker.group.querySelector('[data-seeker-scrub]')!
-    const axis = seeker.group.getBoundingClientRect()
     await movePointer(dots)
     await waitFor(() => expect(seeker.lifted()).toHaveLength(5))
     // The icons lift with no circle, over the line that opens under them and the scrub strip.
@@ -1400,7 +1415,7 @@ export const OverviewSeekerSettings: StoryObj<
     expect(baseline.getAttribute('d')!.match(/M/g)).toHaveLength(2)
     expect(scrub).toBeVisible()
     // Over empty time there is nothing to show.
-    await movePointer({ x: axis.left + 86, y: dots.y + 20 })
+    await movePointer({ x: seeker.emptyTime(), y: dots.y + 20 })
     await waitFor(() => expect(seeker.lifted()).toHaveLength(0))
     await waitFor(() => expect(seeker.arc).not.toBeVisible())
   },
@@ -1439,7 +1454,9 @@ export const OverviewSeekerKeyboardChecks: Story = {
     await expect(dots()[1]).toHaveFocus()
     const picked = dots()[1]!.getAttribute('data-seeker-record')!
     await press('{Enter}')
-    const table = await within(canvasElement).findByRole('table', { name: 'Activity records' })
+    const table = await within(canvasElement.ownerDocument.body).findByRole('table', {
+      name: 'Activity records',
+    })
     await waitFor(() =>
       expect(table.querySelector(`[data-record-key="${picked}"]`)).toHaveAttribute(
         'aria-selected',
@@ -1522,7 +1539,9 @@ export const OverviewSeekerEventChecks: Story = {
     if (!(await inTestBrowser())) return
     await resizeViewport(1440, 900)
     const seeker = await seekerOf(canvasElement)
-    const table = await within(canvasElement).findByRole('table', { name: 'Activity records' })
+    const table = await within(canvasElement.ownerDocument.body).findByRole('table', {
+      name: 'Activity records',
+    })
     // The row the table gives the Event's selection to.
     const holder = 'invocations/support-audit-1-collect-listIssues'
     await waitFor(() =>
