@@ -327,7 +327,6 @@ function SidebarContents({
                 icon="CircleQuestionMark"
                 isMinimized={isMinimized}
                 title="Help and feedback"
-                variant="muted"
               />
             }
           >
@@ -349,7 +348,6 @@ function SidebarContents({
                 icon={name ? <Avatar name={name} /> : 'User'}
                 isMinimized={isMinimized}
                 title={accountLabel}
-                variant="muted"
               />
             }
           >

@@ -90,6 +90,7 @@ function Navigation({
         )}
         data-sidebar-minimized={isMinimized}
       >
+        {!mobile && <div aria-hidden="true" className={styles.titlebarDrag} />}
         <div className={classNames(styles.masthead, isMinimized && styles.mastheadMinimized)}>
           <Link
             to={home}

@@ -114,6 +114,17 @@ export const drawer = style({
     },
   },
 })
+// Covers the full top titlebar band of the sidebar (`0px` on the web, `53px` on
+// macOS Desktop) before interactive controls in the DOM so dragging and
+// double-click-to-zoom work right to the window's top-left edges.
+export const titlebarDrag = style({
+  ...utils.windowDrag(),
+  height: 'clamp(0px, calc(env(titlebar-area-height, 0px) * 2), 53px)',
+  insetBlockStart: 0,
+  insetInline: 0,
+  pointerEvents: 'none',
+  position: 'absolute',
+})
 // A masthead: on macOS Desktop the brand sits beneath the traffic lights and
 // the pinned toggle; on the web it sits on the top row with the toggle at its
 // end when expanded and beneath its mark when collapsed, so the mark never
