@@ -279,7 +279,6 @@ fn task_matches(system: DatabaseSystem, query: &IntentQuery) -> sea_query::Condi
         .add(intent_contains(system, "task_records", query))
         .add(Expr::exists(submission))
 }
-/// Root positions of the Runs started outside any Task.
 fn standalone_runs(authority: &HistoryAuthority) -> sea_query::SelectStatement {
     let mut runs = Query::select();
     runs.from_subquery(

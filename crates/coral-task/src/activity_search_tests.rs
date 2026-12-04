@@ -188,7 +188,6 @@ async fn a_query_of_the_longest_length_reads_without_a_database_error() {
 /// A Task's earliest matching Run, its intent, and how many Runs match.
 type Matching = Option<(coral_run::RunId, String, u32)>;
 
-/// The matching Runs of each Task row.
 fn matching_runs(rows: &[ActivityRoot]) -> Vec<(TaskId, Matching)> {
     rows.iter()
         .map(|row| match row {
