@@ -125,6 +125,9 @@ impl OrganizationModule {
 /// The longest normalized email key Coral stores or looks up, in bytes.
 pub(crate) const MAX_EMAIL_BYTES: usize = 320;
 
+/// The longest display name Coral accepts for a User profile, in UTF-8 bytes.
+pub(crate) const MAX_NAME_BYTES: usize = 256;
+
 async fn members_by_email_in_set(
     tx: &mut Transaction<'_>,
     email: &str,
@@ -140,6 +143,22 @@ async fn members_by_email_in_set(
 /// The form two emails compare in: spaces trimmed, ASCII case ignored.
 pub(crate) fn email_key(email: &str) -> String {
     email.trim().to_ascii_lowercase()
+}
+
+/// Inserts the name and unverified email of the first Organization Owner.
+pub(crate) async fn insert_owner_profile(
+    tx: &mut Transaction<'_>,
+    user: &UserId,
+    profile: &crate::FirstOwnerProfile<'_>,
+) -> Result<(), Error> {
+    repository::insert_owner_profile(
+        tx,
+        user,
+        profile.name(),
+        profile.email(),
+        profile.email_key(),
+    )
+    .await
 }
 
 /// Writes the email an Organization Owner gave, which no one verified, and

@@ -112,6 +112,7 @@ impl From<coral_workspace::Error> for Error {
                 | Workspace::OwnerTargetNotEnabled
                 | Workspace::OrganizationMembershipNotFound
                 | Workspace::LastOrganizationOwner
+                | Workspace::OrganizationOwnerAlreadyExists
                 | Workspace::MemberTargetNotEnabled
                 | Workspace::AccessRemovalMismatch
                 | Workspace::CredentialGeneration

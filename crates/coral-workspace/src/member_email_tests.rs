@@ -1,14 +1,14 @@
 //! An Organization Owner's creation of a Member from an email and change of an email.
 
 use coral_db::UnixNanos;
-use coral_test_support::TestDatabase;
+use coral_test_support::{TestDatabase, trace};
 use sea_query::{Alias, Expr, ExprTrait as _, Query};
 
 use crate::tests::at_version;
 use crate::{
     AccessRemovalTarget, AuthenticatedUser, ChangeContext, EmailAdmission, EmailChanges, Error,
-    IfMatch, OrganizationLifecycleAction as Action, OrganizationMembership, OrganizationModule,
-    OrganizationRole, RequestId, TraceId, UserId, UserProfile, WorkspaceModule,
+    FirstOwnerProfile, IfMatch, OrganizationLifecycleAction as Action, OrganizationMembership,
+    OrganizationModule, OrganizationRole, RequestId, TraceId, UserId, UserProfile, WorkspaceModule,
 };
 
 type Outcome = Result<OrganizationMembership, Error>;
@@ -399,4 +399,166 @@ async fn an_email_change_raises_the_membership_version_and_frees_the_old_email()
         .unwrap();
     assert_eq!(respelled.version(), changed.version().next().unwrap());
     fixture.create("bea", "ada@example.test").await.unwrap();
+}
+
+// Catches: `FirstOwnerProfile::parse` accepting invalid emails or names.
+#[test]
+fn first_owner_profile_refuses_invalid_emails_and_names() {
+    let long_name = "a".repeat(257);
+    for (email, name) in [
+        ("not-an-email", "Ada"),
+        ("ada@example.test", "   "),
+        ("ada@example.test", "Ada\nLovelace"),
+        ("ada@example.test", &long_name),
+    ] {
+        assert!(matches!(
+            FirstOwnerProfile::parse(email, name),
+            Err(Error::InvalidInput(_))
+        ));
+    }
+    let parsed = FirstOwnerProfile::parse("  Ada@Example.test ", "  Ada Lovelace  ").unwrap();
+    assert_eq!(parsed.name(), "Ada Lovelace");
+}
+
+async fn try_first_owner(db: &coral_db::Database, id: &str, email: &str, name: &str) -> Outcome {
+    let profile = FirstOwnerProfile::parse(email, name)?;
+    let mut tx = db.begin().await.unwrap();
+    let created = OrganizationModule::create_first_owner_in_transaction(
+        &mut tx,
+        &user(id),
+        &profile,
+        UnixNanos::new(42),
+        trace('a'),
+    )
+    .await?;
+    tx.commit().await.unwrap();
+    Ok(created)
+}
+
+async fn org_snapshot(
+    db: &coral_db::Database,
+) -> (
+    Vec<(String, String, i64, i64)>,
+    Vec<(String, Option<String>, Option<String>)>,
+    Vec<(String, String, String)>,
+) {
+    let sel = |table: &str, cols: &[&str], order: &str| {
+        Query::select()
+            .columns(cols.iter().copied().map(Alias::new))
+            .from(Alias::new(table))
+            .order_by(Alias::new(order), sea_query::Order::Asc)
+            .to_owned()
+    };
+    (
+        db.fetch_all(sel(
+            "organization_authority_records",
+            &["user_id", "role", "enabled", "removed"],
+            "user_id",
+        ))
+        .await
+        .unwrap(),
+        db.fetch_all(sel(
+            "user_profiles",
+            &["user_id", "name", "email"],
+            "user_id",
+        ))
+        .await
+        .unwrap(),
+        db.fetch_all(sel(
+            "organization_lifecycle_events",
+            &["actor_user_id", "target_user_id", "action"],
+            "target_user_id",
+        ))
+        .await
+        .unwrap(),
+    )
+}
+
+// Catches: `create_first_owner_in_transaction` accepting a held email, leaving
+// the wrong role/profile/event, failing to refuse once an enabled or
+// upstream-suspended Owner exists, writing on refusal, or committing two Owners.
+#[tokio::test(flavor = "multi_thread")]
+async fn creating_the_first_owner_commits_once_and_refuses_once_an_owner_exists() {
+    let database = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
+    let db = database.database();
+    let organization = OrganizationModule::new(db.clone());
+    let trace = trace('a');
+    assert!(!organization.has_owner().await.unwrap());
+
+    organization
+        .provision_login(&context("member", OrganizationRole::Member))
+        .await
+        .unwrap();
+    let mut tx = db.begin().await.unwrap();
+    OrganizationModule::hold_profile_updates_in_transaction(&mut tx)
+        .await
+        .unwrap();
+    let mp = crate::VerifiedUserProfile::new(Some("M"), Some("member@example.test"), None, None);
+    OrganizationModule::refresh_profile_in_transaction(
+        &mut tx,
+        &user("member"),
+        mp,
+        UnixNanos::new(10),
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    let before_held = org_snapshot(&db).await;
+
+    let held = try_first_owner(&db, "owner-held", " MEMBER@example.test ", "Ada").await;
+    assert!(matches!(&held, Err(Error::EmailHeld(h)) if h == &user("member")));
+    assert_eq!(org_snapshot(&db).await, before_held);
+
+    let (first, second) = tokio::join!(
+        try_first_owner(&db, "owner-a", "  Ada@Example.test ", "  Ada Lovelace  "),
+        try_first_owner(&db, "owner-b", "bea@example.test", "Bea"),
+    );
+    let (created, refused) = match (first, second) {
+        (Ok(created), Err(refused)) | (Err(refused), Ok(created)) => (created, refused),
+        other => panic!("one commits and the other is refused: {other:?}"),
+    };
+    assert!(matches!(refused, Error::OrganizationOwnerAlreadyExists));
+    assert_eq!(
+        (created.role(), created.enabled(), created.version().get()),
+        (OrganizationRole::Owner, true, 1)
+    );
+    assert!(organization.has_owner().await.unwrap());
+    let actor = organization
+        .resolve_user_authority(created.user_id())
+        .await
+        .unwrap();
+    let mut member_ids: Vec<_> = organization
+        .list_memberships(&actor)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|(m, _)| m.user_id().clone())
+        .collect();
+    member_ids.sort();
+    let mut expected_ids = vec![user("member"), created.user_id().clone()];
+    expected_ids.sort();
+    assert_eq!(member_ids, expected_ids);
+
+    // An upstream-suspended Owner still counts as a current Owner and writes nothing on refusal.
+    let mut tx = db.begin().await.unwrap();
+    OrganizationModule::hold_profile_updates_in_transaction(&mut tx)
+        .await
+        .unwrap();
+    OrganizationModule::set_upstream_disabled_in_transaction(
+        &mut tx,
+        created.user_id(),
+        true,
+        UnixNanos::new(50),
+        &trace,
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    let before_refusal = org_snapshot(&db).await;
+    assert!(organization.has_owner().await.unwrap());
+    assert!(matches!(
+        try_first_owner(&db, "owner-c", "carol@example.test", "Carol").await,
+        Err(Error::OrganizationOwnerAlreadyExists)
+    ));
+    assert_eq!(org_snapshot(&db).await, before_refusal);
 }

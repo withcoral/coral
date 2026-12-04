@@ -65,9 +65,10 @@ use coral_db::{Database, Transaction, UnixNanos};
 use coral_telemetry::safe;
 pub use coral_workspace::UserId;
 use coral_workspace::{
-    AuthenticatedUser, ChangeContext, EmailAdmission, OrganizationMembership, OrganizationModule,
-    OrganizationRole, RequestId, TraceId,
+    AuthenticatedUser, ChangeContext, EmailAdmission, FirstOwnerProfile, OrganizationMembership,
+    OrganizationModule, OrganizationRole, RequestId, TraceId,
 };
+use sign_in_credentials::{NewPassword, PasswordRefusal, SignInCredentialError};
 use user_identifiers::LinkOutcome;
 
 /// External credentials may identify a User, but never an internal Coral actor.
@@ -343,6 +344,76 @@ impl Error {
         match self {
             Self::Organization(error) => error.refusal(),
             Self::Database(_) | Self::CorruptData(_) => None,
+        }
+    }
+}
+
+/// A failure to make the first Organization Owner. It never holds a password or
+/// a hash.
+#[derive(Debug, thiserror::Error)]
+pub enum FirstOwnerError {
+    /// The password breaks the password rules.
+    #[error(transparent)]
+    Password(#[from] PasswordRefusal),
+    /// The password hash could not be computed.
+    #[error("the Sign-in Credential could not be hashed")]
+    Hashing,
+    /// Persistent authentication data violated the Module's invariants.
+    #[error("authentication directory contains corrupt data: {0}")]
+    CorruptData(String),
+    /// The persistence Adapter failed.
+    #[error(transparent)]
+    Database(#[from] coral_db::Error),
+    /// Organization Membership provisioning failed; identity, Membership, and
+    /// Sign-in Credential roll back together.
+    #[error("Organization Membership provisioning failed")]
+    Organization(#[from] coral_workspace::Error),
+}
+
+impl FirstOwnerError {
+    /// The database error behind this one, if any.
+    #[must_use]
+    pub const fn database_error(&self) -> Option<&coral_db::Error> {
+        match self {
+            Self::Database(error) => Some(error),
+            Self::Organization(error) => error.database_error(),
+            Self::Password(_) | Self::Hashing | Self::CorruptData(_) => None,
+        }
+    }
+
+    /// The database error behind this one, by value, or this error back when
+    /// it holds none. [`Self::database_error`] says which it is.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error itself when no database error is behind it.
+    pub fn into_database_error(self) -> Result<coral_db::Error, Self> {
+        match self {
+            Self::Database(error) => Ok(error),
+            Self::Organization(error) => error.into_database_error().map_err(Self::Organization),
+            Self::Password(_) | Self::Hashing | Self::CorruptData(_) => Err(self),
+        }
+    }
+
+    /// The Workspace refusal this error wraps, if any.
+    #[must_use]
+    pub const fn workspace_refusal(&self) -> Option<coral_workspace::AuthorityRefusal> {
+        match self {
+            Self::Organization(error) => error.refusal(),
+            Self::Password(_) | Self::Hashing | Self::Database(_) | Self::CorruptData(_) => None,
+        }
+    }
+}
+
+impl From<SignInCredentialError> for FirstOwnerError {
+    fn from(error: SignInCredentialError) -> Self {
+        match error {
+            SignInCredentialError::Database(error) => Self::Database(error),
+            SignInCredentialError::Organization(error) => Self::Organization(error),
+            SignInCredentialError::CorruptData => {
+                Self::CorruptData("a stored Sign-in Credential is corrupt".into())
+            }
+            SignInCredentialError::Hashing => Self::Hashing,
         }
     }
 }
@@ -661,6 +732,71 @@ impl UserDirectory {
         transaction.commit().await?;
         Ok(membership)
     }
+
+    /// Creates the first User as an Organization Owner with their email,
+    /// display name, and Sign-in Credential in one transaction, when the
+    /// Organization has no current Owner.
+    ///
+    /// Checks whether a current Owner exists, validates the inputs, and hashes
+    /// `password` off the Tokio runtime before opening a write transaction.
+    /// Inside the transaction, holds the Organization administration guard so
+    /// concurrent calls serialize on both SQLite and Postgres: one creates the
+    /// Owner and every other is refused without writing anything.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FirstOwnerError::Organization`] wrapping
+    /// [`coral_workspace::Error::OrganizationOwnerAlreadyExists`] once a
+    /// current Owner exists, [`coral_workspace::Error::InvalidInput`] for an
+    /// invalid email or display name, or [`coral_workspace::Error::EmailHeld`]
+    /// if a current Member already holds the email;
+    /// [`FirstOwnerError::Password`] for a password that breaks the password
+    /// rules; [`FirstOwnerError::Hashing`] if password hashing fails; or a
+    /// persistence/corrupt-data failure. A refusal commits nothing.
+    pub async fn create_first_owner(
+        &self,
+        email: &str,
+        name: &str,
+        password: &str,
+        occurred_at: UnixNanos,
+        trace_id: TraceId,
+    ) -> Result<OrganizationMembership, FirstOwnerError> {
+        let organization = OrganizationModule::new(self.database.clone());
+        if organization.has_owner().await? {
+            return Err(FirstOwnerError::Organization(
+                coral_workspace::Error::OrganizationOwnerAlreadyExists,
+            ));
+        }
+        let profile = FirstOwnerProfile::parse(email, name)?;
+        let password = NewPassword::parse(password)?;
+        let hash = password.hash().await?;
+        let user = UserId::parse(&uuid::Uuid::new_v4().to_string())?;
+        let mut transaction = self.database.begin().await?;
+        let membership = OrganizationModule::create_first_owner_in_transaction(
+            &mut transaction,
+            &user,
+            &profile,
+            occurred_at,
+            trace_id,
+        )
+        .await?;
+        // `last_login_at_unix_nanos` cannot be empty, so the new User's row
+        // holds the creation instant; the claim sets a password and signs
+        // nobody in.
+        repository::insert_user_columns(
+            &mut transaction,
+            &user,
+            None,
+            None,
+            Some(profile.name()),
+            occurred_at,
+        )
+        .await?;
+        sign_in_credentials::set_in_transaction(&mut transaction, &user, &hash, occurred_at)
+            .await?;
+        transaction.commit().await?;
+        Ok(membership)
+    }
 }
 
 /// The User of a login, and whether this login made it.
@@ -834,6 +970,8 @@ async fn bind_unjoined_user(
 
 #[cfg(test)]
 mod create_from_email_tests;
+#[cfg(test)]
+mod first_owner_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {
