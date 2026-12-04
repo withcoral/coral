@@ -22,6 +22,11 @@ interface TooltipBaseProps {
   side?: 'bottom' | 'left' | 'right' | 'top'
   sideOffset?: number
   /**
+   * Whether the pointer can move onto the open tip, which then stays. Without it, what the
+   * tip covers still takes the pointer, as for a tip over rows that are picked next.
+   */
+  hoverable?: boolean
+  /**
    * Hears when the tip opens and closes. Base UI links no tip to its trigger, so a trigger
    * that the tip describes refers to the tip's content only while this says it is open.
    */
@@ -50,6 +55,7 @@ export function Tooltip({
   className,
   content,
   delay = 400,
+  hoverable = true,
   maxWidth = DEFAULT_MAX_WIDTH,
   openOnTap = false,
   showOnlyWhenTruncated = false,
@@ -80,6 +86,7 @@ export function Tooltip({
       className={className}
       content={content}
       delay={delay}
+      hoverable={hoverable}
       maxWidth={maxWidth}
       showOnlyWhenTruncated={showOnlyWhenTruncated}
       side={side}
@@ -106,7 +113,7 @@ function TapTooltip({
   side,
   sideOffset,
   onOpenChange,
-}: Required<Omit<TooltipBaseProps, 'className' | 'anchor' | 'onOpenChange'>> &
+}: Required<Omit<TooltipBaseProps, 'className' | 'anchor' | 'onOpenChange' | 'hoverable'>> &
   Pick<TooltipBaseProps, 'className' | 'anchor' | 'onOpenChange'>) {
   const [open, setOpenState] = useState(false)
   const setOpen = (next: boolean) => {
@@ -156,6 +163,7 @@ function HoverTooltip({
   className,
   content,
   delay,
+  hoverable,
   maxWidth,
   showOnlyWhenTruncated,
   side,
@@ -178,7 +186,11 @@ function HoverTooltip({
 
   return (
     <BaseTooltip.Provider delay={delay}>
-      <BaseTooltip.Root disabled={disabled} onOpenChange={(open) => onOpenChange?.(open)}>
+      <BaseTooltip.Root
+        disabled={disabled}
+        disableHoverablePopup={!hoverable}
+        onOpenChange={(open) => onOpenChange?.(open)}
+      >
         <BaseTooltip.Trigger
           ref={composedRef}
           render={children as React.ReactElement<Record<string, unknown>>}

@@ -217,12 +217,12 @@ export function activityNavigation(
         }),
     })
   /**
-   * Opens the waterfall of the top-level record `name` alone. With `select`, the rail also
-   * shows `name`; otherwise nothing is selected.
+   * Opens the waterfall of the top-level record `name` alone. With `select`, `name` is
+   * also selected; otherwise nothing is.
    */
   const rootHref = (name: string, select = false) =>
     href({ ...clearSelection, tree: '1', expand: [name], ...(select && { record: name }) })
-  /** The list with no waterfall open, where the single-pane flow goes back to. */
+  /** The list with no waterfall open, where closing the drawer goes back to. */
   const listHref = href({ ...clearSelection, tree: '1', expand: [] })
   const backHref = href(clearSelection)
   /** What live mode follows, or null while it is off. */

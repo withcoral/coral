@@ -177,7 +177,7 @@ async function openCommentBox(rail: HTMLElement, userEvent: PlayUserEvent) {
 
 /** The page's parts a play reaches for. */
 async function surface(canvasElement: HTMLElement) {
-  const canvas = within(canvasElement)
+  const canvas = within(canvasElement.ownerDocument.body)
   const screen = within(canvasElement.ownerDocument.body)
   // A modal rail hides the table from the accessibility tree, so find it either way.
   const table = await canvas.findByRole('table', { name: 'Activity records', hidden: true })
@@ -200,7 +200,7 @@ async function surface(canvasElement: HTMLElement) {
     link,
     row,
     address: () => canvas.getByLabelText('Address').textContent,
-    rail: () => screen.queryByRole('dialog', { name: 'Activity details' }),
+    rail: () => screen.queryByRole('region', { name: 'Activity details' }),
     // A record heads the rail with its name; an approval review heads it with its call.
     heading: (rail: HTMLElement, name: string) =>
       waitFor(() => expect(within(rail).getByRole('heading', { name })).toBeVisible()),
@@ -208,7 +208,7 @@ async function surface(canvasElement: HTMLElement) {
     shows: (name: string) =>
       waitFor(() =>
         expect(
-          within(screen.getByRole('dialog', { name: 'Activity details' })).getByRole('heading', {
+          within(screen.getByRole('region', { name: 'Activity details' })).getByRole('heading', {
             name,
           }),
         ).toBeVisible(),
@@ -223,7 +223,9 @@ async function surface(canvasElement: HTMLElement) {
 async function quiet(canvasElement: HTMLElement) {
   await waitFor(() => {
     expect(loads.inFlight).toBe(0)
-    expect(within(canvasElement).getByLabelText('Navigation')).toHaveTextContent('idle')
+    expect(within(canvasElement.ownerDocument.body).getByLabelText('Navigation')).toHaveTextContent(
+      'idle',
+    )
   })
   await new Promise((resolve) => requestAnimationFrame(resolve))
 }
@@ -233,14 +235,16 @@ export const PointerAndHistory: Story = {
     loads.open()
     const { canvas, screen, table, link, row, address, rail, heading, focus } =
       await surface(canvasElement)
-    // A rail opened by pointer takes focus a frame after it shows. Let that land
+    // Details opened by pointer take focus a frame after they show. Let that land
     // before the next click, or it pulls focus from the table after that click.
-    const focused = (dialog: HTMLElement) =>
-      waitFor(() => expect(dialog).toContainElement(document.activeElement as HTMLElement))
+    const focused = () =>
+      waitFor(() =>
+        expect(within(document.body).getByRole('button', { name: 'Close details' })).toHaveFocus(),
+      )
     await userEvent.click(link('Task 1'))
-    const opened = await screen.findByRole('dialog', { name: 'Activity details' })
+    const opened = await screen.findByRole('region', { name: 'Activity details' })
     await heading(opened, 'Task 1')
-    await focused(opened)
+    await focused()
 
     // Another record replaces the detail in the same rail; focus rests on the table,
     // whose cursor row shows it.
@@ -277,22 +281,24 @@ export const PointerAndHistory: Story = {
     await history('back')
     await waitFor(() => expect(rail()).toBeNull())
     await history('forward')
-    const reopened = await screen.findByRole('dialog', { name: 'Activity details' })
+    const reopened = await screen.findByRole('region', { name: 'Activity details' })
     await heading(reopened, 'Task 1')
-    await focused(reopened)
+    await focused()
 
-    // Tab follows the document: from the table into the rail and back.
+    // Tab follows the document: from the table to the line above the details and back.
     await userEvent.click(link('Task 1'))
     await waitFor(() => expect(focus()).toBe('table on Task 1'))
-    const close = within(reopened).getByRole('button', { name: 'Close details' })
-    // A search follows nothing, so the rail's first control is its close control.
+    const close = within(document.body).getByRole('button', { name: 'Close details' })
+    const divider = within(document.body).getByRole('separator', {
+      name: 'Resize timeline and details',
+    })
     for (let step = 0; step < 20 && table.contains(document.activeElement); step++)
       await userEvent.tab()
-    await waitFor(() => expect(close).toHaveFocus())
+    await waitFor(() => expect(divider).toHaveFocus())
     await userEvent.tab({ shift: true })
     await waitFor(() => expect(table.contains(document.activeElement)).toBe(true))
     await userEvent.tab()
-    await waitFor(() => expect(close).toHaveFocus())
+    await waitFor(() => expect(divider).toHaveFocus())
     // A Task states itself, and its live toggle, in the header above its waterfall: the
     // table holds no row of it, and no rail shows it.
     const header = screen.getByRole('region', { name: 'Task' })
@@ -313,9 +319,9 @@ export const PointerAndHistory: Story = {
 
     // The close control does the same as Escape: focus does not stay on a control that is gone.
     await userEvent.click(link('Task 2'))
-    const again = await screen.findByRole('dialog', { name: 'Activity details' })
+    const again = await screen.findByRole('region', { name: 'Activity details' })
     await heading(again, 'Task 2')
-    await userEvent.click(within(again).getByRole('button', { name: 'Close details' }))
+    await userEvent.click(within(document.body).getByRole('button', { name: 'Close details' }))
     await waitFor(() => expect(rail()).toBeNull())
     await waitFor(() => expect(table).toHaveFocus())
     await waitFor(() => expect(address()).not.toContain('record='))
@@ -326,7 +332,7 @@ export const LoadingAndClosing: Story = {
   play: async ({ canvasElement, userEvent }) => {
     const { link, address, rail, shows } = await surface(canvasElement)
     const close = () =>
-      userEvent.click(within(rail()!).getByRole('button', { name: 'Close details' }))
+      userEvent.click(within(document.body).getByRole('button', { name: 'Close details' }))
     const open = async (label: string) => {
       loads.open()
       await userEvent.click(link(label))
@@ -366,7 +372,9 @@ export const LoadingAndClosing: Story = {
         loads.open()
         await quiet(canvasElement)
         await shows('Task 3')
-        await userEvent.click(within(canvasElement).getByRole('button', { name: 'History back' }))
+        await userEvent.click(
+          within(canvasElement.ownerDocument.body).getByRole('button', { name: 'History back' }),
+        )
         await shows('Task 1')
         await open('Task 3')
 
@@ -406,10 +414,10 @@ export const LinkClickFocus: Story = {
     const { screen, link, shows, focus } = await surface(canvasElement)
     link('Task 1').click()
     await shows('Task 1')
-    const opened = screen.getByRole('dialog', { name: 'Activity details' })
-    // The rail takes focus as it opens; let that land before moving it.
-    await waitFor(() => expect(opened.contains(document.activeElement)).toBe(true))
-    within(opened).getByRole('button', { name: 'Close details' }).focus()
+    // The details take focus as they open; let that land before moving it.
+    await waitFor(() =>
+      expect(within(document.body).getByRole('button', { name: 'Close details' })).toHaveFocus(),
+    )
     // Picking another record leaves focus on the table, on its row, whatever the browser does.
     link('Task 2').click()
     await shows('Task 2')
@@ -503,9 +511,11 @@ export const PickWhileClosing: Story = {
     }
     const loading = () =>
       waitFor(() =>
-        expect(within(canvasElement).getByLabelText('Navigation')).toHaveTextContent('loading'),
+        expect(
+          within(canvasElement.ownerDocument.body).getByLabelText('Navigation'),
+        ).toHaveTextContent('loading'),
       )
-    const closeButton = () => within(rail()!).getByRole('button', { name: 'Close details' })
+    const closeButton = () => within(document.body).getByRole('button', { name: 'Close details' })
     const discardPrompt = () => screen.findByRole('dialog', { name: 'Discard your comment?' })
     const typeComment = async (text: string) =>
       userEvent.type(await openCommentBox(rail()!, userEvent), text)
@@ -569,7 +579,7 @@ export const UnsentComment: Story = {
   play: async ({ canvasElement, userEvent }) => {
     loads.open()
     const { screen, link, address, rail, heading, focus } = await surface(canvasElement)
-    const review = await screen.findByRole('dialog', { name: 'Activity details' })
+    const review = await screen.findByRole('region', { name: 'Activity details' })
     const comment = () => openCommentBox(review, userEvent)
     const confirm = () => screen.findByRole('dialog', { name: 'Discard your comment?' })
     const choose = async (name: 'Keep editing' | 'Discard comment') => {
@@ -606,7 +616,7 @@ export const UnsentComment: Story = {
     await userEvent.click(link('Reminder run'))
     await heading(review, approvalRequest.callPath)
     await userEvent.type(await comment(), 'Check the amount')
-    const closeButton = within(review).getByRole('button', { name: 'Close details' })
+    const closeButton = within(document.body).getByRole('button', { name: 'Close details' })
     await userEvent.click(closeButton)
     await choose('Keep editing')
     await expect(rail()).toBe(review)
@@ -628,17 +638,17 @@ export const Mobile: Story = {
     // Storybook's own UI cannot resize its viewport, so this play needs the test runner.
     if (!(await resizeViewport(390, 800))) return
     const { canvas, table, link, rail, heading } = await surface(canvasElement)
-    const opened = await within(document.body).findByRole('dialog', { name: 'Activity details' })
+    const opened = await within(document.body).findByRole('region', { name: 'Activity details' })
     await heading(opened, 'Task 1')
-    // At 640px or less the rail is a full-screen modal over the table.
-    await waitFor(() => expect(within(table).queryByRole('link', { name: 'Task 2' })).toBeNull())
-    await expect(opened.getBoundingClientRect().width).toBeCloseTo(window.innerWidth, 0)
+    // At this width the drawer is a modal that fills the window, over the list (#3717).
+    const drawer = within(document.body).getByRole('dialog', { name: 'Task activity' })
+    const list = () => canvas.queryByRole('table', { name: 'Tasks and runs' })
+    await waitFor(() => expect(list()).toBeNull())
+    await expect(drawer.getBoundingClientRect().width).toBeCloseTo(window.innerWidth, 0)
 
-    // Wider, the same record stays open beside the table, which is usable again.
+    // Wider, the same record stays open beside the list, which is usable again.
     await resizeViewport(1200, 900)
-    await waitFor(() =>
-      expect(within(table).queryByRole('link', { name: 'Task 2' })).not.toBeNull(),
-    )
+    await waitFor(() => expect(list()).not.toBeNull())
     await expect(rail()).toBe(opened)
     await userEvent.click(link('Task 2'))
     await heading(opened, 'Task 2')
@@ -650,197 +660,8 @@ export const Mobile: Story = {
     await waitFor(() =>
       expect(canvas.queryByRole('heading', { name: 'Your recent activity' })).toBeNull(),
     )
-    await userEvent.click(within(opened).getByRole('button', { name: 'Close details' }))
+    await userEvent.click(within(document.body).getByRole('button', { name: 'Close details' }))
     await waitFor(() => expect(rail()).toBeNull())
     await waitFor(() => expect(table).toHaveFocus())
-  },
-}
-
-/** The box of an element as it renders now. */
-const box = (element: Element) => element.getBoundingClientRect()
-
-/**
- * At 1200px or more the rail docks beside the list: the table shrinks to make room,
- * and no record sits under the rail. Narrower, the rail floats over the table as before.
- */
-export const Docked: Story = {
-  play: async ({ canvasElement, userEvent }) => {
-    loads.open()
-    // Storybook's own UI cannot resize its viewport, so this play needs the test runner.
-    if (!(await resizeViewport(1440, 900))) return
-    const { table, link, rail, shows } = await surface(canvasElement)
-    const full = box(table).width
-
-    await userEvent.click(link('Task 1'))
-    await shows('Task 1')
-    const opened = rail()!
-    // Once it slides in, the table ends before the rail starts, and the rail stays in the window.
-    const docked = () =>
-      waitFor(() => {
-        expect(box(table).right).toBeLessThanOrEqual(box(opened).left)
-        expect(box(opened).right).toBeLessThanOrEqual(window.innerWidth)
-      })
-    await docked()
-    await expect(box(table).width).toBeLessThan(full)
-    // Every record stays in reach beside the rail, and another one replaces its detail.
-    await userEvent.click(link('Task 3'))
-    await shows('Task 3')
-    await expect(rail()).toBe(opened)
-
-    // Narrower than 1200px, the open rail floats over the table, which takes the width back.
-    await resizeViewport(1000, 900)
-    await waitFor(() => expect(box(opened).left).toBeLessThan(box(table).right))
-    await expect(rail()).toBe(opened)
-    await shows('Task 3')
-    // Wide again, the same rail docks with the record it shows.
-    await resizeViewport(1440, 900)
-    await docked()
-    await expect(rail()).toBe(opened)
-    await shows('Task 3')
-
-    // Closing gives the table its width back, and focus returns to it.
-    await userEvent.click(within(opened).getByRole('button', { name: 'Close details' }))
-    await waitFor(() => expect(rail()).toBeNull())
-    await waitFor(() => expect(box(table).width).toBeCloseTo(full, 0))
-    await waitFor(() => expect(table).toHaveFocus())
-  },
-}
-
-/**
- * Docked, the table resizes in step with the rail as it opens and closes, and turns back
- * from where it is when the reader reverses a close. Another record or a window resize
- * changes the width at once, and so does opening or closing with reduced motion.
- */
-export const DockedTransition: Story = {
-  play: async ({ canvasElement, userEvent }) => {
-    loads.open()
-    // Storybook's own UI cannot resize its viewport, so this play needs the test runner.
-    if (!(await resizeViewport(1440, 900))) return
-    const { table, link, rail, shows } = await surface(canvasElement)
-    // What the rail docks beside: the list's heading and the panes under it. The list
-    // itself gives its room to the waterfall while the rail is open, so measure them all.
-    const beside = table.closest('[data-activity-view]')!.firstElementChild!
-    const full = box(beside).width
-    const closeRail = () =>
-      userEvent.click(within(rail()!).getByRole('button', { name: 'Close details' }))
-    // The element the rail portals into, beside the table in the page's row: the width
-    // the page beside it gives up.
-    const dockOf = (popup: Element) => {
-      let dock = popup
-      while (!dock.parentElement!.contains(table)) dock = dock.parentElement!
-      return dock
-    }
-    const duration = (animation: Animation) => Number(animation.effect!.getTiming().duration)
-    /**
-     * Does `act`, then holds the dock's width transition at `fraction` of its duration,
-     * and the rail's own motion at the same point, on the frame they start: a short one
-     * cannot end, nor the rail unmount, before the play reads the frame. A rail motion
-     * left behind would still run once the dock's has ended. `release` resumes what is
-     * still held; a change of course has replaced the rest.
-     */
-    const hold = async (act: () => Promise<void>, fraction: number, phase: string) => {
-      const doc = canvasElement.ownerDocument
-      const started = new Promise<{ dock: Element; transition: Animation; release: () => void }>(
-        (resolve) => {
-          const onTransition = (event: TransitionEvent) => {
-            const dock = event.target as Element
-            if (event.propertyName !== 'flex-basis' || !dock.parentElement?.contains(table)) return
-            doc.removeEventListener('transitionrun', onTransition)
-            const [transition] = dock.getAnimations()
-            const motion = [transition!, ...(rail()?.getAnimations() ?? [])]
-            for (const animation of motion) {
-              animation.pause()
-              animation.currentTime = duration(animation) * fraction
-            }
-            const release = () => {
-              for (const animation of motion) if (animation.playState === 'paused') animation.play()
-            }
-            resolve({ dock, transition: transition!, release })
-          }
-          doc.addEventListener('transitionrun', onTransition)
-        },
-      )
-      await act()
-      const held = await started
-      // The transition the play reads is still the dock's own, and the only one.
-      await expect(held.dock.getAnimations(), phase).toEqual([held.transition])
-      return held
-    }
-
-    // Opening, the dock widens with the rail's own entrance, over the same time.
-    const open = await hold(() => userEvent.click(link('Task 1')), 0.5, 'opening')
-    const { dock } = open
-    await expect(duration(open.transition)).toBe(200)
-    const opened = rail()!
-    await expect(dockOf(opened)).toBe(dock)
-    await expect(opened.getAnimations().map(duration)).toContain(200)
-    const midway = box(beside).width
-    const railWidth = box(opened).width
-    // Halfway, the table has given up part of its width, and nothing overlaps.
-    await expect(midway).toBeLessThan(full)
-    await expect(box(beside).right + 16).toBeCloseTo(box(opened).left, 0)
-    open.release()
-    // The close below starts from rest. A close during the entrance starts no exit
-    // motion of its own; this play does not cover that case.
-    await Promise.all(opened.getAnimations().map(({ finished }) => finished))
-    await open.transition.finished
-    await shows('Task 1')
-    const settled = box(beside).width
-    await expect(settled).toBeLessThan(midway)
-    // The rail keeps its width throughout, so its content never rewraps.
-    await expect(box(opened).width).toBeCloseTo(railWidth, 0)
-
-    // Another record and another window width resize nothing gradually.
-    await userEvent.click(link('Task 3'))
-    await shows('Task 3')
-    await expect(dock.getAnimations()).toHaveLength(0)
-    await expect(box(beside).width).toBeCloseTo(settled, 0)
-    await resizeViewport(1300, 900)
-    await expect(dock.getAnimations()).toHaveLength(0)
-    await expect(box(beside).width).toBeLessThan(settled)
-    await resizeViewport(1440, 900)
-    await waitFor(() => expect(box(beside).width).toBeCloseTo(settled, 0))
-
-    // Closing, the dock narrows over the rail's own exit, which keeps the rail until then.
-    const close = await hold(closeRail, 0.5, 'closing')
-    await expect(duration(close.transition)).toBe(175)
-    // The rail's own exit runs with the dock's, held with it.
-    await expect(
-      opened
-        .getAnimations()
-        .filter((animation) => duration(animation) === 175)
-        .map(({ playState }) => playState),
-    ).toEqual(['paused', 'paused'])
-    const half = box(beside).width
-    await expect(half).toBeGreaterThan(settled)
-    await expect(half).toBeLessThan(full)
-    // Another record reopens the same rail, and the dock widens again from where it was.
-    const reopen = await hold(() => userEvent.click(link('Task 2')), 0, 'reopening')
-    await expect(box(beside).width).toBeCloseTo(half, 0)
-    close.release()
-    reopen.release()
-    await reopen.transition.finished
-    await shows('Task 2')
-    await expect(rail()).toBe(opened)
-    await expect(box(beside).width).toBeCloseTo(settled, 0)
-
-    // A close that runs its course gives the table its whole width back.
-    await closeRail()
-    await waitFor(() => expect(rail()).toBeNull())
-    await expect(box(beside).width).toBeCloseTo(full, 0)
-
-    // With reduced motion, the width changes at once both ways.
-    if (!(await emulateReducedMotion(true))) return
-    try {
-      await userEvent.click(link('Task 1'))
-      await shows('Task 1')
-      await expect(dock.getAnimations()).toHaveLength(0)
-      await expect(box(beside).width).toBeCloseTo(settled, 0)
-      await closeRail()
-      await waitFor(() => expect(rail()).toBeNull())
-      await expect(box(beside).width).toBeCloseTo(full, 0)
-    } finally {
-      await emulateReducedMotion(false)
-    }
   },
 }

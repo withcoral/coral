@@ -6,7 +6,7 @@ import { expect, waitFor, within } from 'storybook/test'
 import { Button, Dialog, Menu } from '@/wax/components'
 import { Tooltip } from '@/wax/components/tooltip'
 
-import { resizeViewport } from '@/wax/storybook/browser'
+import { emulateReducedMotion, resizeViewport } from '@/wax/storybook/browser'
 
 const meta: Meta = {
   parameters: {
@@ -472,5 +472,235 @@ export const Rail: Story = {
     // Escape inside the rail still closes it.
     await userEvent.keyboard('{Escape}')
     await waitFor(() => expect(body.queryByRole('dialog')).toBeNull())
+  },
+}
+
+/** A page whose rail docks in its row, as the Approvals and Tools pages dock theirs. */
+function DockedPage() {
+  const [record, setRecord] = useState<string | null>(null)
+  return (
+    <div style={{ display: 'flex', minHeight: '100vh', padding: 24 }}>
+      <div data-testid="beside" style={{ flex: '1 1 0', minWidth: 0 }}>
+        {['Collect invoices', 'Send reminders', 'Archive reports'].map((name) => (
+          <div key={name}>
+            <Button.TextButton variant="secondary" onClick={() => setRecord(name)}>
+              {name}
+            </Button.TextButton>
+          </div>
+        ))}
+      </div>
+      <Dialog.Rail docked open={record !== null} onOpenChange={(open) => !open && setRecord(null)}>
+        <Dialog.Portal>
+          <Dialog.Backdrop />
+          <Dialog.Popup size="xl" placement="right" fullWidthOnMobile>
+            <Dialog.Header>
+              <Dialog.Title>{record ?? 'Record'}</Dialog.Title>
+              <Dialog.Close />
+            </Dialog.Header>
+            <Dialog.Description>The page beside this rail makes room for it.</Dialog.Description>
+          </Dialog.Popup>
+        </Dialog.Portal>
+      </Dialog.Rail>
+    </div>
+  )
+}
+
+/** The page beside the rail, and the controls a play of the docked rail uses. */
+function dockedPage(canvasElement: HTMLElement) {
+  const canvas = within(canvasElement)
+  const body = within(canvasElement.ownerDocument.body)
+  const beside = canvas.getByTestId('beside')
+  const rail = () => body.queryByRole('dialog')
+  const record = (name: string) => canvas.getByRole('button', { name })
+  const shows = async (name: string) => {
+    await waitFor(() => expect(body.getByRole('dialog', { name })).toBeVisible())
+  }
+  const closeButton = () => body.getByRole('button', { name: 'Close' })
+  return { beside, rail, record, shows, closeButton }
+}
+
+/** The box of an element as it renders now. */
+const box = (element: Element) => element.getBoundingClientRect()
+
+/**
+ * At 1200px or more the rail docks beside the page: the page shrinks to make room,
+ * and nothing sits under the rail. Narrower, the rail floats over the page.
+ */
+export const Docked: Story = {
+  parameters: { layout: 'fullscreen' },
+  render: () => <DockedPage />,
+  play: async ({ canvasElement, userEvent }) => {
+    // Storybook's own UI cannot resize its viewport, so this play needs the test runner.
+    if (!(await resizeViewport(1440, 900))) return
+    const { beside, rail, record, shows, closeButton } = dockedPage(canvasElement)
+    const full = box(beside).width
+
+    await userEvent.click(record('Collect invoices'))
+    await shows('Collect invoices')
+    const opened = rail()!
+    // Once it slides in, the page ends before the rail starts, and the rail stays in the window.
+    const docked = () =>
+      waitFor(() => {
+        expect(box(beside).right).toBeLessThanOrEqual(box(opened).left)
+        expect(box(opened).right).toBeLessThanOrEqual(window.innerWidth)
+      })
+    await docked()
+    await expect(box(beside).width).toBeLessThan(full)
+    // The page stays in reach beside the rail, and another record replaces what it shows.
+    await userEvent.click(record('Archive reports'))
+    await shows('Archive reports')
+    await expect(rail()).toBe(opened)
+
+    // Narrower than 1200px, the open rail floats over the page, which takes the width back.
+    await resizeViewport(1000, 900)
+    await waitFor(() => expect(box(opened).left).toBeLessThan(box(beside).right))
+    await expect(rail()).toBe(opened)
+    await shows('Archive reports')
+    // Wide again, the same rail docks with the record it shows.
+    await resizeViewport(1440, 900)
+    await docked()
+    await expect(rail()).toBe(opened)
+    await shows('Archive reports')
+
+    // Closing gives the page its width back.
+    await userEvent.click(closeButton())
+    await waitFor(() => expect(rail()).toBeNull())
+    await waitFor(() => expect(box(beside).width).toBeCloseTo(full, 0))
+  },
+}
+
+/**
+ * Docked, the page resizes in step with the rail as it opens and closes, and turns back
+ * from where it is when the reader reverses a close. Another record or a window resize
+ * changes the width at once, and so does opening or closing with reduced motion.
+ */
+export const DockedTransition: Story = {
+  parameters: { layout: 'fullscreen' },
+  render: () => <DockedPage />,
+  play: async ({ canvasElement, userEvent }) => {
+    // Storybook's own UI cannot resize its viewport, so this play needs the test runner.
+    if (!(await resizeViewport(1440, 900))) return
+    const { beside, rail, record, shows, closeButton } = dockedPage(canvasElement)
+    const full = box(beside).width
+    const closeRail = () => userEvent.click(closeButton())
+    // The element the rail portals into, beside the page's content in its row: the width
+    // the page beside it gives up.
+    const dockOf = (popup: Element) => {
+      let dock = popup
+      while (!dock.parentElement!.contains(beside)) dock = dock.parentElement!
+      return dock
+    }
+    const duration = (animation: Animation) => Number(animation.effect!.getTiming().duration)
+    /**
+     * Does `act`, then holds the dock's width transition at `fraction` of its duration,
+     * and the rail's own motion at the same point, on the frame they start: a short one
+     * cannot end, nor the rail unmount, before the play reads the frame. A rail motion
+     * left behind would still run once the dock's has ended. `release` resumes what is
+     * still held; a change of course has replaced the rest.
+     */
+    const hold = async (act: () => Promise<void>, fraction: number, phase: string) => {
+      const doc = canvasElement.ownerDocument
+      const started = new Promise<{ dock: Element; transition: Animation; release: () => void }>(
+        (resolve) => {
+          const onTransition = (event: TransitionEvent) => {
+            const dock = event.target as Element
+            if (event.propertyName !== 'flex-basis' || !dock.parentElement?.contains(beside)) return
+            doc.removeEventListener('transitionrun', onTransition)
+            const [transition] = dock.getAnimations()
+            const motion = [transition!, ...(rail()?.getAnimations() ?? [])]
+            for (const animation of motion) {
+              animation.pause()
+              animation.currentTime = duration(animation) * fraction
+            }
+            const release = () => {
+              for (const animation of motion) if (animation.playState === 'paused') animation.play()
+            }
+            resolve({ dock, transition: transition!, release })
+          }
+          doc.addEventListener('transitionrun', onTransition)
+        },
+      )
+      await act()
+      const held = await started
+      // The transition the play reads is still the dock's own, and the only one.
+      await expect(held.dock.getAnimations(), phase).toEqual([held.transition])
+      return held
+    }
+
+    // Opening, the dock widens with the rail's own entrance, over the same time.
+    const open = await hold(() => userEvent.click(record('Collect invoices')), 0.5, 'opening')
+    const { dock } = open
+    await expect(duration(open.transition)).toBe(200)
+    const opened = rail()!
+    await expect(dockOf(opened)).toBe(dock)
+    await expect(opened.getAnimations().map(duration)).toContain(200)
+    const midway = box(beside).width
+    const railWidth = box(opened).width
+    // Halfway, the page has given up part of its width, and nothing overlaps.
+    await expect(midway).toBeLessThan(full)
+    await expect(box(beside).right + 16).toBeCloseTo(box(opened).left, 0)
+    open.release()
+    // The close below starts from rest. A close during the entrance starts no exit
+    // motion of its own; this play does not cover that case.
+    await Promise.all(opened.getAnimations().map(({ finished }) => finished))
+    await open.transition.finished
+    await shows('Collect invoices')
+    const settled = box(beside).width
+    await expect(settled).toBeLessThan(midway)
+    // The rail keeps its width throughout, so its content never rewraps.
+    await expect(box(opened).width).toBeCloseTo(railWidth, 0)
+
+    // Another record and another window width resize nothing gradually.
+    await userEvent.click(record('Archive reports'))
+    await shows('Archive reports')
+    await expect(dock.getAnimations()).toHaveLength(0)
+    await expect(box(beside).width).toBeCloseTo(settled, 0)
+    await resizeViewport(1300, 900)
+    await expect(dock.getAnimations()).toHaveLength(0)
+    await expect(box(beside).width).toBeLessThan(settled)
+    await resizeViewport(1440, 900)
+    await waitFor(() => expect(box(beside).width).toBeCloseTo(settled, 0))
+
+    // Closing, the dock narrows over the rail's own exit, which keeps the rail until then.
+    const close = await hold(closeRail, 0.5, 'closing')
+    await expect(duration(close.transition)).toBe(175)
+    // The rail's own exit runs with the dock's, held with it.
+    await expect(
+      opened
+        .getAnimations()
+        .filter((animation) => duration(animation) === 175)
+        .map(({ playState }) => playState),
+    ).toEqual(['paused', 'paused'])
+    const half = box(beside).width
+    await expect(half).toBeGreaterThan(settled)
+    await expect(half).toBeLessThan(full)
+    // Another record reopens the same rail, and the dock widens again from where it was.
+    const reopen = await hold(() => userEvent.click(record('Send reminders')), 0, 'reopening')
+    await expect(box(beside).width).toBeCloseTo(half, 0)
+    close.release()
+    reopen.release()
+    await reopen.transition.finished
+    await shows('Send reminders')
+    await expect(rail()).toBe(opened)
+    await expect(box(beside).width).toBeCloseTo(settled, 0)
+
+    // A close that runs its course gives the page its whole width back.
+    await closeRail()
+    await waitFor(() => expect(rail()).toBeNull())
+    await expect(box(beside).width).toBeCloseTo(full, 0)
+
+    // With reduced motion, the width changes at once both ways.
+    if (!(await emulateReducedMotion(true))) return
+    try {
+      await userEvent.click(record('Collect invoices'))
+      await shows('Collect invoices')
+      await expect(dock.getAnimations()).toHaveLength(0)
+      await expect(box(beside).width).toBeCloseTo(settled, 0)
+      await closeRail()
+      await waitFor(() => expect(rail()).toBeNull())
+      await expect(box(beside).width).toBeCloseTo(full, 0)
+    } finally {
+      await emulateReducedMotion(false)
+    }
   },
 }

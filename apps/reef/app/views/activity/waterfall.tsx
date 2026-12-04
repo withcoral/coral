@@ -15,7 +15,7 @@ import {
 } from 'react'
 import { Link } from 'react-router'
 import type { ActivityTraceReader } from '@/lib/activity-trace-reader'
-import { openTrace, traceProgress, traceRuns, type ActivityTraceStore } from '@/lib/activity-trace'
+import { traceProgress, traceRuns, type ActivityTraceStore } from '@/lib/activity-trace'
 import { Button, Typography } from '@/wax/components'
 import { FindControls } from '@/wax/components/find-controls'
 import { Icon } from '@/wax/components/icon'
@@ -60,8 +60,6 @@ const timeModes = [
 ] as const
 
 const NONE: ReadonlySet<string> = new Set()
-/** What the waterfall lays out while no top-level record is open: nothing. */
-const NO_TRACE = openTrace('')
 const utcClock = (time: number) => new Date(time).toISOString().slice(11, 23)
 
 /** The current time, read again each second while `ticking`, so work in progress grows. */
@@ -518,8 +516,8 @@ export const rangeText = (from: number, to: number) =>
   `${utcClock(from)} – ${utcClock(to)} UTC · ${preciseDuration(to - from)}`
 
 export interface WaterfallProps {
-  /** Null while no top-level record is open: the table then holds no record. */
-  store: ActivityTraceStore | null
+  /** The records of the open top-level record. */
+  store: ActivityTraceStore
   /** Reads what the trace does not hold yet. Absent, the waterfall shows what `store` holds. */
   reader?: ActivityTraceReader
   /** The rows to show, as `waterfall` lays them out for the records you collapsed. */
@@ -550,8 +548,6 @@ export interface WaterfallProps {
   /** The records are concealed for now, so the reading position waits for them. */
   paused?: boolean
   tableRef: React.Ref<HTMLDivElement>
-  /** Where the single-pane flow goes back to: the root list. */
-  listHref: string
   /** A Task's own header above its waterfall, when a Task is open. */
   header?: ReactNode
 }
@@ -560,10 +556,10 @@ export interface WaterfallProps {
  * One top-level record on a time axis: every record under it on a row of its own, with a
  * Run's Events as marks on the Run. Above it, where its time went, the controls of the axis
  * and its overview.
- * The table stays the same element whatever record is open, or none, so focus in it stays.
+ * The table stays the same element whatever record is open, so focus in it stays.
  */
 export function Waterfall({
-  store: opened,
+  store,
   reader,
   rows,
   selected,
@@ -579,10 +575,8 @@ export function Waterfall({
   reveal,
   paused,
   tableRef,
-  listHref,
   header,
 }: WaterfallProps) {
-  const store = opened ?? NO_TRACE
   const [mode, setMode] = useState<TimeMode>('call')
   const [marks, setMarks] = useState(true)
   const [ticking, setTicking] = useState(false)
@@ -877,32 +871,30 @@ export function Waterfall({
     !store.failed && Boolean(reader) && !progress.complete && !progress.unavailable
   const root = store.rootRow
   // The axis and the breakdown need a record that Coral returned.
-  const shown = opened !== null && !store.unavailable
+  const shown = !store.unavailable
   const timeSummary = useTimeSummary(store, now)
   return (
     <Timeline.Root controller={controller} className={styles.pane} data-activity-waterfall="">
-      {opened && !header && (
+      {!header && (
         <div className={styles.heading} key="heading">
           <Typography.HeadingSmall as="h2" truncate className={styles.title}>
             {root ? rowLabel(root) : 'Timeline'}
           </Typography.HeadingSmall>
         </div>
       )}
-      {opened && (
-        <div className={styles.summary} key="summary">
-          {header && <div className={styles.summaryHeader}>{header}</div>}
-          {shown && (
-            <div className={styles.breakdown}>
-              <TimeBreakdown
-                root={store.root}
-                summary={timeSummary}
-                rootRow={root ?? undefined}
-                announced={loadingShown}
-              />
-            </div>
-          )}
-        </div>
-      )}
+      <div className={styles.summary} key="summary">
+        {header && <div className={styles.summaryHeader}>{header}</div>}
+        {shown && (
+          <div className={styles.breakdown}>
+            <TimeBreakdown
+              root={store.root}
+              summary={timeSummary}
+              rootRow={root ?? undefined}
+              announced={loadingShown}
+            />
+          </div>
+        )}
+      </div>
       {shown && (
         <div className={styles.toolbar} key="toolbar" role="group" aria-label="Timeline controls">
           <SegmentedControl
@@ -1048,7 +1040,7 @@ export function Waterfall({
           ref={port}
           // The rows you read stay where they are while records load above them, and each
           // top-level record you return to opens where you left it.
-          readingKey={opened ? store.root : undefined}
+          readingKey={store.root}
           readingPaused={paused}
           revealRecord={revealRow}
           focusable
@@ -1081,11 +1073,7 @@ export function Waterfall({
           <Table.Body>
             {!shown && (
               <Table.Status>
-                <Typography.Body>
-                  {opened
-                    ? 'This history is unavailable.'
-                    : 'Select a task or a run to see its timeline.'}
-                </Typography.Body>
+                <Typography.Body>This history is unavailable.</Typography.Body>
               </Table.Status>
             )}
             {shown && (

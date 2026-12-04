@@ -515,16 +515,17 @@ function outstay() {
 }
 
 async function surface({ canvasElement, userEvent }: Play) {
-  const canvas = within(canvasElement)
+  const canvas = within(canvasElement.ownerDocument.body)
   const screen = within(canvasElement.ownerDocument.body)
-  const table = await canvas.findByRole('table', { name: 'Activity records', hidden: true })
-  const rail = () => screen.getByRole('dialog', { name: /^(Activity details|Review action)$/ })
+  // The waterfall is in the drawer, which opens once a record is named.
+  const table = () => canvas.getByRole('table', { name: 'Activity records', hidden: true })
+  const rail = () => screen.getByRole('region', { name: /^(Activity details|Review action)$/ })
   const address = () => new URLSearchParams(canvas.getByLabelText('Address').textContent ?? '')
   return {
     canvas,
     rail,
     address,
-    /** The toggle above the list. A docked rail sits in the page too, so leave out its own. */
+    /** The toggle above the list. The details have their own in the drawer, so leave it out. */
     latest: () =>
       canvas
         .getAllByRole('button', { name: 'Live' })
@@ -544,8 +545,8 @@ async function surface({ canvasElement, userEvent }: Play) {
         const header = screen.getByRole('region', { name: 'Task' })
         expect(within(header).getByRole('heading', { name: heading, level: 2 })).toBeVisible()
         expect(address().get('record')).toMatch(/\/tasks\/[^/]+$/)
-        expect(screen.queryByRole('dialog', { name: /^Activity details$/ })).toBeNull()
-        expect(table.querySelectorAll('[role="row"][aria-selected="true"]')).toHaveLength(0)
+        expect(screen.queryByRole('region', { name: /^Activity details$/ })).toBeNull()
+        expect(table().querySelectorAll('[role="row"][aria-selected="true"]')).toHaveLength(0)
       }, stays),
     press: (name: string) => userEvent.click(canvas.getByRole('button', { name })),
     idle: async () => {
@@ -559,20 +560,20 @@ async function surface({ canvasElement, userEvent }: Play) {
     selects: (heading: string, row: string) =>
       waitFor(() => {
         expect(within(rail()).getByRole('heading', { name: heading, level: 2 })).toBeVisible()
-        const selected = [...table.querySelectorAll('[role="row"][aria-selected="true"]')]
+        const selected = [...table().querySelectorAll('[role="row"][aria-selected="true"]')]
         expect(selected.map((item) => item.querySelector('a[href]')?.textContent)).toEqual([row])
       }, stays),
     /** The rail reviews the approval of the call `call`, and the table selects it. */
     reviews: (call: string) =>
       waitFor(() => {
         expect(within(rail()).getByRole('region', { name: `Review ${call}` })).toBeVisible()
-        const selected = [...table.querySelectorAll('[role="row"][aria-selected="true"]')]
+        const selected = [...table().querySelectorAll('[role="row"][aria-selected="true"]')]
         expect(selected.map((item) => item.querySelector('a[href]')?.textContent)).toEqual([call])
       }, stays),
     /** The rail is closed and nothing is selected. */
     closed: () =>
       waitFor(() => {
-        expect(screen.queryByRole('dialog', { name: /^Activity details$/ })).toBeNull()
+        expect(screen.queryByRole('region', { name: /^Activity details$/ })).toBeNull()
         expect(address().has('record')).toBe(false)
       }),
   }
@@ -776,7 +777,7 @@ export const MovesToNewerWorkOnceItsRunEnds: Story = {
     await expect(address().get('record')).toBe(runRow('s3', '').name)
 
     // Closing the rail turns live mode off. Later activity never opens it again.
-    await userEvent.click(within(rail()).getByRole('button', { name: 'Close details' }))
+    await userEvent.click(within(document.body).getByRole('button', { name: 'Close details' }))
     await closed()
     await expect(address().has('live')).toBe(false)
     await press('End oldest running run')
@@ -1032,7 +1033,7 @@ export const OneScopeAtATime: Story = {
 
     // Closing the rail turns live mode off. New activity then opens nothing, and the
     // rail does not open again.
-    await userEvent.click(within(rail()).getByRole('button', { name: 'Close details' }))
+    await userEvent.click(within(document.body).getByRole('button', { name: 'Close details' }))
     await closed()
     await expect(address().has('live')).toBe(false)
     await waitFor(() => expect(latest()).toHaveAttribute('aria-pressed', 'false'))
@@ -1301,7 +1302,7 @@ async function inspect(
   label = 'Provider response',
 ) {
   const page = within(canvasElement.ownerDocument.body)
-  const rail = page.getByRole('dialog', { name: 'Activity details' })
+  const rail = page.getByRole('region', { name: 'Activity details' })
   const expand = within(rail).getByRole('button', { name: `Expand ${label}` })
   await userEvent.click(expand)
   const viewer = await page.findByRole('dialog', { name: label })

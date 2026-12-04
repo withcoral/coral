@@ -184,15 +184,16 @@ const records = () => screen.getByRole('table', { name: 'Activity records' })
 it('marks only the tool call as needing action, never its containing Run', () => {
   const asking = { ...run, task: '', state: 'running' as const, requiresAction: true }
   expect(render(asking)).not.toContain('needs action')
-  const markup = markupRoute(
+  // The waterfall shows in a drawer, which renders in a document only.
+  renderRoute(
     <Activity
       page={waterfallPage(asking, {
         [asking.name]: [{ ...invocation, task: '', state: 'pending', requiresAction: true }],
       })}
     />,
-    '/activity',
+    { entry: '/activity' },
   )
-  expect(markup.split('needs action')).toHaveLength(2)
+  expect(document.body.innerHTML.split('needs action')).toHaveLength(2)
 })
 
 it('retains the selected review and draft across a live refresh, but conceals access loss', async () => {
@@ -795,10 +796,12 @@ it('counts the time of work in progress in the breakdown as the clock moves', as
 })
 
 // Catches: the controls of an axis shown around a table with no record on it.
-it('shows the table alone while no record is open', () => {
-  renderRoute(<Activity page={activityPage({ rows: [] })} />, { entry: '/activity' })
-  expect(within(records()).getByText('Select a task or a run to see its timeline.')).toBeVisible()
-  expect(screen.queryByRole('group', { name: 'Timeline controls' })).toBeNull()
+// The stacked drawer layout (#3717): with no task selected, the list is the whole page.
+it('shows the list alone while no record is open', () => {
+  renderRoute(<Activity page={activityPage({ rows: [goal, run] })} />, { entry: '/activity' })
+  expect(screen.getByRole('table', { name: 'Tasks and runs' })).toBeVisible()
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(screen.queryByRole('table', { name: 'Activity records' })).toBeNull()
 })
 
 it('asks for the children that end where ↑ stopped, from a record below them', async () => {
@@ -1019,7 +1022,7 @@ it.each([
       />,
       { entry: '/activity?record=one' },
     )
-    const drawer = screen.getByRole('dialog', { name: 'Activity details' })
+    const drawer = screen.getByRole('region', { name: 'Activity details' })
     expect(within(drawer).getByRole('region', { name: 'Accepted source' })).toBeInTheDocument()
     const selected = within(drawer).getByRole('region', {
       name: 'Selected record',
@@ -1029,10 +1032,13 @@ it.each([
     })
     expect(others).toHaveLength(0)
     expect(heading).toHaveTextContent(title)
-    const header = heading!.closest('header')!
-    expect(within(drawer).getAllByRole('button', { name: 'Close details' })).toEqual([
-      within(header).getByRole('button', { name: 'Close details' }),
-    ])
+    // The drawer's own header closes the details, so the record's header has no control for it.
+    expect(
+      within(screen.getByRole('dialog', { name: 'Task activity' })).getAllByRole('button', {
+        name: 'Close details',
+      }),
+    ).toHaveLength(1)
+    expect(within(drawer).queryByRole('button', { name: 'Close details' })).toBeNull()
     for (const name of ['View in history', 'Reveal record'])
       expect(within(drawer).queryByRole('link', { name })).toBeNull()
   },

@@ -13,7 +13,6 @@ import { Link, useLocation, useNavigate, useNavigation } from 'react-router'
 import { CopyMcpEndpoint } from '@/components/copy-mcp-endpoint'
 import { EmptyPage } from '@/components/empty-page'
 import { Button, Typography } from '@/wax/components'
-import * as Dialog from '@/wax/components/dialog'
 import { Tooltip } from '@/wax/components/tooltip'
 import * as Table from '@/wax/components/table'
 import {
@@ -43,6 +42,8 @@ import {
 import { ActivityDetail, runContextOf } from './detail'
 import { TaskHeader } from './task-header'
 import { ExecutionSourceSplit } from './execution-source-split'
+import { TaskDrawer, useNarrowDrawer } from './task-drawer'
+import * as drawerStyles from './task-drawer.css'
 import { PanelClose } from './panel'
 import {
   ActivityConnectedContext,
@@ -104,9 +105,13 @@ interface RootScope {
   href: (row: ActivityRow) => string
   /** A glimpse opens each record at the top of its Activity page. */
   glimpse: boolean
+  /** The drawer lies over the list, which leaves only each row's start in view. */
+  covered: boolean
 }
 /** Navigation that reads the reader's latest position when it runs, not when rows rendered. */
 interface RowActions {
+  /** Moves an open drawer to the Task or Run of the list that an arrow reached. */
+  showRoot: (name: string) => void
   /** `keyboard`: Enter or an arrow in the table, which keeps focus in the table. */
   select: (row: ActivityRow, keyboard?: boolean) => void
   /** From the keyboard, a collapse that also changes the selection replaces the address. */
@@ -125,7 +130,7 @@ interface RowActions {
    */
   goTo: (record: WaterfallRecord, follow: boolean) => boolean
 }
-/** The rail token a navigation's state carries, if any. */
+/** The token a navigation of this view carries in its state, if any. */
 const railToken = (state: unknown) =>
   typeof state === 'object' && state && 'activityRail' in state ? state.activityRail : undefined
 /** The Task and Run that lead to `row` in the table, which live mode keeps expanded. */
@@ -141,16 +146,16 @@ const advanceMark = (state: unknown) =>
     ? state.activityAdvance
     : undefined
 /**
- * Tells whether a pending navigation is the rail's own and history has not moved
+ * Tells whether a pending navigation is this view's own and history has not moved
  * under it, so replacing the address adds no entry and loses none.
  *
- * Each of the rail's navigations carries a fresh token. A token stops matching once
+ * Each of the view's navigations carries a fresh token. A token stops matching once
  * its navigation commits, because Back or Forward can later reach the entry it made.
  * A token whose navigation never commits, such as one cancelled at the discard
  * prompt, is on no entry, so nothing can match it. Back or Forward reaches a
  * location this view has already shown, so once one is under way, nothing replaces
  * until the next location commits. Tokens are unique to this mount, so an entry an
- * earlier rail left in history never matches.
+ * earlier view left in history never matches.
  */
 function railTokens() {
   const mount = Math.random().toString(36).slice(2)
@@ -161,13 +166,13 @@ function railTokens() {
   let moved = false
   return {
     next: () => ({ activityRail: (latest = `${mount}-${++count}`) }),
-    /** How many navigations the rail has started. */
+    /** How many navigations the view has started. */
     issued: () => count,
     current: (token: unknown) => !moved && latest !== undefined && token === latest,
     /**
      * Records the shown location, with its token, and the pending one, if a
      * navigation is under way. Only a commit settles anything: the router can look
-     * idle while the rail's navigation waits to start or waits on a blocker.
+     * idle while the view's navigation waits to start or waits on a blocker.
      */
     observe: (location: string, token: unknown, pending: string | undefined) => {
       if (location !== committed) {
@@ -181,6 +186,9 @@ function railTokens() {
   }
 }
 
+/** Where a row of the list shows its summary: under its start while the drawer covers the rest. */
+const rootTooltipAnchor = (row: ActivityRow, covered: boolean) =>
+  `:scope > [role=cell]:nth-child(${covered ? 1 : row.kind === 'task' ? 3 : 2})`
 /** One top-level record of the list: a Task or a standalone Run. The whole row opens it. */
 const RootRow = memo(function RootRow({ row, scope }: { row: ActivityRow; scope: RootScope }) {
   const providers = useContext(ProviderMarksContext)
@@ -191,11 +199,9 @@ const RootRow = memo(function RootRow({ row, scope }: { row: ActivityRow; scope:
       selected={row.name === scope.open}
       status={rowStatus(row)}
       tooltip={<RecordTooltip row={row} />}
-      tooltipAnchor={
-        row.kind === 'task'
-          ? ':scope > [role=cell]:nth-child(3)'
-          : ':scope > [role=cell]:nth-child(2)'
-      }
+      tooltipAnchor={rootTooltipAnchor(row, scope.covered)}
+      // Under the drawer, the summary lies over the rows you pick next.
+      tooltipHoverable={!scope.covered}
       to={to}
       preventScrollReset={!scope.glimpse}
     >
@@ -265,7 +271,7 @@ const liveToggles: Record<LiveScope, { label: string; off: string; on: string; b
     },
   }
 /**
- * A live mode toggle: beside the drawer's close control for the shown Run or Task,
+ * A live mode toggle: in the details' header or the Task's for the shown Run or Task,
  * and above the list for the newest activity. Pressed, live mode follows its `scope`.
  * The icon shape shows the state too. Above the list it also reads "Live" in both
  * states, the pressed style showing on, and its tooltip also describes it.
@@ -351,7 +357,7 @@ function liveFollow(
     scope: LiveScope | null
     actionable: boolean
     shownRecord: string | null
-    /** The request the rail reviews. */
+    /** The request the details review. */
     reviewed: string | undefined
   },
 ): FollowStep | 'done' | 'blocked' | null {
@@ -433,46 +439,46 @@ export function Activity({
     transition.location?.pathname === page.listPath
       ? new URLSearchParams(transition.location.search).get('record')
       : undefined
-  // The rail's own navigation carries a fresh token in its state; Back and Forward do not.
+  // This view's own navigation carries a fresh token in its state; Back and Forward do not.
   const pendingToken = railToken(transition.location?.state)
-  // The records whose rail is closing: the one it shows, and the one a step is about
-  // to show. It plays its exit while the address catches up, and a load that lands
+  // The records whose details are closing: the one they show, and the one a step is about
+  // to show. They stay closed while the address catches up, and a load that lands
   // meanwhile, the step's own included, cannot reopen it. A new selection ends it.
   const [closing, setClosing] = useState<readonly string[] | null>(null)
   if (closing !== null && !(selected !== null && closing.includes(selected))) setClosing(null)
-  // A closing rail keeps showing its record until its exit ends, even when a step
-  // the close covers renders meanwhile.
   // A Task heads its own waterfall, whose header states its details: selecting it, from
-  // the list or by a link, opens no rail.
+  // the list or by a link, opens no details.
   const railSelected = selected !== null && TASK_NAME.test(selected) ? null : selected
-  const [shown, setShown] = useState({ page, record: selected })
-  const showing = railSelected !== null && closing === null
-  if (showing && (shown.page !== page || shown.record !== selected))
-    setShown({ page, record: selected })
-  const detail = showing ? { page, record: selected } : shown
-  const detailPage = detail.page
-  // Every detail panel names its own record, so it replaces the rail's generic header.
-  const ownHeader = !detailPage.unavailable && Boolean(detailPage.detail)
-  // A request review narrows the rail to one decision; name it apart from a record glimpse.
+  // Every detail panel names its own record, so it holds the controls of the details.
+  const ownHeader = !page.unavailable && Boolean(page.detail)
+  // A request review narrows the details to one decision; name it apart from a record glimpse.
   const reviewingAction =
     ownHeader &&
-    ((detailPage.detail?.kind === 'invocation' &&
-      detailPage.detail.request?.kind === 'approval' &&
-      Boolean(detailPage.detail.context)) ||
-      (detailPage.detail?.kind === 'run' &&
-        detailPage.detail.request?.kind === 'account_connection'))
+    ((page.detail?.kind === 'invocation' &&
+      page.detail.request?.kind === 'approval' &&
+      Boolean(page.detail.context)) ||
+      (page.detail?.kind === 'run' && page.detail.request?.kind === 'account_connection'))
   // A record inside a Run shows that Run's accepted source beside its own detail.
-  const runContext = detailPage.unavailable ? undefined : runContextOf(detailPage.detail)
+  const runContext = page.unavailable ? undefined : runContextOf(page.detail)
+  const narrow = useNarrowDrawer()
   const unsent = useUnsentComment()
-  // The token of the rail's latest pick or close. A pending navigation with this
-  // token is the rail's own and has no history entry yet.
+  // The token of the view's latest pick or close. A pending navigation with this
+  // token is the view's own and has no history entry yet.
   const [tokens] = useState(() => railTokens())
   const tableRef = useRef<HTMLDivElement>(null)
   // ↑, ↓ and Enter reach the list's records, as in every table whose rows open a page.
-  // The waterfall, the rail and every other control keep their own arrows.
-  const rootsRef = Table.useRowCursor({ reach: 'background' })
-  const popupRef = useRef<HTMLDivElement>(null)
-  // Another record starts at its top, in the same rail.
+  // The waterfall, the details and every other control keep their own arrows. While the
+  // drawer is open, the arrows in the list also move it to the record they reach.
+  const rootsRef = Table.useRowCursor({
+    reach: 'background',
+    onStep: (link) => {
+      const name = link.closest('[data-record-key]')?.getAttribute('data-record-key')
+      if (name) actions.showRoot(name)
+    },
+  })
+  const drawerRef = useRef<HTMLDivElement>(null)
+  const popupRef = useRef<HTMLElement>(null)
+  // Another record starts at its top, in the same panel.
   useLayoutEffect(() => {
     if (selected && popupRef.current) popupRef.current.scrollTop = 0
   }, [selected])
@@ -486,6 +492,24 @@ export function Activity({
   // not, so a wide screen never opens on an empty waterfall. A glimpse lists roots only.
   const namedRoot = glimpse ? null : openRoot(page)
   const rootName = glimpse ? null : (trace?.store.root ?? namedRoot)
+  // The drawer is open while the address names a record, or the Task or Run it sits under.
+  const drawerName = glimpse ? null : (namedRoot ?? selected)
+  // The one a closing drawer shows. The drawer stays closed while the address catches up.
+  const [leaving, setLeaving] = useState<string | null>(null)
+  if (leaving !== null && leaving !== drawerName) setLeaving(null)
+  const drawerOpen = drawerName !== null && leaving !== drawerName
+  // Full screen is no part of the address, and ends with the drawer that had it.
+  const [fullScreen, setFullScreen] = useState(false)
+  const [wasDrawerOpen, setWasDrawerOpen] = useState(drawerOpen)
+  if (wasDrawerOpen !== drawerOpen) {
+    setWasDrawerOpen(drawerOpen)
+    if (drawerOpen) setFullScreen(false)
+  }
+  // The record whose row takes focus back when the drawer closes.
+  const lastRoot = useRef(drawerName)
+  useLayoutEffect(() => {
+    if (drawerOpen) lastRoot.current = rootName ?? drawerName
+  })
   // Without a reader, the waterfall shows what the page itself holds.
   const pageStore = useMemo(
     () => (rootName && !trace ? absorbPage(openTrace(rootName), page) : null),
@@ -512,7 +536,7 @@ export function Activity({
   }>({ root: rootName, names: NO_RECORDS, selected })
   let collapsed = folded.root === rootName ? folded.names : NO_RECORDS
   // A new selection opens the records around it, so it never starts hidden. A collapse
-  // around the record the rail shows stays: the rail moves to the collapsed record.
+  // around the record the details show stays: they move to the collapsed record.
   const around = useMemo(
     () => (page.selectedRow ? enclosingRecords(store, page.selectedRow) : []),
     [store, page.selectedRow],
@@ -544,14 +568,14 @@ export function Activity({
       ),
     [layout],
   )
-  const open = railSelected !== null && closing === null
+  const open = drawerOpen && railSelected !== null && closing === null
   // Live mode follows the shown record's Run, the newest activity, or one Task's Runs.
-  // Any other selection, and closing the rail, turns it off. A glimpse never follows.
+  // Any other selection, and closing the details, turns it off. A glimpse never follows.
   const liveScope = glimpse ? null : nav.liveScope
   const liveOn = liveScope !== null
   // The records that lead to the selected one stay expanded while live mode moves on.
   const selectedChain = liveChain(page.selectedRow)
-  // With the rail open, the keys start from the record it shows, or is about to.
+  // With details open, the keys start from the record they show, or are about to.
   const shownStop = selected
     ? stops.find((stop) => stop.kind === 'record' && stop.row.name === selected)
     : undefined
@@ -567,7 +591,7 @@ export function Activity({
     open && pending
       ? stops.find((stop) => stop.kind === 'record' && stop.row.name === pending)
       : undefined
-  // With the rail closed, the keyboard cursor: the last record the rail showed, or
+  // With details closed, the keyboard cursor: the last record they showed, or
   // where ↑ and ↓ left it. A collapse that hides it moves it to that record; a
   // record that leaves the table takes it along.
   const [cursor, setCursor] = useState<StopPosition | null>(null)
@@ -578,10 +602,10 @@ export function Activity({
     if (stop?.kind !== 'record') setCursor(null)
     else if (stop.row.name !== cursor.name) setCursor(stopPosition(stop))
   }
-  // A key step, from the address the rail shows to where it is going. The router
+  // A key step, from the address the details show to where it is going. The router
   // reports it pending only later, so the next key starts from here meanwhile.
   // It holds only while that address is current: any navigation that commits,
-  // the step's own included, ends it, and so does any other navigation the rail
+  // the step's own included, ends it, and so does any other navigation the view
   // starts, or a close.
   const [keyStep, setKeyStep] = useState<{
     at: string
@@ -595,9 +619,9 @@ export function Activity({
   const positionStop = position ? stops[resolveStop(stops, position)] : undefined
   const activeStop = positionStop?.kind === 'record' ? positionStop : null
   const close = () => {
-    // With an unsent comment, the rail stays while the review asks whether to discard it.
+    // With an unsent comment, the details stay while the review asks whether to discard it.
     // A step, pick or other navigation whose page has not rendered yet closes with
-    // it, so it cannot reopen the rail when it renders. `pending` names one whose
+    // it, so it cannot reopen the details when it renders. `pending` names one whose
     // record the table does not show, such as live mode's.
     if (!unsent)
       setClosing([...new Set([selected, pending, position?.name].filter((name) => name != null))])
@@ -605,6 +629,18 @@ export function Activity({
       preventScrollReset: true,
       state: tokens.next(),
     })
+  }
+  /** Closes the drawer, back to the list alone. */
+  const closeDrawer = () => {
+    // With an unsent comment, the drawer stays while the review asks whether to discard it.
+    if (!unsent) setLeaving(drawerName)
+    void navigate(nav.listHref, { preventScrollReset: true, state: tokens.next() })
+  }
+  /** One press of Escape: full screen first, then the details, then the drawer. */
+  const stepBack = () => {
+    if (fullScreen) setFullScreen(false)
+    else if (open) close()
+    else if (drawerOpen) closeDrawer()
   }
   const [tableFocused, setTableFocused] = useState(false)
   // The table reveals the record a key moved to, until its route names another.
@@ -641,6 +677,12 @@ export function Activity({
     selectedRow: page.selectedRow,
     liveOn,
     close,
+    stepBack,
+    drawerOpen,
+    drawerName,
+    leaving,
+    taskHref: (name: string) =>
+      TASK_NAME.test(name) ? nav.rootHref(name, true) : nav.rootHref(name),
   }
   const latest = useRef(now)
   useLayoutEffect(() => {
@@ -651,20 +693,33 @@ export function Activity({
       transition.state === 'idle' ? undefined : transition.location?.key,
     )
   })
-  // The record whose rail Enter in the table or the list, or live mode, is about to open.
+  // The record whose details Enter in the table or the list, or live mode, is about to open.
   // That opening leaves focus where it was. Any other selection, any pointer press, and an
-  // opening of the rail clear it, so it never reaches a later opening.
+  // opening of the details clear it, so it never reaches a later opening.
   const keepFocus = useRef<string | null>(null)
   const wasOpen = useRef(open)
   useLayoutEffect(() => {
-    // A selection the open rail shows in place, or one that opens no rail, starts no opening.
+    // A selection the open details show in place, or one that opens none, starts no opening.
     if (keepFocus.current !== null && (wasOpen.current || keepFocus.current !== selected))
       keepFocus.current = null
+    // Details that closed with focus inside leave it to the waterfall's table.
+    const lost = !document.activeElement || document.activeElement === document.body
+    if (wasOpen.current && !open && drawerOpen && lost)
+      tableRef.current?.focus({ preventScroll: true })
     wasOpen.current = open
-  }, [selected, open])
+  }, [selected, open, drawerOpen])
+  // Details that open take focus on their close control, unless a keyboard pick or live
+  // mode keeps it where it was. The control is held as state: it mounts before this
+  // render's `latest` is written, so only an effect can read the record it opened with.
+  const [closeDetailsButton, focusCloseDetails] = useState<HTMLButtonElement | null>(null)
+  useLayoutEffect(() => {
+    if (!closeDetailsButton) return
+    if (keepFocus.current !== null && keepFocus.current === latest.current.selected) return
+    closeDetailsButton.focus({ preventScroll: true })
+  }, [closeDetailsButton])
   // A Task picked in the list is an explicit selection, as a pick in the table is: it opens
-  // the Task whose rail is closing, though the address still names it until the close lands.
-  // A Run there opens its waterfall alone, so it leaves a closing rail closed.
+  // the Task whose details are closing, though the address still names it until the close lands.
+  // A Run there opens its waterfall alone, so it leaves closing details closed.
   useEffect(() => {
     if (glimpse) return
     const pick = (event: MouseEvent) => {
@@ -672,6 +727,7 @@ export function Activity({
       if (!(target instanceof Element) || !rootsRef.current?.contains(target)) return
       const name = target.closest('[data-record-key]')?.getAttribute('data-record-key')
       const current = latest.current
+      if (name && current.leaving === name) return setLeaving(null)
       if (!name || !current.closing?.includes(name)) return
       if (!current.roots.some((row) => row.name === name && row.kind === 'task')) return
       setClosing(current.closing.filter((closed) => closed !== name))
@@ -686,7 +742,7 @@ export function Activity({
   }, [])
   const [moveTo] = useState(() => (target: StopPosition) => {
     const current = latest.current
-    // With an unsent comment the review asks first; the table and rail stay put.
+    // With an unsent comment the review asks first; the table and details stay put.
     if (!current.unsent) setReveal((value) => ({ ...value, record: target.name }))
     if (!current.open) return setCursor(target)
     if (!current.unsent) setKeyStep({ at: current.locationKey, to: target })
@@ -697,11 +753,23 @@ export function Activity({
     })
   })
   const [actions] = useState<RowActions>(() => ({
+    showRoot: (name) => {
+      const current = latest.current
+      if (!current.drawerOpen || (name === current.drawerName && !current.open)) return
+      setLeaving(null)
+      setKeyStep(null)
+      // Stepping through the list adds no history entry, as stepping through records.
+      void current.navigate(current.taskHref(name), {
+        preventScrollReset: true,
+        replace: true,
+        state: tokens.next(),
+      })
+    },
     select: (row, keyboard = false) => {
       const current = latest.current
       // A glimpse opens the record on its Activity page, at the top of that page.
       if (current.more) return void current.navigate(revealHref(row))
-      // The record the rail shows, or is about to show. Picking it again does nothing.
+      // The record the details show, or are about to show. Picking it again does nothing.
       const target =
         current.closing !== null
           ? null
@@ -710,7 +778,7 @@ export function Activity({
             : current.selected
       if (row.name === target) return
       // Picking the closed record again reopens it. Picking the record a pending step
-      // was going to show leaves the rail closed until that record loads.
+      // was going to show leaves the details closed until that record loads.
       if (row.name === current.selected) setClosing(null)
       else if (current.closing?.includes(row.name))
         setClosing(current.closing.filter((name) => name !== row.name))
@@ -719,7 +787,7 @@ export function Activity({
       const fromTableGroup =
         current.foldable.has(row.name) && tableRef.current === document.activeElement
       keepFocus.current = keyboard || fromTableGroup ? row.name : null
-      // Going back to the shown record cancels the rail's own pending navigation,
+      // Going back to the shown record cancels the view's own pending navigation,
       // which has no history entry yet, so the address is replaced. Back or Forward
       // already moved through history, so a pick after either is a new entry.
       // A step from one mark to the next adds no entry either, as a step between rows.
@@ -744,7 +812,7 @@ export function Activity({
       setKeyStep(null)
       if (!collapsing) return
       const enclosing = current.around
-      // A collapse that hides the record the rail shows opens the collapsed record
+      // A collapse that hides the record the details show opens the collapsed record
       // instead. From the keyboard it replaces the address, as a step does.
       if (current.open && enclosing.includes(name))
         return void current.navigate(current.nav.recordHref(name, current.rootName), {
@@ -769,7 +837,7 @@ export function Activity({
       setFolded((value) => ({ ...value, names }))
       setKeyStep(null)
       if (!collapse) return
-      // As one collapse does: a collapse that hides the record the rail shows opens the
+      // As one collapse does: a collapse that hides the record the details show opens the
       // outermost record it collapses, the one that stays in view.
       const hiding = current.around.filter((name) => names.has(name))
       if (current.open && hiding.length)
@@ -800,7 +868,7 @@ export function Activity({
   }))
   useEffect(() => {
     if (glimpse) return
-    /** Move the rail's record or cursor along the visible stops. */
+    /** Move the details' record or the cursor along the visible stops. */
     const move = (step: 1 | -1, siblings = false) => {
       const current = latest.current
       const from = current.open ? current.position : current.cursor
@@ -844,33 +912,43 @@ export function Activity({
         return
       const table = tableRef.current
       const rail = popupRef.current
+      const drawer = drawerRef.current
       const target = event.target
       if (!(target instanceof Element)) return
-      if (!table) return
+      // Another dialog, such as the comment confirmation, keeps every key.
+      const dialog = document.querySelector(
+        '[role="dialog"][aria-modal="true"], [role="alertdialog"]',
+      )
+      const elsewhere = Boolean(dialog) && dialog !== drawer
+      const inList = Boolean(rootsRef.current?.contains(target))
+      const onPage = target === document.body || target === document.documentElement
+      // The drawer takes its own Escape. From the list and the page background, the key
+      // steps back through the drawer too.
+      if (event.key === 'Escape') {
+        if (elsewhere || event.repeat || !(inList || onPage) || !latest.current.drawerOpen) return
+        event.preventDefault()
+        return latest.current.stepBack()
+      }
       // The list of top-level records moves its own cursor. With no waterfall open, the
       // arrows from the page reach the list too.
-      if (rootsRef.current?.contains(target)) {
+      if (inList) {
         const current = latest.current
         const name = target.closest('[data-record-key]')?.getAttribute('data-record-key')
         if (event.key === 'Enter' && name && !(current.open && name === current.selected))
           keepFocus.current = name
         return
       }
+      if (!table || elsewhere) return
       if (!latest.current.stops.length && !latest.current.open) return
-      // Another dialog, such as the comment confirmation, keeps every key.
-      const dialog = document.querySelector(
-        '[role="dialog"][aria-modal="true"], [role="alertdialog"]',
-      )
-      if (dialog && dialog !== rail) return
-      // Activity acts on the table and its cursor row, the rail itself, and the page
+      // Activity acts on the table and its cursor row, the details panel itself, and the page
       // background. Every other control keeps its keys.
       const owner =
-        rail && target === rail
+        (rail && target === rail) || (target === drawer && latest.current.open)
           ? 'rail'
           : target === table ||
               (table.contains(target) && target.matches('[role="row"][data-record-key]'))
             ? 'table'
-            : target === document.body || target === document.documentElement
+            : onPage || target === drawer
               ? 'page'
               : null
       if (!owner) return
@@ -880,9 +958,9 @@ export function Activity({
       const step = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0
       if (step) {
         event.preventDefault()
-        // A closing rail takes no more steps.
+        // Closing details take no more steps.
         if (owner === 'rail' && !current.open) return
-        // From the page, the open rail takes focus, or else the table.
+        // From the page, open details take focus, or else the table.
         if (owner === 'page') (current.open && rail ? rail : table).focus({ preventScroll: true })
         return move(step)
       }
@@ -896,12 +974,9 @@ export function Activity({
         if (owner !== 'table' || current.open || !current.activeStop) return
         event.preventDefault()
         actions.select(current.activeStop.row, true)
-      } else if (event.key === 'Escape' && owner === 'table' && current.open) {
-        event.preventDefault()
-        current.close()
       }
     }
-    // The rail's popup stops arrows from bubbling out of it, so listen before it does.
+    // The drawer's popup stops arrows from bubbling out of it, so listen before it does.
     // Only elements without keys of their own own these keys, so none is overtaken.
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
@@ -931,14 +1006,14 @@ export function Activity({
     token: unknown
     from: string
   } | null>(null)
-  // When the rail started to show its record. Page live mode shows each record for
+  // When the details started to show their record. Page live mode shows each record for
   // MIN_LIVE_RECORD_STAY_MS before it selects another. Turning it on asks for the newest
   // record now, so the record you had open does not wait.
   const presented = useRef<{ record: string | null; at: number } | null>(null)
   const presentedScope = useRef(liveScope)
   // The step whose wait ended, and when the record it replaces started to show.
   const [rested, setRested] = useState<{ step: string; since: number } | null>(null)
-  // How many navigations the rail had started when a step began to wait for the record
+  // How many navigations the view had started when a step began to wait for the record
   // shown since `since`, apart from live mode's own. A snapshot that makes it wait again
   // keeps it, so a navigation you started meanwhile still counts. `held` is the location
   // a step gave way at, for a navigation of yours that has not landed.
@@ -963,7 +1038,7 @@ export function Activity({
   const guarded = useCommentGuard()
   // Whether the review guarded an unsent comment when live mode last looked.
   const wasGuarded = useRef(guarded)
-  // The request the rail reviews, and the decision its approval review submits.
+  // The request the details review, and the decision that approval review submits.
   const reviewed =
     page.detail?.kind === 'invocation' || page.detail?.kind === 'run' ? page.detail.request : null
   const reviewedApproval = reviewed?.kind === 'approval' ? reviewed.name : undefined
@@ -984,11 +1059,11 @@ export function Activity({
   // newest record, in the Run its scope names. Null holds the record: an unsent
   // comment, a payload you inspect expanded, a pending navigation or decision, or a lost
   // connection. 'done' rests on the record shown. Only the newest activity follows while
-  // the rail is closed.
+  // the details are closed.
   const follow = ((): FollowStep | 'done' | 'blocked' | null => {
     if (!following || glimpse || closing !== null || guarded || inspecting || !connected)
       return null
-    // A Task shows in its header, as a record shows in the rail: live mode follows from it.
+    // A Task shows in its header, as a record shows in the details: live mode follows from it.
     const inView = open || (selected !== null && railSelected === null)
     if (page.unavailable || (!inView && liveScope !== 'latest')) return null
     if (transition.state !== 'idle' || decision.state !== 'idle') return null
@@ -1006,7 +1081,7 @@ export function Activity({
   const stalled = follow === 'blocked'
   const followKey = step?.key
   const followTo = step?.href
-  // Another record replaces the one the rail shows. An advance after your decision does not wait.
+  // Another record replaces the one the details show. An advance after your decision does not wait.
   const followReplaces =
     liveScope === 'latest' &&
     !advancing &&
@@ -1015,7 +1090,7 @@ export function Activity({
     step.record !== selected
   // A read an advance takes first carries its mark, so the advance holds through it.
   const followMark = advancing && step && !step.last ? advance : undefined
-  // A selection that opens the rail leaves focus where it is.
+  // A selection that opens the details leaves focus where it is.
   const followOpens = Boolean(step?.last) && !open
   const followRecord = step?.record ?? null
   // In the commit itself, so a pick or close that starts after this render always
@@ -1100,8 +1175,8 @@ export function Activity({
       liveScope === scope ? nav.liveHref(null) : nav.liveHref(scope, chain, selectedChain, changes),
       { preventScrollReset: true, state: tokens.next() },
     )
-  const shownRow = glimpse ? null : detailPage.selectedRow
-  // The rail offers the scope live mode follows, else the one its record can follow.
+  const shownRow = glimpse ? null : page.selectedRow
+  // The details offer the scope live mode follows, else the one their record can follow.
   const railScope: LiveScope | null =
     liveScope === 'latest' || liveScope === 'task'
       ? liveScope
@@ -1134,7 +1209,7 @@ export function Activity({
       }
     />
   )
-  // A Task heads its own waterfall: the header above it states what a rail would of the
+  // A Task heads its own waterfall: the header above it states what details would of the
   // Task, and follows it live.
   const rootTask = !glimpse && store?.rootRow?.kind === 'task' ? store.rootRow : null
   const taskDetail =
@@ -1161,19 +1236,14 @@ export function Activity({
       }
     />
   )
-  const railControls = (
-    <span className={panelStyles.railControls}>
-      {railToggle}
-      <Dialog.Close ariaLabel="Close details" inline />
-    </span>
-  )
+  const railControls = <span className={panelStyles.railControls}>{railToggle}</span>
   // The cursor row shows while focus is in the table.
   const activeRecord = tableFocused ? (activeStop?.row.name ?? null) : null
   const loadable = more ? undefined : list
   // A root's address keeps the reading position, so a reload opens the list there. It is
   // the same for every root but for the root's name.
   const rootTemplate = nav.rootHref(ROOT_PLACEHOLDER)
-  // A Task's row also selects the Task, so the rail shows it beside its waterfall.
+  // A Task's row also selects the Task, so its header shows above its waterfall.
   const taskTemplate = nav.rootHref(ROOT_PLACEHOLDER, true)
   const scope = useMemo<RootScope>(
     () => ({
@@ -1186,8 +1256,9 @@ export function Activity({
               encodeURIComponent(row.name),
             ),
       glimpse,
+      covered: drawerOpen,
     }),
-    [rootName, rootTemplate, taskTemplate, glimpse],
+    [rootName, rootTemplate, taskTemplate, glimpse, drawerOpen],
   )
   // Top-level records sit under the UTC day they started.
   const tableRows = activityDays(roots).map(({ day, key, rows: dayRows }) => {
@@ -1250,7 +1321,7 @@ export function Activity({
       record: (brought.moved !== revealed ? revealed : undefined) ?? shownKey,
     })
   const tasksPane = (
-    <div className={glimpse ? styles.list : styles.rootPane}>
+    <div className={styles.list}>
       <Table.Container
         readingKey={windowKey}
         readingPaused={live && !live.connected}
@@ -1309,11 +1380,8 @@ export function Activity({
               selected
               status={rowStatus(outside)}
               tooltip={<RecordTooltip row={outside} />}
-              tooltipAnchor={
-                outside.kind === 'task'
-                  ? ':scope > [role=cell]:nth-child(3)'
-                  : ':scope > [role=cell]:nth-child(2)'
-              }
+              tooltipAnchor={rootTooltipAnchor(outside, drawerOpen)}
+              tooltipHoverable={!drawerOpen}
               to={scope.href(outside)}
               preventScrollReset
             >
@@ -1357,9 +1425,10 @@ export function Activity({
       )}
     </div>
   )
-  const timelinePane = !glimpse && (
+  // A record Coral returns no history for has details and no waterfall.
+  const timelinePane = rootName && store && (
     <div
-      className={styles.tracePane}
+      className={drawerStyles.timeline}
       onFocus={(event) => {
         const table = tableRef.current
         // A record's link is not a Tab stop of its own. Focus that lands on one,
@@ -1393,12 +1462,11 @@ export function Activity({
           page.listUnavailable || (live ? !live.connected : false) || Boolean(trace?.restoring)
         }
         tableRef={tableRef}
-        listHref={nav.listHref}
         header={taskHeader}
       />
     </div>
   )
-  const recordDetail = <ActivityDetail key={detail.record} page={detailPage} />
+  const recordDetail = <ActivityDetail key={selected} page={page} />
   const indexOfExecution = (name: string) =>
     stops.findIndex(
       (stop) =>
@@ -1406,16 +1474,19 @@ export function Activity({
         (stop.row.kind === 'invocation' || stop.row.kind === 'output') &&
         stop.row.name === name,
     )
-  const detailContents = detailPage.unavailable ? (
-    <Typography.Body>This history is unavailable.</Typography.Body>
+  const detailContents = page.unavailable ? (
+    <div className={drawerStyles.inset}>
+      <Typography.Body>This history is unavailable.</Typography.Body>
+    </div>
   ) : runContext ? (
     // Records of one Run share their split size and accepted program.
     <ExecutionSourceSplit
       key={runContext.run.name}
       context={runContext}
-      locatable={detailPage.detail?.kind === 'run'}
-      selectedRow={detailPage.selectedRow}
-      position={orderedRecordPosition(detailPage, detailPage.selectedRow)}
+      locatable={page.detail?.kind === 'run'}
+      selectedRow={page.selectedRow}
+      position={orderedRecordPosition(page, page.selectedRow)}
+      panes={narrow ? 'stacked' : 'beside'}
       compareRecords={(from, to) => {
         const before = indexOfExecution(from)
         const after = indexOfExecution(to)
@@ -1426,109 +1497,84 @@ export function Activity({
       {recordDetail}
     </ExecutionSourceSplit>
   ) : (
-    <PanelClose value={ownHeader ? railControls : null}>{recordDetail}</PanelClose>
+    <PanelClose value={ownHeader ? railControls : null}>
+      <div className={drawerStyles.inset}>{recordDetail}</div>
+    </PanelClose>
   )
   return (
     <ActivityConnectedContext value={live?.connected ?? true}>
       <ActivityInspectContext value={inspect}>
-        <div
-          className={styles.root}
-          // A narrow screen shows one pane: the list, or the waterfall the address names.
-          data-activity-view={glimpse ? 'glimpse' : namedRoot ? 'trace' : 'list'}
-          // Beside a docked rail, the list gives its room to the waterfall.
-          data-activity-rail={open ? 'open' : 'closed'}
-        >
-          <div className={styles.main}>
-            <div className={styles.toolbar}>
-              {live && !live.connected && (
-                <Typography.BodySmall role="status">
-                  Activity is unavailable. Reconnecting…
-                </Typography.BodySmall>
-              )}
-            </div>
-            <div className={styles.list}>
-              <div className={styles.listHeading}>
-                {!page.agent && (
-                  <Typography.HeadingSmall as="h2">Your recent activity</Typography.HeadingSmall>
-                )}
-                {!glimpse && (
-                  <LiveToggle
-                    text
-                    scope="latest"
-                    on={liveScope === 'latest'}
-                    blocked={liveScope === 'latest' && stalled}
-                    onToggle={() => toggleLive('latest', [])}
-                  />
-                )}
-              </div>
-              {page.listUnavailable && <Typography.Body>This list is unavailable.</Typography.Body>}
-              {page.anchorUnavailable && (
-                <Typography.Body>
-                  This page is unavailable.{' '}
-                  <Link to={nav.href({ before: null, after: null, anchor: null })}>
-                    Open the first page.
-                  </Link>
-                </Typography.Body>
-              )}
-              {loadable && (
-                <Typography.BodySmall aria-live="polite" className={visuallyHidden}>
-                  {loadable.count === 1
-                    ? 'The list shows 1 record.'
-                    : `The list shows ${loadable.count} records.`}
-                </Typography.BodySmall>
-              )}
-              {windowKey && lostPosition === windowKey && (
-                <Typography.BodySmall role="status">
-                  Some records are no longer available.
-                </Typography.BodySmall>
-              )}
-              <div className={glimpse ? styles.list : styles.panes}>
-                {tasksPane}
-                {timelinePane}
-              </div>
-            </div>
+        <div className={styles.root}>
+          <div className={styles.toolbar}>
+            {live && !live.connected && (
+              <Typography.BodySmall role="status">
+                Activity is unavailable. Reconnecting…
+              </Typography.BodySmall>
+            )}
           </div>
-          {/* One rail for every record: another selection replaces its content in place.
-              On a wide screen it docks beside the list, which shrinks to make room. */}
-          <Dialog.Rail docked open={open} onOpenChange={(next) => !next && close()}>
-            <Dialog.Portal>
-              <Dialog.Backdrop />
-              <Dialog.Popup
-                size="xl"
-                placement="right"
-                fullWidthOnMobile
-                ref={popupRef}
-                // A keyboard pick, an expandable group pick, or live mode can keep focus
-                // where it was. Otherwise focus goes to the close control, as before the live toggle
-                // came first, so no toggle's tooltip opens and Escape closes the rail.
-                initialFocus={() => {
-                  const keep = keepFocus.current !== null && keepFocus.current === selected
-                  keepFocus.current = null
-                  if (keep) return false
-                  return (
-                    popupRef.current?.querySelector<HTMLElement>(
-                      'button[aria-label="Close details"]',
-                    ) ?? true
-                  )
-                }}
-                // Closing returns focus to the table, where the cursor shows the record.
-                finalFocus={() => tableRef.current ?? true}
-              >
-                {/* Each detail panel heads the rail with the record it names. */}
-                {ownHeader ? (
-                  <Dialog.Title visuallyHidden>
-                    {reviewingAction ? 'Review action' : 'Activity details'}
-                  </Dialog.Title>
-                ) : (
-                  <Dialog.Header>
-                    <Dialog.Title>Activity details</Dialog.Title>
-                    <Dialog.Close ariaLabel="Close details" />
-                  </Dialog.Header>
-                )}
-                {detailContents}
-              </Dialog.Popup>
-            </Dialog.Portal>
-          </Dialog.Rail>
+          <div className={styles.list}>
+            <div className={styles.listHeading}>
+              {!page.agent && (
+                <Typography.HeadingSmall as="h2">Your recent activity</Typography.HeadingSmall>
+              )}
+              {!glimpse && (
+                <LiveToggle
+                  text
+                  scope="latest"
+                  on={liveScope === 'latest'}
+                  blocked={liveScope === 'latest' && stalled}
+                  onToggle={() => toggleLive('latest', [])}
+                />
+              )}
+            </div>
+            {page.listUnavailable && <Typography.Body>This list is unavailable.</Typography.Body>}
+            {page.anchorUnavailable && (
+              <Typography.Body>
+                This page is unavailable.{' '}
+                <Link to={nav.href({ before: null, after: null, anchor: null })}>
+                  Open the first page.
+                </Link>
+              </Typography.Body>
+            )}
+            {loadable && (
+              <Typography.BodySmall aria-live="polite" className={visuallyHidden}>
+                {loadable.count === 1
+                  ? 'The list shows 1 record.'
+                  : `The list shows ${loadable.count} records.`}
+              </Typography.BodySmall>
+            )}
+            {windowKey && lostPosition === windowKey && (
+              <Typography.BodySmall role="status">
+                Some records are no longer available.
+              </Typography.BodySmall>
+            )}
+            {tasksPane}
+          </div>
+          {/* One drawer for every record: another selection replaces its content in place. */}
+          {!glimpse && (
+            <TaskDrawer
+              open={drawerOpen}
+              fullScreen={fullScreen}
+              onFullScreenChange={setFullScreen}
+              onEscape={stepBack}
+              onClose={closeDrawer}
+              onCloseDetails={close}
+              // The row of the record you just read, so the arrows go on from it.
+              finalFocus={() =>
+                (lastRoot.current &&
+                  rootsRef.current?.querySelector<HTMLElement>(
+                    `[data-record-key="${CSS.escape(lastRoot.current)}"] [data-row-link]`,
+                  )) ||
+                true
+              }
+              popupRef={drawerRef}
+              closeDetailsRef={focusCloseDetails}
+              timeline={timelinePane}
+              details={open ? detailContents : null}
+              detailsLabel={reviewingAction ? 'Review action' : 'Activity details'}
+              detailsRef={popupRef}
+            />
+          )}
         </div>
       </ActivityInspectContext>
     </ActivityConnectedContext>

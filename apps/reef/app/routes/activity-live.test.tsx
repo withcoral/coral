@@ -328,8 +328,9 @@ function open(world: ReturnType<typeof coral>, task: string) {
     if (from && from !== to && !world.ended(from)) steals.push(`${from} -> ${record}`)
     records.push(record)
   })
+  // The waterfall's table is in the drawer, outside the route's own container.
   const rowShown = (record: string) =>
-    Boolean(container.querySelector(`[role=table] [data-record-key="${CSS.escape(record)}"]`))
+    Boolean(document.querySelector(`[role=table] [data-record-key="${CSS.escape(record)}"]`))
   const watched = () => world.roots.filter((read) => read === 'watched').length
   return {
     /** Each record live mode selected after it opened, in order. */

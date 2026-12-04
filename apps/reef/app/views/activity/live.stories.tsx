@@ -416,11 +416,11 @@ type Story = StoryObj<typeof meta>
 type Play = Parameters<NonNullable<Story['play']>>[0]
 
 async function surface({ canvasElement, userEvent }: Play) {
-  const canvas = within(canvasElement)
+  const canvas = within(canvasElement.ownerDocument.body)
   const screen = within(canvasElement.ownerDocument.body)
   const table = await canvas.findByRole('table', { name: 'Activity records', hidden: true })
   // An approval review names the drawer for its decision.
-  const rail = () => screen.getByRole('dialog', { name: /^(Activity details|Review action)$/ })
+  const rail = () => screen.getByRole('region', { name: /^(Activity details|Review action)$/ })
   const toggle = () => within(rail()).getByRole('button', { name: 'Follow latest record' })
   const address = () => new URLSearchParams(canvas.getByLabelText('Address').textContent ?? '')
   const idle = async () => {
@@ -561,7 +561,7 @@ export const YourSelectionStopsIt: Story = {
     await userEvent.click(toggle())
     await following(true)
     await selects('console.info #4', 'log #4')
-    await userEvent.click(within(rail()).getByRole('button', { name: 'Close details' }))
+    await userEvent.click(within(document.body).getByRole('button', { name: 'Close details' }))
     await waitFor(() => expect(address().has('record')).toBe(false))
     await expect(address().has('live')).toBe(false)
     await expect(address().get('filter')).toBe('kept')
@@ -664,14 +664,13 @@ export const FollowsInTheSourceSplit: Story = {
       [...rail().querySelectorAll('[data-line][data-highlighted]')].map((line) =>
         Number(line.getAttribute('data-line')),
       )
-    /** The selected record's own header holds the toggle beside the close control. */
+    /** The selected record's own header holds the toggle. */
     const ownHeader = async (title: string) => {
       const selected = drawer().getByRole('region', { name: 'Selected record' })
       const headings = within(selected).getAllByRole('heading', { level: 2 })
       await expect(headings.map((heading) => heading.textContent)).toEqual([title])
       const header = headings[0]!.closest('header')!
       await expect(header).toContainElement(toggle())
-      await expect(header).toContainElement(drawer().getByRole('button', { name: 'Close details' }))
     }
     /** Live mode selects `record`, and the source shows the line Coral stored for it. */
     const shows = async (heading: string, row: string, record: string, line: number) => {
@@ -689,7 +688,7 @@ export const FollowsInTheSourceSplit: Story = {
     const separator = () =>
       drawer().getByRole('separator', { name: 'Resize detail and source panes' })
     separator().focus()
-    await userEvent.keyboard('{ArrowUp}')
+    await userEvent.keyboard('{ArrowLeft}')
     const split = separator().getAttribute('aria-valuenow')
     await expect(split).not.toBe('50')
 

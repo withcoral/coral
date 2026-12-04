@@ -67,7 +67,12 @@ export const upperWithDetails = style({
   containerName: compactTime,
   containerType: 'size',
   minHeight: UPPER_MIN_HEIGHT,
-  '@container': { [`${drawerBody} (max-width: 735px)`]: { minHeight: UPPER_MIN_HEIGHT + 96 } },
+  '@container': { [`${drawerBody} (max-width: 735px)`]: { minHeight: UPPER_MIN_HEIGHT + 48 } },
+  // A phone's width wraps the Task's facts and times too. The doubled class wins over the
+  // narrow drawer's height above.
+  '@media': {
+    '(max-width: 480px)': { selectors: { '&&': { minHeight: UPPER_MIN_HEIGHT + 104 } } },
+  },
 })
 const detailsPanel = style({
   display: 'flex',

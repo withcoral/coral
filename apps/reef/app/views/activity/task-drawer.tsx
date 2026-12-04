@@ -171,7 +171,7 @@ function DrawerContent({
         {timeline && (
           <div
             ref={upper}
-            className={classNames(styles.upper, details && styles.upperWithDetails)}
+            className={classNames(styles.upper, Boolean(details) && styles.upperWithDetails)}
             style={details ? { flexGrow: share } : undefined}
           >
             {timeline}

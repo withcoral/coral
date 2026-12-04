@@ -40,8 +40,7 @@ export const tooltipAnchor = style({
   pointerEvents: 'none',
 })
 /**
- * What the open record is and where its time went: side by side where there is room, and
- * the breakdown under the header where there is not.
+ * The open record's header and where its time went: one line where both fit.
  */
 export const summary = style({
   display: 'flex',

@@ -426,7 +426,7 @@ function approvalStatsStory(state: ApprovalStatsState): Story {
       },
     },
     play: async ({ canvasElement }) => {
-      const canvas = within(canvasElement)
+      const canvas = within(canvasElement.ownerDocument.body)
       const chart = await canvas.findByRole('group', { name: 'Time breakdown chart' })
       await waitFor(() => expect(chart).not.toHaveAttribute('aria-busy', 'true'))
       const parts = within(chart).getByRole('list', { name: 'Time by part' })
@@ -438,9 +438,11 @@ function approvalStatsStory(state: ApprovalStatsState): Story {
             : ['1.50s', '1.50s', '9.00s']
       for (const [index, label] of ['Programs', 'Provider calls', 'Outside Coral'].entries())
         await expect(within(parts).getByText(label).closest('li')).toHaveTextContent(times[index]!)
-      await expect(within(chart).getByText('12.0s')).toBeVisible()
+      // With a review open on this screen the ring makes room for the three times (#3717),
+      // so the total it holds is read without being seen.
+      await expect(within(chart).getByText('12.0s')).toBeInTheDocument()
       const review = await within(canvasElement.ownerDocument.body).findByRole('region', {
-        name: /^Review /,
+        name: `Review ${example.request.callPath}`,
       })
       await waitFor(() => expect(review).toBeVisible())
       await expect(
@@ -474,7 +476,9 @@ export const VirtualizedTimelineChecks: Story = {
   play: async ({ canvasElement }) => {
     if (!(await inTestBrowser())) return
     await resizeViewport(1512, 982)
-    const table = await within(canvasElement).findByRole('table', { name: 'Activity records' })
+    const table = await within(canvasElement.ownerDocument.body).findByRole('table', {
+      name: 'Activity records',
+    })
     const first = () => table.querySelector('[data-record-key$="/runs/support-audit-1"]')
     const last = () => table.querySelector('[data-record-key$="/runs/support-audit-24"]')
     const mounted = () => table.querySelectorAll('[data-record-key]').length
@@ -497,7 +501,7 @@ export const MinimapAndHeaderStackingChecks: Story = {
   play: async ({ canvasElement, userEvent }) => {
     if (!(await inTestBrowser())) return
     await resizeViewport(1512, 982)
-    const canvas = within(canvasElement)
+    const canvas = within(canvasElement.ownerDocument.body)
     const tasks = await canvas.findByRole('table', { name: 'Tasks and runs' })
     await userEvent.click(within(tasks).getByRole('link', { name: 'Audit support history' }))
     const table = await canvas.findByRole('table', { name: 'Activity records' })
@@ -540,7 +544,7 @@ export const MinimapPointerNavigationChecks: Story = {
   play: async ({ canvasElement, userEvent }) => {
     if (!(await inTestBrowser())) return
     await resizeViewport(1512, 982)
-    const canvas = within(canvasElement)
+    const canvas = within(canvasElement.ownerDocument.body)
     const table = await canvas.findByRole('table', { name: 'Activity records' })
     await within(table).findAllByRole('link')
     for (let step = 0; step < 3; step++)
@@ -557,17 +561,23 @@ export const MinimapPointerNavigationChecks: Story = {
     )
     await expect(table.scrollTop).toBe(top)
     await waitFor(() =>
-      expect(canvasElement.querySelector('[data-minimap-click-hint]')).toBeInTheDocument(),
+      expect(
+        canvasElement.ownerDocument.body.querySelector('[data-minimap-click-hint]'),
+      ).toBeInTheDocument(),
     )
     await waitFor(
       () =>
-        expect(canvasElement.querySelector('[data-minimap-click-hint]')).not.toBeInTheDocument(),
+        expect(
+          canvasElement.ownerDocument.body.querySelector('[data-minimap-click-hint]'),
+        ).not.toBeInTheDocument(),
       { timeout: 3000 },
     )
     await click(minimap)
     await waitFor(() => expect(table.scrollTop).toBeGreaterThan(top))
     await waitFor(() =>
-      expect(canvasElement.querySelector('[data-minimap-click-hint]')).not.toBeInTheDocument(),
+      expect(
+        canvasElement.ownerDocument.body.querySelector('[data-minimap-click-hint]'),
+      ).not.toBeInTheDocument(),
     )
   },
 }
@@ -580,7 +590,7 @@ export const OneLineTableChecks: Story = {
   play: async ({ canvasElement, userEvent }) => {
     if (!(await inTestBrowser())) return
     await resizeViewport(1440, 900)
-    const canvas = within(canvasElement)
+    const canvas = within(canvasElement.ownerDocument.body)
     const tasks = await canvas.findByRole('table', { name: 'Tasks and runs' })
     const table = await canvas.findByRole('table', { name: 'Activity records' })
     await userEvent.click(
@@ -627,7 +637,7 @@ export const InteractiveChecks: Story = {
   play: async ({ canvasElement, userEvent }) => {
     if (!(await inTestBrowser())) return
     await resizeViewport(1440, 900)
-    const canvas = within(canvasElement)
+    const canvas = within(canvasElement.ownerDocument.body)
     await expect(await canvas.findByRole('link', { name: 'Tools' })).toBeVisible()
     await expect(canvas.getByRole('link', { name: 'Activity' })).toHaveAttribute(
       'href',
@@ -649,8 +659,8 @@ export const InteractiveChecks: Story = {
     await expect(await canvas.findByText('Inspect support batch 1')).toBeVisible()
     await waitFor(() => expect(fake.calls.some((query) => query.get('load') === 'page')).toBe(true))
     await userEvent.click(canvas.getByText('Inspect support batch 1'))
-    const runRow = canvasElement
-      .querySelector('[data-record-link][href*="invoices-1"]')!
+    const runRow = canvasElement.ownerDocument.body
+      .querySelector('[data-record-link][href*=\"invoices-1\"]')!
       .closest('[role="row"]')!
     await waitFor(() => expect(runRow).toHaveAttribute('aria-selected', 'true'))
     const timeline = canvas.getByRole('table', { name: 'Activity records' })
@@ -718,7 +728,7 @@ export const InteractiveChecks: Story = {
 /** Opens the audit task, which holds far more records than the table draws at once. */
 async function openAudit(canvasElement: HTMLElement) {
   await resizeViewport(1512, 982)
-  const canvas = within(canvasElement)
+  const canvas = within(canvasElement.ownerDocument.body)
   const tasks = await canvas.findByRole('table', { name: 'Tasks and runs' })
   await click(within(tasks).getByRole('link', { name: 'Audit support history' }))
   const table = await canvas.findByRole('table', { name: 'Activity records' })
@@ -738,11 +748,14 @@ async function openAudit(canvasElement: HTMLElement) {
       )
     })
   const ticks = (kind = '') =>
-    canvasElement.querySelectorAll(`[data-timeline-match${kind && `="${kind}"`}]`)
+    canvasElement.ownerDocument.body.querySelectorAll(
+      `[data-timeline-match${kind && `="${kind}"`}]`,
+    )
   const field = canvas.getByRole('searchbox', { name: 'Find in task' })
   const button = (name: string) => canvas.getByRole('button', { name })
-  const dialog = () => within(canvasElement.ownerDocument.body).queryByRole('dialog')
-  return { canvas, tasks, table, row, current, ticks, field, button, dialog }
+  const details = () =>
+    within(canvasElement.ownerDocument.body).queryByRole('region', { name: 'Activity details' })
+  return { canvas, tasks, table, row, current, ticks, field, button, details }
 }
 
 /** The request: search in a task marks its matches and gives a way to step through them. */
@@ -750,7 +763,7 @@ export const FindInTaskChecks: Story = {
   ...Representative,
   play: async ({ canvasElement, userEvent }) => {
     if (!(await inTestBrowser())) return
-    const { canvas, tasks, table, row, current, ticks, field, button, dialog } =
+    const { canvas, tasks, table, row, current, ticks, field, button, details } =
       await openAudit(canvasElement)
 
     await userEvent.type(field, 'COMMENTS')
@@ -760,7 +773,7 @@ export const FindInTaskChecks: Story = {
     await expect(first.querySelector('mark')).toHaveTextContent('Comments')
     // Marking hides no row, and typing opens nothing.
     await expect(row('invocations/support-audit-1-listIssues')).not.toHaveAttribute('data-found')
-    await expect(dialog()).not.toBeInTheDocument()
+    await expect(details()).not.toBeInTheDocument()
     await expect(ticks()).toHaveLength(24)
     await expect(ticks('current')).toHaveLength(1)
 
@@ -849,7 +862,7 @@ export const FindWithDetailsChecks: Story = {
   ...Representative,
   play: async ({ canvasElement, userEvent }) => {
     if (!(await inTestBrowser())) return
-    const { canvas, table, row, current, field, dialog } = await openAudit(canvasElement)
+    const { canvas, table, row, current, field, details } = await openAudit(canvasElement)
     await userEvent.type(field, 'comments')
     await current('support-audit-1-listComments')
     const link = (batch: number) =>
@@ -858,13 +871,13 @@ export const FindWithDetailsChecks: Story = {
       waitFor(() => expect(row(`invocations/${id}`)).toHaveAttribute('aria-selected', 'true'))
     await userEvent.click(link(1))
     await shown('support-audit-1-listComments')
-    await waitFor(() => expect(dialog()).toBeVisible())
-    // Step once the panel has slid in beside the table: until then the table is still
-    // taking its new size.
+    await waitFor(() => expect(details()).toBeVisible())
+    // Step once the details have taken their place under the table: until then the table
+    // is still taking its new size.
     await waitFor(() => {
-      const panel = dialog()!.getBoundingClientRect()
+      const panel = details()!.getBoundingClientRect()
       expect(panel.right).toBeLessThanOrEqual(window.innerWidth)
-      expect(table.getBoundingClientRect().right).toBeLessThanOrEqual(panel.left)
+      expect(table.getBoundingClientRect().bottom).toBeLessThanOrEqual(panel.top)
     })
 
     await userEvent.click(field)
@@ -880,6 +893,6 @@ export const FindWithDetailsChecks: Story = {
       'aria-selected',
       'true',
     )
-    await expect(dialog()).toBeVisible()
+    await expect(details()).toBeVisible()
   },
 }

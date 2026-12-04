@@ -285,14 +285,16 @@ export class ReadingPosition extends Component<ReadingPositionProps> {
    * A port that changes size, as when a panel opens beside it, never cuts the revealed
    * record while it is on screen. A record the reader scrolled away from stays away.
    */
-  private keepRevealed() {
+  private keepRevealed(previousHeight: number) {
     const port = this.props.element.current
     const { key, paused, reveal } = this.props.options
     if (!port || !key || paused || !reveal || this.revealed !== reveal) return
     const row = this.rows().find((item) => item.dataset.recordKey === reveal)
     if (!row) return
     const box = this.anchorBox(row)
-    const bottom = port.getBoundingClientRect().top + port.clientHeight
+    // A port that shrank may have just left the record below it, so judge by the height
+    // it had too.
+    const bottom = port.getBoundingClientRect().top + Math.max(port.clientHeight, previousHeight)
     if (box.bottom <= this.headingBottom() || box.top >= bottom) return
     this.bringIntoView(row)
     this.capture()
@@ -439,8 +441,10 @@ export class ReadingPosition extends Component<ReadingPositionProps> {
     // Rows report here too, and each update observes them anew, which reports them again.
     // Only a port that changed size brings the revealed record back into view.
     const size = `${port.clientWidth}x${port.clientHeight}`
-    if (this.portSize !== undefined && this.portSize !== size) this.keepRevealed()
+    const previous = this.portSize
     this.portSize = size
+    if (previous !== undefined && previous !== size)
+      this.keepRevealed(Number(previous.split('x')[1]))
     this.schedule()
   }
   componentDidMount() {

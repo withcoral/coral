@@ -1055,8 +1055,9 @@ describe('hierarchical activity through the private server interface', () => {
       expect(page.branches[run].rows).toHaveLength(1)
       const markup = renderActivity(location.pathname + location.search, page)
       expect(markup).not.toContain('Outside this workspace or page:')
-      // The list marks the open Task, and the waterfall marks the Run that holds the Event.
-      expect(markup.match(/role="row"[^>]*aria-selected="true"/g)).toHaveLength(2)
+      // The server renders the list, which marks the open Task. The drawer over it renders
+      // in the browser.
+      expect(markup.match(/role="row"[^>]*aria-selected="true"/g)).toHaveLength(1)
     },
   )
   it('keeps a terminal Event anchor after closing detail and paging away', async () => {

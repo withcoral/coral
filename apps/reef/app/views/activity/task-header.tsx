@@ -13,7 +13,7 @@ type TaskRow = Extract<ActivityRow, { kind: 'task' }>
 /**
  * A Task above its waterfall, with what its own details said: its state, the context its
  * results used, how long it took and when, and the feedback its agent gave. Its waterfall
- * below holds the records under it, so no rail shows the Task itself.
+ * below holds the records under it, so no details panel shows the Task itself.
  */
 export function TaskHeader({
   task,
