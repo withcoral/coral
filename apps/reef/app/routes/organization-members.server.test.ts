@@ -1,10 +1,7 @@
 import { Code, ConnectError } from '@connectrpc/connect'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { authRouteTestArgs } from '@/auth/server-context.test-helper'
-import {
-  OrganizationMembershipState,
-  OrganizationRole,
-} from '@/generated/coral/management/v1/organization_membership_pb'
+import { OrganizationRole } from '@/generated/coral/management/v1/organization_membership_pb'
 import { WorkspaceState } from '@/generated/coral/management/v1/workspace_pb'
 import { fakeManagementTransport } from '@/lib/management.test-support'
 import { action, loader } from './organization-members'
@@ -19,7 +16,7 @@ const member = (
   id: string,
   enabled = true,
   role = OrganizationRole.MEMBER,
-  flags: { manuallyDisabled?: boolean; upstreamDisabled?: boolean } = {},
+  flags: { upstreamDisabled?: boolean } = {},
 ) => ({
   name: `organizationMemberships/${id}`,
   etag: id,
@@ -30,7 +27,6 @@ const member = (
 })
 let removed: { name: string; etag: string; transferTo: string }[]
 let roleUpdates: { name: string; etag: string; role: OrganizationRole }[]
-let stateUpdates: { name: string; etag: string; state: OrganizationMembershipState }[]
 let refuse: string | null
 let refuseCode: Code
 let currentLookupFailure: boolean
@@ -38,7 +34,6 @@ let currentLookupFailure: boolean
 beforeEach(() => {
   removed = []
   roleUpdates = []
-  stateUpdates = []
   refuse = null
   refuseCode = Code.FailedPrecondition
   currentLookupFailure = false
@@ -48,11 +43,9 @@ beforeEach(() => {
         memberships: [
           member('ada', true, OrganizationRole.OWNER),
           member('ben'),
-          // Unset optional flags fall back to `!enabled` and `false` (ADR 0046).
+          // Unset optional `upstreamDisabled` falls back to `false` (ADR 0046).
           member('cy', false),
-          // Upstream-suspended without manual disablement stays distinct.
           member('dee', false, OrganizationRole.MEMBER, {
-            manuallyDisabled: false,
             upstreamDisabled: true,
           }),
         ],
@@ -66,16 +59,6 @@ beforeEach(() => {
         roleUpdates.push({ name, etag, role })
         const id = name.slice('organizationMemberships/'.length)
         return member(id, true, role)
-      },
-      setOrganizationMembershipEnabled: ({ name, etag, state }) => {
-        if (refuse) throw new ConnectError(refuse, refuseCode)
-        stateUpdates.push({ name, etag, state })
-        const id = name.slice('organizationMemberships/'.length)
-        const manuallyDisabled = state === OrganizationMembershipState.DISABLED
-        return member(id, !manuallyDisabled, OrganizationRole.MEMBER, {
-          manuallyDisabled,
-          upstreamDisabled: false,
-        })
       },
       deleteOrganizationMembership: ({ name, etag, transferTo }) => {
         if (refuse) throw new ConnectError(refuse, refuseCode)
@@ -121,16 +104,15 @@ const remove = (fields: Record<string, string>, person = 'ben') =>
   submit('removeOrganizationMember', fields, person)
 
 // Catches: the removal dialog missing its transfer step for a sole owner,
-// offering a disabled member as the new owner, or conflating upstream
-// suspension with manual disablement.
-it('projects roles, manual vs upstream disablement, and sole-owner workspaces', async () => {
+// offering a disabled member as the new owner, or losing upstream suspension state.
+it('projects roles, upstream disablement, and sole-owner workspaces', async () => {
   const result = await loader(authRouteTestArgs(new Request(url), {}))
+  for (const m of result.data.memberships) expect(m).not.toHaveProperty('manuallyDisabled')
   expect(
     result.data.memberships.map((m) => ({
       name: m.name,
       role: m.role,
       enabled: m.enabled,
-      manuallyDisabled: m.manuallyDisabled,
       upstreamDisabled: m.upstreamDisabled,
       soleOwnerOf: m.soleOwnerOf,
     })),
@@ -139,7 +121,6 @@ it('projects roles, manual vs upstream disablement, and sole-owner workspaces', 
       name: 'organizationMemberships/ada',
       role: 'Owner',
       enabled: true,
-      manuallyDisabled: false,
       upstreamDisabled: false,
       soleOwnerOf: [],
     },
@@ -147,7 +128,6 @@ it('projects roles, manual vs upstream disablement, and sole-owner workspaces', 
       name: 'organizationMemberships/ben',
       role: 'Member',
       enabled: true,
-      manuallyDisabled: false,
       upstreamDisabled: false,
       soleOwnerOf: ['Research'],
     },
@@ -155,7 +135,6 @@ it('projects roles, manual vs upstream disablement, and sole-owner workspaces', 
       name: 'organizationMemberships/cy',
       role: 'Member',
       enabled: false,
-      manuallyDisabled: true,
       upstreamDisabled: false,
       soleOwnerOf: [],
     },
@@ -163,7 +142,6 @@ it('projects roles, manual vs upstream disablement, and sole-owner workspaces', 
       name: 'organizationMemberships/dee',
       role: 'Member',
       enabled: false,
-      manuallyDisabled: false,
       upstreamDisabled: true,
       soleOwnerOf: [],
     },
@@ -257,88 +235,44 @@ it('updates another member role in place and redirects when you demote yourself'
   expect(roleUpdates).toHaveLength(beforeCount)
 })
 
-// Catches: disabling or enabling a member sending the wrong state enum.
-it('disables and enables a member', async () => {
-  const disabled = await submit('setOrganizationMemberEnabled', { state: 'disabled' }, 'ben')
-  expect(disabled).toMatchObject({
-    data: { error: null, message: 'Member disabled.' },
-  })
-
-  const enabled = await submit('setOrganizationMemberEnabled', { state: 'enabled' }, 'cy')
-  expect(enabled).toMatchObject({
-    data: { error: null, message: 'Member enabled.' },
-  })
-
-  expect(stateUpdates).toEqual([
-    {
-      name: 'organizationMemberships/ben',
-      etag: 'ben',
-      state: OrganizationMembershipState.DISABLED,
-    },
-    {
-      name: 'organizationMemberships/cy',
-      etag: 'cy',
-      state: OrganizationMembershipState.ENABLED,
-    },
-  ])
-})
-
 // Catches: last-owner, conflict, or rolling-upgrade `UNIMPLEMENTED` refusals
-// losing their guidance on role and state forms.
+// losing their guidance on role forms.
 it.each([
   [
-    'setOrganizationMemberRole',
+    'LAST_ORGANIZATION_OWNER',
     { role: 'member' },
-    'LAST_ORGANIZATION_OWNER',
     Code.FailedPrecondition,
     409,
     'This organization must keep one enabled owner. Assign another owner first.',
   ],
   [
-    'setOrganizationMemberEnabled',
-    { state: 'disabled' },
-    'LAST_ORGANIZATION_OWNER',
-    Code.FailedPrecondition,
-    409,
-    'This organization must keep one enabled owner. Assign another owner first.',
-  ],
-  [
-    'setOrganizationMemberEnabled',
-    { state: 'disabled' },
     'ETAG_MISMATCH',
+    { role: 'owner' },
     Code.Aborted,
     409,
-    "Coral could not change this person's access. This item changed. Reload the page. Review the changes before you try again.",
+    "Coral could not change this person's role. This item changed. Reload the page. Review the changes before you try again.",
   ],
   [
-    'setOrganizationMemberRole',
+    'UNIMPLEMENTED',
     { role: 'owner' },
-    'UNIMPLEMENTED',
     Code.Unimplemented,
     501,
     'Wait for the Coral upgrade to finish. Then try again.',
   ],
-  [
-    'setOrganizationMemberEnabled',
-    { state: 'disabled' },
-    'UNIMPLEMENTED',
-    Code.Unimplemented,
-    501,
-    'Wait for the Coral upgrade to finish. Then try again.',
-  ],
-] as const)('surfaces %s refusal %s', async (intent, fields, reason, code, status, error) => {
+] as const)('surfaces role refusal %s', async (reason, fields, code, status, error) => {
   refuse = reason
   refuseCode = code
-  const result = await submit(intent, fields, 'ada')
+  const result = await submit('setOrganizationMemberRole', fields, 'ada')
   expect(result).toMatchObject({ init: { status }, data: { error } })
 })
 
-// Catches: forged targets or unknown role/state strings reaching Coral.
+// Catches: forged targets, unknown role strings, or retired manual enablement
+// intents reaching Coral.
 it.each([
   ['setOrganizationMemberRole', { name: 'workspaces/x/memberships/ben', role: 'owner' }],
   ['setOrganizationMemberRole', { role: 'admin' }],
-  ['setOrganizationMemberEnabled', { name: 'users/ben', state: 'disabled' }],
-  ['setOrganizationMemberEnabled', { state: 'paused' }],
+  ['setOrganizationMemberEnabled', { state: 'disabled' }],
+  ['setOrganizationMemberEnabled', { state: 'enabled' }],
   ['removeOrganizationMember', { name: 'users/ben' }],
 ])('rejects malformed %s submission %j with 400', async (intent, fields) => {
   const thrown = await submit(intent, fields).then(
@@ -347,6 +281,5 @@ it.each([
   )
   expect((thrown as Response).status).toBe(400)
   expect(roleUpdates).toEqual([])
-  expect(stateUpdates).toEqual([])
   expect(removed).toEqual([])
 })
