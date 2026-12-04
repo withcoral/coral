@@ -47,6 +47,7 @@
 mod audience;
 mod authentication;
 pub mod authorization_codes;
+pub mod credential_links;
 pub mod oauth_clients;
 pub use audience::PrivateAudience;
 mod repository;

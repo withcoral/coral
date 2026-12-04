@@ -246,3 +246,30 @@ pub(super) async fn write_owner_email(
     .await?;
     Ok(())
 }
+
+/// Writes the User's name, keeping any stored email, verification state, and
+/// `observed_at`. Inserts with `observed_at = 0` when no profile row exists yet.
+pub(super) async fn write_name(
+    tx: &mut Transaction<'_>,
+    user: &UserId,
+    name: &str,
+) -> Result<(), Error> {
+    tx.execute(
+        Query::insert()
+            .into_table(UserProfiles::Table)
+            .columns([
+                UserProfiles::UserId,
+                UserProfiles::Name,
+                UserProfiles::ObservedAt,
+            ])
+            .values_panic([user.as_str().into(), name.into(), UnixNanos::new(0).into()])
+            .on_conflict(
+                OnConflict::column(UserProfiles::UserId)
+                    .update_columns([UserProfiles::Name])
+                    .to_owned(),
+            )
+            .to_owned(),
+    )
+    .await?;
+    Ok(())
+}

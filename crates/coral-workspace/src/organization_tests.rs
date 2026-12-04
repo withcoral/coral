@@ -972,3 +972,169 @@ async fn unjoined_invitation_removal_succeeds_without_an_enabled_owner_and_prote
         .unwrap();
     assert_eq!(sole_owners.len(), 1);
 }
+
+#[tokio::test]
+async fn hold_owner_target_enforces_authority_without_writing() {
+    let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
+    let db = fixture.database();
+    let org = OrganizationModule::new(db.clone());
+    let workspaces = crate::WorkspaceModule::new(db.clone());
+    let (owner, member, disabled_owner, removed) = (
+        context("owner", OrganizationRole::Owner),
+        context("member", OrganizationRole::Member),
+        context("disabled-owner", OrganizationRole::Owner),
+        context("removed", OrganizationRole::Member),
+    );
+    for ctx in [&owner, &member, &disabled_owner, &removed] {
+        org.provision_login(ctx).await.unwrap();
+    }
+    org.set_enabled(
+        &owner,
+        disabled_owner.actor().user_id(),
+        &IfMatch::any(),
+        false,
+    )
+    .await
+    .unwrap();
+    crate::tests::remove_access(
+        &workspaces,
+        &owner,
+        crate::AccessRemovalTarget::OrganizationMember {
+            user: removed.actor().user_id(),
+            if_match: &IfMatch::any(),
+            transfer_to: None,
+        },
+    )
+    .await
+    .unwrap();
+    let stranger = UserId::parse("stranger").unwrap();
+    let stranger_actor = AuthenticatedUser::without_organization_membership(stranger.clone());
+
+    for target in [
+        member.actor().user_id(),
+        disabled_owner.actor().user_id(),
+        owner.actor().user_id(),
+    ] {
+        let mut tx = db.begin().await.unwrap();
+        OrganizationModule::hold_owner_target_in_transaction(&mut tx, owner.actor(), target)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+    let before = org.list_memberships(owner.actor()).await.unwrap();
+    for (label, actor, target, denial) in [
+        (
+            "non-owner",
+            member.actor(),
+            &stranger,
+            Some(crate::Denial::OrganizationOwnerRequired),
+        ),
+        (
+            "disabled owner",
+            disabled_owner.actor(),
+            member.actor().user_id(),
+            Some(crate::Denial::OrganizationOwnerRequired),
+        ),
+        (
+            "unknown actor",
+            &stranger_actor,
+            member.actor().user_id(),
+            Some(crate::Denial::NoOrganizationMembership),
+        ),
+        ("unknown target", owner.actor(), &stranger, None),
+        (
+            "removed target",
+            owner.actor(),
+            removed.actor().user_id(),
+            None,
+        ),
+    ] {
+        let mut tx = db.begin().await.unwrap();
+        let err = OrganizationModule::hold_owner_target_in_transaction(&mut tx, actor, target)
+            .await
+            .unwrap_err();
+        tx.commit().await.unwrap();
+        match denial {
+            Some(want) => assert!(
+                matches!(err, crate::Error::PermissionDenied(got) if got == want),
+                "{label}: {err:?}"
+            ),
+            None => assert!(
+                matches!(err, crate::Error::OrganizationMembershipNotFound),
+                "{label}: {err:?}"
+            ),
+        }
+    }
+    assert_eq!(org.list_memberships(owner.actor()).await.unwrap(), before);
+}
+
+#[tokio::test]
+async fn set_profile_name_preserves_verified_email_and_observation_time() {
+    let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
+    let db = fixture.database();
+    let org = OrganizationModule::new(db.clone());
+    let member = context("member", OrganizationRole::Member);
+    org.provision_login(&member).await.unwrap();
+
+    for bad in ["", "   ", "Ada\nLovelace", "Ada\0", &"a".repeat(257)] {
+        assert!(
+            matches!(
+                crate::ProfileName::parse(bad),
+                Err(crate::Error::InvalidInput(_))
+            ),
+            "{bad:?}"
+        );
+    }
+    let name = crate::ProfileName::parse("  Ada Lovelace  ").unwrap();
+    let mut tx = db.begin().await.unwrap();
+    OrganizationModule::hold_profile_updates_in_transaction(&mut tx)
+        .await
+        .unwrap();
+    OrganizationModule::refresh_profile_in_transaction(
+        &mut tx,
+        member.actor().user_id(),
+        crate::VerifiedUserProfile::new(
+            Some("Old Name"),
+            Some("ada@example.test"),
+            Some(true),
+            None,
+        ),
+        UnixNanos::new(50),
+    )
+    .await
+    .unwrap();
+    OrganizationModule::set_profile_name_in_transaction(&mut tx, member.actor().user_id(), &name)
+        .await
+        .unwrap();
+    // Stale login (observed_at = 40 < 50) must still be ignored, proving observed_at stayed 50.
+    OrganizationModule::refresh_profile_in_transaction(
+        &mut tx,
+        member.actor().user_id(),
+        crate::VerifiedUserProfile::new(
+            Some("Stale"),
+            Some("stale@example.test"),
+            Some(false),
+            None,
+        ),
+        UnixNanos::new(40),
+    )
+    .await
+    .unwrap();
+    let email_rows =
+        OrganizationModule::current_members_by_email_in_transaction(&mut tx, "ada@example.test")
+            .await
+            .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(
+        email_rows,
+        vec![(member.actor().user_id().clone(), Some(true))]
+    );
+    let (_, profile) = org
+        .inspect_current_membership(member.actor())
+        .await
+        .unwrap();
+    assert_eq!(
+        (profile.name.as_deref(), profile.email.as_deref()),
+        (Some("Ada Lovelace"), Some("ada@example.test"))
+    );
+}
