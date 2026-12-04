@@ -1,3 +1,4 @@
+import * as animations from '@/wax/animations/animations.css'
 import * as Button from '@/wax/components/button'
 import { TextInput } from '@/wax/components/inputs/text/text-input'
 import { Typography } from '@/wax/components/typography'
@@ -13,6 +14,7 @@ export function FindControls({
   query,
   onQueryChange,
   status,
+  pending = false,
   count,
   onStep,
 }: {
@@ -24,6 +26,11 @@ export function FindControls({
   onQueryChange: (next: string) => void
   /** What Find says it found, such as "1 of 3". */
   status: string
+  /**
+   * What Find found can still change: the status pulses. Motion is all that shows it
+   * here, so the page also says in words what it waits for.
+   */
+  pending?: boolean
   /** How many matches there are to step through. */
   count: number
   onStep: (by: 1 | -1) => void
@@ -48,7 +55,11 @@ export function FindControls({
           }}
         />
       </div>
-      <Typography.BodySmall variant="tertiary" role="status">
+      <Typography.BodySmall
+        variant="tertiary"
+        role="status"
+        className={pending ? animations.pulseAnimation : undefined}
+      >
         {status}
       </Typography.BodySmall>
       <Button.IconButton

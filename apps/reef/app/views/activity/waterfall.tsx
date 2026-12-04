@@ -1029,7 +1029,8 @@ export function Waterfall({
               // Typing leaves open details on their record.
               goToMatch(matchFrom(timing.rows, found, cursor), false)
             }}
-            status={query.text ? findStatus(matches.length, currentAt, progress.complete) : ''}
+            status={query.text ? findStatus(matches.length, currentAt) : ''}
+            pending={loadingShown}
             count={matches.length}
             onStep={(by) => goToMatch(stepMatch(timing.rows, matches, cursor, by), true)}
           />

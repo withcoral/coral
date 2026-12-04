@@ -98,12 +98,10 @@ export function stepMatch(
   return next ?? (by > 0 ? matches[0] : matches.at(-1))
 }
 
-/** What Find says of its matches. While records load, the count can still grow. */
-export function findStatus(count: number, current: number, complete: boolean) {
-  if (!count) return complete ? 'No matches' : 'No matches yet'
-  const found =
-    current < 0
-      ? `${count.toLocaleString('en-US')} ${count === 1 ? 'match' : 'matches'}`
-      : `${(current + 1).toLocaleString('en-US')} of ${count.toLocaleString('en-US')}`
-  return complete ? found : `${found} so far`
+/** What Find says of its matches. */
+export function findStatus(count: number, current: number) {
+  if (!count) return 'No matches'
+  return current < 0
+    ? `${count.toLocaleString('en-US')} ${count === 1 ? 'match' : 'matches'}`
+    : `${(current + 1).toLocaleString('en-US')} of ${count.toLocaleString('en-US')}`
 }

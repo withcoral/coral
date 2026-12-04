@@ -106,12 +106,10 @@ describe('the matches of a task', () => {
 })
 
 it.each([
-  [0, -1, true, 'No matches'],
-  [0, -1, false, 'No matches yet'],
-  [24, 2, true, '3 of 24'],
-  [24, 2, false, '3 of 24 so far'],
-  [1, -1, true, '1 match'],
-  [1_204, -1, false, '1,204 matches so far'],
-])('says of %i matches at %i, complete %s: %s', (count, current, complete, status) => {
-  expect(findStatus(count, current, complete)).toBe(status)
+  [0, -1, 'No matches'],
+  [24, 2, '3 of 24'],
+  [1, -1, '1 match'],
+  [1_204, -1, '1,204 matches'],
+])('says of %i matches at %i: %s', (count, current, status) => {
+  expect(findStatus(count, current)).toBe(status)
 })

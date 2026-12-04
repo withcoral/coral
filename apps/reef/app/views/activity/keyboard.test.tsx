@@ -531,7 +531,7 @@ it('a step in Find onto the open record keeps its unsent comment', async () => {
   const comment = within(rail()!).getByRole('textbox', { name: 'Comment (optional)' })
   await user.type(comment, 'Check it')
   await user.type(screen.getByRole('searchbox', { name: 'Find in task' }), 'reminder')
-  expect(screen.getByText('1 of 1 so far')).toBeInTheDocument()
+  expect(screen.getByText('1 of 1')).toBeInTheDocument()
   await user.click(screen.getByRole('button', { name: 'Next match' }))
   expect(screen.queryByRole('dialog', { name: 'Discard your comment?' })).toBeNull()
   expect(record()).toBe(reminder.name)
@@ -548,7 +548,7 @@ it('a step in Find back before the last step renders returns to the record shown
       new URLSearchParams(location.search).get('record') === reminder.name ? stepRender : undefined,
   })
   await user.type(screen.getByRole('searchbox', { name: 'Find in task' }), 'in')
-  expect(screen.getByText('1 of 2 so far')).toBeInTheDocument()
+  expect(screen.getByText('1 of 2')).toBeInTheDocument()
   await user.click(screen.getByRole('button', { name: 'Next match' }))
   await waitFor(() => expect(record()).toBe(reminder.name))
   await user.click(screen.getByRole('button', { name: 'Previous match' }))
