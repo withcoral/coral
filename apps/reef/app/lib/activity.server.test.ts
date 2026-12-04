@@ -4,7 +4,7 @@ import { createElement } from 'react'
 import { renderToString } from 'react-dom/server'
 import { createMemoryRouter, RouterProvider } from 'react-router'
 import { Activity } from '@/views/activity/activity'
-import { activityNavigation } from '@/views/activity/navigation'
+import { activityNavigation, liveTarget } from '@/views/activity/navigation'
 import { stored } from '@/views/activity/discovery/fixtures'
 import type { ActivityPage, LiveLatest, RunDetail } from '@/views/activity/types'
 import {
@@ -745,6 +745,59 @@ function windowsRead(calls: { method: string; input: unknown }[]) {
     return [[level?.case === 'parent' ? level.value : 'run', anchor]]
   })
 }
+
+/** The filter each read of the list carried. */
+const filtersRead = (calls: { method: string; input: unknown }[]) =>
+  calls
+    .filter((call) => call.method === 'roots')
+    .map((call) => (call.input as { query?: string }).query)
+
+// Intent: the filter covers every task Coral keeps, through the server (issue #2760).
+describe('the task filter', () => {
+  // Catches: text too short for Coral failing the page, or a filter that stays in Reef.
+  it.each<[typed: string, read: string]>([
+    ['  invoices ', 'invoices'],
+    ['in', ''],
+    ['', ''],
+  ])('asks Coral to filter the list by the address text %j', async (typed, read) => {
+    const { api, calls } = coral(list(), taskDetail())
+    const page = await loadActivity(request({ tree: '1', q: typed }), api, { scope })
+    expect(filtersRead(calls)).toEqual([read])
+    expect(page.query).toBe(read || undefined)
+  })
+  it('refuses text longer than Coral reads', async () => {
+    const { api, calls } = coral(list())
+    await expect(
+      loadActivity(request({ tree: '1', q: 'a'.repeat(1025) }), api, { scope }),
+    ).rejects.toMatchObject({ status: 400 })
+    expect(filtersRead(calls)).toEqual([])
+  })
+  it('keeps what Coral says matched on each Task', async () => {
+    const reads = list()
+    reads.activity!.browseActivityRoots = () => ({
+      roots: [
+        {
+          record: {
+            case: 'task' as const,
+            value: {
+              ...goal,
+              intentMatches: false,
+              matchingRun: run,
+              matchingRunIntent: 'Export invoices',
+              matchingRunCount: 3,
+            },
+          },
+        },
+      ],
+    })
+    const { api } = coral(reads, taskDetail())
+    const page = await loadActivity(request({ tree: '1', q: 'invoices' }), api, { scope })
+    expect(page.rows[0]).toMatchObject({
+      intentMatches: false,
+      matchingRun: { name: run, intent: 'Export invoices', count: 3 },
+    })
+  })
+})
 
 describe('tool calls inside tool calls', () => {
   // Catches: a trace that asks for a tool call's calls in a way the loader does not answer,
@@ -2468,6 +2521,10 @@ type LiveRoot =
       old?: boolean
       /** The list does not hold it. */
       unlisted?: boolean
+      /** A filtered read leaves it out. */
+      filteredOut?: boolean
+      /** Its own intent. */
+      intent?: string
     }
   | {
       kind: 'run'
@@ -2482,7 +2539,12 @@ const asks = (item: TaskRun) => !item.ended && (item.waits ?? []).some(waiting)
  * Coral holding `roots`, newest first. Your pending requests list each once, under the
  * first Run that waits on it, or under `listedUnder[request]` when given.
  */
-function liveWorld(roots: LiveRoot[], listedUnder: Record<string, string> = {}) {
+function liveWorld(
+  roots: LiveRoot[],
+  listedUnder: Record<string, string> = {},
+  /** A Coral one release older ignores a filter, and says on no Task what matched. */
+  { older = false } = {},
+) {
   const tasks = roots.flatMap((root) => (root.kind === 'task' ? [root] : []))
   const all = roots.flatMap((root) =>
     root.kind === 'task'
@@ -2525,6 +2587,7 @@ function liveWorld(roots: LiveRoot[], listedUnder: Record<string, string> = {}) 
     startedAtUnixNanos: startOf(root),
     contextImpactBytes: 1n,
     contextImpactPartial: root.partial ?? false,
+    ...(root.intent && { intent: root.intent }),
   })
   return {
     ...reads,
@@ -2548,10 +2611,12 @@ function liveWorld(roots: LiveRoot[], listedUnder: Record<string, string> = {}) 
         after?: string
         pageSize?: number
         retained?: { names: string[] }
+        query?: string
       }) => {
+        const filtering = !older && Boolean(input.query)
         const listed = roots.flatMap(
           (root): { name: string; record: { case: 'task' | 'run'; value: object } }[] =>
-            root.unlisted
+            root.unlisted || (filtering && (root.kind === 'run' || root.filteredOut))
               ? []
               : root.kind === 'run'
                 ? [
@@ -2560,7 +2625,15 @@ function liveWorld(roots: LiveRoot[], listedUnder: Record<string, string> = {}) 
                       record: { case: 'run', value: runView({ item: root.run, task: '' }) },
                     },
                   ]
-                : [{ name: taskName(root.id), record: { case: 'task', value: taskValue(root) } }],
+                : [
+                    {
+                      name: taskName(root.id),
+                      record: {
+                        case: 'task',
+                        value: { ...taskValue(root), ...(filtering && { intentMatches: true }) },
+                      },
+                    },
+                  ],
         )
         // As Coral does, a read of the records you watch says whether newer ones exist.
         if (input.retained) {
@@ -2766,6 +2839,76 @@ describe("Page live's projection past the list", () => {
     const page = await loadActivity(onLatest(window), api, { scope })
     expect(page.branches[o]?.rows.some((row) => row.name === runOf('a'))).toBe(false)
     expect(liveNames(page.liveLatest)).toEqual({ running: { [o]: runOf('a') }, complete: true })
+  })
+  // Intent: Live follows only the tasks that the filter lists (issue #2760).
+  it.each<{ name: string; older: boolean }>([
+    { name: 'Coral filters the list', older: false },
+    { name: 'a Coral one release older ignores the filter', older: true },
+  ])('chooses among the Tasks the filter lists when $name', async ({ older }) => {
+    const roots: LiveRoot[] = [
+      { kind: 'run', run: { id: 's', waits: [early] } },
+      {
+        kind: 'task',
+        id: 'out',
+        partial: true,
+        filteredOut: true,
+        intent: 'Weekly chores',
+        runs: [{ id: 'a' }],
+      },
+      // More listed Tasks than the first page holds, so `n` lies past it.
+      ...Array.from({ length: 30 }, (_, index): LiveRoot => ({
+        kind: 'task',
+        id: `quiet-${index}`,
+        runs: [],
+      })),
+      {
+        kind: 'task',
+        id: 'n',
+        partial: true,
+        // Coral lists it for a Run that matches; an older one needs its own intent to.
+        ...(!older && { intent: 'Weekly chores' }),
+        runs: [{ id: 'b', waits: [late] }],
+      },
+    ]
+    const { api } = coral(liveWorld(roots, {}, { older }))
+    const page = await loadActivity(onLatest({ q: 'invoices' }), api, { scope })
+    expect(page.liveLatest?.action).toEqual(actionIn('n', 'b', late))
+    expect(Object.keys(page.liveLatest?.running ?? {})).toEqual([taskName('n')])
+  })
+  // Catches: a Run that runs, hidden by the filter, that holds page live mode, or a
+  // filter that lets go of one it lists.
+  it.each<[name: string, older: boolean, open: string, heldOutside: boolean | undefined]>([
+    ['lets go of a Run whose Task the filter hides', false, 'a', true],
+    ['lets go of it with a Coral one release older', true, 'a', true],
+    ['lets go of a standalone Run', false, 's', true],
+    ['stays on a Run whose Task the filter lists', false, 'b', undefined],
+    ['stays on it with a Coral one release older', true, 'b', undefined],
+  ])('%s', async (_, older, open, heldOutside) => {
+    const roots: LiveRoot[] = [
+      { kind: 'run', run: { id: 's' } },
+      { kind: 'task', id: 'out', filteredOut: true, intent: 'Weekly chores', runs: [{ id: 'a' }] },
+      { kind: 'task', id: 'n', partial: true, runs: [{ id: 'b' }] },
+    ]
+    const world = liveWorld(roots, {}, { older })
+    const inspect = world.activity!.inspectRun as (input: unknown) => { run: object }
+    const owner = open === 's' ? '' : taskName(open === 'a' ? 'out' : 'n')
+    // The Run you open names its own Task.
+    const { api } = coral(world, {
+      activity: {
+        inspectRun: (input) => {
+          const read = inspect(input)
+          return { ...read, run: { ...read.run, task: owner } }
+        },
+      },
+    } as Handlers)
+    const query = { q: 'invoices', record: runOf(open) }
+    const page = await loadActivity(onLatest(query), api, { scope })
+    expect(page.selectedRow?.name).toBe(runOf(open))
+    expect(page.liveLatest?.heldOutside).toBe(heldOutside)
+    expect(liveTarget(page, 'latest')).toMatchObject({
+      kind: 'run',
+      run: runOf(heldOutside ? 'b' : open),
+    })
   })
   it('reads past a Task whose row says a Run runs when none does', async () => {
     const roots: LiveRoot[] = [

@@ -29,6 +29,9 @@ import {
 } from './approval-stats.story-support'
 import type { ActivityPage, ActivityRow, RunDetail } from './types'
 import type { ProviderMark } from './call-tool'
+import { activityFilter } from '@/lib/activity-filter'
+import { filterQuery } from '@/wax/utils/filter-query'
+import { rowLabel } from './record'
 
 // Fictional data. Add a Task and its Runs here; each parent key owns its child window.
 const providers: readonly ProviderMark[] = [
@@ -236,10 +239,33 @@ const runContext = (run: Extract<ActivityRow, { kind: 'run' }>): RunDetail => ({
       ? { kind: 'unavailable' }
       : { kind: 'succeeded', finalValue: '{"count":20}' },
 })
+/** The list as Coral filters it: each Task whose own intent or whose Run's intent matches. */
+function filtered(page: ActivityPage, query: string): ActivityPage {
+  if (!query) return page
+  const filter = filterQuery(query)
+  const rows = page.rows.flatMap((row): ActivityRow[] => {
+    if (row.kind !== 'task') return []
+    const matching = (children[row.name] ?? []).flatMap((run) =>
+      run.kind === 'run' && filter.matches(rowLabel(run)) ? [run] : [],
+    )
+    const first = matching[0]
+    if (!filter.matches(row.intent) && !first) return []
+    return [
+      {
+        ...row,
+        intentMatches: filter.matches(row.intent),
+        ...(first && {
+          matchingRun: { name: first.name, intent: rowLabel(first), count: matching.length },
+        }),
+      },
+    ]
+  })
+  return { ...page, query, rows }
+}
 /** The same loader serves route navigation and the trace reader's fetcher. */
 function load(request: Request): ActivityPage {
   const query = new URL(request.url).searchParams
-  const page = fake.load(query)
+  const page = filtered(fake.load(query), activityFilter(query.get('q')))
   const row = allRows.find((item) => item.name === query.get('record'))
   if (!row) return page
   const parent =
@@ -406,6 +432,28 @@ export const Representative: Story = {}
 export const DonutStats: Story = {
   args: {
     initialEntry: `/workspaces/finance/activity?tree=1&record=${encodeURIComponent(completed.name)}&expand=${encodeURIComponent(completed.name)}`,
+  },
+}
+/**
+ * The task list filtered by what its Runs were asked to do: each Task shows its earliest
+ * matching Run, and the open Task, which does not match, stays open.
+ */
+export const FilteredList: Story = {
+  args: {
+    initialEntry: `/workspaces/finance/activity?tree=1&record=${encodeURIComponent(audit.name)}&expand=${encodeURIComponent(audit.name)}`,
+  },
+  play: async ({ canvasElement, userEvent }) => {
+    if (!(await inTestBrowser())) return
+    const canvas = within(canvasElement)
+    const tasks = within(await canvas.findByRole('table', { name: 'Tasks and runs' }))
+    await userEvent.type(canvas.getByRole('searchbox', { name: 'Filter tasks' }), 'batch')
+    await waitFor(() =>
+      expect(tasks.getByRole('link', { name: 'Inspect support batch 1' })).toBeVisible(),
+    )
+    await expect(
+      tasks.queryByRole('link', { name: 'Audit support history' }),
+    ).not.toBeInTheDocument()
+    await expect(canvas.getByRole('heading', { name: 'Audit support history' })).toBeVisible()
   },
 }
 /** Current full-page review, with a fixed clock and the exact recorded approval selected. */
