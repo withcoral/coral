@@ -8,12 +8,14 @@ export const inset = 3
 export const thickness = 10
 const radius = size / 2 - inset
 
-// Keep badges and their focus outlines inside a clipping parent's content box.
+// The side room keeps badges and their focus outlines inside a clipping parent's
+// content box. Above and below, the parent's own padding holds them, so the ring
+// starts level with the text beside it.
 export const ring = style({
   position: 'relative',
   width: size,
   height: size,
-  margin: 8,
+  marginInline: 8,
   flex: 'none',
 })
 export const track = style({
