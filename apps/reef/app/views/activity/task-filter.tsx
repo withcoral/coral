@@ -1,6 +1,7 @@
-import { useState } from 'react'
-import { useLocation } from 'react-router'
+import { useEffect, useEffectEvent, useState } from 'react'
+import { useLocation, useNavigationType } from 'react-router'
 import {
+  activityFilter,
   ACTIVITY_FILTER_MAX_CHARS,
   ACTIVITY_FILTER_MIN_CHARS,
   activityFilterKey,
@@ -12,7 +13,7 @@ import * as styles from './task-activity.css'
 /**
  * Filters the task list as you type. The address keeps the text, so a reload, a shared
  * link or Back shows it again. Each filter you start or clear adds one history entry;
- * the text you type after it replaces that entry.
+ * the text you type after it replaces that entry, until you pick something else.
  */
 export function TaskFilter({
   id,
@@ -21,27 +22,39 @@ export function TaskFilter({
   id: string
   apply: (typed: string, replace: boolean) => void
 }) {
-  const { search } = useLocation()
+  const { search, key } = useLocation()
+  const navigated = useNavigationType()
   const addressed = new URLSearchParams(search).get(activityFilterKey) ?? ''
   const [typed, setTyped] = useState(addressed)
-  // The text this field last sent, and the address it last saw. An address that changes
-  // to other text, such as on Back, replaces the text. A navigation still under way
-  // leaves the address as it was.
+  // The text this field last sent. A navigation still under way leaves the address as
+  // it was.
   const [sent, setSent] = useState(addressed)
-  const [seen, setSeen] = useState(addressed)
+  const [seen, setSeen] = useState({ key, addressed })
   // Whether the address shows an entry this field added, which more text may replace. An
   // entry still loading is not there to replace, so text typed meanwhile adds it instead.
   const [ownEntry, setOwnEntry] = useState(false)
-  if (addressed !== seen) {
-    setSeen(addressed)
-    setOwnEntry(addressed === sent)
-    if (addressed !== sent) {
+  // Text whose navigation another one overtook, such as a pick made while Coral read.
+  const [overtaken, setOvertaken] = useState<{ text: string }>()
+  if (key !== seen.key) {
+    setSeen({ key, addressed })
+    const changed = addressed !== seen.addressed
+    if (navigated === 'POP' || (changed && addressed !== sent)) {
+      // The address wins, such as on Back.
       setSent(addressed)
       setTyped(addressed)
-    }
+      setOwnEntry(false)
+    } else if (addressed !== sent) {
+      setOvertaken({ text: sent })
+      setOwnEntry(false)
+    } else if (changed) setOwnEntry(true)
+    else if (navigated === 'PUSH') setOwnEntry(false)
   }
-  const length = [...typed.trim()].length
-  const short = length > 0 && length < ACTIVITY_FILTER_MIN_CHARS
+  // It replaces the entry of the navigation that overtook it, which is where you are now.
+  const resend = useEffectEvent((text: string) => apply(text, true))
+  useEffect(() => {
+    if (overtaken) resend(overtaken.text)
+  }, [overtaken])
+  const short = Boolean(typed.trim()) && !activityFilter(typed)
   const hintId = `${id}-hint`
   return (
     <div className={styles.taskFilter}>
@@ -62,7 +75,6 @@ export function TaskFilter({
           setSent(next)
           apply(next, ownEntry && Boolean(sent) && Boolean(next))
         }}
-        onBlur={() => setOwnEntry(false)}
       />
       {short && (
         <Typography.BodySmall id={hintId} role="status">

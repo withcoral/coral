@@ -1063,14 +1063,21 @@ it("loads more of an Agent's history through the Agent route", async () => {
 })
 
 // Catches: a waterfall read no one sees, a read that leaves the Agent's own route and
-// scope, or the open waterfall changing by itself when a newer record arrives.
-it.each([
-  ['the newest record on a wide screen, through the same route', true, '', 'r2'],
+// scope, or the open waterfall changing by itself when a newer record arrives. With a
+// Coral one release older, it also catches the waterfall of a record the filter hides.
+it.each<[name: string, wide: boolean, search: string, expected: string | null]>([
+  ['the newest record on a wide screen, through the same route', true, '', 'runs/r2'],
+  [
+    'the first Task the filter lists, with a Coral one release older',
+    true,
+    '?q=chores',
+    'tasks/chores',
+  ],
   [
     'the record the address names, whatever the width',
     false,
     '?tree=1&expand=workspaces/w/runs/r1',
-    'r1',
+    'runs/r1',
   ],
   ['nothing on a narrow screen until the address names a record', false, '', null],
 ])('reads the waterfall of %s', async (_name, wide, search, expected) => {
@@ -1093,7 +1100,12 @@ it.each([
     })
     return <output>{value.trace?.store.root.split('/').at(-1) ?? 'none'}</output>
   }
-  const history = { ...page, agent, listPath: `/${agent}`, rows: [listed(2), listed(1)] }
+  const filtered = new URLSearchParams(search).get('q') ?? undefined
+  // The older Coral answers the whole list, and says on no Task what matched.
+  const rows = filtered
+    ? [taskRow('support', 'Audit support history'), taskRow('chores', 'Weekly chores')]
+    : [listed(2), listed(1)]
+  const history = { ...page, agent, listPath: `/${agent}`, query: filtered, rows }
   const router = createMemoryRouter(
     [
       {
@@ -1116,13 +1128,13 @@ it.each([
   const root = createRoot(container)
   try {
     await act(async () => root.render(<RouterProvider router={router} />))
-    expect(container.textContent).toBe(expected ?? 'none')
+    expect(container.textContent).toBe(expected?.split('/').at(-1) ?? 'none')
     if (!expected) return expect(reads).toEqual([])
     // Every read goes through the Agent's own route, which authorizes it in that scope.
     await vi.waitFor(() => expect(reads.length).toBeGreaterThan(0))
     expect(new Set(reads.map((read) => read.path))).toEqual(new Set([`/${agent}`]))
     expect(new Set(reads.map((read) => read.anchor))).toEqual(
-      new Set([`workspaces/w/runs/${expected}`]),
+      new Set([expect.stringMatching(new RegExp(`/${expected}$`))]),
     )
     if (search) return
     // A newer record arrives: the waterfall you read stays the same record.

@@ -28,7 +28,7 @@ import {
 } from './approval-stats.story-support'
 import type { ActivityPage, ActivityRow, RunDetail } from './types'
 import type { ProviderMark } from './call-tool'
-import { activityFilter } from '@/lib/activity-filter'
+import { activityFilter, activityFilterKey } from '@/lib/activity-filter'
 import { filterQuery } from '@/wax/utils/filter-query'
 import { rowLabel } from './record'
 
@@ -264,7 +264,7 @@ function filtered(page: ActivityPage, query: string): ActivityPage {
 /** The same loader serves route navigation and the trace reader's fetcher. */
 function load(request: Request): ActivityPage {
   const query = new URL(request.url).searchParams
-  const page = filtered(fake.load(query), activityFilter(query.get('q')))
+  const page = filtered(fake.load(query), activityFilter(query.get(activityFilterKey)))
   const row = allRows.find((item) => item.name === query.get('record'))
   if (!row) return page
   const parent =
@@ -435,7 +435,7 @@ export const DonutStats: Story = {
 }
 /**
  * The task list filtered by what its Runs were asked to do: each Task shows its earliest
- * matching Run, and the open Task, which does not match, stays open.
+ * matching Run, beside the waterfall of a Task that does not match.
  */
 export const FilteredList: Story = {
   args: {
@@ -449,10 +449,6 @@ export const FilteredList: Story = {
     await waitFor(() =>
       expect(tasks.getByRole('link', { name: 'Inspect support batch 1' })).toBeVisible(),
     )
-    await expect(
-      tasks.queryByRole('link', { name: 'Audit support history' }),
-    ).not.toBeInTheDocument()
-    await expect(canvas.getByRole('heading', { name: 'Audit support history' })).toBeVisible()
   },
 }
 /** Current full-page review, with a fixed clock and the exact recorded approval selected. */

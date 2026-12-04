@@ -765,6 +765,7 @@ describe('the task filter', () => {
     expect(filtersRead(calls)).toEqual([read])
     expect(page.query).toBe(read || undefined)
   })
+  // Catches: text Coral would refuse reaching it, and failing the whole page.
   it('refuses text longer than Coral reads', async () => {
     const { api, calls } = coral(list())
     await expect(
@@ -772,6 +773,7 @@ describe('the task filter', () => {
     ).rejects.toMatchObject({ status: 400 })
     expect(filtersRead(calls)).toEqual([])
   })
+  // Catches: a Task listed for a Run that shows no Run, or the wrong number of them.
   it('keeps what Coral says matched on each Task', async () => {
     const reads = list()
     reads.activity!.browseActivityRoots = () => ({
@@ -2854,10 +2856,13 @@ describe("Page live's projection past the list", () => {
         intent: 'Weekly chores',
         runs: [{ id: 'a' }],
       },
-      // More listed Tasks than the first page holds, so `n` lies past it.
-      ...Array.from({ length: 30 }, (_, index): LiveRoot => ({
+      // More Tasks than the first page holds and than one older read takes, so `n` lies
+      // past both, and an older Coral answers a whole read that the filter lists none of.
+      ...Array.from({ length: 130 }, (_, index): LiveRoot => ({
         kind: 'task',
         id: `quiet-${index}`,
+        // Coral lists these; an older one answers them too, and their intent hides them.
+        intent: 'Weekly chores',
         runs: [],
       })),
       {
@@ -2869,7 +2874,18 @@ describe("Page live's projection past the list", () => {
         runs: [{ id: 'b', waits: [late] }],
       },
     ]
-    const { api } = coral(liveWorld(roots, {}, { older }))
+    const world = liveWorld(roots, {}, { older })
+    const browse = world.activity!.browseActivityRoots as (input: unknown) => object
+    let reads = 0
+    const { api } = coral(world, {
+      activity: {
+        // A cursor that stops moving reads without end, which no test timeout can stop.
+        browseActivityRoots: (input) => {
+          if (++reads > 20) throw new Error('read the list again and again')
+          return browse(input)
+        },
+      },
+    } as Handlers)
     const page = await loadActivity(onLatest({ q: 'invoices' }), api, { scope })
     expect(page.liveLatest?.action).toEqual(actionIn('n', 'b', late))
     expect(Object.keys(page.liveLatest?.running ?? {})).toEqual([taskName('n')])
@@ -2908,6 +2924,32 @@ describe("Page live's projection past the list", () => {
       kind: 'run',
       run: runOf(heldOutside ? 'b' : open),
     })
+  })
+  // Catches: Task live mode waiting for ever on the Task you keep open, because the
+  // filtered list does not hold it and its Runs were never read.
+  it.each<[name: string, record: string]>([
+    ['the Task', taskName('out')],
+    ['a Run of the Task', runOf('a')],
+  ])('follows an open Task the filter hides, with %s selected', async (_, record) => {
+    const roots: LiveRoot[] = [
+      { kind: 'task', id: 'out', filteredOut: true, intent: 'Weekly chores', runs: [{ id: 'a' }] },
+      { kind: 'task', id: 'n', runs: [] },
+    ]
+    const world = liveWorld(roots)
+    const inspect = world.activity!.inspectRun as (input: unknown) => { run: object }
+    const { api } = coral(world, {
+      activity: {
+        inspectRun: (input) => {
+          const read = inspect(input)
+          return { ...read, run: { ...read.run, task: taskName('out') } }
+        },
+      },
+    } as Handlers)
+    const query = { tree: '1', live: 'task', q: 'invoices', record, expand: taskName('out') }
+    const page = await loadActivity(request(query), api, { scope })
+    expect(page.rows.map((row) => row.name)).toEqual([taskName('n')])
+    expect(page.branches[taskName('out')]?.rows.map((row) => row.name)).toEqual([runOf('a')])
+    expect(liveTarget(page, 'task')).toMatchObject({ kind: 'run', run: runOf('a') })
   })
   it('reads past a Task whose row says a Run runs when none does', async () => {
     const roots: LiveRoot[] = [

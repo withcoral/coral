@@ -214,3 +214,37 @@ it('keeps each filter you return to or clear while the field keeps focus', async
   expect(field()).toHaveValue('bar')
   expect(await route.back()).toBe('?record=a')
 })
+
+// Catches: a pick made while Coral reads the filter dropping it, so the field says one
+// filter and the list shows another.
+it('applies the filter again after a pick overtakes its read', async () => {
+  const route = filterRoute()
+  route.hold()
+  await type('abc')
+  await act(async () => void route.router.navigate('/?record=b'))
+  await route.answer()
+  expect(route.router.state.location.search).toBe('?q=abc')
+  expect(field()).toHaveValue('abc')
+  expect(await route.back()).toBe('?record=a')
+})
+
+// Catches: leaving the field adding a history entry for text of the same search.
+it('keeps one history entry when you leave the field and type more', async () => {
+  const route = filterRoute()
+  const user = userEvent.setup()
+  await type('abc')
+  await user.tab()
+  await type('d')
+  expect(route.router.state.location.search).toBe('?q=abcd')
+  expect(await route.back()).toBe('?record=a')
+})
+
+// Catches: text typed after a pick replacing the entry of that pick.
+it('keeps the entry of a pick when you type more after it', async () => {
+  const route = filterRoute()
+  await type('abc')
+  await act(() => route.router.navigate('/?q=abc&record=b'))
+  await type('d')
+  expect(route.router.state.location.search).toBe('?q=abcd')
+  expect(await route.back()).toBe('?q=abc&record=b')
+})

@@ -22,7 +22,7 @@ import {
   type ActivityListDirection,
 } from './activity-list'
 import { activityPageFetchKey, fetchedActivityPage } from './activity-page-fetch'
-import { activityFilter, activityFilterKey } from './activity-filter'
+import { activityFilter, activityFilterKey, listedRows } from './activity-filter'
 import { subscribeActivityStream } from './activity-stream'
 import { useActivityTrace } from './activity-trace-reader'
 import { SINGLE_PANE_MAX_WIDTH } from '@/views/activity/breakpoint'
@@ -372,7 +372,7 @@ export function useActivityReader(
   const wide = useSyncExternalStore(subscribeWidth, sideBySide, () => false)
   const namedRoot = traced ? openRoot(page) : null
   const [first, setFirst] = useState<string | null>(null)
-  const newest = page.rows[0]?.name ?? null
+  const newest = listedRows(page, page.rows)[0]?.name ?? null
   if (traced && wide && !namedRoot && !first && newest) setFirst(newest)
   const trace = useActivityTrace(page, namedRoot ?? (traced && wide ? first : null), state.page)
   const firstVisible = state.visible.find((name) =>

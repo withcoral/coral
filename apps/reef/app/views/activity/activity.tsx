@@ -120,7 +120,6 @@ interface RowActions {
   toggle: (name: string, keyboard?: boolean) => void
   /** Collapses, or expands, every group of the open waterfall at once. */
   foldAll: (collapse: boolean) => void
-  /** Filters the list by the typed text. */
   filter: (typed: string, replace: boolean) => void
   /**
    * Moves the open details, or while none are open the cursor, to a record of the waterfall,
@@ -190,12 +189,11 @@ function railTokens() {
   }
 }
 
-/** A Task's tooltip sits by its duration. A filtered list has none, so by its name. */
+/** A Task's tooltip sits by its duration, which a filtered list does not show. */
 const tooltipAnchor = (row: ActivityRow, filtered: boolean) =>
   row.kind === 'task' && !filtered
     ? ':scope > [role=cell]:nth-child(3)'
     : ':scope > [role=cell]:nth-child(2)'
-/** The cells after a top-level record's name. */
 function RootMeasures({ row }: { row: ActivityRow }) {
   return (
     <>

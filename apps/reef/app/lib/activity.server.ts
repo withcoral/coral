@@ -1292,12 +1292,15 @@ async function liveLatestWork(
    */
   async function everyRoot(): Promise<{ roots: ActivityRow[]; complete: boolean }> {
     const rows = listedRows(page, [...(newestPage ?? [])])
+    // A Coral one release older answers with records the filter leaves out, so the
+    // cursor follows what it answered, not what is listed.
+    let after = newestPage?.at(-1)?.name ?? ''
     let more = newestPage ? page.hasAfter : true
     while (more) {
       let value
       try {
         value = await api.activity.browseActivityRoots(
-          { scope, after: rows.at(-1)?.name ?? '', pageSize: ROOT_SCAN_PAGE, query: page.query },
+          { scope, after, pageSize: ROOT_SCAN_PAGE, query: page.query },
           { signal },
         )
       } catch (error) {
@@ -1305,9 +1308,11 @@ async function liveLatestWork(
         if (!unavailable(error)) throw error
         return { roots: rows, complete: false }
       }
-      rows.push(...listedRows(page, rootViews(value.roots)))
+      const answered = rootViews(value.roots)
+      rows.push(...listedRows(page, answered))
       for (const root of value.roots) noteRoot(seen, root)
-      more = value.hasAfter && value.roots.length > 0
+      after = answered.at(-1)?.name ?? ''
+      more = value.hasAfter && answered.length > 0
     }
     return { roots: rows, complete: true }
   }
@@ -1913,12 +1918,17 @@ export async function loadActivity(
       }),
     }
   }
-  for (const row of page.rows) {
-    if (row.kind !== 'task' || !page.expanded.includes(row.name)) continue
+  const tasks = page.rows.flatMap((row) => (row.kind === 'task' ? [row.name] : []))
+  // Live mode may follow the Task you keep open while the filter leaves it out.
+  const open = page.selectedRow
+  const openTask = open?.kind === 'task' ? open.name : open && 'task' in open ? open.task : ''
+  if (page.query && openTask && !tasks.includes(openTask)) tasks.push(openTask)
+  for (const name of tasks) {
+    if (!page.expanded.includes(name)) continue
     try {
-      const value = await taskPage(row.name)
-      noteEnd(seen, row.name, value)
-      page.branches[row.name] = {
+      const value = await taskPage(name)
+      noteEnd(seen, name, value)
+      page.branches[name] = {
         total: value.total.toString(),
         offset: Number(value.offset),
         anchorUnavailable: value.anchorUnavailable,
@@ -1937,7 +1947,7 @@ export async function loadActivity(
       }
     } catch (error) {
       if (!unavailable(error)) throw error
-      page.branches[row.name] = missingBranch()
+      page.branches[name] = missingBranch()
     }
   }
   // A snapshot of the records you watch holds only those, not the newest page.
@@ -1951,15 +1961,7 @@ export async function loadActivity(
       (item): item is Extract<ActivityRow, { kind: 'run' }> =>
         item.kind === 'run' && item.name === name,
     )
-    if (
-      !row &&
-      !page.rows.some(
-        (parent) =>
-          parent.kind === 'task' &&
-          page.branches[parent.name] &&
-          !page.branches[parent.name].unavailable,
-      )
-    )
+    if (!row && !tasks.some((task) => page.branches[task] && !page.branches[task].unavailable))
       continue
     try {
       const value = await runPage(name)
