@@ -125,7 +125,11 @@ const MarkerButton = memo(function MarkerButton({
         actions.select(record)
       }}
       onKeyDown={(event) => {
-        if (event.key === 'Escape') actions.dismiss(name)
+        if (event.key === 'Escape') {
+          // With a card up the key is the card's alone, not also the drawer's around it.
+          if (describedBy) event.stopPropagation()
+          actions.dismiss(name)
+        }
         const target =
           event.key === 'ArrowLeft'
             ? index - 1

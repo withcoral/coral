@@ -1469,6 +1469,22 @@ export const OverviewSeekerKeyboardChecks: Story = {
   },
 }
 
+/**
+ * Runs `check` after so much time passes at once that the next tick of the clock moves the
+ * dot of work in progress 40 px left of `rest`, past the 16 px that a window left in place
+ * would reach. A Storybook spy reads the time itself, so the clock is replaced by hand.
+ */
+async function afterTimePasses(rest: number, check: () => Promise<unknown>) {
+  const now = Date.now
+  const jump = ((now() - Date.parse(ongoing.startedAt)) * 40) / (rest - 40)
+  Date.now = () => now() + jump
+  try {
+    await check()
+  } finally {
+    Date.now = now
+  }
+}
+
 /** Work in progress lays the dots out again as time passes. The open arc stays with them. */
 export const OverviewSeekerLiveChecks: Story = {
   args: {
@@ -1484,23 +1500,15 @@ export const OverviewSeekerLiveChecks: Story = {
     const rest = run.offsetLeft
     await movePointer(middle(run))
     await waitFor(() => expect(run).toHaveAttribute('data-seeker-lifted'))
-    // So much time passes at once that the next tick of the clock moves the dot 40 px left,
-    // past the 16 px that a window left in place would reach. A Storybook spy reads the time
-    // itself, so the clock is replaced by hand.
-    const now = Date.now
-    const jump = ((now() - Date.parse(ongoing.startedAt)) * 40) / (rest - 40)
-    Date.now = () => now() + jump
-    try {
-      await waitFor(
+    await afterTimePasses(rest, () =>
+      waitFor(
         () => {
           expect(rest - run.offsetLeft).toBeGreaterThan(30)
           expect(run).toHaveAttribute('data-seeker-lifted')
         },
         { timeout: 3000 },
-      )
-    } finally {
-      Date.now = now
-    }
+      ),
+    )
   },
 }
 
@@ -1518,16 +1526,13 @@ export const OverviewSeekerDismissChecks: Story = {
     await within(seeker.group).findByRole('tooltip')
     await press('{Escape}')
     await waitFor(() => expect(within(seeker.group).queryByRole('tooltip')).toBeNull())
-    // The next tick of the clock lays the dots out again.
-    const now = Date.now
-    const jump = ((now() - Date.parse(ongoing.startedAt)) * 40) / (rest - 40)
-    Date.now = () => now() + jump
-    try {
+    await afterTimePasses(rest, async () => {
       await waitFor(() => expect(rest - run.offsetLeft).toBeGreaterThan(30), { timeout: 3000 })
+      // The key put away the card alone: the drawer around it is still open.
+      await settledDrawer(canvasElement.ownerDocument)
+      await expect(run).toBeVisible()
       expect(within(seeker.group).queryByRole('tooltip')).toBeNull()
-    } finally {
-      Date.now = now
-    }
+    })
   },
 }
 
