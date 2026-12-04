@@ -49,6 +49,27 @@ pub trait ProviderRenamer: Send + Sync {
     ) -> Result<crate::Provider, crate::Error>;
 }
 
+/// Publishes one Workspace-owned Provider and notifies Universal Search after
+/// the commit, so a Setup whose credential settles into publication indexes its
+/// Tools exactly as `PublishProvider` does.
+#[async_trait::async_trait]
+pub trait WorkspaceProviderPublisher: Send + Sync {
+    /// Publishes `request` and notifies Universal Search after its commit.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`ProviderModule::publish_workspace_provider`].
+    async fn publish_workspace_provider(
+        &self,
+        context: &coral_workspace::ChangeContext,
+        request: WorkspaceProviderPublicationRequest,
+    ) -> Result<ProviderPublication, crate::Error>;
+}
+
+pub(crate) use repository::{
+    publication_by_id_in_transaction, publication_by_request_in_transaction,
+    publication_request_actor_in_transaction, publication_request_key_exists_in_transaction,
+};
 pub use types::{
     ActivatedGeneration, ProviderPublication, ProviderPublicationId, ProviderPublicationOutcome,
     ProviderRegenerationPublication, ProviderRegenerationRequest,

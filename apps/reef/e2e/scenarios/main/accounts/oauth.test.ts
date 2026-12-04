@@ -16,7 +16,6 @@ import {
   collectDataResponses,
   confirmConfiguration,
   createWorkspace,
-  nextPublication,
   openProviderSettings,
   openYourAccount,
   waitForNoAccount,
@@ -129,7 +128,6 @@ test.for(['complete', 'deny'] as const)(
         const responses = await collectDataResponses(page)
         let workspace = ''
         let setupName = ''
-        let published: Promise<URLSearchParams> | undefined
         let grant: string | null = null
         await step(
           'Choose to connect your personal account before adding the provider',
@@ -148,7 +146,6 @@ test.for(['complete', 'deny'] as const)(
             expect(upstream.counts.consents).toBe(0)
             await chooseAccount(page, 'own-connect')
             await page.getByRole('button', { name: /^Sign in/ }).click()
-            if (choice === 'complete') published = nextPublication(page)
             await page
               .getByRole('link', {
                 name: choice === 'complete' ? 'Approve fixture access' : 'Deny fixture access',
@@ -160,12 +157,11 @@ test.for(['complete', 'deny'] as const)(
         await step(
           'Add the provider with the approved account, or without one after denial',
           async () => {
-            if (published) {
+            if (choice === 'complete') {
               // The completed sign-in answered the question, so Coral adds the
-              // provider with it rather than ask again.
-              const form = await published
-              expect(form.get('account')).toBe('caller')
-              grant = form.get('accountGrant')
+              // provider on callback rather than ask again.
+              await waitForPublication(page)
+              grant = (await api.setups.getProviderSetup({ name: setupName })).provisionalGrantId
               expect(grant).toBeTruthy()
             } else {
               await page

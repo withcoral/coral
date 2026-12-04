@@ -147,6 +147,7 @@ impl ConfiguredSetupFixture for SetupClient {
                         .revision,
                     name: confirmed.get_ref().name.clone(),
                     credential_values: token_values(&credential),
+                    publish: None,
                 });
             *authorization.metadata_mut() = metadata;
             return self.authorize_provider_setup(authorization).await;
@@ -531,6 +532,7 @@ async fn stale_secret_form_is_rejected_before_sealing_against_new_configuration(
                 name: setup.name,
                 credential_values: token_values(TOKEN),
                 configuration_revision: review.revision,
+                publish: None,
             },
             &token,
             "reef",
@@ -953,6 +955,7 @@ async fn configuration_review_precedes_credentials_and_refuses_early_authorizati
                 configuration_revision: 1,
                 name: setup.name,
                 credential_values: token_values(TOKEN),
+                publish: None,
             },
             &token,
             "reef",
@@ -1340,10 +1343,10 @@ async fn workspace_owner_publishes_with_explicit_shared_or_self_account_retentio
         let authorized = setups
             .authorize_provider_setup(request(
                 management::AuthorizeProviderSetupRequest {
-                    secret_references: std::collections::HashMap::new(),
                     configuration_revision: 1,
                     name: setup.name.clone(),
                     credential_values: token_values(TOKEN),
+                    ..Default::default()
                 },
                 &token,
                 "reef",
@@ -1445,6 +1448,7 @@ async fn concurrent_secret_authorizations_return_their_own_grants() {
                             "token".to_string(),
                             format!("private-submission-{index}"),
                         )]),
+                        publish: None,
                     },
                     &token,
                     "reef",
@@ -1848,6 +1852,7 @@ async fn provider_route_mutation_requires_reef_user_owner_and_current_provider_e
                 configuration_revision: 1,
                 name: shared.name.clone(),
                 credential_values: token_values(TOKEN),
+                publish: None,
             },
             &owner,
             "reef",
@@ -2765,6 +2770,7 @@ async fn oauth_challenge_setup_completes_through_the_contract_without_echoing_se
                 replacement_grant: String::new(),
                 redirect_uri: "https://reef.example/provider-setup/oauth/callback".into(),
                 application: None,
+                publish: None,
             },
             &token,
             "reef",
@@ -3059,6 +3065,7 @@ async fn oauth_configuration_owns_a_write_only_application_secret() {
                     configuration_revision: retained.configuration.unwrap().revision,
                     replacement_grant: String::new(),
                     application: None,
+                    publish: None,
                 },
                 &token,
                 "reef",
@@ -3187,6 +3194,7 @@ async fn openapi_oauth_document_signs_in_through_an_explicit_application_from_st
                 mode: Some(mode),
                 ..Default::default()
             }),
+            publish: None,
         }
     };
     // The document carries nothing to bootstrap a client from.
@@ -3381,4 +3389,137 @@ async fn publication_without_account_material_succeeds_only_for_the_caller_route
             );
         }
     }
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "verifies wire projection for both secret-entry and OAuth setup publication commitments"
+)]
+async fn setup_authorization_and_secret_entry_project_committed_publication() {
+    let f = Fixture::new().await;
+    let token = f.token(&f.owner, "reef");
+    let parent = format!("workspaces/{}", f.workspace.id());
+    let mut setups = f.setups();
+
+    // 1. AuthorizeProviderSetup with `publish` returns the consumed Setup and its ProviderPublication.
+    let bearer = setups
+        .create_configured_setup(request(
+            setup_request(
+                parent.clone(),
+                Input::OpenapiDocument(openapi_document(true).into()),
+            ),
+            &token,
+            "reef",
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    let published = setups
+        .authorize_provider_setup(request(
+            management::AuthorizeProviderSetupRequest {
+                name: bearer.name,
+                configuration_revision: 1,
+                credential_values: token_values(TOKEN),
+                secret_references: std::collections::HashMap::new(),
+                publish: Some(management::ProviderSetupPublication {
+                    request_id: uuid::Uuid::new_v4().to_string(),
+                    namespace: "bearer_published".into(),
+                    credential_route: Some(route(management::credential_route::Kind::Fixed)),
+                }),
+            },
+            &token,
+            "reef",
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(published.state(), management::ProviderSetupState::Consumed);
+    let result = published.publication_result.expect("publication projected");
+    assert_eq!(
+        result.outcome(),
+        management::ProviderPublicationOutcome::Succeeded
+    );
+    assert!(result.provider.starts_with(&format!("{parent}/providers/")));
+
+    // 2. StartProviderSetupAuthorization with `publish` echoes `publish` while pending and
+    //    projects `publication_result` once CompleteProviderSetupAuthorization settles.
+    let server = MockServer::start().await;
+    let document = oauth_openapi_document(&server, "grpc-publish-oauth-canary").await;
+    let oauth_setup = setups
+        .create_configured_setup(request(
+            setup_request(parent.clone(), Input::OpenapiDocument(document.into())),
+            &token,
+            "reef",
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    let commit = management::ProviderSetupPublication {
+        request_id: uuid::Uuid::new_v4().to_string(),
+        namespace: "oauth_published".into(),
+        credential_route: Some(route(management::credential_route::Kind::Caller)),
+    };
+    let started = setups
+        .start_provider_setup_authorization(request(
+            management::StartProviderSetupAuthorizationRequest {
+                name: oauth_setup.name.clone(),
+                redirect_uri: "https://reef.example/provider-setup/oauth/callback".into(),
+                configuration_revision: 1,
+                replacement_grant: String::new(),
+                application: Some(management::OAuthApplication {
+                    mode: Some(management::o_auth_application::Mode::ClientId(
+                        "manual-client".into(),
+                    )),
+                    ..Default::default()
+                }),
+                publish: Some(commit.clone()),
+            },
+            &token,
+            "reef",
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    let auth = started.authorization.unwrap();
+    assert_eq!(auth.publish, Some(commit));
+    let state = url::Url::parse(&auth.consent_navigation.unwrap().url)
+        .unwrap()
+        .query_pairs()
+        .find(|(k, _)| k == "state")
+        .unwrap()
+        .1
+        .into_owned();
+    f.accounts()
+        .complete_provider_setup_authorization(request(
+            management::CompleteProviderSetupAuthorizationRequest {
+                query: format!("state={state}&code=code-canary"),
+            },
+            &token,
+            "reef",
+        ))
+        .await
+        .unwrap();
+    let settled = setups
+        .get_provider_setup(request(
+            management::GetProviderSetupRequest {
+                name: oauth_setup.name,
+            },
+            &token,
+            "reef",
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(settled.state(), management::ProviderSetupState::Consumed);
+    let oauth_result = settled.publication_result.expect("publication_result");
+    assert_eq!(
+        oauth_result.outcome(),
+        management::ProviderPublicationOutcome::Succeeded
+    );
+    assert!(
+        oauth_result
+            .provider
+            .starts_with(&format!("{parent}/providers/"))
+    );
 }

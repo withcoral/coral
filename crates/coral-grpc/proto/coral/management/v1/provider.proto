@@ -416,6 +416,19 @@ message ProviderSetupAuthorization {
   string failure_code = 6;
   // The public client identifier the flow runs through; never a secret.
   string client_id = 7;
+  // Present when this Authorization was started to add the Provider.
+  ProviderSetupPublication publish = 10;
+}
+
+// The creation Publication a ready Setup's authorization commits once its
+// credential settles. Discovery and Update authorizations carry none.
+message ProviderSetupPublication {
+  // Required first-party UUID; exact replay returns the committed Publication.
+  string request_id = 1;
+  // Immutable Workspace-unique Provider Namespace.
+  string namespace = 2;
+  // FIXED or CALLER; NONE takes no credential.
+  CredentialRoute credential_route = 3;
 }
 
 // OAuth application configuration. Secret values are accepted only as write-only input.
@@ -840,6 +853,9 @@ message ProviderSetup {
   bool connect_later_available = 23;
   // The provisional grant names a Secret Store, so only a shared Account can keep it.
   bool holds_secret_references = 24;
+  // Terminal creation Publication that consumed this Setup; absent while open
+  // or for an Update Setup.
+  ProviderPublication publication_result = 25;
 }
 
 // What a Program asked a Setup to publish when it called addProvider. The
@@ -865,6 +881,9 @@ message StartProviderSetupAuthorizationRequest {
   int64 configuration_revision = 5;
   // Explicit replacement only: exact reviewed live provisional grant identity.
   string replacement_grant = 7;
+  // Ready creation Setup only: publishes the Provider with the resulting grant
+  // once the OAuth or device authorization succeeds.
+  ProviderSetupPublication publish = 8;
 }
 
 // Retries discovery for a Setup awaiting discovery.
@@ -929,6 +948,9 @@ message AuthorizeProviderSetupRequest {
   // Secret References by field name, for the shared Account Publication would make.
   // A field appears here or in credential_values, never both. Discovery refuses them.
   map<string, CredentialFieldReference> secret_references = 5;
+  // Ready creation Setup only: publishes the Provider with the sealed grant
+  // in the same request.
+  ProviderSetupPublication publish = 6;
 }
 
 // The address of one Credential Field's value in a Secret Store granted to the Workspace.

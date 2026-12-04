@@ -10,7 +10,6 @@ import {
   collectDataResponses,
   createWorkspace,
   enableTool,
-  nextPublication,
   programRunner,
   waitForPublication,
   signInAndShareAccount,
@@ -41,14 +40,9 @@ test('Device-code sign-in in a new tab adds the provider and supplies a shared a
       },
     )
     await step(
-      'Approve in a new tab while the setup page adds the provider by itself',
+      'Approve in a new tab while Coral adds the provider and the setup page opens it',
       async () => {
-        const published = nextPublication(page)
         await approveDeviceInNewTab(page)
-        // The sign-in answered the account question, so Coral does not ask it again.
-        const form = await published
-        expect(form.get('account')).toBe('fixed')
-        expect(form.get('accountGrant')).toBeTruthy()
         await waitForPublication(page)
       },
     )

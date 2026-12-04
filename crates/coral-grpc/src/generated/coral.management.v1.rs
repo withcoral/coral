@@ -244,6 +244,23 @@ pub struct ProviderSetupAuthorization {
     /// The public client identifier the flow runs through; never a secret.
     #[prost(string, tag = "7")]
     pub client_id: ::prost::alloc::string::String,
+    /// Present when this Authorization was started to add the Provider.
+    #[prost(message, optional, tag = "10")]
+    pub publish: ::core::option::Option<ProviderSetupPublication>,
+}
+/// The creation Publication a ready Setup's authorization commits once its
+/// credential settles. Discovery and Update authorizations carry none.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ProviderSetupPublication {
+    /// Required first-party UUID; exact replay returns the committed Publication.
+    #[prost(string, tag = "1")]
+    pub request_id: ::prost::alloc::string::String,
+    /// Immutable Workspace-unique Provider Namespace.
+    #[prost(string, tag = "2")]
+    pub namespace: ::prost::alloc::string::String,
+    /// FIXED or CALLER; NONE takes no credential.
+    #[prost(message, optional, tag = "3")]
+    pub credential_route: ::core::option::Option<CredentialRoute>,
 }
 /// OAuth application configuration. Secret values are accepted only as write-only input.
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -818,6 +835,10 @@ pub struct ProviderSetup {
     /// The provisional grant names a Secret Store, so only a shared Account can keep it.
     #[prost(bool, tag = "24")]
     pub holds_secret_references: bool,
+    /// Terminal creation Publication that consumed this Setup; absent while open
+    /// or for an Update Setup.
+    #[prost(message, optional, tag = "25")]
+    pub publication_result: ::core::option::Option<ProviderPublication>,
 }
 /// What a Program asked a Setup to publish when it called addProvider. The
 /// person who finishes the Setup can change either.
@@ -848,6 +869,10 @@ pub struct StartProviderSetupAuthorizationRequest {
     /// Explicit replacement only: exact reviewed live provisional grant identity.
     #[prost(string, tag = "7")]
     pub replacement_grant: ::prost::alloc::string::String,
+    /// Ready creation Setup only: publishes the Provider with the resulting grant
+    /// once the OAuth or device authorization succeeds.
+    #[prost(message, optional, tag = "8")]
+    pub publish: ::core::option::Option<ProviderSetupPublication>,
 }
 /// Retries discovery for a Setup awaiting discovery.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -944,6 +969,10 @@ pub struct AuthorizeProviderSetupRequest {
         ::prost::alloc::string::String,
         CredentialFieldReference,
     >,
+    /// Ready creation Setup only: publishes the Provider with the sealed grant
+    /// in the same request.
+    #[prost(message, optional, tag = "6")]
+    pub publish: ::core::option::Option<ProviderSetupPublication>,
 }
 /// The address of one Credential Field's value in a Secret Store granted to the Workspace.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]

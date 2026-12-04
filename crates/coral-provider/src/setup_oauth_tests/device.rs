@@ -2080,3 +2080,116 @@ async fn device_authorization_sends_comma_scopes_as_independent_requested_tokens
     .unwrap();
     api.server.verify().await;
 }
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "mounts device and token endpoints, runs background device polling, and verifies promoted runtime account"
+)]
+async fn device_authorization_with_publication_publishes_without_browser_submission() {
+    let api = OAuthApi::start().await;
+    Mock::given(method("POST"))
+        .and(path("/device"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "device_code": "private-device-canary",
+            "user_code": "ABCD-EFGH",
+            "verification_uri": "http://device.fixture.test/activate",
+            "expires_in": 60,
+            "interval": 1
+        })))
+        .expect(1)
+        .mount(&api.server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .and(wiremock::matchers::body_string_contains(
+            "device_code=private-device-canary",
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "access_token": ACCESS,
+            "token_type": "Bearer",
+            "scope": "read",
+            "expires_at": "2026-09-23T12:00:00Z"
+        })))
+        .with_priority(1)
+        .expect(1)
+        .mount(&api.server)
+        .await;
+    let device = confirmed_device_setup(
+        &api,
+        "user:device-publish",
+        |_| {},
+        Some(explicit("manual-client")),
+    )
+    .await;
+    let clock = still_clock();
+    let accounts = accounts_reading(&device.harness, &clock);
+    let publish = crate::SetupPublication::new(
+        crate::account_tests::authorization_request(),
+        crate::access::ProviderNamespace::parse("device").unwrap(),
+        CredentialRoute::Caller,
+    )
+    .unwrap();
+    let started = accounts
+        .start_setup_authorization(
+            &change_context(device.context.actor().clone(), 0, '2'),
+            &device.workspace,
+            &device.setup,
+            device.confirmation.revision,
+            explicit("manual-client").publishing(publish.clone()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(started.authorization.unwrap().publish, Some(publish));
+    storing(&device.harness, &device.workspace, timing(1, SECOND)).await;
+    clock.advance(std::time::Duration::from_secs(1));
+    let _resumed = resumed_at(&device.harness, &accounts, &clock, SECOND).await;
+
+    tokio::time::timeout(coral_test_support::EVENTUALLY, async {
+        while {
+            let mut tx = device.harness.database.begin_read_snapshot().await.unwrap();
+            let active =
+                !crate::account::device_repository::stored_timings(&mut tx, &device.workspace)
+                    .await
+                    .unwrap()
+                    .is_empty();
+            tx.commit().await.unwrap();
+            active
+        } {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("device worker finishes its lease");
+
+    let settled = device
+        .harness
+        .providers
+        .inspect_setup(
+            device.context.actor(),
+            &device.workspace,
+            &device.setup,
+            UnixNanos::new(SECOND),
+        )
+        .await
+        .unwrap();
+    let publication = settled.publication.expect("publication recorded on setup");
+    assert_eq!(publication.outcome(), ProviderPublicationOutcome::Succeeded);
+    let provider = publication.published_provider().unwrap();
+    assert_eq!(provider.call_root().as_str(), "coral.providers.device");
+    let user_account = device
+        .harness
+        .accounts
+        .get_account(
+            &device.context,
+            &device.workspace,
+            provider.id(),
+            &AccountScope::User,
+        )
+        .await
+        .unwrap()
+        .account
+        .unwrap();
+    assert_eq!(user_account.state, crate::account::AccountState::Ready);
+    api.server.verify().await;
+}
