@@ -41,7 +41,7 @@ test('Local activity streams new records without a sign-in ceremony or a load bu
       await page.waitForURL((url) => url.pathname === `/${workspace.name}/activity`)
       // The address changes first; the detail keeps its record while it exits.
       await page
-        .getByRole('dialog', { name: 'Activity details', exact: true })
+        .getByRole('region', { name: 'Activity details', exact: true })
         .waitFor({ state: 'detached' })
       expect(await page.getByRole('button', { name: 'Load new', exact: true }).count()).toBe(0)
       await page.getByRole('link', { name: 'Second local goal', exact: true }).waitFor()
@@ -104,7 +104,7 @@ test('Local activity streams new records without a sign-in ceremony or a load bu
             .click()
           // Run owns a five-second shutdown grace before terminal publication.
           await page
-            .getByRole('dialog', { name: 'Activity details' })
+            .getByRole('region', { name: 'Activity details' })
             .locator('header')
             .getByText('canceled', { exact: true })
             .waitFor({ timeout: 10_000 })
@@ -122,26 +122,25 @@ test('Local activity streams new records without a sign-in ceremony or a load bu
         `/${workspace.name}/activity?record=${encodeURIComponent(`${workspace.name}/tasks/${first.taskId()}`)}`,
       )
       await page.getByText('Local completion 🪸', { exact: true }).waitFor()
-      // The header badge states the Task outcome above its feedback.
+      // The header's icon states the Task outcome above its feedback.
       await page
         .getByRole('region', { name: 'Task', exact: true })
-        .locator('header')
-        .getByText('success', { exact: true })
+        .getByRole('img', { name: 'success', exact: true })
         .waitFor()
-      // Another goal replaces the persistent header and its feedback. A Run still opens
-      // a dialog; closing it must leave the chosen Task visible.
+      // Another goal replaces the persistent header and its feedback. A Run opens its
+      // details below; closing them must leave the chosen Task visible.
       const taskHeader = page.getByRole('region', { name: 'Task', exact: true })
       const secondHeading = taskHeader.getByRole('heading', {
         name: 'Second local goal',
         exact: true,
       })
-      const detail = page.getByRole('dialog', { name: 'Activity details', exact: true })
+      const detail = page.getByRole('region', { name: 'Activity details', exact: true })
       await page
         .getByRole('table', { name: 'Tasks and runs', exact: true })
         .getByRole('link', { name: 'Second local goal', exact: true })
         .click()
       await secondHeading.waitFor()
-      expect(await page.getByRole('dialog').count()).toBe(0)
+      expect(await detail.count()).toBe(0)
       expect(await taskHeader.locator('dt:text-is("Feedback")').count()).toBe(0)
       expect(await page.getByText('Local completion 🪸', { exact: true }).count()).toBe(0)
       await page
@@ -151,18 +150,18 @@ test('Local activity streams new records without a sign-in ceremony or a load bu
         .first()
         .click()
       await detail.waitFor()
-      await detail.getByRole('button', { name: 'Close details', exact: true }).click()
+      await page.getByRole('button', { name: 'Close details', exact: true }).click()
       await page.waitForURL((url) => !url.searchParams.has('record'))
       await detail.waitFor({ state: 'detached' })
       await secondHeading.waitFor()
-      expect(await page.getByRole('dialog').count()).toBe(0)
+      expect(await detail.count()).toBe(0)
       expect(await taskHeader.locator('dt:text-is("Feedback")').count()).toBe(0)
       await page
         .getByRole('table', { name: 'Tasks and runs', exact: true })
         .getByRole('link', { name: 'First local goal', exact: true })
         .click()
       await taskHeader.getByText('Local completion 🪸', { exact: true }).waitFor()
-      expect(await page.getByRole('dialog').count()).toBe(0)
+      expect(await detail.count()).toBe(0)
     })
   })
 })

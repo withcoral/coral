@@ -85,9 +85,9 @@ export async function followLatest(context: TestContext) {
       )
 
     const table = page.getByRole('table', { name: 'Activity records', includeHidden: true })
-    const rail = page.getByRole('dialog', { name: 'Activity details' })
-    const selected = rail.getByRole('region', { name: 'Selected record' })
-    const toggle = rail.getByRole('button', { name: 'Follow latest record', exact: true })
+    const details = page.getByRole('region', { name: 'Activity details' })
+    const selected = details.getByRole('region', { name: 'Selected record' })
+    const toggle = details.getByRole('button', { name: 'Follow latest record', exact: true })
     const address = () => new URL(page.url()).searchParams
     /** The record the waterfall shows as selected: an Event's mark, or else a record's row. */
     const selectedKey = () =>
@@ -121,10 +121,11 @@ export async function followLatest(context: TestContext) {
       query.append('expand', task)
       query.append('expand', run)
       await page.goto(`/workspaces/${workspace}/activity?${query}`)
-      // The toggle sits beside the close control in the selected record's own header.
+      // The toggle sits in the selected record's own header; the drawer's header holds
+      // the control that closes the details.
       const header = selected.locator('header')
       await header.getByRole('button', { name: 'Follow latest record', exact: true }).waitFor()
-      await header.getByRole('button', { name: 'Close details', exact: true }).waitFor()
+      await page.getByRole('button', { name: 'Close details', exact: true }).waitFor()
       expect(await toggle.getAttribute('aria-pressed')).toBe('false')
       expect(address().has('live')).toBe(false)
       // The Run names no call, so its source has no highlight and no missing-location banner.

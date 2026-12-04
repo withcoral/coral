@@ -65,7 +65,7 @@ export async function connectionRequests(context: TestContext) {
         await waitForRequest()
         await run.endTask('success')
         await openRun()
-        const review = page.getByRole('dialog', { name: 'Review action', exact: true })
+        const review = page.getByRole('region', { name: 'Review action', exact: true })
         await review.getByRole('button', { name: 'Connect Connections', exact: true }).waitFor()
         await review.getByRole('button', { name: 'Decline', exact: true }).waitFor()
         // Accounts sits in the workspace navigation and counts the request on any page.
@@ -124,7 +124,7 @@ export async function connectionRequests(context: TestContext) {
         )
         await openRun()
         await page
-          .getByRole('dialog', { name: 'Review action', exact: true })
+          .getByRole('region', { name: 'Review action', exact: true })
           .getByRole('button', { name: 'Decline', exact: true })
           .click()
         const settled = await observeRun(programRunner(page, target, workspace), accepted)
