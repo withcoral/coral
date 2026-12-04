@@ -15,17 +15,11 @@ export const content = style({
   minWidth: 0,
   flex: 1,
 })
-export const wrapping = style({ flexWrap: 'wrap', rowGap: 0 })
 export const label = style({
   minWidth: 0,
   overflow: 'hidden',
   textOverflow: 'ellipsis',
   whiteSpace: 'nowrap',
-  selectors: {
-    // Lines break on the basis, so a long label truncates before the metadata moves down;
-    // the cap keeps the metadata right after a short one.
-    [`${wrapping} > &`]: { flex: '1 1 96px', maxWidth: 'max-content' },
-  },
 })
 export const metadata = style({
   display: 'flex',

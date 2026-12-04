@@ -208,7 +208,7 @@ pub(crate) async fn matching_runs(
     earliest_first
         .order_by(column("submission", "started_at_unix_nanos"), Order::Asc)
         .order_by(column("submission", "id"), Order::Asc);
-    let fields = ["workspace_id", "task_id", "run_id", "intent"];
+    let fields = ["workspace_id", "task_id", "intent"];
     let ranked = Query::select()
         .columns(fields.map(|name| column("submission", name)))
         .expr_window_as(
@@ -231,13 +231,12 @@ pub(crate) async fn matching_runs(
         .from_subquery(ranked, Alias::new("ranked"))
         .and_where(Expr::col(Alias::new("place")).eq(1_i64))
         .to_owned();
-    let rows: Vec<(String, String, String, String, i64)> = tx.fetch_all(select).await?;
+    let rows: Vec<(String, String, String, i64)> = tx.fetch_all(select).await?;
     rows.into_iter()
-        .map(|(workspace, task, run, intent, count)| {
+        .map(|(workspace, task, intent, count)| {
             Ok((
                 (WorkspaceId::parse(&workspace)?, TaskId::parse(&task)?),
                 MatchingRuns {
-                    run: coral_run::RunId::parse(&run)?,
                     intent: crate::TaskIntent::parse(&intent)?,
                     count: u32::try_from(count)
                         .map_err(|_overflow| Error::CorruptData("invalid match count".into()))?,

@@ -245,7 +245,7 @@ function filtered(page: ActivityPage, query: string): ActivityPage {
     if (row.kind !== 'task') return []
     const matching = (children[row.name] ?? []).flatMap((run) =>
       run.kind === 'run' && run.intent && filter.matches(run.intent)
-        ? [{ name: run.name, intent: run.intent }]
+        ? [{ intent: run.intent }]
         : [],
     )
     const first = matching[0]
@@ -255,7 +255,7 @@ function filtered(page: ActivityPage, query: string): ActivityPage {
         ...row,
         intentMatches: filter.matches(row.intent),
         ...(first && {
-          matchingRun: { ...first, count: matching.length },
+          matchingRun: { intent: first.intent, count: matching.length },
         }),
       },
     ]
@@ -435,8 +435,8 @@ export const DonutStats: Story = {
   },
 }
 /**
- * The task list filtered by what its Runs were asked to do: each Task shows its earliest
- * matching Run, beside the waterfall of a Task that does not match.
+ * The task list filtered by what its Runs were asked to do, beside the waterfall of a Task
+ * that does not match. A Task's tooltip shows its earliest matching Run.
  */
 export const FilteredList: Story = {
   args: {
@@ -447,7 +447,9 @@ export const FilteredList: Story = {
     const canvas = within(canvasElement)
     const tasks = within(await canvas.findByRole('table', { name: 'Tasks and runs' }))
     await userEvent.type(canvas.getByRole('searchbox', { name: 'Filter tasks' }), 'batch')
-    await waitFor(() => expect(tasks.getByText('and 4 more')).toBeVisible())
+    await userEvent.hover(await tasks.findByRole('link', { name: ongoing.intent }))
+    const body = within(canvasElement.ownerDocument.body)
+    await waitFor(() => expect(body.getByRole('tooltip')).toHaveTextContent('and 4 more'))
   },
 }
 /** Current full-page review, with a fixed clock and the exact recorded approval selected. */

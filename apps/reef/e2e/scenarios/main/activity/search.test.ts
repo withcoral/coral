@@ -3,7 +3,7 @@ import { loginActor, mcpToken, authenticatedTarget } from '../../../support/acto
 import { withBrowserSession } from '../../../support/browser-session.ts'
 import { createWorkspace, observeRun, programRunner } from '../../../support/providers.ts'
 
-test('The task filter finds an old task by typing, shows the run that matched, and keeps the open task and the filter in the address', async (context) => {
+test('The task filter finds an old task by typing, says which run matched, and keeps the open task and the filter in the address', async (context) => {
   const actor = await loginActor(context, authenticatedTarget().authentication.owner)
   await withBrowserSession(
     context,
@@ -20,7 +20,7 @@ test('The task filter finds an old task by typing, shows the run that matched, a
       const exportRun = `Export ${word} invoices`
       await run(runner(rotate), 'Read the key list')
       const chores = runner('Weekly chores')
-      const matched = (await run(chores, exportRun)).update.run_id
+      await run(chores, exportRun)
       await run(chores, 'Tidy the archive')
       // More newer tasks than the list loads at once, so both lie past its first page.
       for (let index = 0; index < 25; index += 1)
@@ -48,8 +48,7 @@ test('The task filter finds an old task by typing, shows the run that matched, a
           await record(newest).waitFor({ state: 'detached' })
           await record(rotate).waitFor()
           await record('Weekly chores').waitFor()
-          await record(exportRun).waitFor()
-          expect(await record('Tidy the archive').count()).toBe(0)
+          expect(await record(exportRun).count()).toBe(0)
           await heading(newest).waitFor()
           expect(address().get('q')).toBe(word)
         },
@@ -59,11 +58,12 @@ test('The task filter finds an old task by typing, shows the run that matched, a
         await record(`Late ${word} follow-up`).waitFor()
         expect(await record(newest).count()).toBe(0)
       })
-      await step('Open the task at its matching run from the line under it', async () => {
-        await record(exportRun).click()
+      await step('See which run matched in the task’s tooltip, and open the task', async () => {
+        await record('Weekly chores').hover()
+        const tooltip = page.getByRole('tooltip')
+        await tooltip.getByText(exportRun).waitFor()
+        await record('Weekly chores').click()
         await heading('Weekly chores').waitFor()
-        await page.getByRole('dialog', { name: 'Activity details' }).waitFor()
-        expect(address().get('record')).toBe(`workspaces/${workspace}/runs/${matched}`)
         expect(address().get('q')).toBe(word)
       })
       await step('Reload and keep the filter', async () => {

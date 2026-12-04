@@ -464,8 +464,8 @@ export interface TaskRow {
    * false if only the intent of one of its Runs does.
    */
   intentMatches?: boolean
-  /** Under a filter, the earliest Run whose intent matches, and how many do. */
-  matchingRun?: { name: string; intent: string; count: number }
+  /** Under a filter, the intent of the earliest Run that matches, and how many do. */
+  matchingRun?: { intent: string; count: number }
   contextImpactBytes?: string
   /** A child execution is still running, so the total covers only finished children. */
   contextImpactPartial?: boolean

@@ -773,7 +773,7 @@ describe('the task filter', () => {
     ).rejects.toMatchObject({ status: 400 })
     expect(filtersRead(calls)).toEqual([])
   })
-  // Catches: a Task listed for a Run that shows no Run, or the wrong number of them.
+  // Catches: a Task listed for a Run that cannot say which, or how many.
   it('keeps what Coral says matched on each Task', async () => {
     const reads = list()
     reads.activity!.browseActivityRoots = () => ({
@@ -784,7 +784,6 @@ describe('the task filter', () => {
             value: {
               ...goal,
               intentMatches: false,
-              matchingRun: run,
               matchingRunIntent: 'Export invoices',
               matchingRunCount: 3,
             },
@@ -796,7 +795,7 @@ describe('the task filter', () => {
     const page = await loadActivity(request({ tree: '1', q: 'invoices' }), api, { scope })
     expect(page.rows[0]).toMatchObject({
       intentMatches: false,
-      matchingRun: { name: run, intent: 'Export invoices', count: 3 },
+      matchingRun: { intent: 'Export invoices', count: 3 },
     })
   })
 })

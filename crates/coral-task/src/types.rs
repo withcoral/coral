@@ -162,9 +162,7 @@ fn case_variants(character: char) -> Vec<char> {
 /// intent query.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MatchingRuns {
-    /// The Run of the earliest matching submission.
-    pub run: coral_run::RunId,
-    /// That submission's intent.
+    /// The intent of the earliest matching submission.
     pub intent: TaskIntent,
     /// Matching submissions, the earliest included.
     pub count: u32,

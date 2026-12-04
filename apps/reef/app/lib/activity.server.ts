@@ -147,9 +147,8 @@ function taskView(task: ActivityTask): TaskRow {
     actor: task.actor,
     agent: task.agent,
     ...(task.intentMatches !== undefined && { intentMatches: task.intentMatches }),
-    ...(task.matchingRun && {
+    ...(task.matchingRunCount > 0 && {
       matchingRun: {
-        name: task.matchingRun,
         intent: task.matchingRunIntent,
         count: task.matchingRunCount,
       },

@@ -226,18 +226,6 @@ export function activityNavigation(
     href({ ...clearSelection, tree: '1', expand: [name], ...(select && { record: name }) })
   /** The list with no waterfall open, where the single-pane flow goes back to. */
   const listHref = href({ ...clearSelection, tree: '1', expand: [] })
-  /** Opens the waterfall of the Task `task` at its Run `run`, which the rail shows. */
-  const runHref = (task: string, run: string) =>
-    href({
-      ...clearSelection,
-      ...windowAt(task, 0),
-      [`offset.${task}`]: null,
-      [`preceding.${task}`]: null,
-      [`anchor.${task}`]: run,
-      tree: '1',
-      expand: [task],
-      record: run,
-    })
   /**
    * The list filtered by the typed text. It keeps the selection, and names `open`, the
    * top-level record whose waterfall shows: the page would otherwise open the first
@@ -339,7 +327,6 @@ export function activityNavigation(
     rootHref,
     listHref,
     revealHref,
-    runHref,
     filterHref,
     backHref,
     liveScope,

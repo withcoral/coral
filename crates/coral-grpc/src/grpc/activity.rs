@@ -173,9 +173,6 @@ fn task(task: &coral_task::Task) -> wire::ActivityTask {
     wire::ActivityTask {
         intent_matches: task.intent_matches(),
         matching_run_count: matching.map_or(0, |matching| matching.count),
-        matching_run: matching.map_or_default(|matching| {
-            format!("workspaces/{}/runs/{}", task.workspace_id(), matching.run)
-        }),
         matching_run_intent: matching
             .map_or_default(|matching| matching.intent.as_str().to_owned()),
         context_impact_bytes: task.context_impact_bytes(),

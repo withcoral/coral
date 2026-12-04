@@ -185,21 +185,16 @@ async fn a_query_of_the_longest_length_reads_without_a_database_error() {
     assert!(page.rows.is_empty());
 }
 
-/// A Task's earliest matching Run, its intent, and how many Runs match.
-type Matching = Option<(coral_run::RunId, String, u32)>;
+/// The intent of a Task's earliest matching Run, and how many Runs match.
+type Matching = Option<(String, u32)>;
 
 fn matching_runs(rows: &[ActivityRoot]) -> Vec<(TaskId, Matching)> {
     rows.iter()
         .map(|row| match row {
             ActivityRoot::Task(task) => (
                 task.id().clone(),
-                task.matching_runs().map(|matching| {
-                    (
-                        matching.run.clone(),
-                        matching.intent.as_str().to_owned(),
-                        matching.count,
-                    )
-                }),
+                task.matching_runs()
+                    .map(|matching| (matching.intent.as_str().to_owned(), matching.count)),
             ),
             ActivityRoot::Run(run) => panic!("standalone Run {} matched a query", run.id),
         })
@@ -216,7 +211,7 @@ async fn submitted(f: &Fixture, goal: &Task, intent: &str) -> coral_run::RunId {
 }
 
 #[tokio::test]
-async fn each_task_on_the_page_names_its_earliest_matching_run_and_counts_them() {
+async fn each_task_on_the_page_says_its_earliest_matching_intent_and_counts_them() {
     let f = Fixture::new().await;
     let chores = f.goal_with("Weekly chores").await;
     f.commands
@@ -227,10 +222,10 @@ async fn each_task_on_the_page_names_its_earliest_matching_run_and_counts_them()
         .await
         .unwrap();
     submitted(&f, &chores, "Rotate keys").await;
-    let export = submitted(&f, &chores, "Export INVOICES").await;
+    submitted(&f, &chores, "Export INVOICES").await;
     submitted(&f, &chores, "Archive invoices").await;
     let both = f.goal_with("Invoice cleanup").await;
-    let drop = submitted(&f, &both, "Drop old invoices").await;
+    submitted(&f, &both, "Drop old invoices").await;
     let own = f.goal_with("Invoice audit").await;
     submitted(&f, &own, "Tidy up").await;
 
@@ -240,14 +235,8 @@ async fn each_task_on_the_page_names_its_earliest_matching_run_and_counts_them()
         matching_runs(&page.rows),
         [
             (own.id().clone(), None),
-            (
-                both.id().clone(),
-                Some((drop, "Drop old invoices".to_owned(), 1))
-            ),
-            (
-                chores.id().clone(),
-                Some((export, "Export INVOICES".to_owned(), 2))
-            ),
+            (both.id().clone(), Some(("Drop old invoices".to_owned(), 1))),
+            (chores.id().clone(), Some(("Export INVOICES".to_owned(), 2))),
         ]
     );
 }

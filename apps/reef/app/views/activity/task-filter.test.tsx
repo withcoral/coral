@@ -27,7 +27,7 @@ const filtered = (overrides: Partial<ActivityPage> = {}) =>
       {
         ...chores,
         intentMatches: false,
-        matchingRun: { name: `${workspace}/runs/export`, intent: 'Export invoices', count: 3 },
+        matchingRun: { intent: 'Export invoices', count: 3 },
       },
     ],
     ...overrides,
@@ -71,22 +71,15 @@ it('names the task that is open in the address, though the address named none', 
   expect(address(router).getAll('expand')).toEqual([support.name])
 })
 
-// Catches: marking or columns that leave the names no room, a task listed for a Run
-// without saying which, and a line that opens the task at its top.
-it('shows the matching run under a task listed for its runs, without durations', () => {
+// Catches: marking or columns that leave the names no room, and a line under a task
+// that the list was asked to leave to its tooltip.
+it('lists each matching task on one line, without marking or durations', () => {
   renderRoute(() => <Activity page={filtered()} />, { entry: `${listPath}?q=invoice` })
   expect(headings()).toEqual(['UTC', 'RECORD'])
   const names = within(records())
     .getAllByRole('link')
     .map((link) => link.textContent)
-  expect(names).toEqual(['Send overdue invoices', 'Weekly chores', 'Export invoices'])
-  const line = within(records()).getByRole('link', { name: 'Export invoices' })
-  expect(line.closest('[role="row"]')).toHaveTextContent('and 2 more')
-  const target = new URL(line.getAttribute('href')!, 'http://reef')
-  expect(target.searchParams.get('record')).toBe(`${workspace}/runs/export`)
-  expect(target.searchParams.getAll('expand')).toEqual([chores.name])
-  expect(target.searchParams.get(`anchor.${chores.name}`)).toBe(`${workspace}/runs/export`)
-  expect(target.searchParams.get('q')).toBe('invoice')
+  expect(names).toEqual(['Send overdue invoices', 'Weekly chores'])
   expect(records().querySelector('strong, mark')).toBeNull()
 })
 
