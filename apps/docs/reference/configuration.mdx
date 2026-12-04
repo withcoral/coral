@@ -58,6 +58,55 @@ Run executors that you start with [`coral run-executor`](#run-executors) connect
 
 During a rotation, Coral accepts a token from either variable. For example, `token_env = ["CORAL_RUN_EXECUTOR_TOKEN", "CORAL_RUN_EXECUTOR_PREVIOUS_TOKEN"]`.
 
+### `[listeners.lifecycle]`
+
+Optional section. Your identity directory or your own tooling calls this listener to suspend members who leave upstream, and to recover the organization when no organization owner can sign in. Without this section, Coral opens no lifecycle listener. It needs [`[auth]`](#auth).
+
+Coral serves this listener over plaintext HTTP. Keep it on a private network.
+
+| Key         | Description                                                                                                                                                                                     | Required                         | Default |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------- | ------- |
+| `bind`      | Bind address and port for the lifecycle listener.                                                                                                                                               | Yes, when the section is present | N/A     |
+| `token_env` | Name of the environment variable that holds the bearer token that callers present. Each token must have at least 32 characters of visible ASCII. To rotate the token, give a list of two names. | Yes, when the section is present | N/A     |
+
+Coral checks each `POST` to the lifecycle endpoints in this order:
+
+- A request with an `Origin` or `Sec-Fetch-Site` header, as a browser sends, gets `403`.
+- The request must carry one `Authorization: Bearer <token>` header with a valid token. A missing, invalid or repeated header gets `401`.
+- The request must carry one `Content-Type` header of `application/json`. Parameters such as `; charset=utf-8` are allowed. A missing, different or repeated header gets `415`.
+- A body over 16 KiB gets `413`.
+
+Each request is a JSON body that names one person by an identifier, an email, or both. Give the OIDC pair or `name_id`, not both.
+
+- `idp_iss` and `idp_sub`: the issuer and subject that the OIDC issuer gives the person.
+- `name_id`: the SAML NameID of the person.
+- `email`: the person's email.
+
+**`POST /lifecycle/v1/members/sync`** sets whether the directory has suspended a member. It also takes `upstream_disabled` (required) and `removed` (default `false`).
+
+- With `upstream_disabled: true`, the member cannot use Coral, and Coral ends their refresh tokens and web sessions. Coral keeps their workspace memberships, accounts, tools and history. This works on the last organization owner too.
+- With `upstream_disabled: false`, the member can use Coral again, unless an organization owner disabled them in Coral.
+- With `removed: true` and `upstream_disabled: true`, Coral removes an invitation by email that nobody accepted yet. A member who already signed in stays suspended, and is not removed.
+
+The answer holds `outcome`: `updated`, `unchanged`, `invitation_removed` or `not_found`.
+
+**`POST /lifecycle/v1/owners/designate`** makes a person an organization owner, and lifts a suspension from the directory. It also takes an optional `name`. When no member matches, Coral adds the person as an organization owner before their first sign-in. A disablement by an organization owner in Coral stays. The answer holds `outcome` (`created`, `updated` or `unchanged`) and `enabled`.
+
+Both endpoints answer `400` for an invalid body, and `409` with `issuer_mismatch` or `ambiguous_email` when Coral cannot tell the person apart. The listener also serves `GET /healthz` and `GET /readyz`, which need no token.
+
+```toml
+[listeners.lifecycle]
+bind = "10.0.0.5:9082"
+token_env = "CORAL_LIFECYCLE_TOKEN"
+```
+
+```bash
+curl -X POST http://10.0.0.5:9082/lifecycle/v1/owners/designate \
+  -H "Authorization: Bearer $CORAL_LIFECYCLE_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"email": "new-owner@example.com", "name": "New Owner"}'
+```
+
 ### `[credentials]`
 
 | Key                     | Description                                                                                                                                | Required                                                                                    | Default |
