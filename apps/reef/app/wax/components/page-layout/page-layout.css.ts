@@ -1,3 +1,8 @@
+import {
+  COLLAPSED_SIDEBAR_WIDTH_PX,
+  SIDEBAR_MINIMIZED_SELECTOR,
+  TOGGLE_BUTTON_SIZE_PX,
+} from '@/wax/components/app-frame/constants'
 import { recipe, style } from '@/wax/css'
 
 import { animation, theme } from '@/wax/theme/theme.css'
@@ -40,11 +45,11 @@ export const topBar = style({
   transition: `margin-inline-start ${animation.panel.close} ${animation.panel.ease}, padding-inline-start ${animation.panel.close} ${animation.panel.ease}`,
   selectors: {
     // Start the draggable top bar after the pinned sidebar toggle when inset
-    // window controls push it past the 58px collapsed icon rail: in Chromium, a
+    // window controls push it past the collapsed icon rail: in Chromium, a
     // later DOM element with `app-region: drag` overrides an earlier element's
     // `no-drag` regardless of z-index.
-    'body:has([data-sidebar-minimized="true"]) &': {
-      marginInlineStart: 'max(0px, calc(env(titlebar-area-x, 0px) + 30px - 58px))',
+    [`body:has(${SIDEBAR_MINIMIZED_SELECTOR}) &`]: {
+      marginInlineStart: `max(0px, calc(env(titlebar-area-x, 0px) + ${TOGGLE_BUTTON_SIZE_PX}px - ${COLLAPSED_SIDEBAR_WIDTH_PX}px))`,
       paddingInlineStart: 18,
     },
   },
@@ -53,7 +58,7 @@ export const topBar = style({
       gap: 12,
       paddingInline: 16,
       selectors: {
-        'body:has([data-sidebar-minimized="true"]) &': {
+        [`body:has(${SIDEBAR_MINIMIZED_SELECTOR}) &`]: {
           marginInlineStart: 0,
           paddingInlineStart: 16,
         },

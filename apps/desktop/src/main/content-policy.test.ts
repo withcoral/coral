@@ -5,8 +5,6 @@ import {
   formWindowStep,
   navigationDecision,
   permissionGranted,
-  SURFACE,
-  themeSourceForColor,
   windowOpenDecision,
 } from './content-policy'
 
@@ -208,17 +206,5 @@ describe('consentHandOff', () => {
     ['a marked 304, which is not a redirect', { ...marked(consent, progress), statusCode: 304 }],
   ])('refuses %s', (_, response) => {
     expect(consentHandOff(response, reef)).toEqual({ action: 'refuse' })
-  })
-})
-
-describe('themeSourceForColor', () => {
-  it.each([
-    [null, 'system'],
-    [SURFACE.light, 'light'],
-    [SURFACE.light.toLowerCase(), 'light'],
-    [SURFACE.dark, 'dark'],
-    ['#000000', 'system'],
-  ] as const)('maps %s to %s', (color, expected) => {
-    expect(themeSourceForColor(color)).toBe(expected)
   })
 })

@@ -2,7 +2,7 @@ import { style } from '@/wax/css'
 import { breakpoints } from '@/wax/styles/breakpoints'
 import { theme } from '@/wax/theme/theme.css'
 
-import { FRAME_LINE_PX } from './constants'
+import { FRAME_LINE_PX, SIDEBAR_MINIMIZED_SELECTOR } from './constants'
 
 const MOBILE = `screen and (max-width: ${breakpoints.mobile})`
 
@@ -36,7 +36,7 @@ export const page = style({
   minHeight: 0,
   overflow: 'hidden',
   selectors: {
-    [`${layout}:has([data-sidebar-minimized="true"]) &`]: {
+    [`${layout}:has(${SIDEBAR_MINIMIZED_SELECTOR}) &`]: {
       borderInlineStartColor: 'transparent',
     },
   },

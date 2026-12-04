@@ -1,11 +1,9 @@
 // Reef's own mark, inlined at build time, so Desktop keeps no copy of it.
 import coralMark from '../../../reef/public/app-icon.svg'
 
-import { SURFACE } from './content-policy'
 import type { ProcessExit } from './process'
 import type { Failure, Role } from './supervisor'
-
-export { SURFACE }
+import { SURFACE } from './theme'
 
 /** The page the window shows while Coral starts. */
 export function startingPage(): string {

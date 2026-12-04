@@ -1,5 +1,10 @@
 import { style } from '@/wax/css'
-import { TOP_BAR_CENTRE_PX } from '@/wax/components/app-frame'
+import {
+  COLLAPSED_SIDEBAR_WIDTH_PX,
+  EXPANDED_SIDEBAR_WIDTH_PX,
+  TOGGLE_BUTTON_SIZE_PX,
+  TOP_BAR_CENTRE_PX,
+} from '@/wax/components/app-frame'
 import { utils } from '@/wax/styles/utils'
 import { darkTheme } from '@/wax/theme/theme-dark.css'
 import { lightTheme } from '@/wax/theme/theme-light.css'
@@ -7,20 +12,40 @@ import { animation, theme, zIndex } from '@/wax/theme/theme.css'
 
 const SIDEBAR_PADDING_BLOCK_PX = 11
 const SIDEBAR_PADDING_INLINE_PX = 12
-// Collapsed rail width: 12px inline padding on each side of a 34px icon button,
-// keeping every icon on the exact x = 29px column of the expanded sidebar.
-export const COLLAPSED_SIDEBAR_WIDTH_PX = 58
-// As tall as the brand link row; IconButton size="32" renders at 30px (6 + 18 + 6).
+// Collapsed rail width (58px): 12px inline padding on each side of a 34px icon
+// button, keeping every icon on the exact x = 29px column of the expanded sidebar.
+const COLLAPSED_ICON_BUTTON_WIDTH_PX = COLLAPSED_SIDEBAR_WIDTH_PX - 2 * SIDEBAR_PADDING_INLINE_PX
+// As tall as the brand link row.
 const IDENTITY_HEIGHT_PX = 32
-const TOGGLE_BUTTON_HEIGHT_PX = 30
 // The masthead sits so its top row centres on the page's top bar beside it.
 const MASTHEAD_OFFSET_PX = TOP_BAR_CENTRE_PX - IDENTITY_HEIGHT_PX / 2 - SIDEBAR_PADDING_BLOCK_PX
+// Window Controls Overlay height configured on macOS Desktop (`42px`), giving
+// the `53px` top band above `identity` (`11px` padding + `42px` overlay).
+const MACOS_OVERLAY_HEIGHT_PX = 42
+const MACOS_TITLEBAR_BAND_PX = SIDEBAR_PADDING_BLOCK_PX + MACOS_OVERLAY_HEIGHT_PX
+// Web toggle coordinates (`titlebar-area-*` are `0px` in standard browsers):
+// - Expanded: right-aligned inside the 220px sidebar (`220 - 12 - 30 = 178px`).
+// - Collapsed: centred in the 58px icon rail (`(58 - 30) / 2 = 14px`) and
+//   placed 6px below the 32px brand row (`11 + 32 + 6 - 12 = 37px` drop).
+const TOGGLE_TOP_PX = TOP_BAR_CENTRE_PX - TOGGLE_BUTTON_SIZE_PX / 2
+const WEB_TOGGLE_EXPANDED_X_PX =
+  EXPANDED_SIDEBAR_WIDTH_PX - SIDEBAR_PADDING_INLINE_PX - TOGGLE_BUTTON_SIZE_PX
+const WEB_TOGGLE_COLLAPSED_X_PX = (COLLAPSED_SIDEBAR_WIDTH_PX - TOGGLE_BUTTON_SIZE_PX) / 2
+const WEB_TOGGLE_COLLAPSED_GAP_PX = 6
+const WEB_TOGGLE_COLLAPSED_DROP_PX =
+  SIDEBAR_PADDING_BLOCK_PX + IDENTITY_HEIGHT_PX + WEB_TOGGLE_COLLAPSED_GAP_PX - TOGGLE_TOP_PX
+const WEB_MASTHEAD_COLLAPSED_RESERVE_PX = TOGGLE_BUTTON_SIZE_PX + 4
+const WEB_IDENTITY_END_RESERVE_PX = TOGGLE_BUTTON_SIZE_PX + 6
+// Evaluates to `100%` when `env(titlebar-area-height)` is `0px` (web) and `0px`
+// when a window controls overlay is active (`> 1px`).
+const SOLID_WEB_BACKDROP_WIDTH =
+  'clamp(0px, calc((1px - env(titlebar-area-height, 0px)) * 1000), 100%)'
 
 export const sidebar = style({
   backgroundColor: theme.surface.main,
   display: 'flex',
   flexDirection: 'column',
-  flex: '0 0 220px',
+  flex: `0 0 ${EXPANDED_SIDEBAR_WIDTH_PX}px`,
   height: '100dvh',
   minWidth: 0,
   paddingBlock: SIDEBAR_PADDING_BLOCK_PX,
@@ -38,7 +63,7 @@ export const sidebar = style({
     insetInlineStart: 0,
     pointerEvents: 'none',
     position: 'absolute',
-    width: 'clamp(0px, calc((1px - env(titlebar-area-height, 0px)) * 1000), 100%)',
+    width: SOLID_WEB_BACKDROP_WIDTH,
     zIndex: -1,
   },
   // Translucent tint only when Reef's active theme matches the OS appearance
@@ -119,7 +144,7 @@ export const drawer = style({
 // double-click-to-zoom work right to the window's top-left edges.
 export const titlebarDrag = style({
   ...utils.windowDrag(),
-  height: 'clamp(0px, calc(env(titlebar-area-height, 0px) * 2), 53px)',
+  height: `clamp(0px, calc(env(titlebar-area-height, 0px) * 2), ${MACOS_TITLEBAR_BAND_PX}px)`,
   insetBlockStart: 0,
   insetInline: 0,
   pointerEvents: 'none',
@@ -143,7 +168,7 @@ export const masthead = style({
 // Collapsed on the web (`titlebar-area-height` is 0px), reserve room beneath
 // the Coral mark for the Expand sidebar button; on macOS Desktop it stays 0px.
 export const mastheadMinimized = style({
-  marginBlockEnd: 'clamp(0px, calc(34px - env(titlebar-area-height, 0px)), 34px)',
+  marginBlockEnd: `clamp(0px, calc(${WEB_MASTHEAD_COLLAPSED_RESERVE_PX}px - env(titlebar-area-height, 0px)), ${WEB_MASTHEAD_COLLAPSED_RESERVE_PX}px)`,
   transition: `margin-block-end ${panel.close} ${panel.ease}`,
   '@media': { '(prefers-reduced-motion: reduce)': { transition: 'none' } },
 })
@@ -156,7 +181,7 @@ export const identity = style({
   marginBlockStart: 'env(titlebar-area-height, 0px)',
   minHeight: IDENTITY_HEIGHT_PX,
   overflow: 'hidden',
-  paddingInlineEnd: 'clamp(6px, calc(36px - env(titlebar-area-height, 0px)), 36px)',
+  paddingInlineEnd: `clamp(6px, calc(${WEB_IDENTITY_END_RESERVE_PX}px - env(titlebar-area-height, 0px)), ${WEB_IDENTITY_END_RESERVE_PX}px)`,
   paddingInlineStart: 6,
   color: theme.content.primary,
   textDecoration: 'none',
@@ -168,29 +193,25 @@ export const identityMinimized = style({
   flex: 'none',
   minWidth: 0,
   paddingInline: 6,
-  width: 34,
+  width: COLLAPSED_ICON_BUTTON_WIDTH_PX,
 })
 // On macOS Desktop (`titlebar-area-x > 0`), stays stationary beside the window
 // controls in both states. On the web (`titlebar-area-x` is 0px), sits at the
-// end of the top row when expanded (x = 178px) and directly under the Coral
-// mark when collapsed (x = 14px, y = 49px). Rendered after `<nav>` so `<nav>`'s
-// drag region never overrides its `no-drag`.
+// end of the top row when expanded and directly under the Coral mark when
+// collapsed. Rendered after `<nav>` so `<nav>`'s drag region never overrides
+// its `no-drag`.
 export const toggleFloating = style({
   ...utils.windowNoDrag(),
-  insetBlockStart: TOP_BAR_CENTRE_PX - TOGGLE_BUTTON_HEIGHT_PX / 2,
-  insetInlineStart:
-    'calc(178px - clamp(0px, calc(env(titlebar-area-x, 0px) * 100), calc(178px - env(titlebar-area-x, 0px))))',
+  insetBlockStart: TOGGLE_TOP_PX,
+  insetInlineStart: `calc(${WEB_TOGGLE_EXPANDED_X_PX}px - clamp(0px, calc(env(titlebar-area-x, 0px) * 100), calc(${WEB_TOGGLE_EXPANDED_X_PX}px - env(titlebar-area-x, 0px))))`,
   position: 'fixed',
   transition: `inset-block-start ${panel.open} ${panel.ease}, inset-inline-start ${panel.open} ${panel.ease}`,
   zIndex: zIndex.navigation,
   '@media': { '(prefers-reduced-motion: reduce)': { transition: 'none' } },
 })
 export const toggleMinimized = style({
-  insetBlockStart: `calc(${TOP_BAR_CENTRE_PX - TOGGLE_BUTTON_HEIGHT_PX / 2}px + clamp(0px, calc(37px - env(titlebar-area-height, 0px)), 37px))`,
-  insetInlineStart: 'max(14px, env(titlebar-area-x, 0px))',
+  insetBlockStart: `calc(${TOGGLE_TOP_PX}px + clamp(0px, calc(${WEB_TOGGLE_COLLAPSED_DROP_PX}px - env(titlebar-area-height, 0px)), ${WEB_TOGGLE_COLLAPSED_DROP_PX}px))`,
+  insetInlineStart: `max(${WEB_TOGGLE_COLLAPSED_X_PX}px, env(titlebar-area-x, 0px))`,
   transition: `inset-block-start ${panel.close} ${panel.ease}, inset-inline-start ${panel.close} ${panel.ease}`,
   '@media': { '(prefers-reduced-motion: reduce)': { transition: 'none' } },
-})
-export const toggleButton = style({
-  ...utils.windowNoDrag(),
 })

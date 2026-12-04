@@ -120,6 +120,16 @@ export const customIconStyles = style({
   marginInline: -1,
 })
 
+const highlightedContent = `.${activeClass} &, :hover:not(.${disabledClass}) > &, [data-popup-open] > &`
+const defaultIcon = {
+  color: theme.content.tertiary,
+  selectors: {
+    [highlightedContent]: {
+      color: theme.content.primary,
+    },
+  },
+} as const
+
 export const iconStyles = recipe({
   base: {
     flexShrink: 0,
@@ -145,22 +155,8 @@ export const iconStyles = recipe({
           },
         },
       },
-      default: {
-        color: theme.content.tertiary,
-        selectors: {
-          [`.${activeClass} &, :hover:not(.${disabledClass}) > &, [data-popup-open] > &`]: {
-            color: theme.content.primary,
-          },
-        },
-      },
-      muted: {
-        color: theme.content.tertiary,
-        selectors: {
-          [`.${activeClass} &, :hover:not(.${disabledClass}) > &, [data-popup-open] > &`]: {
-            color: theme.content.primary,
-          },
-        },
-      },
+      default: defaultIcon,
+      muted: defaultIcon,
       prominent: {
         color: theme.content.primary,
       },
@@ -213,7 +209,7 @@ export const textStyles = recipe({
       default: {
         color: theme.content.muted,
         selectors: {
-          [`.${activeClass} &, :hover:not(.${disabledClass}) > &, [data-popup-open] > &`]: {
+          [highlightedContent]: {
             color: theme.content.primary,
           },
         },
@@ -221,7 +217,7 @@ export const textStyles = recipe({
       muted: {
         color: theme.content.tertiary,
         selectors: {
-          [`.${activeClass} &, :hover:not(.${disabledClass}) > &, [data-popup-open] > &`]: {
+          [highlightedContent]: {
             color: theme.content.primary,
           },
         },

@@ -116,7 +116,6 @@ function Navigation({
           >
             <Button.IconButton
               ariaLabel={toggleLabel}
-              className={styles.toggleButton}
               name="PanelLeft"
               onClick={toggle}
               size="32"

@@ -5,10 +5,9 @@ import {
   formWindowStep,
   navigationDecision,
   permissionGranted,
-  SURFACE,
-  themeSourceForColor,
   windowOpenDecision,
 } from './content-policy'
+import { SURFACE, themeSourceForColor } from './theme'
 
 /** How long a hidden form window may stay hidden before Desktop closes it. */
 const FORM_WINDOW_TIMEOUT_MS = 60_000
