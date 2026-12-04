@@ -49,7 +49,7 @@ const besideWidth = 344
 export const summary = style({
   display: 'flex',
   flexWrap: 'wrap',
-  alignItems: 'flex-start',
+  alignItems: 'center',
   columnGap: 24,
   rowGap: 8,
   // The same room above and below, whichever of the two stands taller. A panel short of
