@@ -135,6 +135,14 @@ message ActivityTask {
   string actor = 8;
   // workspaces/{workspace}/agents/{agent} if an Agent started it; empty for a User.
   string agent = 9;
+  // Set when the read has a query: true if intent contains it, false if only
+  // the intent of one of the Task's Runs does.
+  optional bool intent_matches = 12;
+  // How many of the Task's Run submissions have an intent that contains the
+  // read's query. Zero without a query.
+  uint32 matching_run_count = 13;
+  // The intent of the earliest such submission. Empty if there is none.
+  string matching_run_intent = 14;
 }
 
 // A set of already-loaded records to refresh.
@@ -1080,6 +1088,12 @@ message BrowseActivityRootsRequest {
   string anchor = 5;
   // Refresh only these Tasks and Runs. Cannot be combined with before, after or anchor.
   ActivityRecords retained = 6;
+  // Return only the Tasks whose intent, or the intent of one of their Runs,
+  // contains this text. Every character stands for itself, in any case under
+  // Unicode simple case folding. Surrounding whitespace is ignored. 3 to 1024
+  // characters; leave empty to list all activity. Runs started outside a Task
+  // never match.
+  string query = 7;
 }
 // One top-level entry: a Task, or a Run started outside any Task.
 message ActivityRoot {

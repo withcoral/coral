@@ -43,6 +43,8 @@ import {
 import { ActivityDetail, runContextOf } from './detail'
 import { TaskHeader } from './task-header'
 import { ExecutionSourceSplit } from './execution-source-split'
+import { TaskFilter } from './task-filter'
+import { listedRows } from '@/lib/activity-filter'
 import { PanelClose } from './panel'
 import {
   ActivityConnectedContext,
@@ -104,6 +106,8 @@ interface RootScope {
   href: (row: ActivityRow) => string
   /** A glimpse opens each record at the top of its Activity page. */
   glimpse: boolean
+  /** While the list is filtered, it shows times and names alone. */
+  filtered: boolean
 }
 /** Navigation that reads the reader's latest position when it runs, not when rows rendered. */
 interface RowActions {
@@ -113,6 +117,7 @@ interface RowActions {
   toggle: (name: string, keyboard?: boolean) => void
   /** Collapses, or expands, every group of the open waterfall at once. */
   foldAll: (collapse: boolean) => void
+  filter: (typed: string, replace: boolean) => void
   /**
    * Moves the open details, or while none are open the cursor, to a record of the waterfall,
    * and brings it into view. It adds no history entry.
@@ -181,6 +186,25 @@ function railTokens() {
   }
 }
 
+/** A Task's tooltip sits by its duration, which a filtered list does not show. */
+const tooltipAnchor = (row: ActivityRow, filtered: boolean) =>
+  row.kind === 'task' && !filtered
+    ? ':scope > [role=cell]:nth-child(3)'
+    : ':scope > [role=cell]:nth-child(2)'
+function RootMeasures({ row }: { row: ActivityRow }) {
+  return (
+    <>
+      <Table.Cell mono>{rowDuration(row)}</Table.Cell>
+      <Table.Cell>
+        <ContextImpact
+          bytes={row.contextImpactBytes}
+          partial={row.kind === 'task' && row.contextImpactPartial}
+          showTitle={false}
+        />
+      </Table.Cell>
+    </>
+  )
+}
 /** One top-level record of the list: a Task or a standalone Run. The whole row opens it. */
 const RootRow = memo(function RootRow({ row, scope }: { row: ActivityRow; scope: RootScope }) {
   const providers = useContext(ProviderMarksContext)
@@ -191,11 +215,7 @@ const RootRow = memo(function RootRow({ row, scope }: { row: ActivityRow; scope:
       selected={row.name === scope.open}
       status={rowStatus(row)}
       tooltip={<RecordTooltip row={row} />}
-      tooltipAnchor={
-        row.kind === 'task'
-          ? ':scope > [role=cell]:nth-child(3)'
-          : ':scope > [role=cell]:nth-child(2)'
-      }
+      tooltipAnchor={tooltipAnchor(row, scope.filtered)}
       to={to}
       preventScrollReset={!scope.glimpse}
     >
@@ -209,14 +229,7 @@ const RootRow = memo(function RootRow({ row, scope }: { row: ActivityRow; scope:
           </Table.RowLink>
         </Table.Record>
       </Table.Cell>
-      <Table.Cell mono>{rowDuration(row)}</Table.Cell>
-      <Table.Cell>
-        <ContextImpact
-          bytes={row.contextImpactBytes}
-          partial={row.kind === 'task' && row.contextImpactPartial}
-          showTitle={false}
-        />
-      </Table.Cell>
+      {!scope.filtered && <RootMeasures row={row} />}
     </Table.Row>
   )
 })
@@ -470,7 +483,8 @@ export function Activity({
   const tableRef = useRef<HTMLDivElement>(null)
   // ↑, ↓ and Enter reach the list's records, as in every table whose rows open a page.
   // The waterfall, the rail and every other control keep their own arrows.
-  const rootsRef = Table.useRowCursor({ reach: 'background' })
+  const filterId = useId()
+  const rootsRef = Table.useRowCursor({ filterId, reach: 'background' })
   const popupRef = useRef<HTMLDivElement>(null)
   // Another record starts at its top, in the same rail.
   useLayoutEffect(() => {
@@ -781,6 +795,15 @@ export function Activity({
         void current.navigate(current.nav.liveHref(null), { preventScrollReset: true })
     },
     moveTo,
+    filter: (typed, replace) => {
+      const current = latest.current
+      void current.navigate(current.nav.filterHref(typed, current.rootName), {
+        replace,
+        preventScrollReset: true,
+        // As a pick: it goes before a step live mode waits to take.
+        state: tokens.next(),
+      })
+    },
     goTo: ({ row, parents }, follow) => {
       const current = latest.current
       const target = { name: row.name, parents }
@@ -1175,9 +1198,11 @@ export function Activity({
   const rootTemplate = nav.rootHref(ROOT_PLACEHOLDER)
   // A Task's row also selects the Task, so the rail shows it beside its waterfall.
   const taskTemplate = nav.rootHref(ROOT_PLACEHOLDER, true)
+  const filtered = !glimpse && Boolean(page.query)
   const scope = useMemo<RootScope>(
     () => ({
       open: rootName,
+      filtered,
       href: glimpse
         ? revealHref
         : (row) =>
@@ -1187,10 +1212,11 @@ export function Activity({
             ),
       glimpse,
     }),
-    [rootName, rootTemplate, taskTemplate, glimpse],
+    [rootName, rootTemplate, taskTemplate, filtered, glimpse],
   )
+  const listed = useMemo(() => listedRows(page, roots), [page, roots])
   // Top-level records sit under the UTC day they started.
-  const tableRows = activityDays(roots).map(({ day, key, rows: dayRows }) => {
+  const tableRows = activityDays(listed).map(({ day, key, rows: dayRows }) => {
     const label = dayLabel(day)
     return (
       <Table.Group
@@ -1209,10 +1235,15 @@ export function Activity({
       </Table.Group>
     )
   })
+  const shownCount = filtered ? listed.length : loadable?.count
   const providers = useContext(ProviderMarksContext)
   // The open root, when the loaded list does not hold it.
+  // A filtered list holds only what matches, so it adds no row for the open record.
   const outside =
-    !outsideScope && store?.rootRow && !roots.some((row) => row.name === store.rootRow?.name)
+    !filtered &&
+    !outsideScope &&
+    store?.rootRow &&
+    !roots.some((row) => row.name === store.rootRow?.name)
       ? store.rootRow
       : null
   // A record's address differs from this one only in the selection. Without it, the
@@ -1251,6 +1282,7 @@ export function Activity({
     })
   const tasksPane = (
     <div className={glimpse ? styles.list : styles.rootPane}>
+      {!glimpse && <TaskFilter id={filterId} apply={actions.filter} />}
       <Table.Container
         readingKey={windowKey}
         readingPaused={live && !live.connected}
@@ -1270,13 +1302,18 @@ export function Activity({
             width: glimpse ? 'minmax(320px, 1fr)' : 'minmax(140px, 1fr)',
             label: 'RECORD',
           },
-          { width: glimpse ? 88 : 64, label: 'DUR' },
-          {
-            width: glimpse ? 150 : 88,
-            label: 'CONTEXT',
-            ariaLabel: 'Context impact',
-            align: 'right',
-          },
+          // While filtering, names take the room of the measures.
+          ...(filtered
+            ? []
+            : [
+                { width: glimpse ? 88 : 64, label: 'DUR' },
+                {
+                  width: glimpse ? 150 : 88,
+                  label: 'CONTEXT',
+                  ariaLabel: 'Context impact',
+                  align: 'right' as const,
+                },
+              ]),
         ]}
       >
         <Table.Head />
@@ -1284,7 +1321,17 @@ export function Activity({
           {loadable?.newer && <LoadRecords control={loadable.newer} direction="newer" />}
           {tableRows}
           {loadable?.older && <LoadRecords control={loadable.older} direction="older" />}
-          {!page.rows.length && !page.listUnavailable && !page.anchorUnavailable && (
+          {filtered && !listed.length && !page.listUnavailable && !page.anchorUnavailable && (
+            <Table.Status>
+              <EmptyPage
+                fullSize={false}
+                iconName="Search"
+                title="No matching tasks"
+                description={`No task or run intent contains “${page.query}”.`}
+              />
+            </Table.Status>
+          )}
+          {!filtered && !page.rows.length && !page.listUnavailable && !page.anchorUnavailable && (
             <Table.Status>
               <EmptyPage
                 fullSize={false}
@@ -1309,11 +1356,7 @@ export function Activity({
               selected
               status={rowStatus(outside)}
               tooltip={<RecordTooltip row={outside} />}
-              tooltipAnchor={
-                outside.kind === 'task'
-                  ? ':scope > [role=cell]:nth-child(3)'
-                  : ':scope > [role=cell]:nth-child(2)'
-              }
+              tooltipAnchor={tooltipAnchor(outside, false)}
               to={scope.href(outside)}
               preventScrollReset
             >
@@ -1336,14 +1379,7 @@ export function Activity({
                   </Table.RowLink>
                 </Table.Record>
               </Table.Cell>
-              <Table.Cell mono>{rowDuration(outside)}</Table.Cell>
-              <Table.Cell>
-                <ContextImpact
-                  bytes={outside.contextImpactBytes}
-                  partial={outside.kind === 'task' && outside.contextImpactPartial}
-                  showTitle={false}
-                />
-              </Table.Cell>
+              <RootMeasures row={outside} />
             </Table.Row>
           )}
         </Table.Body>
@@ -1472,9 +1508,9 @@ export function Activity({
               )}
               {loadable && (
                 <Typography.BodySmall aria-live="polite" className={visuallyHidden}>
-                  {loadable.count === 1
+                  {shownCount === 1
                     ? 'The list shows 1 record.'
-                    : `The list shows ${loadable.count} records.`}
+                    : `The list shows ${shownCount} records.`}
                 </Typography.BodySmall>
               )}
               {windowKey && lostPosition === windowKey && (

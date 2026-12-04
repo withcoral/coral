@@ -357,7 +357,7 @@ export const MixedHistory: Story = {
     await expectAlignedHeaders(await openDrawer(canvasElement))
   },
 }
-/** The live toggle sits right after the list heading, and Tab moves from it into the list. */
+/** The live toggle sits right after the list heading. Tab moves from it to the filter, then into the list. */
 export const LiveToggleOrder: Story = {
   args: { page: { ...page, selected: null, selectedRow: null, detail: null } },
   parameters: { initialEntry: '/workspaces/finance/activity' },
@@ -366,6 +366,8 @@ export const LiveToggleOrder: Story = {
     const live = canvas.getByRole('button', { name: 'Live' })
     await expect(heading.nextElementSibling).toContainElement(live)
     live.focus()
+    await userEvent.tab()
+    await expect(canvas.getByRole('searchbox', { name: 'Filter tasks' })).toHaveFocus()
     await userEvent.tab()
     // The list of top-level records comes next, at its first record.
     const roots = canvas.getByRole('table', { name: 'Tasks and runs' })

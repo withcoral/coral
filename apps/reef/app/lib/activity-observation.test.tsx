@@ -891,6 +891,65 @@ it('loads older records through the Activity loader, keeps them on a failure, an
   }
 })
 
+// Intent: every page of a filtered list is filtered (issue #2760). Catches: older records
+// read without the filter, text too short to filter opening the list again, or another
+// filter adding its records to the previous list.
+it('reads each page of a filtered list with its filter, and opens a list per filter', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(() => new Promise(() => {})),
+  )
+  const reads: URLSearchParams[] = []
+  const latest = createRef<ReturnType<typeof useActivityReader>>()
+  function ListReader() {
+    const value = useActivityReader(useLoaderData<ActivityPage>())
+    useLayoutEffect(() => {
+      latest.current = value
+    })
+    return <output>{shortNames(value.page).join(' ')}</output>
+  }
+  const router = createMemoryRouter(
+    [
+      {
+        path: '/activity',
+        element: <ListReader />,
+        loader: ({ request }) =>
+          loadActivityPage(request, async () => {
+            const query = new URL(request.url).searchParams
+            reads.push(query)
+            if (query.get('load') === 'page')
+              return { ...page, query: 'invoices', rows: [listed(3)], hasBefore: true }
+            const typed = query.get('q') ?? ''
+            return typed.length < 3
+              ? { ...page, rows: [listed(1), listed(2)], hasAfter: true }
+              : { ...page, query: typed, rows: [listed(2)], hasAfter: true }
+          }),
+      },
+    ],
+    { initialEntries: ['/activity'] },
+  )
+  const container = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(container)
+  try {
+    await act(async () => root.render(<RouterProvider router={router} />))
+    const unfiltered = latest.current!.windowKey
+    await act(async () => router.navigate('/activity?q=in'))
+    expect(latest.current!.windowKey).toBe(unfiltered)
+
+    await act(async () => router.navigate('/activity?q=invoices'))
+    expect(latest.current!.windowKey).not.toBe(unfiltered)
+    expect(container.textContent).toBe('r2:succeeded')
+    await act(async () => latest.current!.list.older!.load())
+    await vi.waitFor(() => expect(container.textContent).toBe('r2:succeeded r3:succeeded'))
+    expect(reads.at(-1)!.get('q')).toBe('invoices')
+    expect(reads.at(-1)!.get('after')).toBe(listed(2).name)
+  } finally {
+    await act(async () => root.unmount())
+    router.dispose()
+    container.remove()
+  }
+})
+
 // Catches: a page the previous list still loads blocking the next list's first load,
 // as when you open another workspace's Activity while a page loads.
 it('loads a page for a new list while the previous list still loads one', async () => {
@@ -1004,14 +1063,21 @@ it("loads more of an Agent's history through the Agent route", async () => {
 })
 
 // Catches: a waterfall read no one sees, a read that leaves the Agent's own route and
-// scope, or the open waterfall changing by itself when a newer record arrives.
-it.each([
-  ['the newest record on a wide screen, through the same route', true, '', 'r2'],
+// scope, or the open waterfall changing by itself when a newer record arrives. With a
+// Coral one release older, it also catches the waterfall of a record the filter hides.
+it.each<[name: string, wide: boolean, search: string, expected: string | null]>([
+  ['the newest record on a wide screen, through the same route', true, '', 'runs/r2'],
+  [
+    'the first Task the filter lists, with a Coral one release older',
+    true,
+    '?q=chores',
+    'tasks/chores',
+  ],
   [
     'the record the address names, whatever the width',
     false,
     '?tree=1&expand=workspaces/w/runs/r1',
-    'r1',
+    'runs/r1',
   ],
   ['nothing on a narrow screen until the address names a record', false, '', null],
 ])('reads the waterfall of %s', async (_name, wide, search, expected) => {
@@ -1034,7 +1100,12 @@ it.each([
     })
     return <output>{value.trace?.store.root.split('/').at(-1) ?? 'none'}</output>
   }
-  const history = { ...page, agent, listPath: `/${agent}`, rows: [listed(2), listed(1)] }
+  const filtered = new URLSearchParams(search).get('q') ?? undefined
+  // The older Coral answers the whole list, and says on no Task what matched.
+  const rows = filtered
+    ? [taskRow('support', 'Audit support history'), taskRow('chores', 'Weekly chores')]
+    : [listed(2), listed(1)]
+  const history = { ...page, agent, listPath: `/${agent}`, query: filtered, rows }
   const router = createMemoryRouter(
     [
       {
@@ -1057,13 +1128,13 @@ it.each([
   const root = createRoot(container)
   try {
     await act(async () => root.render(<RouterProvider router={router} />))
-    expect(container.textContent).toBe(expected ?? 'none')
+    expect(container.textContent).toBe(expected?.split('/').at(-1) ?? 'none')
     if (!expected) return expect(reads).toEqual([])
     // Every read goes through the Agent's own route, which authorizes it in that scope.
     await vi.waitFor(() => expect(reads.length).toBeGreaterThan(0))
     expect(new Set(reads.map((read) => read.path))).toEqual(new Set([`/${agent}`]))
     expect(new Set(reads.map((read) => read.anchor))).toEqual(
-      new Set([`workspaces/w/runs/${expected}`]),
+      new Set([expect.stringMatching(new RegExp(`/${expected}$`))]),
     )
     if (search) return
     // A newer record arrives: the waterfall you read stays the same record.
