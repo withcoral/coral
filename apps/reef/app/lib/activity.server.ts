@@ -1699,7 +1699,8 @@ export async function loadActivity(
   const { signal } = request
   const seen: LoadEvidence = { roots: new Map(), ends: new Map() }
   const filter = activityFilter(query.get(activityFilterKey))
-  if ([...filter].length > ACTIVITY_FILTER_MAX_CHARS) invalid('Invalid activity filter')
+  if ([...filter].length > ACTIVITY_FILTER_MAX_CHARS)
+    invalid('Filter with at most 1,024 characters')
   // Observation names its reading window directly; navigation names only an anchor.
   const reading = options.reading
   if (
