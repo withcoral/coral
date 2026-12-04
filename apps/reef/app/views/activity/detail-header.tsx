@@ -44,6 +44,12 @@ export function StatusPill({
   )
 }
 
+/** The icon and tone that stand for a retained state. The icons differ in shape. */
+export function stateIcon(state: string) {
+  const tone = tones[state] ?? 'gray'
+  return { name: icons[tone], tone }
+}
+
 /** A retained record's header: its exact state picks the icon and tone, never colour alone. */
 export function DetailHeader({
   title,
@@ -72,10 +78,10 @@ export function DetailHeader({
   /** Controls for the record, after its state, such as following it live. */
   actions?: ReactNode
 }) {
-  const tone = tones[status] ?? 'gray'
+  const { name, tone } = stateIcon(status)
   return (
     <PanelHeader
-      icon={provider ? undefined : icons[tone]}
+      icon={provider ? undefined : name}
       tone={tone}
       title={provider ? <CallTitle callPath={title} provider={provider} /> : title}
       heading={heading}

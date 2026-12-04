@@ -44,6 +44,8 @@ export type RowProps = PropsWithChildren<{
   tooltip?: ReactNode
   /** A selector within this row to position its tooltip against; hover still covers the row. */
   tooltipAnchor?: string
+  /** Whether the pointer can move onto the tooltip; see `Tooltip`'s `hoverable`. */
+  tooltipHoverable?: boolean
   /** Opens the row's detail; the row shows a pointer. */
   onClick?: MouseEventHandler<HTMLDivElement>
   /** A second action on the row, such as fitting a chart to it. It never replaces `onClick`. */
@@ -104,6 +106,7 @@ function RowElement({
   statusTooltip = true,
   tooltip,
   tooltipAnchor,
+  tooltipHoverable,
   onClick,
   onDoubleClick,
   'aria-busy': busy,
@@ -178,6 +181,7 @@ function RowElement({
           {tooltip}
         </div>
       }
+      hoverable={tooltipHoverable}
       maxWidth={420}
       side="bottom"
       onOpenChange={setSummaryOpen}

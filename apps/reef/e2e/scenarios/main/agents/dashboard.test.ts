@@ -49,16 +49,19 @@ test("An agent's page lists its latest work live and opens the complete Activity
       await page.waitForURL((url) => url.searchParams.get('record') === latest)
       await breadcrumb(page, 'Activity').waitFor()
       await page
-        .getByRole('region', { name: 'Task', exact: true })
+        .getByRole('dialog', { name: 'Task activity', exact: true })
         .getByRole('heading', { name: 'Agent goal 5', exact: true })
         .waitFor()
-      expect(await page.getByRole('dialog').count()).toBe(0)
+      expect(await page.getByRole('region', { name: 'Activity details' }).count()).toBe(0)
       expect(new URL(page.url()).searchParams.get('record')).toBe(latest)
       await backToAgent.waitFor()
       expect(await recent.count()).toBe(0)
     })
 
     await step('Back to agent returns to Recent activity', async () => {
+      // The goal's drawer lies over the page's header until you close it.
+      await page.getByRole('button', { name: 'Close', exact: true }).click()
+      await page.getByRole('dialog').waitFor({ state: 'detached' })
       await backToAgent.click()
       await page.waitForURL((url) => url.pathname === agentPath && !url.search)
       await recent.getByRole('link', { name: 'Agent goal 5', exact: true }).waitFor()

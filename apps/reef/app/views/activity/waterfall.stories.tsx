@@ -15,7 +15,7 @@ import { coral } from '@/lib/activity-trace.test-support'
 import { PageLayout } from '@/wax/components/page-layout'
 import { visuallyHidden } from '@/wax/components/visually-hidden.css'
 import { trail } from '@/views/management/layout'
-import { click, hover, press, resizeViewport, unhover } from '@/wax/storybook/browser'
+import { click, hover, press, resizeViewport } from '@/wax/storybook/browser'
 import { Activity } from './activity'
 import { ProviderMarksContext } from './call-tool'
 import { ActionReviewSession } from '../actions/review'
@@ -32,6 +32,7 @@ import {
   traceTool,
 } from './trace-fixtures'
 import type { ActivityPage, ActivityRow } from './types'
+import { settledDrawer } from './drawer.story-support'
 
 const task = traceTask()
 const linear = { provider: `${workspace}/providers/linear` }
@@ -93,10 +94,12 @@ export default meta
 type Story = StoryObj<typeof meta>
 
 const records = (canvasElement: HTMLElement) =>
-  within(canvasElement).findByRole('table', { name: 'Activity records' })
+  within(canvasElement.ownerDocument.body).findByRole('table', { name: 'Activity records' })
 /** The words that state the range of time the axis shows. */
 const range = (canvasElement: HTMLElement) =>
-  within(within(canvasElement).getByRole('group', { name: 'Timeline controls' })).getByText(/UTC/)
+  within(
+    within(canvasElement.ownerDocument.body).getByRole('group', { name: 'Timeline controls' }),
+  ).getByText(/UTC/)
 const rowNames = (table: HTMLElement) =>
   within(table)
     .getAllByRole('row')
@@ -105,14 +108,16 @@ const rowNames = (table: HTMLElement) =>
 
 /** The parts of the time breakdown, by name. */
 const timeParts = (canvasElement: HTMLElement) =>
-  within(within(canvasElement).getByRole('list', { name: 'Time by part' }))
+  within(within(canvasElement.ownerDocument.body).getByRole('list', { name: 'Time by part' }))
     .getAllByRole('listitem')
     .map((item) => item.children[1]?.firstElementChild?.textContent)
+/** The most the header's own 16px, its rule and the waterfall's gap leave above the controls. */
+const headerGap = 32
 /**
  * How far below the chart the timeline controls start, without a blank band between them.
  */
 const gapUnderBreakdown = (canvasElement: HTMLElement) => {
-  const canvas = within(canvasElement)
+  const canvas = within(canvasElement.ownerDocument.body)
   const parts = canvas.getByRole('group', { name: 'Time breakdown chart' }).getBoundingClientRect()
   const controls = canvas.getByRole('group', { name: 'Timeline controls' }).getBoundingClientRect()
   return controls.top - parts.bottom
@@ -123,7 +128,9 @@ const gapUnderBreakdown = (canvasElement: HTMLElement) => {
  * unseen, so no screen reader reads it.
  */
 const inProgress = (canvasElement: HTMLElement) => {
-  const notes = within(canvasElement).queryAllByText('Work is in progress. These values change.')
+  const notes = within(canvasElement.ownerDocument.body).queryAllByText(
+    'Work is in progress. These values change.',
+  )
   for (const note of notes)
     if (note.getAttribute('role') !== 'status') {
       expect(note).not.toBeVisible()
@@ -133,14 +140,15 @@ const inProgress = (canvasElement: HTMLElement) => {
 }
 /** Whether the breakdown waits for its values. */
 const busy = (canvasElement: HTMLElement) =>
-  within(canvasElement).getByRole('list', { name: 'Time by part' }).getAttribute('aria-busy') ===
-  'true'
-/** How far below the breakdown's line, which says why no value shows, the controls start. */
-const gapUnderBreakdownLine = (canvasElement: HTMLElement) => {
-  const canvas = within(canvasElement)
-  const line = canvas.getByText(/^Time is unavailable/).getBoundingClientRect()
+  within(canvasElement.ownerDocument.body)
+    .getByRole('list', { name: 'Time by part' })
+    .getAttribute('aria-busy') === 'true'
+/** How far below the Task's facts, the last of its header where it stacks, the controls start. */
+const gapUnderTaskFacts = (canvasElement: HTMLElement) => {
+  const canvas = within(canvasElement.ownerDocument.body)
+  const facts = canvas.getByRole('region', { name: 'Task' }).getBoundingClientRect()
   const controls = canvas.getByRole('group', { name: 'Timeline controls' }).getBoundingClientRect()
-  return controls.top - line.bottom
+  return controls.top - facts.bottom
 }
 
 /** A short root: every record on its own row, and the Run's log and emission as marks. */
@@ -148,7 +156,7 @@ export const ShortTask: Story = {
   args: { page: tracePage(task, shortChildren()) },
   play: async ({ canvasElement }) => {
     await resizeViewport(1440, 900)
-    const canvas = within(canvasElement)
+    const canvas = within(canvasElement.ownerDocument.body)
     await records(canvasElement)
     // The range label states the range the axis shows.
     await expect(range(canvasElement)).toHaveTextContent('14:00:00.000 – 14:01:00.000 UTC')
@@ -170,7 +178,26 @@ export const ShortTask: Story = {
       (item) => item.children[2]!.getBoundingClientRect().right,
     )
     await expect(new Set(ends).size).toBe(1)
-    await expect(gapUnderBreakdown(canvasElement)).toBeLessThan(24)
+    await expect(gapUnderBreakdown(canvasElement)).toBeLessThan(headerGap)
+    // The breakdown and the facts keep their room under the Task's name (#3717 feedback).
+    const name = canvas.getByRole('heading', { name: task.intent, level: 2 }).closest('header')!
+    const chart = canvas.getByRole('group', { name: 'Time breakdown chart' })
+    await expect(
+      chart.getBoundingClientRect().top - name.getBoundingClientRect().bottom,
+    ).toBeCloseTo(16, 0)
+    // The parts and the facts sit centred on the ring beside them (#3717 feedback).
+    const middle = (first: Element, last: Element = first) =>
+      (first.getBoundingClientRect().top + last.getBoundingClientRect().bottom) / 2
+    const items = within(chart).getAllByRole('listitem')
+    await expect(Math.abs(middle(items[0]!, items.at(-1)) - middle(chart))).toBeLessThan(2)
+    await expect(
+      Math.abs(middle(canvas.getByRole('region', { name: 'Task' })) - middle(chart)),
+    ).toBeLessThan(2)
+    // On a wide screen the facts stop at a width that still reads as a column.
+    await resizeViewport(1920, 900)
+    const facts = canvas.getByRole('region', { name: 'Task' })
+    await waitFor(() => expect(facts.getBoundingClientRect().width).toBeLessThanOrEqual(640))
+    await resizeViewport(1440, 900)
     // The overview says in words what its lines draw: the top-level Run and the search, not
     // the Run's nested calls. The whole trace has loaded, so the count is not qualified.
     await expect(
@@ -208,6 +235,9 @@ export const RowSummaries: Story = {
     const table = await records(canvasElement)
     const row = table.querySelector<HTMLElement>('[data-record-key$="/invocations/list"]')!
     const body = within(canvasElement.ownerDocument.body)
+    // The drawer's heading has no summary of its own. Moving the pointer to the middle of
+    // the page would land on another row of the drawer.
+    const leaveRows = () => hover(body.getByRole('heading', { name: task.intent }))
     const nameMidpoint = (record: HTMLElement) => {
       const name = within(record).getAllByRole('cell')[0]!.getBoundingClientRect()
       return name.left + name.width / 2
@@ -236,7 +266,7 @@ export const RowSummaries: Story = {
         expect(Math.abs(tooltip.getBoundingClientRect().left - nameMidpoint(row))).toBeLessThan(16),
       )
       await expect(row.querySelector('[title]:not([title=""])')).toBeNull()
-      await unhover(cell)
+      await leaveRows()
       await waitFor(() => expect(body.queryByRole('tooltip')).not.toBeInTheDocument())
     }
     // A heading owns the same summary, not its entire group's descendant rows.
@@ -248,24 +278,28 @@ export const RowSummaries: Story = {
         Math.abs(body.getByRole('tooltip').getBoundingClientRect().left - nameMidpoint(heading)),
       ).toBeLessThan(16),
     )
-    await unhover(heading)
+    await leaveRows()
     await waitFor(() => expect(body.queryByRole('tooltip')).not.toBeInTheDocument())
-    const roots = within(canvasElement).getByRole('table', { name: 'Tasks and runs' })
+    const roots = within(canvasElement.ownerDocument.body).getByRole('table', {
+      name: 'Tasks and runs',
+    })
     const taskRow = roots.querySelector<HTMLElement>('[data-record-key]')!
     await hover(within(taskRow).getAllByRole('cell')[0]!)
     await waitFor(() => expect(body.getByRole('tooltip')).toHaveTextContent(task.intent))
     await expect(body.getByRole('tooltip')).toHaveTextContent(
       '2026-09-18 · 14:00:00 – 14:01:00 UTC',
     )
+    // Under the drawer only the start of a row of the list shows, so its summary hangs
+    // there, clear of the drawer (#3717).
     await waitFor(() =>
       expect(
         Math.abs(
           body.getByRole('tooltip').getBoundingClientRect().left -
-            within(taskRow).getAllByRole('cell')[2]!.getBoundingClientRect().left,
+            within(taskRow).getAllByRole('cell')[0]!.getBoundingClientRect().left,
         ),
       ).toBeLessThan(16),
     )
-    await unhover(taskRow)
+    await leaveRows()
     await waitFor(() => expect(body.queryByRole('tooltip')).not.toBeInTheDocument())
     // Opening a summary does not add a Tab stop or intercept a row's existing action.
     expect(row.tabIndex).toBe(-1)
@@ -273,7 +307,9 @@ export const RowSummaries: Story = {
     // This static fixture does not reload selected evidence; observe its actual route instead.
     await waitFor(() =>
       expect(
-        within(canvasElement).getByRole('status', { name: 'Selected record route' }),
+        within(canvasElement.ownerDocument.body).getByRole('status', {
+          name: 'Selected record route',
+        }),
       ).toHaveTextContent(row.dataset.recordKey!),
     )
   },
@@ -342,7 +378,7 @@ export const LongWithGaps: Story = {
   },
   play: async ({ canvasElement }) => {
     await resizeViewport(1440, 900)
-    const canvas = within(canvasElement)
+    const canvas = within(canvasElement.ownerDocument.body)
     const grid = await records(canvasElement)
     await expect(canvas.getByRole('radio', { name: 'Call time' })).toBeChecked()
     const slider = canvas.getByRole('slider', { name: 'Visible time range' })
@@ -359,7 +395,9 @@ export const LongWithGaps: Story = {
     await waitFor(() => expect(lastStart()).toBeLessThan(0.8))
     const folded = lastStart()
     // No marker stands for a folded gap, on the axis or the strip, and no row under them.
-    expect(canvasElement.querySelectorAll('[data-timeline-fold]')).toHaveLength(0)
+    expect(canvasElement.ownerDocument.body.querySelectorAll('[data-timeline-fold]')).toHaveLength(
+      0,
+    )
     expect(within(minimap).queryAllByRole('img', { name: /compressed$/ })).toHaveLength(0)
     expect(within(header).queryAllByRole('img', { name: /compressed$/ })).toHaveLength(0)
     expect(within(grid).queryByText(/No recorded activity/)).not.toBeInTheDocument()
@@ -377,7 +415,7 @@ export const LongWithGaps: Story = {
     await expect(range(canvasElement)).toHaveTextContent('14:00:00.000 – 14:25:00.000 UTC')
     // The same three groups show even without search or describe evidence.
     await expect(timeParts(canvasElement)).toEqual(['Programs', 'Provider calls', 'Outside Coral'])
-    await expect(gapUnderBreakdown(canvasElement)).toBeLessThan(24)
+    await expect(gapUnderBreakdown(canvasElement)).toBeLessThan(headerGap)
     await userEvent.click(canvas.getByRole('radio', { name: 'Wall time' }))
     // Wall time draws the gaps to scale: the last Run starts at its share of the clock.
     await waitFor(() => expect(lastStart()).toBeGreaterThan(folded + 0.1))
@@ -471,7 +509,7 @@ function nestedPage(runs: number, calls: number) {
 
 /** Finds the waterfall and the two buttons that open or close every group in it. */
 async function foldControls(canvasElement: HTMLElement) {
-  const canvas = within(canvasElement)
+  const canvas = within(canvasElement.ownerDocument.body)
   const table = await records(canvasElement)
   const group = canvas.getByRole('group', { name: 'Records' })
   return {
@@ -496,7 +534,9 @@ export const ExpandAndCollapseAll: Story = {
     const toggle = (id: string, name: 'Collapse record' | 'Expand record') =>
       userEvent.click(within(row(id)!).getByRole('button', { name }))
     // They sit under the strip and above the table, one after the other.
-    const strip = within(canvasElement).getByRole('slider', { name: 'Visible time range' })
+    const strip = within(canvasElement.ownerDocument.body).getByRole('slider', {
+      name: 'Visible time range',
+    })
     const [plus, minus] = [expandAll, collapseAll].map((button) => button.getBoundingClientRect())
     expect(plus.top).toBeGreaterThanOrEqual(strip.getBoundingClientRect().bottom)
     expect(plus.bottom).toBeLessThanOrEqual(table.getBoundingClientRect().top + 1)
@@ -663,7 +703,9 @@ export const Running: Story = {
     for (const row of within(table).getAllByRole('row'))
       await expect(row).not.toHaveAttribute('aria-describedby')
     await expect(
-      within(canvasElement).getByText('Work is in progress. These values change.'),
+      within(canvasElement.ownerDocument.body).getByText(
+        'Work is in progress. These values change.',
+      ),
     ).toBeVisible()
   },
 }
@@ -686,7 +728,9 @@ export const SucceededWithoutEnd: Story = {
   play: async ({ canvasElement }) => {
     await resizeViewport(1440, 900)
     await records(canvasElement)
-    const lines = [...canvasElement.querySelectorAll<HTMLElement>('[data-timeline-span]')]
+    const lines = [
+      ...canvasElement.ownerDocument.body.querySelectorAll<HTMLElement>('[data-timeline-span]'),
+    ]
     expect(lines).toHaveLength(2)
     const line = (color: string, end: string) =>
       lines.filter(
@@ -761,30 +805,36 @@ export const UnloadedAndUnavailable: Story = {
     await expect(within(table).getByText('Not loaded: 34 records.')).toBeVisible()
     await expect(within(table).getByText('This history is unavailable.')).toBeVisible()
     await expect(
-      within(canvasElement).getByText('Time is unavailable. Some records are unavailable.'),
+      within(canvasElement.ownerDocument.body).getByText(
+        'Time is unavailable. Some records are unavailable.',
+      ),
     ).toBeVisible()
     // Nothing more loads, so no room waits for the parts.
-    await expect(within(canvasElement).queryByText('Outside Coral')).toBeNull()
-    await expect(gapUnderBreakdownLine(canvasElement)).toBeLessThan(24)
+    await expect(within(canvasElement.ownerDocument.body).queryByText('Outside Coral')).toBeNull()
+    await expect(gapUnderTaskFacts(canvasElement)).toBeLessThan(headerGap)
   },
 }
 
-/** A narrow screen shows the waterfall alone, with a way back to the list. */
+/** On a narrow screen the drawer fills the window, and closes back to the list (#3717). */
 export const NarrowWaterfall: Story = {
   args: { page: tracePage(task, shortChildren()) },
   parameters: { chromatic: { viewports: [390] } },
   play: async ({ canvasElement }) => {
     await resizeViewport(390, 800)
-    const canvas = within(canvasElement)
+    const canvas = within(canvasElement.ownerDocument.body)
     await expect(await records(canvasElement)).toBeVisible()
-    await expect(canvas.getByRole('link', { name: 'Back to list' })).toBeVisible()
+    const drawer = await settledDrawer(canvasElement.ownerDocument)
+    await expect(drawer.getBoundingClientRect().left).toBeCloseTo(0, 0)
+    await expect(drawer.getBoundingClientRect().width).toBeCloseTo(390, 0)
+    await expect(canvas.getByRole('button', { name: 'Close' })).toBeVisible()
+    await expect(canvas.queryByRole('button', { name: 'Full screen' })).not.toBeInTheDocument()
     await expect(canvas.queryByRole('table', { name: 'Tasks and runs' })).not.toBeInTheDocument()
     // The controls of the axis stay inside the page.
     const controls = canvas.getByRole('group', { name: 'Timeline controls' })
     await expect(controls).toBeVisible()
     await expect(controls.getBoundingClientRect().right).toBeLessThanOrEqual(390)
     await expect(canvas.getByText('Outside Coral')).toBeVisible()
-    await expect(gapUnderBreakdown(canvasElement)).toBeLessThan(24)
+    await expect(gapUnderTaskFacts(canvasElement)).toBeLessThan(headerGap)
   },
 }
 
@@ -894,7 +944,7 @@ export const SelectedRecordArrives: Story = {
     await resizeViewport(1440, 900)
     const table = await records(canvasElement)
     // The first calls show at once, and stay in place while later windows load under them.
-    // Measured in the table, which the rail that opens beside it can move on the page.
+    // Measured in the table, which the drawer moves on the page as it slides in.
     const first = () =>
       longRow(table, 0)!.getBoundingClientRect().top - table.getBoundingClientRect().top
     await within(document.body).findByRole('dialog')
@@ -903,7 +953,7 @@ export const SelectedRecordArrives: Story = {
     readNext()
     await waitFor(() =>
       expect(
-        within(canvasElement).getByText(/Loading records… 30[01] of 1,00[01]/),
+        within(canvasElement.ownerDocument.body).getByText(/Loading records… 30[01] of 1,00[01]/),
       ).toBeInTheDocument(),
     )
     expect(longRow(table, 650)).toBeFalsy()
@@ -915,7 +965,9 @@ export const SelectedRecordArrives: Story = {
     // The rest loads under it, and it stays in view.
     for (let window = 700; window < 1000; window += 100) readNext()
     await waitFor(() =>
-      expect(within(canvasElement).queryByText(/Loading records…/)).not.toBeInTheDocument(),
+      expect(
+        within(canvasElement.ownerDocument.body).queryByText(/Loading records…/),
+      ).not.toBeInTheDocument(),
     )
     expect(inView(table, longRow(table, 650))).toBe(true)
   },
@@ -954,7 +1006,7 @@ export const BreakdownKeepsItsRoom: Story = {
   render: ({ page }) => <Reading page={page} source={searchedSource} />,
   play: async ({ canvasElement }) => {
     await resizeViewport(1440, 900)
-    const canvas = within(canvasElement)
+    const canvas = within(canvasElement.ownerDocument.body)
     const table = await records(canvasElement)
     // While records load, each part keeps its name, and a placeholder stands for its value:
     // no number a screen reader would read, and one status that says the records load.
@@ -1018,7 +1070,7 @@ async function holdsTheTable(
   canvasElement: HTMLElement,
   states: { reached: () => unknown; moves?: number; arrived?: () => Element }[],
 ) {
-  const canvas = within(canvasElement)
+  const canvas = within(canvasElement.ownerDocument.body)
   for (const width of [1440, 390]) {
     await resizeViewport(width, 800)
     stage(true)
@@ -1125,7 +1177,7 @@ export const LiveTaskSearches: Story = {
     return <Stages page={page} stores={[going, searched, waiting, ended]} />
   },
   play: async ({ canvasElement }) => {
-    const canvas = within(canvasElement)
+    const canvas = within(canvasElement.ownerDocument.body)
     await holdsTheTable(canvasElement, [
       {
         // The search's own row: the breakdown shows the same parts before the search.
@@ -1150,7 +1202,7 @@ export const OutsideCoralInfo: Story = {
   args: { page: tracePage(task, shortChildren()) },
   play: async ({ canvasElement }) => {
     await resizeViewport(1440, 900)
-    const canvas = within(canvasElement)
+    const canvas = within(canvasElement.ownerDocument.body)
     await waitFor(() => expect(busy(canvasElement)).toBe(false))
     const model = canvas.getByText('Outside Coral').closest('li')!
     const info = within(model).getByRole('button', { name: 'About Outside Coral' })
@@ -1217,7 +1269,7 @@ export const LiveSearchInProgress: Story = {
     return <Stages page={page} stores={[going, started, searched, waiting, ended]} />
   },
   play: async ({ canvasElement }) => {
-    const canvas = within(canvasElement)
+    const canvas = within(canvasElement.ownerDocument.body)
     await holdsTheTable(canvasElement, [
       {
         reached: () => expect(canvas.getByText(/^1 record has no recorded end\./)).toBeVisible(),
@@ -1243,7 +1295,7 @@ export const OneLineTracks: Story = {
   play: async ({ canvasElement }) => {
     for (const width of [1440, 390]) {
       await resizeViewport(width, 900)
-      const canvas = within(canvasElement)
+      const canvas = within(canvasElement.ownerDocument.body)
       const table = await records(canvasElement)
       await waitFor(() => expect(busy(canvasElement)).toBe(false))
       await userEvent.click(canvas.getByRole('button', { name: 'Fit the whole timeline' }))

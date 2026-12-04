@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useLayoutEffect, useRef } from 'react'
 
 const ROW_LINK = '[data-row-link]'
 
@@ -17,14 +17,26 @@ const ARROW_CONTROLS =
  * tables to move through their rows as one list. A table inside a `hidden`
  * element ignores the arrows.
  *
+ * `onStep` hears the row link an arrow moved focus to, for a page that opens each row
+ * as the arrows reach it.
+ *
  * `reach: 'background'` is for a page whose other controls keep the arrows: from outside
  * the table, the arrows then reach the rows only while nothing on the page has focus.
  */
 export function useRowCursor({
   filterId,
   reach = 'page',
-}: { filterId?: string; reach?: 'page' | 'background' } = {}) {
+  onStep,
+}: {
+  filterId?: string
+  reach?: 'page' | 'background'
+  onStep?: (link: HTMLElement) => void
+} = {}) {
   const table = useRef<HTMLDivElement>(null)
+  const stepped = useRef(onStep)
+  useLayoutEffect(() => {
+    stepped.current = onStep
+  })
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing) return
@@ -51,6 +63,7 @@ export function useRowCursor({
       if (!next) return
       event.preventDefault()
       next.focus()
+      if (next !== filter) stepped.current?.(next)
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)

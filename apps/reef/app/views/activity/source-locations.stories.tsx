@@ -7,6 +7,7 @@ import { ActionReviewSession } from '../actions/review'
 import { Activity } from './activity'
 import { activityPage } from './fixtures'
 import type { ActivityPage, ActivityRow, RecordSourceLocation, RunDetail, RunEvent } from './types'
+import { settledDrawer } from './drawer.story-support'
 import { resizeViewport } from '@/wax/storybook/browser'
 
 const workspace = 'workspaces/finance'
@@ -269,14 +270,14 @@ function viewportOf(scope: HTMLElement) {
   return viewport
 }
 
-/** The selected record's own header: the split's only header, with the drawer's close control. */
+/** The selected record's own header: the split's only header. */
 async function expectOwnHeader(dialog: HTMLElement, title: string) {
   const selected = within(dialog).getByRole('region', { name: 'Selected record' })
   const headings = within(selected).getAllByRole('heading', { level: 2 })
   await expect(headings.map((heading) => heading.textContent)).toEqual([title])
-  const close = within(dialog).getByRole('button', { name: 'Close details' })
-  await expect(headings[0]!.closest('header')).toContainElement(close)
-  await expect(close).toBeVisible()
+  // The drawer's header closes the details, so the record's header has no control for it.
+  await expect(within(dialog).queryByRole('button', { name: 'Close details' })).toBeNull()
+  await expect(headings[0]!.closest('header')).toBeVisible()
 }
 
 /** One selection: its record's own detail above, its highlighted call in the source below.
@@ -290,7 +291,7 @@ function selection(
   return {
     parameters: { record },
     play: async ({ canvasElement }) => {
-      const dialog = await within(canvasElement.ownerDocument.body).findByRole('dialog', {
+      const dialog = await within(canvasElement.ownerDocument.body).findByRole('region', {
         name: 'Activity details',
       })
       const drawer = within(dialog)
@@ -329,32 +330,32 @@ export const Emission = selection(`${runName}/events/8`, 'coral.emit #8', progra
 
 /** Moving to another record of the same Run swaps the selected record's own header and
  * keeps the split and the source pane, which reveals the new record's line. A Run event
- * with no call of its own says nothing of a location. On a wide screen the rail docks
- * beside the list, and the split fills its height. */
+ * with no call of its own says nothing of a location. On a wide screen the details lie
+ * left of the program, below the waterfall, and a divider parts them from the panel's top
+ * edge to its bottom one (#3717). */
 export const SameRunNavigation: Story = {
   parameters: { record: `${runName}/events/2` },
   play: async ({ canvasElement, userEvent }) => {
-    // Storybook's own UI cannot resize its viewport; there the rail keeps the default width.
+    // Storybook's own UI cannot resize its viewport; there the drawer keeps the default width.
     const wide = await resizeViewport(1440, 900)
-    const dialog = await within(canvasElement.ownerDocument.body).findByRole('dialog')
+    const dialog = await within(canvasElement.ownerDocument.body).findByRole('region', {
+      name: 'Activity details',
+    })
     const drawer = within(dialog)
     const sourcePane = drawer.getByRole('region', { name: 'Accepted source' })
     const detail = drawer.getByRole('region', { name: 'Selected record' })
-    const height = (element: Element) => element.getBoundingClientRect().height
+    const width = (element: Element) => element.getBoundingClientRect().width
+    const separator = drawer.getByRole('separator', { name: 'Resize detail and source panes' })
     if (wide) {
-      const table = within(canvasElement).getByRole('table', { name: 'Activity records' })
-      await waitFor(() => {
-        // Docked, the rail starts after the table ends.
-        expect(table.getBoundingClientRect().right).toBeLessThanOrEqual(
-          dialog.getBoundingClientRect().left,
-        )
-        // The rail runs as low as the table, and its two panes share that height rather
-        // than shrinking to the split's 360px minimum.
-        expect(dialog.getBoundingClientRect().bottom).toBeGreaterThanOrEqual(
-          table.getBoundingClientRect().bottom - 1,
-        )
-        expect(height(detail) + height(sourcePane)).toBeGreaterThan(height(dialog) * 0.75)
-      })
+      await settledDrawer(canvasElement.ownerDocument)
+      const panel = dialog.getBoundingClientRect()
+      const divider = separator.getBoundingClientRect()
+      await expect(divider.top).toBeCloseTo(panel.top + dialog.clientTop, 0)
+      await expect(divider.bottom).toBeCloseTo(panel.bottom, 0)
+      await expect(detail.getBoundingClientRect().right).toBeLessThanOrEqual(divider.left + 1)
+      await expect(sourcePane.getBoundingClientRect().left).toBeGreaterThanOrEqual(
+        divider.right - 1,
+      )
     }
     await expectOwnHeader(dialog, 'Tool call ended: completed')
     await expect(drawer.queryByText('Source location unavailable')).toBeNull()
@@ -363,29 +364,16 @@ export const SameRunNavigation: Story = {
     await expect(dialog).toContainElement(viewport)
     await expect(viewport.scrollHeight).toBeGreaterThan(viewport.clientHeight)
 
-    const separator = drawer.getByRole('separator', { name: 'Resize detail and source panes' })
     await expect(separator).toHaveAttribute('aria-valuenow', '50')
-    // The divider spans the drawer from border to border, through its padding, while the
-    // panes keep theirs.
-    const inner = dialog.getBoundingClientRect()
-    await expect(separator.getBoundingClientRect().left).toBeCloseTo(
-      inner.left + dialog.clientLeft,
-      0,
-    )
-    await expect(separator.getBoundingClientRect().right).toBeCloseTo(
-      inner.right - dialog.clientLeft,
-      0,
-    )
-    await expect(detail.getBoundingClientRect().left).toBeGreaterThan(
-      separator.getBoundingClientRect().left,
-    )
-    separator.focus()
-    const before = height(detail)
-    await userEvent.keyboard('{ArrowUp}')
+    if (wide) {
+      separator.focus()
+      const before = width(detail)
+      await userEvent.keyboard('{ArrowLeft}')
+      await expect(separator.getAttribute('aria-valuenow')).not.toBe('50')
+      // The details give their width to the program.
+      await waitFor(() => expect(width(detail)).toBeLessThan(before))
+    }
     const split = separator.getAttribute('aria-valuenow')!
-    await expect(split).not.toBe('50')
-    // The detail pane gives its height to the source pane.
-    await waitFor(() => expect(height(detail)).toBeLessThan(before))
 
     viewport.scrollTop = 0
     const below = () =>
@@ -413,7 +401,7 @@ export const SameRunNavigation: Story = {
 /** The drawer and its source pane, with the record `parameters.record` selected. */
 async function openDrawerSource(canvasElement: HTMLElement) {
   const page = within(canvasElement.ownerDocument.body)
-  const dialog = await page.findByRole('dialog', { name: 'Activity details' })
+  const dialog = await page.findByRole('region', { name: 'Activity details' })
   const pane = within(dialog).getByRole('region', { name: 'Accepted source' })
   return { page, dialog, pane }
 }

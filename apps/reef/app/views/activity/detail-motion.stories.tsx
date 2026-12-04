@@ -7,6 +7,7 @@ import { ActionReviewSession } from '../actions/review'
 import { Activity } from './activity'
 import { activityPage, invocationRow, runRow } from './fixtures'
 import type { ActivityPage, ActivityRow, RunDetail, RunEvent } from './types'
+import { settledDrawer } from './drawer.story-support'
 import {
   emulateReducedMotion,
   inTestBrowser,
@@ -227,10 +228,10 @@ interface Slide {
 }
 
 async function surface({ canvasElement, userEvent }: Play) {
-  const canvas = within(canvasElement)
+  const canvas = within(canvasElement.ownerDocument.body)
   const body = within(canvasElement.ownerDocument.body)
   const table = await canvas.findByRole('table', { name: 'Activity records', hidden: true })
-  const rail = () => body.getByRole('dialog', { name: 'Activity details' })
+  const rail = () => body.getByRole('region', { name: 'Activity details' })
   const selected = () => within(rail()).getByRole('region', { name: 'Selected record' })
   /**
    * Each animated card as it starts to move: whether it is in the selected record's pane,
@@ -263,7 +264,7 @@ async function surface({ canvasElement, userEvent }: Play) {
       elsewhere: recorder.started.length - inRegion.length,
     }
   }
-  /** Waits until the rail shows `heading`, then returns the slide that got it there. */
+  /** Waits until the details show `heading`, then returns the slide that got it there. */
   const shows = async (heading: string) => {
     await waitFor(() =>
       expect(within(selected()).getByRole('heading', { name: heading, level: 2 })).toBeVisible(),
@@ -316,7 +317,7 @@ export const SlidesInRunOrder: Story = {
       await button('History back')
       await expect(await shows('mail.send')).toEqual(up('mail.check', 'mail.send'))
 
-      // ↓ and ↑ on the rail step by Run order, and focus stays on the rail.
+      // ↓ and ↑ on the details step by Run order, and focus stays on them.
       rail().focus()
       await press('{ArrowDown}')
       await expect(await shows('mail.check')).toEqual(down('mail.send', 'mail.check'))
@@ -399,6 +400,8 @@ export const KeepsTheSourceStill: Story = {
     const { rail, selected, leavingCopy, recorder, shows, select } = await surface(context)
     try {
       await shows('mail.send')
+      // The divider has its place only once the drawer has slid in.
+      await settledDrawer(document)
       const drawer = within(rail())
       const separator = drawer.getByRole('separator', { name: 'Resize detail and source panes' })
       const source = drawer.getByRole('region', { name: 'Accepted source' })
@@ -409,7 +412,7 @@ export const KeepsTheSourceStill: Story = {
       const [detail] = viewports(selected())
       detail!.scrollTop = 300
       await waitFor(() => expect(detail!.scrollTop).toBe(300))
-      const divider = separator.getBoundingClientRect().top
+      const divider = separator.getBoundingClientRect().left
 
       await select('mail.check')
       // Hold the slide at its start, while both records show.
@@ -421,10 +424,10 @@ export const KeepsTheSourceStill: Story = {
       await expect(viewports(leaving).map((element) => element.scrollTop)).toEqual([300])
       const live = viewports(selected()).filter((element) => !leaving.contains(element))
       await expect(live.map((element) => element.scrollTop)).toEqual([0])
-      // The pane clips both records above the divider, which does not move.
+      // The pane clips both records beside the divider, which does not move.
       await expect(getComputedStyle(selected()).overflow).toBe('hidden')
-      await expect(selected().getBoundingClientRect().bottom).toBeLessThanOrEqual(divider)
-      await expect(separator.getBoundingClientRect().top).toBe(divider)
+      await expect(selected().getBoundingClientRect().right).toBeLessThanOrEqual(divider)
+      await expect(separator.getBoundingClientRect().left).toBe(divider)
       // The source keeps its own viewport and scrolls it to the new record's line.
       await expect(viewports(source)).toEqual([code])
       await waitFor(() => {

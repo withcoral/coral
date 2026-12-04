@@ -74,7 +74,7 @@ test('Lean MCP updates preserve complete authorized Reef history', async (contex
         await page.goto(
           `/workspaces/${workspace}/activity?record=${encodeURIComponent(ends[127].invocation)}`,
         )
-        await page.getByRole('dialog', { name: 'Activity details' }).waitFor()
+        await page.getByRole('region', { name: 'Activity details' }).waitFor()
         await shownPayload(page, 'native-lean-result').waitFor()
         expect(observed.responses.join('')).not.toContain('native-lean-result')
       },
