@@ -221,15 +221,17 @@ function MatchingRunRow({
   const to = scope.runHref(task, run.name)
   return (
     <Table.Row to={to} preventScrollReset>
-      <Table.Cell>{null}</Table.Cell>
-      <Table.Cell title={run.intent}>
-        <Table.Record
-          depth={1}
-          icon={{ name: 'Play', label: 'exec' }}
-          metadata={run.count > 1 && `and ${run.count - 1} more`}
-        >
-          <Table.RowLink to={to}>{run.intent}</Table.RowLink>
-        </Table.Record>
+      <Table.Cell fullWidth title={run.intent}>
+        <div className={styles.matchingRun}>
+          <Table.Record
+            depth={1}
+            icon={{ name: 'Play', label: 'exec' }}
+            metadata={run.count > 1 && `and ${run.count - 1} more`}
+            wrapMetadata
+          >
+            <Table.RowLink to={to}>{run.intent}</Table.RowLink>
+          </Table.Record>
+        </div>
       </Table.Cell>
     </Table.Row>
   )
