@@ -1,11 +1,12 @@
 import { createContainer, style } from '@vanilla-extract/css'
+import { SEEKER_ROW } from './seeker.css'
 import { compactTime } from './time-breakdown.css'
 import { narrow } from './waterfall.css'
 
 /** The drawer's body, whose width says how wide the drawer is. */
 const drawerBody = createContainer()
 /** The least height of the upper panel while a record's details show below it. */
-const UPPER_MIN_HEIGHT = 404
+const UPPER_MIN_HEIGHT = 404 + SEEKER_ROW
 const LOWER_MIN_HEIGHT = 240
 
 /**
