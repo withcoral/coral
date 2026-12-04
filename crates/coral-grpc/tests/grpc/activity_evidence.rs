@@ -2203,7 +2203,7 @@ async fn pending_approval(f: &Fixture, token: &str, run: &coral_run::RunId) -> S
     .await
 }
 
-fn task_commands(f: &Fixture) -> coral_task::TaskCommands {
+pub(super) fn task_commands(f: &Fixture) -> coral_task::TaskCommands {
     coral_task::TaskCommands::new(
         f.tasks.clone(),
         coral_search::UniversalSearchModule::new(f.database.database(), f.workspaces.clone()),

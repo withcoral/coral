@@ -106,6 +106,7 @@ pasetors = { version = "0.8.1", default-features = false, features = ["v4", "pas
 quick-xml = "0.42"
 # Test certificates only, made with AWS-LC: rcgen's `ring` backend is off.
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+regex-syntax = "0.8"
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "charset", "form", "http2", "json", "query", "rustls", "system-proxy"] }
 ring = "0.17.14"
 rmcp = { version = "3.12.0", features = ["client", "reqwest", "transport-streamable-http-client-reqwest", "transport-streamable-http-server"] }

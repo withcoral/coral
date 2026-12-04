@@ -614,6 +614,79 @@ async fn retained_windows_are_bounded_current_authorized_selections_not_payload_
     }
 }
 
+/// coral-task owns what an intent query matches
+/// (`a_query_keeps_tasks_whose_intent_or_run_submission_intent_contains_it`).
+/// This checks the query's request rule and the projection of what matched.
+#[tokio::test]
+async fn a_root_query_is_bounded_and_each_task_says_what_matched_it() {
+    let f = Fixture::new().await;
+    let actor = AuthenticatedPrincipal::user(f.member.clone());
+    let goal = f.task(&actor).await;
+    let call = coral_task::AttributedCommand::new(
+        actor.clone(),
+        f.workspace.id().clone(),
+        goal.id().clone(),
+        coral_task::TaskIntent::parse("Reconcile the ledger").unwrap(),
+    );
+    let run = evidence::task_commands(&f)
+        .submit(&call, "return 1;", 60_000)
+        .await
+        .unwrap()
+        .run_id()
+        .clone();
+    f.settle(&actor, &run).await;
+    let mut client = f.activity();
+    let token = f.token(&f.member, "reef");
+    let mut read = async |query: &str| {
+        client
+            .browse_activity_roots(request(
+                wire::BrowseActivityRootsRequest {
+                    query: query.to_owned(),
+                    ..Default::default()
+                },
+                &token,
+                "reef",
+            ))
+            .await
+            .map(tonic::Response::into_inner)
+    };
+    for (query, matched) in [
+        ("", (None, 0, String::new(), "")),
+        ("private", (Some(true), 0, String::new(), "")),
+        (
+            "LEDGER",
+            (
+                Some(false),
+                1,
+                format!("workspaces/{}/runs/{run}", f.workspace.id()),
+                "Reconcile the ledger",
+            ),
+        ),
+    ] {
+        let page = read(query).await.unwrap();
+        let [root] = page.roots.as_slice() else {
+            panic!("the one Task for {query:?}: {page:?}")
+        };
+        let Some(wire::activity_root::Record::Task(task)) = &root.record else {
+            panic!("Task root")
+        };
+        assert_eq!(
+            (
+                task.intent_matches,
+                task.matching_run_count,
+                task.matching_run.clone(),
+                task.matching_run_intent.as_str(),
+            ),
+            matched,
+            "query {query:?}"
+        );
+    }
+    assert_eq!(
+        read("ab").await.unwrap_err().code(),
+        tonic::Code::InvalidArgument
+    );
+}
+
 #[tokio::test]
 async fn activity_transport_keeps_personal_history_private_and_mcp_unreachable() {
     let f = Fixture::new().await;
