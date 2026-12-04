@@ -1,8 +1,9 @@
 import { recipe, style } from '@/wax/css'
 
-import { theme } from '@/wax/theme/theme.css'
+import { animation, theme } from '@/wax/theme/theme.css'
 
 import { breakpoints } from '@/wax/styles/breakpoints'
+import { utils } from '@/wax/styles/utils'
 
 import { TOP_BAR_HEIGHT_PX } from './constants'
 
@@ -24,8 +25,8 @@ export const container = style({
 })
 
 export const topBar = style({
+  ...utils.windowDrag(),
   alignItems: 'center',
-  borderBlockEnd: `1px solid ${theme.stroke.secondary}`,
   display: 'flex',
   flexShrink: 0,
   gap: 24,
@@ -36,16 +37,42 @@ export const topBar = style({
   minHeight: TOP_BAR_HEIGHT_PX,
   paddingBlock: (TOP_BAR_HEIGHT_PX - LINK_HEIGHT_PX) / 2,
   paddingInline: 24,
+  transition: `margin-inline-start ${animation.panel.close} ${animation.panel.ease}, padding-inline-start ${animation.panel.close} ${animation.panel.ease}`,
+  selectors: {
+    // Start the draggable top bar after the pinned sidebar toggle: in Chromium,
+    // a later DOM element with `app-region: drag` overrides an earlier element's
+    // `no-drag` regardless of z-index.
+    'body:has([data-sidebar-minimized="true"]) &': {
+      marginInlineStart: 'calc(max(12px, env(titlebar-area-x, 0px)) + 30px)',
+      paddingInlineStart: 18,
+    },
+  },
   '@media': {
-    [`screen and (max-width: ${breakpoints.mobile})`]: { gap: 12, paddingInline: 16 },
+    [`screen and (max-width: ${breakpoints.mobile})`]: {
+      gap: 12,
+      paddingInline: 16,
+      selectors: {
+        'body:has([data-sidebar-minimized="true"]) &': {
+          marginInlineStart: 0,
+          paddingInlineStart: 16,
+        },
+      },
+    },
+    '(prefers-reduced-motion: reduce)': { transition: 'none' },
   },
 })
 
 // Breadcrumbs give way to the actions. Other start content, such as a brand,
-// keeps its size, and the actions give way instead.
+// keeps its size, and the actions give way instead. Without a sidebar beside
+// it, custom start content clears any inset window controls.
 export const topBarStart = recipe({
   base: { alignItems: 'center', display: 'flex', gap: 8, minWidth: 0 },
-  variants: { custom: { true: { flexShrink: 0 }, false: {} } },
+  variants: {
+    custom: {
+      true: { flexShrink: 0, paddingInlineStart: 'env(titlebar-area-x, 0px)' },
+      false: {},
+    },
+  },
 })
 export const topBarActions = recipe({
   base: { alignItems: 'center', display: 'flex', gap: 4 },

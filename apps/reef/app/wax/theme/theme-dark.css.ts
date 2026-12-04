@@ -119,6 +119,8 @@ export const darkThemeValues = {
     e4: `0 32px 96px 0 ${paletteDark.BlackAlpha['10']}, 0 1px 2px 0 ${paletteDark.BlackAlpha['09']}`,
   },
   gradient: {
+    ambient:
+      'radial-gradient(52% 44% at 50% 56%, rgba(86, 148, 240, 0.08) 0%, rgba(86, 148, 240, 0.025) 55%, transparent 100%)',
     card: `linear-gradient(92deg, ${utils.opacify(paletteDark.CoralGreenAlpha['01'], 20)} 0%, ${utils.opacify(paletteDark.CoralGreenAlpha['07'], 20)} 100%), ${paletteDark.GrayAlpha['02']}`,
   },
   help: {
@@ -206,8 +208,8 @@ export const darkThemeValues = {
     // The primary button's colors: a pending action is your next step, not an error.
     badge: { background: paletteDark.CoralGreen['09'], content: paletteDark.CoralGreen['02'] },
     button: {
-      hover: paletteDark.GrayAlpha['02'],
-      selected: paletteDark.GrayAlpha['03'],
+      hover: paletteDark.GrayAlpha['03'],
+      selected: paletteDark.GrayAlpha['05'],
     },
     buttonAccent: {
       default: paletteDark.CoralGreenAlpha['02'],
@@ -225,11 +227,12 @@ export const darkThemeValues = {
   },
   surface: {
     backdrop: paletteDark.BlackAlpha['08'],
-    card: paletteDark.GrayAlpha['02'],
-    cardHover: paletteDark.GrayAlpha['04'],
-    floating: paletteDark.Gray['04'],
-    main: paletteDark.Gray['02'],
-    mainContent: paletteDark.Gray['03'],
+    card: paletteDark.GrayAlpha['03'],
+    cardHover: paletteDark.GrayAlpha['05'],
+    floating: '#242629',
+    // Lighter side navigation beside a deeper dark main canvas.
+    main: '#1E1F22',
+    mainContent: '#131314',
     onMainContent: paletteDark.GrayAlpha['02'],
     onMainContentHover: paletteDark.GrayAlpha['03'],
     onMainContentSubtle: paletteDark.GrayAlpha['01'],

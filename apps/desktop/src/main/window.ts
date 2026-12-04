@@ -171,6 +171,13 @@ export function createMainWindow(icon: string): BrowserWindow {
     minHeight: 520,
     title: 'Coral',
     icon,
+    ...(process.platform === 'darwin'
+      ? {
+          titleBarStyle: 'hidden',
+          trafficLightPosition: { x: 18, y: 20 },
+          titleBarOverlay: { height: 42 },
+        }
+      : {}),
     // Shown once its first page has drawn, on Reef's own surface color.
     show: false,
     backgroundColor: surface(),

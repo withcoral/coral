@@ -133,6 +133,7 @@ export const theme = createThemeContract({
     e4: '',
   },
   gradient: {
+    ambient: '',
     card: '',
   },
   help: {

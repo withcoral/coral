@@ -12,7 +12,7 @@ const PADDING_BLOCK_PX = 6
 export const inputHeight = `calc(${theme.typography.body.fontSize} * ${theme.typography.body.lineHeight} + ${2 * (BORDER_PX + PADDING_BLOCK_PX)}px)`
 
 export const baseInput = style({
-  backgroundColor: 'transparent',
+  backgroundColor: theme.surface.card,
   border: `${BORDER_PX}px solid ${theme.input.stroke.default}`,
   borderRadius: '8px',
   boxShadow: 'none',
@@ -55,7 +55,7 @@ export const input = style([
 
 // Borderless at rest, so a grid of inputs reads as a table; hover, focus and an
 // error still draw the border, because those rules outrank this one.
-export const bareInput = style({ borderColor: 'transparent' })
+export const bareInput = style({ backgroundColor: 'transparent', borderColor: 'transparent' })
 
 export const container = style({
   alignItems: 'center',
@@ -137,6 +137,7 @@ export const prefix = style({
 export const prefixedInput = style({
   selectors: {
     '&&': {
+      backgroundColor: 'transparent',
       border: 'none',
       paddingInlineStart: 0,
     },

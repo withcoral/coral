@@ -4,8 +4,8 @@ import coralMark from '../../../reef/public/app-icon.svg'
 import type { ProcessExit } from './process'
 import type { Failure, Role } from './supervisor'
 
-/** Reef's shell surface, so the window matches Reef before and after it loads. */
-export const SURFACE = { light: '#F0F0F0', dark: '#191919' } as const
+/** Reef's main canvas surface, so the window matches Reef before and after it loads. */
+export const SURFACE = { light: '#F5F6F8', dark: '#131314' } as const
 
 /** The page the window shows while Coral starts. */
 export function startingPage(): string {
@@ -79,17 +79,18 @@ function page(title: string, body: string): string {
 :root { color-scheme: light dark; font-family: system-ui, sans-serif; background: ${SURFACE.light}; color: #202020; }
 @media (prefers-color-scheme: dark) { :root { background: ${SURFACE.dark}; color: #EEEEEE; } }
 body { margin: 0; line-height: 1.5; }
+.titlebar { position: fixed; inset: 0 0 auto 0; height: 52px; app-region: drag; -webkit-app-region: drag; }
 .starting { height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 28px; }
 .mark svg { display: block; width: 64px; height: 64px; border-radius: 14px; box-shadow: 0 1px 2px rgb(0 0 0 / 0.08), 0 4px 16px rgb(0 0 0 / 0.08); }
 .spinner { width: 18px; height: 18px; border-radius: 50%; border: 2px solid color-mix(in srgb, currentColor 15%, transparent); border-top-color: color-mix(in srgb, currentColor 60%, transparent); animation: spin 0.8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 2.4s; } }
-.failure { padding: 48px; max-width: 720px; }
+.failure { padding: 64px 48px 48px; max-width: 720px; }
 .failure h1 { font-size: 20px; font-weight: 600; margin: 0 0 16px; }
 pre { white-space: pre-wrap; font-size: 12px; padding: 12px; border-radius: 6px; background: color-mix(in srgb, currentColor 8%, transparent); }
 </style>
 </head>
-<body>${body}</body>
+<body><div class="titlebar"></div>${body}</body>
 </html>`
   return `data:text/html;charset=utf-8,${encodeURIComponent(html)}`
 }

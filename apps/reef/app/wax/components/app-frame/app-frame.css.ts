@@ -2,9 +2,8 @@ import { style } from '@/wax/css'
 import { breakpoints } from '@/wax/styles/breakpoints'
 import { theme } from '@/wax/theme/theme.css'
 
-import { FRAME_INSET_PX, FRAME_LINE_PX } from './constants'
+import { FRAME_LINE_PX } from './constants'
 
-const CORNER_RADIUS_PX = 12
 const MOBILE = `screen and (max-width: ${breakpoints.mobile})`
 
 export const layout = style({
@@ -15,30 +14,31 @@ export const layout = style({
 })
 
 export const main = style({
-  backgroundColor: theme.surface.main,
+  backgroundColor: theme.surface.mainContent,
   display: 'flex',
   flex: 1,
   flexDirection: 'column',
   minWidth: 0,
   minHeight: 0,
   overflow: 'auto',
-  // The navigation's own padding is the gap on its side.
-  padding: `${FRAME_INSET_PX}px ${FRAME_INSET_PX}px ${FRAME_INSET_PX}px 0`,
-  '@media': { [MOBILE]: { padding: 0 } },
 })
 
-// The page is a frame beside the navigation: a fine line and round corners set
-// it a little inside the window's edge. A narrow window has no navigation
-// beside the page, so there the page fills it.
+// The page fills the viewport flush to the top, right and bottom edges beside
+// the navigation, separated only by a fine inline-start divider while expanded.
 export const page = style({
   '@media': {
-    [MOBILE]: { border: 0, borderRadius: 0, maxHeight: '100dvh' },
+    [MOBILE]: { borderInlineStart: 0 },
   },
-  background: theme.surface.mainContent,
-  border: `${FRAME_LINE_PX}px solid ${theme.stroke.mainContent}`,
-  borderRadius: CORNER_RADIUS_PX,
+  backgroundColor: theme.surface.mainContent,
+  backgroundImage: theme.gradient.ambient,
+  borderInlineStart: `${FRAME_LINE_PX}px solid ${theme.stroke.mainContent}`,
   flex: 1,
-  maxHeight: `calc(100dvh - ${2 * FRAME_INSET_PX}px)`,
+  maxHeight: '100dvh',
   minHeight: 0,
   overflow: 'hidden',
+  selectors: {
+    [`${layout}:has([data-sidebar-minimized="true"]) &`]: {
+      borderInlineStartColor: 'transparent',
+    },
+  },
 })

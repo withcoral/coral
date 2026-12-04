@@ -83,7 +83,7 @@ export const Expanded: Story = {
 
     await userEvent.click(canvas.getByRole('button', { name: 'Collapse sidebar' }))
     await expect(canvas.getByRole('button', { name: 'Expand sidebar' })).toBeVisible()
-    await waitFor(() => expect(sidebar.getBoundingClientRect().width).toBe(68))
+    await waitFor(() => expect(sidebar.getBoundingClientRect().width).toBe(0))
   },
 }
 

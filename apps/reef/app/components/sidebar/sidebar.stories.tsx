@@ -92,7 +92,13 @@ const openSwitcher: Story['play'] = async ({ canvas }) => {
 export const Switcher: Story = { play: openSwitcher }
 // Each other Workspace shows its own count in the menu.
 export const SwitcherActionCount: Story = { ...ActionCount, play: openSwitcher }
-export const CollapsedSwitcher: Story = { ...Collapsed, play: openSwitcher }
+export const CollapsedExpand: Story = {
+  ...Collapsed,
+  play: async ({ canvas }) => {
+    await userEvent.click(canvas.getByRole('button', { name: 'Expand sidebar' }))
+    await canvas.findByRole('button', { name: /^Workspace: / })
+  },
+}
 export const CollapsedManyWorkspaces: Story = {
   args: {
     initialIsMinimized: true,
@@ -143,10 +149,6 @@ export const LongUserName: Story = {
 }
 // An organization owner's menu holds Settings.
 export const AccountMenu: Story = { args: { organizationOwner: true }, play: openAccountMenu }
-export const CollapsedAccountMenu: Story = {
-  args: { ...Collapsed.args, organizationOwner: true },
-  play: openAccountMenu,
-}
 // The local user always owns the organization, and never sees an external console link.
 export const LocalAccountMenu: Story = {
   args: {

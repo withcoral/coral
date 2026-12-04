@@ -105,25 +105,21 @@ test('an open active workspace missing from the lists still appears', async () =
 
 // Catches: an open archived workspace showing pages it cannot open, or the
 // switcher listing it among the workspaces you can work in.
-test.each([false, true])(
-  'an open archived workspace shows as archived, with only its activity (collapsed: %s)',
-  async (minimized) => {
-    const { container } = render('/workspaces/old/activity', {
-      extra: workspace('old', 'Old ops', 'owner', 'archived'),
-      minimized,
-    })
-    expect(switcher()).toHaveAccessibleName('Workspace: Old ops, archived')
-    expect(links(container)).toEqual(['/workspaces/old/activity'])
-    expect(activityLink()).toHaveAttribute('aria-current', 'page')
-    await userEvent.click(switcher())
-    expect(
-      screen.getAllByRole('menuitemradio').map((item) => item.getAttribute('aria-label')),
-    ).toEqual(['Operations', 'Research'])
-    for (const item of screen.getAllByRole('menuitemradio')) expect(item).not.toBeChecked()
-    // An archived workspace takes no new calls, so the menu offers no endpoint for it.
-    expect(screen.queryByRole('menuitem', { name: /^Copy Old ops/ })).toBeNull()
-  },
-)
+test('an open archived workspace shows as archived, with only its activity', async () => {
+  const { container } = render('/workspaces/old/activity', {
+    extra: workspace('old', 'Old ops', 'owner', 'archived'),
+  })
+  expect(switcher()).toHaveAccessibleName('Workspace: Old ops, archived')
+  expect(links(container)).toEqual(['/workspaces/old/activity'])
+  expect(activityLink()).toHaveAttribute('aria-current', 'page')
+  await userEvent.click(switcher())
+  expect(
+    screen.getAllByRole('menuitemradio').map((item) => item.getAttribute('aria-label')),
+  ).toEqual(['Operations', 'Research'])
+  for (const item of screen.getAllByRole('menuitemradio')) expect(item).not.toBeChecked()
+  // An archived workspace takes no new calls, so the menu offers no endpoint for it.
+  expect(screen.queryByRole('menuitem', { name: /^Copy Old ops/ })).toBeNull()
+})
 
 // Catches: archiving the workspace you are in keeping the pages it can no longer
 // open, or keeping it in the switcher's list.
@@ -253,15 +249,20 @@ test('Back to workspace returns to the page you opened the settings from', async
   )
 })
 
-// Catches: the collapsed rail losing the switcher's menu or the workspace's pages.
-test('collapsed, the switcher is one tile above the current workspace pages', async () => {
+// Catches: collapsed sidebar leaving its rail or hidden controls in the page,
+// or Expand sidebar failing to bring the workspace's navigation back.
+test('collapsed, the sidebar hides completely and leaves only Expand sidebar', async () => {
+  onTestFinished(clearSidebarCookie)
   const { container } = render('/workspaces/ops/tools', { minimized: true })
+  expect(screen.getByRole('button', { name: 'Expand sidebar' })).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: /^(Workspace: |Workspaces)/ })).toBeNull()
+  expect(links(container)).toEqual([])
+  expect(screen.queryByRole('button', { name: 'Help and feedback' })).toBeNull()
+  expect(screen.queryByRole('button', { name: /^Open account menu/ })).toBeNull()
+
+  await userEvent.click(screen.getByRole('button', { name: 'Expand sidebar' }))
+  expect(switcher()).toHaveAccessibleName('Workspace: Operations')
   expect(links(container)).toEqual(ownerLinks('ops'))
-  await userEvent.click(switcher())
-  expect(screen.getByRole('menuitemradio', { name: 'Research' })).toHaveAttribute(
-    'href',
-    '/workspaces/research',
-  )
 })
 
 test('the mod+backslash shortcut collapses and expands the sidebar', async () => {
@@ -288,23 +289,20 @@ test('the sidebar preference holds for the next load', async () => {
   expect(screen.getByRole('button', { name: 'Collapse sidebar' })).toBeInTheDocument()
 })
 
-test.each([false, true])(
-  'the help menu holds the external links (collapsed: %s)',
-  async (minimized) => {
-    render('/workspaces/ops', { minimized })
-    expect(screen.queryByRole('link', { name: 'Chat on Slack' })).not.toBeInTheDocument()
-    await userEvent.click(screen.getByRole('button', { name: 'Help and feedback' }))
-    const items = ['Read the docs', 'Chat on Slack', 'Star on GitHub', 'Give feedback'].map(
-      (name) => screen.getByRole('menuitem', { name }),
-    )
-    expect(items.map((a) => [a.getAttribute('href'), a.getAttribute('target')])).toEqual([
-      ['https://withcoral.com/docs', '_blank'],
-      ['https://withcoral.com/slack', '_blank'],
-      ['https://github.com/withcoral/coral', '_blank'],
-      ['https://github.com/withcoral/coral/issues/new', '_blank'],
-    ])
-  },
-)
+test('the help menu holds the external links', async () => {
+  render('/workspaces/ops')
+  expect(screen.queryByRole('link', { name: 'Chat on Slack' })).not.toBeInTheDocument()
+  await userEvent.click(screen.getByRole('button', { name: 'Help and feedback' }))
+  const items = ['Read the docs', 'Chat on Slack', 'Star on GitHub', 'Give feedback'].map((name) =>
+    screen.getByRole('menuitem', { name }),
+  )
+  expect(items.map((a) => [a.getAttribute('href'), a.getAttribute('target')])).toEqual([
+    ['https://withcoral.com/docs', '_blank'],
+    ['https://withcoral.com/slack', '_blank'],
+    ['https://github.com/withcoral/coral', '_blank'],
+    ['https://github.com/withcoral/coral/issues/new', '_blank'],
+  ])
+})
 
 // Catches: a local deployment, where nobody else can sign in, offering a
 // workspace's members to manage.
@@ -386,40 +384,32 @@ test('Approvals sits directly under Overview and shows with nothing pending', ()
   expect(approvalsLink()).toHaveAttribute('aria-current', 'page')
 })
 // Catches: pending actions in the workspaces behind the switcher going unseen.
-test.each([false, true])(
-  'the current workspace shows each count on its kind, the others their total on the switcher (collapsed: %s)',
-  async (minimized) => {
-    render('/workspaces/ops/tools', {
-      minimized,
-      active: [...listed, workspace('lab', 'Lab', 'member')],
-      actionCounts: {
-        ...counts,
-        '/workspaces/lab': { total: '2', approvals: '2', connections: '0' },
-      },
-    })
-    expect(approvalsLink()).toHaveAccessibleName('Approvals. 3 pending approvals')
-    expect(accountsLink()).toHaveAccessibleName('Accounts. 2 pending connection requests')
-    expect(activityLink()).toHaveAccessibleName('Activity')
-    expect(switcher()).toHaveAccessibleName(
-      'Workspace: Operations. 7 pending actions in other workspaces',
-    )
-    if (!minimized) {
-      // The label and the count are separate text, so neither reads as "Approvals3".
-      expect(within(approvalsLink()).getByText('Approvals')).toBeInTheDocument()
-      expect(within(approvalsLink()).getByText('3')).toBeInTheDocument()
-      expect(within(accountsLink()).getByText('2')).toBeInTheDocument()
-      expect(activityLink().textContent).toBe('Activity')
-      expect(within(switcher()).getByText('7')).toBeInTheDocument()
-    }
-    await userEvent.click(switcher())
-    expect(screen.getByRole('menuitemradio', { name: 'Operations' })).toBeInTheDocument()
-    const research = screen.getByRole('menuitemradio', { name: 'Research. 5 pending actions' })
-    expect(within(research).getByText('5')).toBeInTheDocument()
-    expect(
-      screen.getByRole('menuitemradio', { name: 'Lab. 2 pending actions' }),
-    ).toBeInTheDocument()
-  },
-)
+test('the current workspace shows each count on its kind, the others their total on the switcher', async () => {
+  render('/workspaces/ops/tools', {
+    active: [...listed, workspace('lab', 'Lab', 'member')],
+    actionCounts: {
+      ...counts,
+      '/workspaces/lab': { total: '2', approvals: '2', connections: '0' },
+    },
+  })
+  expect(approvalsLink()).toHaveAccessibleName('Approvals. 3 pending approvals')
+  expect(accountsLink()).toHaveAccessibleName('Accounts. 2 pending connection requests')
+  expect(activityLink()).toHaveAccessibleName('Activity')
+  expect(switcher()).toHaveAccessibleName(
+    'Workspace: Operations. 7 pending actions in other workspaces',
+  )
+  // The label and the count are separate text, so neither reads as "Approvals3".
+  expect(within(approvalsLink()).getByText('Approvals')).toBeInTheDocument()
+  expect(within(approvalsLink()).getByText('3')).toBeInTheDocument()
+  expect(within(accountsLink()).getByText('2')).toBeInTheDocument()
+  expect(activityLink().textContent).toBe('Activity')
+  expect(within(switcher()).getByText('7')).toBeInTheDocument()
+  await userEvent.click(switcher())
+  expect(screen.getByRole('menuitemradio', { name: 'Operations' })).toBeInTheDocument()
+  const research = screen.getByRole('menuitemradio', { name: 'Research. 5 pending actions' })
+  expect(within(research).getByText('5')).toBeInTheDocument()
+  expect(screen.getByRole('menuitemradio', { name: 'Lab. 2 pending actions' })).toBeInTheDocument()
+})
 // Catches: a workspace whose count did not load hiding the counts that did.
 test('the switcher counts only the workspaces with a known count', () => {
   render('/workspaces/ops', {

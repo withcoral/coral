@@ -1,12 +1,12 @@
 import { TOP_BAR_HEIGHT_PX } from '@/wax/components/page-layout/constants'
 
-/** The gap between the page's frame and the window's edge, and the frame's line. */
-export const FRAME_INSET_PX = 8
+/** The divider line between navigation and the page's flush canvas. */
+export const FRAME_INSET_PX = 0
 export const FRAME_LINE_PX = 1
 
 /**
- * From the window's top edge to the centre line of the page's top bar, which
- * starts under the frame's inset and its line. The navigation puts its brand on
- * this line, so the brand and the breadcrumbs share it.
+ * From the window's top edge to the centre line of the page's top bar. The
+ * navigation puts its masthead controls on this line, so they share it with
+ * the breadcrumbs.
  */
-export const TOP_BAR_CENTRE_PX = FRAME_INSET_PX + FRAME_LINE_PX + TOP_BAR_HEIGHT_PX / 2
+export const TOP_BAR_CENTRE_PX = FRAME_INSET_PX + TOP_BAR_HEIGHT_PX / 2
