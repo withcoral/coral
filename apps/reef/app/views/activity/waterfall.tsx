@@ -28,7 +28,6 @@ import { filterQuery, type FilterQuery } from '@/wax/utils/filter-query'
 import { visuallyHidden } from '@/wax/components/visually-hidden.css'
 import { ProviderMarksContext } from './call-tool'
 import { ContextImpact, describeContextImpact } from './context-impact'
-import { contextColumn } from './task-activity.css'
 import { preciseDuration } from './duration'
 import { TimeBreakdown, useTimeSummary } from './time-breakdown'
 import { RecordLabel, recordIcon, rowDuration, rowLabel, rowStatus } from './record'
@@ -882,33 +881,26 @@ export function Waterfall({
   const timeSummary = useTimeSummary(store, now)
   return (
     <Timeline.Root controller={controller} className={styles.pane} data-activity-waterfall="">
-      {opened && (
+      {opened && !header && (
         <div className={styles.heading} key="heading">
-          <Button.InternalLink
-            to={listHref}
-            variant="secondary"
-            size="x-small"
-            className={styles.back}
-            preventScrollReset
-          >
-            Back to list
-          </Button.InternalLink>
-          {!header && (
-            <Typography.HeadingSmall as="h2" truncate className={styles.title}>
-              {root ? rowLabel(root) : 'Timeline'}
-            </Typography.HeadingSmall>
-          )}
+          <Typography.HeadingSmall as="h2" truncate className={styles.title}>
+            {root ? rowLabel(root) : 'Timeline'}
+          </Typography.HeadingSmall>
         </div>
       )}
-      {opened && header}
-      {shown && (
-        <div className={styles.breakdown} key="breakdown">
-          <TimeBreakdown
-            root={store.root}
-            summary={timeSummary}
-            rootRow={root ?? undefined}
-            announced={loadingShown}
-          />
+      {opened && (
+        <div className={styles.summary} key="summary">
+          {header && <div className={styles.summaryHeader}>{header}</div>}
+          {shown && (
+            <div className={styles.breakdown}>
+              <TimeBreakdown
+                root={store.root}
+                summary={timeSummary}
+                rootRow={root ?? undefined}
+                announced={loadingShown}
+              />
+            </div>
+          )}
         </div>
       )}
       {shown && (
@@ -1078,8 +1070,7 @@ export function Waterfall({
             },
             { width: 72, label: 'DUR' },
             {
-              // The page narrows this column to nothing where the waterfall has no room.
-              width: contextColumn,
+              width: 88,
               label: 'CONTEXT',
               ariaLabel: 'Context impact',
               align: 'right',

@@ -71,6 +71,11 @@ export interface RailProps extends Omit<
    * flex row, where the panel goes. Narrower, it floats as it does without this.
    */
   docked?: boolean
+  /**
+   * The caller's popup fills the window now, so the rail is a modal at any width: the
+   * page it covers is out of keyboard reach. Switching keeps the popup's content.
+   */
+  fullScreen?: boolean
 }
 
 /**
@@ -81,12 +86,19 @@ export interface RailProps extends Omit<
  * is a full-screen modal. Crossing a width switches the mode while it is open and
  * keeps its content; a rail that turns modal takes focus.
  */
-export function Rail({ children, onOpenChange, docked = false, ...props }: RailProps) {
-  const mode = useSyncExternalStore(
+export function Rail({
+  children,
+  onOpenChange,
+  docked = false,
+  fullScreen = false,
+  ...props
+}: RailProps) {
+  const viewport = useSyncExternalStore(
     subscribe,
     () => viewportMode(docked),
     (): RailMode => 'beside',
   )
+  const mode: RailMode = fullScreen ? 'modal' : viewport
   const modal = mode === 'modal'
   const [dock, setDock] = useState<HTMLDivElement | null>(null)
   const popup = useRef<HTMLDivElement>(null)

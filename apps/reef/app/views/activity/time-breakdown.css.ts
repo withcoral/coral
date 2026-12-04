@@ -1,4 +1,11 @@
-import { style } from '@vanilla-extract/css'
+import { createContainer, style } from '@vanilla-extract/css'
+
+/**
+ * A panel that shares its height with a record's details names itself this. When it is
+ * too narrow or too short for the ring, the three times take one line instead.
+ */
+export const compactTime = createContainer()
+const compact = `${compactTime} (max-width: 735px) or (max-height: 440px)`
 
 /** What the breakdown says: its parts and its notes, or why no value shows. */
 export const content = style({
@@ -22,7 +29,11 @@ export const parts = style({
   margin: 0,
   padding: 0,
   listStyle: 'none',
+  '@container': {
+    [compact]: { display: 'flex', flexWrap: 'wrap', columnGap: 24, rowGap: 4 },
+  },
 })
+export const ring = style({ '@container': { [compact]: { display: 'none' } } })
 export const part = style({
   display: 'grid',
   gridTemplateColumns: 'max-content 1fr minmax(52px, max-content)',

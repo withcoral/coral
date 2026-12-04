@@ -51,6 +51,7 @@ function TimeChart({ summary }: { summary: TimeSummary }) {
       aria-label="Time breakdown chart"
       aria-busy={!ready || undefined}
     >
+      <div className={styles.ring}>
       <Donut
         total={ready?.total ?? 0}
         loading={!ready}
@@ -75,6 +76,7 @@ function TimeChart({ summary }: { summary: TimeSummary }) {
         )}
         <Typography.BodySmall variant="secondary">Total time</Typography.BodySmall>
       </Donut>
+      </div>
       <ul className={styles.parts} aria-label="Time by part" aria-busy={!ready || undefined}>
         {parts.map(({ label, icon, color, time, explanation }) => (
           <li className={styles.part} key={label}>

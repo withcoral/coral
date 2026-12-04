@@ -14,8 +14,6 @@ export const pane = style({
 })
 export const heading = style({ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 })
 export const title = style({ minWidth: 0, flex: '1 1 auto' })
-/** Only the single-pane flow needs a way back to the list. */
-export const back = style({ display: 'none', '@media': { [narrow]: { display: 'inline-flex' } } })
 export const toolbar = style({
   display: 'flex',
   flexWrap: 'wrap',
@@ -42,17 +40,26 @@ export const tooltipAnchor = style({
   pointerEvents: 'none',
 })
 /**
+ * What the open record is and where its time went: side by side where there is room, and
+ * the breakdown under the header where there is not.
+ */
+export const summary = style({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'flex-start',
+  columnGap: 32,
+  rowGap: 4,
+  borderBlockEnd: `1px solid ${theme.stroke.primary}`,
+  minWidth: 0,
+})
+/** The open Task's header takes the room the breakdown beside it leaves. */
+export const summaryHeader = style({ display: 'grid', flex: '1 1 400px', minWidth: 0 })
+/**
  * The time breakdown is as tall as what it says, so the controls sit right under it. Its
  * parts and notes keep their places while values load or a note goes, so the table under
- * it does not move. On a short screen it gives its room to the table.
+ * it does not move.
  */
-export const breakdown = style({
-  borderBlockEnd: `1px solid ${theme.stroke.primary}`,
-  flex: '0 1 auto',
-  maxHeight: 'clamp(104px, 28vh, 196px)',
-  minHeight: 0,
-  overflowY: 'auto',
-})
+export const breakdown = style({ flex: '0 0 auto', maxWidth: '100%', minWidth: 0 })
 /**
  * The line above the table, always there: the folding buttons, Find and what loads. Only a
  * failed read in a narrow waterfall takes a second line.
@@ -77,6 +84,9 @@ export const table = style({
   flex: '1 1 0',
   minHeight: 132,
 })
+// In a short panel only the table gives up height: the panel scrolls before a control or
+// the minimap is crushed.
+globalStyle(`${pane} > :not(${table})`, { flexShrink: 0 })
 /** A timeline cell: the track fills the row, so bars centre in it. */
 export const trackCell = style({
   alignSelf: 'stretch',
