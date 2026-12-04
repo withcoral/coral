@@ -2,8 +2,8 @@ import { Code, ConnectError } from '@connectrpc/connect'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { authRouteTestArgs } from '@/auth/server-context.test-helper'
 import { OrganizationRole } from '@/generated/coral/management/v1/organization_membership_pb'
-import { WorkspaceState } from '@/generated/coral/management/v1/workspace_pb'
-import { fakeManagementTransport } from '@/lib/management.test-support'
+import { InviteMode, WorkspaceState } from '@/generated/coral/management/v1/workspace_pb'
+import { coralRefusal, fakeManagementTransport } from '@/lib/management.test-support'
 import { action, loader } from './organization-members'
 
 const coral = vi.hoisted(() => ({ transport: undefined as unknown }))
@@ -16,15 +16,32 @@ const member = (
   id: string,
   enabled = true,
   role = OrganizationRole.MEMBER,
-  flags: { upstreamDisabled?: boolean } = {},
+  flags: {
+    upstreamDisabled?: boolean
+    hasSignInCredential?: boolean
+    hasUserIdentifier?: boolean
+    displayName?: string
+    email?: string
+  } = {},
 ) => ({
   name: `organizationMemberships/${id}`,
   etag: id,
   role,
   enabled,
-  profile: { user: `users/${id}`, displayName: id },
-  ...flags,
+  profile: {
+    user: `users/${id}`,
+    displayName: flags.displayName ?? id,
+    email: flags.email ?? `${id}@example.com`,
+  },
+  upstreamDisabled: flags.upstreamDisabled,
+  hasSignInCredential: flags.hasSignInCredential,
+  hasUserIdentifier: flags.hasUserIdentifier,
 })
+let inviteMode: InviteMode
+let listedMemberships: ReturnType<typeof member>[]
+let invited: { email: string; requestId: string }[]
+let credentialLink: string | undefined
+let inviteError: Error | null
 let removed: { name: string; etag: string; transferTo: string }[]
 let roleUpdates: { name: string; etag: string; role: OrganizationRole }[]
 let refuse: string | null
@@ -32,24 +49,41 @@ let refuseCode: Code
 let currentLookupFailure: boolean
 
 beforeEach(() => {
+  inviteMode = InviteMode.UNSPECIFIED
+  listedMemberships = [
+    member('ada', true, OrganizationRole.OWNER),
+    member('ben'),
+    // Unset optional `upstreamDisabled` falls back to `false` (ADR 0046).
+    member('cy', false),
+    member('dee', false, OrganizationRole.MEMBER, {
+      upstreamDisabled: true,
+    }),
+  ]
   removed = []
   roleUpdates = []
+  invited = []
+  credentialLink = undefined
+  inviteError = null
   refuse = null
   refuseCode = Code.FailedPrecondition
   currentLookupFailure = false
   coral.transport = fakeManagementTransport({
     organizationMemberships: {
       listOrganizationMemberships: () => ({
-        memberships: [
-          member('ada', true, OrganizationRole.OWNER),
-          member('ben'),
-          // Unset optional `upstreamDisabled` falls back to `false` (ADR 0046).
-          member('cy', false),
-          member('dee', false, OrganizationRole.MEMBER, {
-            upstreamDisabled: true,
-          }),
-        ],
+        inviteMode,
+        memberships: listedMemberships,
       }),
+      inviteOrganizationMember: ({ email, requestId }) => {
+        if (inviteError) throw inviteError
+        invited.push({ email, requestId })
+        return {
+          membership: member('newbie', true, OrganizationRole.MEMBER, {
+            hasSignInCredential: false,
+            hasUserIdentifier: false,
+          }),
+          credentialLink,
+        }
+      },
       getCurrentOrganizationMembership: () => {
         if (currentLookupFailure) throw new ConnectError('UNAVAILABLE', Code.Unavailable)
         return member('ada', true, OrganizationRole.OWNER)
@@ -103,16 +137,28 @@ const submit = (intent: string, fields: Record<string, string>, person = 'ben') 
 const remove = (fields: Record<string, string>, person = 'ben') =>
   submit('removeOrganizationMember', fields, person)
 
+const requestId = '00000000-0000-4000-8000-0000000000aa'
+const invite = (fields: Record<string, string>) => {
+  const form = new FormData()
+  form.set('intent', 'inviteOrganizationMember')
+  form.set('requestId', fields.requestId ?? requestId)
+  for (const [name, value] of Object.entries(fields)) form.set(name, value)
+  return action(
+    authRouteTestArgs(new Request(url, { method: 'POST', headers: { origin }, body: form }), {}),
+  )
+}
+
 // Catches: the removal dialog missing its transfer step for a sole owner,
 // offering a disabled member as the new owner, or losing upstream suspension state.
 it('projects roles, upstream disablement, and sole-owner workspaces', async () => {
   const result = await loader(authRouteTestArgs(new Request(url), {}))
   for (const m of result.data.memberships) expect(m).not.toHaveProperty('manuallyDisabled')
+  expect(result.data.inviteMode).toBe('none')
   expect(
     result.data.memberships.map((m) => ({
       name: m.name,
       role: m.role,
-      enabled: m.enabled,
+      state: m.state,
       upstreamDisabled: m.upstreamDisabled,
       soleOwnerOf: m.soleOwnerOf,
     })),
@@ -120,28 +166,28 @@ it('projects roles, upstream disablement, and sole-owner workspaces', async () =
     {
       name: 'organizationMemberships/ada',
       role: 'Owner',
-      enabled: true,
+      state: 'Enabled',
       upstreamDisabled: false,
       soleOwnerOf: [],
     },
     {
       name: 'organizationMemberships/ben',
       role: 'Member',
-      enabled: true,
+      state: 'Enabled',
       upstreamDisabled: false,
       soleOwnerOf: ['Research'],
     },
     {
       name: 'organizationMemberships/cy',
       role: 'Member',
-      enabled: false,
+      state: 'Disabled',
       upstreamDisabled: false,
       soleOwnerOf: [],
     },
     {
       name: 'organizationMemberships/dee',
       role: 'Member',
-      enabled: false,
+      state: 'Disabled',
       upstreamDisabled: true,
       soleOwnerOf: [],
     },
@@ -150,6 +196,95 @@ it('projects roles, upstream disablement, and sole-owner workspaces', async () =
     'organizationMemberships/ada',
     'organizationMemberships/ben',
   ])
+})
+
+// Catches: unaccepted invitations or post-migration unjoined users shown as Enabled,
+// unset rolling-upgrade flags shown as Invited/Not joined, or Disabled losing precedence.
+it.each([
+  {
+    label: 'credential_link',
+    mode: InviteMode.CREDENTIAL_LINK,
+    expectedMode: 'credential_link',
+    rows: [
+      [
+        member('joined', true, OrganizationRole.OWNER, {
+          hasSignInCredential: true,
+          hasUserIdentifier: false,
+        }),
+        'Enabled',
+      ],
+      [
+        member('invited', true, OrganizationRole.MEMBER, {
+          hasSignInCredential: false,
+          hasUserIdentifier: false,
+        }),
+        'Invited',
+      ],
+      [
+        member('suspended', false, OrganizationRole.MEMBER, {
+          upstreamDisabled: true,
+          hasSignInCredential: false,
+        }),
+        'Disabled',
+      ],
+      [member('rolling', true, OrganizationRole.MEMBER), 'Enabled'],
+    ] as const,
+  },
+  {
+    label: 'identity_provider',
+    mode: InviteMode.IDENTITY_PROVIDER,
+    expectedMode: 'identity_provider',
+    rows: [
+      [member('joined', true, OrganizationRole.OWNER, { hasUserIdentifier: true }), 'Enabled'],
+      [member('invited', true, OrganizationRole.MEMBER, { hasUserIdentifier: false }), 'Invited'],
+      [
+        member('suspended', false, OrganizationRole.MEMBER, {
+          upstreamDisabled: true,
+          hasUserIdentifier: false,
+        }),
+        'Disabled',
+      ],
+      [member('rolling', true, OrganizationRole.MEMBER), 'Enabled'],
+    ] as const,
+  },
+  {
+    label: 'none (after moving to an identity provider)',
+    mode: InviteMode.NONE,
+    expectedMode: 'none',
+    rows: [
+      [member('joined', true, OrganizationRole.OWNER, { hasUserIdentifier: true }), 'Enabled'],
+      [
+        member('unjoinedCred', true, OrganizationRole.MEMBER, {
+          hasSignInCredential: true,
+          hasUserIdentifier: false,
+        }),
+        'Not joined',
+      ],
+      [
+        member('unjoinedEmail', true, OrganizationRole.MEMBER, {
+          hasSignInCredential: false,
+          hasUserIdentifier: false,
+        }),
+        'Not joined',
+      ],
+      [
+        member('suspended', false, OrganizationRole.MEMBER, {
+          upstreamDisabled: true,
+          hasUserIdentifier: false,
+        }),
+        'Disabled',
+      ],
+      [member('rolling', true, OrganizationRole.MEMBER), 'Enabled'],
+    ] as const,
+  },
+])('derives member State in $label mode', async ({ mode, expectedMode, rows }) => {
+  inviteMode = mode
+  listedMemberships = rows.map(([m]) => m)
+  const result = await loader(authRouteTestArgs(new Request(url), {}))
+  expect(result.data.inviteMode).toBe(expectedMode)
+  expect(
+    result.data.memberships.map((m) => [m.name.slice('organizationMemberships/'.length), m.state]),
+  ).toEqual(rows.map(([m, state]) => [m.name.slice('organizationMemberships/'.length), state]))
 })
 
 // Catches: the chosen new owner dropped on the way to Coral, which then
@@ -266,7 +401,74 @@ it.each([
   expect(result).toMatchObject({ init: { status }, data: { error } })
 })
 
-// Catches: forged targets, unknown role strings, or retired manual enablement
+// Catches: invite submissions dropping Coral's Credential Link, failing to coerce
+// an absent link to null, or dropping the trimmed email and idempotency key.
+it.each([
+  [
+    'present',
+    'https://coral.example.com/oauth/credential?token=once',
+    {
+      error: null,
+      credential: 'https://coral.example.com/oauth/credential?token=once',
+      message: 'Member invited.',
+    },
+  ],
+  [
+    'absent',
+    undefined,
+    {
+      error: null,
+      credential: null,
+      message: 'Member invited.',
+    },
+  ],
+] as const)('passes Coral credentialLink through on invite when %s', async (_, link, expected) => {
+  credentialLink = link
+  const result = await invite({ email: ' new@example.com ' })
+  expect(result).toMatchObject({ data: expected })
+  expect(invited).toEqual([{ email: 'new@example.com', requestId }])
+})
+
+// Catches: an email already held by a current member failing with a generic message
+// instead of naming the holder (when named) or explaining the conflict.
+it.each([
+  [
+    'a named current member',
+    coralRefusal(Code.AlreadyExists, 'EMAIL_HELD', { membership: 'organizationMemberships/ada' }),
+    409,
+    'ada already uses this email address. Enter a different email address.',
+  ],
+  [
+    'an invited member with no display name yet',
+    coralRefusal(Code.AlreadyExists, 'EMAIL_HELD', {
+      membership: 'organizationMemberships/unnamed',
+    }),
+    409,
+    'Another member already uses this email address. Enter a different email address.',
+  ],
+  [
+    'a deployment whose sign-in mode forbids invitations',
+    coralRefusal(Code.FailedPrecondition, 'NOT_ALLOWED_BY_SIGN_IN'),
+    409,
+    'Your sign-in settings do not allow this action. Reload the page.',
+  ],
+  [
+    'an older Coral Instance during a rolling upgrade',
+    new ConnectError('UNIMPLEMENTED', Code.Unimplemented),
+    501,
+    'Wait for the Coral upgrade to finish. Then try again.',
+  ],
+] as const)('surfaces invite refusal for %s', async (_, err, status, error) => {
+  listedMemberships = [
+    ...listedMemberships,
+    member('unnamed', true, OrganizationRole.MEMBER, { displayName: '', email: 'u@x.io' }),
+  ]
+  inviteError = err
+  const result = await invite({ email: 'ada@example.com' })
+  expect(result).toMatchObject({ init: { status }, data: { error, credential: null } })
+})
+
+// Catches: forged targets, unknown role strings, blank invite emails, or retired manual enablement
 // intents reaching Coral.
 it.each([
   ['setOrganizationMemberRole', { name: 'workspaces/x/memberships/ben', role: 'owner' }],
@@ -274,12 +476,20 @@ it.each([
   ['setOrganizationMemberEnabled', { state: 'disabled' }],
   ['setOrganizationMemberEnabled', { state: 'enabled' }],
   ['removeOrganizationMember', { name: 'users/ben' }],
+  ['inviteOrganizationMember', { email: '   ', requestId }],
+  ['inviteOrganizationMember', { email: `${'a'.repeat(321)}@x.io`, requestId }],
+  ['inviteOrganizationMember', { email: 'new@example.com', requestId: '' }],
 ])('rejects malformed %s submission %j with 400', async (intent, fields) => {
-  const thrown = await submit(intent, fields).then(
+  const thrown = await (
+    intent === 'inviteOrganizationMember'
+      ? invite(fields as Record<string, string>)
+      : submit(intent, fields as Record<string, string>)
+  ).then(
     () => undefined,
     (error: unknown) => error,
   )
   expect((thrown as Response).status).toBe(400)
   expect(roleUpdates).toEqual([])
   expect(removed).toEqual([])
+  expect(invited).toEqual([])
 })

@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { expect, it } from 'vitest'
 import { renderRoute } from '@/test-support/route'
 import { AddMembersDialog } from './add-members-dialog'
-import type { PersonView } from './types'
+import type { InviteModeView, PersonView } from './types'
 
 const person = (id: string, name: string, email: string): PersonView => ({
   user: `users/${id}`,
@@ -146,3 +146,45 @@ it('names the role button with the chosen role', async () => {
   await user.click(await screen.findByRole('menuitemradio', { name: 'Owner' }))
   expect(within(dialog).getByRole('button', { name: 'Role: Owner' })).toBeTruthy()
 })
+
+// Catches: telling a workspace owner to wait for a sign-in when an organization
+// owner must invite an unjoined person first, or showing the invite hint when invite_mode is none.
+it.each<[InviteModeView, PersonView[] | null, string]>([
+  [
+    'none',
+    [],
+    'Choose people or enter their email. A person appears here after they sign in to Coral.',
+  ],
+  [
+    'none',
+    null,
+    'Enter the email of a member of your organization. They must sign in to Coral before you can add them.',
+  ],
+  [
+    'credential_link',
+    [],
+    'Choose people or enter their email. If a person has not signed in yet, ask an organization owner to invite them first.',
+  ],
+  [
+    'identity_provider',
+    null,
+    'Enter the email of a member of your organization. If they have not signed in yet, ask an organization owner to invite them first.',
+  ],
+])(
+  'shows the %s hint when candidates is %j',
+  async (inviteMode, candidates, expectedDescription) => {
+    renderRoute(() => (
+      <AddMembersDialog
+        candidates={candidates}
+        currentUser="users/me"
+        disabled={false}
+        form={{ csrf: 'test-csrf', requestId: 'test-request' }}
+        inviteMode={inviteMode}
+      />
+    ))
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'Add members' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Add members' })
+    expect(within(dialog).getByText(expectedDescription)).toBeTruthy()
+  },
+)

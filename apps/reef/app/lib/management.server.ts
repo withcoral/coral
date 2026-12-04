@@ -197,6 +197,7 @@ export function failureReason(
       'This person does not have an enabled organization membership. Choose another person.',
     SECRET_STORE_NOT_DEFINED:
       'You cannot grant this secret store, because config.toml does not define it. Refresh this page.',
+    NOT_ALLOWED_BY_SIGN_IN: 'Your sign-in settings do not allow this action. Reload the page.',
     REQUEST_ALREADY_APPLIED:
       'Coral already applied this request. Check the current list before you start another action.',
   }
