@@ -111,6 +111,8 @@ const timeParts = (canvasElement: HTMLElement) =>
   within(within(canvasElement.ownerDocument.body).getByRole('list', { name: 'Time by part' }))
     .getAllByRole('listitem')
     .map((item) => item.children[1]?.firstElementChild?.textContent)
+/** The most the header's own 16px, its rule and the waterfall's gap leave above the controls. */
+const headerGap = 32
 /**
  * How far below the chart the timeline controls start, without a blank band between them.
  */
@@ -141,10 +143,10 @@ const busy = (canvasElement: HTMLElement) =>
   within(canvasElement.ownerDocument.body)
     .getByRole('list', { name: 'Time by part' })
     .getAttribute('aria-busy') === 'true'
-/** How far below the Task's facts, the last line of its header, the controls start. */
+/** How far below the Task's facts, the last of its header where it stacks, the controls start. */
 const gapUnderTaskFacts = (canvasElement: HTMLElement) => {
   const canvas = within(canvasElement.ownerDocument.body)
-  const facts = canvas.getByText('Ended').parentElement!.getBoundingClientRect()
+  const facts = canvas.getByRole('region', { name: 'Task' }).getBoundingClientRect()
   const controls = canvas.getByRole('group', { name: 'Timeline controls' }).getBoundingClientRect()
   return controls.top - facts.bottom
 }
@@ -176,7 +178,18 @@ export const ShortTask: Story = {
       (item) => item.children[2]!.getBoundingClientRect().right,
     )
     await expect(new Set(ends).size).toBe(1)
-    await expect(gapUnderBreakdown(canvasElement)).toBeLessThan(24)
+    await expect(gapUnderBreakdown(canvasElement)).toBeLessThan(headerGap)
+    // The breakdown and the facts keep their room under the Task's name (#3717 feedback).
+    const name = canvas.getByRole('heading', { name: task.intent, level: 2 }).closest('header')!
+    const chart = canvas.getByRole('group', { name: 'Time breakdown chart' })
+    await expect(
+      chart.getBoundingClientRect().top - name.getBoundingClientRect().bottom,
+    ).toBeCloseTo(16, 0)
+    // On a wide screen the facts stop at a width that still reads as a column.
+    await resizeViewport(1920, 900)
+    const facts = canvas.getByRole('region', { name: 'Task' })
+    await waitFor(() => expect(facts.getBoundingClientRect().width).toBeLessThanOrEqual(640))
+    await resizeViewport(1440, 900)
     // The overview says in words what its lines draw: the top-level Run and the search, not
     // the Run's nested calls. The whole trace has loaded, so the count is not qualified.
     await expect(
@@ -216,7 +229,7 @@ export const RowSummaries: Story = {
     const body = within(canvasElement.ownerDocument.body)
     // The drawer's heading has no summary of its own. Moving the pointer to the middle of
     // the page would land on another row of the drawer.
-    const leaveRows = () => hover(body.getByRole('heading', { name: 'Task activity' }))
+    const leaveRows = () => hover(body.getByRole('heading', { name: task.intent }))
     const nameMidpoint = (record: HTMLElement) => {
       const name = within(record).getAllByRole('cell')[0]!.getBoundingClientRect()
       return name.left + name.width / 2
@@ -394,7 +407,7 @@ export const LongWithGaps: Story = {
     await expect(range(canvasElement)).toHaveTextContent('14:00:00.000 – 14:25:00.000 UTC')
     // The same three groups show even without search or describe evidence.
     await expect(timeParts(canvasElement)).toEqual(['Programs', 'Provider calls', 'Outside Coral'])
-    await expect(gapUnderBreakdown(canvasElement)).toBeLessThan(24)
+    await expect(gapUnderBreakdown(canvasElement)).toBeLessThan(headerGap)
     await userEvent.click(canvas.getByRole('radio', { name: 'Wall time' }))
     // Wall time draws the gaps to scale: the last Run starts at its share of the clock.
     await waitFor(() => expect(lastStart()).toBeGreaterThan(folded + 0.1))
@@ -790,7 +803,7 @@ export const UnloadedAndUnavailable: Story = {
     ).toBeVisible()
     // Nothing more loads, so no room waits for the parts.
     await expect(within(canvasElement.ownerDocument.body).queryByText('Outside Coral')).toBeNull()
-    await expect(gapUnderTaskFacts(canvasElement)).toBeLessThan(24)
+    await expect(gapUnderTaskFacts(canvasElement)).toBeLessThan(headerGap)
   },
 }
 
@@ -813,7 +826,7 @@ export const NarrowWaterfall: Story = {
     await expect(controls).toBeVisible()
     await expect(controls.getBoundingClientRect().right).toBeLessThanOrEqual(390)
     await expect(canvas.getByText('Outside Coral')).toBeVisible()
-    await expect(gapUnderBreakdown(canvasElement)).toBeLessThan(24)
+    await expect(gapUnderTaskFacts(canvasElement)).toBeLessThan(headerGap)
   },
 }
 

@@ -69,7 +69,6 @@ export function Panel({ label, children }: { label?: string; children: ReactNode
  * on the heading's first line. Lines under the heading say more about the same record. */
 export function PanelHeader({
   icon,
-  iconLabel,
   tone,
   title,
   heading = 'h2',
@@ -79,8 +78,6 @@ export function PanelHeader({
 }: {
   /** Left out where the heading already shows what the record is, such as a provider logo. */
   icon?: IconName
-  /** The state the icon stands for, where `status` does not name it. */
-  iconLabel?: string
   tone: IconPlateTone
   title: ReactNode
   heading?: 'h2' | 'h3'
@@ -100,7 +97,7 @@ export function PanelHeader({
         sticky && Boolean(close) && !inset && Dialog.pinnedClassName,
       )}
     >
-      {icon && <IconPlate name={icon} tone={tone} label={iconLabel} />}
+      {icon && <IconPlate name={icon} tone={tone} />}
       <div className={styles.summary}>
         <Typography.BodyLargeStrong as={heading} className={styles.title}>
           {title}

@@ -33,7 +33,8 @@ it('groups the interval-union summary into Programs, Provider calls and Outside 
   ]) {
     expect(parts.getByText(label!).closest('li')).toHaveTextContent(duration!)
   }
-  expect(screen.getByText('12.0s')).toBeInTheDocument()
+  // The whole time shows in the ring, and in the line that stands in where no ring fits.
+  expect(screen.getAllByText('12.0s')).toHaveLength(2)
 })
 
 const empty: TimeSummary = {
@@ -56,7 +57,7 @@ it.each([{ ...empty }, { ...empty, total: 0.4, calls: 0.4 }])(
     expect(within(chart).getAllByRole('listitem')).toHaveLength(3)
     expect(container.innerHTML).not.toMatch(/NaN|Infinity/)
     if (summary.total === 0) {
-      expect(within(chart).getAllByText('0ms')).toHaveLength(4)
+      expect(within(chart).getAllByText('0ms')).toHaveLength(5)
       expect(within(chart).queryByRole('button', { name: / · / })).not.toBeInTheDocument()
     } else {
       expect(

@@ -44,6 +44,12 @@ export function StatusPill({
   )
 }
 
+/** The icon and tone that stand for a retained state. The icons differ in shape. */
+export function stateIcon(state: string) {
+  const tone = tones[state] ?? 'gray'
+  return { name: icons[tone], tone }
+}
+
 /** A retained record's header: its exact state picks the icon and tone, never colour alone. */
 export function DetailHeader({
   title,
@@ -52,7 +58,6 @@ export function DetailHeader({
   sticky,
   heading,
   showStatus = true,
-  statusOnIcon = false,
   meta,
   provider,
   actions,
@@ -66,9 +71,6 @@ export function DetailHeader({
   heading?: 'h2' | 'h3'
   /** False when the title already says what the record is, so a badge would only repeat it. */
   showStatus?: boolean
-  /** No badge: the icon alone shows the state, and carries its name. Only for states whose
-   * icons differ in shape. */
-  statusOnIcon?: boolean
   /** More about the record under its title, such as a live deadline. */
   meta?: ReactNode
   /** A call's provider. Its logo leads the title in place of the state icon. */
@@ -76,11 +78,10 @@ export function DetailHeader({
   /** Controls for the record, after its state, such as following it live. */
   actions?: ReactNode
 }) {
-  const tone = tones[status] ?? 'gray'
+  const { name, tone } = stateIcon(status)
   return (
     <PanelHeader
-      icon={provider ? undefined : icons[tone]}
-      iconLabel={statusOnIcon ? label : undefined}
+      icon={provider ? undefined : name}
       tone={tone}
       title={provider ? <CallTitle callPath={title} provider={provider} /> : title}
       heading={heading}
@@ -88,7 +89,7 @@ export function DetailHeader({
       details={meta}
       status={
         <>
-          {showStatus && !statusOnIcon && <StatusPill state={status} label={label} />}
+          {showStatus && <StatusPill state={status} label={label} />}
           {actions}
         </>
       }

@@ -102,10 +102,10 @@ const meta = {
   ],
   play: async ({ canvasElement, parameters, args }) => {
     const body = within(canvasElement.ownerDocument.body)
-    // A Task states its details in the header above its waterfall, and opens no panel below.
+    // A Task states its details in its drawer, above its waterfall, and opens no panel below.
     const ofTask = args.page.detail?.kind === 'task'
     const opened = ofTask
-      ? await body.findByRole('region', { name: 'Task' })
+      ? await body.findByRole('dialog', { name: 'Task activity' })
       : await body.findByRole('region', recordPanel)
     if (ofTask) await expect(body.queryByRole('region', recordPanel)).toBeNull()
     await waitFor(() => expect(opened).toBeVisible())
@@ -284,7 +284,7 @@ function taskPage(row: ReturnType<typeof task>, feedback?: string) {
   return panelPage(row, { kind: 'task', task: row, ...(feedback !== undefined && { feedback }) })
 }
 /**
- * The Task's Context leads the facts in its header and matches its cell in the list
+ * The Task's Context leads its facts and matches its cell in the list
  * exactly: the same text, meaning and colour. Savings read green and costs red, each with
  * a sign.
  */
@@ -301,10 +301,10 @@ function contextStory(
       const terms = within(opened)
         .getAllByRole('term')
         .map((term) => term.textContent)
-      await expect(terms.slice(0, 2)).toEqual(['Context', 'Duration'])
+      await expect(terms.slice(0, 2)).toEqual(['Context', 'Started'])
       const shown = within(opened).getByLabelText(expected.meaning)
       await expect(shown).toHaveTextContent(expected.label)
-      // The Task's own row is in the list, beside its header.
+      // The Task's own row is in the list, beside its facts.
       const cell = within(body.getByRole('table', { name: 'Tasks and runs' })).getByLabelText(
         expected.meaning,
       )

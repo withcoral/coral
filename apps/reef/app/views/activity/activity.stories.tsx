@@ -395,14 +395,15 @@ export const CompletionFeedback: Story = {
   globals: shortScreen,
   play: async ({ canvasElement }) => {
     const body = within(canvasElement.ownerDocument.body)
-    const header = await body.findByRole('region', { name: 'Task' })
+    const facts = await body.findByRole('region', { name: 'Task' })
+    const drawer = body.getByRole('dialog', { name: 'Task activity' })
     await expect(body.queryByRole('region', { name: 'Activity details' })).toBeNull()
-    const heading = within(header).getByRole('heading', { level: 2, name: goal.intent })
+    const heading = within(drawer).getByRole('heading', { level: 2, name: goal.intent })
     const line = parseFloat(getComputedStyle(heading).lineHeight)
     await expect(heading.getBoundingClientRect().height).toBeGreaterThan(line * 2)
-    await expectAlignedHeaders(header)
+    await expectAlignedHeaders(drawer)
     await expect(
-      within(header).getByText(/^I could not find a tool to export invoices\./).textContent,
+      within(facts).getByText(/^I could not find a tool to export invoices\./).textContent,
     ).toBe('I could not find a tool to export invoices.\nSearch returned no matching tools.')
   },
 }

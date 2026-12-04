@@ -25,17 +25,26 @@ export const drawer = style({
   },
   '@media': { [narrow]: { selectors: { '&&': { width: '100vw' } } } },
 })
+/** The height of a Task's icon: the heading's first line and the controls centre on it. */
+const headingLine = 32
 export const header = style({
   display: 'flex',
-  alignItems: 'center',
-  gap: 8,
+  alignItems: 'flex-start',
+  gap: 16,
   flexShrink: 0,
-  padding: '12px 16px 4px',
+  padding: '16px 16px 0',
+})
+export const heading = style({
+  display: 'flex',
+  alignItems: 'center',
+  minHeight: headingLine,
+  minWidth: 0,
 })
 export const actions = style({
   display: 'flex',
   alignItems: 'center',
   gap: 8,
+  minHeight: headingLine,
   marginInlineStart: 'auto',
 })
 /** The two panels. A window too short for both their least heights scrolls them. */
@@ -56,7 +65,7 @@ export const upper = style({
   minHeight: 0,
   minWidth: 0,
   overflow: 'auto',
-  padding: '4px 16px 8px',
+  padding: '0 16px 8px',
 })
 /**
  * Above a record's details, the panel's own size says how much the time breakdown shows.

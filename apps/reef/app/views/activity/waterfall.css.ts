@@ -1,6 +1,7 @@
 import { globalStyle, keyframes, style } from '@vanilla-extract/css'
 import { theme } from '@/wax/theme/theme.css'
 import { SINGLE_PANE_MAX_WIDTH } from './breakpoint'
+import { compactTimes } from './time-breakdown.css'
 
 export const narrow = `(max-width: ${SINGLE_PANE_MAX_WIDTH}px)`
 
@@ -39,37 +40,36 @@ export const tooltipAnchor = style({
   width: 0,
   pointerEvents: 'none',
 })
-/** The least room the breakdown takes beside a header, and the space between the two. */
-const breakdownRoom = 320
-const summaryGap = 32
+/** The width of the three times beside their ring. */
+const besideWidth = 344
 /**
- * The open record's header and where its time went: one line where both fit.
+ * Where the open record's time went, then what its header says of it: one line where both
+ * fit.
  */
 export const summary = style({
   display: 'flex',
   flexWrap: 'wrap',
-  alignItems: 'flex-start',
-  columnGap: summaryGap,
-  rowGap: 4,
+  alignItems: 'center',
+  columnGap: 24,
+  rowGap: 8,
+  // The same room above and below, whichever of the two stands taller. A panel short of
+  // height gives the table most of it.
+  paddingBlock: 16,
   borderBlockEnd: `1px solid ${theme.stroke.primary}`,
   minWidth: 0,
+  '@container': { [compactTimes]: { paddingBlock: 8 } },
 })
-/**
- * The open Task's header is only as wide as what it says, so the breakdown starts beside it
- * rather than at the far edge. A long intent wraps to leave the breakdown its room.
- */
-export const summaryHeader = style({
-  display: 'grid',
-  flex: '0 1 auto',
-  maxWidth: `max(280px, 100% - ${breakdownRoom + summaryGap}px)`,
-  minWidth: 0,
-})
+/** The open Task's facts take the room the breakdown leaves, up to a line of feedback that
+ * still reads comfortably. */
+export const summaryHeader = style({ flex: '1 1 232px', maxWidth: 640, minWidth: 0 })
 /**
  * The time breakdown is as tall as what it says, so the controls sit right under it. Its
  * parts and notes keep their places while values load or a note goes, so the table under
  * it does not move.
  */
-export const breakdown = style({ flex: `1 1 ${breakdownRoom}px`, minWidth: 0 })
+export const breakdown = style({ flex: '1 1 100%', minWidth: 0 })
+/** Beside a header it keeps one width, so the header starts at the same place for each. */
+export const breakdownBeside = style({ flex: `0 1 ${besideWidth}px`, minWidth: 0 })
 /**
  * The line above the table, always there: the folding buttons, Find and what loads. Only a
  * failed read in a narrow waterfall takes a second line.

@@ -40,7 +40,7 @@ import {
   type StopPosition,
 } from './navigation'
 import { ActivityDetail, runContextOf } from './detail'
-import { TaskHeader } from './task-header'
+import { TaskFacts, TaskTitle } from './task-header'
 import { ExecutionSourceSplit } from './execution-source-split'
 import { TaskDrawer, useNarrowDrawer } from './task-drawer'
 import * as drawerStyles from './task-drawer.css'
@@ -1211,18 +1211,17 @@ export function Activity({
       }
     />
   )
-  // A Task heads its own waterfall: the header above it states what details would of the
-  // Task, and follows it live.
+  // A Task heads its drawer with its name, which follows it live, and its waterfall with
+  // what details would state of it.
   const rootTask = !glimpse && store?.rootRow?.kind === 'task' ? store.rootRow : null
   const taskDetail =
     rootTask && page.detail?.kind === 'task' && page.detail.task.name === rootTask.name
       ? page.detail
       : null
-  const taskHeader = rootTask && (
-    <TaskHeader
-      task={taskDetail?.task ?? rootTask}
-      // The trace reads the Task's own detail once, also when a link opened a record under it.
-      feedback={store?.taskDetail?.feedback}
+  const shownTask = rootTask && (taskDetail?.task ?? rootTask)
+  const taskTitle = rootTask && shownTask && (
+    <TaskTitle
+      task={shownTask}
       actions={
         <LiveToggle
           scope="task"
@@ -1236,6 +1235,13 @@ export function Activity({
           onToggle={() => toggleLive('task', [rootTask.name], windowAt(rootTask.name, 0))}
         />
       }
+    />
+  )
+  const taskFacts = shownTask && (
+    <TaskFacts
+      task={shownTask}
+      // The trace reads the Task's own detail once, also when a link opened a record under it.
+      feedback={store?.taskDetail?.feedback}
     />
   )
   const railControls = <span className={panelStyles.railControls}>{railToggle}</span>
@@ -1464,7 +1470,7 @@ export function Activity({
           page.listUnavailable || (live ? !live.connected : false) || Boolean(trace?.restoring)
         }
         tableRef={tableRef}
-        header={taskHeader}
+        header={taskFacts}
       />
     </div>
   )
@@ -1556,6 +1562,7 @@ export function Activity({
           {!glimpse && (
             <TaskDrawer
               open={drawerOpen}
+              heading={taskTitle}
               fullScreen={fullScreen}
               onFullScreenChange={setFullScreen}
               onEscape={stepBack}

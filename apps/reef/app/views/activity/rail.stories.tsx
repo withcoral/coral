@@ -299,9 +299,9 @@ export const PointerAndHistory: Story = {
     await waitFor(() => expect(table.contains(document.activeElement)).toBe(true))
     await userEvent.tab()
     await waitFor(() => expect(divider).toHaveFocus())
-    // A Task states itself, and its live toggle, in the header above its waterfall: the
-    // table holds no row of it, and no details show it.
-    const header = screen.getByRole('region', { name: 'Task' })
+    // A Task states itself, and its live toggle, in the drawer's heading: the table holds
+    // no row of it, and no details show it.
+    const header = screen.getByRole('dialog', { name: 'Task activity' })
     await expect(within(header).getByRole('heading', { name: 'Batch', level: 2 })).toBeVisible()
     await expect(within(header).getByRole('button', { name: 'Follow this task' })).toBeVisible()
     await expect(within(table).queryByRole('link', { name: 'Batch' })).toBeNull()

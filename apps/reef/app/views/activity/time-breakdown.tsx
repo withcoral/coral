@@ -1,3 +1,4 @@
+import classNames from 'classnames'
 import { useMemo, useState } from 'react'
 import type { ActivityTraceStore } from '@/lib/activity-trace'
 import { Typography } from '@/wax/components'
@@ -7,7 +8,7 @@ import { SkeletonText } from '@/wax/components/skeleton'
 import { InfoTip } from '@/wax/components/tooltip'
 import { visuallyHidden } from '@/wax/components/visually-hidden.css'
 import { theme } from '@/wax/theme/theme.css'
-import { preciseDuration } from './duration'
+import { preciseDuration, RecordedDuration } from './duration'
 import { share } from './summary/format'
 import { isOngoing } from './trace'
 import { timeSummary, type TimeSummary } from './trace-summary'
@@ -51,6 +52,43 @@ function TimeChart({ summary }: { summary: TimeSummary }) {
       aria-label="Time breakdown chart"
       aria-busy={!ready || undefined}
     >
+      <div className={styles.legend}>
+        <ul className={styles.parts} aria-label="Time by part" aria-busy={!ready || undefined}>
+          {parts.map(({ label, icon, color, time, explanation }) => (
+            <li className={styles.part} key={label}>
+              <span className={styles.icon} style={{ color }} aria-hidden>
+                <Icon name={icon} color="inherit" size="16" />
+              </span>
+              <span className={styles.label}>
+                <Typography.BodySmall>{label}</Typography.BodySmall>
+                <InfoTip ariaLabel={`About ${label}`}>{explanation}</InfoTip>
+              </span>
+              <span className={styles.number} aria-hidden={time === undefined || undefined}>
+                {time === undefined ? (
+                  <SkeletonText variant="codeSmallInline" width="40px" />
+                ) : (
+                  <Typography.CodeSmallInline>{preciseDuration(time)}</Typography.CodeSmallInline>
+                )}
+              </span>
+            </li>
+          ))}
+        </ul>
+        <div className={classNames(styles.part, styles.total)}>
+          <span className={styles.icon} aria-hidden>
+            <Icon name="Timer" size="16" />
+          </span>
+          <span className={styles.label}>
+            <Typography.BodySmall>Total time</Typography.BodySmall>
+          </span>
+          <span className={styles.number}>
+            {ready && (
+              <Typography.CodeSmallInline>
+                {preciseDuration(ready.total)}
+              </Typography.CodeSmallInline>
+            )}
+          </span>
+        </div>
+      </div>
       <div className={styles.ring}>
         <Donut
           total={ready?.total ?? 0}
@@ -77,26 +115,6 @@ function TimeChart({ summary }: { summary: TimeSummary }) {
           <Typography.BodySmall variant="secondary">Total time</Typography.BodySmall>
         </Donut>
       </div>
-      <ul className={styles.parts} aria-label="Time by part" aria-busy={!ready || undefined}>
-        {parts.map(({ label, icon, color, time, explanation }) => (
-          <li className={styles.part} key={label}>
-            <span className={styles.icon} style={{ color }} aria-hidden>
-              <Icon name={icon} color="inherit" size="16" />
-            </span>
-            <span className={styles.label}>
-              <Typography.BodySmall>{label}</Typography.BodySmall>
-              <InfoTip ariaLabel={`About ${label}`}>{explanation}</InfoTip>
-            </span>
-            <span className={styles.number} aria-hidden={time === undefined || undefined}>
-              {time === undefined ? (
-                <SkeletonText variant="codeSmallInline" width="40px" />
-              ) : (
-                <Typography.CodeSmallInline>{preciseDuration(time)}</Typography.CodeSmallInline>
-              )}
-            </span>
-          </li>
-        ))}
-      </ul>
     </div>
   )
 }
@@ -168,6 +186,17 @@ export function TimeBreakdown({
             ? 'Time is unavailable. The records did not load.'
             : 'Time is unavailable. Some records are unavailable.'}
         </Typography.BodySmall>
+        {/* A Task's own times do not need its records. */}
+        {rootRow?.kind === 'task' && (
+          <Typography.BodySmall>
+            Total time{' '}
+            <RecordedDuration
+              startedAt={rootRow.startedAt}
+              endedAt={rootRow.endedAt}
+              ongoing={isOngoing(rootRow)}
+            />
+          </Typography.BodySmall>
+        )}
       </div>
     )
   return (

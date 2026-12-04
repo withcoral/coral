@@ -247,14 +247,14 @@ export const FocusOrder: Story = {
     // cursor row does.
     await press('{Tab}')
     await expect(canvas.getByRole('button', { name: 'Live' })).toHaveFocus()
-    // Each stop on the way, in order: the list's record, the drawer's controls, the live toggle,
-    // the time breakdown's info control, the controls of the axis, the overview, the buttons
+    // Each stop on the way, in order: the list's record, the Task's live toggle, the drawer's
+    // controls, the time breakdown's controls, the controls of the axis, the overview, the buttons
     // that expand or collapse every record, Find, then the table.
     const stops = [
       canvas.getByRole('table', { name: 'Tasks and runs' }).querySelector('a[href]'),
+      canvas.getByRole('button', { name: 'Follow this task' }),
       canvas.getByRole('button', { name: 'Full screen' }),
       canvas.getByRole('button', { name: 'Close' }),
-      canvas.getByRole('button', { name: 'Follow this task' }),
       ...within(await canvas.findByRole('group', { name: 'Time breakdown chart' })).getAllByRole(
         'button',
       ),
@@ -346,7 +346,7 @@ export const TaskFromListOrTimeline: Story = {
     await click(listed.closest('[role="row"]')!.querySelector('[role="cell"]')!)
     await waitFor(() => expect(record()).toBe(collect.name))
     await expect(rail()).toBeNull()
-    const taskHeader = canvas.getByRole('region', { name: 'Task' })
+    const taskHeader = canvas.getByRole('dialog', { name: 'Task activity' })
     await expect(
       within(taskHeader).getByRole('heading', { name: 'Collect invoices' }),
     ).toBeVisible()

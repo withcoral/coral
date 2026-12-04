@@ -439,9 +439,12 @@ function approvalStatsStory(state: ApprovalStatsState): Story {
             : ['1.50s', '1.50s', '9.00s']
       for (const [index, label] of ['Programs', 'Provider calls', 'Outside Coral'].entries())
         await expect(within(parts).getByText(label).closest('li')).toHaveTextContent(times[index]!)
-      // With a review open on this screen the ring makes room for the three times (#3717),
-      // so the total it holds is read without being seen.
-      await expect(within(chart).getByText('12.0s')).toBeInTheDocument()
+      // The ring holds the total, or a line under the parts does where it makes room (#3717).
+      // One of the two shows, and the other is not drawn.
+      const totals = within(chart)
+        .getAllByText('12.0s')
+        .filter((total) => total.checkVisibility({ visibilityProperty: true }))
+      await expect(totals).toHaveLength(1)
       const review = await within(canvasElement.ownerDocument.body).findByRole('region', {
         name: `Review ${example.request.callPath}`,
       })

@@ -51,6 +51,8 @@ export interface TaskDrawerProps {
   /** The element that takes focus when the drawer closes. */
   finalFocus: () => HTMLElement | boolean
   popupRef: RefObject<HTMLDivElement | null>
+  /** What heads the drawer in place of its title, such as the open Task's name. */
+  heading: ReactNode
   closeDetailsRef: Ref<HTMLButtonElement>
   /** The waterfall of the open task or run; null where there is none to show. */
   timeline: ReactNode
@@ -118,6 +120,7 @@ function DrawerContent({
   fullScreen,
   onFullScreenChange,
   onCloseDetails,
+  heading,
   closeDetailsRef,
   timeline,
   details,
@@ -160,7 +163,11 @@ function DrawerContent({
   return (
     <>
       <div className={styles.header}>
-        <Dialog.Title>Task activity</Dialog.Title>
+        <div className={styles.heading}>
+          {/* Always the drawer's name, whatever heads it. */}
+          <Dialog.Title visuallyHidden={Boolean(heading)}>Task activity</Dialog.Title>
+          {heading}
+        </div>
         <span className={styles.actions}>
           {Boolean(details) && (
             <Button.TextButton

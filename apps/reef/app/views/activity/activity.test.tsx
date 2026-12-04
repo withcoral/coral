@@ -330,7 +330,7 @@ it.each<[string, ActivityViewProps['more'], string[]]>([
   expect(screen.queryAllByRole('button', { name: /^(Collapse|Expand) record$/ })).toHaveLength(0)
   if (!more)
     expect(
-      within(screen.getByRole('region', { name: 'Task' })).getByRole('heading', {
+      within(screen.getByRole('dialog', { name: 'Task activity' })).getByRole('heading', {
         name: goal.intent,
       }),
     ).toBeInTheDocument()
@@ -427,9 +427,9 @@ it('says that the history of an open record is unavailable, under that record', 
     />,
     { entry: '/activity' },
   )
-  // The Task's header names it; under the column heading, its history says it is unavailable.
+  // The drawer's heading names the Task; under the column heading, its history says it is unavailable.
   expect(
-    within(screen.getByRole('region', { name: 'Task' })).getByRole('heading', {
+    within(screen.getByRole('dialog', { name: 'Task activity' })).getByRole('heading', {
       name: goal.intent,
     }),
   ).toBeInTheDocument()
@@ -490,20 +490,21 @@ it('ends the detail of a record outside the list without a link back to it', () 
     />,
     { entry: '/activity?record=x' },
   )
-  // A Task states its details in the header above its waterfall, never below it.
+  // A Task states its details above its waterfall, never below it.
   expect(screen.queryByRole('region', { name: 'Activity details' })).toBeNull()
-  const header = screen.getByRole('region', { name: 'Task' })
+  const header = screen.getByRole('dialog', { name: 'Task activity' })
   expect(within(header).getByRole('heading', { level: 2, name: goal.intent })).toBeInTheDocument()
   expect(screen.queryByRole('link', { name: 'Reveal record' })).toBeNull()
 })
 
-// Intent: layout feedback on #3717, the Task header states its outcome on its icon alone.
+// Intent: layout feedback on #3717, the Task's icon, beside its name in the drawer heading,
+// states its outcome alone.
 // Catches: a badge that repeats the icon, or an icon that no longer names the outcome.
-it('states a Task outcome on its header icon, with no badge beside it', () => {
+it('states a Task outcome on the icon beside its name, with no badge', () => {
   renderRoute(<Activity page={activityPage({ rows: [], selectedRow: goal })} />, {
     entry: '/activity',
   })
-  const header = within(screen.getByRole('region', { name: 'Task' }))
+  const header = within(screen.getByRole('heading', { name: goal.intent }).closest('header')!)
   expect(header.getByRole('img', { name: goal.outcome })).toBeInTheDocument()
   expect(header.queryByText(goal.outcome)).toBeNull()
 })

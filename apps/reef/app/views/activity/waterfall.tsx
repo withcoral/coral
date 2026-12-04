@@ -883,9 +883,8 @@ export function Waterfall({
         </div>
       )}
       <div className={styles.summary} key="summary">
-        {header && <div className={styles.summaryHeader}>{header}</div>}
         {shown && (
-          <div className={styles.breakdown}>
+          <div className={header ? styles.breakdownBeside : styles.breakdown}>
             <TimeBreakdown
               root={store.root}
               summary={timeSummary}
@@ -894,6 +893,7 @@ export function Waterfall({
             />
           </div>
         )}
+        {header && <div className={styles.summaryHeader}>{header}</div>}
       </div>
       {shown && (
         <div className={styles.toolbar} key="toolbar" role="group" aria-label="Timeline controls">

@@ -531,18 +531,19 @@ async function surface({ canvasElement, userEvent }: Play) {
         .getAllByRole('button', { name: 'Live' })
         .find((button) => !button.closest('[role="dialog"]'))!,
     railToggle: (name: string) => within(rail()).getByRole('button', { name }),
-    /** The live toggle in the header of the Task the waterfall shows. */
+    /** The live toggle in the drawer's heading, of the Task the waterfall shows. The details
+     * have one of the same name, so leave it out. */
     taskToggle: () =>
-      within(screen.getByRole('region', { name: 'Task' })).getByRole('button', {
-        name: 'Follow this task',
-      }),
+      within(screen.getByRole('dialog', { name: 'Task activity' }))
+        .getAllByRole('button', { name: 'Follow this task' })
+        .find((button) => !button.closest('[aria-label="Activity details"]'))!,
     /**
      * Waits until the header above the waterfall states the Task `heading`, which the address
      * selects. A Task opens no details, and the table holds no row of it to select.
      */
     selectsTask: (heading: string) =>
       waitFor(() => {
-        const header = screen.getByRole('region', { name: 'Task' })
+        const header = screen.getByRole('dialog', { name: 'Task activity' })
         expect(within(header).getByRole('heading', { name: heading, level: 2 })).toBeVisible()
         expect(address().get('record')).toMatch(/\/tasks\/[^/]+$/)
         expect(screen.queryByRole('region', { name: /^Activity details$/ })).toBeNull()
