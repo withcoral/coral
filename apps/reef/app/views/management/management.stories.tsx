@@ -1333,6 +1333,7 @@ async function openMemberDialog(
   return body.findByRole('dialog', { name: dialogName })
 }
 export const ChangeOrganizationMemberRole: Story = {
+  parameters: { chromatic: { viewports: [390, 1280] } },
   render: () => (
     <OrganizationMembersPage
       {...organizationMembers}
