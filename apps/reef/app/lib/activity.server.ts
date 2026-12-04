@@ -90,6 +90,12 @@ import {
 } from './activity-live-types'
 import { ACTIVITY_PAGE_SIZE } from './activity-list'
 import { activityPageFetchKey } from './activity-page-fetch'
+import {
+  ACTIVITY_FILTER_MAX_CHARS,
+  activityFilter,
+  activityFilterKey,
+  listedRows,
+} from './activity-filter'
 
 /** Activity and its requests, and the current catalog that discovery links open. */
 export type ActivityApi = Pick<
@@ -140,7 +146,22 @@ function taskView(task: ActivityTask): TaskRow {
     endedAt: task.endedAtUnixNanos === undefined ? null : timestamp(task.endedAtUnixNanos),
     actor: task.actor,
     agent: task.agent,
+    ...(task.intentMatches !== undefined && { intentMatches: task.intentMatches }),
+    ...(task.matchingRun && {
+      matchingRun: {
+        name: task.matchingRun,
+        intent: task.matchingRunIntent,
+        count: task.matchingRunCount,
+      },
+    }),
   }
+}
+function rootViews(roots: RootRead[]) {
+  return roots.flatMap(({ record }): ActivityRow[] => {
+    if (record.case === 'task') return [{ ...taskView(record.value), kind: 'task' }]
+    if (record.case === 'run') return [{ ...runView(record.value), kind: 'run' }]
+    return []
+  })
 }
 function interactionView(value: ActivityInteraction): InteractionRow {
   return {
@@ -1128,6 +1149,8 @@ function noteEnd(seen: LoadEvidence, task: string, value: TaskRead) {
  *   of this load that holds the end, else with one read of one child.
  * - `complete`: it read every top-level record and every Task it looked in, so
  *   `running` names every Run that runs that it may follow.
+ * Under a filter it reads only the records the filter lists, and a Run that runs outside
+ * them holds nothing (`heldOutside`).
  * It reads the Runs of a Task only while its row in the list says a child Run runs
  * (`contextImpactPartial`). In a top-level record of this list, Coral sets it from the
  * state of each child Run you may see, apart from its byte measurement (coral-task
@@ -1144,11 +1167,15 @@ async function liveLatestWork(
   scope: ActivityScope,
   signal: AbortSignal,
 ): Promise<LiveLatest | undefined> {
-  // A Run that runs holds live mode, whatever waits elsewhere. A page that newer
-  // records come before reads the newest first. A snapshot of only the records you
-  // watch says newer ones exist too, which this reads from the top.
-  if (liveScopeOf(query.get('live')) !== 'latest' || liveHold(page)) return undefined
-  if (newestPage && page.hasBefore) return undefined
+  if (liveScopeOf(query.get('live')) !== 'latest') return undefined
+  // A Run that runs holds live mode, whatever waits elsewhere, unless the filter leaves
+  // it out. A page that newer records come before reads the newest first. A snapshot of
+  // only the records you watch says newer ones exist too, which this reads from the top.
+  const held = Boolean(liveHold(page))
+  const heldOutside = held && !(await filterListsSelected(page, api, scope, signal))
+  if (held && !heldOutside) return undefined
+  const found: LiveLatest = heldOutside ? { heldOutside } : {}
+  if (newestPage && page.hasBefore) return heldOutside ? found : undefined
   const now = Date.now()
   const { roots, complete } = await everyRoot()
   const tasks = roots.filter(
@@ -1166,7 +1193,6 @@ async function liveLatestWork(
   for (const task of tasks)
     for (const row of page.branches[task.name]?.rows ?? [])
       if (unfinishedRun(page, row) && row.requiresAction) asking.set(row.name, task.name)
-  const found: LiveLatest = {}
   const actionable =
     (asking.size > 0 || tasks.length > 0) &&
     (!api.workspaces ||
@@ -1265,13 +1291,13 @@ async function liveLatestWork(
    * loaded, then every older page. A standalone Run counts at any age.
    */
   async function everyRoot(): Promise<{ roots: ActivityRow[]; complete: boolean }> {
-    const rows = [...(newestPage ?? [])]
+    const rows = listedRows(page, [...(newestPage ?? [])])
     let more = newestPage ? page.hasAfter : true
     while (more) {
       let value
       try {
         value = await api.activity.browseActivityRoots(
-          { scope, after: rows.at(-1)?.name ?? '', pageSize: ROOT_SCAN_PAGE },
+          { scope, after: rows.at(-1)?.name ?? '', pageSize: ROOT_SCAN_PAGE, query: page.query },
           { signal },
         )
       } catch (error) {
@@ -1279,12 +1305,8 @@ async function liveLatestWork(
         if (!unavailable(error)) throw error
         return { roots: rows, complete: false }
       }
-      for (const root of value.roots) {
-        const { record } = root
-        if (record.case === 'task') rows.push({ ...taskView(record.value), kind: 'task' })
-        if (record.case === 'run') rows.push({ ...runView(record.value), kind: 'run' })
-        noteRoot(seen, root)
-      }
+      rows.push(...listedRows(page, rootViews(value.roots)))
+      for (const root of value.roots) noteRoot(seen, root)
       more = value.hasAfter && value.roots.length > 0
     }
     return { roots: rows, complete: true }
@@ -1595,13 +1617,46 @@ async function connectionActions(
   return [...found.values()]
 }
 
+/**
+ * Whether the page's filter lists the top-level record of the selected Run. True too
+ * while Reef cannot read it, so a failed read keeps live mode where it is.
+ */
+async function filterListsSelected(
+  page: ActivityPage,
+  api: ActivityApi,
+  scope: ActivityScope,
+  signal: AbortSignal,
+) {
+  const row = page.selectedRow
+  if (!page.query || !row) return true
+  // No filter lists a standalone Run: it has no intent.
+  const task = 'task' in row ? row.task : ''
+  if (!task) return false
+  try {
+    // Coral applies the filter to the records a retained read names, too.
+    const value = await api.activity.browseActivityRoots(
+      { scope, retained: { names: [task] }, pageSize: 1, query: page.query },
+      { signal },
+    )
+    return listedRows(page, rootViews(value.roots)).length > 0
+  } catch (error) {
+    if (!unavailable(error)) throw error
+    return true
+  }
+}
+
 const missingBranch = (): ActivityBranch => ({ rows: [], next: '', unavailable: true })
 
 /**
  * Before continuous loading, a page link named the record next to it. The reader now
  * opens at an anchor, so the link redirects to the first record of the page it named.
  */
-async function redirectToAnchor(request: Request, api: ActivityApi, scope: ActivityScope) {
+async function redirectToAnchor(
+  request: Request,
+  api: ActivityApi,
+  scope: ActivityScope,
+  filter: string,
+) {
   const url = new URL(request.url)
   const before = url.searchParams.get('before') ?? ''
   const after = url.searchParams.get('after') ?? ''
@@ -1612,7 +1667,7 @@ async function redirectToAnchor(request: Request, api: ActivityApi, scope: Activ
   url.searchParams.delete('anchor')
   try {
     const value = await api.activity.browseActivityRoots(
-      { scope, before, after, anchor: '', pageSize: ACTIVITY_PAGE_SIZE },
+      { scope, before, after, anchor: '', pageSize: ACTIVITY_PAGE_SIZE, query: filter },
       { signal: request.signal },
     )
     const first = value.roots[0]?.record.value?.name
@@ -1638,6 +1693,8 @@ export async function loadActivity(
   const query = new URL(request.url).searchParams
   const { signal } = request
   const seen: LoadEvidence = { roots: new Map(), ends: new Map() }
+  const filter = activityFilter(query.get(activityFilterKey))
+  if ([...filter].length > ACTIVITY_FILTER_MAX_CHARS) invalid('Invalid activity filter')
   // Observation names its reading window directly; navigation names only an anchor.
   const reading = options.reading
   if (
@@ -1645,7 +1702,7 @@ export async function loadActivity(
     (query.has('before') || query.has('after')) &&
     query.get(activityPageFetchKey) !== 'page'
   )
-    await redirectToAnchor(request, api, options.scope)
+    await redirectToAnchor(request, api, options.scope, filter)
   const expanded = [...new Set(query.getAll('expand'))]
   if (expanded.length > MAX_EXPANDED_RECORDS) invalid('Expand at most 20 records at a time')
   for (const name of expanded)
@@ -1674,6 +1731,7 @@ export async function loadActivity(
     unavailable: false,
     selected,
     selectedRow: null,
+    ...(filter && { query: filter }),
     listPath:
       options.listPath ?? (scope.agent ? `/${scope.agent}` : `/${scope.workspace}/activity`),
   }
@@ -1796,15 +1854,12 @@ export async function loadActivity(
         anchor: reading || query.has('before') || query.has('after') ? '' : (rootAnchor ?? ''),
         retained: reading && !reading.followRoot ? { names: reading.roots } : undefined,
         pageSize: ACTIVITY_PAGE_SIZE,
+        query: filter,
       },
       { signal },
     )
     for (const root of value.roots) noteRoot(seen, root)
-    page.rows = value.roots.flatMap(({ record }): ActivityRow[] => {
-      if (record.case === 'task') return [{ ...taskView(record.value), kind: 'task' }]
-      if (record.case === 'run') return [{ ...runView(record.value), kind: 'run' }]
-      return []
-    })
+    page.rows = rootViews(value.roots)
     if (reading && !reading.followRoot) page.rows = retainRows(page.rows, reading.roots)
     page.hasBefore = value.hasBefore
     page.hasAfter = value.hasAfter

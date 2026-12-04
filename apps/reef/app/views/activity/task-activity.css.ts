@@ -96,6 +96,13 @@ export const listHeading = style({
   minWidth: 0,
   selectors: { '&:empty': { display: 'none' } },
 })
+/** The task filter and its hint, above the list and as wide as it. */
+export const taskFilter = style({
+  display: 'flex',
+  flexDirection: 'column',
+  gap: 4,
+  flexShrink: 0,
+})
 export const filters = style({
   display: 'flex',
   flexWrap: 'wrap',
