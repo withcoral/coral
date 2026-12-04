@@ -87,7 +87,7 @@ export function SidebarButton<T extends ElementType = 'button'>(
       ) : (
         <span className={customIconStyles}>{icon}</span>
       )}
-      {children && (
+      {Boolean(children) && (
         <span
           aria-hidden={isMinimized || undefined}
           className={textStyles({ isMinimized, variant })}

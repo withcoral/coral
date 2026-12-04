@@ -3,6 +3,7 @@ import { createTheme } from '@/wax/css'
 import { utils } from '@/wax/styles/utils'
 import { paletteDark } from '@/wax/base/palette/palette-dark'
 import { fontFamily } from '@/wax/theme/font.css'
+import { SURFACE } from '@/wax/theme/surface'
 import { theme } from '@/wax/theme/theme.css'
 
 export const darkThemeValues = {
@@ -230,7 +231,7 @@ export const darkThemeValues = {
     floating: '#1F2023',
     // Lighter side navigation beside a deeper dark main canvas.
     main: '#1E1F22',
-    mainContent: '#131314',
+    mainContent: SURFACE.dark,
     onMainContent: paletteDark.GrayAlpha['02'],
     onMainContentHover: paletteDark.GrayAlpha['03'],
     onMainContentSubtle: paletteDark.GrayAlpha['01'],

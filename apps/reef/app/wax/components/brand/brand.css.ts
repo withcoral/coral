@@ -11,11 +11,15 @@ export const brand = style({
   display: 'inline-flex',
   flexShrink: 0,
   gap: 9,
-  transition: `gap ${panel.close} ${panel.ease}`,
+  transition: `gap ${panel.open} ${panel.ease}`,
   '@media': { '(prefers-reduced-motion: reduce)': { transition: 'none' } },
 })
 
-export const brandCompact = style({ gap: 0 })
+export const brandCompact = style({
+  gap: 0,
+  transition: `gap ${panel.close} ${panel.ease}`,
+  '@media': { '(prefers-reduced-motion: reduce)': { transition: 'none' } },
+})
 
 export const mark = style({ display: 'block', flexShrink: 0, height: 22, width: 'auto' })
 

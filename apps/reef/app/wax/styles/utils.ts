@@ -1,5 +1,12 @@
 import type { ComplexStyleRule } from '@/wax/css'
 
+declare module 'csstype' {
+  interface Properties {
+    appRegion?: 'drag' | 'no-drag'
+    WebkitAppRegion?: 'drag' | 'no-drag'
+  }
+}
+
 function boxClamp(lines = 2) {
   return {
     display: '-webkit-box',
@@ -21,7 +28,7 @@ function windowDrag() {
   return {
     appRegion: 'drag',
     WebkitAppRegion: 'drag',
-  } as unknown as ComplexStyleRule
+  } satisfies ComplexStyleRule
 }
 
 /** Excludes an interactive control from any draggable desktop window region. */
@@ -29,7 +36,7 @@ function windowNoDrag() {
   return {
     appRegion: 'no-drag',
     WebkitAppRegion: 'no-drag',
-  } as unknown as ComplexStyleRule
+  } satisfies ComplexStyleRule
 }
 
 export const utils = {

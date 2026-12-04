@@ -3,6 +3,7 @@ import { createTheme } from '@/wax/css'
 import { utils } from '@/wax/styles/utils'
 import { paletteLight } from '@/wax/base/palette/palette-light'
 import { fontFamily } from '@/wax/theme/font.css'
+import { SURFACE } from '@/wax/theme/surface'
 import { staticUtilities, theme } from '@/wax/theme/theme.css'
 
 export const lightThemeValues = {
@@ -230,7 +231,7 @@ export const lightThemeValues = {
     floating: staticUtilities.white,
     // Subtle warm off-white side navigation beside a pure white main canvas.
     main: '#F7F7F5',
-    mainContent: staticUtilities.white,
+    mainContent: SURFACE.light,
     onMainContent: paletteLight.GrayAlpha['02'],
     onMainContentHover: paletteLight.GrayAlpha['04'],
     onMainContentSubtle: paletteLight.GrayAlpha['01'],

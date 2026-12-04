@@ -1,9 +1,6 @@
-/**
- * Reef's main canvas surface (`theme.surface.mainContent` in Wax), used for
- * startup pages and `<meta name="theme-color">` overrides. Kept as plain
- * literals so Desktop's main-process bundle never pulls in Vanilla Extract.
- */
-export const SURFACE = { light: '#FFFFFF', dark: '#131314' } as const
+import { SURFACE } from '../../../reef/app/wax/theme/surface'
+
+export { SURFACE }
 
 /**
  * Maps a page's `<meta name="theme-color">` to Electron's `nativeTheme.themeSource`.

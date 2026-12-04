@@ -163,6 +163,9 @@ export const masthead = style({
   marginBlockStart: MASTHEAD_OFFSET_PX,
   minWidth: 0,
   transition: `margin-block-end ${panel.open} ${panel.ease}`,
+  selectors: {
+    [`${drawer} &`]: { ...utils.windowNoDrag() },
+  },
   '@media': { '(prefers-reduced-motion: reduce)': { transition: 'none' } },
 })
 // Collapsed on the web (`titlebar-area-height` is 0px), reserve room beneath
@@ -175,6 +178,7 @@ export const mastheadMinimized = style({
 // The 22px mark centres on the 18px icons of the buttons below, so every icon
 // shares the x = 29px column in both expanded and collapsed states.
 export const identity = style({
+  ...utils.windowNoDrag(),
   display: 'flex',
   alignItems: 'center',
   flex: 1,
@@ -198,8 +202,8 @@ export const identityMinimized = style({
 // On macOS Desktop (`titlebar-area-x > 0`), stays stationary beside the window
 // controls in both states. On the web (`titlebar-area-x` is 0px), sits at the
 // end of the top row when expanded and directly under the Coral mark when
-// collapsed. Rendered after `<nav>` so `<nav>`'s drag region never overrides
-// its `no-drag`.
+// collapsed. Rendered inside `<nav>` directly after `masthead` so Tab order
+// stays natural while its `no-drag` still overrides the earlier drag strips.
 export const toggleFloating = style({
   ...utils.windowNoDrag(),
   insetBlockStart: TOGGLE_TOP_PX,
