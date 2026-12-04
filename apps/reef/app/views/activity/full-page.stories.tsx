@@ -447,9 +447,7 @@ export const FilteredList: Story = {
     const canvas = within(canvasElement)
     const tasks = within(await canvas.findByRole('table', { name: 'Tasks and runs' }))
     await userEvent.type(canvas.getByRole('searchbox', { name: 'Filter tasks' }), 'batch')
-    await waitFor(() =>
-      expect(tasks.getByRole('link', { name: 'Inspect support batch 1' })).toBeVisible(),
-    )
+    await waitFor(() => expect(tasks.getByText('and 4 more')).toBeVisible())
   },
 }
 /** Current full-page review, with a fixed clock and the exact recorded approval selected. */
