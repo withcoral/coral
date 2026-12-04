@@ -88,8 +88,8 @@ const EMAIL = /^[^\s@]+@[^\s@]+$/
 function addMembersDescription(candidates: PersonView[] | null, inviteMode: InviteModeView) {
   if (inviteMode !== 'none') {
     return candidates
-      ? 'Choose people or enter their email. An organization owner must invite a person first if they have not signed in yet.'
-      : 'Enter the email of a member of your organization. An organization owner must invite them first if they have not signed in yet.'
+      ? 'Choose people or enter their email. If a person has not signed in yet, ask an organization owner to invite them first.'
+      : 'Enter the email of a member of your organization. If they have not signed in yet, ask an organization owner to invite them first.'
   }
   return candidates
     ? 'Choose people or enter their email. A person appears here after they sign in to Coral.'

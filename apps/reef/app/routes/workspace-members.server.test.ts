@@ -153,12 +153,12 @@ it('offers enabled organization members with an email who are not members yet', 
 // Catches: a workspace owner who cannot list the organization losing the page,
 // or losing invite_mode needed for the Add members dialog hint.
 it.each([
-  [InviteMode.UNSPECIFIED, 'none'],
-  [InviteMode.CREDENTIAL_LINK, 'credential_link'],
-  [InviteMode.IDENTITY_PROVIDER, 'identity_provider'],
+  ['none (unspecified)', InviteMode.UNSPECIFIED, 'none'],
+  ['credential_link', InviteMode.CREDENTIAL_LINK, 'credential_link'],
+  ['identity_provider', InviteMode.IDENTITY_PROVIDER, 'identity_provider'],
 ] as const)(
   'falls back to typed emails and projects invite_mode %s when you cannot list the organization',
-  async (mode, expectedMode) => {
+  async (_, mode, expectedMode) => {
     inviteMode = mode
     listOrganization = () => {
       throw new ConnectError('denied', Code.PermissionDenied)

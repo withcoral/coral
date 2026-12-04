@@ -42,10 +42,7 @@ export async function organizationMember(
       pageToken,
     })
     const member = page.memberships.find((m) => m.name === target || m.profile?.user === target)
-    if (member) {
-      const user = member.profile?.user || target
-      return profileView(member.profile, user)
-    }
+    if (member) return profileView(member.profile, member.profile?.user ?? '')
     pageToken = page.nextPageToken
   } while (pageToken)
   return null

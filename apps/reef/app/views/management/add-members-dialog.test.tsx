@@ -163,12 +163,12 @@ it.each<[InviteModeView, PersonView[] | null, string]>([
   [
     'credential_link',
     [],
-    'Choose people or enter their email. An organization owner must invite a person first if they have not signed in yet.',
+    'Choose people or enter their email. If a person has not signed in yet, ask an organization owner to invite them first.',
   ],
   [
     'identity_provider',
     null,
-    'Enter the email of a member of your organization. An organization owner must invite them first if they have not signed in yet.',
+    'Enter the email of a member of your organization. If they have not signed in yet, ask an organization owner to invite them first.',
   ],
 ])(
   'shows the %s hint when candidates is %j',

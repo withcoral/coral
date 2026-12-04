@@ -217,7 +217,7 @@ it.each([
   [
     'credential_link mode returns no one-time link',
     { error: null, credential: null, message: 'Member invited.' },
-    'Coral did not return a one-time link. Try again.',
+    'Remove this member, then invite them again.',
   ],
 ] as const)(
   'keeps the Invite dialog open and shows the error when %s',

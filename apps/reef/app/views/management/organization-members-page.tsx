@@ -191,7 +191,7 @@ function InviteFormStep({
       onCancel={onClose}
       validateSuccess={(result) =>
         mode === 'credential_link' && !result.credential
-          ? 'Coral did not return a one-time link. Try again.'
+          ? 'Remove this member, then invite them again.'
           : null
       }
       onSuccess={(result) => {

@@ -87,4 +87,18 @@ it('finds an organization member across pages by membership name or user name', 
     name: 'cy',
   })
   expect(await organizationMember(api, 'organizationMemberships/gone')).toBeNull()
+
+  const missingUser = fakeManagement({
+    organizationMemberships: {
+      listOrganizationMemberships: () => ({
+        memberships: [
+          { name: 'organizationMemberships/orphan', profile: { displayName: 'Orphan' } },
+        ],
+      }),
+    },
+  })
+  expect(await organizationMember(missingUser, 'organizationMemberships/orphan')).toMatchObject({
+    user: '',
+    name: 'Orphan',
+  })
 })

@@ -401,11 +401,11 @@ it.each([
   expect(result).toMatchObject({ init: { status }, data: { error } })
 })
 
-// Catches: invite submissions dropping the Credential Link in credential_link mode,
-// leaking a link in identity_provider mode, or dropping the idempotency key.
+// Catches: invite submissions dropping Coral's Credential Link, failing to coerce
+// an absent link to null, or dropping the trimmed email and idempotency key.
 it.each([
   [
-    'credential_link',
+    'present',
     'https://coral.example.com/oauth/credential?token=once',
     {
       error: null,
@@ -414,7 +414,7 @@ it.each([
     },
   ],
   [
-    'identity_provider',
+    'absent',
     undefined,
     {
       error: null,
@@ -422,7 +422,7 @@ it.each([
       message: 'Member invited.',
     },
   ],
-] as const)('invites a member in %s mode', async (_, link, expected) => {
+] as const)('passes Coral credentialLink through on invite when %s', async (_, link, expected) => {
   credentialLink = link
   const result = await invite({ email: ' new@example.com ' })
   expect(result).toMatchObject({ data: expected })
