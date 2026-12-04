@@ -30,7 +30,6 @@ import type { ActivityPage, ActivityRow, RunDetail } from './types'
 import type { ProviderMark } from './call-tool'
 import { activityFilter, activityFilterKey } from '@/lib/activity-filter'
 import { filterQuery } from '@/wax/utils/filter-query'
-import { rowLabel } from './record'
 
 // Fictional data. Add a Task and its Runs here; each parent key owns its child window.
 const providers: readonly ProviderMark[] = [
@@ -245,7 +244,9 @@ function filtered(page: ActivityPage, query: string): ActivityPage {
   const rows = page.rows.flatMap((row): ActivityRow[] => {
     if (row.kind !== 'task') return []
     const matching = (children[row.name] ?? []).flatMap((run) =>
-      run.kind === 'run' && filter.matches(rowLabel(run)) ? [run] : [],
+      run.kind === 'run' && run.intent && filter.matches(run.intent)
+        ? [{ name: run.name, intent: run.intent }]
+        : [],
     )
     const first = matching[0]
     if (!filter.matches(row.intent) && !first) return []
@@ -254,7 +255,7 @@ function filtered(page: ActivityPage, query: string): ActivityPage {
         ...row,
         intentMatches: filter.matches(row.intent),
         ...(first && {
-          matchingRun: { name: first.name, intent: rowLabel(first), count: matching.length },
+          matchingRun: { ...first, count: matching.length },
         }),
       },
     ]

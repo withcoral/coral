@@ -2861,8 +2861,9 @@ describe("Page live's projection past the list", () => {
       ...Array.from({ length: 130 }, (_, index): LiveRoot => ({
         kind: 'task',
         id: `quiet-${index}`,
-        // Coral lists these; an older one answers them too, and their intent hides them.
-        intent: 'Weekly chores',
+        // Coral lists these for their own intent. An older one answers them too, and
+        // their intent hides them.
+        intent: older ? 'Weekly chores' : 'File invoices',
         runs: [],
       })),
       {
