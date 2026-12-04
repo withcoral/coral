@@ -1,8 +1,9 @@
-use crate::{ActivityIdentity, ActivityWindow, Error, TaskId};
-use coral_db::{Transaction, UnixNanos};
+use crate::{ActivityIdentity, ActivityWindow, Error, IntentQuery, MatchingRuns, TaskId};
+use coral_db::{DatabaseSystem, Transaction, UnixNanos};
 use coral_workspace::{HistoryAuthority, WorkspaceId};
 mod window;
 use sea_query::{Alias, Expr, ExprTrait as _, IntoColumnRef as _, Order, Query, UnionType};
+use std::collections::BTreeMap;
 use window::{PositionIdentity, PositionWindow, select_window};
 
 /// Exact scoped Task selection: no count, ordering, or neighboring history query.
@@ -138,6 +139,114 @@ pub(crate) async fn discovery_context(
         .collect()
 }
 
+/// `"{table}"."intent"` contains the query, ignoring case. One pattern serves
+/// Postgres's `~` and `SQLite`'s `REGEXP` alike, and its explicit classes need
+/// neither backend's locale, case folding or character classes.
+fn intent_contains(system: DatabaseSystem, table: &str, query: &IntentQuery) -> Expr {
+    let operator = match system {
+        DatabaseSystem::Postgres => "~",
+        DatabaseSystem::Sqlite => "REGEXP",
+    };
+    coral_db::col(table, "intent").binary(
+        sea_query::BinOper::Custom(operator),
+        Expr::val(intent_pattern(query)),
+    )
+}
+
+/// One class per query character, so every character stands for itself. Both
+/// regular expression dialects read a backslash inside a class as an escape.
+fn intent_pattern(query: &IntentQuery) -> String {
+    let mut pattern = String::new();
+    for variants in query.variants() {
+        pattern.push('[');
+        for &character in variants {
+            if matches!(character, '\\' | '[' | ']' | '^' | '-') {
+                pattern.push('\\');
+            }
+            pattern.push(character);
+        }
+        pattern.push(']');
+    }
+    pattern
+}
+
+/// `"submission"` is a Run submission whose intent contains the query.
+fn matching_submission(system: DatabaseSystem, query: &IntentQuery) -> sea_query::Condition {
+    sea_query::Condition::all()
+        .add(coral_db::col("submission", "run_id").is_not_null())
+        .add(intent_contains(system, "submission", query))
+}
+
+/// The matching Run submissions of the Tasks on one page, read by one statement
+/// whatever the page holds. A Task without a match has no entry.
+pub(crate) async fn matching_runs(
+    tx: &mut Transaction<'_>,
+    tasks: &[(&WorkspaceId, &TaskId)],
+    query: &IntentQuery,
+) -> Result<BTreeMap<(WorkspaceId, TaskId), MatchingRuns>, Error> {
+    use coral_db::{col, column};
+    use sea_query::{Func, OverStatement as _, WindowStatement};
+    if tasks.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let mut selected = sea_query::Condition::any();
+    for (workspace, task) in tasks {
+        selected = selected.add(
+            col("submission", "workspace_id")
+                .eq(workspace.to_string())
+                .and(col("submission", "task_id").eq(task.to_string())),
+        );
+    }
+    let per_task = || {
+        let mut window = WindowStatement::new();
+        window.partition_by_columns(
+            ["workspace_id", "task_id"].map(|name| column("submission", name)),
+        );
+        window
+    };
+    let mut earliest_first = per_task();
+    earliest_first
+        .order_by(column("submission", "started_at_unix_nanos"), Order::Asc)
+        .order_by(column("submission", "id"), Order::Asc);
+    let fields = ["workspace_id", "task_id", "run_id", "intent"];
+    let ranked = Query::select()
+        .columns(fields.map(|name| column("submission", name)))
+        .expr_window_as(
+            Func::cust(Alias::new("ROW_NUMBER")),
+            earliest_first,
+            Alias::new("place"),
+        )
+        .expr_window_as(
+            Expr::col(sea_query::Asterisk).count(),
+            per_task(),
+            Alias::new("matches"),
+        )
+        .from_as(Alias::new("task_interactions"), Alias::new("submission"))
+        .cond_where(selected)
+        .cond_where(matching_submission(tx.system(), query))
+        .to_owned();
+    let select = Query::select()
+        .columns(fields.map(Alias::new))
+        .column(Alias::new("matches"))
+        .from_subquery(ranked, Alias::new("ranked"))
+        .and_where(Expr::col(Alias::new("place")).eq(1_i64))
+        .to_owned();
+    let rows: Vec<(String, String, String, String, i64)> = tx.fetch_all(select).await?;
+    rows.into_iter()
+        .map(|(workspace, task, run, intent, count)| {
+            Ok((
+                (WorkspaceId::parse(&workspace)?, TaskId::parse(&task)?),
+                MatchingRuns {
+                    run: coral_run::RunId::parse(&run)?,
+                    intent: crate::TaskIntent::parse(&intent)?,
+                    count: u32::try_from(count)
+                        .map_err(|_overflow| Error::CorruptData("invalid match count".into()))?,
+                },
+            ))
+        })
+        .collect()
+}
+
 pub(crate) struct RootPage {
     pub identities: Vec<ActivityIdentity>,
     pub has_before: bool,
@@ -156,29 +265,22 @@ fn identity(value: &ActivityIdentity) -> PositionIdentity {
         },
     }
 }
-pub(crate) async fn roots(
-    tx: &mut Transaction<'_>,
-    authority: &HistoryAuthority,
-    window: &ActivityWindow,
-    limit: u16,
-) -> Result<RootPage, Error> {
-    use super::TaskRecords as T;
-    let mut tasks = Query::select();
-    tasks
-        .from(T::Table)
-        .column(T::WorkspaceId)
-        .expr_as(
-            Expr::val("task:").binary(sea_query::BinOper::Custom("||"), Expr::col(T::Id)),
-            Alias::new("id"),
-        )
-        .expr_as(Expr::col(T::StartedAtUnixNanos), Alias::new("sort_key"));
-    coral_workspace::history_repository::restrict(
-        &mut tasks,
-        authority,
-        T::WorkspaceId.into_column_ref(),
-        T::PrincipalId.into_column_ref(),
-        T::PrincipalKind.into_column_ref(),
-    );
+/// The Task's intent, or the intent of one of its Run submissions, contains the query.
+fn task_matches(system: DatabaseSystem, query: &IntentQuery) -> sea_query::Condition {
+    use coral_db::col;
+    let submission = Query::select()
+        .expr(Expr::val(1_i64))
+        .from_as(Alias::new("task_interactions"), Alias::new("submission"))
+        .and_where(col("submission", "workspace_id").eq(col("task_records", "workspace_id")))
+        .and_where(col("submission", "task_id").eq(col("task_records", "id")))
+        .cond_where(matching_submission(system, query))
+        .to_owned();
+    sea_query::Condition::any()
+        .add(intent_contains(system, "task_records", query))
+        .add(Expr::exists(submission))
+}
+/// Root positions of the Runs started outside any Task.
+fn standalone_runs(authority: &HistoryAuthority) -> sea_query::SelectStatement {
     let mut runs = Query::select();
     runs.from_subquery(
         coral_run::history_repository::run_positions(authority),
@@ -210,7 +312,39 @@ pub(crate) async fn roots(
         )
         .not(),
     );
-    tasks.union(UnionType::All, runs);
+    runs
+}
+pub(crate) async fn roots(
+    tx: &mut Transaction<'_>,
+    authority: &HistoryAuthority,
+    window: &ActivityWindow,
+    limit: u16,
+    query: Option<&IntentQuery>,
+) -> Result<RootPage, Error> {
+    use super::TaskRecords as T;
+    let mut tasks = Query::select();
+    tasks
+        .from(T::Table)
+        .column(T::WorkspaceId)
+        .expr_as(
+            Expr::val("task:").binary(sea_query::BinOper::Custom("||"), Expr::col(T::Id)),
+            Alias::new("id"),
+        )
+        .expr_as(Expr::col(T::StartedAtUnixNanos), Alias::new("sort_key"));
+    coral_workspace::history_repository::restrict(
+        &mut tasks,
+        authority,
+        T::WorkspaceId.into_column_ref(),
+        T::PrincipalId.into_column_ref(),
+        T::PrincipalKind.into_column_ref(),
+    );
+    if let Some(query) = query {
+        tasks.cond_where(task_matches(tx.system(), query));
+    }
+    // Standalone Runs have no intent, so a query never keeps them.
+    if query.is_none() {
+        tasks.union(UnionType::All, standalone_runs(authority));
+    }
     let positions = Query::select()
         .column(sea_query::Asterisk)
         .from_subquery(tasks, Alias::new("activity_roots"))
