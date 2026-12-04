@@ -1,8 +1,12 @@
 use super::status::invalid;
 use super::workspaces::{auth_error, change, error, invite_mode, page, profile};
 use super::{GrpcServices, management as wire};
-use coral_workspace::{IfMatch, OrganizationRole, UserId};
+use coral_workspace::{EmailAdmission, IfMatch, InviteMode, OrganizationRole, RequestId, UserId};
 use tonic::{Request, Response, Status};
+
+pub(super) fn member_name(user: &UserId) -> String {
+    format!("organizationMemberships/{user}")
+}
 
 pub(super) fn member_id(name: &str) -> Result<UserId, Status> {
     let user = name
@@ -19,7 +23,7 @@ fn membership(
     ),
 ) -> wire::OrganizationMembership {
     wire::OrganizationMembership {
-        name: format!("organizationMemberships/{}", membership.user_id()),
+        name: member_name(membership.user_id()),
         profile: Some(profile(user)),
         role: match membership.role() {
             OrganizationRole::Owner => wire::OrganizationRole::Owner,
@@ -101,6 +105,30 @@ impl wire::organization_membership_service_server::OrganizationMembershipService
             next_page_token,
             invite_mode: invite_mode(self.invite_mode).into(),
             can_change_email: self.invite_mode.can_change_email(),
+        }))
+    }
+
+    #[tracing::instrument(skip_all, name = "coral.private.invite_organization_member")]
+    async fn invite_organization_member(
+        &self,
+        request: Request<wire::InviteOrganizationMemberRequest>,
+    ) -> Result<Response<wire::InviteOrganizationMemberResponse>, Status> {
+        let actor = self.management_user(&request).await?;
+        let input = request.into_inner();
+        let request_id = RequestId::parse(&input.request_id).map_err(error)?;
+        // `InviteMode::CredentialLink` stays off here until Credential Link issuance is wired.
+        let admission = match self.invite_mode {
+            InviteMode::IdentityProvider => EmailAdmission::On,
+            InviteMode::None | InviteMode::CredentialLink => EmailAdmission::Off,
+        };
+        let created = self
+            .user_directory
+            .create_from_email(&change(actor), &request_id, &input.email, admission)
+            .await
+            .map_err(auth_error)?;
+        Ok(Response::new(wire::InviteOrganizationMemberResponse {
+            membership: Some(listed_membership(created)),
+            credential_link: None,
         }))
     }
 

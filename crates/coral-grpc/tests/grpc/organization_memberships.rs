@@ -604,7 +604,8 @@ async fn arrange_directory_combinations(
             coral_workspace::EmailAdmission::On,
         )
         .await
-        .unwrap();
+        .unwrap()
+        .membership;
     let oidc_user = provision_oidc_member(&directory, "oidc-sub", "Oidc", 2).await;
     let both_user = provision_oidc_member(&directory, "both-sub", "Both", 3).await;
     let mut tx = db.begin().await.unwrap();
@@ -772,4 +773,206 @@ async fn people_management_capabilities_and_member_flags_project_across_invite_m
 
         assert_member_workspace_invite_mode(&f, &member, expected_mode).await;
     }
+}
+
+type MembershipClient =
+    management::organization_membership_service_client::OrganizationMembershipServiceClient<
+        Channel,
+    >;
+
+async fn current_memberships(
+    org: &mut MembershipClient,
+    token: &str,
+) -> Vec<management::OrganizationMembership> {
+    org.list_organization_memberships(request(
+        management::ListOrganizationMembershipsRequest::default(),
+        token,
+        "reef",
+    ))
+    .await
+    .unwrap()
+    .into_inner()
+    .memberships
+}
+
+// Catches: `InviteOrganizationMember` omitting the trimmed profile or directory
+// flags on the created `OrganizationMembership`, setting `credential_link` in
+// `identity_provider` mode, or diverging from `ListOrganizationMemberships`.
+#[tokio::test]
+async fn inviting_an_organization_member_in_identity_provider_mode_creates_an_unjoined_member() {
+    let f = Fixture::with_invite_mode(coral_workspace::InviteMode::IdentityProvider).await;
+    let owner = f.token(&f.owner, "reef");
+    let mut org = f.organization_memberships();
+
+    let response = org
+        .invite_organization_member(request(
+            management::InviteOrganizationMemberRequest {
+                email: "  Ada@Example.test ".into(),
+                request_id: uuid::Uuid::new_v4().to_string(),
+            },
+            &owner,
+            "reef",
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(response.credential_link, None);
+    let created = response.membership.expect("created membership");
+    let user_id = created
+        .name
+        .strip_prefix("organizationMemberships/")
+        .expect("canonical membership name");
+    assert_ne!(user_id, "");
+    assert_eq!(created.role, management::OrganizationRole::Member as i32);
+    assert!(created.enabled);
+    assert_eq!(created.etag, "1");
+    assert_eq!(created.upstream_disabled, Some(false));
+    assert_eq!(created.manually_disabled, Some(false));
+    assert_eq!(created.has_sign_in_credential, Some(false));
+    assert_eq!(created.has_user_identifier, Some(false));
+    assert_eq!(
+        created.profile,
+        Some(management::UserProfile {
+            user: format!("users/{user_id}"),
+            display_name: String::new(),
+            email: "Ada@Example.test".into(),
+            local: false,
+        })
+    );
+
+    assert!(
+        current_memberships(&mut org, &owner)
+            .await
+            .contains(&created)
+    );
+}
+
+// Catches: `InviteOrganizationMember` admitting email invitations when
+// `invite_mode` is `none` or `credential_link`, leaking `NOT_ALLOWED_BY_SIGN_IN`
+// to non-Owners before checking Owner authority, or mutating stored memberships
+// on a refused invite.
+#[tokio::test]
+async fn inviting_an_organization_member_enforces_owner_authority_and_invite_mode() {
+    for mode in [
+        coral_workspace::InviteMode::None,
+        coral_workspace::InviteMode::CredentialLink,
+        coral_workspace::InviteMode::IdentityProvider,
+    ] {
+        let f = Fixture::with_invite_mode(mode).await;
+        let owner = f.token(&f.owner, "reef");
+        let member = f.token(&f.member, "reef");
+        let mut org = f.organization_memberships();
+        let before = current_memberships(&mut org, &owner).await;
+
+        let denied = org
+            .invite_organization_member(request(
+                management::InviteOrganizationMemberRequest {
+                    email: "non-owner@example.test".into(),
+                    request_id: uuid::Uuid::new_v4().to_string(),
+                },
+                &member,
+                "reef",
+            ))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            (denied.code(), error_reason(&denied).as_str()),
+            DENIED,
+            "{mode:?}"
+        );
+
+        if mode != coral_workspace::InviteMode::IdentityProvider {
+            let refused = org
+                .invite_organization_member(request(
+                    management::InviteOrganizationMemberRequest {
+                        email: "ada@example.test".into(),
+                        request_id: uuid::Uuid::new_v4().to_string(),
+                    },
+                    &owner,
+                    "reef",
+                ))
+                .await
+                .unwrap_err();
+            assert_eq!(
+                (refused.code(), error_reason(&refused).as_str()),
+                (tonic::Code::FailedPrecondition, "NOT_ALLOWED_BY_SIGN_IN"),
+                "{mode:?}"
+            );
+        }
+
+        assert_eq!(
+            current_memberships(&mut org, &owner).await,
+            before,
+            "{mode:?}"
+        );
+    }
+}
+
+// Catches: `InviteOrganizationMember` accepting a malformed `email`, replaying
+// a committed `request_id`, omitting the holder's `membership` from
+// `EMAIL_HELD` `ErrorInfo` metadata, or mutating stored memberships on a
+// refusal.
+#[tokio::test]
+async fn inviting_an_organization_member_maps_validation_replay_and_held_email_refusals() {
+    let f = Fixture::with_invite_mode(coral_workspace::InviteMode::IdentityProvider).await;
+    let owner = f.token(&f.owner, "reef");
+    let mut org = f.organization_memberships();
+    let invite = async |email: &str, request_id: &str| {
+        f.organization_memberships()
+            .invite_organization_member(request(
+                management::InviteOrganizationMemberRequest {
+                    email: email.into(),
+                    request_id: request_id.into(),
+                },
+                &owner,
+                "reef",
+            ))
+            .await
+    };
+
+    let first_request = uuid::Uuid::new_v4().to_string();
+    let invited = invite("Ada@Example.test", &first_request)
+        .await
+        .unwrap()
+        .into_inner()
+        .membership
+        .unwrap();
+    let before = current_memberships(&mut org, &owner).await;
+
+    let fresh_request = uuid::Uuid::new_v4().to_string();
+    for (label, email, request_id, expected) in [
+        (
+            "malformed email",
+            "bea.example.test",
+            fresh_request.as_str(),
+            INVALID,
+        ),
+        (
+            "replayed request_id",
+            "bea@example.test",
+            first_request.as_str(),
+            (tonic::Code::FailedPrecondition, "REQUEST_ALREADY_APPLIED"),
+        ),
+    ] {
+        let err = invite(email, request_id).await.unwrap_err();
+        assert_eq!(
+            (err.code(), error_reason(&err).as_str()),
+            expected,
+            "{label}"
+        );
+    }
+
+    let held = invite(" ada@EXAMPLE.test ", &uuid::Uuid::new_v4().to_string())
+        .await
+        .unwrap_err();
+    let info = error_info(&held);
+    assert_eq!(
+        (held.code(), info.reason.as_str()),
+        (tonic::Code::AlreadyExists, "EMAIL_HELD")
+    );
+    assert_eq!(
+        info.metadata.get("membership").map(String::as_str),
+        Some(invited.name.as_str())
+    );
+    assert_eq!(current_memberships(&mut org, &owner).await, before);
 }

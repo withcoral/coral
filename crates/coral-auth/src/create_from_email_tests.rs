@@ -45,7 +45,8 @@ async fn create_from_email_makes_a_new_user_with_no_identifier_and_no_sign_in_cr
             EmailAdmission::On,
         )
         .await
-        .unwrap();
+        .unwrap()
+        .membership;
     let ada = created.user_id().clone();
     assert_eq!(
         users(&fixture).await,
@@ -75,7 +76,8 @@ async fn create_from_email_makes_a_new_user_with_no_identifier_and_no_sign_in_cr
             EmailAdmission::On,
         )
         .await
-        .unwrap();
+        .unwrap()
+        .membership;
     assert_ne!(returning.user_id(), &ada);
     assert_eq!(returning.version(), created.version());
 }
@@ -118,7 +120,8 @@ async fn email_grants_match_user_created_from_email_before_and_after_same_second
             EmailAdmission::On,
         )
         .await
-        .unwrap();
+        .unwrap()
+        .membership;
     let ada = created.user_id().clone();
     assert_eq!(
         grant(15, '3', " ADA@example.test ")
@@ -148,7 +151,8 @@ async fn email_grants_match_user_created_from_email_before_and_after_same_second
             EmailAdmission::On,
         )
         .await
-        .unwrap();
+        .unwrap()
+        .membership;
     let login = VerifiedLogin::oidc(
         "https://idp.example.test",
         "sub-ada",
@@ -202,11 +206,11 @@ async fn two_creates_from_one_email_at_the_same_moment_make_one_user() {
         other => panic!("one call commits and the other is refused: {other:?}"),
     };
     assert!(
-        matches!(&refused, Error::Organization(Workspace::EmailHeld(held)) if held == made.user_id()),
+        matches!(&refused, Error::Organization(Workspace::EmailHeld(held)) if held == made.membership.user_id()),
         "{refused:?}"
     );
     assert_eq!(
         users(&fixture).await,
-        [(made.user_id().as_str().to_owned(), None, None)]
+        [(made.membership.user_id().as_str().to_owned(), None, None)]
     );
 }
