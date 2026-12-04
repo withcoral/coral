@@ -261,20 +261,40 @@ export function ActionDialog(props: ActionDialogProps) {
       {open && (
         <Dialog.Portal>
           <Dialog.Backdrop />
-          <ActionDialogBody {...props} onPendingChange={setPending} close={() => setOpen(false)} />
+          <Dialog.Popup finalFocus={props.finalFocus} size={props.size}>
+            <ActionDialogContent
+              {...props}
+              onPendingChange={setPending}
+              onCancel={() => setOpen(false)}
+              onSuccess={(result) => {
+                props.onSuccess?.(result)
+                setOpen(false)
+              }}
+            />
+          </Dialog.Popup>
         </Dialog.Portal>
       )}
     </Dialog.Root>
   )
 }
 
-function ActionDialogBody({
-  close,
+/**
+ * The form body inside a dialog popup: freezes its form context on open, shows
+ * errors while the page reloads, and calls `onSuccess` once the page behind is current.
+ */
+export function ActionDialogContent({
+  onCancel,
   onPendingChange,
   onSuccess,
   onError,
+  validateSuccess,
   ...props
-}: ActionDialogProps & { close: () => void; onPendingChange: (pending: boolean) => void }) {
+}: ActionDialogProps & {
+  onCancel: () => void
+  onPendingChange: (pending: boolean) => void
+  /** Returns an error message when a settled non-error response is incomplete. */
+  validateSuccess?: (result: ActionResult) => string | null
+}) {
   const fetcher = useFetcher<ActionResult>()
   const formId = useId()
   const pending = fetcher.state !== 'idle'
@@ -286,8 +306,14 @@ function ActionDialogBody({
     confirming && (pending || !fetcher.data?.error || fetcher.data === beforeConfirm)
   const [submission] = useState({ form: props.form, etag: props.etag, name: props.name })
   const handled = useRef<ActionResult | undefined>(undefined)
+  const validationError =
+    fetcher.data && !fetcher.data.error && !pending
+      ? (validateSuccess?.(fetcher.data) ?? null)
+      : null
+  const error = fetcher.data?.error ?? validationError
   useEffect(() => {
     onPendingChange(pending)
+    return () => onPendingChange(false)
   }, [pending, onPendingChange])
   useEffect(() => {
     if (!fetcher.data || handled.current === fetcher.data) return
@@ -300,11 +326,11 @@ function ActionDialogBody({
       onError?.(fetcher.data)
       return
     }
+    if (validateSuccess?.(fetcher.data)) return
     onSuccess?.(fetcher.data)
-    close()
-  }, [pending, fetcher.state, fetcher.data, onSuccess, onError, close])
+  }, [pending, fetcher.state, fetcher.data, validateSuccess, onSuccess, onError])
   return (
-    <Dialog.Popup finalFocus={props.finalFocus} size={props.size}>
+    <>
       <Dialog.Title>{props.title}</Dialog.Title>
       {props.description && <Dialog.Description>{props.description}</Dialog.Description>}
       <fetcher.Form
@@ -329,9 +355,14 @@ function ActionDialogBody({
           etag={submission.etag}
         />
         {props.children}
-        {fetcher.data?.error && <Banner variant="error">{fetcher.data.error}</Banner>}
+        {error && <Banner variant="error">{error}</Banner>}
         <Dialog.Actions>
-          <Button.TextButton type="button" variant="secondary" disabled={pending} onClick={close}>
+          <Button.TextButton
+            type="button"
+            variant="secondary"
+            disabled={pending}
+            onClick={onCancel}
+          >
             Cancel
           </Button.TextButton>
           <Button.TextButton
@@ -378,7 +409,7 @@ function ActionDialogBody({
           </Dialog.Portal>
         </Dialog.Root>
       )}
-    </Dialog.Popup>
+    </>
   )
 }
 

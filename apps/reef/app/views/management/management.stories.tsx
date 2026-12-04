@@ -195,7 +195,7 @@ const meta = {
               ? new Promise(() => {})
               : {
                   error: context.parameters.dialogError ?? null,
-                  credential: null,
+                  credential: context.parameters.dialogCredential ?? null,
                   refused: context.parameters.dialogRefused,
                 }
           },
@@ -1237,6 +1237,7 @@ const organizationPeople = [jordan, sam].map((profile) => ({
 }))
 const organizationMembers = {
   form,
+  inviteMode: 'none' as const,
   currentUser: jordan.user,
   nextPage: '',
   memberships: [jordan, alice].map((profile) => ({
@@ -1244,7 +1245,7 @@ const organizationMembers = {
     etag: profile.user,
     profile,
     role: profile === jordan ? ('Owner' as const) : ('Member' as const),
-    enabled: profile === jordan,
+    state: profile === jordan ? ('Enabled' as const) : ('Disabled' as const),
     upstreamDisabled: profile !== jordan,
     soleOwnerOf: [] as string[],
   })),
@@ -1283,6 +1284,74 @@ export const FilterOrganizationMembers: Story = {
 export const OrganizationMembersEmpty: Story = {
   render: () => <OrganizationMembersPage {...organizationMembers} memberships={[]} />,
 }
+export const OrganizationMemberStates: Story = {
+  parameters: { chromatic: { viewports: [390, 1280] } },
+  render: () => (
+    <OrganizationMembersPage
+      {...organizationMembers}
+      inviteMode="credential_link"
+      memberships={[
+        {
+          name: 'organizationMemberships/jordan',
+          etag: jordan.user,
+          profile: jordan,
+          role: 'Owner',
+          state: 'Enabled',
+          upstreamDisabled: false,
+          soleOwnerOf: [],
+        },
+        {
+          name: 'organizationMemberships/priya',
+          etag: 'users/priya',
+          profile: { user: 'users/priya', name: '', email: 'priya@example.com', local: false },
+          role: 'Member',
+          state: 'Invited',
+          upstreamDisabled: false,
+          soleOwnerOf: [],
+        },
+        {
+          name: 'organizationMemberships/sam',
+          etag: sam.user,
+          profile: sam,
+          role: 'Member',
+          state: 'Not joined',
+          upstreamDisabled: false,
+          soleOwnerOf: [],
+        },
+        {
+          name: 'organizationMemberships/alice',
+          etag: alice.user,
+          profile: alice,
+          role: 'Member',
+          state: 'Disabled',
+          upstreamDisabled: true,
+          soleOwnerOf: [],
+        },
+      ]}
+    />
+  ),
+}
+export const InviteOrganizationMemberDialog: Story = {
+  render: OrganizationMemberStates.render,
+  play: async ({ canvas, canvasElement }) => {
+    await userEvent.click(canvas.getByRole('button', { name: 'Invite' }))
+    await within(canvasElement.ownerDocument.body).findByRole('dialog', { name: 'Invite member' })
+  },
+}
+export const InviteOrganizationMemberLink: Story = {
+  render: OrganizationMemberStates.render,
+  parameters: {
+    dialogCredential: 'https://coral.example.com/oauth/credential?token=storybook-only-link',
+  },
+  play: async ({ canvas, canvasElement }) => {
+    await userEvent.click(canvas.getByRole('button', { name: 'Invite' }))
+    const body = within(canvasElement.ownerDocument.body)
+    const dialog = await body.findByRole('dialog', { name: 'Invite member' })
+    await userEvent.type(within(dialog).getByLabelText('Email'), 'new@example.com')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Invite' }))
+    await body.findByRole('dialog', { name: 'Save the one-time link' })
+  },
+}
 export const DisabledOrganizationMembers: Story = {
   render: () => (
     <OrganizationMembersPage
@@ -1294,7 +1363,7 @@ export const DisabledOrganizationMembers: Story = {
           etag: sam.user,
           profile: sam,
           role: 'Member' as const,
-          enabled: false,
+          state: 'Disabled' as const,
           upstreamDisabled: false,
           soleOwnerOf: [],
         },
@@ -1344,7 +1413,7 @@ export const ChangeOrganizationMemberRole: Story = {
           etag: 'users/pat',
           profile: { user: 'users/pat', name: 'Pat Kim', email: 'pat@example.com', local: false },
           role: 'Unknown' as const,
-          enabled: true,
+          state: 'Enabled' as const,
           upstreamDisabled: false,
           soleOwnerOf: [],
         },

@@ -3,6 +3,7 @@ import { WorkspaceState } from '@/generated/coral/management/v1/workspace_pb'
 import { fakeManagement } from './management.test-support'
 import {
   enabledOrganizationPeople,
+  organizationMember,
   organizationWorkspaces,
   soleOwnerWorkspaces,
 } from './organization.server'
@@ -64,4 +65,26 @@ it('lists the enabled organization members on every page, by name', async () => 
     'organizationMemberships/ada',
     'organizationMemberships/eve',
   ])
+})
+
+// Catches: holder lookups failing on paginated directories or only matching
+// one of `users/{id}` and `organizationMemberships/{id}`.
+it('finds an organization member across pages by membership name or user name', async () => {
+  const api = fakeManagement({
+    organizationMemberships: {
+      listOrganizationMemberships: ({ pageToken }) =>
+        pageToken
+          ? { memberships: [member('cy', false)] }
+          : { memberships: [member('ada')], nextPageToken: 'p2' },
+    },
+  })
+  expect(await organizationMember(api, 'organizationMemberships/cy')).toMatchObject({
+    user: 'users/cy',
+    name: 'cy',
+  })
+  expect(await organizationMember(api, 'users/cy')).toMatchObject({
+    user: 'users/cy',
+    name: 'cy',
+  })
+  expect(await organizationMember(api, 'organizationMemberships/gone')).toBeNull()
 })

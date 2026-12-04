@@ -1,30 +1,55 @@
-import { useRef, useState } from 'react'
-import { Banner, Button, Menu, Typography } from '@/wax/components'
-import { ActionDialog, PersonField, RoleField } from './forms'
+import { useEffect, useId, useRef, useState } from 'react'
+import { toolbarActionLabel } from '@/components/catalog'
+import { Banner, Button, Dialog, Inputs, Menu, Typography } from '@/wax/components'
+import { CodeBlock } from '@/wax/components/code-block'
+import { addToast } from '@/wax/components/toast'
+import { ActionDialog, ActionDialogContent, PersonField, RoleField } from './forms'
 import { ManagementLayout, trail } from './layout'
 import { MembersTable } from './members-table'
 import { personLabel } from './person'
-import type { FormContext, OrganizationPersonView, PersonView } from './types'
+import type {
+  FormContext,
+  InviteModeView,
+  MemberState,
+  OrganizationPersonView,
+  PersonView,
+} from './types'
 import * as styles from './management.css'
 
-interface OrganizationMembershipView {
+export interface OrganizationMembershipView {
   name: string
   etag: string
   profile: PersonView
   role: 'Owner' | 'Member' | 'Unknown'
-  enabled: boolean
+  state: MemberState
   upstreamDisabled: boolean
   /** The workspaces this person alone owns, by display name. */
   soleOwnerOf: string[]
 }
 
+function organizationStates(
+  inviteMode: InviteModeView,
+  memberships: readonly OrganizationMembershipView[],
+): readonly [MemberState, ...MemberState[]] {
+  const showInvited = inviteMode !== 'none' || memberships.some((m) => m.state === 'Invited')
+  const showNotJoined = inviteMode === 'none' || memberships.some((m) => m.state === 'Not joined')
+  return [
+    'Enabled',
+    ...(showInvited ? (['Invited'] as const) : []),
+    ...(showNotJoined ? (['Not joined'] as const) : []),
+    'Disabled',
+  ]
+}
+
 export function OrganizationMembersPage({
+  inviteMode,
   memberships,
   candidates,
   currentUser,
   nextPage,
   form,
 }: {
+  inviteMode: InviteModeView
   memberships: OrganizationMembershipView[]
   /** Every enabled organization member: the people who can take over a workspace. */
   candidates: OrganizationPersonView[]
@@ -32,16 +57,35 @@ export function OrganizationMembersPage({
   nextPage: string
   form: FormContext
 }) {
+  const [inviteOpen, setInviteOpen] = useState(false)
+  const inviteTrigger = useRef<HTMLButtonElement>(null)
   return (
     <ManagementLayout breadcrumbs={trail([], 'Members')} titled compact>
+      {/* Mounted at page root so a revalidation cannot drop an open one-time link. */}
+      <InviteMemberDialog
+        open={inviteOpen}
+        onOpenChange={setInviteOpen}
+        trigger={inviteTrigger}
+        inviteMode={inviteMode}
+        form={form}
+      />
       <MembersTable
         ariaLabel="Members"
         currentUser={currentUser}
+        states={organizationStates(inviteMode, memberships)}
+        action={
+          inviteMode !== 'none' ? (
+            <Button.Container ref={inviteTrigger} onClick={() => setInviteOpen(true)}>
+              <Button.Icon name="Plus" />
+              <Button.Text className={toolbarActionLabel}>Invite</Button.Text>
+            </Button.Container>
+          ) : undefined
+        }
         rows={memberships.map((m) => ({
           key: m.name,
           profile: m.profile,
           role: m.role,
-          enabled: m.enabled,
+          state: m.state,
           stateTitle: m.upstreamDisabled ? 'Disabled by an external directory' : undefined,
           actions: (
             <OrganizationMembershipActions
@@ -59,6 +103,158 @@ export function OrganizationMembersPage({
         </Button.InternalLink>
       )}
     </ManagementLayout>
+  )
+}
+
+function InviteMemberDialog({
+  open,
+  onOpenChange,
+  trigger,
+  inviteMode,
+  form,
+}: {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  trigger: React.RefObject<HTMLButtonElement | null>
+  inviteMode: InviteModeView
+  form: FormContext
+}) {
+  const [credentialLink, setCredentialLink] = useState<string | null>(null)
+  const [pending, setPending] = useState(false)
+  const dialogOpen = open || credentialLink !== null
+  const closeAll = () => {
+    setCredentialLink(null)
+    onOpenChange(false)
+  }
+  return (
+    <Dialog.Root
+      open={dialogOpen}
+      disablePointerDismissal={credentialLink !== null}
+      onOpenChange={(next) => {
+        if (!pending && credentialLink === null) onOpenChange(next)
+      }}
+    >
+      {dialogOpen && (
+        <Dialog.Portal>
+          <Dialog.Backdrop />
+          <Dialog.Popup finalFocus={trigger} className={styles.stack}>
+            {credentialLink !== null ? (
+              <CredentialLinkStep credentialLink={credentialLink} onClose={closeAll} />
+            ) : (
+              <InviteFormStep
+                inviteMode={inviteMode}
+                form={form}
+                onPendingChange={setPending}
+                onClose={closeAll}
+                onCredentialLink={(link) => {
+                  setCredentialLink(link)
+                  onOpenChange(false)
+                }}
+              />
+            )}
+          </Dialog.Popup>
+        </Dialog.Portal>
+      )}
+    </Dialog.Root>
+  )
+}
+
+function InviteFormStep({
+  inviteMode,
+  form,
+  onPendingChange,
+  onClose,
+  onCredentialLink,
+}: {
+  inviteMode: InviteModeView
+  form: FormContext
+  onPendingChange: (pending: boolean) => void
+  onClose: () => void
+  onCredentialLink: (link: string) => void
+}) {
+  const [mode] = useState(inviteMode)
+  const [email, setEmail] = useState('')
+  const emailId = useId()
+  return (
+    <ActionDialogContent
+      title="Invite member"
+      submit="Invite"
+      description={
+        mode === 'credential_link'
+          ? 'Enter their email address. Give them the one-time link to set their password.'
+          : 'Enter their email address.'
+      }
+      intent="inviteOrganizationMember"
+      form={form}
+      disabled={!email.trim()}
+      onPendingChange={onPendingChange}
+      onCancel={onClose}
+      validateSuccess={(result) =>
+        mode === 'credential_link' && !result.credential
+          ? 'Coral did not return a one-time link. Try again.'
+          : null
+      }
+      onSuccess={(result) => {
+        if (mode === 'credential_link' && result.credential) {
+          onCredentialLink(result.credential)
+          return
+        }
+        addToast('success', { title: result.message ?? 'Member invited.' })
+        onClose()
+      }}
+    >
+      <div className={styles.field}>
+        <Typography.BodySmallStrong as="label" htmlFor={emailId}>
+          Email
+        </Typography.BodySmallStrong>
+        <Inputs.TextInput
+          id={emailId}
+          name="email"
+          type="email"
+          autoComplete="off"
+          required
+          maxLength={320}
+          value={email}
+          onChange={setEmail}
+        />
+      </div>
+    </ActionDialogContent>
+  )
+}
+
+function CredentialLinkStep({
+  credentialLink,
+  onClose,
+}: {
+  credentialLink: string
+  onClose: () => void
+}) {
+  const copyButton = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    copyButton.current?.focus()
+  }, [])
+  return (
+    <>
+      <Dialog.Title>Save the one-time link</Dialog.Title>
+      <Dialog.Description>
+        Copy this link before you close the dialog. You cannot view it again. Give it to the person
+        to set their password.
+      </Dialog.Description>
+      <CodeBlock value={credentialLink} framed wrap />
+      <Dialog.Actions>
+        <Button.TextButton type="button" variant="secondary" onClick={onClose}>
+          Close
+        </Button.TextButton>
+        <Button.CopyButton
+          ref={copyButton}
+          variant="primary"
+          ariaLabel="Copy link"
+          textToCopy={credentialLink}
+        >
+          <Button.Text>Copy link</Button.Text>
+        </Button.CopyButton>
+      </Dialog.Actions>
+    </>
   )
 }
 

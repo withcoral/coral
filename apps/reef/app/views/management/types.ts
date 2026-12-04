@@ -1,3 +1,5 @@
+export type InviteModeView = 'none' | 'credential_link' | 'identity_provider'
+export type MemberState = 'Enabled' | 'Invited' | 'Not joined' | 'Disabled'
 export interface PersonView {
   user: string
   name: string

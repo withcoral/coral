@@ -16,9 +16,12 @@ import {
   OrganizationRole,
 } from '@/generated/coral/management/v1/organization_membership_pb'
 import { OrganizationMembersPage } from '@/views/management/organization-members-page'
-import { profileView } from '@/lib/management-views.server'
+import type { InviteModeView, MemberState } from '@/views/management/types'
+import { refusalMetadata } from '@/lib/error-info.server'
+import { inviteModeView, profileView } from '@/lib/management-views.server'
 import {
   enabledOrganizationPeople,
+  organizationMember,
   organizationWorkspaces,
   soleOwnerWorkspaces,
 } from '@/lib/organization.server'
@@ -39,8 +42,10 @@ export async function loader({ request, context }: Route.LoaderArgs) {
       enabledOrganizationPeople(all),
     ])
     const soleOwner = soleOwnerWorkspaces(workspaces)
+    const inviteMode = inviteModeView(result.inviteMode)
     return data(
       {
+        inviteMode,
         memberships: result.memberships.map((m) => {
           const profile = memberProfile(m)
           return {
@@ -48,7 +53,7 @@ export async function loader({ request, context }: Route.LoaderArgs) {
             etag: m.etag,
             profile,
             role: organizationRoleLabel(m.role),
-            enabled: m.enabled,
+            state: organizationMemberState(m, inviteMode),
             upstreamDisabled: m.upstreamDisabled ?? false,
             soleOwnerOf: soleOwner.get(profile.user) ?? [],
           }
@@ -71,6 +76,17 @@ function organizationRoleLabel(role: OrganizationRole): 'Owner' | 'Member' | 'Un
   return 'Unknown'
 }
 
+function organizationMemberState(
+  membership: OrganizationMembership,
+  inviteMode: InviteModeView,
+): MemberState {
+  if (!membership.enabled) return 'Disabled'
+  if (inviteMode === 'credential_link' && membership.hasSignInCredential === false) return 'Invited'
+  if (inviteMode === 'identity_provider' && membership.hasUserIdentifier === false) return 'Invited'
+  if (inviteMode === 'none' && membership.hasUserIdentifier === false) return 'Not joined'
+  return 'Enabled'
+}
+
 function memberProfile(membership: OrganizationMembership) {
   const profile = membership.profile
   if (!profile?.user) throw new Response('Missing organization member profile', { status: 503 })
@@ -80,6 +96,7 @@ function memberProfile(membership: OrganizationMembership) {
 const MEMBERSHIP_NAME = /^organizationMemberships\/[^/]+$/
 
 const failurePrefix: Record<string, string> = {
+  inviteOrganizationMember: 'Coral could not invite this person. ',
   setOrganizationMemberRole: "Coral could not change this person's role. ",
   removeOrganizationMember: 'Coral cannot remove this organization membership. ',
 }
@@ -104,12 +121,28 @@ export async function action({ request, context }: Route.ActionArgs) {
   const intent = field(form, 'intent')
   if (!Object.hasOwn(failurePrefix, intent))
     throw new Response('Invalid action', { status: 400, headers: privateHeaders })
-  const name = field(form, 'name')
-  if (!MEMBERSHIP_NAME.test(name))
-    throw new Response('Invalid target', { status: 400, headers: privateHeaders })
-  const etag = field(form, 'etag')
-  const api = management(context).organizationMemberships
+  const all = management(context)
+  const api = all.organizationMemberships
   try {
+    if (intent === 'inviteOrganizationMember') {
+      const email = field(form, 'email', 320).trim()
+      const requestId = field(form, 'requestId')
+      if (!email || !requestId)
+        throw new Response('Invalid form', { status: 400, headers: privateHeaders })
+      const created = await api.inviteOrganizationMember({ email, requestId })
+      return data(
+        {
+          error: null,
+          credential: created.credentialLink ?? null,
+          message: 'Member invited.',
+        },
+        { headers: privateHeaders },
+      )
+    }
+    const name = field(form, 'name')
+    if (!MEMBERSHIP_NAME.test(name))
+      throw new Response('Invalid target', { status: 400, headers: privateHeaders })
+    const etag = field(form, 'etag')
     if (intent === 'setOrganizationMemberRole') {
       const role = organizationMembershipRole(field(form, 'role'))
       const current =
@@ -136,7 +169,7 @@ export async function action({ request, context }: Route.ActionArgs) {
     )
   } catch (error) {
     // During a rolling upgrade, an older Coral Instance does not serve the new
-    // role method yet (ADR 0046).
+    // role or invite methods yet (ADR 0046).
     if (error instanceof ConnectError && error.code === Code.Unimplemented)
       return data(
         {
@@ -145,6 +178,22 @@ export async function action({ request, context }: Route.ActionArgs) {
         },
         { status: 501, headers: privateHeaders },
       )
+    if (error instanceof ConnectError && error.rawMessage === 'EMAIL_HELD') {
+      const { membership } = refusalMetadata(error)
+      const holder =
+        membership && MEMBERSHIP_NAME.test(membership)
+          ? await organizationMember(all, membership).catch(() => null)
+          : null
+      return data(
+        {
+          error: holder?.name
+            ? `${holder.name} already uses this email address. Enter a different email address.`
+            : 'Another member already uses this email address. Enter a different email address.',
+          credential: null,
+        },
+        { status: 409, headers: privateHeaders },
+      )
+    }
     return actionFailure(error, failurePrefix[intent])
   }
 }
