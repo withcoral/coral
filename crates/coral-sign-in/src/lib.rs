@@ -12,7 +12,9 @@
 //! begins it, the URLs where its answer arrives ([`ModeUrl`]), the
 //! `SameSite` of the sign-in cookie that answer needs ([`SameSite`]), which
 //! sign-in a request at those URLs names, and the check of that request,
-//! which ends in a [`ProvenPerson`] or a [`Refusal`]. It can also serve
+//! which ends in a [`ProvenPerson`], an HTML [`Page`] to show while the
+//! sign-in stays open, or a [`Refusal`]. Core tells the check which
+//! [`SignInClient`] began the sign-in so a page can name it. It can also serve
 //! static assets that need no sign-in ([`StaticAsset`]), and say at startup
 //! what an operator must know ([`SignInMode::started`]). Core does the rest:
 //! the sign-in cookie, the User, the code and the tokens.
@@ -356,6 +358,12 @@ impl ModeUrl {
         }
     }
 
+    /// The URL's segment below `/auth/{name}/`.
+    #[must_use]
+    pub const fn segment(self) -> &'static str {
+        self.segment
+    }
+
     /// How a browser reaches the URL.
     #[must_use]
     pub const fn method(self) -> ModeMethod {
@@ -519,7 +527,9 @@ pub trait SignInMode: Send + Sync {
     fn no_sign_in_cookie(&self, now: UnixNanos) -> Refusal;
 
     /// Checks `request` against the sign-in `sign_in`, whose cookie core
-    /// found and opened, and returns the person it proves.
+    /// found and opened, and returns the person it proves or an HTML page to
+    /// show while the sign-in and its cookie stay open. `client` is the client
+    /// that began the sign-in, for a page to name.
     ///
     /// The mode reads `clock`, the deployment's clock, once, after its last
     /// answer from another server: an instant read before that answer can
@@ -531,8 +541,9 @@ pub trait SignInMode: Send + Sync {
         &self,
         request: &ModeRequest<'_>,
         sign_in: &SignInValue,
+        client: &SignInClient<'_>,
         clock: &dyn Clock,
-    ) -> Result<ProvenPerson, Refusal>;
+    ) -> Result<Checked, Refusal>;
 
     /// The person who signs in as the Organization's first Owner, as the
     /// mode's settings name them, or `None` when they name no one. Core
@@ -567,20 +578,100 @@ impl SignInValue {
     }
 }
 
+/// How a browser reached one of a mode's URLs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RequestMethod {
+    /// A GET.
+    Get,
+    /// A POST.
+    Post,
+}
+
 /// A request at one of a mode's URLs, as core hands it to the mode.
 #[derive(Clone, Copy)]
 pub struct ModeRequest<'a> {
+    /// The URL segment below `/auth/{name}/` that received the request.
+    pub segment: &'a str,
+    /// How the browser reached the URL.
+    pub method: RequestMethod,
     /// The query, without its `?`.
     pub query: &'a str,
     /// The body.
     pub body: &'a [u8],
 }
 
-/// Prints no field: a request can carry a code or a signed answer.
+/// Prints no field: a request can carry a code, a password or a signed answer.
 impl fmt::Debug for ModeRequest<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ModeRequest").finish_non_exhaustive()
     }
+}
+
+/// The client that began a sign-in, for a mode's page to name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SignInClient<'a> {
+    /// Coral's own web interface.
+    Web,
+    /// Another OAuth Client, such as an MCP client.
+    OAuth {
+        /// The client's self-asserted name, when known.
+        name: Option<&'a str>,
+    },
+}
+
+impl<'a> SignInClient<'a> {
+    /// The name of an OAuth Client other than Coral's web interface, when
+    /// known.
+    #[must_use]
+    pub const fn name(self) -> Option<&'a str> {
+        match self {
+            Self::Web => None,
+            Self::OAuth { name } => name,
+        }
+    }
+}
+
+/// An HTML page rendered by a sign-in mode. Core sends it with the approval
+/// page's security headers and keeps the sign-in and its cookie open.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Page(String);
+
+/// Prints no HTML: a rendered page can carry a sign-in value or personal data.
+impl fmt::Debug for Page {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Page").finish_non_exhaustive()
+    }
+}
+
+impl Page {
+    /// A rendered HTML document.
+    #[must_use]
+    pub const fn new(html: String) -> Self {
+        Self(html)
+    }
+
+    /// The rendered HTML document.
+    #[must_use]
+    pub fn html(&self) -> &str {
+        &self.0
+    }
+
+    /// Consumes the page and returns its rendered HTML document.
+    #[must_use]
+    pub fn into_html(self) -> String {
+        self.0
+    }
+}
+
+/// What [`SignInMode::check`] answers when it does not refuse the sign-in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Checked {
+    /// The person the request proved. Core completes the sign-in and clears
+    /// its cookie.
+    Person(ProvenPerson),
+    /// An HTML page to show the person while the sign-in and its cookie stay
+    /// open so they can try again.
+    Page(Page),
 }
 
 /// Which sign-in a request at a mode's URL names.

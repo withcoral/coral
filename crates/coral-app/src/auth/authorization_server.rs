@@ -311,12 +311,28 @@ fn auth_router(state: AuthorizationServerHttpState) -> Router {
     let router = state
         .sign_in_routes
         .iter()
-        .fold(router, |router, (path, method)| match *method {
-            ModeMethod::Get => router.route(path, get(callback::mode_get)),
-            ModeMethod::Post { body_limit } => router.route(
-                path,
-                post(callback::mode_post.layer(DefaultBodyLimit::max(body_limit))),
-            ),
+        .fold(router, |router, route| match route.method {
+            ModeMethod::Get => {
+                let segment = route.segment;
+                router.route(
+                    &route.path,
+                    get(move |state, query, headers| {
+                        callback::mode_get(state, segment, query, headers)
+                    }),
+                )
+            }
+            ModeMethod::Post { body_limit } => {
+                let segment = route.segment;
+                router.route(
+                    &route.path,
+                    post(
+                        (move |state, query, headers, body| {
+                            callback::mode_post(state, segment, query, headers, body)
+                        })
+                        .layer(DefaultBodyLimit::max(body_limit)),
+                    ),
+                )
+            }
         });
     // A static asset needs no sign-in, so it reads nothing of the request.
     // The mode says at each request whether it serves its assets.
@@ -451,6 +467,13 @@ impl Drop for RunningCoralAuthorizationServer {
     }
 }
 
+/// One route registered from the sign-in mode's declared URLs.
+struct SignInRoute {
+    segment: &'static str,
+    path: String,
+    method: ModeMethod,
+}
+
 #[derive(Clone)]
 struct AuthorizationServerHttpState {
     settings: Arc<ResolvedAuthSettings>,
@@ -462,9 +485,9 @@ struct AuthorizationServerHttpState {
     tokens: coral_auth::user_tokens::UserTokens,
     /// Begins each sign-in and proves its person.
     sign_in_mode: Arc<dyn coral_sign_in::SignInMode>,
-    /// The path and method of each of the sign-in mode's URLs, read once
-    /// and checked.
-    sign_in_routes: Arc<[(String, ModeMethod)]>,
+    /// The segment, path and method of each of the sign-in mode's URLs, read
+    /// once and checked.
+    sign_in_routes: Arc<[SignInRoute]>,
     /// The path, `Content-Type` and body of each of the sign-in mode's
     /// static assets, read once and checked.
     sign_in_static_assets: Arc<[(String, header::HeaderValue, axum::body::Bytes)]>,
@@ -513,7 +536,11 @@ impl AuthorizationServerHttpState {
         })?;
         let sign_in_routes = urls
             .into_iter()
-            .map(|url| (url.path(sign_in_name), url.method()))
+            .map(|url| SignInRoute {
+                segment: url.segment(),
+                path: url.path(sign_in_name),
+                method: url.method(),
+            })
             .collect();
         // `check_all` refused a media type that is not a header value.
         let sign_in_static_assets = assets
@@ -630,6 +657,29 @@ impl AuthorizationServerHttpState {
             request.client_state.clone(),
             self.issuer(),
         )
+    }
+
+    /// Whether `request` is Coral's own web login, rather than another OAuth
+    /// Client such as an MCP client.
+    pub(super) fn is_web_login(&self, request: &super::sealed_handshake::ClientRequest) -> bool {
+        self.settings
+            .authorization_server()
+            .web_login(&request.client_id, &request.redirect_uri)
+            .is_some()
+    }
+
+    /// Which client began `session`, for a sign-in mode's page to name.
+    pub(super) fn sign_in_client<'a>(
+        &self,
+        session: &'a super::sealed_handshake::SignInSession,
+    ) -> coral_sign_in::SignInClient<'a> {
+        if self.is_web_login(&session.request) {
+            coral_sign_in::SignInClient::Web
+        } else {
+            coral_sign_in::SignInClient::OAuth {
+                name: session.client_name.as_deref(),
+            }
+        }
     }
 
     /// Whether the browser cookies this server sets carry `Secure` and the
@@ -854,6 +904,40 @@ mod test_state {
         )
     }
 
+    /// Asserts that `headers` carry every security header of the approval
+    /// page: HTML content type, no cache, `same-origin` referrer policy,
+    /// `nosniff`, `X-Frame-Options: DENY`, and the CSP pinned to the approval
+    /// stylesheet.
+    pub(super) fn assert_approval_page_headers(headers: &axum::http::HeaderMap, case: &str) {
+        use axum::http::header;
+        use base64::Engine as _;
+        use base64::engine::general_purpose::STANDARD;
+        use sha2::{Digest as _, Sha256};
+
+        let style_hash = STANDARD.encode(Sha256::digest(
+            super::approval_page::APPROVAL_PAGE_STYLES.as_bytes(),
+        ));
+        let expected_csp = format!(
+            "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; \
+             style-src 'sha256-{style_hash}'"
+        );
+        for (name, value) in [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+            (header::PRAGMA, "no-cache"),
+            (header::REFERRER_POLICY, "same-origin"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (header::CONTENT_SECURITY_POLICY, expected_csp.as_str()),
+            (header::X_FRAME_OPTIONS, "DENY"),
+        ] {
+            assert_eq!(
+                headers.get(&name).and_then(|v| v.to_str().ok()),
+                Some(value),
+                "{case}: header {name}"
+            );
+        }
+    }
+
     /// Extracts the sealed `ticket` hidden input from an approval or picker page.
     pub(super) fn ticket_from_page(page: &str) -> String {
         page.split("name=\"ticket\" value=\"")
@@ -919,8 +1003,9 @@ mod test_state {
             &self,
             _request: &coral_sign_in::ModeRequest<'_>,
             _sign_in: &coral_sign_in::SignInValue,
+            _client: &coral_sign_in::SignInClient<'_>,
             _clock: &dyn coral_db::Clock,
-        ) -> Result<coral_sign_in::ProvenPerson, coral_sign_in::Refusal> {
+        ) -> Result<coral_sign_in::Checked, coral_sign_in::Refusal> {
             Err(self.0.clone())
         }
     }

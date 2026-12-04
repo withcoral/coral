@@ -9,23 +9,29 @@ use ring::rand::{SecureRandom as _, SystemRandom};
 use zeroize::Zeroizing;
 
 use super::super::sealed_handshake::SignInSession;
+use super::approval_page;
 use super::response::{TrustedRedirect, body_too_large, direct_error, direct_refusal, see_other};
 use super::{AuthorizationServerHttpState, sign_in_cookie};
 use coral_administration::LoginWorkflow;
 use coral_auth::authorization_codes::{AuthorizationGrant, CodeIssue};
 use coral_auth::{LoginProvisioning, VerifiedLogin};
 use coral_db::UnixNanos;
-use coral_sign_in::{ModeRequest, Named, PersonIdentifier, ProvenPerson, SignInValue};
+use coral_sign_in::{
+    Checked, ModeRequest, Named, PersonIdentifier, ProvenPerson, RequestMethod, SignInValue,
+};
 use coral_telemetry::safe;
 use coral_workspace::UserId;
 
 /// A GET at one of the sign-in mode's URLs.
 pub(super) async fn mode_get(
     State(state): State<AuthorizationServerHttpState>,
+    segment: &'static str,
     RawQuery(raw_query): RawQuery,
     headers: HeaderMap,
 ) -> Response {
     let request = ModeRequest {
+        segment,
+        method: RequestMethod::Get,
         query: raw_query.as_deref().unwrap_or_default(),
         body: b"",
     };
@@ -36,6 +42,7 @@ pub(super) async fn mode_get(
 /// the mode's limit.
 pub(super) async fn mode_post(
     State(state): State<AuthorizationServerHttpState>,
+    segment: &'static str,
     RawQuery(raw_query): RawQuery,
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
@@ -50,6 +57,8 @@ pub(super) async fn mode_post(
         Err(_) => return direct_error("invalid_request", "request body could not be read"),
     };
     let request = ModeRequest {
+        segment,
+        method: RequestMethod::Post,
         query: raw_query.as_deref().unwrap_or_default(),
         body: &body,
     };
@@ -89,42 +98,65 @@ async fn finish(
         &sealed,
         arrived.whole_seconds(),
     );
-    let mut response = match session {
+    let outcome = match session {
         Some(session) => complete(state, request, &sign_in, session, headers).await,
-        None => direct_refusal(&state.sign_in_mode.no_sign_in_cookie(arrived)),
+        None => Completion::Ended(direct_refusal(
+            &state.sign_in_mode.no_sign_in_cookie(arrived),
+        )),
     };
-    if let Some(clear) = sign_in_cookie::clear_header(&cookie_name, attributes) {
-        response.headers_mut().append(header::SET_COOKIE, clear);
+    match outcome {
+        Completion::Page(response) => response,
+        Completion::Ended(mut response) => {
+            if let Some(clear) = sign_in_cookie::clear_header(&cookie_name, attributes) {
+                response.headers_mut().append(header::SET_COOKIE, clear);
+            }
+            response
+        }
     }
-    response
+}
+
+/// Whether `complete` finished the sign-in or returned a page for the person
+/// to try again.
+enum Completion {
+    /// The sign-in ended (with a code, a Workspace picker, or an error), so
+    /// core clears its cookie.
+    Ended(Response),
+    /// The mode answered with an HTML page, so the sign-in and its cookie
+    /// stay open.
+    Page(Response),
 }
 
 /// Finishes the sign-in `session` describes with the mode's answer in
-/// `request`.
+/// `request`, or renders the HTML page the mode returns while keeping the
+/// sign-in open.
 async fn complete(
     state: &AuthorizationServerHttpState,
     request: &ModeRequest<'_>,
     sign_in: &SignInValue,
     session: SignInSession,
     headers: &HeaderMap,
-) -> Response {
+) -> Completion {
     let Some(trusted) = state.sealed_redirect(&session.request) else {
-        return direct_error("server_error", "authorization failed");
+        return Completion::Ended(direct_error("server_error", "authorization failed"));
     };
+    let client = state.sign_in_client(&session);
     let person = match state
         .sign_in_mode
-        .check(request, sign_in, state.clock.as_ref())
+        .check(request, sign_in, &client, state.clock.as_ref())
         .await
     {
-        Ok(person) => person,
-        Err(refusal) => return trusted.refused(&refusal),
+        Ok(Checked::Person(person)) => person,
+        Ok(Checked::Page(page)) => {
+            return Completion::Page(approval_page::html_page(page.into_html()));
+        }
+        Err(refusal) => return Completion::Ended(trusted.refused(&refusal)),
     };
     // Read after the mode's last answer, `now` dates everything the sign-in
     // decides from here: the login, the Workspace choice and the code.
     let now = state.clock.now();
     let user_id = match provision(&state.login_workflow, &person, now).await {
         Ok(user_id) => user_id,
-        Err(outcome) => return outcome.into_error(&trusted),
+        Err(outcome) => return Completion::Ended(outcome.into_error(&trusted)),
     };
     // At the Organization MCP Endpoint the User picks the Workspace first;
     // the picker's submission issues the code.
@@ -133,26 +165,30 @@ async fn complete(
         .is_some_and(|target| target.picks_workspace())
     {
         let signed_in_as = person.email().or(person.display_name());
-        return super::workspace_choice::offer(
+        return Completion::Ended(
+            super::workspace_choice::offer(
+                state,
+                headers,
+                &trusted,
+                sign_in.as_str(),
+                user_id,
+                signed_in_as,
+                session,
+                now,
+            )
+            .await,
+        );
+    }
+    Completion::Ended(
+        issue_code(
             state,
-            headers,
             &trusted,
             sign_in.as_str(),
-            user_id,
-            signed_in_as,
-            session,
+            &session.request.grant(&user_id, None),
             now,
         )
-        .await;
-    }
-    issue_code(
-        state,
-        &trusted,
-        sign_in.as_str(),
-        &session.request.grant(&user_id, None),
-        now,
+        .await,
     )
-    .await
 }
 
 /// Stores a new code for `grant`, issued at `now` by the sign-in named
@@ -469,7 +505,7 @@ mod tests {
                 );
             }
         }
-        mode_get(State(state), RawQuery(Some(raw)), headers).await
+        mode_get(State(state), "callback", RawQuery(Some(raw)), headers).await
     }
 
     async fn callback(state: AuthorizationServerHttpState, pairs: &[(&str, &str)]) -> Response {
@@ -625,6 +661,7 @@ mod tests {
         ] {
             let response = mode_get(
                 State(auth_state.clone()),
+                "callback",
                 RawQuery(Some(query(&[
                     ("state", OIDC_STATE),
                     ("code", PROVIDER_CODE),
@@ -671,6 +708,7 @@ mod tests {
         let callback = || {
             mode_get(
                 State(app.clone()),
+                "callback",
                 RawQuery(Some(query(&[
                     ("state", OIDC_STATE),
                     ("code", PROVIDER_CODE),
@@ -1284,6 +1322,7 @@ mod tests {
         );
         mode_get(
             State(state.clone()),
+            "callback",
             RawQuery(Some(query(&[
                 ("state", OIDC_STATE),
                 ("code", PROVIDER_CODE),
@@ -1602,6 +1641,7 @@ mod tests {
         headers.append(header::COOKIE, browser_cookie(&state, sign_in, &session()));
         with_logs(mode_get(
             State(state),
+            "answer",
             RawQuery(Some(raw.to_owned())),
             headers,
         ))
@@ -1967,6 +2007,7 @@ mod tests {
                     "GET",
                     with_logs(mode_get(
                         State(state.clone()),
+                        "answer",
                         RawQuery(Some(unasked.to_owned())),
                         headers.clone(),
                     ))
@@ -1976,6 +2017,7 @@ mod tests {
                     "POST",
                     with_logs(mode_post(
                         State(state.clone()),
+                        "answer",
                         RawQuery(None),
                         headers.clone(),
                         Ok(Bytes::from(unasked)),
@@ -2067,7 +2109,13 @@ mod tests {
             headers.append(header::COOKIE, cookie);
             let answer = format!("sign_in={sign_in}&person=00u1");
             let before = sign_in_rows(&database).await;
-            let response = mode_get(State(app), RawQuery(Some(answer.clone())), headers).await;
+            let response = mode_get(
+                State(app),
+                "answer",
+                RawQuery(Some(answer.clone())),
+                headers,
+            )
+            .await;
             assert_eq!(sign_in_rows(&database).await, before, "{held:?}");
             assert_eq!(response.status(), status, "{held:?}");
             assert!(
@@ -2096,5 +2144,213 @@ mod tests {
                 "{held:?}: {response:?}"
             );
         }
+    }
+
+    /// Asserts that a mode's rendered HTML page carries every security header
+    /// of the approval page and does not clear the sign-in cookie.
+    fn assert_mode_page_headers(response: &reqwest::Response, case: &str) {
+        assert_eq!(response.status(), StatusCode::OK, "{case}");
+        assert!(!response.headers().contains_key(header::LOCATION), "{case}");
+        assert!(
+            !response.headers().contains_key(header::SET_COOKIE),
+            "{case}: a page keeps the sign-in cookie open"
+        );
+        super::super::test_state::assert_approval_page_headers(response.headers(), case);
+    }
+
+    /// Asserts that `response` is a direct `test_no_sign_in` refusal that sets
+    /// no cookie and redirects nowhere.
+    async fn assert_refused_without_cookie(response: reqwest::Response, case: &str) {
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{case}");
+        assert!(!response.headers().contains_key(header::LOCATION), "{case}");
+        assert!(
+            !response.headers().contains_key(header::SET_COOKIE),
+            "{case}"
+        );
+        let body: Value = response.json().await.expect("JSON refusal");
+        assert_eq!(
+            body.get("error").and_then(Value::as_str),
+            Some("access_denied"),
+            "{case}"
+        );
+        assert!(
+            body.get("error_description")
+                .and_then(Value::as_str)
+                .is_some_and(|text| text.starts_with("test_no_sign_in ")),
+            "{case}: {body}"
+        );
+    }
+
+    /// A sign-in mode's GET URL can answer with an HTML page naming the
+    /// client, served with the approval page's security headers while keeping
+    /// the sign-in and its cookie open. Without the cookie it is refused.
+    #[tokio::test]
+    async fn a_modes_get_page_names_the_client_with_approval_headers_and_needs_the_cookie() {
+        const WEB: &str = "https://reef.example.test";
+        let database = database().await;
+        let state = super::super::test_state::test_mode_state(
+            &database,
+            "",
+            &format!("[listeners.web]\npublic_url = '{WEB}'\n"),
+            &[RESOURCE, WEB],
+        );
+        let oauth_cookie = browser_cookie(
+            &state,
+            "value-1",
+            &SignInSession {
+                client_name: Some("Claude <script>".into()),
+                ..session()
+            },
+        );
+        let web_cookie = browser_cookie(
+            &state,
+            "value-2",
+            &SignInSession {
+                request: ClientRequest {
+                    client_id: format!("{WEB}/.well-known/oauth-client"),
+                    redirect_uri: format!("{WEB}/auth/callback"),
+                    client_state: Some("web-state".into()),
+                    code_challenge: "client-code-challenge".into(),
+                    resource: WEB.into(),
+                    refresh_eligible: true,
+                },
+                client_name: None,
+            },
+        );
+        let server = super::super::test_state::serve(state).await;
+        let endpoint = server.endpoint_uri().to_owned();
+        let browser = super::super::test_state::browser();
+        let before = sign_in_rows(&database).await;
+
+        for (case, sign_in, cookie, expected, forbidden) in [
+            (
+                "GET page (OAuth client)",
+                "value-1",
+                oauth_cookie,
+                "Claude &lt;script&gt;",
+                "<script>",
+            ),
+            (
+                "GET page (web)",
+                "value-2",
+                web_cookie,
+                "Sign in to Coral",
+                "Client:",
+            ),
+        ] {
+            let page = browser
+                .get(format!("{endpoint}/auth/test/page?sign_in={sign_in}"))
+                .header(header::COOKIE, cookie)
+                .send()
+                .await
+                .expect(case);
+            assert_mode_page_headers(&page, case);
+            let html = page.text().await.expect("page HTML");
+            assert!(html.contains(expected), "{case}: {html}");
+            assert!(!html.contains(forbidden), "{case}: {html}");
+            assert!(
+                html.contains(&format!("value=\"{sign_in}\"")),
+                "{case}: {html}"
+            );
+            assert_eq!(sign_in_rows(&database).await, before, "{case}");
+        }
+
+        assert_refused_without_cookie(
+            browser
+                .get(format!("{endpoint}/auth/test/page?sign_in=value-1"))
+                .send()
+                .await
+                .expect("GET page without cookie"),
+            "GET page without cookie",
+        )
+        .await;
+        assert_eq!(sign_in_rows(&database).await, before);
+        server.shutdown().await.expect("shutdown");
+    }
+
+    /// A check that answers with a page keeps the sign-in and its cookie open
+    /// so a later check completes the sign-in; a POST without the sign-in's
+    /// cookie is refused as today.
+    #[tokio::test]
+    async fn a_check_that_shows_a_page_keeps_the_sign_in_open_for_a_later_check() {
+        let database = database().await;
+        let clock = Arc::new(ManualClock::starting_now());
+        let mut state = super::super::test_state::test_mode_state(&database, "", "", &[RESOURCE]);
+        state.clock = clock.clone();
+        let cookie = browser_cookie(
+            &state,
+            "value-1",
+            &SignInSession {
+                client_name: Some("Claude <script>".into()),
+                ..session()
+            },
+        );
+        let server = super::super::test_state::serve(state).await;
+        let answer_url = format!("{}/auth/test/answer", server.endpoint_uri());
+        let browser = super::super::test_state::browser();
+        let before = sign_in_rows(&database).await;
+
+        let retry = browser
+            .post(&answer_url)
+            .header(header::COOKIE, cookie.clone())
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body("sign_in=value-1&retry=Wrong+password")
+            .send()
+            .await
+            .expect("POST retry");
+        assert_mode_page_headers(&retry, "POST retry page");
+        let retry_html = retry.text().await.expect("retry HTML");
+        assert!(retry_html.contains("Claude &lt;script&gt;"), "{retry_html}");
+        assert!(retry_html.contains("Wrong password"), "{retry_html}");
+        assert_eq!(sign_in_rows(&database).await, before);
+
+        assert_refused_without_cookie(
+            browser
+                .post(&answer_url)
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body("sign_in=value-1&person=00u1")
+                .send()
+                .await
+                .expect("POST without cookie"),
+            "POST without cookie",
+        )
+        .await;
+        assert_eq!(sign_in_rows(&database).await, before);
+
+        let completed = browser
+            .post(&answer_url)
+            .header(header::COOKIE, cookie)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body("sign_in=value-1&person=00u1")
+            .send()
+            .await
+            .expect("POST complete");
+        assert_eq!(completed.status(), StatusCode::FOUND);
+        assert!(
+            completed
+                .headers()
+                .get_all(header::SET_COOKIE)
+                .iter()
+                .any(|c| c.to_str().is_ok_and(|value| value.contains("Max-Age=0"))),
+            "completing the sign-in clears the cookie"
+        );
+        let code = Url::parse(
+            completed.headers()[header::LOCATION]
+                .to_str()
+                .expect("location"),
+        )
+        .expect("redirect URL")
+        .query_pairs()
+        .find(|(key, _)| key == "code")
+        .expect("authorization code")
+        .1
+        .into_owned();
+        assert!(
+            redeem_at(&database.database(), &code, clock.now())
+                .await
+                .is_some(),
+            "the completed sign-in issued a redeemable code"
+        );
+        server.shutdown().await.expect("shutdown");
     }
 }
