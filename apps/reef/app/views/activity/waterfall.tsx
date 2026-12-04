@@ -33,11 +33,12 @@ import { preciseDuration } from './duration'
 import { TimeBreakdown, useTimeSummary } from './time-breakdown'
 import { RecordLabel, recordIcon, rowDuration, rowLabel, rowStatus } from './record'
 import { RecordTooltip } from './record-tooltip'
-import { findRecords, findStatus, foundLabel, matchFrom, stepMatch } from './record-find'
+import { findStatus, foundLabel, matchFrom, recordFinder, stepMatch } from './record-find'
 import {
   overview,
   pendingWaitReason,
   recordFailed,
+  showsRecord,
   waterfall,
   type EventRow,
   type OverviewCounts,
@@ -47,7 +48,7 @@ import {
   type WaterfallRecord,
   type WaterfallRow,
 } from './trace'
-import { selectedTime, useRecordReveal } from './record-reveal'
+import { panToTime, selectedTime, useRecordReveal } from './record-reveal'
 import { useVirtualWaterfall, type VirtualWaterfallItem } from './virtual-waterfall'
 import type { ActivityRow } from './types'
 import * as styles from './waterfall.css'
@@ -715,10 +716,8 @@ export function Waterfall({
   const [findText, setFindText] = useState('')
   const query = useMemo(() => filterQuery(findText), [findText])
   // Over every record of the trace, also the ones a collapsed record hides.
-  const matches = useMemo(
-    () => findRecords(timing.rows, query, providers),
-    [timing.rows, query, providers],
-  )
+  const find = useMemo(() => recordFinder(timing.rows, providers), [timing.rows, providers])
+  const matches = find(query)
   const matched = useMemo(() => new Set(matches.map((match) => match.row.name)), [matches])
   // The current match is the one the table's cursor rests on, which is the open record
   // while details show.
@@ -731,14 +730,7 @@ export function Waterfall({
   }
   const showJump = useEffectEvent((name: string) => {
     const time = selectedTime(timing.rows, name, to)
-    if (time) {
-      const { view } = controller.get()
-      const next = Timeline.revealView(view, scale.extent, {
-        from: scale.toAxis(time.from),
-        to: scale.toAxis(time.to),
-      })
-      if (next.from !== view.from || next.to !== view.to) controller.setView(next)
-    }
+    if (time) panToTime(controller, time)
     // Also a match you are on, after you scrolled away from it.
     scrollToRecord(name, { reveal: true })
   })
@@ -750,12 +742,8 @@ export function Waterfall({
     if (paused || !cursor) return
     // Marks use their containing row. Activity already resolves collapsed cursors;
     // focus neither expands groups nor selects a different record.
-    const host = rows.find(
-      (row) =>
-        row.kind === 'record' &&
-        (row.row.name === cursor || row.marks.some((mark) => mark.row.name === cursor)),
-    )
-    if (host?.kind === 'record') scrollToRecord(host.row.name, { reveal: true })
+    const host = rows.find(showsRecord(cursor))
+    if (host) scrollToRecord(host.row.name, { reveal: true })
   })
   // Only the focus transition caused by this Tab is reveal intent. Focus restored by
   // dialogs, reconnects or history (and pointer focus) must keep the reading position.
@@ -1037,8 +1025,7 @@ export function Waterfall({
             query={findText}
             onQueryChange={(text) => {
               setFindText(text)
-              const next = filterQuery(text)
-              const found = findRecords(timing.rows, next, providers)
+              const found = find(filterQuery(text))
               // Typing leaves open details on their record.
               goToMatch(matchFrom(timing.rows, found, cursor), false)
             }}

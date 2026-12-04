@@ -2,7 +2,7 @@ import { toolOwner } from '@/lib/call-root'
 import type { FilterQuery } from '@/wax/utils/filter-query'
 import type { ProviderMark } from './call-tool'
 import { rowLabel } from './record'
-import type { SpanRow, WaterfallRecord, WaterfallRow } from './trace'
+import { showsRecord, type SpanRow, type WaterfallRecord, type WaterfallRow } from './trace'
 
 /**
  * `row`'s name as Find shows it, or null when `query` does not match the record. It is the
@@ -48,15 +48,21 @@ export function findRecords(
   )
 }
 
-/** A mark has no row of its own: it sits where the record that holds it does. */
+/**
+ * `findRecords` over one set of rows, which keeps its last answer: a keystroke asks before
+ * the render it causes, and that render asks again.
+ */
+export function recordFinder(rows: readonly WaterfallRow[], providers: readonly ProviderMark[]) {
+  let last: { text: string; found: WaterfallRecord[] } | undefined
+  return (query: FilterQuery) => {
+    if (last?.text !== query.text)
+      last = { text: query.text, found: findRecords(rows, query, providers) }
+    return last.found
+  }
+}
+
 const place = (rows: readonly WaterfallRow[], at: string | undefined) =>
-  at === undefined
-    ? -1
-    : rows.findIndex(
-        (item) =>
-          item.kind === 'record' &&
-          (item.row.name === at || item.marks.some((mark) => mark.row.name === at)),
-      )
+  at === undefined ? -1 : rows.findIndex(showsRecord(at))
 
 // One pass over the rows: a broad query matches most of a long trace.
 const among = (rows: readonly WaterfallRow[]) => {
