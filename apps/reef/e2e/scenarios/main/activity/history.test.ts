@@ -165,7 +165,7 @@ test('Activity keeps one hierarchy, exact retained evidence, and narrow-screen r
           expect(await page.getByRole('dialog').count()).toBe(0)
           await roots.getByRole('link', { name: intent, exact: true }).click()
           await page
-            .getByRole('region', { name: 'Task', exact: true })
+            .getByRole('dialog', { name: 'Task activity', exact: true })
             .getByRole('heading', { name: intent, exact: true })
             .waitFor()
           await page.getByRole('radio', { name: 'Call time', exact: true }).waitFor()
@@ -188,7 +188,10 @@ test('Activity keeps one hierarchy, exact retained evidence, and narrow-screen r
           )
           const taskHeader = page.getByRole('region', { name: 'Task', exact: true })
           await taskHeader.getByText('No invoice export tool 🪸', { exact: true }).waitFor()
-          await taskHeader.getByRole('img', { name: 'failure', exact: true }).waitFor()
+          await page
+            .getByRole('dialog', { name: 'Task activity', exact: true })
+            .getByRole('img', { name: 'failure', exact: true })
+            .waitFor()
           expect(await page.content()).not.toContain('Must not replace feedback')
           expect(
             await page

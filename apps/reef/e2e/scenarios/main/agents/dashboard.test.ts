@@ -49,7 +49,7 @@ test("An agent's page lists its latest work live and opens the complete Activity
       await page.waitForURL((url) => url.searchParams.get('record') === latest)
       await breadcrumb(page, 'Activity').waitFor()
       await page
-        .getByRole('region', { name: 'Task', exact: true })
+        .getByRole('dialog', { name: 'Task activity', exact: true })
         .getByRole('heading', { name: 'Agent goal 5', exact: true })
         .waitFor()
       expect(await page.getByRole('region', { name: 'Activity details' }).count()).toBe(0)

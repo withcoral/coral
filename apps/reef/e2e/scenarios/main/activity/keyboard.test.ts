@@ -75,7 +75,7 @@ test('The keyboard drives the workspace Activity waterfall, its marks and the de
     )
     const run = `${workspace.name}/runs/${observed.update.run_id}`
     const roots = page.getByRole('table', { name: 'Tasks and runs', exact: true })
-    const taskHeader = page.getByRole('region', { name: 'Task', exact: true })
+    const taskHeader = page.getByRole('dialog', { name: 'Task activity', exact: true })
     const table = page.locator(TABLE)
     const marks = table.locator(`[data-record-key="${run}"] [data-timeline-mark]`)
     /** The mark the details show, which the waterfall draws as the current one. */
@@ -376,7 +376,7 @@ test('The keyboard drives Agent Activity', async (context) => {
     const next = await observeRun(runner, await runner.exec('return 3;'))
     const nextRun = `${workspace.name}/runs/${next.update.run_id}`
     const roots = page.getByRole('table', { name: 'Tasks and runs', exact: true })
-    const taskHeader = page.getByRole('region', { name: 'Task', exact: true })
+    const taskHeader = page.getByRole('dialog', { name: 'Task activity', exact: true })
     const table = page.locator(TABLE)
 
     await step("The Agent's complete Activity takes the same keys", async () => {

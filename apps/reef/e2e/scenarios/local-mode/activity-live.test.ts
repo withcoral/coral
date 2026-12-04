@@ -122,18 +122,20 @@ test('Local activity streams new records without a sign-in ceremony or a load bu
         `/${workspace.name}/activity?record=${encodeURIComponent(`${workspace.name}/tasks/${first.taskId()}`)}`,
       )
       await page.getByText('Local completion 🪸', { exact: true }).waitFor()
-      // The header's icon states the Task outcome above its feedback.
+      // The icon beside the Task's name, which heads the drawer, states its outcome.
       await page
-        .getByRole('region', { name: 'Task', exact: true })
+        .getByRole('dialog', { name: 'Task activity', exact: true })
         .getByRole('img', { name: 'success', exact: true })
         .waitFor()
       // Another goal replaces the persistent header and its feedback. A Run opens its
       // details below; closing them must leave the chosen Task visible.
-      const taskHeader = page.getByRole('region', { name: 'Task', exact: true })
-      const secondHeading = taskHeader.getByRole('heading', {
-        name: 'Second local goal',
-        exact: true,
-      })
+      const taskFacts = page.getByRole('region', { name: 'Task', exact: true })
+      const secondHeading = page
+        .getByRole('dialog', { name: 'Task activity' })
+        .getByRole('heading', {
+          name: 'Second local goal',
+          exact: true,
+        })
       const detail = page.getByRole('region', { name: 'Activity details', exact: true })
       await page
         .getByRole('table', { name: 'Tasks and runs', exact: true })
@@ -141,7 +143,7 @@ test('Local activity streams new records without a sign-in ceremony or a load bu
         .click()
       await secondHeading.waitFor()
       expect(await detail.count()).toBe(0)
-      expect(await taskHeader.locator('dt:text-is("Feedback")').count()).toBe(0)
+      expect(await taskFacts.locator('dt:text-is("Feedback")').count()).toBe(0)
       expect(await page.getByText('Local completion 🪸', { exact: true }).count()).toBe(0)
       await page
         .getByRole('table', { name: 'Activity records', exact: true })
@@ -155,12 +157,12 @@ test('Local activity streams new records without a sign-in ceremony or a load bu
       await detail.waitFor({ state: 'detached' })
       await secondHeading.waitFor()
       expect(await detail.count()).toBe(0)
-      expect(await taskHeader.locator('dt:text-is("Feedback")').count()).toBe(0)
+      expect(await taskFacts.locator('dt:text-is("Feedback")').count()).toBe(0)
       await page
         .getByRole('table', { name: 'Tasks and runs', exact: true })
         .getByRole('link', { name: 'First local goal', exact: true })
         .click()
-      await taskHeader.getByText('Local completion 🪸', { exact: true }).waitFor()
+      await taskFacts.getByText('Local completion 🪸', { exact: true }).waitFor()
       expect(await detail.count()).toBe(0)
     })
   })

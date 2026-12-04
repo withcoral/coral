@@ -166,7 +166,7 @@ test('Activity automatically streams new rows and reads a long Task in full with
         await chosen.getByRole('link').first().click()
         await page.waitForURL((url) => url.searchParams.getAll('expand').includes(name))
         expect(new URL(page.url()).searchParams.get('record')).toBe(name)
-        const taskHeader = page.getByRole('region', { name: 'Task', exact: true })
+        const taskHeader = page.getByRole('dialog', { name: 'Task activity', exact: true })
         const taskHeading = taskHeader.getByRole('heading', { name: title, exact: true })
         await taskHeading.waitFor()
         expect(await page.getByRole('region', { name: 'Activity details' }).count()).toBe(0)
@@ -718,7 +718,7 @@ test('Current Run and tool actions settle live while exact review stays selected
             .then(Number)
         expect(await level('Live gate lookup')).toBe((await level('Call one Tool')) + 1)
         await page
-          .getByRole('region', { name: 'Task', exact: true, includeHidden: true })
+          .getByRole('dialog', { name: 'Task activity', exact: true, includeHidden: true })
           .getByRole('heading', {
             name: `Concurrent ${scope} actions`,
             exact: true,
