@@ -1536,6 +1536,14 @@ async fn a_change_without_its_etag_or_its_request_identity_is_an_invalid_argumen
                 },
             ),
             answer!(
+                f.organization_memberships(),
+                invite_organization_member,
+                management::InviteOrganizationMemberRequest {
+                    email: "ada@example.test".into(),
+                    request_id: id(),
+                },
+            ),
+            answer!(
                 f.organization_workspaces(),
                 assign_workspace_owner,
                 management::AssignWorkspaceOwnerRequest {

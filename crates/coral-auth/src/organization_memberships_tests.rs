@@ -51,7 +51,8 @@ async fn create_credentialed_member(
             EmailAdmission::On,
         )
         .await
-        .unwrap();
+        .unwrap()
+        .membership;
     let db = fixture.database();
     let mut tx = db.begin().await.unwrap();
     sign_in_credentials::set_in_transaction(
@@ -99,7 +100,8 @@ async fn remove_email_member(
             EmailAdmission::On,
         )
         .await
-        .unwrap();
+        .unwrap()
+        .membership;
     remove_organization_member(
         fixture.database(),
         &change(owner.clone(), at + 1, '5'),
@@ -144,7 +146,8 @@ async fn listing_organization_memberships_requires_an_owner_and_reports_director
             EmailAdmission::On,
         )
         .await
-        .unwrap();
+        .unwrap()
+        .membership;
     let credentialed = create_credentialed_member(
         &fixture,
         &directory,

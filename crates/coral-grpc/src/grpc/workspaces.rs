@@ -1,4 +1,4 @@
-use super::status::{self, invalid, safe_status};
+use super::status::{self, invalid, safe_status, safe_status_with};
 use super::{GrpcServices, PrivateAudience, management as wire};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use coral_db::{PageKey, PageRequest, PageSize, UnixNanos};
@@ -183,10 +183,6 @@ pub(super) fn mask(
     Ok(paths)
 }
 
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "consumes domain failures in Result::map_err without exporting their text"
-)]
 pub(super) fn error(error: coral_workspace::Error) -> Status {
     use coral_workspace::Error as E;
     let (code, reason) = match error {
@@ -200,7 +196,16 @@ pub(super) fn error(error: coral_workspace::Error) -> Status {
             (tonic::Code::Aborted, "ETAG_MISMATCH")
         }
         E::AmbiguousEmail => (tonic::Code::FailedPrecondition, "AMBIGUOUS_EMAIL"),
-        E::EmailHeld(_) => (tonic::Code::AlreadyExists, "EMAIL_HELD"),
+        E::EmailHeld(holder) => {
+            return safe_status_with(
+                tonic::Code::AlreadyExists,
+                "EMAIL_HELD",
+                [(
+                    "membership",
+                    super::organization_memberships::member_name(&holder),
+                )],
+            );
+        }
         E::EmailAdmissionOff | E::EmailChangesOff => {
             (tonic::Code::FailedPrecondition, "NOT_ALLOWED_BY_SIGN_IN")
         }

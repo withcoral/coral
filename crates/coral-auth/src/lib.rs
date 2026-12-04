@@ -694,12 +694,12 @@ impl UserDirectory {
         request: &RequestId,
         email: &str,
         admission: EmailAdmission,
-    ) -> Result<OrganizationMembership, Error> {
+    ) -> Result<ListedOrganizationMember, Error> {
         let user = UserId::parse(&uuid::Uuid::new_v4().to_string())?;
         let mut transaction = self.database.begin().await?;
         // The guard that every sign-in holds first is taken here, before any
         // read or write of a User.
-        let membership = OrganizationModule::create_member_from_email_in_transaction(
+        let (membership, profile) = OrganizationModule::create_member_from_email_in_transaction(
             &mut transaction,
             context,
             request,
@@ -721,7 +721,12 @@ impl UserDirectory {
         )
         .await?;
         transaction.commit().await?;
-        Ok(membership)
+        Ok(ListedOrganizationMember {
+            membership,
+            profile,
+            has_sign_in_credential: false,
+            has_user_identifier: false,
+        })
     }
 
     /// Lists current Organization Memberships with their safe profiles and

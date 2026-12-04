@@ -54,7 +54,7 @@ impl Fixture {
     ) -> Outcome {
         let database = self.database.database();
         let mut tx = database.begin().await.unwrap();
-        let created = OrganizationModule::create_member_from_email_in_transaction(
+        let (created, _profile) = OrganizationModule::create_member_from_email_in_transaction(
             &mut tx,
             actor,
             request,
