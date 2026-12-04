@@ -796,9 +796,7 @@ export const ScrollablePage: Story = {
     },
   },
   play: async ({ canvasElement }) => {
-    const list = within(canvasElement.ownerDocument.body).getByRole('table', {
-      name: 'Tasks and runs',
-    })
+    const list = within(canvasElement).getByRole('table', { name: 'Tasks and runs' })
     list.scrollTop = 400
     await expect(list.scrollTop).toBeGreaterThan(0)
   },
@@ -1003,8 +1001,7 @@ export const DayBoundary: Story = {
     },
   },
   play: async ({ canvasElement }) => {
-    const day = (name: string) =>
-      within(within(canvasElement.ownerDocument.body).getByRole('rowgroup', { name }))
+    const day = (name: string) => within(within(canvasElement).getByRole('rowgroup', { name }))
     await expect(day('Tue 29 Sep 2026').getByText('00:04:00')).toBeVisible()
     await expect(day('Mon 28 Sep 2026').getByText('23:58:00')).toBeVisible()
     await expect(day('Mon 28 Sep 2026').getByText('21:30:00')).toBeVisible()
@@ -1035,7 +1032,7 @@ export const LoadMoreRecords: Story = {
     },
   },
   play: async ({ canvasElement, userEvent }) => {
-    const canvas = within(canvasElement.ownerDocument.body)
+    const canvas = within(canvasElement)
     await expect(canvas.getByText('The list shows 500 records.')).toBeInTheDocument()
     // The error only states what failed; the button next to it says what to do.
     await expect(canvas.getByRole('alert')).toHaveTextContent(/^The records did not load\.$/)
