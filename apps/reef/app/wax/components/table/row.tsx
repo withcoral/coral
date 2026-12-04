@@ -24,6 +24,11 @@ export type RowProps = PropsWithChildren<{
   'aria-level'?: number
   /** Indicates the row whose exact detail is open. */
   selected?: boolean
+  /**
+   * A find matched this row, which tints it. Mark the matched text too: a tint alone is
+   * color alone.
+   */
+  found?: boolean
   /** Marks the keyboard cursor independently of selection; the table's controller owns focus. */
   active?: boolean
   /** Stable identity for reading-position preservation, never an authority grant. */
@@ -93,6 +98,7 @@ function RowElement({
   style,
   selected = false,
   active = false,
+  found = false,
   recordKey,
   status,
   statusTooltip = true,
@@ -129,6 +135,7 @@ function RowElement({
         onClick && styles.interactiveRow,
         selected && styles.selectedRow,
         active && styles.activeRow,
+        found && styles.foundRow,
         status && styles.markedRow,
         className,
       )}
@@ -142,6 +149,7 @@ function RowElement({
       aria-selected={selected || undefined}
       data-status={status?.tone}
       data-active={active || undefined}
+      data-found={found || undefined}
       // A row can take programmatic focus without adding another Tab stop.
       tabIndex={active || tooltip ? -1 : undefined}
       data-record-key={recordKey}

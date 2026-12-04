@@ -481,6 +481,22 @@ export function MinimapSpan({
   )
 }
 
+/**
+ * A find's match in a `Minimap`, at its start: a short tick at the strip's foot. The current
+ * match is a line over the whole height under a pointer, so its shape tells it apart. The
+ * find that draws it says the count in words.
+ */
+export function MinimapMatch({ at, current = false }: { at: number; current?: boolean }) {
+  return (
+    <div
+      className={classNames(styles.minimapMatch, current && styles.minimapMatchCurrent)}
+      data-timeline-match={current ? 'current' : 'found'}
+      style={place(at, 0)}
+      aria-hidden
+    />
+  )
+}
+
 /** How the reader completed a minimap gesture; a click can activate an unchanged window. */
 export type MinimapInteraction = 'click' | 'drag' | 'keyboard'
 

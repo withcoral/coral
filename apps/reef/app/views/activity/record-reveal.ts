@@ -23,6 +23,16 @@ export function selectedTime(
   return null
 }
 
+/** Pans the axis only as far as `time` needs to come into view, and keeps the zoom. */
+export function panToTime(controller: TimelineController, time: { from: number; to: number }) {
+  const { scale, view } = controller.get()
+  const next = revealView(view, scale.extent, {
+    from: scale.toAxis(time.from),
+    to: scale.toAxis(time.to),
+  })
+  if (next.from !== view.from || next.to !== view.to) controller.setView(next)
+}
+
 /** Pan to the highlight and give its row to the table's vertical reading position. */
 export function useRecordReveal({
   controller,
@@ -64,12 +74,7 @@ export function useRecordReveal({
     const time = selectedTime(rows, target, axisEnd)
     if (!time) return
     revealed.current = target
-    const { scale, view } = controller.get()
-    const next = revealView(view, scale.extent, {
-      from: scale.toAxis(time.from),
-      to: scale.toAxis(time.to),
-    })
-    if (next.from !== view.from || next.to !== view.to) controller.setView(next)
+    panToTime(controller, time)
   }, [axisEnd, controller, paused, rows, target])
 
   return host ?? row ?? undefined

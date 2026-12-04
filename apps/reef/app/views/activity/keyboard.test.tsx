@@ -505,6 +505,58 @@ it('a step or Escape with an unsent comment asks first', async () => {
   expect(record()).toBe(search.name)
 })
 
+// Catches: stepping to a match in Find opening its group behind the discard question.
+it('a step in Find with an unsent comment asks before the table changes', async () => {
+  const { user, table, record } = await renderActivity(withRunCall(opened(reminder.name)))
+  const call = () => table.querySelector(`[data-record-key="${sent.name}"]`)
+  await user.type(screen.getByRole('searchbox', { name: 'Find in task' }), 'mail')
+  await user.click(collapseAll())
+  expect(call()).toBeNull()
+  await user.type(within(rail()!).getByRole('textbox', { name: 'Comment (optional)' }), 'Check it')
+  const step = () => user.click(screen.getByRole('button', { name: 'Next match' }))
+  await step()
+  await user.click(within(await confirmation()).getByRole('button', { name: 'Keep editing' }))
+  expect(call()).toBeNull()
+  expect(record()).toBe(reminder.name)
+
+  await step()
+  await user.click(within(await confirmation()).getByRole('button', { name: 'Discard comment' }))
+  await waitFor(() => expect(record()).toBe(sent.name))
+  expect(call()).not.toBeNull()
+})
+
+// Catches: a step in Find that lands on the open record asking to discard the comment on it.
+it('a step in Find onto the open record keeps its unsent comment', async () => {
+  const { user, record } = await renderActivity(opened(reminder.name))
+  const comment = within(rail()!).getByRole('textbox', { name: 'Comment (optional)' })
+  await user.type(comment, 'Check it')
+  await user.type(screen.getByRole('searchbox', { name: 'Find in task' }), 'reminder')
+  expect(screen.getByText('1 of 1')).toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: 'Next match' }))
+  expect(screen.queryByRole('dialog', { name: 'Discard your comment?' })).toBeNull()
+  expect(record()).toBe(reminder.name)
+  expect(comment).toHaveValue('Check it')
+})
+
+// Catches: a step in Find back to the record still shown being dropped, so the step
+// before it, which has not rendered yet, wins.
+it('a step in Find back before the last step renders returns to the record shown', async () => {
+  let renderStep!: () => void
+  const stepRender = new Promise<void>((resolve) => (renderStep = resolve))
+  const { user, record } = await renderActivity(opened(search.name), {
+    holdRender: (location) =>
+      new URLSearchParams(location.search).get('record') === reminder.name ? stepRender : undefined,
+  })
+  await user.type(screen.getByRole('searchbox', { name: 'Find in task' }), 'in')
+  expect(screen.getByText('1 of 2')).toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: 'Next match' }))
+  await waitFor(() => expect(record()).toBe(reminder.name))
+  await user.click(screen.getByRole('button', { name: 'Previous match' }))
+  await act(async () => renderStep())
+  await waitFor(() => expect(record()).toBe(search.name))
+  expect(detailHeading(rail())).toBe('Find tools')
+})
+
 it('Discard after Escape closes the rail onto the record it showed', async () => {
   const { user, table, record, cursor } = await renderActivity(opened(reminder.name))
   await user.type(within(rail()!).getByRole('textbox', { name: 'Comment (optional)' }), 'Check it')

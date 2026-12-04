@@ -316,7 +316,7 @@ test('The keyboard drives the workspace Activity waterfall, its marks and the ra
         await expect
           .poll(() =>
             page
-              .getByRole('button', { name: 'Collapse all records' })
+              .getByRole('searchbox', { name: 'Find in task' })
               .evaluate((element) => element === document.activeElement),
           )
           .toBe(true)

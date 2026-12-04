@@ -114,6 +114,13 @@ export interface WaterfallRecord {
   marks: { row: EventRow; at: number; owner?: string }[]
 }
 
+/** Whether `row` shows the record `name`: as the row itself, or as a mark on it. */
+export const showsRecord =
+  (name: string) =>
+  (row: WaterfallRow): row is WaterfallRecord =>
+    row.kind === 'record' &&
+    (row.row.name === name || row.marks.some((mark) => mark.row.name === name))
+
 /** Children the trace does not hold: not read yet, or not readable. */
 export interface WaterfallGap {
   kind: 'gap'

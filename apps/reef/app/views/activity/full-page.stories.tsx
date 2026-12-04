@@ -714,3 +714,172 @@ export const InteractiveChecks: Story = {
     )
   },
 }
+
+/** Opens the audit task, which holds far more records than the table draws at once. */
+async function openAudit(canvasElement: HTMLElement) {
+  await resizeViewport(1512, 982)
+  const canvas = within(canvasElement)
+  const tasks = await canvas.findByRole('table', { name: 'Tasks and runs' })
+  await click(within(tasks).getByRole('link', { name: 'Audit support history' }))
+  const table = await canvas.findByRole('table', { name: 'Activity records' })
+  const row = (id: string) => table.querySelector<HTMLElement>(`[data-record-key$="/${id}"]`)
+  await waitFor(() => expect(row('invocations/support-audit-1-listComments')).not.toBeNull())
+  /** Waits until `id` is the current match, drawn, tinted and inside the table. */
+  const current = (id: string, kind = 'invocations') =>
+    waitFor(() => {
+      const found = row(`${kind}/${id}`)!
+      expect(found).toHaveAttribute('data-found')
+      expect(found).toHaveAttribute('data-active')
+      expect(found.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+        table.getBoundingClientRect().top,
+      )
+      expect(found.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+        table.getBoundingClientRect().bottom,
+      )
+    })
+  const ticks = (kind = '') =>
+    canvasElement.querySelectorAll(`[data-timeline-match${kind && `="${kind}"`}]`)
+  const field = canvas.getByRole('searchbox', { name: 'Find in task' })
+  const button = (name: string) => canvas.getByRole('button', { name })
+  const dialog = () => within(canvasElement.ownerDocument.body).queryByRole('dialog')
+  return { canvas, tasks, table, row, current, ticks, field, button, dialog }
+}
+
+/** The request: search in a task marks its matches and gives a way to step through them. */
+export const FindInTaskChecks: Story = {
+  ...Representative,
+  play: async ({ canvasElement, userEvent }) => {
+    if (!(await inTestBrowser())) return
+    const { canvas, tasks, table, row, current, ticks, field, button, dialog } =
+      await openAudit(canvasElement)
+
+    await userEvent.type(field, 'COMMENTS')
+    await canvas.findByText('1 of 24')
+    await current('support-audit-1-listComments')
+    const first = row('invocations/support-audit-1-listComments')!
+    await expect(first.querySelector('mark')).toHaveTextContent('Comments')
+    // Marking hides no row, and typing opens nothing.
+    await expect(row('invocations/support-audit-1-listIssues')).not.toHaveAttribute('data-found')
+    await expect(dialog()).not.toBeInTheDocument()
+    await expect(ticks()).toHaveLength(24)
+    await expect(ticks('current')).toHaveLength(1)
+
+    // Back past the first reaches the last, far below what the table had drawn.
+    await expect(row('invocations/support-audit-24-listComments')).not.toBeInTheDocument()
+    await press('{Shift>}{Enter}{/Shift}')
+    await canvas.findByText('24 of 24')
+    await current('support-audit-24-listComments')
+    await press('{Enter}')
+    await canvas.findByText('1 of 24')
+    await current('support-audit-1-listComments')
+    await userEvent.click(button('Next match'))
+    await canvas.findByText('2 of 24')
+    await current('support-audit-2-listComments')
+    await userEvent.click(button('Previous match'))
+    await canvas.findByText('1 of 24')
+
+    // Matches that collapsed records hide still count. A step opens only their own records.
+    await userEvent.click(button('Collapse all records'))
+    await waitFor(() => expect(row('invocations/support-audit-1-listComments')).toBeNull())
+    await expect(canvas.getByText('24 matches')).toBeVisible()
+    await expect(ticks()).toHaveLength(24)
+    await userEvent.click(button('Next match'))
+    await current('support-audit-1-listComments')
+    await expect(row('invocations/support-audit-2-listComments')).toBeNull()
+    await userEvent.click(button('Next match'))
+    await current('support-audit-2-listComments')
+    await expect(row('invocations/support-audit-3-listComments')).toBeNull()
+
+    // A zoomed time axis moves to a match outside it and keeps its zoom.
+    await userEvent.click(field)
+    for (let step = 0; step < 3; step++) await userEvent.click(button('Zoom in'))
+    const shown = canvas.getByRole('slider', { name: 'Visible time range' })
+    const before = shown.getBoundingClientRect()
+    await userEvent.click(field)
+    await press('{Shift>}{Enter}{Enter}{Enter}{/Shift}')
+    await current('support-audit-23-listComments')
+    await waitFor(() => {
+      const after = shown.getBoundingClientRect()
+      expect(after.left).toBeGreaterThan(before.right)
+      expect(Math.abs(after.width - before.width)).toBeLessThan(1)
+    })
+
+    // A run is found by its intent, which its row then spells. A step brings you back to
+    // the only match after you scrolled away from it.
+    await userEvent.click(button('Expand all records'))
+    await userEvent.clear(field)
+    await userEvent.type(field, 'audit support batch 23')
+    await canvas.findByText('1 of 1')
+    await current('support-audit-23', 'runs')
+    await expect(row('runs/support-audit-23')!.querySelector('mark')).toHaveTextContent(
+      'Audit support batch 23',
+    )
+    table.scrollTop = 0
+    await waitFor(() => expect(row('runs/support-audit-23')).toBeNull())
+    await userEvent.click(field)
+    await press('{Enter}')
+    await current('support-audit-23', 'runs')
+
+    // Only a logo stands for the provider in a row, so a match on its name spells it.
+    await userEvent.clear(field)
+    await userEvent.type(field, 'linear.getUser')
+    await waitFor(() => expect(table.querySelector('mark')).toHaveTextContent('linear.getUser'))
+
+    await userEvent.clear(field)
+    await userEvent.type(field, 'zebra')
+    await canvas.findByText('No matches')
+    await expect(ticks()).toHaveLength(0)
+    await expect(table.querySelector('[data-found]')).toBeNull()
+    await expect(button('Next match')).toBeDisabled()
+    await userEvent.click(button('Clear search'))
+    await expect(field).toHaveValue('')
+
+    // The text stays when another task opens.
+    await userEvent.type(field, 'collect')
+    await userEvent.click(
+      within(tasks).getByRole('link', { name: 'Summarize the open support queue' }),
+    )
+    await waitFor(() => expect(row('runs/support-audit-1')).toBeNull())
+    await expect(canvas.getByRole('searchbox', { name: 'Find in task' })).toHaveValue('collect')
+  },
+}
+
+/** Open details follow a step through the matches, and typing never changes them. */
+export const FindWithDetailsChecks: Story = {
+  ...Representative,
+  play: async ({ canvasElement, userEvent }) => {
+    if (!(await inTestBrowser())) return
+    const { canvas, table, row, current, field, dialog } = await openAudit(canvasElement)
+    await userEvent.type(field, 'comments')
+    await current('support-audit-1-listComments')
+    const link = (batch: number) =>
+      within(row(`invocations/support-audit-${batch}-listComments`)!).getByRole('link')
+    const shown = (id: string) =>
+      waitFor(() => expect(row(`invocations/${id}`)).toHaveAttribute('aria-selected', 'true'))
+    await userEvent.click(link(1))
+    await shown('support-audit-1-listComments')
+    await waitFor(() => expect(dialog()).toBeVisible())
+    // Step once the panel has slid in beside the table: until then the table is still
+    // taking its new size.
+    await waitFor(() => {
+      const panel = dialog()!.getBoundingClientRect()
+      expect(panel.right).toBeLessThanOrEqual(window.innerWidth)
+      expect(table.getBoundingClientRect().right).toBeLessThanOrEqual(panel.left)
+    })
+
+    await userEvent.click(field)
+    await press('{Enter}')
+    await shown('support-audit-2-listComments')
+    await current('support-audit-2-listComments')
+    await canvas.findByText('2 of 24')
+
+    await userEvent.clear(field)
+    await userEvent.type(field, 'getUser')
+    await waitFor(() => expect(table.querySelector('[data-found]')).toBeInTheDocument())
+    await expect(row('invocations/support-audit-2-listComments')).toHaveAttribute(
+      'aria-selected',
+      'true',
+    )
+    await expect(dialog()).toBeVisible()
+  },
+}

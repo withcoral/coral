@@ -61,7 +61,14 @@ import { visuallyHidden } from '@/wax/components/visually-hidden.css'
 import * as styles from './task-activity.css'
 import * as panelStyles from './panel.css'
 import { RecordLabel, recordIcon, rowDuration, rowStatus } from './record'
-import { enclosingRecords, openRoot, waterfall, waterfallStops, type WaterfallRow } from './trace'
+import {
+  enclosingRecords,
+  openRoot,
+  waterfall,
+  waterfallStops,
+  type WaterfallRecord,
+  type WaterfallRow,
+} from './trace'
 import { Waterfall } from './waterfall'
 
 export { rowLabel } from './record'
@@ -106,6 +113,17 @@ interface RowActions {
   toggle: (name: string, keyboard?: boolean) => void
   /** Collapses, or expands, every group of the open waterfall at once. */
   foldAll: (collapse: boolean) => void
+  /**
+   * Moves the open details, or while none are open the cursor, to a record of the waterfall,
+   * and brings it into view. It adds no history entry.
+   */
+  moveTo: (target: StopPosition) => void
+  /**
+   * Takes you to a record Find matched: opens the records around it, and moves there. Without
+   * `follow`, open details stay on their record. Answers false when it only asked the review
+   * about an unsent comment.
+   */
+  goTo: (record: WaterfallRecord, follow: boolean) => boolean
 }
 /** The rail token a navigation's state carries, if any. */
 const railToken = (state: unknown) =>
@@ -666,6 +684,18 @@ export function Activity({
     window.addEventListener('pointerdown', press, true)
     return () => window.removeEventListener('pointerdown', press, true)
   }, [])
+  const [moveTo] = useState(() => (target: StopPosition) => {
+    const current = latest.current
+    // With an unsent comment the review asks first; the table and rail stay put.
+    if (!current.unsent) setReveal((value) => ({ ...value, record: target.name }))
+    if (!current.open) return setCursor(target)
+    if (!current.unsent) setKeyStep({ at: current.locationKey, to: target })
+    void current.navigate(current.nav.recordHref(target.name, current.rootName), {
+      preventScrollReset: true,
+      replace: true,
+      state: tokens.next(),
+    })
+  })
   const [actions] = useState<RowActions>(() => ({
     select: (row, keyboard = false) => {
       const current = latest.current
@@ -750,6 +780,23 @@ export function Activity({
       if (current.liveOn && liveChain(current.selectedRow).some((name) => names.has(name)))
         void current.navigate(current.nav.liveHref(null), { preventScrollReset: true })
     },
+    moveTo,
+    goTo: ({ row, parents }, follow) => {
+      const current = latest.current
+      const target = { name: row.name, parents }
+      // Moving to the record the details already show would drop the request they review,
+      // and an unsent comment on it with that.
+      const move = current.open ? follow && row.name !== current.position?.name : true
+      // With an unsent comment the review asks first, and the records stay as they are.
+      if (move && current.open && current.unsent) {
+        moveTo(target)
+        return false
+      }
+      const names = new Set([...current.collapsed].filter((name) => !parents.includes(name)))
+      if (names.size !== current.collapsed.size) setFolded((value) => ({ ...value, names }))
+      if (move) moveTo(target)
+      return true
+    },
   }))
   useEffect(() => {
     if (glimpse) return
@@ -772,16 +819,7 @@ export function Activity({
           ])
         return
       }
-      const target = stopPosition(next)
-      // With an unsent comment the review asks first; the table and rail stay put.
-      if (!current.unsent) setReveal((value) => ({ ...value, record: next.row.name }))
-      if (!current.open) return setCursor(target)
-      if (!current.unsent) setKeyStep({ at: current.locationKey, to: target })
-      void current.navigate(current.nav.recordHref(next.row.name, current.rootName), {
-        preventScrollReset: true,
-        replace: true,
-        state: tokens.next(),
-      })
+      actions.moveTo(stopPosition(next))
     }
     /** Space toggles the current group, or the nearest containing group from the table. */
     const toggle = (owner: 'table' | 'rail') => {
@@ -867,7 +905,7 @@ export function Activity({
     // Only elements without keys of their own own these keys, so none is overtaken.
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [glimpse, actions, tokens, rootsRef])
+  }, [glimpse, actions, rootsRef])
   // Where focus was when live mode last changed the record. The new record's panel
   // replaces the old one, so focus that was in it returns to the same place.
   const refocus = useRef<{
@@ -1347,6 +1385,7 @@ export function Activity({
         open={opener}
         toggle={actions.toggle}
         foldAll={actions.foldAll}
+        goTo={actions.goTo}
         canExpand={canExpand}
         canCollapse={canCollapse}
         reveal={brought.record ?? undefined}
