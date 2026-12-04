@@ -1,5 +1,5 @@
 /** @vitest-environment happy-dom */
-import { act, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createMemoryRouter, RouterProvider, useLoaderData } from 'react-router'
 import { expect, it, onTestFinished, vi } from 'vitest'
@@ -212,6 +212,23 @@ it('keeps each filter you return to or clear while the field keeps focus', async
   expect(await route.back()).toBe('')
   expect(await route.back()).toBe('?q=bar')
   expect(field()).toHaveValue('bar')
+  expect(await route.back()).toBe('?record=a')
+})
+
+// Catches: a page that shows an earlier key's read after the next key, which puts that
+// earlier text back in the field and loses the keys since, or adds a second entry.
+it('keeps what you type when the page for an earlier key shows late', async () => {
+  const route = filterRoute()
+  // One act holds the page back, as a long render does, while the next key arrives.
+  await act(async () => {
+    fireEvent.change(field(), { target: { value: 'abc' } })
+    await vi.waitFor(() => expect(route.router.state.location.search).toBe('?q=abc'))
+    route.hold()
+    fireEvent.change(field(), { target: { value: 'abcd' } })
+  })
+  expect(field()).toHaveValue('abcd')
+  await route.answer()
+  expect(route.router.state.location.search).toBe('?q=abcd')
   expect(await route.back()).toBe('?record=a')
 })
 

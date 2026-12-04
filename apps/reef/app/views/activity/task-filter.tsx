@@ -29,31 +29,40 @@ export function TaskFilter({
   // The text this field last sent. A navigation still under way leaves the address as
   // it was.
   const [sent, setSent] = useState(addressed)
+  // Texts sent since the address last showed the latest. The page for one of them can
+  // show after more keys, and must not put its text back in the field.
+  const [earlier, setEarlier] = useState<string[]>([])
   const [seen, setSeen] = useState({ key, addressed })
   // Whether the address shows an entry this field added, which more text may replace. An
   // entry still loading is not there to replace, so text typed meanwhile adds it instead.
   const [ownEntry, setOwnEntry] = useState(false)
-  // Text whose navigation another one overtook, such as a pick made while Coral read.
-  const [overtaken, setOvertaken] = useState<{ text: string }>()
+  // Text to send again, because the address does not lead to it: a late page for an
+  // earlier text, or another navigation overtook it, such as a pick made while Coral read.
+  const [unapplied, setUnapplied] = useState<{ text: string }>()
   if (key !== seen.key) {
     setSeen({ key, addressed })
     const changed = addressed !== seen.addressed
-    if (navigated === 'POP' || (changed && addressed !== sent)) {
+    const late = changed && addressed !== sent && earlier.includes(addressed)
+    if (navigated === 'POP' || (changed && addressed !== sent && !late)) {
       // The address wins, such as on Back.
       setSent(addressed)
       setTyped(addressed)
+      setEarlier([])
       setOwnEntry(false)
     } else if (addressed !== sent) {
-      setOvertaken({ text: sent })
-      setOwnEntry(false)
-    } else if (changed) setOwnEntry(true)
-    else if (navigated === 'PUSH') setOwnEntry(false)
+      setUnapplied({ text: sent })
+      setOwnEntry(late)
+    } else {
+      setEarlier([])
+      if (changed) setOwnEntry(true)
+      else if (navigated === 'PUSH') setOwnEntry(false)
+    }
   }
-  // It replaces the entry of the navigation that overtook it, which is where you are now.
+  // It replaces the entry the address shows, which is where you are now.
   const resend = useEffectEvent((text: string) => apply(text, true))
   useEffect(() => {
-    if (overtaken) resend(overtaken.text)
-  }, [overtaken])
+    if (unapplied) resend(unapplied.text)
+  }, [unapplied])
   const short = Boolean(typed.trim()) && !activityFilter(typed)
   const hintId = `${id}-hint`
   return (
@@ -73,6 +82,7 @@ export function TaskFilter({
           const next = value.trim() ? value : ''
           if (next === sent) return
           setSent(next)
+          setEarlier((texts) => [...texts, sent])
           apply(next, ownEntry && Boolean(sent) && Boolean(next))
         }}
       />
