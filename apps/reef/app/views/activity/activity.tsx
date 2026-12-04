@@ -125,7 +125,6 @@ interface RowActions {
   toggle: (name: string, keyboard?: boolean) => void
   /** Collapses, or expands, every group of the open waterfall at once. */
   foldAll: (collapse: boolean) => void
-  /** Filters the list by the typed text. */
   filter: (typed: string, replace: boolean) => void
   /**
    * Moves the open details, or while none are open the cursor, to a record of the waterfall,

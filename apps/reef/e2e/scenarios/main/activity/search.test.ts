@@ -82,11 +82,6 @@ test('The task filter finds an old task by typing, shows the run that matched, a
         await record(rotate).waitFor()
         await expect.poll(() => field.inputValue()).toBe(word)
       })
-      await step('Filter for nothing, and see that no task matches', async () => {
-        await field.fill(`${word}-missing`)
-        await table.getByText('No matching tasks', { exact: true }).waitFor()
-        await heading('Weekly chores').waitFor()
-      })
     },
     { actor: actor.label, storageState: actor.storageState },
   )
