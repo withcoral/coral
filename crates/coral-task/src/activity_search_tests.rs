@@ -177,14 +177,19 @@ async fn a_run_submission_matches_in_any_unicode_case() {
 #[tokio::test]
 async fn a_query_of_the_longest_length_reads_without_a_database_error() {
     let f = Fixture::new().await;
+    // SQLite reads the pattern only when a row reaches it.
+    f.goal_with("Weekly chores").await;
     // A character with four case variants, and a character that needs escaping.
     let longest = "θ]".repeat(512);
     let page = f.searched_roots(&longest, &ActivityWindow::Edge, 10).await;
     assert!(page.rows.is_empty());
 }
 
-/// The matching Runs of each Task row, as (Task, earliest Run, its intent, count).
-fn matching_runs(rows: &[ActivityRoot]) -> Vec<(TaskId, Option<(coral_run::RunId, String, u32)>)> {
+/// A Task's earliest matching Run, its intent, and how many Runs match.
+type Matching = Option<(coral_run::RunId, String, u32)>;
+
+/// The matching Runs of each Task row.
+fn matching_runs(rows: &[ActivityRoot]) -> Vec<(TaskId, Matching)> {
     rows.iter()
         .map(|row| match row {
             ActivityRoot::Task(task) => (
