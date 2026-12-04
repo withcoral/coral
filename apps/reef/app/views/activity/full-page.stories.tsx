@@ -524,6 +524,8 @@ export const TaskDrawerChecks: Story = {
     const program = await within(details).findByRole('region', { name: 'Accepted source' })
     await userEvent.click(within(drawer).getByRole('button', { name: 'Full screen' }))
     await waitFor(() => expect(drawer.getBoundingClientRect().width).toBeCloseTo(1440, 0))
+    // Full screen, the drawer is a modal: the list it covers leaves the accessibility tree.
+    await waitFor(() => expect(body.queryByRole('table', { name: 'Tasks and runs' })).toBeNull())
     // The same elements, with the same row selected: nothing mounted anew.
     await expect(body.getByRole('dialog', { name: 'Task activity' })).toBe(drawer)
     await expect(within(drawer).getByRole('table', { name: 'Activity records' })).toBe(records)
@@ -545,8 +547,17 @@ export const TaskDrawerChecks: Story = {
     })
     await resizeViewport(1440, 900)
 
-    // From the list, one press at a time: full screen, the details, then the drawer.
+    // The keyboard reaches the control, and its first Escape still leaves full screen.
     await userEvent.click(within(drawer).getByRole('button', { name: 'Exit full screen' }))
+    await userEvent.click(within(drawer).getByRole('button', { name: 'Full screen' }))
+    within(drawer).getByRole('button', { name: 'Close details' }).focus()
+    await userEvent.tab()
+    await expect(within(drawer).getByRole('button', { name: 'Exit full screen' })).toHaveFocus()
+    await press('{Escape}')
+    await waitFor(() => expect(drawer.getBoundingClientRect().width).toBeCloseTo(920, 0))
+    await expect(details).toBeVisible()
+
+    // From the list, one press at a time: full screen, the details, then the drawer.
     await userEvent.click(within(drawer).getByRole('button', { name: 'Full screen' }))
     await press('{Escape}')
     await waitFor(() => expect(drawer.getBoundingClientRect().width).toBeCloseTo(920, 0))

@@ -84,7 +84,8 @@ export interface RailProps extends Omit<
  * when focus leaves it, and neither traps focus nor locks scroll. Escape closes it
  * only from inside, so the page and its menus keep the key. At the mobile width it
  * is a full-screen modal. Crossing a width switches the mode while it is open and
- * keeps its content; a rail that turns modal takes focus.
+ * keeps its content; a rail that turns modal takes focus. With `fullScreen`, it is a
+ * modal at every width.
  */
 export function Rail({
   children,

@@ -623,7 +623,8 @@ export const DockedTransition: Story = {
       await act()
       const held = await started
       // The transition the play reads is still the dock's own, and the only one.
-      await expect(held.dock.getAnimations(), phase).toEqual([held.transition])
+      await expect(held.dock.getAnimations(), phase).toHaveLength(1)
+      await expect(held.dock.getAnimations()[0], phase).toBe(held.transition)
       return held
     }
 

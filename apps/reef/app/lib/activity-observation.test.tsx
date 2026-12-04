@@ -1004,8 +1004,8 @@ it("loads more of an Agent's history through the Agent route", async () => {
 })
 
 // The stacked drawer layout (#3717): no task opens by itself, at any width.
-// Catches: a waterfall read no one sees, or a read that leaves the Agent's own route and
-// scope.
+// Catches: a waterfall read no one sees, a read that leaves the Agent's own route and
+// scope, or the open waterfall changing by itself when a newer record arrives.
 it.each([
   ['nothing on a wide screen until the address names a record', true, '', null],
   [
@@ -1066,6 +1066,12 @@ it.each([
     expect(new Set(reads.map((read) => read.anchor))).toEqual(
       new Set([`workspaces/w/runs/${expected}`]),
     )
+    // A newer record arrives: the waterfall you read stays the same record.
+    history.rows = [listed(3), listed(2), listed(1)]
+    await act(async () => {
+      await router.revalidate()
+    })
+    expect(container.textContent).toBe(expected)
   } finally {
     await act(async () => root.unmount())
     router.dispose()

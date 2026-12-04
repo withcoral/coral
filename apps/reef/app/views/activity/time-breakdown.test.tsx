@@ -88,6 +88,16 @@ it.each([
   expect(screen.queryByRole('group', { name: 'Time breakdown chart' })).not.toBeInTheDocument()
 })
 
+// The stacked drawer layout (#3717): the drawer's header states how long its Task took.
+// Catches: a Task losing its own recorded time because its records did not load.
+it.each(['failed', 'unavailable'] as const)(
+  'keeps the whole time of a Task whose records are %s',
+  (state) => {
+    render(<TimeBreakdown root="missing" summary={{ state }} rootRow={traceTask()} announced />)
+    expect(screen.getByText(/^Total time/)).toHaveTextContent('Total time 1m 0s')
+  },
+)
+
 it('holds departed notes for the same root and resets their places for a new root', () => {
   const props = { root: 'live', announced: true }
   const { rerender } = render(

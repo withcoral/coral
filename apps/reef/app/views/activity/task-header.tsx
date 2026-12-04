@@ -12,7 +12,7 @@ type TaskRow = Extract<ActivityRow, { kind: 'task' }>
 
 /**
  * The open Task's name, which heads its drawer. Its state shows on the icon, whose shape
- * differs between states and which carries the state's name.
+ * differs by tone, and which carries the state's name.
  */
 export function TaskTitle({
   task,

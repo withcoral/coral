@@ -180,6 +180,20 @@ it('carries bounded reader identities and anchored child demand when selecting o
   }
   expect(target(nav.closeHref(null)).has('record')).toBe(false)
 })
+// The stacked drawer layout (#3717): closing the details keeps the task's drawer open.
+// Catches: a link that names a record alone closing its drawer along with the details.
+it('keeps the waterfall of the root open when it closes a record under it', () => {
+  const child = `${run}/events/301`
+  const nav = activityNavigation(
+    { ...page, expanded: [], selected: child },
+    '/activity',
+    `?record=${encodeURIComponent(child)}`,
+    reading,
+  )
+  const closed = target(nav.closeHref(task))
+  expect(closed.has('record')).toBe(false)
+  expect(closed.getAll('expand')).toEqual([task])
+})
 it('writes the reading anchor for selection, not for explicit root navigation', () => {
   const nav = activityNavigation(page, '/activity', '?anchor=old', reading)
   expect(target(nav.recordHref(run)).get('anchor')).toBe(task)

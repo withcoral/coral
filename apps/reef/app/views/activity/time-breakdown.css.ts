@@ -2,7 +2,7 @@ import { createContainer, style } from '@vanilla-extract/css'
 
 /**
  * A panel that shares its height with a record's details names itself this. When it is
- * too narrow or too short for the ring, the three times take one line instead.
+ * too narrow or too short for the ring, the ring hides and the legend lists the whole time.
  */
 export const compactTime = createContainer()
 export const compactTimes = `${compactTime} (max-width: 735px) or (max-height: 440px)`

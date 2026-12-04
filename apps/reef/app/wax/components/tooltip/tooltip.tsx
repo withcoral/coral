@@ -22,11 +22,6 @@ interface TooltipBaseProps {
   side?: 'bottom' | 'left' | 'right' | 'top'
   sideOffset?: number
   /**
-   * Whether the pointer can move onto the open tip, which then stays. Without it, what the
-   * tip covers still takes the pointer, as for a tip over rows that are picked next.
-   */
-  hoverable?: boolean
-  /**
    * Hears when the tip opens and closes. Base UI links no tip to its trigger, so a trigger
    * that the tip describes refers to the tip's content only while this says it is open.
    */
@@ -35,7 +30,15 @@ interface TooltipBaseProps {
 
 export type TooltipProps = TooltipBaseProps &
   (
-    | { openOnTap?: false; showOnlyWhenTruncated?: boolean }
+    | {
+        openOnTap?: false
+        showOnlyWhenTruncated?: boolean
+        /**
+         * When false, the tip closes as the pointer leaves the trigger, so what the tip
+         * covers takes the pointer, such as rows that are picked next. True by default.
+         */
+        hoverable?: boolean
+      }
     | {
         /**
          * Also opens on a tap, a click, Enter or keyboard focus, as a popover. Base UI
@@ -45,6 +48,7 @@ export type TooltipProps = TooltipBaseProps &
          */
         openOnTap: true
         showOnlyWhenTruncated?: never
+        hoverable?: never
       }
   )
 
@@ -113,7 +117,7 @@ function TapTooltip({
   side,
   sideOffset,
   onOpenChange,
-}: Required<Omit<TooltipBaseProps, 'className' | 'anchor' | 'onOpenChange' | 'hoverable'>> &
+}: Required<Omit<TooltipBaseProps, 'className' | 'anchor' | 'onOpenChange'>> &
   Pick<TooltipBaseProps, 'className' | 'anchor' | 'onOpenChange'>) {
   const [open, setOpenState] = useState(false)
   const setOpen = (next: boolean) => {
@@ -171,6 +175,7 @@ function HoverTooltip({
   onOpenChange,
 }: Required<
   Omit<TooltipBaseProps, 'className' | 'anchor' | 'onOpenChange'> & {
+    hoverable: boolean
     showOnlyWhenTruncated: boolean
   }
 > &

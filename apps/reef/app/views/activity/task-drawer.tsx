@@ -184,7 +184,8 @@ function DrawerContent({
               name={fullScreen ? 'Minimize2' : 'Maximize2'}
               size="22"
               variant="bare"
-              tooltipText={fullScreen ? 'Exit full screen' : 'Full screen'}
+              // A focused button must not open a tooltip that consumes the first Escape key.
+              ariaLabel={fullScreen ? 'Exit full screen' : 'Full screen'}
               onClick={() => onFullScreenChange(!fullScreen)}
             />
           )}

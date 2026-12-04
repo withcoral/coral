@@ -79,7 +79,12 @@ function TimeChart({ summary }: { summary: TimeSummary }) {
         </Donut>
       </div>
       <div className={styles.legend}>
-        <ul className={styles.parts} aria-label="Time by part" aria-busy={!ready || undefined}>
+        <ul
+          className={styles.parts}
+          role="list"
+          aria-label="Time by part"
+          aria-busy={!ready || undefined}
+        >
           {parts.map(({ label, icon, color, time, explanation }) => (
             <li className={styles.part} key={label}>
               <span className={styles.icon} style={{ color }} aria-hidden>
@@ -106,11 +111,13 @@ function TimeChart({ summary }: { summary: TimeSummary }) {
           <span className={styles.label}>
             <Typography.BodySmall>Total time</Typography.BodySmall>
           </span>
-          <span className={styles.number}>
-            {ready && (
+          <span className={styles.number} aria-hidden={!ready || undefined}>
+            {ready ? (
               <Typography.CodeSmallInline>
                 {preciseDuration(ready.total)}
               </Typography.CodeSmallInline>
+            ) : (
+              <SkeletonText variant="codeSmallInline" width="40px" />
             )}
           </span>
         </div>
