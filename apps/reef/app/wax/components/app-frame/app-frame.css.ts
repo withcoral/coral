@@ -30,7 +30,6 @@ export const page = style({
     [MOBILE]: { borderInlineStart: 0 },
   },
   backgroundColor: theme.surface.mainContent,
-  backgroundImage: theme.gradient.ambient,
   borderInlineStart: `${FRAME_LINE_PX}px solid ${theme.stroke.mainContent}`,
   flex: 1,
   maxHeight: '100dvh',

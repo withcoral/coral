@@ -119,8 +119,6 @@ export const darkThemeValues = {
     e4: `0 32px 96px 0 ${paletteDark.BlackAlpha['10']}, 0 1px 2px 0 ${paletteDark.BlackAlpha['09']}`,
   },
   gradient: {
-    ambient:
-      'radial-gradient(52% 44% at 50% 56%, rgba(86, 148, 240, 0.08) 0%, rgba(86, 148, 240, 0.025) 55%, transparent 100%)',
     card: `linear-gradient(92deg, ${utils.opacify(paletteDark.CoralGreenAlpha['01'], 20)} 0%, ${utils.opacify(paletteDark.CoralGreenAlpha['07'], 20)} 100%), ${paletteDark.GrayAlpha['02']}`,
   },
   help: {
