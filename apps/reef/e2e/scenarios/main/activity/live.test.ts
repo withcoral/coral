@@ -446,13 +446,15 @@ test('Activity automatically streams new rows and reads a long Task in full with
         await shownPayload(page, '299').waitFor()
         // The details take height from the table, which scrolls only as far as keeps the
         // picked mark's row in view, clear of its scroll bar.
-        expect(
-          await link.evaluate((mark) => {
-            const port = mark.closest('[role=table]')!
-            const bottom = port.getBoundingClientRect().top + port.clientHeight
-            return mark.closest('[role=row]')!.getBoundingClientRect().bottom - bottom
-          }),
-        ).toBeLessThan(2)
+        await expect
+          .poll(() =>
+            link.evaluate((mark) => {
+              const port = mark.closest('[role=table]')!
+              const bottom = port.getBoundingClientRect().top + port.clientHeight
+              return mark.closest('[role=row]')!.getBoundingClientRect().bottom - bottom
+            }),
+          )
+          .toBeLessThan(2)
         const beside = await relativePosition()
         expect(beside).toBeLessThan(top + 2)
         await page.getByRole('button', { name: 'Close details', exact: true }).click()
