@@ -21,6 +21,7 @@ import {
 import { workspace } from './fixtures'
 import { instant, traceCall, traceEvent, traceRun, traceTask } from './trace-fixtures'
 import { programAt } from './side-panel-fixtures'
+import { settledDrawer } from './drawer.story-support'
 import {
   approvalStats,
   freezeApprovalStatsClock,
@@ -468,6 +469,83 @@ export const ApprovalDeniedAfterWait: Story = {
 export const ApprovalApprovedAfterWait: Story = {
   ...approvalStatsStory('approved'),
   name: 'Approval approved after 8s',
+}
+/**
+ * The stacked drawer layout (#3717). No task opens by itself. A task opens a drawer over
+ * the list, which stays usable beside it. Full screen widens that same drawer, Escape
+ * undoes one step at a time from the list too, and closing returns to the last task.
+ */
+export const TaskDrawerChecks: Story = {
+  play: async ({ canvasElement, userEvent }) => {
+    if (!(await inTestBrowser())) return
+    await resizeViewport(1440, 900)
+    const body = within(canvasElement.ownerDocument.body)
+    const tasks = within(await body.findByRole('table', { name: 'Tasks and runs' }))
+    const link = (name: string) => tasks.getByRole('link', { name })
+    await expect(body.queryByRole('dialog')).toBeNull()
+    await expect(body.queryByRole('table', { name: 'Activity records' })).toBeNull()
+
+    await userEvent.click(link('Audit support history'))
+    const drawer = await settledDrawer(canvasElement.ownerDocument)
+    const shows = (title: string) =>
+      waitFor(() =>
+        expect(within(drawer).getByRole('heading', { name: title, level: 2 })).toBeVisible(),
+      )
+    await shows('Audit support history')
+    // calc(100vw - min(520px, 38vw)) leaves 520px of the list at this width.
+    await expect(drawer.getBoundingClientRect().width).toBeCloseTo(920, 0)
+
+    // A press on the page beside the drawer leaves it open.
+    await userEvent.click(body.getByRole('heading', { name: 'Your recent activity' }))
+    await expect(body.getByRole('dialog', { name: 'Task activity' })).toBe(drawer)
+
+    // Another task replaces the content of this drawer, and the arrows go on from it.
+    await userEvent.click(link('Summarize the open support queue'))
+    await shows('Summarize the open support queue')
+    await waitFor(() => expect(link('Summarize the open support queue')).toHaveFocus())
+    await press('{ArrowDown}')
+    await shows('Audit support history')
+    await expect(link('Audit support history')).toHaveFocus()
+    await press('{ArrowUp}')
+    await shows('Summarize the open support queue')
+    await userEvent.click(link('Audit support history'))
+    await shows('Audit support history')
+    await expect(body.getByRole('dialog', { name: 'Task activity' })).toBe(drawer)
+
+    const records = within(drawer).getByRole('table', { name: 'Activity records' })
+    const row = () =>
+      records.querySelector<HTMLElement>('[data-record-key$="/support-audit-1-listIssues"]')!
+    await waitFor(() => expect(row()).not.toBeNull())
+    await userEvent.click(within(row()).getByRole('link'))
+    const details = await within(drawer).findByRole('region', { name: 'Activity details' })
+    const program = await within(details).findByRole('region', { name: 'Accepted source' })
+    await userEvent.click(within(drawer).getByRole('button', { name: 'Full screen' }))
+    await waitFor(() => expect(drawer.getBoundingClientRect().width).toBeCloseTo(1440, 0))
+    // The same elements, with the same row selected: nothing mounted anew.
+    await expect(body.getByRole('dialog', { name: 'Task activity' })).toBe(drawer)
+    await expect(within(drawer).getByRole('table', { name: 'Activity records' })).toBe(records)
+    await expect(within(details).getByRole('region', { name: 'Accepted source' })).toBe(program)
+    await expect(row()).toHaveAttribute('aria-selected', 'true')
+
+    // From the list, one press at a time: full screen, the details, then the drawer.
+    await userEvent.click(within(drawer).getByRole('button', { name: 'Exit full screen' }))
+    await userEvent.click(within(drawer).getByRole('button', { name: 'Full screen' }))
+    await press('{Escape}')
+    await waitFor(() => expect(drawer.getBoundingClientRect().width).toBeCloseTo(920, 0))
+    await expect(details).toBeVisible()
+    link('Audit support history').focus()
+    await press('{Escape}')
+    await waitFor(() => expect(details).not.toBeInTheDocument())
+    await expect(body.getByRole('dialog', { name: 'Task activity' })).toBe(drawer)
+    await press('{ArrowUp}')
+    await shows('Summarize the open support queue')
+    await press('{Escape}')
+    // The leaving drawer keeps its task until it is gone.
+    await waitFor(() => expect(drawer).toHaveAttribute('data-ending-style'))
+    await expect(drawer).toHaveTextContent('Summarize the open support queue')
+    await waitFor(() => expect(body.queryByRole('dialog')).toBeNull())
+    await expect(link('Summarize the open support queue')).toHaveFocus()
+  },
 }
 export const VirtualizedTimelineChecks: Story = {
   args: {
