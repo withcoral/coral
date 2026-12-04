@@ -745,7 +745,7 @@ export const MovesToNewerWorkOnceItsRunEnds: Story = {
   },
   play: async (context) => {
     const { userEvent } = context
-    const { latest, rail, address, press, selects, closed, idle } = await surface(context)
+    const { latest, address, press, selects, closed, idle } = await surface(context)
 
     await userEvent.click(latest())
     await selects('call.old-op-1', 'call.old-op-1')

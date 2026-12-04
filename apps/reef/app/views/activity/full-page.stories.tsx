@@ -660,7 +660,7 @@ export const InteractiveChecks: Story = {
     await waitFor(() => expect(fake.calls.some((query) => query.get('load') === 'page')).toBe(true))
     await userEvent.click(canvas.getByText('Inspect support batch 1'))
     const runRow = canvasElement.ownerDocument.body
-      .querySelector('[data-record-link][href*=\"invoices-1\"]')!
+      .querySelector('[data-record-link][href*="invoices-1"]')!
       .closest('[role="row"]')!
     await waitFor(() => expect(runRow).toHaveAttribute('aria-selected', 'true'))
     const timeline = canvas.getByRole('table', { name: 'Activity records' })

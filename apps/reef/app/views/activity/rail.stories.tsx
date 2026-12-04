@@ -411,7 +411,7 @@ export const LoadingAndClosing: Story = {
 export const LinkClickFocus: Story = {
   play: async ({ canvasElement }) => {
     loads.open()
-    const { screen, link, shows, focus } = await surface(canvasElement)
+    const { link, shows, focus } = await surface(canvasElement)
     link('Task 1').click()
     await shows('Task 1')
     // The details take focus as they open; let that land before moving it.

@@ -535,7 +535,7 @@ export const FocusReturnAfterScroll: Story = {
       await expect(getComputedStyle(target()).boxShadow).not.toBe('none')
       await expect(address()).toBe(initialAddress)
     }
-    const details = await within(document.body).findByRole('region', { name: 'Activity details' })
+    await within(document.body).findByRole('region', { name: 'Activity details' })
     await waitFor(() =>
       expect(within(document.body).getByRole('button', { name: 'Close details' })).toHaveFocus(),
     )
