@@ -477,10 +477,10 @@ export function Activity({
     },
   })
   const drawerRef = useRef<HTMLDivElement>(null)
-  const popupRef = useRef<HTMLElement>(null)
+  const detailsRef = useRef<HTMLElement>(null)
   // Another record starts at its top, in the same panel.
   useLayoutEffect(() => {
-    if (selected && popupRef.current) popupRef.current.scrollTop = 0
+    if (selected && detailsRef.current) detailsRef.current.scrollTop = 0
   }, [selected])
   const glimpse = more !== undefined
   // A glimpse never loads more, and lists only the latest roots a live update merged in.
@@ -625,7 +625,7 @@ export function Activity({
     // record the table does not show, such as live mode's.
     if (!unsent)
       setClosing([...new Set([selected, pending, position?.name].filter((name) => name != null))])
-    void navigate(nav.backHref, {
+    void navigate(nav.closeHref(rootName), {
       preventScrollReset: true,
       state: tokens.next(),
     })
@@ -755,7 +755,9 @@ export function Activity({
   const [actions] = useState<RowActions>(() => ({
     showRoot: (name) => {
       const current = latest.current
-      if (!current.drawerOpen || (name === current.drawerName && !current.open)) return
+      // A step still loading can leave the drawer for another record, so a step back runs.
+      const there = name === current.drawerName && !current.open && current.pending === undefined
+      if (!current.drawerOpen || there) return
       setLeaving(null)
       setKeyStep(null)
       // Stepping through the list adds no history entry, as stepping through records.
@@ -911,7 +913,7 @@ export function Activity({
       )
         return
       const table = tableRef.current
-      const rail = popupRef.current
+      const rail = detailsRef.current
       const drawer = drawerRef.current
       const target = event.target
       if (!(target instanceof Element)) return
@@ -989,7 +991,7 @@ export function Activity({
   } | null>(null)
   useLayoutEffect(() => {
     const noted = refocus.current
-    const rail = popupRef.current
+    const rail = detailsRef.current
     if (!noted || noted.record === selected) return
     refocus.current = null
     const active = document.activeElement
@@ -1139,7 +1141,7 @@ export function Activity({
     // Its own step is no navigation of yours.
     if (armed.current) armed.current = { ...armed.current, issued: armed.current.issued + 1 }
     followStep.current = { step: followKey, token: state.activityRail, from: locationKey }
-    const rail = popupRef.current
+    const rail = detailsRef.current
     const active = document.activeElement
     refocus.current =
       rail && active && active !== rail && rail.contains(active)
@@ -1572,7 +1574,7 @@ export function Activity({
               timeline={timelinePane}
               details={open ? detailContents : null}
               detailsLabel={reviewingAction ? 'Review action' : 'Activity details'}
-              detailsRef={popupRef}
+              detailsRef={detailsRef}
             />
           )}
         </div>

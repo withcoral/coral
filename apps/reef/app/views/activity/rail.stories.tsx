@@ -166,7 +166,7 @@ type Story = StoryObj<typeof meta>
 type PlayUserEvent = Parameters<NonNullable<Story['play']>>[0]['userEvent']
 
 /**
- * Opens the comment disclosure in the rail if it is closed and returns its textbox.
+ * Opens the comment disclosure in the details if it is closed and returns its textbox.
  * Testing Library counts a closed disclosure's content as visible, so open it first.
  */
 async function openCommentBox(rail: HTMLElement, userEvent: PlayUserEvent) {
@@ -179,7 +179,7 @@ async function openCommentBox(rail: HTMLElement, userEvent: PlayUserEvent) {
 async function surface(canvasElement: HTMLElement) {
   const canvas = within(canvasElement.ownerDocument.body)
   const screen = within(canvasElement.ownerDocument.body)
-  // A modal rail hides the table from the accessibility tree, so find it either way.
+  // A modal drawer hides the table from the accessibility tree, so find it either way.
   const table = await canvas.findByRole('table', { name: 'Activity records', hidden: true })
   const link = (label: string) => within(table).getByRole('link', { name: label })
   const row = (label: string) => link(label).closest<HTMLElement>('[role="row"]')!
@@ -201,10 +201,10 @@ async function surface(canvasElement: HTMLElement) {
     row,
     address: () => canvas.getByLabelText('Address').textContent,
     rail: () => screen.queryByRole('region', { name: 'Activity details' }),
-    // A record heads the rail with its name; an approval review heads it with its call.
+    // A record heads the details with its name; an approval review heads them with its call.
     heading: (rail: HTMLElement, name: string) =>
       waitFor(() => expect(within(rail).getByRole('heading', { name })).toBeVisible()),
-    /** Waits until the rail shows `name`. A rail that closed and reopened is a new element. */
+    /** Waits until the details show `name`. Details that closed and reopened are a new element. */
     shows: (name: string) =>
       waitFor(() =>
         expect(
@@ -218,7 +218,7 @@ async function surface(canvasElement: HTMLElement) {
 
 /**
  * Waits until every record load has finished and the router is idle, then one more
- * frame, so a rail that a late load would reopen has rendered by the next assertion.
+ * frame, so details that a late load would reopen have rendered by the next assertion.
  */
 async function quiet(canvasElement: HTMLElement) {
   await waitFor(() => {
@@ -246,7 +246,7 @@ export const PointerAndHistory: Story = {
     await heading(opened, 'Task 1')
     await focused()
 
-    // Another record replaces the detail in the same rail; focus rests on the table,
+    // Another record replaces the detail in the same panel; focus rests on the table,
     // whose cursor row shows it.
     await userEvent.click(link('Task 2'))
     await heading(opened, 'Task 2')
@@ -263,7 +263,7 @@ export const PointerAndHistory: Story = {
     const count = loads.count
     await userEvent.click(link('Task 3'))
     await userEvent.click(within(row('Task 3')).getAllByRole('cell')[0])
-    // Empty space beside the table leaves the rail open.
+    // Empty space beside the table leaves the drawer open.
     await userEvent.click(canvas.getByRole('heading', { name: 'Your recent activity' }))
     await quiet(canvasElement)
     await expect(address()).toBe(selected)
@@ -300,7 +300,7 @@ export const PointerAndHistory: Story = {
     await userEvent.tab()
     await waitFor(() => expect(divider).toHaveFocus())
     // A Task states itself, and its live toggle, in the header above its waterfall: the
-    // table holds no row of it, and no rail shows it.
+    // table holds no row of it, and no details show it.
     const header = screen.getByRole('region', { name: 'Task' })
     await expect(within(header).getByRole('heading', { name: 'Batch', level: 2 })).toBeVisible()
     await expect(within(header).getByRole('button', { name: 'Follow this task' })).toBeVisible()
@@ -308,13 +308,13 @@ export const PointerAndHistory: Story = {
     await userEvent.click(link('Task 1'))
     await heading(reopened, 'Task 1')
 
-    // Escape in the rail closes it.
+    // Escape in the details closes them.
     close.focus()
     await userEvent.keyboard('{Escape}')
     await waitFor(() => expect(rail()).toBeNull())
     // Closing returns focus to the table, the one Tab stop of its records.
     await waitFor(() => expect(table).toHaveFocus())
-    // The rail closes at once; the address follows when the navigation commits.
+    // The details close at once; the address follows when the navigation commits.
     await waitFor(() => expect(address()).not.toContain('record='))
 
     // The close control does the same as Escape: focus does not stay on a control that is gone.
@@ -347,14 +347,14 @@ export const LoadingAndClosing: Story = {
         loads.hold()
         await userEvent.click(link('Task 2'))
         await close()
-        // The rail closes at once; it does not wait for the address.
+        // The details close at once; they do not wait for the address.
         await waitFor(() => expect(rail()).toBeNull())
         loads.open()
         await quiet(canvasElement)
         await expect(rail()).toBeNull()
         await expect(address()).not.toContain('record=')
 
-        // A record picked while the rail closes opens, and the close does not take it away.
+        // A record picked while the details close opens, and the close does not take it away.
         await open('Task 1')
         loads.hold()
         await close()
@@ -442,7 +442,7 @@ export const HistoryWhileLoading: Story = {
     await history('back')
     await userEvent.click(link('Task 2'))
     loads.open()
-    // The address and rail already show the record; wait for the navigation to land.
+    // The address and details already show the record; wait for the navigation to land.
     await quiet(canvasElement)
     await waitFor(() => expect(address()).toContain('t2'))
     await shows('Task 2')
@@ -594,7 +594,7 @@ export const UnsentComment: Story = {
     // A row click asks first; Keep editing keeps the comment, detail, address and focus.
     await userEvent.click(link('Task 1'))
     const asked = await confirm()
-    // A docked rail sets no stacking order of its own: it draws at the page's level.
+    // The question stacks above the drawer that holds the review.
     const layer = (element: Element) => {
       const z = getComputedStyle(element.closest('[role="dialog"]')!).zIndex
       return z === 'auto' ? 0 : Number(z)
@@ -606,7 +606,7 @@ export const UnsentComment: Story = {
     await expect(address()).toBe(reviewing)
     // Focus is back on the table, whose cursor row is still the record under review.
     await waitFor(() => expect(focus()).toBe('table on Reminder run'))
-    // Discard opens the record in the same rail.
+    // Discard opens the record in the same panel.
     await userEvent.click(link('Task 1'))
     await choose('Discard comment')
     await heading(review, 'Task 1')
@@ -653,7 +653,7 @@ export const Mobile: Story = {
     await userEvent.click(link('Task 2'))
     await heading(opened, 'Task 2')
 
-    // Narrow again, the rail keeps the record it switched to.
+    // Narrow again, the details keep the record it switched to.
     await resizeViewport(390, 800)
     await expect(rail()).toBe(opened)
     await heading(opened, 'Task 2')

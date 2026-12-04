@@ -1,5 +1,4 @@
 import { createContainer, style } from '@vanilla-extract/css'
-import { theme } from '@/wax/theme/theme.css'
 import { compactTime } from './time-breakdown.css'
 import { narrow } from './waterfall.css'
 
@@ -74,6 +73,8 @@ export const upperWithDetails = style({
     '(max-width: 480px)': { selectors: { '&&': { minHeight: UPPER_MIN_HEIGHT + 104 } } },
   },
 })
+/** Details with no program beside them: the panel that scrolls them pads them. */
+export const inset = style({ display: 'flex', flexDirection: 'column', flexShrink: 0 })
 const detailsPanel = style({
   display: 'flex',
   flexDirection: 'column',
@@ -84,6 +85,9 @@ const detailsPanel = style({
   selectors: {
     // It takes focus so its arrow keys work; it is not a control, so it shows no ring.
     '&:focus-visible': { outline: 'none' },
+    // The padding is the scroller's, so a pinned header or footer, which reaches back
+    // through it, stays flush with the panel's edge.
+    [`&:has(> .${inset})`]: { padding: 12 },
   },
 })
 export const lower = style([
@@ -96,14 +100,6 @@ export const lower = style([
 ])
 /** The details of a record whose history shows no waterfall. */
 export const alone = style([detailsPanel, { minHeight: 0 }])
-/** A record with no program: one panel of details, inset as the popup's padding was. */
-export const inset = style({
-  display: 'flex',
-  flexDirection: 'column',
-  flexShrink: 0,
-  padding: 12,
-  borderTop: `1px solid ${theme.stroke.secondary}`,
-})
 /** The waterfall, which fills the upper panel. */
 export const timeline = style({
   display: 'flex',

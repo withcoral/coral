@@ -680,3 +680,42 @@ it('a click on a record outside the list rests focus on the table', async () => 
   await user.keyboard('{Escape}')
   expect(record()).toBeNull()
 })
+
+const taskDrawer = () => screen.queryByRole('dialog', { name: 'Task activity' })
+
+// Catches (#3717: Escape "closes the record, then the drawer"): a linked Run that no
+// Task holds losing its drawer with its details, since only the selection named it.
+it('Escape on a linked Run closes its details, then its drawer', async () => {
+  const { user, record } = await renderActivity(`${list}?tree=1&record=${elsewhere.name}`)
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(rail()).toBeNull())
+  expect(record()).toBeNull()
+  expect(taskDrawer()).not.toBeNull()
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(taskDrawer()).toBeNull())
+})
+
+// Catches (#3717: "arrowing to another task updates it in place, and focus stays on the
+// list row"): a step back before the step lands leaving the drawer on the other Task.
+it('↓ then ↑ in the list before the step lands keeps the drawer on the focused Task', async () => {
+  let landStep!: () => void
+  const stepLoad = new Promise<void>((resolve) => (landStep = resolve))
+  const { user, record } = await renderActivity(
+    `${list}?tree=1&expand=${invoices.name}&record=${invoices.name}`,
+    {
+      loader: async ({ request }) => {
+        if (new URL(request.url).searchParams.get('record') === reminders.name) await stepLoad
+        return null
+      },
+    },
+  )
+  const tasks = within(screen.getByRole('table', { name: 'Tasks and runs' }))
+  const first = tasks.getByRole('link', { name: /Find invoices/ })
+  act(() => first.focus())
+  await user.keyboard('{ArrowDown}')
+  await user.keyboard('{ArrowUp}')
+  expect(first).toHaveFocus()
+  await act(async () => landStep())
+  await act(async () => {})
+  expect(record()).toBe(invoices.name)
+})

@@ -201,21 +201,17 @@ export function activityNavigation(
     }
     return `${path}?${next}`
   }
+  /** Address changes that keep the waterfall of the top-level record `root` open. */
+  const keepOpen = (root?: string | null) =>
+    root && !page.expanded.includes(root) && page.expanded.length < MAX_EXPANDED_RECORDS
+      ? { tree: '1', expand: [...page.expanded, root] }
+      : undefined
   /**
    * Selects `name`. With `root`, the top-level record it sits under, the address also names
    * that root, so its waterfall stays open after the selection closes.
    */
   const recordHref = (name: string, root?: string | null) =>
-    href({
-      ...clearSelection,
-      record: name,
-      ...(root &&
-        !page.expanded.includes(root) &&
-        page.expanded.length < MAX_EXPANDED_RECORDS && {
-          tree: '1',
-          expand: [...page.expanded, root],
-        }),
-    })
+    href({ ...clearSelection, record: name, ...keepOpen(root) })
   /**
    * Opens the waterfall of the top-level record `name` alone. With `select`, `name` is
    * also selected; otherwise nothing is.
@@ -225,6 +221,11 @@ export function activityNavigation(
   /** The list with no waterfall open, where closing the drawer goes back to. */
   const listHref = href({ ...clearSelection, tree: '1', expand: [] })
   const backHref = href(clearSelection)
+  /**
+   * Closes the selection and keeps the waterfall of `root` open, which a link can name by
+   * its selection alone.
+   */
+  const closeHref = (root: string | null) => href({ ...clearSelection, ...keepOpen(root) })
   /** What live mode follows, or null while it is off. */
   const liveScope = liveScopeOf(query.get('live'))
   const owned = query.getAll('liveExpanded')
@@ -309,6 +310,7 @@ export function activityNavigation(
     listHref,
     revealHref,
     backHref,
+    closeHref,
     liveScope,
     liveHref,
     liveRoom,

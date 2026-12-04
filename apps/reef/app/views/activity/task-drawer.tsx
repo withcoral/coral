@@ -1,6 +1,7 @@
 import classNames from 'classnames'
 import {
   memo,
+  useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
@@ -129,6 +130,22 @@ function DrawerContent({
   const upper = useRef<HTMLDivElement>(null)
   const lower = useRef<HTMLElement | null>(null)
   const lowerRef = useComposedRefs(lower, detailsRef)
+  // A short window holds the panels at their least heights, off the share asked of them,
+  // so the divider reports the share they have.
+  const [shown, setShown] = useState(UPPER_SHARE)
+  const split = Boolean(timeline && details)
+  useLayoutEffect(() => {
+    const [above, below] = [upper.current, lower.current]
+    if (!split || !above || !below) return
+    const observer = new ResizeObserver(() => {
+      const height = above.getBoundingClientRect().height
+      const total = height + below.getBoundingClientRect().height
+      if (total) setShown(height / total)
+    })
+    observer.observe(above)
+    observer.observe(below)
+    return () => observer.disconnect()
+  }, [split])
   const resize = (delta: number) => {
     if (!upper.current || !lower.current) return
     const above = upper.current.getBoundingClientRect().height
@@ -178,7 +195,7 @@ function DrawerContent({
           </div>
         )}
         {timeline && details && (
-          <Divider label="Resize timeline and details" percent={share * 100} onResize={resize} />
+          <Divider label="Resize timeline and details" percent={shown * 100} onResize={resize} />
         )}
         {details && (
           <section

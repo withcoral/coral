@@ -1761,11 +1761,6 @@ export const PendingApproval: Story = {
     scroller.scrollTop = scroller.scrollHeight
     await waitFor(() => expect(fadeBelow(scroller)).toBe(0))
     await expect(within(dialog).getByRole('region', { name: 'Accepted source' })).toBeVisible()
-    // The drawer's header holds the one control that closes the details.
-    await expect(within(selected).queryByRole('button', { name: 'Close details' })).toBeNull()
-    await expect(
-      within(canvasElement.ownerDocument.body).getAllByRole('button', { name: 'Close details' }),
-    ).toHaveLength(1)
   },
 }
 /** An approval for a call a shared tool's body made names that tool and its revision. */

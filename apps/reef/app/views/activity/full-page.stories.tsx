@@ -527,6 +527,21 @@ export const TaskDrawerChecks: Story = {
     await expect(within(details).getByRole('region', { name: 'Accepted source' })).toBe(program)
     await expect(row()).toHaveAttribute('aria-selected', 'true')
 
+    // A short window holds both panels at their least heights, and the divider between
+    // them reports the share they have, not the one the drawer opened with.
+    await resizeViewport(1440, 600)
+    const divider = within(drawer).getByRole('separator', { name: 'Resize timeline and details' })
+    const height = (element: Element) => element.getBoundingClientRect().height
+    await waitFor(() => {
+      const [above, below] = [height(divider.previousElementSibling!), height(details)]
+      expect(above / (above + below)).toBeGreaterThan(0.6)
+      expect(divider).toHaveAttribute(
+        'aria-valuenow',
+        `${Math.round((above * 100) / (above + below))}`,
+      )
+    })
+    await resizeViewport(1440, 900)
+
     // From the list, one press at a time: full screen, the details, then the drawer.
     await userEvent.click(within(drawer).getByRole('button', { name: 'Exit full screen' }))
     await userEvent.click(within(drawer).getByRole('button', { name: 'Full screen' }))
@@ -698,7 +713,7 @@ export const OneLineTableChecks: Story = {
     await userEvent.click(group.getByRole('button', { name: 'Expand record' }))
     await waitFor(() => expect(child()).toBeInTheDocument())
     await userEvent.click(run)
-    // The rail animates in, so check it until it shows, not once.
+    // The drawer animates in, so check it until it shows, not once.
     await waitFor(() =>
       expect(within(canvasElement.ownerDocument.body).getByRole('dialog')).toBeVisible(),
     )

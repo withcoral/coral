@@ -923,7 +923,7 @@ export const SelectedRecordArrives: Story = {
     await resizeViewport(1440, 900)
     const table = await records(canvasElement)
     // The first calls show at once, and stay in place while later windows load under them.
-    // Measured in the table, which the rail that opens beside it can move on the page.
+    // Measured in the table, which the drawer moves on the page as it slides in.
     const first = () =>
       longRow(table, 0)!.getBoundingClientRect().top - table.getBoundingClientRect().top
     await within(document.body).findByRole('dialog')

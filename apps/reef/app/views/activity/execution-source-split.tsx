@@ -21,7 +21,8 @@ const MIN_PANE_SIZE = 120
 
 /**
  * A drawer's balanced split: the selected record's own detail, independently
- * scrollable, above or beside the Run's persistent, read-only accepted source. Mount this once per Run (key it by `context.run.name`); its split
+ * scrollable, above or beside the Run's persistent, read-only accepted source.
+ * Mount this once per Run (key it by `context.run.name`); its split
  * ratio and the source's DOM and scroll position stay put while the caller swaps
  * `children` for each record the reader selects inside that same Run, because
  * none of that state lives on the record, only on the Run.
@@ -67,7 +68,7 @@ export function ExecutionSourceSplit({
    */
   position?: number
   compareRecords?: (from: string, to: string) => number
-  /** The drawer's close control. The selected record's own sticky header holds it. */
+  /** Controls that the selected record's own sticky header holds, beside its name. */
   close?: React.ReactNode
   /**
    * How the two panes fill a panel that gives them its whole inside, edge to edge.

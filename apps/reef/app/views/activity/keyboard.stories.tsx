@@ -62,7 +62,7 @@ function pageFor(url: URL): ActivityPage {
       ].map((row, position) => ({ ...row, position }))
   const selectedRow =
     [collect, ...children, identityCall].find((row) => row.name === record) ?? null
-  // The list alone, as the single-pane flow goes back to it, expands nothing.
+  // The list alone, as closing the drawer goes back to it, expands nothing.
   const listed = url.searchParams.get('tree') === '1' && !url.searchParams.has('expand')
   return activityPage({
     rows: url.searchParams.has('standalone') ? [collect, solo] : [collect],
@@ -309,7 +309,7 @@ export const FocusOrder: Story = {
     await press('{Shift>}{Tab}{/Shift}')
     await expect(table).toHaveFocus()
 
-    // ↓ on the rail itself steps the record in the same rail, and focus stays.
+    // ↓ on the details themselves steps the record in the same panel, and focus stays.
     await userEvent.click(within(opened).getByRole('heading', { name: 'Task 2', level: 2 }))
     await waitFor(() => expect(opened).toHaveFocus())
     await press('{ArrowDown}')
@@ -317,7 +317,7 @@ export const FocusOrder: Story = {
     await expect(rail()).toBe(opened)
     await expect(opened).toHaveFocus()
     await expect(address()).toContain('t3')
-    // Escape closes the rail and returns focus to the table, on the record it showed.
+    // Escape closes the details and returns focus to the table, on the record it showed.
     await press('{Escape}')
     await waitFor(() => expect(rail()).toBeNull())
     await waitFor(() => expect(table).toHaveFocus())
@@ -329,8 +329,8 @@ export const FocusOrder: Story = {
 }
 
 /**
- * A Task picked in the list shows in the Task header above its waterfall without opening a rail.
- * A child picked after it opens the rail, and picking the Task again closes the rail.
+ * A Task picked in the list shows in the Task header above its waterfall without opening details.
+ * A child picked after it opens its details, and picking the Task again closes them.
  */
 export const TaskFromListOrTimeline: Story = {
   play: async ({ canvasElement }) => {
@@ -342,7 +342,7 @@ export const TaskFromListOrTimeline: Story = {
     const record = () => new URLSearchParams(address()).get('record')
     await expect(rail()).toBeNull()
 
-    // A click on the Task in the list selects it in its header, not a rail.
+    // A click on the Task in the list selects it in its header, not in details below.
     await click(listed.closest('[role="row"]')!.querySelector('[role="cell"]')!)
     await waitFor(() => expect(record()).toBe(collect.name))
     await expect(rail()).toBeNull()
@@ -351,7 +351,7 @@ export const TaskFromListOrTimeline: Story = {
       within(taskHeader).getByRole('heading', { name: 'Collect invoices' }),
     ).toBeVisible()
 
-    // A child picked in the waterfall opens the rail, and the Task stays expanded.
+    // A child picked in the waterfall opens its details, and the Task stays expanded.
     await click(row('Task 2'))
     const fromChild = await within(document.body).findByRole('region', { name: 'Activity details' })
     await heading(fromChild, 'Task 2')
@@ -359,7 +359,7 @@ export const TaskFromListOrTimeline: Story = {
     await expect(address()).toContain(`expand=${encodeURIComponent(collect.name)}`)
 
     // Enter on the Task in the list closes the child details and keeps focus on the list (#3717).
-    // Let the rail's initial focus land before moving it to the list.
+    // Let the details' initial focus land before moving it to the list.
     await waitFor(() =>
       expect(within(document.body).getByRole('button', { name: 'Close details' })).toHaveFocus(),
     )
@@ -385,8 +385,8 @@ export const TaskFromListOrTimeline: Story = {
 }
 
 /**
- * Enter in the list on a Task closes an open child rail and keeps focus on the list;
- * Enter on a standalone Run opens its waterfall without opening a rail.
+ * Enter in the list on a Task closes open child details and keeps focus on the list;
+ * Enter on a standalone Run opens its waterfall without opening details.
  */
 export const ListEnterThenClick: Story = {
   parameters: { initialEntry: '/workspaces/finance/activity?standalone=1' },
@@ -398,11 +398,11 @@ export const ListEnterThenClick: Story = {
     const listed = (name: string) => within(roots).getByRole('link', { name })
     const record = () => new URLSearchParams(address()).get('record')
 
-    // The rail shows a child; Enter on its Task in the list closes the rail and selects the Task.
+    // The details show a child; Enter on its Task in the list closes them and selects the Task.
     await click(row('Task 2'))
     const open = await within(document.body).findByRole('region', { name: 'Activity details' })
     await heading(open, 'Task 2')
-    // The heading can paint before the rail takes its initial focus.
+    // The heading can paint before the details take their initial focus.
     await waitFor(() =>
       expect(within(document.body).getByRole('button', { name: 'Close details' })).toHaveFocus(),
     )
@@ -640,7 +640,7 @@ export const KeysDuringLoads: Story = {
         await landed(started + 1)
         await expect(rail()).toBeNull()
         await expect(address()).not.toContain('record=')
-        // Focus and the cursor return to the record the rail last showed.
+        // Focus and the cursor return to the record the details last showed.
         await waitFor(() => expect(table.contains(document.activeElement)).toBe(true))
         await expect(cursor()).toBe('Task 1')
         // Back reopens the record; the cancelled step is gone, so ↓ starts from it.
@@ -749,14 +749,14 @@ export const SingleFocusIndicator: Story = {
     await waitFor(() =>
       expect(within(document.body).getByRole('button', { name: 'Close details' })).toHaveFocus(),
     )
-    // A click on another record's link, beside the open rail.
+    // A click on another record's link, beside the open drawer.
     await click(link('Task 2'))
     await heading(opened, 'Task 2')
     await indicatesOnly('Task 2')
-    // Enter with the rail open changes nothing.
+    // Enter with the details open changes nothing.
     await press('{Enter}')
     await indicatesOnly('Task 2')
-    // Escape closes the rail; the cursor row keeps the record.
+    // Escape closes the details; the cursor row keeps the record.
     await press('{Escape}')
     await waitFor(() => expect(rail()).toBeNull())
     await indicatesOnly('Task 2')

@@ -538,7 +538,7 @@ async function surface({ canvasElement, userEvent }: Play) {
       }),
     /**
      * Waits until the header above the waterfall states the Task `heading`, which the address
-     * selects. A Task opens no rail, and the table holds no row of it to select.
+     * selects. A Task opens no details, and the table holds no row of it to select.
      */
     selectsTask: (heading: string) =>
       waitFor(() => {
@@ -554,7 +554,7 @@ async function surface({ canvasElement, userEvent }: Play) {
       await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
     },
     /**
-     * Waits until the rail heads with `heading` and the table selects `row`, and only it,
+     * Waits until the details head with `heading` and the table selects `row`, and only it,
      * which live mode does once the record before showed long enough.
      */
     selects: (heading: string, row: string) =>
@@ -563,14 +563,14 @@ async function surface({ canvasElement, userEvent }: Play) {
         const selected = [...table().querySelectorAll('[role="row"][aria-selected="true"]')]
         expect(selected.map((item) => item.querySelector('a[href]')?.textContent)).toEqual([row])
       }, stays),
-    /** The rail reviews the approval of the call `call`, and the table selects it. */
+    /** The details review the approval of the call `call`, and the table selects it. */
     reviews: (call: string) =>
       waitFor(() => {
         expect(within(rail()).getByRole('region', { name: `Review ${call}` })).toBeVisible()
         const selected = [...table().querySelectorAll('[role="row"][aria-selected="true"]')]
         expect(selected.map((item) => item.querySelector('a[href]')?.textContent)).toEqual([call])
       }, stays),
-    /** The rail is closed and nothing is selected. */
+    /** The details are closed and nothing is selected. */
     closed: () =>
       waitFor(() => {
         expect(screen.queryByRole('region', { name: /^Activity details$/ })).toBeNull()
@@ -588,7 +588,7 @@ export const OpensActivityThenStaysOnIt: Story = {
       await surface(context)
     const before = address().toString()
 
-    // With no record yet, live mode waits, and the rail stays closed.
+    // With no record yet, live mode waits, and nothing opens.
     await userEvent.click(latest())
     await waitFor(() => expect(latest()).toHaveAttribute('aria-pressed', 'true'))
     // Pressed, it keeps its label; its description says pressing it again stops.
@@ -600,7 +600,7 @@ export const OpensActivityThenStaysOnIt: Story = {
     await idle()
     await closed()
 
-    // A new Task without a Run opens in the rail. Focus stays on the control you used.
+    // A new Task without a Run opens in the drawer. Focus stays on the control you used.
     await press('Add task')
     await selectsTask('Task t1')
     await expect(canvas.getByRole('button', { name: 'Add task' })).toHaveFocus()
@@ -669,8 +669,8 @@ export const KeepsWhatYouExpanded: Story = {
     await expect(address().getAll('expand')).toEqual([task, runRow('s2', '').name])
 
     // The list opens another top-level record's waterfall. As before, your own pick turns
-    // live mode off, and the waterfall shows that record alone. Beside a docked rail the
-    // list shows only on a very wide screen.
+    // live mode off, and the waterfall shows that record alone. Beside the drawer the
+    // list has the most room on a very wide screen.
     await resizeViewport(2000, 900)
     await userEvent.click(await canvas.findByRole('link', { name: 'Task kept' }))
     await waitFor(() => expect(address().has('live')).toBe(false))
@@ -776,7 +776,7 @@ export const MovesToNewerWorkOnceItsRunEnds: Story = {
     await selects('Run s3', 'run s3')
     await expect(address().get('record')).toBe(runRow('s3', '').name)
 
-    // Closing the rail turns live mode off. Later activity never opens it again.
+    // Closing the details turns live mode off. Later activity never opens them again.
     await userEvent.click(within(document.body).getByRole('button', { name: 'Close details' }))
     await closed()
     await expect(address().has('live')).toBe(false)
@@ -1031,8 +1031,8 @@ export const OneScopeAtATime: Story = {
     await expect(railToggle('Follow latest activity')).toHaveAttribute('aria-pressed', 'true')
     await expect(within(rail()).queryByRole('button', { name: 'Follow latest record' })).toBeNull()
 
-    // Closing the rail turns live mode off. New activity then opens nothing, and the
-    // rail does not open again.
+    // Closing the details turns live mode off. New activity then opens nothing, and the
+    // details do not open again.
     await userEvent.click(within(document.body).getByRole('button', { name: 'Close details' }))
     await closed()
     await expect(address().has('live')).toBe(false)
@@ -1466,7 +1466,7 @@ export const ResumesWhenTheOpenViewerGoesAway = resumesWhenTheViewerGoesAway(
   'a',
   (address) => address.set('record', runRow('r2', '').name),
 )
-// The source stays for its Run, so the rail closes: its viewer unmounts with the rail.
+// The source stays for its Run, so the details close: its viewer unmounts with them.
 export const ResumesWhenTheOpenSourceGoesAway = resumesWhenTheViewerGoesAway(
   'Accepted source',
   null,

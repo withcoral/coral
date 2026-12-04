@@ -264,7 +264,7 @@ async function surface({ canvasElement, userEvent }: Play) {
       elsewhere: recorder.started.length - inRegion.length,
     }
   }
-  /** Waits until the rail shows `heading`, then returns the slide that got it there. */
+  /** Waits until the details show `heading`, then returns the slide that got it there. */
   const shows = async (heading: string) => {
     await waitFor(() =>
       expect(within(selected()).getByRole('heading', { name: heading, level: 2 })).toBeVisible(),
@@ -317,7 +317,7 @@ export const SlidesInRunOrder: Story = {
       await button('History back')
       await expect(await shows('mail.send')).toEqual(up('mail.check', 'mail.send'))
 
-      // ↓ and ↑ on the rail step by Run order, and focus stays on the rail.
+      // ↓ and ↑ on the details step by Run order, and focus stays on them.
       rail().focus()
       await press('{ArrowDown}')
       await expect(await shows('mail.check')).toEqual(down('mail.send', 'mail.check'))
