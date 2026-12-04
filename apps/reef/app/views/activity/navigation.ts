@@ -227,18 +227,6 @@ export function activityNavigation(
    * its selection alone.
    */
   const closeHref = (root: string | null) => href({ ...clearSelection, ...keepOpen(root) })
-  /** Opens the waterfall of the Task `task` at its Run `run`, which the rail shows. */
-  const runHref = (task: string, run: string) =>
-    href({
-      ...clearSelection,
-      ...windowAt(task, 0),
-      [`offset.${task}`]: null,
-      [`preceding.${task}`]: null,
-      [`anchor.${task}`]: run,
-      tree: '1',
-      expand: [task],
-      record: run,
-    })
   /**
    * The list filtered by the typed text. It keeps the selection, and names `open`, the
    * top-level record whose waterfall shows: the page would otherwise open the first
@@ -340,7 +328,6 @@ export function activityNavigation(
     listHref,
     revealHref,
     closeHref,
-    runHref,
     filterHref,
     liveScope,
     liveHref,

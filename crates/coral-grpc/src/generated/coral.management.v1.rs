@@ -5793,12 +5793,8 @@ pub struct ActivityTask {
     /// read's query. Zero without a query.
     #[prost(uint32, tag = "13")]
     pub matching_run_count: u32,
-    /// workspaces/{workspace}/runs/{run} of the earliest such submission. Empty if
-    /// there is none.
+    /// The intent of the earliest such submission. Empty if there is none.
     #[prost(string, tag = "14")]
-    pub matching_run: ::prost::alloc::string::String,
-    /// The intent of that submission.
-    #[prost(string, tag = "15")]
     pub matching_run_intent: ::prost::alloc::string::String,
 }
 /// A set of already-loaded records to refresh.

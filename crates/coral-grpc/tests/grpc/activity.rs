@@ -651,17 +651,9 @@ async fn a_root_query_is_bounded_and_each_task_says_what_matched_it() {
             .map(tonic::Response::into_inner)
     };
     for (query, matched) in [
-        ("", (None, 0, String::new(), "")),
-        ("private", (Some(true), 0, String::new(), "")),
-        (
-            "LEDGER",
-            (
-                Some(false),
-                1,
-                format!("workspaces/{}/runs/{run}", f.workspace.id()),
-                "Reconcile the ledger",
-            ),
-        ),
+        ("", (None, 0, "")),
+        ("private", (Some(true), 0, "")),
+        ("LEDGER", (Some(false), 1, "Reconcile the ledger")),
     ] {
         let page = read(query).await.unwrap();
         let [root] = page.roots.as_slice() else {
@@ -674,7 +666,6 @@ async fn a_root_query_is_bounded_and_each_task_says_what_matched_it() {
             (
                 task.intent_matches,
                 task.matching_run_count,
-                task.matching_run.clone(),
                 task.matching_run_intent.as_str(),
             ),
             matched,

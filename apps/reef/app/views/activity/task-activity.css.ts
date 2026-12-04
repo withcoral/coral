@@ -17,11 +17,6 @@ export const toolbar = style({
   gap: 12,
   selectors: { '&:empty': { display: 'none' } },
 })
-/**
- * A matching Run's line starts where the record column does. A list too narrow for the
- * line takes that room back from the time column, which the line leaves empty.
- */
-export const matchingRun = style({ paddingInlineStart: 'clamp(0px, 100% - 200px, 84px)' })
 /** The list's heading, with the page's live toggle right after it. */
 export const listHeading = style({
   display: 'flex',

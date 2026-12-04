@@ -141,11 +141,8 @@ message ActivityTask {
   // How many of the Task's Run submissions have an intent that contains the
   // read's query. Zero without a query.
   uint32 matching_run_count = 13;
-  // workspaces/{workspace}/runs/{run} of the earliest such submission. Empty if
-  // there is none.
-  string matching_run = 14;
-  // The intent of that submission.
-  string matching_run_intent = 15;
+  // The intent of the earliest such submission. Empty if there is none.
+  string matching_run_intent = 14;
 }
 
 // A set of already-loaded records to refresh.

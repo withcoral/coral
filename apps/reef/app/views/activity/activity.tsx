@@ -21,7 +21,6 @@ import {
   type ActivityRow,
   type LiveScope,
   type ActivityPage,
-  type TaskRow,
 } from './types'
 import {
   liveRun,
@@ -112,8 +111,6 @@ interface RootScope {
   covered: boolean
   /** While the list is filtered, it shows times and names alone. */
   filtered: boolean
-  /** Where the line of a Task's matching Run leads. */
-  runHref: (task: string, run: string) => string
 }
 /** Navigation that reads the reader's latest position when it runs, not when rows rendered. */
 interface RowActions {
@@ -215,67 +212,34 @@ function RootMeasures({ row }: { row: ActivityRow }) {
     </>
   )
 }
-/** Under a Task the filter lists only for its Runs, the earliest Run that matches. */
-function MatchingRunRow({
-  task,
-  run,
-  scope,
-}: {
-  task: string
-  run: NonNullable<TaskRow['matchingRun']>
-  scope: RootScope
-}) {
-  const to = scope.runHref(task, run.name)
-  return (
-    <Table.Row to={to} preventScrollReset>
-      <Table.Cell fullWidth title={run.intent}>
-        <div className={styles.matchingRun}>
-          <Table.Record
-            depth={1}
-            icon={{ name: 'Play', label: 'exec' }}
-            metadata={run.count > 1 && `and ${run.count - 1} more`}
-            wrapMetadata
-          >
-            <Table.RowLink to={to}>{run.intent}</Table.RowLink>
-          </Table.Record>
-        </div>
-      </Table.Cell>
-    </Table.Row>
-  )
-}
 /** One top-level record of the list: a Task or a standalone Run. The whole row opens it. */
 const RootRow = memo(function RootRow({ row, scope }: { row: ActivityRow; scope: RootScope }) {
   const providers = useContext(ProviderMarksContext)
   const to = scope.href(row)
   return (
-    <>
-      <Table.Row
-        recordKey={row.name}
-        selected={row.name === scope.open}
-        status={rowStatus(row)}
-        tooltip={<RecordTooltip row={row} />}
-        tooltipAnchor={rootTooltipAnchor(row, scope.covered, scope.filtered)}
-        // Under the drawer, the summary lies over the rows you pick next.
-        tooltipHoverable={!scope.covered}
-        to={to}
-        preventScrollReset={!scope.glimpse}
-      >
-        <Table.Cell mono>
-          <UtcTime value={row.startedAt} showTitle={false} />
-        </Table.Cell>
-        <Table.Cell>
-          <Table.Record icon={recordIcon(row, providers)}>
-            <Table.RowLink to={to}>
-              <RecordLabel row={row} showTitle={false} />
-            </Table.RowLink>
-          </Table.Record>
-        </Table.Cell>
-        {!scope.filtered && <RootMeasures row={row} />}
-      </Table.Row>
-      {row.kind === 'task' && row.intentMatches === false && row.matchingRun && (
-        <MatchingRunRow task={row.name} run={row.matchingRun} scope={scope} />
-      )}
-    </>
+    <Table.Row
+      recordKey={row.name}
+      selected={row.name === scope.open}
+      status={rowStatus(row)}
+      tooltip={<RecordTooltip row={row} />}
+      tooltipAnchor={rootTooltipAnchor(row, scope.covered, scope.filtered)}
+      // Under the drawer, the summary lies over the rows you pick next.
+      tooltipHoverable={!scope.covered}
+      to={to}
+      preventScrollReset={!scope.glimpse}
+    >
+      <Table.Cell mono>
+        <UtcTime value={row.startedAt} showTitle={false} />
+      </Table.Cell>
+      <Table.Cell>
+        <Table.Record icon={recordIcon(row, providers)}>
+          <Table.RowLink to={to}>
+            <RecordLabel row={row} showTitle={false} />
+          </Table.RowLink>
+        </Table.Record>
+      </Table.Cell>
+      {!scope.filtered && <RootMeasures row={row} />}
+    </Table.Row>
   )
 })
 /** Fallback when the selected record has no visible stop, such as a lifecycle Event. */
@@ -298,7 +262,6 @@ function selectionHref(listPath: string, search: string, name: string) {
 }
 /** Stands for a root's name in an address built once for every root. It needs no encoding. */
 const ROOT_PLACEHOLDER = 'activity-root-placeholder'
-const RUN_PLACEHOLDER = 'activity-run-placeholder'
 /** Data that marks a live toggle, so focus can return to it when the record changes. */
 const liveToggleAttribute = 'data-activity-live'
 /** Each live scope's toggle: its name, and its tooltip while off, on, or blocked. */
@@ -1317,16 +1280,10 @@ export function Activity({
   // A Task's row also selects the Task, so its header shows above its waterfall.
   const taskTemplate = nav.rootHref(ROOT_PLACEHOLDER, true)
   const filtered = !glimpse && Boolean(page.query)
-  // A run's line leads to an address built once for every Task, as a root's does.
-  const runTemplate = nav.runHref(ROOT_PLACEHOLDER, RUN_PLACEHOLDER)
   const scope = useMemo<RootScope>(
     () => ({
       open: rootName,
       filtered,
-      runHref: (task, run) =>
-        runTemplate
-          .replaceAll(ROOT_PLACEHOLDER, encodeURIComponent(task))
-          .replaceAll(RUN_PLACEHOLDER, encodeURIComponent(run)),
       href: glimpse
         ? revealHref
         : (row) =>
@@ -1337,7 +1294,7 @@ export function Activity({
       glimpse,
       covered: drawerOpen,
     }),
-    [rootName, rootTemplate, taskTemplate, runTemplate, filtered, glimpse, drawerOpen],
+    [rootName, rootTemplate, taskTemplate, filtered, glimpse, drawerOpen],
   )
   const listed = useMemo(() => listedRows(page, roots), [page, roots])
   // Top-level records sit under the UTC day they started.

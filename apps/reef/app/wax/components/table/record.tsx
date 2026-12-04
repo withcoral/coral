@@ -1,4 +1,3 @@
-import classNames from 'classnames'
 import type { ReactNode } from 'react'
 import * as Button from '@/wax/components/button'
 import { Icon, type IconName } from '@/wax/components/icon'
@@ -14,7 +13,6 @@ export function Record({
   children,
   marker,
   metadata,
-  wrapMetadata = false,
   icon,
   tabbable = true,
 }: {
@@ -26,8 +24,6 @@ export function Record({
   marker?: string
   /** Short, secondary attribution kept inline with the truncated record label. */
   metadata?: ReactNode
-  /** Moves the metadata under the label when the record is too narrow to hold both. */
-  wrapMetadata?: boolean
   /** Accessible record kind without a repeated text label. */
   icon?: { name: IconName; label: string }
   /**
@@ -58,7 +54,7 @@ export function Record({
           <Icon name={icon.name} size="14" />
         </Pill>
       )}
-      <div className={classNames(styles.content, wrapMetadata && styles.wrapping)}>
+      <div className={styles.content}>
         <div className={styles.label}>{children}</div>
         {marker && <span className={styles.marker}>{marker}</span>}
         {metadata && <div className={styles.metadata}>{metadata}</div>}
