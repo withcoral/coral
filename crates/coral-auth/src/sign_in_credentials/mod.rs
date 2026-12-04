@@ -82,6 +82,41 @@ pub enum SignInCredentialError {
     Hashing,
 }
 
+impl SignInCredentialError {
+    /// The database error behind this one, if any.
+    #[must_use]
+    pub const fn database_error(&self) -> Option<&coral_db::Error> {
+        match self {
+            Self::Database(error) => Some(error),
+            Self::Organization(error) => error.database_error(),
+            Self::CorruptData | Self::Hashing => None,
+        }
+    }
+
+    /// The database error behind this one, by value, or this error back when
+    /// it holds none. [`Self::database_error`] says which it is.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error itself when no database error is behind it.
+    pub fn into_database_error(self) -> Result<coral_db::Error, Self> {
+        match self {
+            Self::Database(error) => Ok(error),
+            Self::Organization(error) => error.into_database_error().map_err(Self::Organization),
+            Self::CorruptData | Self::Hashing => Err(self),
+        }
+    }
+
+    /// The Workspace refusal this error wraps, if any.
+    #[must_use]
+    pub const fn workspace_refusal(&self) -> Option<coral_workspace::AuthorityRefusal> {
+        match self {
+            Self::Organization(error) => error.refusal(),
+            Self::Database(_) | Self::CorruptData | Self::Hashing => None,
+        }
+    }
+}
+
 /// A password that breaks the rules for a password.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum PasswordRefusal {
@@ -397,6 +432,13 @@ pub async fn delete_in_transaction(
     user: &UserId,
 ) -> Result<bool, SignInCredentialError> {
     Ok(repository::delete(tx, user).await?)
+}
+
+pub(crate) async fn exists(
+    executor: impl coral_db::QueryExecutor,
+    user: &UserId,
+) -> Result<bool, coral_db::Error> {
+    repository::exists(executor, user).await
 }
 
 /// Deletes the Sign-in Credential of the User whose Organization Membership

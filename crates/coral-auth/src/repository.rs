@@ -147,25 +147,35 @@ pub(super) async fn insert_user_columns(
     Ok(())
 }
 
-/// Records `issuer` and `subject` on an unjoined `users` row when an OIDC
-/// identity is bound to it.
-pub(super) async fn bind_oidc_subject(
+/// OIDC `(issuer, subject)` columns written when binding an unjoined `users` row.
+pub(super) struct OidcSubjectColumns<'a> {
+    pub(super) issuer: &'a str,
+    pub(super) subject: &'a str,
+}
+
+/// Records `oidc_subject` and `display_name` on an unjoined `users` row when
+/// an upstream identity is bound to it.
+pub(super) async fn bind_unjoined_user_columns(
     transaction: &mut Transaction<'_>,
     user_id: &UserId,
-    issuer: &str,
-    subject: &str,
+    oidc_subject: Option<OidcSubjectColumns<'_>>,
     display_name: Option<&str>,
 ) -> Result<(), Error> {
+    if oidc_subject.is_none() && display_name.is_none() {
+        return Ok(());
+    }
     let mut update = Query::update();
     update
         .table(Users::Table)
-        .values([
-            (Users::Issuer, Expr::val(Some(issuer.to_string()))),
-            (Users::Subject, Expr::val(Some(subject.to_string()))),
-        ])
         .and_where(Expr::col(Users::UserId).eq(user_id.as_str()))
         .and_where(Expr::col(Users::Issuer).is_null())
         .and_where(Expr::col(Users::Subject).is_null());
+    if let Some(OidcSubjectColumns { issuer, subject }) = oidc_subject {
+        update.values([
+            (Users::Issuer, Expr::val(Some(issuer.to_string()))),
+            (Users::Subject, Expr::val(Some(subject.to_string()))),
+        ]);
+    }
     if let Some(name) = display_name {
         update.value(Users::DisplayName, Expr::val(Some(name.to_string())));
     }
