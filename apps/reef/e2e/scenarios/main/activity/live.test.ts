@@ -444,15 +444,27 @@ test('Activity automatically streams new rows and reads a long Task in full with
         await expect.poll(counted, { timeout: 10_000 }).toBe(loadedRecords + 2)
         expect(new URL(page.url()).searchParams.get('record')).toBe(selected)
         await shownPayload(page, '299').waitFor()
+        // The details take height from the table, which scrolls only as far as keeps the
+        // picked mark's row in view, clear of its scroll bar.
+        expect(
+          await link.evaluate((mark) => {
+            const port = mark.closest('[role=table]')!
+            const bottom = port.getBoundingClientRect().top + port.clientHeight
+            return mark.closest('[role=row]')!.getBoundingClientRect().bottom - bottom
+          }),
+        ).toBeLessThan(2)
+        const beside = await relativePosition()
+        expect(beside).toBeLessThan(top + 2)
         await page.getByRole('button', { name: 'Close details', exact: true }).click()
         await page.waitForURL((url) => !url.searchParams.has('record'))
         // Back must reopen the detail, not find the one still exiting.
         await page
           .getByRole('region', { name: 'Activity details', exact: true })
           .waitFor({ state: 'detached' })
-        // The mark is back where it was, within the 2 px the list's reading checks allow.
+        // Closing the details does not move the mark, within the 2 px the list's reading
+        // checks allow.
         await expect
-          .poll(async () => Math.abs((await relativePosition()) - top), { timeout: 10_000 })
+          .poll(async () => Math.abs((await relativePosition()) - beside), { timeout: 10_000 })
           .toBeLessThan(2)
         await page.goBack()
         await page.waitForURL((url) => url.searchParams.get('record') === selected)
