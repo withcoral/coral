@@ -185,6 +185,15 @@ export const ShortTask: Story = {
     await expect(
       chart.getBoundingClientRect().top - name.getBoundingClientRect().bottom,
     ).toBeCloseTo(16, 0)
+    // Both lists start at the top, beside the ring, however few rows either has.
+    const below = (element: Element) => {
+      const box = element.getBoundingClientRect()
+      return box.top + box.height / 2 - chart.getBoundingClientRect().top
+    }
+    const firstPart = within(chart).getAllByRole('listitem')[0]!
+    const firstFact = within(canvas.getByRole('region', { name: 'Task' })).getByText('Context')
+    await expect(below(firstPart)).toBeLessThan(14)
+    await expect(below(firstFact)).toBeLessThan(14)
     // On a wide screen the facts stop at a width that still reads as a column.
     await resizeViewport(1920, 900)
     const facts = canvas.getByRole('region', { name: 'Task' })

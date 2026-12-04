@@ -22,7 +22,8 @@ export const content = style({
 })
 export const chart = style({
   display: 'flex',
-  alignItems: 'center',
+  // The parts start level with the facts beside them, however few rows either has.
+  alignItems: 'flex-start',
   flexWrap: 'wrap',
   gap: 12,
 })
