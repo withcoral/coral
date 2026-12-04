@@ -103,7 +103,7 @@ function Navigation({
         {children(isMinimized)}
       </nav>
       {!mobile && (
-        <div className={styles.toggleFloating}>
+        <div className={classNames(styles.toggleFloating, isMinimized && styles.toggleMinimized)}>
           <KeyboardShortcut
             handler={(event) => {
               event.preventDefault()
@@ -111,7 +111,7 @@ function Navigation({
             }}
             shortcut="$mod+Backslash"
             tooltipContent={toggleLabel}
-            tooltipSide="bottom"
+            tooltipSide={isMinimized ? 'right' : 'bottom'}
           >
             <Button.IconButton
               ariaLabel={toggleLabel}

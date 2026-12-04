@@ -52,23 +52,29 @@ export const resized = style({
 // In the drawer the sidebar fills the popup, and looks as it does on a desktop.
 export const drawer = style({ flex: 1, height: 'auto', minHeight: 0 })
 // A masthead: on macOS Desktop the brand sits beneath the traffic lights and
-// the pinned sidebar toggle; in a browser without inset controls it sits beside
-// the pinned toggle on the top row.
+// the pinned toggle; on the web it sits on the top row with the toggle at its
+// end when expanded and beneath its mark when collapsed, so the mark never
+// jumps vertically in either environment.
 export const masthead = style({
   ...utils.windowDrag(),
   alignItems: 'center',
   display: 'flex',
   gap: 4,
+  marginBlockEnd: 0,
   marginBlockStart: MASTHEAD_OFFSET_PX,
   minWidth: 0,
+  transition: `margin-block-end ${panel.open} ${panel.ease}`,
+  '@media': { '(prefers-reduced-motion: reduce)': { transition: 'none' } },
 })
-// Collapsed in a browser (where `titlebar-area-height` is 0px), drop beneath
-// the pinned toggle; on macOS Desktop the offset matches expanded state.
+// Collapsed on the web (`titlebar-area-height` is 0px), reserve room beneath
+// the Coral mark for the Expand sidebar button; on macOS Desktop it stays 0px.
 export const mastheadMinimized = style({
-  marginBlockStart: `calc(${MASTHEAD_OFFSET_PX}px + max(42px, env(titlebar-area-height, 0px)))`,
+  marginBlockEnd: 'clamp(0px, calc(34px - env(titlebar-area-height, 0px)), 34px)',
+  transition: `margin-block-end ${panel.close} ${panel.ease}`,
+  '@media': { '(prefers-reduced-motion: reduce)': { transition: 'none' } },
 })
 // The 22px mark centres on the 18px icons of the buttons below, so every icon
-// shares one column. Without inset window controls, it clears the pinned toggle.
+// shares the x = 29px column in both expanded and collapsed states.
 export const identity = style({
   display: 'flex',
   alignItems: 'center',
@@ -76,32 +82,40 @@ export const identity = style({
   marginBlockStart: 'env(titlebar-area-height, 0px)',
   minHeight: IDENTITY_HEIGHT_PX,
   overflow: 'hidden',
-  paddingInlineEnd: 6,
-  paddingInlineStart: 'clamp(6px, calc(42px - env(titlebar-area-height, 0px)), 42px)',
+  paddingInlineEnd: 'clamp(6px, calc(36px - env(titlebar-area-height, 0px)), 36px)',
+  paddingInlineStart: 6,
   color: theme.content.primary,
   textDecoration: 'none',
   selectors: {
-    [`${drawer} &`]: { marginBlockStart: 0, paddingInlineStart: 6 },
+    [`${drawer} &`]: { marginBlockStart: 0, paddingInlineEnd: 6 },
   },
 })
-// Collapsed, keep the exact 6px inline-start offset (12 + 6 = 18px) so the 22px
-// mark stays pinned on the x = 29px column while the wordmark fades out.
 export const identityMinimized = style({
   flex: 'none',
-  marginBlockStart: 0,
   minWidth: 0,
   paddingInline: 6,
   width: 34,
 })
-// Pinned right beside any inset window controls in both expanded and collapsed
-// states, so clicking it never moves the button under the pointer. Rendered
-// after `<nav>` so `<nav>`'s drag region never overrides its `no-drag`.
+// On macOS Desktop (`titlebar-area-x > 0`), stays stationary beside the window
+// controls in both states. On the web (`titlebar-area-x` is 0px), sits at the
+// end of the top row when expanded (x = 178px) and directly under the Coral
+// mark when collapsed (x = 14px, y = 49px). Rendered after `<nav>` so `<nav>`'s
+// drag region never overrides its `no-drag`.
 export const toggleFloating = style({
   ...utils.windowNoDrag(),
   insetBlockStart: TOP_BAR_CENTRE_PX - TOGGLE_BUTTON_HEIGHT_PX / 2,
-  insetInlineStart: 'max(12px, env(titlebar-area-x, 0px))',
+  insetInlineStart:
+    'calc(178px - clamp(0px, calc(env(titlebar-area-x, 0px) * 100), calc(178px - env(titlebar-area-x, 0px))))',
   position: 'fixed',
+  transition: `inset-block-start ${panel.open} ${panel.ease}, inset-inline-start ${panel.open} ${panel.ease}`,
   zIndex: zIndex.navigation,
+  '@media': { '(prefers-reduced-motion: reduce)': { transition: 'none' } },
+})
+export const toggleMinimized = style({
+  insetBlockStart: `calc(${TOP_BAR_CENTRE_PX - TOGGLE_BUTTON_HEIGHT_PX / 2}px + clamp(0px, calc(37px - env(titlebar-area-height, 0px)), 37px))`,
+  insetInlineStart: 'max(14px, env(titlebar-area-x, 0px))',
+  transition: `inset-block-start ${panel.close} ${panel.ease}, inset-inline-start ${panel.close} ${panel.ease}`,
+  '@media': { '(prefers-reduced-motion: reduce)': { transition: 'none' } },
 })
 export const toggleButton = style({
   ...utils.windowNoDrag(),
