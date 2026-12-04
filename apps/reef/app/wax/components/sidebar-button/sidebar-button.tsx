@@ -35,8 +35,8 @@ export interface SidebarButtonProps<T extends ElementType = 'button'> {
   variant?: SidebarButtonVariant
 }
 
-/** `muted` quiets the label at rest, for entries set apart from the rest. */
-export type SidebarButtonVariant = 'accent' | 'default' | 'muted'
+/** `muted` quiets the label at rest; `prominent` gives a header trigger primary contrast. */
+export type SidebarButtonVariant = 'accent' | 'default' | 'muted' | 'prominent'
 
 type PolymorphicProps<T extends ElementType> = Omit<
   React.ComponentPropsWithoutRef<T>,

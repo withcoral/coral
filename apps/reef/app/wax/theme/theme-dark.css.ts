@@ -206,8 +206,8 @@ export const darkThemeValues = {
     // The primary button's colors: a pending action is your next step, not an error.
     badge: { background: paletteDark.CoralGreen['09'], content: paletteDark.CoralGreen['02'] },
     button: {
-      hover: paletteDark.GrayAlpha['03'],
-      selected: paletteDark.GrayAlpha['05'],
+      hover: paletteDark.GrayAlpha['02'],
+      selected: paletteDark.GrayAlpha['03'],
     },
     buttonAccent: {
       default: paletteDark.CoralGreenAlpha['02'],
@@ -217,7 +217,7 @@ export const darkThemeValues = {
   },
   stroke: {
     control: paletteDark.GrayAlpha['09'],
-    floating: paletteDark.Gray['06'],
+    floating: paletteDark.GrayAlpha['04'],
     focused: paletteDark.CoralGreen['11'],
     mainContent: paletteDark.GrayAlpha['02'],
     primary: paletteDark.GrayAlpha['03'],
@@ -227,7 +227,7 @@ export const darkThemeValues = {
     backdrop: paletteDark.BlackAlpha['08'],
     card: paletteDark.GrayAlpha['03'],
     cardHover: paletteDark.GrayAlpha['05'],
-    floating: '#242629',
+    floating: '#1F2023',
     // Lighter side navigation beside a deeper dark main canvas.
     main: '#1E1F22',
     mainContent: '#131314',

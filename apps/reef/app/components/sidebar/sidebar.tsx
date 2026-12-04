@@ -327,6 +327,7 @@ function SidebarContents({
                 icon="CircleQuestionMark"
                 isMinimized={isMinimized}
                 title="Help and feedback"
+                variant="muted"
               />
             }
           >
@@ -348,6 +349,7 @@ function SidebarContents({
                 icon={name ? <Avatar name={name} /> : 'User'}
                 isMinimized={isMinimized}
                 title={accountLabel}
+                variant="muted"
               />
             }
           >
@@ -481,7 +483,7 @@ function WorkspaceSwitcher({
               icon={shown ? avatar(shown, '20') : icon}
               trailingIcon="ChevronDown"
               badge={elsewhere?.badge}
-              variant={shown ? 'default' : 'muted'}
+              variant={shown ? 'prominent' : 'muted'}
               isMinimized={isMinimized}
               aria-label={label}
               title={label}

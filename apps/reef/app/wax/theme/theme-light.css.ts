@@ -206,8 +206,8 @@ export const lightThemeValues = {
     // The primary button's colors: a pending action is your next step, not an error.
     badge: { background: paletteLight.CoralGreen['09'], content: paletteLight.CoralGreen['12'] },
     button: {
-      hover: paletteLight.GrayAlpha['03'],
-      selected: paletteLight.GrayAlpha['04'],
+      hover: utils.opacify('#000000', 4),
+      selected: paletteLight.GrayAlpha['03'],
     },
     buttonAccent: {
       default: paletteLight.CoralGreenAlpha['03'],
@@ -217,7 +217,7 @@ export const lightThemeValues = {
   },
   stroke: {
     control: paletteLight.GrayAlpha['09'],
-    floating: paletteLight.GrayAlpha['03'],
+    floating: paletteLight.GrayAlpha['04'],
     focused: paletteLight.CoralGreen['10'],
     mainContent: paletteLight.GrayAlpha['03'],
     primary: paletteLight.GrayAlpha['03'],

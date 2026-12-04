@@ -178,7 +178,7 @@ export function createMainWindow(icon: string): BrowserWindow {
           titleBarStyle: 'hidden',
           trafficLightPosition: { x: 18, y: 20 },
           titleBarOverlay: { height: 42 },
-          vibrancy: 'sidebar',
+          vibrancy: 'under-window',
           visualEffectState: 'active',
         }
       : {}),

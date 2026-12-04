@@ -107,6 +107,7 @@ export const sidebarButton = recipe({
       },
       default: defaultSurface,
       muted: defaultSurface,
+      prominent: defaultSurface,
     },
   },
 })
@@ -147,7 +148,7 @@ export const iconStyles = recipe({
       default: {
         color: theme.content.tertiary,
         selectors: {
-          [`.${activeClass} &`]: {
+          [`.${activeClass} &, :hover:not(.${disabledClass}) > &, [data-popup-open] > &`]: {
             color: theme.content.primary,
           },
         },
@@ -155,10 +156,13 @@ export const iconStyles = recipe({
       muted: {
         color: theme.content.tertiary,
         selectors: {
-          [`.${activeClass} &`]: {
+          [`.${activeClass} &, :hover:not(.${disabledClass}) > &, [data-popup-open] > &`]: {
             color: theme.content.primary,
           },
         },
+      },
+      prominent: {
+        color: theme.content.primary,
       },
     },
   },
@@ -209,7 +213,7 @@ export const textStyles = recipe({
       default: {
         color: theme.content.muted,
         selectors: {
-          [`.${activeClass} &`]: {
+          [`.${activeClass} &, :hover:not(.${disabledClass}) > &, [data-popup-open] > &`]: {
             color: theme.content.primary,
           },
         },
@@ -217,10 +221,13 @@ export const textStyles = recipe({
       muted: {
         color: theme.content.tertiary,
         selectors: {
-          [`.${activeClass} &`]: {
+          [`.${activeClass} &, :hover:not(.${disabledClass}) > &, [data-popup-open] > &`]: {
             color: theme.content.primary,
           },
         },
+      },
+      prominent: {
+        color: theme.content.primary,
       },
     },
   },

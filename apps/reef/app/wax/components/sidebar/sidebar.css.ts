@@ -26,7 +26,7 @@ export const sidebar = style({
   paddingBlock: SIDEBAR_PADDING_BLOCK_PX,
   paddingInline: SIDEBAR_PADDING_INLINE_PX,
   position: 'relative',
-  gap: 16,
+  gap: 12,
   zIndex: zIndex.navigation,
   // On the web (`titlebar-area-height` is 0px), fills 100% so the sidebar keeps
   // its solid `surface.main`. On macOS Desktop (`titlebar-area-height > 0`),
@@ -48,14 +48,14 @@ export const sidebar = style({
     '(prefers-color-scheme: light)': {
       selectors: {
         [`${lightTheme} &`]: {
-          backgroundColor: `color-mix(in srgb, ${theme.surface.main} 24%, transparent)`,
+          backgroundColor: `color-mix(in srgb, ${theme.surface.main} 50%, transparent)`,
         },
       },
     },
     '(prefers-color-scheme: dark)': {
       selectors: {
         [`${darkTheme} &`]: {
-          backgroundColor: `color-mix(in srgb, ${theme.surface.main} 65%, transparent)`,
+          backgroundColor: `color-mix(in srgb, ${theme.surface.main} 62%, transparent)`,
         },
       },
     },

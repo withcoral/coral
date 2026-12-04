@@ -7,13 +7,12 @@ export const workspace = style({
   display: 'flex',
   flex: 1,
   flexDirection: 'column',
-  gap: 8,
+  gap: 10,
   minHeight: 0,
 })
-// A fine ring sets the switcher apart from the pages beneath it: it opens a
-// menu, and they open pages.
+// Borderless at rest so the Workspace trigger never stacks a second rectangle
+// directly above the current page's pill.
 export const switcher = style({
-  boxShadow: `inset 0 0 0 1px ${theme.stroke.primary}`,
   // As tall with an icon as with the 20px avatar.
   minHeight: 32,
 })
