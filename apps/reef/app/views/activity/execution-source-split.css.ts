@@ -6,8 +6,8 @@ import { theme } from '@/wax/theme/theme.css'
 // real available space; `minHeight` only keeps the split usable when the
 // drawer is short. The two panes inside own their own scrolling, so the
 // drawer itself does not also scroll past this point. It draws no box of its
-// own: the split sits directly in the drawer, and only the divider parts the panes.
-// It clips nothing, so the divider can reach through the drawer's padding.
+// own: only the divider parts the panes. It clips nothing, so in a padded drawer the
+// divider can reach through the padding.
 export const root = style({
   display: 'flex',
   flexDirection: 'column',

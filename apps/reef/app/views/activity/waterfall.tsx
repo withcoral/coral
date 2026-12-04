@@ -548,7 +548,8 @@ export interface WaterfallProps {
   /** The records are concealed for now, so the reading position waits for them. */
   paused?: boolean
   tableRef: React.Ref<HTMLDivElement>
-  /** A Task's own header above its waterfall, when a Task is open. */
+  /** The open Task's facts, shown beside the time breakdown. Without them, a heading
+   * here names the root. */
   header?: ReactNode
 }
 

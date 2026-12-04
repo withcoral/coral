@@ -563,6 +563,22 @@ export const TaskDrawerChecks: Story = {
     await expect(drawer).toHaveTextContent('Summarize the open support queue')
     await waitFor(() => expect(body.queryByRole('dialog')).toBeNull())
     await expect(link('Summarize the open support queue')).toHaveFocus()
+
+    // A full-screen drawer that the window narrows around has no full screen left to
+    // leave, so the first press closes the details.
+    await userEvent.click(link('Audit support history'))
+    const reopened = await settledDrawer(canvasElement.ownerDocument)
+    const first = () =>
+      reopened.querySelector<HTMLElement>('[data-record-key$="/support-audit-1-listIssues"]')!
+    await waitFor(() => expect(first()).not.toBeNull())
+    await userEvent.click(within(first()).getByRole('link'))
+    const narrowed = await within(reopened).findByRole('region', { name: 'Activity details' })
+    await userEvent.click(within(reopened).getByRole('button', { name: 'Full screen' }))
+    await resizeViewport(800, 900)
+    narrowed.focus()
+    await press('{Escape}')
+    await waitFor(() => expect(narrowed).not.toBeInTheDocument())
+    await expect(body.getByRole('dialog', { name: 'Task activity' })).toBe(reopened)
   },
 }
 export const VirtualizedTimelineChecks: Story = {

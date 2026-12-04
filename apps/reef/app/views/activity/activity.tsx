@@ -488,12 +488,10 @@ export function Activity({
     () => (more ? page.rows.slice(0, more.roots) : page.rows),
     [more, page.rows],
   )
-  // The top-level record whose waterfall shows. A reader also names one the address does
-  // not, so a wide screen never opens on an empty waterfall. A glimpse lists roots only.
-  const namedRoot = glimpse ? null : openRoot(page)
-  const rootName = glimpse ? null : (trace?.store.root ?? namedRoot)
+  // The top-level record whose waterfall shows. A glimpse lists roots only.
+  const rootName = glimpse ? null : openRoot(page)
   // The drawer is open while the address names a record, or the Task or Run it sits under.
-  const drawerName = glimpse ? null : (namedRoot ?? selected)
+  const drawerName = glimpse ? null : (rootName ?? selected)
   // The one a closing drawer shows. The drawer stays closed while the address catches up.
   const [leaving, setLeaving] = useState<string | null>(null)
   if (leaving !== null && leaving !== drawerName) setLeaving(null)
@@ -638,7 +636,8 @@ export function Activity({
   }
   /** One press of Escape: full screen first, then the details, then the drawer. */
   const stepBack = () => {
-    if (fullScreen) setFullScreen(false)
+    // A narrow drawer fills the window either way, so there is no full screen to leave.
+    if (fullScreen && !narrow) setFullScreen(false)
     else if (open) close()
     else if (drawerOpen) closeDrawer()
   }
@@ -1335,7 +1334,7 @@ export function Activity({
         readingPaused={live && !live.connected}
         readingFollowStart={live?.followRoot}
         onReadingStartChange={live?.atStart}
-        revealRecord={glimpse ? undefined : (namedRoot ?? undefined)}
+        revealRecord={glimpse ? undefined : (rootName ?? undefined)}
         onReadingPositionLost={() => setLostPosition(windowKey)}
         onVisibleRecordsChange={live?.visible}
         ariaLabel={glimpse ? 'Activity records' : 'Tasks and runs'}

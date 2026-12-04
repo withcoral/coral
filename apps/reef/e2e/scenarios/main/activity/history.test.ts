@@ -318,6 +318,7 @@ test('Activity keeps one hierarchy, exact retained evidence, and narrow-screen r
         await page.waitForURL(
           (url) => url.searchParams.get(`anchor.workspaces/${first}/runs/${run}`) === selected,
         )
+        await page.getByRole('dialog', { name: 'Task activity', exact: true }).waitFor()
         await page
           .getByRole('region', { name: 'Activity details', exact: true })
           .waitFor({ state: 'hidden' })

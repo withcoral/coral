@@ -72,7 +72,7 @@ it('keeps a revealed terminal Event identity when buffering predecessors before 
       branches: { [run]: { offset: 200, anchor: '', preceding: 0 } },
     },
   )
-  const closed = target(nav.backHref)
+  const closed = target(nav.closeHref(null))
   expect(closed.get(`anchor.${run}`)).toBe(terminal)
   expect(closed.get(`preceding.${run}`)).toBe('99')
 })
@@ -162,13 +162,13 @@ it('converts a revealed accepted Run into its interaction identity for a Task vi
       branches: { [task]: { offset: 25, anchor: '', preceding: 0 } },
     },
   )
-  expect(target(nav.backHref).get(`anchor.${task}`)).toBe(interaction)
-  expect(target(nav.backHref).get(`preceding.${task}`)).toBe('25')
+  expect(target(nav.closeHref(null)).get(`anchor.${task}`)).toBe(interaction)
+  expect(target(nav.closeHref(null)).get(`preceding.${task}`)).toBe('25')
 })
 
 it('carries bounded reader identities and anchored child demand when selecting or closing detail', () => {
   const nav = activityNavigation(page, '/activity', '', reading)
-  for (const href of [nav.recordHref(run), nav.backHref]) {
+  for (const href of [nav.recordHref(run), nav.closeHref(null)]) {
     const query = target(href)
     // A reload opens at the first record on screen.
     expect(query.get('anchor')).toBe(task)
@@ -178,7 +178,7 @@ it('carries bounded reader identities and anchored child demand when selecting o
     expect(query.get(`anchor.${run}`)).toBe(`${run}/events/320`)
     expect(href).not.toContain('total')
   }
-  expect(target(nav.backHref).has('record')).toBe(false)
+  expect(target(nav.closeHref(null)).has('record')).toBe(false)
 })
 it('writes the reading anchor for selection, not for explicit root navigation', () => {
   const nav = activityNavigation(page, '/activity', '?anchor=old', reading)
@@ -203,8 +203,8 @@ it('removes collapsed branch coordinates and never accumulates a child-window hi
 })
 it('preserves stable Run selection while returning to its personal list context', () => {
   const nav = activityNavigation(page, `/${run}`, '?workspace=workspaces/w', reading)
-  expect(target(nav.backHref).has('record')).toBe(false)
-  expect(target(nav.backHref).get('anchor')).toBe(task)
+  expect(target(nav.closeHref(null)).has('record')).toBe(false)
+  expect(target(nav.closeHref(null)).get('anchor')).toBe(task)
 })
 it('names no anchor at the newest records and drops the coordinates of page links', () => {
   const nav = activityNavigation(
@@ -487,7 +487,12 @@ describe('live mode', () => {
   const search = `?tree=1&expand=${task}&expand=${run}&record=${run}&live=1&filter=kept`
   const nav = activityNavigation(page, '/activity', search, reading)
   it('turns off when you pick a record, open a waterfall from the list, or close the detail', () => {
-    for (const href of [nav.recordHref(task), nav.rootHref(task), nav.listHref, nav.backHref]) {
+    for (const href of [
+      nav.recordHref(task),
+      nav.rootHref(task),
+      nav.listHref,
+      nav.closeHref(null),
+    ]) {
       expect(target(href).has('live')).toBe(false)
       expect(target(href).get('filter')).toBe('kept')
     }
@@ -1377,7 +1382,11 @@ describe('live scopes', () => {
   })
   it('leaves what it expanded open when it turns off, and forgets owning it', () => {
     const current = owning([manual, oldTask, oldRun], [oldTask, oldRun])
-    for (const href of [current.liveHref(null), current.backHref, current.recordHref(manual)]) {
+    for (const href of [
+      current.liveHref(null),
+      current.closeHref(null),
+      current.recordHref(manual),
+    ]) {
       expect(target(href).has('live')).toBe(false)
       expect(target(href).has('liveExpanded')).toBe(false)
     }

@@ -220,7 +220,6 @@ export function activityNavigation(
     href({ ...clearSelection, tree: '1', expand: [name], ...(select && { record: name }) })
   /** The list with no waterfall open, where closing the drawer goes back to. */
   const listHref = href({ ...clearSelection, tree: '1', expand: [] })
-  const backHref = href(clearSelection)
   /**
    * Closes the selection and keeps the waterfall of `root` open, which a link can name by
    * its selection alone.
@@ -309,7 +308,6 @@ export function activityNavigation(
     rootHref,
     listHref,
     revealHref,
-    backHref,
     closeHref,
     liveScope,
     liveHref,
