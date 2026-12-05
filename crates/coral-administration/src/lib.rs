@@ -80,7 +80,8 @@ mod workspaces;
 
 pub use logins::LoginWorkflow;
 pub use people_directory::{
-    DIRECTORY_REQUEST_TIMEOUT, DirectoryHook, OrganizationPeopleWorkflow, PeopleError,
+    DIRECTORY_REQUEST_TIMEOUT, DirectoryHook, DirectoryToken, OrganizationPeopleWorkflow,
+    PeopleError,
 };
 pub use private_tools::PrivateToolWorkflow;
 pub use providers::ProviderWorkflow;

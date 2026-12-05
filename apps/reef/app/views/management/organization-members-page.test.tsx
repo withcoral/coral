@@ -300,8 +300,7 @@ it('offers Resend invitation only on Invited rows when enabled and submits direc
         if (failWithRateLimit) {
           failWithRateLimit = false
           return {
-            error:
-              'The external directory received too many requests. Wait a moment. Then try again.',
+            error: 'The external directory has too many requests. Wait a moment. Then try again.',
             credential: null,
           }
         }
@@ -329,7 +328,7 @@ it('offers Resend invitation only on Invited rows when enabled and submits direc
   expect(screen.queryByRole('dialog')).toBeNull()
   expect(
     await screen.findByText(
-      'The external directory received too many requests. Wait a moment. Then try again.',
+      'The external directory has too many requests. Wait a moment. Then try again.',
     ),
   ).toBeTruthy()
 
@@ -339,7 +338,7 @@ it('offers Resend invitation only on Invited rows when enabled and submits direc
   await waitFor(() =>
     expect(
       screen.queryByText(
-        'The external directory received too many requests. Wait a moment. Then try again.',
+        'The external directory has too many requests. Wait a moment. Then try again.',
       ),
     ).toBeNull(),
   )

@@ -90,16 +90,7 @@ struct DirectorySettings {
 #[derive(Clone, Debug)]
 pub(crate) struct ResolvedDirectorySettings {
     url: EndpointUrl<Configured>,
-    token: DirectoryToken,
-}
-
-#[derive(Clone)]
-struct DirectoryToken(Arc<Zeroizing<String>>);
-
-impl fmt::Debug for DirectoryToken {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("<redacted>")
-    }
+    token: coral_administration::DirectoryToken,
 }
 
 impl RawDirectorySettings {
@@ -139,7 +130,7 @@ impl DirectorySettings {
         }
         Ok(ResolvedDirectorySettings {
             url: self.url,
-            token: DirectoryToken(Arc::new(Zeroizing::new(trimmed.to_owned()))),
+            token: coral_administration::DirectoryToken::new(Zeroizing::new(trimmed.to_owned())),
         })
     }
 }
@@ -149,13 +140,8 @@ impl ResolvedDirectorySettings {
         &self.url
     }
 
-    #[cfg(test)]
-    pub(crate) fn token(&self) -> &str {
-        self.token.0.as_str()
-    }
-
-    pub(crate) fn shared_token(&self) -> Arc<Zeroizing<String>> {
-        Arc::clone(&self.token.0)
+    pub(crate) const fn token(&self) -> &coral_administration::DirectoryToken {
+        &self.token
     }
 }
 
@@ -1979,7 +1965,7 @@ mod tests {
             );
             let directory = settings.directory().expect("directory settings");
             assert_eq!(directory.url().as_url().as_str(), url);
-            assert_eq!(directory.token(), TOKEN);
+            assert_eq!(directory.token().expose(), TOKEN);
             let debug = format!("{directory:?}");
             assert!(debug.contains("<redacted>"), "{debug}");
             assert!(!debug.contains(TOKEN), "{debug}");

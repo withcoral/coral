@@ -504,7 +504,7 @@ it.each([
     'an external directory rate limit',
     coralRefusal(Code.ResourceExhausted, 'DIRECTORY_RATE_LIMITED'),
     429,
-    'The external directory received too many requests. Wait a moment. Then try again.',
+    'The external directory has too many requests. Wait a moment. Then try again.',
   ],
 ] as const)('surfaces invite refusal for %s', async (_, err, status, error) => {
   listedMemberships = [
@@ -534,7 +534,7 @@ it('projects canResendInvitation, resends invitations, and surfaces 429 rate-lim
     [
       coralRefusal(Code.ResourceExhausted, 'DIRECTORY_RATE_LIMITED'),
       429,
-      'The external directory received too many requests. Wait a moment. Then try again.',
+      'The external directory has too many requests. Wait a moment. Then try again.',
     ],
     [
       coralRefusal(Code.FailedPrecondition, 'NOT_ALLOWED_BY_SIGN_IN'),
@@ -558,7 +558,7 @@ it('projects canResendInvitation, resends invitations, and surfaces 429 rate-lim
   expect(rateLimitedRemove).toMatchObject({
     init: { status: 429 },
     data: {
-      error: 'The external directory received too many requests. Wait a moment. Then try again.',
+      error: 'The external directory has too many requests. Wait a moment. Then try again.',
       credential: null,
     },
   })

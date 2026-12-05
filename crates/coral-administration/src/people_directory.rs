@@ -9,7 +9,8 @@ use coral_auth::{ListedOrganizationMember, UserDirectory};
 use coral_db::Database;
 use coral_outbound::{Configured, DestinationPolicy, EndpointUrl, read_bounded_body};
 use coral_workspace::{
-    ChangeContext, EmailAdmission, IfMatch, OrganizationModule, RequestId, UserId, WorkspaceModule,
+    AuthenticatedUser, ChangeContext, EmailAdmission, IfMatch, OrganizationModule, RequestId,
+    UserId, WorkspaceModule,
 };
 use serde::Serialize;
 use zeroize::Zeroizing;
@@ -22,19 +23,44 @@ pub const DIRECTORY_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// Maximum response body read on a `2xx` directory response.
 const DIRECTORY_RESPONSE_MAX_BYTES: usize = 16 * 1024;
 
+/// Shared bearer token for `[auth.directory]`, kept in zeroizing memory and
+/// redacted in [`fmt::Debug`].
+#[derive(Clone)]
+pub struct DirectoryToken(Arc<Zeroizing<String>>);
+
+impl DirectoryToken {
+    /// Wraps resolved bearer-token material for shared outbound use.
+    #[must_use]
+    pub fn new(token: Zeroizing<String>) -> Self {
+        Self(Arc::new(token))
+    }
+
+    /// Exposes the bearer token for outbound `Authorization` header assembly.
+    #[must_use]
+    pub fn expose(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+impl fmt::Debug for DirectoryToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("<redacted>")
+    }
+}
+
 /// Outbound HTTP hook configured under `[auth.directory]`.
 #[derive(Clone)]
 pub struct DirectoryHook {
     client: coral_outbound::Client,
     url: EndpointUrl<Configured>,
-    token: Arc<Zeroizing<String>>,
+    token: DirectoryToken,
 }
 
 impl fmt::Debug for DirectoryHook {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DirectoryHook")
             .field("url", &self.url)
-            .field("token", &"<redacted>")
+            .field("token", &self.token)
             .finish_non_exhaustive()
     }
 }
@@ -50,7 +76,7 @@ impl DirectoryHook {
     pub fn new(
         policy: DestinationPolicy,
         url: EndpointUrl<Configured>,
-        token: Arc<Zeroizing<String>>,
+        token: DirectoryToken,
     ) -> Result<Self, reqwest::Error> {
         let client =
             coral_outbound::Client::with_connection_per_request(policy, DIRECTORY_REQUEST_TIMEOUT)?;
@@ -62,7 +88,7 @@ impl DirectoryHook {
         idempotency_key: &str,
         payload: &DirectoryPayload<'_>,
     ) -> Result<(), PeopleError> {
-        let bearer = Zeroizing::new(format!("Bearer {}", self.token.as_str()));
+        let bearer = Zeroizing::new(format!("Bearer {}", self.token.expose()));
         let mut authorization = reqwest::header::HeaderValue::from_str(&bearer)
             .map_err(|_error| PeopleError::DirectoryUnavailable)?;
         authorization.set_sensitive(true);
@@ -322,21 +348,18 @@ impl OrganizationPeopleWorkflow {
     /// or already holds an upstream identifier, or when the outbound hook fails.
     pub async fn resend_invitation(
         &self,
-        context: &ChangeContext,
+        actor: &AuthenticatedUser,
         target: &UserId,
         request: &RequestId,
     ) -> Result<(), PeopleError> {
         let Some(hook) = &self.directory_hook else {
-            self.organization.check_owner(context.actor()).await?;
+            self.organization.check_owner(actor).await?;
             return Err(PeopleError::ResendInvitationOff);
         };
         let email = {
             let mut tx = self.database.begin_read_snapshot().await?;
             let email = OrganizationModule::precheck_invitation_resend_in_transaction(
-                &mut tx,
-                context.actor(),
-                request,
-                target,
+                &mut tx, actor, request, target,
             )
             .await?;
             if UserDirectory::has_upstream_identity_in_transaction(&mut tx, target).await? {
@@ -349,7 +372,7 @@ impl OrganizationPeopleWorkflow {
         hook.send(&request.to_string(), &DirectoryPayload::resend(&email))
             .await?;
         self.organization
-            .claim_owner_request(context.actor(), request)
+            .claim_owner_request(actor, request)
             .await?;
         Ok(())
     }

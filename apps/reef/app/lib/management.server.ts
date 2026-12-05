@@ -200,7 +200,7 @@ export function failureReason(
       'You cannot grant this secret store, because config.toml does not define it. Refresh this page.',
     NOT_ALLOWED_BY_SIGN_IN: 'Your sign-in settings do not allow this action. Reload the page.',
     DIRECTORY_RATE_LIMITED:
-      'The external directory received too many requests. Wait a moment. Then try again.',
+      'The external directory has too many requests. Wait a moment. Then try again.',
     REQUEST_ALREADY_APPLIED:
       'Coral already applied this request. Check the current list before you start another action.',
   }

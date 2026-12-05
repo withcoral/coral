@@ -161,7 +161,7 @@ impl wire::organization_membership_service_server::OrganizationMembershipService
         let user = member_id(&input.name)?;
         let request_id = RequestId::parse(&input.request_id).map_err(error)?;
         self.organization_people
-            .resend_invitation(&change(actor), &user, &request_id)
+            .resend_invitation(&actor, &user, &request_id)
             .await
             .map_err(people_error)?;
         Ok(Response::new(()))

@@ -638,7 +638,7 @@ fn directory_hook(
             coral_administration::DirectoryHook::new(
                 policy,
                 directory.url().clone(),
-                directory.shared_token(),
+                directory.token().clone(),
             )
             .map_err(|source| AppError::HttpClient {
                 purpose: "auth directory synchronization",

@@ -1,14 +1,15 @@
 use std::sync::Arc;
-use std::time::Duration;
 
-use crate::{AccessLifecycleModule, DirectoryHook, OrganizationPeopleWorkflow, PeopleError};
+use crate::{
+    AccessLifecycleModule, DirectoryHook, DirectoryToken, OrganizationPeopleWorkflow, PeopleError,
+};
 use coral_auth::{LoginProvisioning, UserDirectory, VerifiedLogin};
 use coral_db::{Database, UnixNanos, Version};
 use coral_outbound::{Configured, DestinationPolicy, EndpointUrl, NetworkAccess};
 use coral_test_support::{TestDatabase, provision_user};
 use coral_workspace::{
-    AuthenticatedUser, AuthorityRefusal, ChangeContext, EmailAdmission, IfMatch,
-    OrganizationModule, OrganizationRole, RequestId, TraceId, UserId, VerifiedUserProfile,
+    AuthenticatedUser, AuthorityRefusal, ChangeContext, EmailAdmission, Error as WorkspaceError,
+    IfMatch, OrganizationModule, OrganizationRole, RequestId, TraceId, UserId, VerifiedUserProfile,
     WorkspaceDisplayName, WorkspaceModule, WorkspaceRole,
 };
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -32,7 +33,12 @@ fn context(actor: &AuthenticatedUser) -> ChangeContext {
 fn hook(url: &str) -> DirectoryHook {
     let policy = DestinationPolicy::default().with_loopback(NetworkAccess::HttpAndHttps);
     let endpoint = EndpointUrl::<Configured>::parse(url).unwrap();
-    DirectoryHook::new(policy, endpoint, Arc::new(Zeroizing::new(TOKEN.to_owned()))).unwrap()
+    DirectoryHook::new(
+        policy,
+        endpoint,
+        DirectoryToken::new(Zeroizing::new(TOKEN.to_owned())),
+    )
+    .unwrap()
 }
 
 struct PeopleFixture {
@@ -64,14 +70,37 @@ impl PeopleFixture {
     }
 
     fn workflow(&self, directory: Option<&MockServer>) -> OrganizationPeopleWorkflow {
+        let url = directory.map(|server| format!("{}/v1/directory", server.uri()));
+        self.workflow_at(url.as_deref())
+    }
+
+    fn workflow_at(&self, directory_url: Option<&str>) -> OrganizationPeopleWorkflow {
         OrganizationPeopleWorkflow::new(
             self.database.clone(),
             self.organization.clone(),
             self.workspaces.clone(),
             self.user_directory.clone(),
             AccessLifecycleModule::new(self.database.clone(), self.workspaces.clone()),
-            directory.map(|server| hook(&format!("{}/v1/directory", server.uri()))),
+            directory_url.map(hook),
         )
+    }
+
+    async fn snapshot(&self) -> Vec<(UserId, OrganizationRole, bool, Version, Option<String>)> {
+        self.user_directory
+            .list_organization_memberships(&self.owner)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|m| {
+                (
+                    m.membership.user_id().clone(),
+                    m.membership.role(),
+                    m.membership.enabled(),
+                    m.membership.version(),
+                    m.profile.email,
+                )
+            })
+            .collect()
     }
 
     async fn provision_oidc(&self, issuer: &str, subject: &str, email: &str) -> UserId {
@@ -178,10 +207,7 @@ async fn assert_single_directory_request(
 }
 
 async fn assert_remove_holds_no_write_lock_across_http(
-    database: Arc<Database>,
-    workspaces: WorkspaceModule,
-    user_directory: UserDirectory,
-    owner: AuthenticatedUser,
+    f: &PeopleFixture,
     target_id: UserId,
     target_etag: IfMatch,
 ) {
@@ -208,15 +234,8 @@ async fn assert_remove_holds_no_write_lock_across_http(
         }
     });
 
-    let paused_workflow = OrganizationPeopleWorkflow::new(
-        database.clone(),
-        OrganizationModule::new(database.clone()),
-        workspaces.clone(),
-        user_directory.clone(),
-        AccessLifecycleModule::new(database, workspaces),
-        Some(hook(&paused_url)),
-    );
-    let remove_owner = owner.clone();
+    let paused_workflow = f.workflow_at(Some(&paused_url));
+    let remove_owner = f.owner.clone();
     let removal = tokio::spawn(async move {
         paused_workflow
             .remove(&context(&remove_owner), &target_id, &target_etag, None)
@@ -224,19 +243,18 @@ async fn assert_remove_holds_no_write_lock_across_http(
     });
 
     entered.notified().await;
-    let concurrent_req = RequestId::parse(&uuid::Uuid::new_v4().to_string()).unwrap();
-    let concurrent_write = tokio::time::timeout(
-        Duration::from_secs(2),
-        user_directory.create_from_email(
-            &context(&owner),
-            &concurrent_req,
+    // `proceed.notify_one()` runs after this write: if `remove` held SQLite's
+    // write lock across HTTP, `create_from_email` would fail with `WriterBusy`.
+    let concurrent_write = f
+        .user_directory
+        .create_from_email(
+            &context(&f.owner),
+            &RequestId::generate(),
             "concurrent@example.test",
             EmailAdmission::On,
-        ),
-    )
-    .await
-    .expect("database write must not block while directory HTTP request is in flight")
-    .unwrap();
+        )
+        .await
+        .expect("database write must not block while directory HTTP request is in flight");
     assert_eq!(
         concurrent_write.profile.email.as_deref(),
         Some("concurrent@example.test")
@@ -295,32 +313,19 @@ fn directory_hook_redacts_secrets_in_debug_and_people_error_exposes_wrapped_fact
 // and PostgreSQL when synchronizing invite, resend, and remove.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn people_workflow_holds_no_write_lock_across_http_on_sqlite_and_postgres() {
-    let test_db = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
-    let database = test_db.database();
-    let owner = provision_user(database.clone(), "user:owner", OrganizationRole::Owner).await;
-    let workspaces = WorkspaceModule::new(database.clone());
-    let user_directory = UserDirectory::new(database.clone());
-
+    let f = PeopleFixture::new().await;
     let server = MockServer::start().await;
-    let workflow = OrganizationPeopleWorkflow::new(
-        database.clone(),
-        OrganizationModule::new(database.clone()),
-        workspaces.clone(),
-        user_directory.clone(),
-        AccessLifecycleModule::new(database.clone(), workspaces.clone()),
-        Some(hook(&format!("{}/v1/directory", server.uri()))),
-    );
+    let workflow = f.workflow(Some(&server));
 
     Mock::given(method("POST"))
         .respond_with(ResponseTemplate::new(200))
         .expect(2)
         .mount(&server)
         .await;
-    let invite_req = RequestId::parse(&uuid::Uuid::new_v4().to_string()).unwrap();
     let invited = workflow
         .invite(
-            &context(&owner),
-            &invite_req,
+            &context(&f.owner),
+            &RequestId::generate(),
             "ada@example.test",
             EmailAdmission::On,
         )
@@ -330,48 +335,82 @@ async fn people_workflow_holds_no_write_lock_across_http_on_sqlite_and_postgres(
         invited.membership.user_id().clone(),
         OrganizationRole::Member,
     );
-    let workspace = workspaces
+    let workspace = f
+        .workspaces
         .create(
-            &context(&owner),
+            &context(&f.owner),
             WorkspaceDisplayName::parse("Engineering").unwrap(),
         )
         .await
         .unwrap();
-    workspaces
+    f.workspaces
         .set_membership(
-            &context(&owner),
+            &context(&f.owner),
             workspace.id(),
             &invited_actor,
             WorkspaceRole::Member,
         )
         .await
         .unwrap();
-    let resend_req = RequestId::parse(&uuid::Uuid::new_v4().to_string()).unwrap();
     workflow
-        .resend_invitation(&context(&owner), invited.membership.user_id(), &resend_req)
+        .resend_invitation(
+            &f.owner,
+            invited.membership.user_id(),
+            &RequestId::generate(),
+        )
         .await
         .unwrap();
     server.verify().await;
 
     assert_remove_holds_no_write_lock_across_http(
-        database,
-        workspaces,
-        user_directory.clone(),
-        owner.clone(),
+        &f,
         invited.membership.user_id().clone(),
         IfMatch::version(invited.membership.version()),
     )
     .await;
 
-    let remaining = user_directory
-        .list_organization_memberships(&owner)
-        .await
-        .unwrap();
     assert!(
-        !remaining
+        !f.snapshot()
+            .await
             .iter()
-            .any(|m| m.membership.user_id() == invited.membership.user_id())
+            .any(|(user_id, ..)| user_id == invited.membership.user_id())
     );
+}
+
+fn assert_invite_denial(err: &PeopleError, expected: &str, holder: &UserId) {
+    match expected {
+        "denied" => assert_eq!(
+            err.workspace_refusal(),
+            Some(AuthorityRefusal::PermissionDenied)
+        ),
+        "admission_off" => assert!(
+            matches!(
+                err,
+                PeopleError::Administration(crate::Error::Workspace(
+                    WorkspaceError::EmailAdmissionOff
+                ))
+            ),
+            "{err:?}"
+        ),
+        "invalid" => assert!(
+            matches!(
+                err,
+                PeopleError::Administration(crate::Error::Workspace(WorkspaceError::InvalidInput(
+                    _
+                )))
+            ),
+            "{err:?}"
+        ),
+        "held" => assert!(
+            matches!(
+                err,
+                PeopleError::Administration(crate::Error::Workspace(WorkspaceError::EmailHeld(h)))
+                    if h == holder
+            ),
+            "{err:?}"
+        ),
+        other => panic!("unexpected label: {other}"),
+    }
 }
 
 // Catches: `invite` calling `[auth.directory]` for non-Owners, disabled email
@@ -382,26 +421,28 @@ async fn invite_prechecks_before_http_and_rolls_back_on_directory_refusal() {
     let f = PeopleFixture::new().await;
     let server = MockServer::start().await;
     let workflow = f.workflow(Some(&server));
-    let _existing = f.invite_email("held@example.test").await;
+    let existing = f.invite_email("held@example.test").await;
+    let before = f.snapshot().await;
 
-    for (actor, email, admission) in [
-        (&f.member, "ada@example.test", EmailAdmission::On),
-        (&f.owner, "ada@example.test", EmailAdmission::Off),
-        (&f.owner, "not-an-email", EmailAdmission::On),
-        (&f.owner, " HELD@example.test ", EmailAdmission::On),
+    for (label, actor, email, admission) in [
+        ("denied", &f.member, "ada@example.test", EmailAdmission::On),
+        (
+            "admission_off",
+            &f.owner,
+            "ada@example.test",
+            EmailAdmission::Off,
+        ),
+        ("invalid", &f.owner, "not-an-email", EmailAdmission::On),
+        ("held", &f.owner, " HELD@example.test ", EmailAdmission::On),
     ] {
-        let _ = workflow
+        let err = workflow
             .invite(&context(actor), &RequestId::generate(), email, admission)
             .await
             .unwrap_err();
+        assert_invite_denial(&err, label, existing.user_id());
     }
     assert!(server.received_requests().await.unwrap().is_empty());
-    let before = f
-        .user_directory
-        .list_organization_memberships(&f.owner)
-        .await
-        .unwrap()
-        .len();
+    assert_eq!(f.snapshot().await, before);
 
     let req_id = RequestId::generate();
     for (status, check) in [
@@ -431,14 +472,7 @@ async fn invite_prechecks_before_http_and_rolls_back_on_directory_refusal() {
             std::mem::discriminant(&check),
             "status {status}: {err:?}"
         );
-        assert_eq!(
-            f.user_directory
-                .list_organization_memberships(&f.owner)
-                .await
-                .unwrap()
-                .len(),
-            before
-        );
+        assert_eq!(f.snapshot().await, before);
     }
 
     server.reset().await;
@@ -465,6 +499,35 @@ async fn invite_prechecks_before_http_and_rolls_back_on_directory_refusal() {
     assert_eq!(created.profile.email.as_deref(), Some("Ada@Example.test"));
 }
 
+fn assert_resend_denial(err: &PeopleError, expected: &str) {
+    match expected {
+        "denied" => assert_eq!(
+            err.workspace_refusal(),
+            Some(AuthorityRefusal::PermissionDenied)
+        ),
+        "absent" => assert!(
+            matches!(
+                err,
+                PeopleError::Administration(crate::Error::Workspace(
+                    WorkspaceError::OrganizationMembershipNotFound
+                ))
+            ),
+            "{err:?}"
+        ),
+        "disabled" => assert!(
+            matches!(
+                err,
+                PeopleError::Administration(crate::Error::Workspace(
+                    WorkspaceError::MemberTargetNotEnabled
+                ))
+            ),
+            "{err:?}"
+        ),
+        "joined" => assert!(matches!(err, PeopleError::NotPendingInvitation), "{err:?}"),
+        other => panic!("unexpected label: {other}"),
+    }
+}
+
 // Catches: `resend_invitation` running without `[auth.directory]`, calling the
 // hook for non-Owners or non-pending members, consuming `request_id` on hook
 // failure, or allowing `request_id` replay after a successful resend.
@@ -475,11 +538,7 @@ async fn resend_invitation_prechecks_and_prevents_replay() {
     let without_hook = f.workflow(None);
     assert_eq!(
         without_hook
-            .resend_invitation(
-                &context(&f.member),
-                invited.user_id(),
-                &RequestId::generate()
-            )
+            .resend_invitation(&f.member, invited.user_id(), &RequestId::generate())
             .await
             .unwrap_err()
             .workspace_refusal(),
@@ -487,11 +546,7 @@ async fn resend_invitation_prechecks_and_prevents_replay() {
     );
     assert!(matches!(
         without_hook
-            .resend_invitation(
-                &context(&f.owner),
-                invited.user_id(),
-                &RequestId::generate()
-            )
+            .resend_invitation(&f.owner, invited.user_id(), &RequestId::generate())
             .await,
         Err(PeopleError::ResendInvitationOff)
     ));
@@ -501,22 +556,25 @@ async fn resend_invitation_prechecks_and_prevents_replay() {
     let joined = f
         .provision_oidc("https://idp.example.test", "sub-joined", "joined@x.test")
         .await;
+    let before = f.snapshot().await;
 
     let server = MockServer::start().await;
     let workflow = f.workflow(Some(&server));
     let absent = UserId::parse("absent-member").unwrap();
-    for (actor, target) in [
-        (&f.member, invited.user_id()),
-        (&f.owner, &absent),
-        (&f.owner, disabled.user_id()),
-        (&f.owner, &joined),
+    for (label, actor, target) in [
+        ("denied", &f.member, invited.user_id()),
+        ("absent", &f.owner, &absent),
+        ("disabled", &f.owner, disabled.user_id()),
+        ("joined", &f.owner, &joined),
     ] {
-        let _ = workflow
-            .resend_invitation(&context(actor), target, &RequestId::generate())
+        let err = workflow
+            .resend_invitation(actor, target, &RequestId::generate())
             .await
             .unwrap_err();
+        assert_resend_denial(&err, label);
     }
     assert!(server.received_requests().await.unwrap().is_empty());
+    assert_eq!(f.snapshot().await, before);
 
     let resend_id = RequestId::generate();
     Mock::given(method("POST"))
@@ -526,10 +584,11 @@ async fn resend_invitation_prechecks_and_prevents_replay() {
         .await;
     assert!(matches!(
         workflow
-            .resend_invitation(&context(&f.owner), invited.user_id(), &resend_id)
+            .resend_invitation(&f.owner, invited.user_id(), &resend_id)
             .await,
         Err(PeopleError::DirectoryConflict)
     ));
+    assert_eq!(f.snapshot().await, before);
 
     server.reset().await;
     Mock::given(method("POST"))
@@ -538,7 +597,7 @@ async fn resend_invitation_prechecks_and_prevents_replay() {
         .mount(&server)
         .await;
     workflow
-        .resend_invitation(&context(&f.owner), invited.user_id(), &resend_id)
+        .resend_invitation(&f.owner, invited.user_id(), &resend_id)
         .await
         .unwrap();
     assert_single_directory_request(
@@ -551,13 +610,68 @@ async fn resend_invitation_prechecks_and_prevents_replay() {
     server.reset().await;
     assert!(matches!(
         workflow
-            .resend_invitation(&context(&f.owner), invited.user_id(), &resend_id)
+            .resend_invitation(&f.owner, invited.user_id(), &resend_id)
             .await,
         Err(PeopleError::Administration(crate::Error::Workspace(
-            coral_workspace::Error::RequestAlreadyApplied
+            WorkspaceError::RequestAlreadyApplied
         )))
     ));
     assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+fn assert_remove_denial(err: &PeopleError, expected: &str) {
+    match expected {
+        "denied" => assert_eq!(
+            err.workspace_refusal(),
+            Some(AuthorityRefusal::PermissionDenied)
+        ),
+        "absent" => assert!(
+            matches!(
+                err,
+                PeopleError::Administration(crate::Error::Workspace(
+                    WorkspaceError::OrganizationMembershipNotFound
+                ))
+            ),
+            "{err:?}"
+        ),
+        "etag" => assert!(
+            matches!(
+                err,
+                PeopleError::Administration(crate::Error::Workspace(
+                    WorkspaceError::OrganizationAuthorityConflict
+                ))
+            ),
+            "{err:?}"
+        ),
+        "last_owner" => assert!(
+            matches!(
+                err,
+                PeopleError::Administration(crate::Error::Workspace(
+                    WorkspaceError::LastOrganizationOwner
+                ))
+            ),
+            "{err:?}"
+        ),
+        "transfer_required" => assert!(
+            matches!(
+                err,
+                PeopleError::Administration(crate::Error::Workspace(
+                    WorkspaceError::OwnerTransferRequired
+                ))
+            ),
+            "{err:?}"
+        ),
+        "target_disabled" => assert!(
+            matches!(
+                err,
+                PeopleError::Administration(crate::Error::Workspace(
+                    WorkspaceError::OwnerTargetNotEnabled
+                ))
+            ),
+            "{err:?}"
+        ),
+        other => panic!("unexpected label: {other}"),
+    }
 }
 
 // Catches: `remove` calling `[auth.directory]` before read-snapshot prechecks
@@ -573,30 +687,40 @@ async fn remove_prechecks_in_read_snapshot_and_aborts_on_hook_refusal() {
         .provision_saml("disabled-transfer", "disabled@example.test")
         .await;
     f.disable(&disabled_transfer).await;
+    let before = f.snapshot().await;
 
     let server = MockServer::start().await;
     let workflow = f.workflow(Some(&server));
     let absent = UserId::parse("absent-member").unwrap();
     let v1 = super::AT_FIRST_VERSION;
-    for (actor, target, etag, transfer) in [
-        (&f.member, &oidc_id, v1, None),
-        (&f.owner, &absent, v1, None),
+    for (label, actor, target, etag, transfer) in [
+        ("denied", &f.member, &oidc_id, v1, None),
+        ("absent", &f.owner, &absent, v1, None),
         (
+            "etag",
             &f.owner,
             &oidc_id,
             super::at_version(99),
             Some(f.owner.user_id()),
         ),
-        (&f.owner, f.owner.user_id(), v1, None),
-        (&f.owner, &oidc_id, v1, None),
-        (&f.owner, &oidc_id, v1, Some(&disabled_transfer)),
+        ("last_owner", &f.owner, f.owner.user_id(), v1, None),
+        ("transfer_required", &f.owner, &oidc_id, v1, None),
+        (
+            "target_disabled",
+            &f.owner,
+            &oidc_id,
+            v1,
+            Some(&disabled_transfer),
+        ),
     ] {
-        let _ = workflow
+        let err = workflow
             .remove(&context(actor), target, &etag, transfer)
             .await
             .unwrap_err();
+        assert_remove_denial(&err, label);
     }
     assert!(server.received_requests().await.unwrap().is_empty());
+    assert_eq!(f.snapshot().await, before);
 
     Mock::given(method("POST"))
         .respond_with(ResponseTemplate::new(429))
@@ -609,14 +733,7 @@ async fn remove_prechecks_in_read_snapshot_and_aborts_on_hook_refusal() {
             .await,
         Err(PeopleError::DirectoryRateLimited)
     ));
-    assert!(
-        f.user_directory
-            .list_organization_memberships(&f.owner)
-            .await
-            .unwrap()
-            .iter()
-            .any(|m| m.membership.user_id() == &oidc_id && m.membership.version() == Version::FIRST)
-    );
+    assert_eq!(f.snapshot().await, before);
 }
 
 // Catches: `remove` omitting `email`, `idp_iss`/`idp_sub`, or `name_id` when
