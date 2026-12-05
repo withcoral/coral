@@ -10,6 +10,7 @@ import {
   managementFailure,
   mutationForm,
   privateHeaders,
+  requestIdFor,
 } from '@/lib/management.server'
 import {
   type OrganizationMembership,
@@ -46,6 +47,7 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     return data(
       {
         inviteMode,
+        canResendInvitation: result.canResendInvitation,
         memberships: result.memberships.map((m) => {
           const profile = memberProfile(m)
           return {
@@ -97,6 +99,7 @@ const MEMBERSHIP_NAME = /^organizationMemberships\/[^/]+$/
 
 const failurePrefix: Record<string, string> = {
   inviteOrganizationMember: 'Coral could not invite this person. ',
+  resendOrganizationMemberInvitation: 'Coral could not resend this invitation. ',
   setOrganizationMemberRole: "Coral could not change this person's role. ",
   removeOrganizationMember: 'Coral cannot remove this organization membership. ',
 }
@@ -126,9 +129,8 @@ export async function action({ request, context }: Route.ActionArgs) {
   try {
     if (intent === 'inviteOrganizationMember') {
       const email = field(form, 'email', 320).trim()
-      const requestId = field(form, 'requestId')
-      if (!email || !requestId)
-        throw new Response('Invalid form', { status: 400, headers: privateHeaders })
+      if (!email) throw new Response('Invalid form', { status: 400, headers: privateHeaders })
+      const requestId = requestIdFor(field(form, 'requestId'), email.toLowerCase())
       const created = await api.inviteOrganizationMember({ email, requestId })
       return data(
         {
@@ -142,6 +144,15 @@ export async function action({ request, context }: Route.ActionArgs) {
     const name = field(form, 'name')
     if (!MEMBERSHIP_NAME.test(name))
       throw new Response('Invalid target', { status: 400, headers: privateHeaders })
+    if (intent === 'resendOrganizationMemberInvitation') {
+      const requestId = field(form, 'requestId')
+      if (!requestId) throw new Response('Invalid form', { status: 400, headers: privateHeaders })
+      await api.resendOrganizationMemberInvitation({ name, requestId })
+      return data(
+        { error: null, credential: null, message: 'Invitation resent.' },
+        { headers: privateHeaders },
+      )
+    }
     const etag = field(form, 'etag')
     if (intent === 'setOrganizationMemberRole') {
       const role = organizationMembershipRole(field(form, 'role'))

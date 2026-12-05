@@ -839,6 +839,26 @@ pub(crate) fn absent_target(error: Error) -> Error {
     }
 }
 
+pub(crate) async fn precheck_removal(
+    tx: &mut Transaction<'_>,
+    actor: &AuthenticatedUser,
+    user: &UserId,
+    if_match: &IfMatch,
+) -> Result<OrganizationMembership, Error> {
+    require_owner(tx, actor).await?;
+    let membership = read_membership(tx, user).await.map_err(absent_target)?;
+    if !if_match.admits(membership.version) {
+        return Err(Error::OrganizationAuthorityConflict);
+    }
+    if membership.enabled()
+        && membership.role == OrganizationRole::Owner
+        && repository::enabled_owner_count(tx).await? <= 1
+    {
+        return Err(Error::LastOrganizationOwner);
+    }
+    Ok(membership)
+}
+
 pub(crate) async fn prepare_removal(
     tx: &mut Transaction<'_>,
     context: &ChangeContext,
@@ -863,18 +883,9 @@ pub(crate) async fn prepare_removal(
             hold_target(tx, context.actor(), held).await?;
         }
     }
-    require_owner(tx, context.actor()).await?;
-    let membership = read_membership(tx, user).await.map_err(absent_target)?;
-    if !if_match.admits(membership.version) {
-        return Err(Error::OrganizationAuthorityConflict);
-    }
-    if membership.enabled()
-        && membership.role == OrganizationRole::Owner
-        && repository::enabled_owner_count(tx).await? <= 1
-    {
-        return Err(Error::LastOrganizationOwner);
-    }
-    Ok(())
+    precheck_removal(tx, context.actor(), user, if_match)
+        .await
+        .map(drop)
 }
 
 pub(crate) async fn prepare_unjoined_invitation_removal(

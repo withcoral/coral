@@ -4,6 +4,7 @@ import { authRouteTestArgs } from '@/auth/server-context.test-helper'
 import { OrganizationRole } from '@/generated/coral/management/v1/organization_membership_pb'
 import { InviteMode, WorkspaceState } from '@/generated/coral/management/v1/workspace_pb'
 import { coralRefusal, fakeManagementTransport } from '@/lib/management.test-support'
+import { requestIdFor } from '@/lib/management.server'
 import { action, loader } from './organization-members'
 
 const coral = vi.hoisted(() => ({ transport: undefined as unknown }))
@@ -38,10 +39,13 @@ const member = (
   hasUserIdentifier: flags.hasUserIdentifier,
 })
 let inviteMode: InviteMode
+let canResendInvitation: boolean
 let listedMemberships: ReturnType<typeof member>[]
 let invited: { email: string; requestId: string }[]
+let resent: { name: string; requestId: string }[]
 let credentialLink: string | undefined
 let inviteError: Error | null
+let resendError: Error | null
 let removed: { name: string; etag: string; transferTo: string }[]
 let roleUpdates: { name: string; etag: string; role: OrganizationRole }[]
 let refuse: string | null
@@ -50,6 +54,7 @@ let currentLookupFailure: boolean
 
 beforeEach(() => {
   inviteMode = InviteMode.UNSPECIFIED
+  canResendInvitation = false
   listedMemberships = [
     member('ada', true, OrganizationRole.OWNER),
     member('ben'),
@@ -62,8 +67,10 @@ beforeEach(() => {
   removed = []
   roleUpdates = []
   invited = []
+  resent = []
   credentialLink = undefined
   inviteError = null
+  resendError = null
   refuse = null
   refuseCode = Code.FailedPrecondition
   currentLookupFailure = false
@@ -71,6 +78,7 @@ beforeEach(() => {
     organizationMemberships: {
       listOrganizationMemberships: () => ({
         inviteMode,
+        canResendInvitation,
         memberships: listedMemberships,
       }),
       inviteOrganizationMember: ({ email, requestId }) => {
@@ -83,6 +91,11 @@ beforeEach(() => {
           }),
           credentialLink,
         }
+      },
+      resendOrganizationMemberInvitation: ({ name, requestId }) => {
+        if (resendError) throw resendError
+        resent.push({ name, requestId })
+        return {}
       },
       getCurrentOrganizationMembership: () => {
         if (currentLookupFailure) throw new ConnectError('UNAVAILABLE', Code.Unavailable)
@@ -148,12 +161,24 @@ const invite = (fields: Record<string, string>) => {
   )
 }
 
+const resend = (fields: Record<string, string> = {}, person = 'ben') => {
+  const form = new FormData()
+  form.set('intent', 'resendOrganizationMemberInvitation')
+  form.set('name', fields.name ?? `organizationMemberships/${person}`)
+  form.set('requestId', fields.requestId ?? requestId)
+  for (const [name, value] of Object.entries(fields)) form.set(name, value)
+  return action(
+    authRouteTestArgs(new Request(url, { method: 'POST', headers: { origin }, body: form }), {}),
+  )
+}
+
 // Catches: the removal dialog missing its transfer step for a sole owner,
 // offering a disabled member as the new owner, or losing upstream suspension state.
 it('projects roles, upstream disablement, and sole-owner workspaces', async () => {
   const result = await loader(authRouteTestArgs(new Request(url), {}))
   for (const m of result.data.memberships) expect(m).not.toHaveProperty('manuallyDisabled')
   expect(result.data.inviteMode).toBe('none')
+  expect(result.data.canResendInvitation).toBe(false)
   expect(
     result.data.memberships.map((m) => ({
       name: m.name,
@@ -424,9 +449,26 @@ it.each([
   ],
 ] as const)('passes Coral credentialLink through on invite when %s', async (_, link, expected) => {
   credentialLink = link
-  const result = await invite({ email: ' new@example.com ' })
+  const result = await invite({ email: ' New@Example.com ' })
   expect(result).toMatchObject({ data: expected })
-  expect(invited).toEqual([{ email: 'new@example.com', requestId }])
+  expect(invited).toEqual([
+    { email: 'New@Example.com', requestId: requestIdFor(requestId, 'new@example.com') },
+  ])
+})
+
+// Catches: editing the email in a still-open Invite dialog after a directory
+// refusal reusing the earlier email's Idempotency-Key, or retrying the same
+// email minting a different key.
+it('derives a per-email idempotency key from the invite dialog requestId', async () => {
+  await invite({ email: 'typo@example.com', requestId })
+  await invite({ email: 'TYPO@example.com', requestId })
+  await invite({ email: 'fixed@example.com', requestId })
+  expect(invited.map((entry) => entry.requestId)).toEqual([
+    requestIdFor(requestId, 'typo@example.com'),
+    requestIdFor(requestId, 'typo@example.com'),
+    requestIdFor(requestId, 'fixed@example.com'),
+  ])
+  expect(invited[2]!.requestId).not.toBe(invited[0]!.requestId)
 })
 
 // Catches: an email already held by a current member failing with a generic message
@@ -458,6 +500,12 @@ it.each([
     501,
     'Wait for the Coral upgrade to finish. Then try again.',
   ],
+  [
+    'an external directory rate limit',
+    coralRefusal(Code.ResourceExhausted, 'DIRECTORY_RATE_LIMITED'),
+    429,
+    'The external directory received too many requests. Wait a moment. Then try again.',
+  ],
 ] as const)('surfaces invite refusal for %s', async (_, err, status, error) => {
   listedMemberships = [
     ...listedMemberships,
@@ -468,6 +516,54 @@ it.each([
   expect(result).toMatchObject({ init: { status }, data: { error, credential: null } })
 })
 
+// Catches: loader dropping `canResendInvitation`, `resendOrganizationMemberInvitation`
+// dropping `name` or `requestId`, or `429` directory rate limits failing to surface
+// clear 429 copy on resend and removal.
+it('projects canResendInvitation, resends invitations, and surfaces 429 rate-limit copy', async () => {
+  canResendInvitation = true
+  const loaded = await loader(authRouteTestArgs(new Request(url), {}))
+  expect(loaded.data.canResendInvitation).toBe(true)
+
+  const ok = await resend({}, 'ben')
+  expect(ok).toMatchObject({
+    data: { error: null, credential: null, message: 'Invitation resent.' },
+  })
+  expect(resent).toEqual([{ name: 'organizationMemberships/ben', requestId }])
+
+  for (const [err, status, error] of [
+    [
+      coralRefusal(Code.ResourceExhausted, 'DIRECTORY_RATE_LIMITED'),
+      429,
+      'The external directory received too many requests. Wait a moment. Then try again.',
+    ],
+    [
+      coralRefusal(Code.FailedPrecondition, 'NOT_ALLOWED_BY_SIGN_IN'),
+      409,
+      'Your sign-in settings do not allow this action. Reload the page.',
+    ],
+    [
+      new ConnectError('UNIMPLEMENTED', Code.Unimplemented),
+      501,
+      'Wait for the Coral upgrade to finish. Then try again.',
+    ],
+  ] as const) {
+    resendError = err
+    const failed = await resend({}, 'ben')
+    expect(failed).toMatchObject({ init: { status }, data: { error, credential: null } })
+  }
+
+  refuse = 'DIRECTORY_RATE_LIMITED'
+  refuseCode = Code.ResourceExhausted
+  const rateLimitedRemove = await remove({}, 'cy')
+  expect(rateLimitedRemove).toMatchObject({
+    init: { status: 429 },
+    data: {
+      error: 'The external directory received too many requests. Wait a moment. Then try again.',
+      credential: null,
+    },
+  })
+})
+
 // Catches: forged targets, unknown role strings, blank invite emails, or retired manual enablement
 // intents reaching Coral.
 it.each([
@@ -476,6 +572,8 @@ it.each([
   ['setOrganizationMemberEnabled', { state: 'disabled' }],
   ['setOrganizationMemberEnabled', { state: 'enabled' }],
   ['removeOrganizationMember', { name: 'users/ben' }],
+  ['resendOrganizationMemberInvitation', { name: 'users/ben', requestId }],
+  ['resendOrganizationMemberInvitation', { name: 'organizationMemberships/ben', requestId: '' }],
   ['inviteOrganizationMember', { email: '   ', requestId }],
   ['inviteOrganizationMember', { email: `${'a'.repeat(321)}@x.io`, requestId }],
   ['inviteOrganizationMember', { email: 'new@example.com', requestId: '' }],
@@ -483,7 +581,9 @@ it.each([
   const thrown = await (
     intent === 'inviteOrganizationMember'
       ? invite(fields as Record<string, string>)
-      : submit(intent, fields as Record<string, string>)
+      : intent === 'resendOrganizationMemberInvitation'
+        ? resend(fields as Record<string, string>)
+        : submit(intent, fields as Record<string, string>)
   ).then(
     () => undefined,
     (error: unknown) => error,
@@ -492,4 +592,5 @@ it.each([
   expect(roleUpdates).toEqual([])
   expect(removed).toEqual([])
   expect(invited).toEqual([])
+  expect(resent).toEqual([])
 })

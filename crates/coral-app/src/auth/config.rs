@@ -20,7 +20,7 @@ use crate::oauth_resource::CanonicalOauthUrl;
 use coral_auth::SessionTokenIssuer;
 use coral_outbound::{Configured, EndpointUrl};
 use coral_sign_in::{
-    ModeEnvironment, ModeName, ModeSettings, SettingError, SignInMode, SignInModes,
+    Admission, ModeEnvironment, ModeName, ModeSettings, SettingError, SignInMode, SignInModes,
 };
 
 const DEFAULT_BIND_ADDR: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
@@ -47,6 +47,7 @@ const CONFLICTING_KEY_SOURCES: &str = "configure only one of signing_key_env or 
 pub struct AuthSettings {
     auth: RawAuthSettings,
     sign_in: SignIn<OidcProviderSettings>,
+    directory: Option<DirectorySettings>,
     bind_addr: SocketAddr,
     authorization_server: AuthorizationServerSettings,
 }
@@ -69,6 +70,93 @@ struct RawAuthSettings {
     session: SessionTokenSettings,
     /// Read by the mode that its `mode` names: [`provider_choice`].
     provider: toml::Table,
+    directory: Option<RawDirectorySettings>,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawDirectorySettings {
+    url: String,
+    token_env: String,
+}
+
+#[derive(Clone)]
+struct DirectorySettings {
+    url: EndpointUrl<Configured>,
+    token_env: String,
+}
+
+/// Resolved `[auth.directory]` outbound synchronization hook settings.
+#[derive(Clone, Debug)]
+pub(crate) struct ResolvedDirectorySettings {
+    url: EndpointUrl<Configured>,
+    token: DirectoryToken,
+}
+
+#[derive(Clone)]
+struct DirectoryToken(Arc<Zeroizing<String>>);
+
+impl fmt::Debug for DirectoryToken {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("<redacted>")
+    }
+}
+
+impl RawDirectorySettings {
+    fn validate(self) -> Result<DirectorySettings, AuthServerError> {
+        let raw_url = required("auth.directory.url", &self.url)?;
+        let url = validate_endpoint("auth.directory.url", &raw_url)?;
+        let token_env = crate::bootstrap::env_var_name("auth.directory.token_env", &self.token_env)
+            .map_err(config_error)?;
+        Ok(DirectorySettings { url, token_env })
+    }
+}
+
+impl DirectorySettings {
+    fn resolve(
+        self,
+        get_var: &impl Fn(&str) -> Result<Option<String>, String>,
+    ) -> Result<ResolvedDirectorySettings, AuthServerError> {
+        const MAX_DIRECTORY_TOKEN_BYTES: usize = 16 * 1024;
+        let env_name = &self.token_env;
+        let raw = Zeroizing::new(
+            get_var(env_name)
+                .map_err(|_error| config_error("auth.directory.token_env could not be read"))?
+                .ok_or_else(|| {
+                    config_error(format!(
+                        "auth.directory.token_env names `{env_name}`, which is not set"
+                    ))
+                })?,
+        );
+        let trimmed = raw.trim();
+        if trimmed.is_empty()
+            || trimmed.len() > MAX_DIRECTORY_TOKEN_BYTES
+            || !trimmed.bytes().all(|byte| byte.is_ascii_graphic())
+        {
+            return Err(config_error(format!(
+                "auth.directory.token_env names `{env_name}`, whose value must be visible ASCII bearer token material"
+            )));
+        }
+        Ok(ResolvedDirectorySettings {
+            url: self.url,
+            token: DirectoryToken(Arc::new(Zeroizing::new(trimmed.to_owned()))),
+        })
+    }
+}
+
+impl ResolvedDirectorySettings {
+    pub(crate) const fn url(&self) -> &EndpointUrl<Configured> {
+        &self.url
+    }
+
+    #[cfg(test)]
+    pub(crate) fn token(&self) -> &str {
+        self.token.0.as_str()
+    }
+
+    pub(crate) fn shared_token(&self) -> Arc<Zeroizing<String>> {
+        Arc::clone(&self.token.0)
+    }
 }
 
 impl AuthSettings {
@@ -96,6 +184,11 @@ impl AuthSettings {
             return Ok(None);
         };
         auth.validate()?;
+        let directory = auth
+            .directory
+            .take()
+            .map(RawDirectorySettings::validate)
+            .transpose()?;
         let issuer =
             issuer.ok_or_else(|| config_error("[auth] requires listeners.auth.public_url"))?;
         let sign_in = provider_choice(std::mem::take(&mut auth.provider), &issuer, modes)?;
@@ -119,6 +212,7 @@ impl AuthSettings {
         Ok(Some(Self {
             auth,
             sign_in,
+            directory,
             bind_addr: listener.bind.unwrap_or(DEFAULT_BIND_ADDR),
             authorization_server,
         }))
@@ -168,6 +262,10 @@ impl AuthSettings {
             )),
             SignIn::Mode(name, mode) => SignIn::Mode(name, mode),
         };
+        let directory = self
+            .directory
+            .map(|directory| directory.resolve(get_var))
+            .transpose()?;
         let key = self.auth.session.load_signing_key(config_path, get_var)?;
         let access_token_ttl = Duration::from_secs(self.auth.session.access_token_ttl_seconds);
         let session_tokens = SessionTokenIssuer::new(
@@ -185,6 +283,7 @@ impl AuthSettings {
                 access_token_ttl,
                 refresh_token_ttl: Duration::from_secs(self.auth.session.refresh_token_ttl_seconds),
                 sign_in,
+                directory,
                 handshake_keys: Arc::new(handshake_keys),
             },
             session_tokens,
@@ -204,6 +303,7 @@ pub(crate) struct ResolvedAuthSettings {
     access_token_ttl: Duration,
     refresh_token_ttl: Duration,
     sign_in: SignIn<ResolvedOidcProvider>,
+    directory: Option<ResolvedDirectorySettings>,
     /// Seals sign-in state into browsers; derived from the session signing key.
     handshake_keys: Arc<HandshakeKeys>,
 }
@@ -248,6 +348,28 @@ impl ResolvedAuthSettings {
 
     pub(super) fn handshake_keys(&self) -> &Arc<HandshakeKeys> {
         &self.handshake_keys
+    }
+
+    /// Who the configured sign-in mode admits on first sign-in.
+    pub(crate) fn admission(&self) -> Admission {
+        match &self.sign_in {
+            SignIn::Oidc(provider) => provider.admission,
+            SignIn::Mode(_, mode) => mode.admission(),
+        }
+    }
+
+    /// How an Organization Owner invites people in this deployment.
+    pub(crate) fn invite_mode(&self) -> coral_workspace::InviteMode {
+        if self.admission() == Admission::Invited || self.directory.is_some() {
+            coral_workspace::InviteMode::IdentityProvider
+        } else {
+            coral_workspace::InviteMode::None
+        }
+    }
+
+    /// Outbound external directory synchronization settings, when configured.
+    pub(crate) const fn directory(&self) -> Option<&ResolvedDirectorySettings> {
+        self.directory.as_ref()
     }
 
     pub(super) fn matches_session_token_issuer(&self, issuer: &SessionTokenIssuer) -> bool {
@@ -910,6 +1032,29 @@ mod tests {
         );
         assert_eq!(provider.scopes, ["openid", "email", "profile"]);
         assert_eq!(provider.display_name_claim, "email");
+        assert_eq!(provider.admission, coral_sign_in::Admission::Open);
+        assert_eq!(settings.invite_mode(), coral_workspace::InviteMode::None);
+        let invited = resolved(&raw.replace(
+            "display_name_claim = ' email '",
+            "display_name_claim = ' email '\nadmission = 'invited'",
+        ));
+        assert_eq!(
+            invited.provider().admission,
+            coral_sign_in::Admission::Invited
+        );
+        assert_eq!(
+            invited.invite_mode(),
+            coral_workspace::InviteMode::IdentityProvider
+        );
+        let invalid_admission = reject(&raw.replace(
+            "display_name_claim = ' email '",
+            "display_name_claim = ' email '\nadmission = 'secret-admission'",
+        ));
+        assert!(
+            invalid_admission.contains("auth.provider.admission: must be `open` or `invited`"),
+            "{invalid_admission}"
+        );
+        assert!(!invalid_admission.contains("secret-admission"));
         let debug = format!("{provider:?}");
         assert!(debug.contains("<redacted>"));
         assert!(!debug.contains("inline-secret"));
@@ -1537,6 +1682,16 @@ mod tests {
             error,
             format!("{prefix}.issuer: not a setting of sign-in mode `test`")
         );
+        let unknown_admission = format!("{start}\nadmission = 'invited'");
+        let Err(error) =
+            auth_settings_with(&with_mode("'test'", &unknown_admission), &test_modes())
+        else {
+            panic!("{unknown_admission}: expected a refusal");
+        };
+        assert_eq!(
+            error,
+            format!("{prefix}.admission: not a setting of sign-in mode `test`")
+        );
 
         let table = toml::from_str(&format!("mode = 'test'\n{start}")).expect("TOML");
         let Ok(SignIn::Mode(name, mode)) =
@@ -1799,5 +1954,103 @@ mod tests {
         )));
         assert!(!error.contains("visible-secret"));
         assert_eq!(error, "environment value is not valid UTF-8");
+    }
+
+    #[test]
+    fn directory_hook_validates_url_resolves_zeroized_token_and_enables_invitations() {
+        const TOKEN: &str = "dir-secret-token-canary-0123456789";
+        assert!(resolved(&valid("")).directory().is_none());
+
+        for url in [
+            "https://directory.example.test/v1/members",
+            "http://127.0.0.1:9999/directory",
+        ] {
+            let raw = format!(
+                "{}\n[auth.directory]\nurl = ' {url} '\ntoken_env = ' DIRECTORY_TOKEN '\n",
+                valid("")
+            );
+            let (settings, _issuer) = resolve(&raw, &|name| {
+                Ok((name == "DIRECTORY_TOKEN").then(|| format!(" {TOKEN} ")))
+            });
+            assert_eq!(settings.admission(), Admission::Open);
+            assert_eq!(
+                settings.invite_mode(),
+                coral_workspace::InviteMode::IdentityProvider
+            );
+            let directory = settings.directory().expect("directory settings");
+            assert_eq!(directory.url().as_url().as_str(), url);
+            assert_eq!(directory.token(), TOKEN);
+            let debug = format!("{directory:?}");
+            assert!(debug.contains("<redacted>"), "{debug}");
+            assert!(!debug.contains(TOKEN), "{debug}");
+        }
+
+        for (directory_toml, expected) in [
+            ("token_env = 'DIRECTORY_TOKEN'", "missing field `url`"),
+            (
+                "url = 'https://directory.example.test/v1'",
+                "missing field `token_env`",
+            ),
+            (
+                "url = ''\ntoken_env = 'DIRECTORY_TOKEN'",
+                "auth.directory.url is required",
+            ),
+            (
+                "url = 'http://directory.example.test/v1'\ntoken_env = 'DIRECTORY_TOKEN'",
+                "auth.directory.url is invalid: configured endpoint must use HTTPS or explicit loopback HTTP",
+            ),
+            (
+                "url = 'https://user:secret-pass@directory.example.test/v1'\ntoken_env = 'DIRECTORY_TOKEN'",
+                "auth.directory.url is invalid",
+            ),
+            (
+                "url = 'https://directory.example.test/v1#frag'\ntoken_env = 'DIRECTORY_TOKEN'",
+                "auth.directory.url is invalid",
+            ),
+            (
+                "url = 'https://directory.example.test/v1'\ntoken_env = ''",
+                "auth.directory.token_env must not be empty",
+            ),
+            (
+                "url = 'https://directory.example.test/v1'\ntoken_env = 'BAD=NAME'",
+                "auth.directory.token_env must not contain '=' or NUL",
+            ),
+            (
+                "url = 'https://directory.example.test/v1'\ntoken_env = 'DIRECTORY_TOKEN'\ntoken = 'inline-secret-canary'",
+                "unknown field `token`",
+            ),
+        ] {
+            let error = reject(&format!(
+                "{}\n[auth.directory]\n{directory_toml}\n",
+                valid("")
+            ));
+            assert!(error.contains(expected), "{directory_toml}: {error}");
+            assert!(!error.contains("secret-pass"), "{error}");
+            assert!(!error.contains("inline-secret-canary"), "{error}");
+        }
+
+        let raw = format!(
+            "{}\n[auth.directory]\nurl = 'https://directory.example.test/v1'\ntoken_env = 'DIRECTORY_TOKEN'\n",
+            valid("")
+        );
+        let unset = resolve_error(&raw, &|_| Ok(None));
+        assert!(
+            unset.contains("auth.directory.token_env names `DIRECTORY_TOKEN`, which is not set"),
+            "{unset}"
+        );
+        let unreadable = resolve_error(&raw, &|_| Err("host-env-secret".to_string()));
+        assert!(
+            unreadable.contains("auth.directory.token_env could not be read"),
+            "{unreadable}"
+        );
+        assert!(!unreadable.contains("host-env-secret"), "{unreadable}");
+        for bad_token in ["   ", "two words-secret", "line\nsecret"] {
+            let error = resolve_error(&raw, &|_| Ok(Some(bad_token.to_string())));
+            assert!(
+                error.contains("auth.directory.token_env"),
+                "{bad_token:?}: {error}"
+            );
+            assert!(!error.contains("secret"), "{bad_token:?}: {error}");
+        }
     }
 }

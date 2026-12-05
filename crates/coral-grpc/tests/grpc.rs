@@ -134,6 +134,7 @@ struct FixtureOptions {
     clock: Arc<dyn coral_db::Clock>,
     edition: coral_edition::EditionInspection,
     invite_mode: coral_workspace::InviteMode,
+    directory_hook: Option<coral_administration::DirectoryHook>,
 }
 
 impl Default for FixtureOptions {
@@ -145,6 +146,7 @@ impl Default for FixtureOptions {
             clock: Arc::new(coral_db::SystemClock),
             edition: coral_edition::EditionInspection::default(),
             invite_mode: coral_workspace::InviteMode::None,
+            directory_hook: None,
         }
     }
 }
@@ -189,6 +191,16 @@ impl Fixture {
         .await
     }
 
+    /// A server with sign-in and an outbound external directory hook.
+    async fn with_directory_hook(hook: coral_administration::DirectoryHook) -> Self {
+        Self::from_options(FixtureOptions {
+            invite_mode: coral_workspace::InviteMode::IdentityProvider,
+            directory_hook: Some(hook),
+            ..FixtureOptions::default()
+        })
+        .await
+    }
+
     async fn compose(
         enabled: bool,
         releases: Option<coral_release::ReleaseCheck>,
@@ -215,6 +227,7 @@ impl Fixture {
             clock,
             edition,
             invite_mode,
+            directory_hook,
         } = options;
         let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
         let database = fixture.database();
@@ -337,10 +350,22 @@ impl Fixture {
         let ready = Arc::new(std::sync::atomic::AtomicBool::new(true));
         let readiness = ready.clone();
         let (stop, stopping) = tokio::sync::watch::channel(false);
+        let user_directory = coral_auth::UserDirectory::new(database.clone());
+        let access_lifecycle =
+            coral_administration::AccessLifecycleModule::new(database.clone(), workspaces.clone());
+        let organization_people = coral_administration::OrganizationPeopleWorkflow::new(
+            database.clone(),
+            OrganizationModule::new(database.clone()),
+            workspaces.clone(),
+            user_directory.clone(),
+            access_lifecycle.clone(),
+            directory_hook,
+        );
         let server = TestServer::start(coral_grpc::routes(
             coral_grpc::Dependencies {
                 organization: OrganizationModule::new(database.clone()),
-                user_directory: coral_auth::UserDirectory::new(database.clone()),
+                user_directory,
+                organization_people,
                 sub_agent_models: coral_administration::SubAgentModelWorkflow::new(
                     agent_models.clone(),
                     coral_administration::ProviderWorkflow::new(
@@ -356,10 +381,7 @@ impl Fixture {
                     workspaces.clone(),
                 ),
                 policies: coral_policy::ToolPolicyModule::new(database.clone(), workspaces.clone()),
-                access_lifecycle: coral_administration::AccessLifecycleModule::new(
-                    database.clone(),
-                    workspaces.clone(),
-                ),
+                access_lifecycle,
                 provider_workflow,
                 workspace_workflow: coral_administration::WorkspaceWorkflow::new(
                     database.clone(),

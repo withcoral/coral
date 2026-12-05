@@ -9,8 +9,8 @@ use coral_db::{Clock as _, UnixNanos};
 use coral_edition::test_fixtures::SwitchedEdition;
 use coral_edition::{Edition, EditionCheck};
 use coral_sign_in::{
-    ModeEnvironment, ModeRequest, ModeSettings, Named, PersonIdentifier, RefusalError, SameSite,
-    SettingError, SignInMode, SignInModeFactory as _, SignInValue,
+    Admission, ModeEnvironment, ModeRequest, ModeSettings, Named, PersonIdentifier, RefusalError,
+    SameSite, SettingError, SignInMode, SignInModeFactory as _, SignInValue,
 };
 use coral_test_support::ManualClock;
 use url::Url;
@@ -179,6 +179,11 @@ fn refuses_to_start() {
             false,
         ),
         (
+            with("admission = 'sk-live-0123456789abcdef'"),
+            "admission: must be `open` or `invited`",
+            false,
+        ),
+        (
             good.replace(SIGN_IN_URL, "http://idp.example.test/sso"),
             "sign_in_url: SAML sign-in needs https",
             false,
@@ -283,6 +288,19 @@ fn builds_with_the_defaults() {
 
     let mode = build(&settings_toml(&pems, ""), enterprise()).expect("the mode");
     assert_eq!(mode.first_owner(), None);
+    assert_eq!(mode.admission(), Admission::Open);
+    assert_eq!(
+        build(&settings_toml(&pems, "admission = 'open'"), enterprise())
+            .expect("open admission")
+            .admission(),
+        Admission::Open
+    );
+    assert_eq!(
+        build(&settings_toml(&pems, "admission = 'invited'"), enterprise())
+            .expect("invited admission")
+            .admission(),
+        Admission::Invited
+    );
     assert_eq!(mode.same_site(), SameSite::None);
     assert_eq!(mode.urls(), [super::ACS]);
     assert_refused(

@@ -1,4 +1,4 @@
-use super::status::invalid;
+use super::status::{self, invalid, safe_status};
 use super::workspaces::{auth_error, change, error, invite_mode, page, profile};
 use super::{GrpcServices, management as wire};
 use coral_workspace::{EmailAdmission, IfMatch, InviteMode, OrganizationRole, RequestId, UserId};
@@ -14,6 +14,24 @@ pub(super) fn member_id(name: &str) -> Result<UserId, Status> {
         .filter(|id| !id.contains('/'))
         .ok_or_else(invalid)?;
     UserId::parse(user).map_err(error)
+}
+
+fn people_error(error: coral_administration::PeopleError) -> Status {
+    use coral_administration::PeopleError as E;
+    match error {
+        E::Administration(error) => super::workspaces::administration_error(error),
+        E::ResendInvitationOff => {
+            safe_status(tonic::Code::FailedPrecondition, "NOT_ALLOWED_BY_SIGN_IN")
+        }
+        E::NotPendingInvitation | E::DirectoryConflict => {
+            safe_status(tonic::Code::FailedPrecondition, "FAILED_PRECONDITION")
+        }
+        E::DirectoryInvalidInput => invalid(),
+        E::DirectoryRateLimited => {
+            safe_status(tonic::Code::ResourceExhausted, "DIRECTORY_RATE_LIMITED")
+        }
+        E::DirectoryUnavailable => status::unavailable(),
+    }
 }
 
 fn membership(
@@ -105,6 +123,7 @@ impl wire::organization_membership_service_server::OrganizationMembershipService
             next_page_token,
             invite_mode: invite_mode(self.invite_mode).into(),
             can_change_email: self.invite_mode.can_change_email(),
+            can_resend_invitation: self.organization_people.can_resend_invitation(),
         }))
     }
 
@@ -122,14 +141,30 @@ impl wire::organization_membership_service_server::OrganizationMembershipService
             InviteMode::None | InviteMode::CredentialLink => EmailAdmission::Off,
         };
         let created = self
-            .user_directory
-            .create_from_email(&change(actor), &request_id, &input.email, admission)
+            .organization_people
+            .invite(&change(actor), &request_id, &input.email, admission)
             .await
-            .map_err(auth_error)?;
+            .map_err(people_error)?;
         Ok(Response::new(wire::InviteOrganizationMemberResponse {
             membership: Some(listed_membership(created)),
             credential_link: None,
         }))
+    }
+
+    #[tracing::instrument(skip_all, name = "coral.private.resend_organization_member_invitation")]
+    async fn resend_organization_member_invitation(
+        &self,
+        request: Request<wire::ResendOrganizationMemberInvitationRequest>,
+    ) -> Result<Response<()>, Status> {
+        let actor = self.management_user(&request).await?;
+        let input = request.into_inner();
+        let user = member_id(&input.name)?;
+        let request_id = RequestId::parse(&input.request_id).map_err(error)?;
+        self.organization_people
+            .resend_invitation(&change(actor), &user, &request_id)
+            .await
+            .map_err(people_error)?;
+        Ok(Response::new(()))
     }
 
     #[tracing::instrument(skip_all, name = "coral.private.set_organization_membership_role")]
@@ -182,10 +217,10 @@ impl wire::organization_membership_service_server::OrganizationMembershipService
             Some(member_id(&input.transfer_to)?)
         };
         let if_match = IfMatch::parse(&input.etag).map_err(error)?;
-        self.access_lifecycle
-            .remove_organization_member(&change(actor), &user, &if_match, transfer_to.as_ref())
+        self.organization_people
+            .remove(&change(actor), &user, &if_match, transfer_to.as_ref())
             .await
-            .map_err(super::workspaces::administration_error)?;
+            .map_err(people_error)?;
         Ok(Response::new(()))
     }
 }

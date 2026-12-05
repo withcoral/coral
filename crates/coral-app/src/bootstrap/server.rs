@@ -403,15 +403,7 @@ impl PreparedServerBuilder {
         let (database, state_lock) = state.into_parts();
         let run_executor_listener =
             deployment_config.run_executor_listener(&AppEnvironment::required_env_var)?;
-        let local_children = match deployment_config.local_run_executors() {
-            Some(settings) => Some(LocalChildren {
-                settings,
-                program: (launcher.run_executor_program.clone())
-                    .map_or_else(std::env::current_exe, Ok)?,
-                environment: super::env::run_executor_environment(deployment_config.telemetry()),
-            }),
-            None => None,
-        };
+        let local_children = local_children(&deployment_config, &launcher)?;
         let workspace_authentication = session_auth
             .as_ref()
             .map(|auth| auth.workspace_authentication(database.clone(), clock.clone()));
@@ -423,6 +415,11 @@ impl PreparedServerBuilder {
             .as_ref()
             .and_then(|auth| auth.web_public_url())
             .map(|origin| format!("{origin}/.well-known/oauth-client"));
+        let invite_mode = session_auth.as_ref().map_or(
+            coral_workspace::InviteMode::None,
+            SessionAuthSettings::invite_mode,
+        );
+        let directory_hook = directory_hook(session_auth.as_ref(), policy)?;
         // One readiness for every listener, so shutdown takes them all out of
         // rotation at once.
         let readiness = EngineReadiness::from_database(Arc::clone(&database));
@@ -471,6 +468,7 @@ impl PreparedServerBuilder {
             releases,
             edition: launcher.extensions.inspection(),
             usage,
+            directory_hook,
         })
         .await?;
         let authorization_server = authorization_server
@@ -481,6 +479,7 @@ impl PreparedServerBuilder {
                 grpc_bind: deployment_config.grpc_bind(),
                 authentication,
                 clock: clock.clone(),
+                invite_mode,
                 run_executors,
                 held_authorization_server: None,
                 license_notices,
@@ -514,6 +513,7 @@ pub(crate) struct PrivateListeners {
     authentication: coral_auth::PrincipalAuthentication,
     /// The instance's one clock, the one `authentication` reads.
     clock: Arc<dyn coral_db::Clock>,
+    invite_mode: coral_workspace::InviteMode,
     run_executors: RunExecutorLink,
     held_authorization_server: Option<Box<CoralAuthorizationServer>>,
     /// What startup made of the configured License, for the launcher to show.
@@ -555,7 +555,7 @@ impl PrivateListeners {
                 authentication: self.authentication,
                 clock: self.clock,
                 mcp_origin: mcp_origin.clone(),
-                invite_mode: coral_workspace::InviteMode::None,
+                invite_mode: self.invite_mode,
                 readiness: engine.readiness().probe(),
                 stopping: stopping.clone(),
             },
@@ -609,6 +609,43 @@ fn search_parts(
         model,
         embedder_cores: config.embedder_cores(),
     })
+}
+
+/// The local Run Executor child settings, when local children are enabled.
+fn local_children(
+    config: &DeploymentConfig,
+    launcher: &Launcher,
+) -> Result<Option<LocalChildren>, AppError> {
+    match config.local_run_executors() {
+        Some(settings) => Ok(Some(LocalChildren {
+            settings,
+            program: (launcher.run_executor_program.clone())
+                .map_or_else(std::env::current_exe, Ok)?,
+            environment: super::env::run_executor_environment(config.telemetry()),
+        })),
+        None => Ok(None),
+    }
+}
+
+/// The outbound people-directory hook, while `[auth.directory]` is configured.
+fn directory_hook(
+    session_auth: Option<&SessionAuthSettings>,
+    policy: coral_outbound::DestinationPolicy,
+) -> Result<Option<coral_administration::DirectoryHook>, AppError> {
+    session_auth
+        .and_then(SessionAuthSettings::directory)
+        .map(|directory| {
+            coral_administration::DirectoryHook::new(
+                policy,
+                directory.url().clone(),
+                directory.shared_token(),
+            )
+            .map_err(|source| AppError::HttpClient {
+                purpose: "auth directory synchronization",
+                source,
+            })
+        })
+        .transpose()
 }
 
 /// The release check, while `[updates] check` is on.

@@ -235,3 +235,127 @@ it.each([
     expect(email.value).toBe('ada@example.com')
   },
 )
+
+// Catches: showing `Resend invitation` when `canResendInvitation` is false or on
+// rows that are not `Invited`, opening a dialog instead of submitting directly,
+// reusing `requestId` across resends, or failing to surface 429 rate-limit copy
+// and resend confirmation.
+it('offers Resend invitation only on Invited rows when enabled and submits directly', async () => {
+  const memberships = [
+    member('ada', 'Ada', 'Enabled', 'Owner'),
+    member('ben', 'Ben', 'Invited'),
+    member('cy', 'Cy', 'Not joined'),
+    member('dee', 'Dee', 'Disabled'),
+  ]
+  const user = userEvent.setup()
+
+  const withoutResend = renderRoute(
+    <OrganizationMembersPage
+      inviteMode="identity_provider"
+      canResendInvitation={false}
+      memberships={memberships}
+      candidates={[]}
+      currentUser="users/ada"
+      nextPage=""
+      form={form}
+    />,
+    { entry: '/organization/members', wrapper: WithToasts },
+  )
+  await user.click(screen.getByRole('button', { name: 'Actions for Ben' }))
+  expect((await screen.findAllByRole('menuitem')).map((item) => item.textContent)).toEqual([
+    'Change role',
+    'Remove from organization',
+  ])
+  withoutResend.unmount()
+
+  const submitted: {
+    intent: FormDataEntryValue | null
+    name: FormDataEntryValue | null
+    requestId: FormDataEntryValue | null
+    csrf: FormDataEntryValue | null
+  }[] = []
+  let failWithRateLimit = true
+
+  renderRoute(
+    <OrganizationMembersPage
+      inviteMode="identity_provider"
+      canResendInvitation
+      memberships={memberships}
+      candidates={[]}
+      currentUser="users/ada"
+      nextPage=""
+      form={form}
+    />,
+    {
+      entry: '/organization/members',
+      wrapper: WithToasts,
+      action: async ({ request }) => {
+        const data = await request.formData()
+        submitted.push({
+          intent: data.get('intent'),
+          name: data.get('name'),
+          requestId: data.get('requestId'),
+          csrf: data.get('csrf'),
+        })
+        if (failWithRateLimit) {
+          failWithRateLimit = false
+          return {
+            error:
+              'The external directory received too many requests. Wait a moment. Then try again.',
+            credential: null,
+          }
+        }
+        return { error: null, credential: null, message: 'Invitation resent.' }
+      },
+    },
+  )
+
+  for (const label of ['Actions for Ada', 'Actions for Cy', 'Actions for Dee']) {
+    await user.click(screen.getByRole('button', { name: label }))
+    expect((await screen.findAllByRole('menuitem')).map((item) => item.textContent)).toEqual([
+      'Change role',
+      'Remove from organization',
+    ])
+    await user.keyboard('{Escape}')
+  }
+
+  await user.click(screen.getByRole('button', { name: 'Actions for Ben' }))
+  expect((await screen.findAllByRole('menuitem')).map((item) => item.textContent)).toEqual([
+    'Resend invitation',
+    'Change role',
+    'Remove from organization',
+  ])
+  await user.click(screen.getByRole('menuitem', { name: 'Resend invitation' }))
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(
+    await screen.findByText(
+      'The external directory received too many requests. Wait a moment. Then try again.',
+    ),
+  ).toBeTruthy()
+
+  await user.click(screen.getByRole('button', { name: 'Actions for Ben' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'Resend invitation' }))
+  expect(await screen.findByText('Invitation resent.')).toBeTruthy()
+  await waitFor(() =>
+    expect(
+      screen.queryByText(
+        'The external directory received too many requests. Wait a moment. Then try again.',
+      ),
+    ).toBeNull(),
+  )
+
+  expect(submitted).toHaveLength(2)
+  expect(submitted[0]).toMatchObject({
+    intent: 'resendOrganizationMemberInvitation',
+    name: 'organizationMemberships/ben',
+    csrf: 'test-csrf',
+  })
+  expect(submitted[1]).toMatchObject({
+    intent: 'resendOrganizationMemberInvitation',
+    name: 'organizationMemberships/ben',
+    csrf: 'test-csrf',
+  })
+  expect(typeof submitted[0]!.requestId).toBe('string')
+  expect(submitted[0]!.requestId).not.toBe('')
+  expect(submitted[1]!.requestId).not.toBe(submitted[0]!.requestId)
+})

@@ -232,6 +232,17 @@ pub enum UpstreamLookup {
     IssuerMismatch,
 }
 
+/// Upstream identity-provider attributes recorded for one Coral User.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StoredUpstreamIdentifiers {
+    /// OIDC `iss` recorded on the User's `users` row, when present.
+    pub idp_iss: Option<String>,
+    /// OIDC `sub` recorded in `user_identifiers` or on `users.subject`, when present.
+    pub idp_sub: Option<String>,
+    /// SAML `NameID` recorded in `user_identifiers`, when present.
+    pub name_id: Option<String>,
+}
+
 /// Result of resolving a current Organization Member by email.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EmailMemberLookup {
@@ -259,6 +270,17 @@ pub enum UnboundEmailMember {
     Ambiguous,
 }
 
+/// Who [`UserDirectory::provision_login`] admits on first sign-in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum LoginAdmission {
+    /// Any verified login provisions a User.
+    #[default]
+    Open,
+    /// Only an existing User, the configured bootstrap Owner, or an unjoined
+    /// invited Member matched on verified email is admitted.
+    Invited,
+}
+
 /// Result of provisioning one verified login.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LoginProvisioning {
@@ -268,6 +290,8 @@ pub enum LoginProvisioning {
     IssuerMismatch,
     /// Coral-side disablement persists across otherwise valid logins.
     Disabled,
+    /// Invite-only admission refused an uninvited first sign-in.
+    NotInvited,
 }
 
 /// Outcome of [`UserDirectory::provision_login_in_transaction`].
@@ -284,11 +308,13 @@ pub enum TransactionLogin {
     Disabled,
     /// Subject is bound to another issuer; caller must roll back so no link commits.
     IssuerMismatch,
+    /// Invite-only admission refused an uninvited first sign-in; caller must roll back.
+    NotInvited,
 }
 
 impl TransactionLogin {
     /// Commits a provisioned or disabled login, or rolls back an issuer
-    /// mismatch so no unlinked-Subject link commits.
+    /// mismatch or uninvited refusal so no link commits.
     ///
     /// # Errors
     ///
@@ -309,6 +335,10 @@ impl TransactionLogin {
             Self::IssuerMismatch => {
                 transaction.rollback().await?;
                 Ok(LoginProvisioning::IssuerMismatch)
+            }
+            Self::NotInvited => {
+                transaction.rollback().await?;
+                Ok(LoginProvisioning::NotInvited)
             }
         }
     }
@@ -382,6 +412,7 @@ pub struct ListedOrganizationMember {
 pub struct UserDirectory {
     database: Arc<Database>,
     bootstrap_owner: Option<(UserIdentifierKind, String)>,
+    admission: LoginAdmission,
 }
 
 impl UserDirectory {
@@ -391,7 +422,15 @@ impl UserDirectory {
         Self {
             database,
             bootstrap_owner: None,
+            admission: LoginAdmission::Open,
         }
+    }
+
+    /// Selects who this deployment admits on first sign-in.
+    #[must_use]
+    pub const fn with_login_admission(mut self, admission: LoginAdmission) -> Self {
+        self.admission = admission;
+        self
     }
 
     /// Selects the exact verified identifier eligible for initial Owner
@@ -441,7 +480,12 @@ impl UserDirectory {
         // Every login holds this row before it reads or writes a User, in this
         // release and in the one before it, so two logins never interleave.
         OrganizationModule::hold_profile_updates_in_transaction(transaction).await?;
-        let user_id = match locate_user(transaction, &login).await? {
+        let bootstrap_owner = self
+            .bootstrap_owner
+            .as_ref()
+            .is_some_and(|(kind, value)| UserIdentifier::new(*kind, value) == login.identifier);
+        let allow_create = self.admission == LoginAdmission::Open || bootstrap_owner;
+        let user_id = match locate_user(transaction, &login, allow_create).await? {
             Located::Created(user_id) => user_id,
             Located::Existing(user_id) => {
                 if issuer_conflicts(transaction, &user_id, login.oidc_issuer).await? {
@@ -450,12 +494,8 @@ impl UserDirectory {
                 repository::record_login(transaction, &user_id, &login).await?;
                 user_id
             }
+            Located::NotInvited => return Ok(TransactionLogin::NotInvited),
         };
-
-        let bootstrap_owner = self
-            .bootstrap_owner
-            .as_ref()
-            .is_some_and(|(kind, value)| UserIdentifier::new(*kind, value) == login.identifier);
         let initial_role = if bootstrap_owner {
             OrganizationRole::Owner
         } else {
@@ -604,6 +644,45 @@ impl UserDirectory {
             return Ok(true);
         }
         repository::has_subject(&mut *tx, user_id).await
+    }
+
+    /// Reads the upstream identity-provider identifiers recorded for `user_id`
+    /// inside `tx`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a persistence or corrupt-data error.
+    pub async fn upstream_identifiers_in_transaction(
+        tx: &mut Transaction<'_>,
+        user_id: &UserId,
+    ) -> Result<StoredUpstreamIdentifiers, Error> {
+        let mut subject = None;
+        let mut name_id = None;
+        for (kind, value) in user_identifiers::list_for_user(&mut *tx, user_id).await? {
+            match kind {
+                UserIdentifierKind::Subject => subject = Some(value),
+                UserIdentifierKind::NameId => name_id = Some(value),
+            }
+        }
+        let (idp_iss, stored_subject) = match repository::upstream_subject(&mut *tx, user_id)
+            .await?
+        {
+            repository::StoredUpstreamSubject::Present(upstream) => {
+                (Some(upstream.issuer), Some(upstream.subject))
+            }
+            repository::StoredUpstreamSubject::Absent
+            | repository::StoredUpstreamSubject::MissingRow => (None, None),
+            repository::StoredUpstreamSubject::Corrupt => {
+                return Err(Error::CorruptData(
+                    "authentication directory row holds only one of issuer or subject".to_string(),
+                ));
+            }
+        };
+        Ok(StoredUpstreamIdentifiers {
+            idp_iss,
+            idp_sub: subject.or(stored_subject),
+            name_id,
+        })
     }
 
     /// Creates a pre-provisioned User row with no upstream identifier yet.
@@ -766,6 +845,7 @@ impl UserDirectory {
 enum Located {
     Existing(UserId),
     Created(UserId),
+    NotInvited,
 }
 
 /// Finds the User that holds the login's identifier, or makes it.
@@ -811,6 +891,7 @@ async fn issuer_conflicts(
 async fn locate_user(
     transaction: &mut Transaction<'_>,
     login: &VerifiedLogin<'_>,
+    allow_create: bool,
 ) -> Result<Located, Error> {
     let identifier = login.identifier;
     if let Some(user_id) =
@@ -832,6 +913,9 @@ async fn locate_user(
         )
         .await?;
         return Ok(Located::Existing(user_id));
+    }
+    if !allow_create {
+        return Ok(Located::NotInvited);
     }
     let candidate = UserId::parse(&uuid::Uuid::new_v4().to_string())?;
     let outcome =
@@ -1886,7 +1970,9 @@ pub(crate) mod tests {
     pub(crate) fn provisioned(outcome: LoginProvisioning) -> super::UserId {
         match outcome {
             LoginProvisioning::Provisioned(user_id) => user_id,
-            LoginProvisioning::IssuerMismatch | LoginProvisioning::Disabled => {
+            LoginProvisioning::IssuerMismatch
+            | LoginProvisioning::Disabled
+            | LoginProvisioning::NotInvited => {
                 panic!("expected provisioned login")
             }
         }
