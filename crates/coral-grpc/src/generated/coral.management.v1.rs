@@ -13156,6 +13156,9 @@ pub struct ListOrganizationMembershipsResponse {
     /// Whether an Organization Owner can change a Member's email.
     #[prost(bool, tag = "4")]
     pub can_change_email: bool,
+    /// Whether an Organization Owner can resend an invitation to an unjoined Member.
+    #[prost(bool, tag = "5")]
+    pub can_resend_invitation: bool,
 }
 /// Invites a person by email to become an enabled Organization Member.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -13176,6 +13179,16 @@ pub struct InviteOrganizationMemberResponse {
     /// One-time Credential Link when `invite_mode` is `INVITE_MODE_CREDENTIAL_LINK`.
     #[prost(string, optional, tag = "2")]
     pub credential_link: ::core::option::Option<::prost::alloc::string::String>,
+}
+/// Resends an invitation to an unjoined Organization Member.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ResendOrganizationMemberInvitationRequest {
+    /// Canonical Organization Membership name: organizationMemberships/{user}.
+    #[prost(string, tag = "1")]
+    pub name: ::prost::alloc::string::String,
+    /// Required first-party UUID so a retried resend does not run twice.
+    #[prost(string, tag = "2")]
+    pub request_id: ::prost::alloc::string::String,
 }
 /// Removes Membership and current private work while preserving retained history.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -13469,6 +13482,35 @@ pub mod organization_membership_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
+        /// Resends an invitation to an unjoined Organization Member through the configured directory.
+        pub async fn resend_organization_member_invitation(
+            &mut self,
+            request: impl tonic::IntoRequest<
+                super::ResendOrganizationMemberInvitationRequest,
+            >,
+        ) -> std::result::Result<tonic::Response<()>, tonic::Status> {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/coral.management.v1.OrganizationMembershipService/ResendOrganizationMemberInvitation",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new(
+                        "coral.management.v1.OrganizationMembershipService",
+                        "ResendOrganizationMemberInvitation",
+                    ),
+                );
+            self.inner.unary(req, path, codec).await
+        }
         /// Changes a Membership's role with an exact etag.
         pub async fn set_organization_membership_role(
             &mut self,
@@ -13598,6 +13640,11 @@ pub(crate) mod organization_membership_service_server {
             tonic::Response<super::InviteOrganizationMemberResponse>,
             tonic::Status,
         >;
+        /// Resends an invitation to an unjoined Organization Member through the configured directory.
+        async fn resend_organization_member_invitation(
+            &self,
+            request: tonic::Request<super::ResendOrganizationMemberInvitationRequest>,
+        ) -> std::result::Result<tonic::Response<()>, tonic::Status>;
         /// Changes a Membership's role with an exact etag.
         async fn set_organization_membership_role(
             &self,
@@ -13848,6 +13895,62 @@ pub(crate) mod organization_membership_service_server {
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = InviteOrganizationMemberSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/coral.management.v1.OrganizationMembershipService/ResendOrganizationMemberInvitation" => {
+                    #[allow(non_camel_case_types)]
+                    struct ResendOrganizationMemberInvitationSvc<
+                        T: OrganizationMembershipService,
+                    >(
+                        pub Arc<T>,
+                    );
+                    impl<
+                        T: OrganizationMembershipService,
+                    > tonic::server::UnaryService<
+                        super::ResendOrganizationMemberInvitationRequest,
+                    > for ResendOrganizationMemberInvitationSvc<T> {
+                        type Response = ();
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<
+                                super::ResendOrganizationMemberInvitationRequest,
+                            >,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as OrganizationMembershipService>::resend_organization_member_invitation(
+                                        &inner,
+                                        request,
+                                    )
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = ResendOrganizationMemberInvitationSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(

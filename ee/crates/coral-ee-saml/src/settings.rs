@@ -2,7 +2,7 @@
 
 //! The settings of `mode = "saml"` in `[auth.provider]`, and their checks.
 
-use coral_sign_in::{ModeSettings, SettingError};
+use coral_sign_in::{Admission, ModeSettings, SettingError};
 use serde::Deserialize;
 use url::Url;
 
@@ -22,6 +22,8 @@ struct RawSettings {
     name_attribute: String,
     #[serde(default)]
     bootstrap_owner_name_id: Option<String>,
+    #[serde(default)]
+    admission: Admission,
 }
 
 fn default_email_attribute() -> String {
@@ -47,6 +49,8 @@ pub(crate) struct Settings {
     pub(crate) name_attribute: String,
     /// The `NameID` of the person who signs in as the first Owner.
     pub(crate) bootstrap_owner_name_id: Option<String>,
+    /// Who this SAML mode admits on first sign-in.
+    pub(crate) admission: Admission,
 }
 
 impl Settings {
@@ -103,6 +107,7 @@ impl Settings {
             email_attribute,
             name_attribute,
             bootstrap_owner_name_id,
+            admission: raw.admission,
         })
     }
 }

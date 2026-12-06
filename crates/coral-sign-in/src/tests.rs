@@ -416,10 +416,45 @@ impl Clock for At {
 /// refusal by the clock it is given.
 #[tokio::test]
 async fn the_test_mode_begins_names_and_checks() {
+    #[derive(serde::Deserialize)]
+    struct WithAdmission {
+        #[serde(default)]
+        admission: Admission,
+    }
     let now = UnixNanos::new(0);
     let clock = At(UnixNanos::new(1_000_000_000));
     let mode = super::testing::mode("sign_in_url = 'https://idp.example.test/start'");
     assert_eq!(mode.first_owner(), None);
+    assert_eq!(mode.admission(), Admission::Open);
+    for (raw, expected) in [
+        ("", Admission::Open),
+        ("admission = 'open'", Admission::Open),
+        ("admission = 'invited'", Admission::Invited),
+    ] {
+        let (decoded, _) = settings(raw);
+        assert_eq!(
+            decoded
+                .decode::<WithAdmission>()
+                .expect("admission")
+                .admission,
+            expected,
+            "{raw}"
+        );
+    }
+    for (bad, reason) in [
+        (
+            format!("admission = '{SECRET}'"),
+            "must be `open` or `invited`",
+        ),
+        ("admission = 9".to_owned(), "unsupported value"),
+    ] {
+        let (decoded, _) = settings(&bad);
+        let Err(error) = decoded.decode::<WithAdmission>() else {
+            panic!("{bad}: expected a refusal");
+        };
+        assert_eq!((error.field(), error.reason()), ("admission", reason));
+        assert!(!error.to_string().contains(SECRET));
+    }
     let sign_in = SignInValue::new("value-1".to_owned());
     let begin = mode.begin(&sign_in, now).await.expect("begin");
     assert_eq!(

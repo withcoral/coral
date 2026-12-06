@@ -63,6 +63,70 @@ pub enum EmailChanges {
 }
 
 impl OrganizationModule {
+    /// Checks in the caller's read snapshot that `actor` may invite `email`
+    /// under `request` and `admission`, returning the trimmed email without
+    /// writing or holding rows.
+    ///
+    /// # Errors
+    /// Denies a caller who is not a current enabled Owner, refuses with
+    /// [`Error::EmailAdmissionOff`], [`Error::InvalidInput`],
+    /// [`Error::RequestAlreadyApplied`], and [`Error::EmailHeld`]; never writes
+    /// or commits.
+    pub async fn precheck_create_member_from_email_in_transaction(
+        tx: &mut Transaction<'_>,
+        actor: &crate::AuthenticatedUser,
+        request: &RequestId,
+        email: &str,
+        admission: EmailAdmission,
+    ) -> Result<String, Error> {
+        let email = validate_new_member_email(tx, actor, email, admission).await?;
+        crate::management::ensure_request_unclaimed(tx, actor.user_id(), request).await?;
+        refuse_held(tx, &email, None).await?;
+        Ok(email.text.to_owned())
+    }
+
+    /// Checks in the caller's read snapshot that `actor` is an enabled Owner,
+    /// `request` has not been claimed, and `target` is an enabled current
+    /// Member, returning `target`'s stored email without writing or holding rows.
+    ///
+    /// # Errors
+    /// Denies a caller who is not a current enabled Owner, refuses with
+    /// [`Error::RequestAlreadyApplied`], [`Error::OrganizationMembershipNotFound`],
+    /// and [`Error::MemberTargetNotEnabled`]; never writes or commits.
+    pub async fn precheck_invitation_resend_in_transaction(
+        tx: &mut Transaction<'_>,
+        actor: &crate::AuthenticatedUser,
+        request: &RequestId,
+        target: &UserId,
+    ) -> Result<Option<String>, Error> {
+        require_owner(tx, actor).await?;
+        crate::management::ensure_request_unclaimed(tx, actor.user_id(), request).await?;
+        let membership = read_membership(tx, target).await.map_err(absent_target)?;
+        if !membership.enabled() {
+            return Err(Error::MemberTargetNotEnabled);
+        }
+        crate::profile::stored_email(tx, target).await
+    }
+
+    /// Claims `request` for an enabled Organization Owner so the external
+    /// action it names runs once.
+    ///
+    /// # Errors
+    /// Denies a caller who is not a current enabled Owner, refuses with
+    /// [`Error::RequestAlreadyApplied`], or returns a persistence error.
+    pub async fn claim_owner_request(
+        &self,
+        actor: &crate::AuthenticatedUser,
+        request: &RequestId,
+    ) -> Result<(), Error> {
+        let mut tx = self.database.begin().await?;
+        repository::hold_administration(&mut tx).await?;
+        require_owner(&mut tx, actor).await?;
+        crate::management::claim_request(&mut tx, actor.user_id(), request).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
     /// Makes `user` an enabled Member whose profile holds `email`, for an
     /// Organization Owner admitting a person by email with no sign-in,
     /// returning the created Membership and safe profile from the same
@@ -85,11 +149,7 @@ impl OrganizationModule {
         admission: EmailAdmission,
     ) -> Result<(OrganizationMembership, crate::UserProfile), Error> {
         repository::hold_administration(tx).await?;
-        require_owner(tx, context.actor()).await?;
-        if admission == EmailAdmission::Off {
-            return Err(Error::EmailAdmissionOff);
-        }
-        let email = OwnerEmail::parse(email)?;
+        let email = validate_new_member_email(tx, context.actor(), email, admission).await?;
         crate::management::claim_request(tx, context.actor().user_id(), request).await?;
         refuse_held(tx, &email, None).await?;
         if !repository::insert_membership_if_absent(tx, user, OrganizationRole::Member).await? {
@@ -191,6 +251,19 @@ impl<'a> OwnerEmail<'a> {
         }
         Ok(Self { text, key })
     }
+}
+
+async fn validate_new_member_email<'a>(
+    tx: &mut Transaction<'_>,
+    actor: &crate::AuthenticatedUser,
+    email: &'a str,
+    admission: EmailAdmission,
+) -> Result<OwnerEmail<'a>, Error> {
+    require_owner(tx, actor).await?;
+    if admission == EmailAdmission::Off {
+        return Err(Error::EmailAdmissionOff);
+    }
+    OwnerEmail::parse(email)
 }
 
 /// Refuses an email that a current member other than `except` holds, and

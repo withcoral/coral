@@ -24,12 +24,47 @@ struct HolderRow {
     user_id: String,
 }
 
+#[derive(sqlx::FromRow)]
+struct IdentifierRow {
+    kind: String,
+    value: String,
+}
+
 /// The name of a kind as its row stores it.
 const fn kind_name(kind: UserIdentifierKind) -> &'static str {
     match kind {
         UserIdentifierKind::Subject => "subject",
         UserIdentifierKind::NameId => "name_id",
     }
+}
+
+fn parse_kind(kind: &str) -> Result<UserIdentifierKind, Error> {
+    match kind {
+        "subject" => Ok(UserIdentifierKind::Subject),
+        "name_id" => Ok(UserIdentifierKind::NameId),
+        _ => Err(Error::CorruptData(
+            "User Identifier row has unknown kind".to_string(),
+        )),
+    }
+}
+
+/// Every `(kind, value)` stored for `user_id`.
+pub(super) async fn list_for_user(
+    executor: impl QueryExecutor,
+    user_id: &UserId,
+) -> Result<Vec<(UserIdentifierKind, String)>, Error> {
+    let rows: Vec<IdentifierRow> = executor
+        .fetch_all(
+            Query::select()
+                .columns([UserIdentifiers::Kind, UserIdentifiers::Value])
+                .from(UserIdentifiers::Table)
+                .and_where(Expr::col(UserIdentifiers::UserId).eq(user_id.as_str()))
+                .to_owned(),
+        )
+        .await?;
+    rows.into_iter()
+        .map(|row| Ok((parse_kind(&row.kind)?, row.value)))
+        .collect()
 }
 
 /// The User that holds `identifier`. The match is on the exact value.

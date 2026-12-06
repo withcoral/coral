@@ -662,12 +662,16 @@ impl AuthorizationResource {
     }
 }
 
-/// The User directory, with the first Owner that `mode` names.
+/// The User directory, with the admission rule and first Owner that `mode` names.
 fn user_directory(
     database: Arc<coral_db::Database>,
     mode: &dyn coral_sign_in::SignInMode,
 ) -> UserDirectory {
-    let directory = UserDirectory::new(database);
+    let admission = match mode.admission() {
+        coral_sign_in::Admission::Open => coral_auth::LoginAdmission::Open,
+        coral_sign_in::Admission::Invited => coral_auth::LoginAdmission::Invited,
+    };
+    let directory = UserDirectory::new(database).with_login_admission(admission);
     let Some(person) = mode.first_owner() else {
         return directory;
     };

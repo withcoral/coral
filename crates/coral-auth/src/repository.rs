@@ -43,7 +43,9 @@ pub(crate) enum StoredUpstreamSubject {
     Present(UpstreamSubject),
     /// Both columns are empty, as a login without a Subject writes them.
     Absent,
-    /// `users` lacks the User's row or holds only one of the two columns.
+    /// `users` has no row for the User.
+    MissingRow,
+    /// `users` holds only one of `issuer` or `subject`.
     Corrupt,
 }
 
@@ -298,8 +300,8 @@ pub(crate) async fn upstream_subject(
             issuer: None,
             subject: None,
         }) => StoredUpstreamSubject::Absent,
-        None
-        | Some(
+        None => StoredUpstreamSubject::MissingRow,
+        Some(
             UpstreamSubjectRow {
                 issuer: Some(_),
                 subject: None,

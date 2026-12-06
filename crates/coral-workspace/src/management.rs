@@ -143,6 +143,20 @@ pub(super) fn check(if_match: &IfMatch, current: Version) -> Result<(), Error> {
     }
 }
 
+/// Checks in the caller's read snapshot that `user` has not already claimed
+/// `request`, without claiming it yet.
+pub(super) async fn ensure_request_unclaimed(
+    tx: &mut Transaction<'_>,
+    user: &UserId,
+    request: &RequestId,
+) -> Result<(), Error> {
+    if repository::has_request(tx, user, request).await? {
+        Err(Error::RequestAlreadyApplied)
+    } else {
+        Ok(())
+    }
+}
+
 /// Claims `request` for `user`, so that the action it names runs once: the
 /// claim commits with the action, and a second claim of the same identity by
 /// the same User is refused.

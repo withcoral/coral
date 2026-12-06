@@ -32,6 +32,8 @@ pub struct Dependencies {
     pub organization: coral_workspace::OrganizationModule,
     /// User directory inspection, Sign-in Credential presence, and User Identifier presence.
     pub user_directory: coral_auth::UserDirectory,
+    /// Organization Member invitations, invitation resends, and removals, synchronized with `[auth.directory]`.
+    pub organization_people: coral_administration::OrganizationPeopleWorkflow,
     /// Workspace and Organization authority.
     pub workspaces: WorkspaceModule,
     /// Provider setup, publication, and lifecycle.
@@ -196,6 +198,7 @@ pub fn routes(dependencies: Dependencies, context: TransportContext) -> tonic::s
 struct GrpcServices {
     organization: coral_workspace::OrganizationModule,
     user_directory: coral_auth::UserDirectory,
+    organization_people: coral_administration::OrganizationPeopleWorkflow,
     authentication: PrincipalAuthentication,
     clock: Arc<dyn Clock>,
     mcp_origin: Arc<std::sync::OnceLock<String>>,
@@ -227,6 +230,7 @@ impl GrpcServices {
         Self {
             organization: dependencies.organization,
             user_directory: dependencies.user_directory,
+            organization_people: dependencies.organization_people,
             authentication: context.authentication,
             clock: context.clock,
             mcp_origin: context.mcp_origin,

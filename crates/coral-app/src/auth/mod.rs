@@ -17,7 +17,9 @@ pub use authorization_server::{CoralAuthorizationServer, RunningCoralAuthorizati
 pub use config::AuthSettings;
 /// Visible to the crate so the bootstrap composition root can build the services
 /// these settings configure; resolution still happens only in this module.
-pub(crate) use config::{AuthListenerSettings, AuthSection, ResolvedAuthSettings, WebSettings};
+pub(crate) use config::{
+    AuthListenerSettings, AuthSection, ResolvedAuthSettings, ResolvedDirectorySettings, WebSettings,
+};
 pub use error::AuthServerError;
 
 /// A server for tests of what a client does with a connection it has used.

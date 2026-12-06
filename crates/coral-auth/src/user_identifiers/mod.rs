@@ -90,6 +90,14 @@ pub(crate) async fn has_kind(
     repository::has_kind(executor, user_id, kind).await
 }
 
+/// Every `(kind, value)` stored for `user_id`.
+pub(crate) async fn list_for_user(
+    executor: impl QueryExecutor,
+    user_id: &UserId,
+) -> Result<Vec<(UserIdentifierKind, String)>, Error> {
+    repository::list_for_user(executor, user_id).await
+}
+
 /// Links `identifier` to `user_id` unless either uniqueness rule refuses it,
 /// and says which case it met.
 pub(crate) async fn link(

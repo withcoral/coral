@@ -748,6 +748,7 @@ async fn people_management_capabilities_and_member_flags_project_across_invite_m
             listed.can_change_email, expected_can_change_email,
             "{configured:?}"
         );
+        assert!(!listed.can_resend_invitation, "{configured:?}");
         assert_eq!(
             listed.memberships.len(),
             expected_members.len(),
@@ -975,4 +976,230 @@ async fn inviting_an_organization_member_maps_validation_replay_and_held_email_r
         Some(invited.name.as_str())
     );
     assert_eq!(current_memberships(&mut org, &owner).await, before);
+}
+
+const DIRECTORY_TOKEN: &str = "dir-bearer-token-canary-0123456789";
+
+fn test_directory_hook(url: &str) -> coral_administration::DirectoryHook {
+    let policy =
+        DestinationPolicy::default().with_loopback(coral_outbound::NetworkAccess::HttpAndHttps);
+    let endpoint = coral_outbound::EndpointUrl::<coral_outbound::Configured>::parse(url).unwrap();
+    coral_administration::DirectoryHook::new(
+        policy,
+        endpoint,
+        coral_administration::DirectoryToken::new(zeroize::Zeroizing::new(
+            DIRECTORY_TOKEN.to_owned(),
+        )),
+    )
+    .unwrap()
+}
+
+async fn invite_call(
+    org: &mut MembershipClient,
+    token: &str,
+    email: &str,
+    request_id: &str,
+) -> Result<management::OrganizationMembership, tonic::Status> {
+    org.invite_organization_member(request(
+        management::InviteOrganizationMemberRequest {
+            email: email.into(),
+            request_id: request_id.into(),
+        },
+        token,
+        "reef",
+    ))
+    .await
+    .map(|resp| resp.into_inner().membership.unwrap())
+}
+
+async fn resend_call(
+    org: &mut MembershipClient,
+    token: &str,
+    name: &str,
+    request_id: &str,
+) -> Result<(), tonic::Status> {
+    org.resend_organization_member_invitation(request(
+        management::ResendOrganizationMemberInvitationRequest {
+            name: name.into(),
+            request_id: request_id.into(),
+        },
+        token,
+        "reef",
+    ))
+    .await
+    .map(drop)
+}
+
+/// `coral-administration::tests::people_directory` owns precheck ordering,
+/// payload shapes, replay protection, and rollback rules. These two tests check
+/// the gRPC adapter contract: `can_resend_invitation` projection, wire-field
+/// validation on `ResendOrganizationMemberInvitation`, and `PeopleError` status
+/// mapping without echoing untrusted response text.
+// Catches: `can_resend_invitation` misprojecting whether `[auth.directory]` is
+// configured, or `ResendOrganizationMemberInvitation` accepting malformed wire
+// `name` or `request_id` values.
+#[tokio::test]
+async fn resend_organization_member_invitation_validates_wire_inputs_and_projects_capability() {
+    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+
+    let without_hook =
+        Fixture::with_invite_mode(coral_workspace::InviteMode::IdentityProvider).await;
+    let owner_no_hook = without_hook.token(&without_hook.owner, "reef");
+    let member_no_hook = without_hook.token(&without_hook.member, "reef");
+    let mut org_no_hook = without_hook.organization_memberships();
+    let listed_no_hook = org_no_hook
+        .list_organization_memberships(request(
+            management::ListOrganizationMembershipsRequest::default(),
+            &owner_no_hook,
+            "reef",
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(!listed_no_hook.can_resend_invitation);
+    let invited_no_hook = invite_call(
+        &mut org_no_hook,
+        &owner_no_hook,
+        "ada@example.test",
+        &uuid::Uuid::new_v4().to_string(),
+    )
+    .await
+    .unwrap();
+    for (token, expected) in [
+        (member_no_hook.as_str(), DENIED),
+        (
+            owner_no_hook.as_str(),
+            (tonic::Code::FailedPrecondition, "NOT_ALLOWED_BY_SIGN_IN"),
+        ),
+    ] {
+        let err = resend_call(
+            &mut org_no_hook,
+            token,
+            &invited_no_hook.name,
+            &uuid::Uuid::new_v4().to_string(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!((err.code(), error_reason(&err).as_str()), expected);
+    }
+
+    let directory = MockServer::start().await;
+    let f = Fixture::with_directory_hook(test_directory_hook(&format!(
+        "{}/v1/directory",
+        directory.uri()
+    )))
+    .await;
+    let owner = f.token(&f.owner, "reef");
+    let mut org = f.organization_memberships();
+    assert!(
+        org.list_organization_memberships(request(
+            management::ListOrganizationMembershipsRequest::default(),
+            &owner,
+            "reef",
+        ))
+        .await
+        .unwrap()
+        .into_inner()
+        .can_resend_invitation
+    );
+
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(2)
+        .mount(&directory)
+        .await;
+    let invited = invite_call(
+        &mut org,
+        &owner,
+        "pending@x.test",
+        &uuid::Uuid::new_v4().to_string(),
+    )
+    .await
+    .unwrap();
+    let valid_req = uuid::Uuid::new_v4().to_string();
+    for (name, req_id) in [
+        ("users/pending", valid_req.as_str()),
+        (invited.name.as_str(), "not-a-uuid"),
+    ] {
+        let err = resend_call(&mut org, &owner, name, req_id)
+            .await
+            .unwrap_err();
+        assert_eq!((err.code(), error_reason(&err).as_str()), INVALID);
+    }
+    resend_call(&mut org, &owner, &invited.name, &valid_req)
+        .await
+        .unwrap();
+    directory.verify().await;
+}
+
+// Catches: `people_error` mis-mapping directory `429`/`400`/`409`/`401`/`5xx`
+// or `NotPendingInvitation` to gRPC codes/reasons, or leaking untrusted hook
+// body text or bearer tokens into `tonic::Status`.
+#[tokio::test]
+async fn directory_hook_maps_people_errors_to_grpc_statuses_without_echoing_untrusted_text() {
+    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+
+    let directory = MockServer::start().await;
+    let f = Fixture::with_directory_hook(test_directory_hook(&format!(
+        "{}/v1/directory",
+        directory.uri()
+    )))
+    .await;
+    let owner = f.token(&f.owner, "reef");
+    let mut org = f.organization_memberships();
+    let req_id = uuid::Uuid::new_v4().to_string();
+
+    for (http_status, expected) in [
+        (
+            429,
+            (tonic::Code::ResourceExhausted, "DIRECTORY_RATE_LIMITED"),
+        ),
+        (400, INVALID),
+        (
+            409,
+            (tonic::Code::FailedPrecondition, "FAILED_PRECONDITION"),
+        ),
+        (401, (tonic::Code::Unavailable, "UNAVAILABLE")),
+        (503, (tonic::Code::Unavailable, "UNAVAILABLE")),
+    ] {
+        directory.reset().await;
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(http_status)
+                    .set_body_json(serde_json::json!({ "detail": "untrusted-canary-body" })),
+            )
+            .expect(1)
+            .mount(&directory)
+            .await;
+        let err = invite_call(&mut org, &owner, "ada@example.test", &req_id)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            (err.code(), error_reason(&err).as_str()),
+            expected,
+            "status {http_status}"
+        );
+        assert!(!err.message().contains("untrusted-canary-body"));
+        assert!(!err.message().contains(DIRECTORY_TOKEN));
+    }
+
+    let joined = provision_oidc_member(
+        &coral_auth::UserDirectory::new(f.database.database()),
+        "sub-joined",
+        "Joined",
+        10,
+    )
+    .await;
+    let not_pending = resend_call(
+        &mut org,
+        &owner,
+        &format!("organizationMemberships/{joined}"),
+        &uuid::Uuid::new_v4().to_string(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        (not_pending.code(), error_reason(&not_pending).as_str()),
+        (tonic::Code::FailedPrecondition, "FAILED_PRECONDITION")
+    );
 }

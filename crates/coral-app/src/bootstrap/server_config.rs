@@ -1352,6 +1352,16 @@ impl SessionAuthSettings {
         self.web_public_url.as_deref()
     }
 
+    /// How an Organization Owner invites people in this deployment.
+    pub(crate) fn invite_mode(&self) -> coral_workspace::InviteMode {
+        self.settings.invite_mode()
+    }
+
+    /// Outbound external directory synchronization settings, when configured.
+    pub(crate) const fn directory(&self) -> Option<&crate::auth::ResolvedDirectorySettings> {
+        self.settings.directory()
+    }
+
     /// Builds the verification of this instance's credentials. `clock` is
     /// the one the authorization server issues them by.
     pub(crate) fn principal_authentication(

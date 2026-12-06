@@ -1,13 +1,15 @@
 import { useEffect, useId, useRef, useState } from 'react'
+import { useFetcher } from 'react-router'
 import { toolbarActionLabel } from '@/components/catalog'
 import { Banner, Button, Dialog, Inputs, Menu, Typography } from '@/wax/components'
 import { CodeBlock } from '@/wax/components/code-block'
 import { addToast } from '@/wax/components/toast'
-import { ActionDialog, ActionDialogContent, PersonField, RoleField } from './forms'
+import { ActionDialog, ActionDialogContent, ActionNotice, PersonField, RoleField } from './forms'
 import { ManagementLayout, trail } from './layout'
 import { MembersTable } from './members-table'
 import { personLabel } from './person'
 import type {
+  ActionResult,
   FormContext,
   InviteModeView,
   MemberState,
@@ -43,6 +45,7 @@ function organizationStates(
 
 export function OrganizationMembersPage({
   inviteMode,
+  canResendInvitation = false,
   memberships,
   candidates,
   currentUser,
@@ -50,6 +53,7 @@ export function OrganizationMembersPage({
   form,
 }: {
   inviteMode: InviteModeView
+  canResendInvitation?: boolean
   memberships: OrganizationMembershipView[]
   /** Every enabled organization member: the people who can take over a workspace. */
   candidates: OrganizationPersonView[]
@@ -59,6 +63,16 @@ export function OrganizationMembersPage({
 }) {
   const [inviteOpen, setInviteOpen] = useState(false)
   const inviteTrigger = useRef<HTMLButtonElement>(null)
+  const resendFetcher = useFetcher<ActionResult>()
+  const handledResend = useRef<ActionResult | undefined>(undefined)
+  useEffect(() => {
+    if (!resendFetcher.data || handledResend.current === resendFetcher.data) return
+    if (resendFetcher.state !== 'idle') return
+    handledResend.current = resendFetcher.data
+    if (!resendFetcher.data.error) {
+      addToast('success', { title: resendFetcher.data.message ?? 'Invitation resent.' })
+    }
+  }, [resendFetcher.data, resendFetcher.state])
   return (
     <ManagementLayout breadcrumbs={trail([], 'Members')} titled compact>
       {/* Mounted at page root so a revalidation cannot drop an open one-time link. */}
@@ -69,6 +83,7 @@ export function OrganizationMembersPage({
         inviteMode={inviteMode}
         form={form}
       />
+      <ActionNotice result={resendFetcher.data} />
       <MembersTable
         ariaLabel="Members"
         currentUser={currentUser}
@@ -93,6 +108,19 @@ export function OrganizationMembersPage({
               candidates={candidates.filter((c) => c.name !== m.name)}
               currentUser={currentUser}
               form={form}
+              canResend={canResendInvitation && m.state === 'Invited'}
+              resendPending={resendFetcher.state !== 'idle'}
+              onResend={() => {
+                void resendFetcher.submit(
+                  {
+                    csrf: form.csrf,
+                    requestId: crypto.randomUUID(),
+                    intent: 'resendOrganizationMemberInvitation',
+                    name: m.name,
+                  },
+                  { method: 'post' },
+                )
+              }}
             />
           ),
         }))}
@@ -263,12 +291,18 @@ function OrganizationMembershipActions({
   candidates,
   currentUser,
   form,
+  canResend,
+  resendPending,
+  onResend,
 }: {
   membership: OrganizationMembershipView
   /** The other enabled organization members. */
   candidates: OrganizationPersonView[]
   currentUser: string
   form: FormContext
+  canResend: boolean
+  resendPending: boolean
+  onResend: () => void
 }) {
   const editableRole = m.role === 'Owner' ? 'owner' : m.role === 'Member' ? 'member' : null
   const [action, setAction] = useState<'role' | 'remove' | null>(null)
@@ -312,6 +346,11 @@ function OrganizationMembershipActions({
           {null}
         </Menu.Trigger>
         <Menu.Content>
+          {canResend && (
+            <Menu.Item disabled={resendPending} onClick={onResend}>
+              Resend invitation
+            </Menu.Item>
+          )}
           {editableRole !== null && (
             <Menu.Item
               onClick={() => {
