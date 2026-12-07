@@ -38,8 +38,9 @@ test('The task filter finds an old task by typing, says which run matched, and k
       await step('Open Activity, where the old tasks are not loaded', async () => {
         await page.goto(`/workspaces/${workspace}/activity`)
         await record(newest).waitFor()
-        await heading(newest).waitFor()
         expect(await record(rotate).count()).toBe(0)
+        await record(newest).click()
+        await heading(newest).waitFor()
       })
       await step(
         'Type a word, and see the old tasks that match while the task stays open',
@@ -54,6 +55,9 @@ test('The task filter finds an old task by typing, says which run matched, and k
         },
       )
       await step('See a new task that matches arrive in the filtered list', async () => {
+        // The drawer covers the rows, so the pointer reaches them only once it closes.
+        await page.getByRole('button', { name: 'Close', exact: true }).click()
+        await page.getByRole('dialog').waitFor({ state: 'detached' })
         await run(runner(`Late ${word} follow-up`), 'Read the follow-up')
         await record(`Late ${word} follow-up`).waitFor()
         expect(await record(newest).count()).toBe(0)
