@@ -19,10 +19,10 @@ use uuid::Uuid;
 use super::completion::{AuthorizedAccount, create_account};
 use super::setup_repository::{delete, insert, load, scrub};
 use super::{AccountModule, CredentialMaterial, ProviderAccountId, setup_repository};
-use crate::access::CredentialRoute;
+use crate::access::{CredentialRoute, ProviderNamespace};
 use crate::{
-    Error, LifecycleAction, LifecycleOutcome, ProviderId, ProviderModule, ProviderSetupId,
-    PublicationDiagnostic, repository as providers,
+    Error, LifecycleAction, LifecycleOutcome, ManagementRequestId, ProviderId, ProviderModule,
+    ProviderPublication, ProviderSetupId, PublicationDiagnostic, repository as providers,
 };
 
 /// How long after its creation a Setup reaches its host deadline. Setup-scoped
@@ -53,6 +53,7 @@ pub(crate) struct Provisional {
     pub(super) authorization_expires_at: Option<UnixNanos>,
     pub(super) callback_fingerprint: Option<String>,
     pub(super) failure_code: Option<String>,
+    pub(super) publish: Option<SetupPublication>,
 }
 
 impl Provisional {
@@ -242,6 +243,54 @@ impl SetupAuthorizationState {
     }
 }
 
+/// What a ready Setup's authorization publishes once its credential settles.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetupPublication {
+    request_id: ManagementRequestId,
+    namespace: ProviderNamespace,
+    route: CredentialRoute,
+}
+
+impl SetupPublication {
+    /// Commits a ready Setup's authorization to publish a Workspace Provider
+    /// under `namespace` and `route` once the credential settles.
+    ///
+    /// # Errors
+    /// Rejects [`CredentialRoute::None`], which takes no credential.
+    pub fn new(
+        request_id: ManagementRequestId,
+        namespace: ProviderNamespace,
+        route: CredentialRoute,
+    ) -> Result<Self, Error> {
+        if matches!(route, CredentialRoute::None) {
+            return Err(Error::AccountInput);
+        }
+        Ok(Self {
+            request_id,
+            namespace,
+            route,
+        })
+    }
+
+    /// Exact publication request identity, replayed on retries.
+    #[must_use]
+    pub const fn request_id(&self) -> &ManagementRequestId {
+        &self.request_id
+    }
+
+    /// Immutable Workspace-unique Provider Namespace.
+    #[must_use]
+    pub const fn namespace(&self) -> &ProviderNamespace {
+        &self.namespace
+    }
+
+    /// Credential Route (`Fixed` or `Caller`) the credential satisfies.
+    #[must_use]
+    pub const fn route(&self) -> CredentialRoute {
+        self.route
+    }
+}
+
 /// Safe progress of one setup-scoped OAuth Authorization; never material.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SetupAuthorization {
@@ -263,6 +312,8 @@ pub struct SetupAuthorization {
     pub expires_at: UnixNanos,
     /// Stable safe failure code, never an upstream description.
     pub failure_code: Option<String>,
+    /// Present when this Authorization was started to publish the Provider.
+    pub publish: Option<SetupPublication>,
 }
 
 /// Safe setup credential evidence for management: choices and progress, never material.
@@ -304,6 +355,9 @@ pub struct ProviderSetupInspection {
     /// What a person is asked for, field by field, when the contract takes typed-in
     /// values: the owner's presentation where it exists. Empty for OAuth and none.
     pub credential_fields: std::collections::BTreeMap<String, coral_catalog::CredentialField>,
+    /// Terminal creation Publication that consumed this Setup; `None` while open
+    /// or for an Update Setup.
+    pub publication: Option<ProviderPublication>,
 }
 
 /// Whether a person can connect an Account for a Setup's confirmed configuration.
@@ -329,6 +383,7 @@ pub struct SetupOAuthClient {
     pub(super) configuration: Option<super::OAuthClientConfiguration>,
     pub(super) authorization_parameters: std::collections::BTreeMap<String, String>,
     pub(super) replacement_grant: Option<ProviderAccountId>,
+    pub(super) publish: Option<SetupPublication>,
 }
 
 impl SetupOAuthClient {
@@ -347,6 +402,7 @@ impl SetupOAuthClient {
             configuration: None,
             authorization_parameters: std::collections::BTreeMap::new(),
             replacement_grant: None,
+            publish: None,
         })
     }
 
@@ -354,6 +410,13 @@ impl SetupOAuthClient {
     #[must_use]
     pub const fn replacing_grant(mut self, grant: ProviderAccountId) -> Self {
         self.replacement_grant = Some(grant);
+        self
+    }
+
+    /// Publishes the Provider with the resulting grant once authorization succeeds.
+    #[must_use]
+    pub fn publishing(mut self, publish: SetupPublication) -> Self {
+        self.publish = Some(publish);
         self
     }
 
@@ -423,6 +486,7 @@ pub(crate) struct SealedSetupCredential {
     pub(crate) secret_references: Option<String>,
     pub(crate) granted_scope: String,
     pub(crate) expires_at: UnixNanos,
+    pub(crate) publish: Option<SetupPublication>,
 }
 
 impl AccountModule {
@@ -756,11 +820,12 @@ impl AccountModule {
                     })
                 || (requirement.client_id_metadata_document_supported
                     && self
+                        .runtime
                         .client_id_metadata_document
                         .as_deref()
                         .is_some_and(|document| {
                             super::client_bootstrap::may_offer_metadata_document(
-                                self.client_bootstrap_policy,
+                                self.runtime.client_bootstrap_policy,
                                 document,
                             )
                         }))
@@ -776,6 +841,7 @@ impl AccountModule {
         contract: ProviderCredentialContract,
         material: &CredentialMaterial,
         setup: &crate::ProviderSetup,
+        publish: Option<SetupPublication>,
     ) -> Result<SealedSetupCredential, Error> {
         if setup.is_past_deadline(context.occurred_at()) {
             return Err(Error::ProviderSetupNotApplicable);
@@ -797,7 +863,138 @@ impl AccountModule {
             secret_references,
             granted_scope: String::new(),
             expires_at: setup.expires_at(),
+            publish,
         })
+    }
+
+    /// Checks that a ready creation Setup can accept `publish` before sealing
+    /// credentials or opening a browser consent flow.
+    pub(super) async fn validate_setup_publication(
+        &self,
+        tx: &mut Transaction<'_>,
+        owner: &WorkspaceId,
+        loaded: &providers::LoadedSetup,
+        contract: &ProviderCredentialContract,
+        publish: &SetupPublication,
+    ) -> Result<(), Error> {
+        crate::require_ready(&loaded.setup)?;
+        if loaded.update_provider_id.is_some() {
+            return Err(Error::ProviderSetupNotApplicable);
+        }
+        if publish.route().fits(contract) != crate::RouteFit::Fits {
+            return Err(Error::AccountInput);
+        }
+        if crate::publication::publication_request_key_exists_in_transaction(
+            tx,
+            owner,
+            publish.request_id(),
+        )
+        .await?
+        {
+            return Err(Error::RequestIdConflict);
+        }
+        if crate::access::call_root_exists(
+            tx,
+            owner,
+            &crate::ProviderCallRoot::Owner(publish.namespace().clone()),
+        )
+        .await?
+        {
+            return Err(Error::ProviderCallRootConflict);
+        }
+        Ok(())
+    }
+
+    /// Publishes a Setup whose authorization settled with a publication
+    /// commitment, fenced on the exact `grant_id` that settled.
+    pub(super) async fn publish_settled_setup(
+        &self,
+        context: &ChangeContext,
+        owner: &WorkspaceId,
+        id: &ProviderSetupId,
+        grant_id: ProviderAccountId,
+        publish: SetupPublication,
+    ) -> Result<ProviderPublication, Error> {
+        let request = crate::WorkspaceProviderPublicationRequest::new(
+            publish.request_id().clone(),
+            owner.clone(),
+            id.clone(),
+            publish.namespace().clone(),
+            publish.route(),
+        )
+        .with_account_grant(grant_id);
+        match &self.runtime.publisher {
+            Some(publisher) => publisher.publish_workspace_provider(context, request).await,
+            None => Ok(
+                Box::pin(self.providers.publish_workspace_provider(context, request))
+                    .await?
+                    .into_parts()
+                    .0,
+            ),
+        }
+    }
+
+    /// Completes a settled authorization's committed creation Publication,
+    /// treating a Setup already consumed or superseded after sealing as settled.
+    pub(super) async fn settle_setup_publication(
+        &self,
+        context: &ChangeContext,
+        owner: &WorkspaceId,
+        id: &ProviderSetupId,
+        grant_id: ProviderAccountId,
+        publish: SetupPublication,
+    ) -> Result<(), Error> {
+        match Box::pin(self.publish_settled_setup(context, owner, id, grant_id, publish)).await {
+            Ok(_)
+            | Err(
+                Error::ProviderSetupConsumed
+                | Error::ProviderSetupNotReady
+                | Error::ProviderSetupNotApplicable,
+            ) => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Checks whether `publish` already committed in an earlier attempt, and
+    /// refuses any other reuse of `publish.request_id()`.
+    pub(super) async fn check_setup_publication_replay(
+        &self,
+        tx: &mut Transaction<'_>,
+        actor: &AuthenticatedUser,
+        owner: &WorkspaceId,
+        id: &ProviderSetupId,
+        publish: &SetupPublication,
+    ) -> Result<bool, Error> {
+        let Some(recorded_actor) = crate::publication::publication_request_actor_in_transaction(
+            tx,
+            owner,
+            publish.request_id(),
+        )
+        .await?
+        else {
+            return Ok(false);
+        };
+        if &recorded_actor != actor.user_id() {
+            return Err(Error::RequestIdConflict);
+        }
+        let Some(existing) = crate::publication::publication_by_request_in_transaction(
+            tx,
+            owner,
+            publish.request_id(),
+        )
+        .await?
+        else {
+            return Err(Error::RequestIdConflict);
+        };
+        let req = existing.request();
+        if req.setup_id() == id
+            && req.namespace() == publish.namespace()
+            && req.credential_route() == publish.route()
+        {
+            Ok(true)
+        } else {
+            Err(Error::RequestIdConflict)
+        }
     }
 
     /// Seals one secret for this exact Setup and User, creating no usable Account.
@@ -819,12 +1016,17 @@ impl AccountModule {
             id,
             configuration_revision,
             CredentialMaterial::Values(values),
+            None,
         )
         .await
     }
 
     /// Saves typed values or checked references for this exact Setup and User. The
     /// caller read each reference outside this transaction; this rechecks its grant.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one locked transaction checks replay, admits material, and seals the grant before running discovery or publication outside the lock"
+    )]
     pub(super) async fn save_setup_material(
         &self,
         context: &ChangeContext,
@@ -832,6 +1034,7 @@ impl AccountModule {
         id: &ProviderSetupId,
         configuration_revision: i64,
         material: CredentialMaterial,
+        publish: Option<SetupPublication>,
     ) -> Result<SetupAuthentication, Error> {
         let mut tx = self.providers.database.begin().await?;
         let authority = self
@@ -841,10 +1044,21 @@ impl AccountModule {
         if !providers::lock_setup_for_publication(&mut tx, owner, id).await? {
             return Err(Error::ProviderSetupNotFound);
         }
+        if let Some(publish) = &publish
+            && self
+                .check_setup_publication_replay(&mut tx, context.actor(), owner, id, publish)
+                .await?
+        {
+            tx.rollback().await?;
+            return self
+                .providers
+                .setup_authentication(context.actor(), owner, id, context.occurred_at())
+                .await;
+        }
         let loaded = crate::started_setup(&mut tx, context.actor(), owner, id).await?;
         let discovery = loaded.setup.state() == crate::ProviderSetupState::AwaitingAuthorization
             && loaded.setup.input_kind() == coral_catalog::ProviderSetupInputKind::Mcp;
-        if !discovery {
+        if !discovery || publish.is_some() {
             crate::require_ready(&loaded.setup)?;
         }
         if loaded.configuration.is_none() {
@@ -855,10 +1069,19 @@ impl AccountModule {
         }
         let contract =
             crate::configuration::effective_contract(self.providers.outbound_policy, &loaded)?;
+        if let Some(publish) = &publish {
+            self.validate_setup_publication(&mut tx, owner, &loaded, &contract, publish)
+                .await?;
+        }
         match &material {
             CredentialMaterial::Fields { references, .. } => {
                 // Discovery reads the tools with what it holds, and never reads a store.
-                if discovery {
+                // Only a shared Account may hold Secret References.
+                if discovery
+                    || publish
+                        .as_ref()
+                        .is_some_and(|publish| publish.route() != CredentialRoute::Fixed)
+                {
                     return Err(Error::SecretReferenceNotAllowed);
                 }
                 self.admit_setup_references(&mut tx, owner, &contract, references)
@@ -873,7 +1096,8 @@ impl AccountModule {
             }
             delete(&mut tx, owner, id).await?;
         }
-        let sealed = self.seal_setup_material(context, contract, &material, &loaded.setup)?;
+        let sealed =
+            self.seal_setup_material(context, contract, &material, &loaded.setup, publish.clone())?;
         insert(&mut tx, owner, id, &sealed).await?;
         if discovery {
             providers::update_setup_state(
@@ -899,6 +1123,20 @@ impl AccountModule {
         tx.commit().await?;
         if discovery {
             self.retry_setup_discovery(context, owner, id).await?;
+            return self
+                .providers
+                .setup_authentication(context.actor(), owner, id, context.occurred_at())
+                .await;
+        }
+        if let Some(publish) = publish {
+            Box::pin(self.publish_settled_setup(
+                context,
+                owner,
+                id,
+                sealed.provisional_grant_id,
+                publish,
+            ))
+            .await?;
             return self
                 .providers
                 .setup_authentication(context.actor(), owner, id, context.occurred_at())
@@ -980,6 +1218,17 @@ impl ProviderModule {
             super::oauth_client_secret_repository::for_setup(&mut tx, owner, id)
                 .await?
                 .is_some();
+        let publication = match (&loaded.update_provider_id, loaded.setup.state()) {
+            (None, crate::ProviderSetupState::Consumed(publication_id)) => {
+                crate::publication::publication_by_id_in_transaction(
+                    &mut tx,
+                    owner,
+                    &publication_id,
+                )
+                .await?
+            }
+            _ => None,
+        };
         tx.commit().await?;
         let configuration = crate::configuration::review_with_active(
             self.outbound_policy,
@@ -1087,6 +1336,7 @@ impl ProviderModule {
                         Error::CorruptData("setup authorization has no deadline".into())
                     })?,
                     failure_code: row.failure_code.clone(),
+                    publish: row.publish.clone(),
                 })
             }
             _ => None,
@@ -1118,6 +1368,7 @@ impl ProviderModule {
             authentication,
             configuration,
             credential_fields,
+            publication,
         })
     }
 }

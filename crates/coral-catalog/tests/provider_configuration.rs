@@ -1823,7 +1823,7 @@ fn request_headers_are_normalized_or_refused_at_the_offending_header() {
         .map(|n| (format!("x-header-{n}"), "value".to_owned()))
         .collect::<BTreeMap<_, _>>();
     let refused = |field: &str| Err(vec![field.to_owned()]);
-    for (submitted, mcp, expected) in [
+    let mut cases = vec![
         (
             headers(&[("X-Tenant", "example"), ("accept", "application/json")]),
             false,
@@ -1833,61 +1833,66 @@ fn request_headers_are_normalized_or_refused_at_the_offending_header() {
             ])),
         ),
         (
-            headers(&[("Authorization", "Bearer not-a-service-header")]),
-            false,
-            refused("request_headers.Authorization"),
-        ),
-        (
-            headers(&[("content-type", "text/plain")]),
-            false,
-            refused("request_headers.content-type"),
-        ),
-        (
-            headers(&[("user-agent", "custom")]),
-            false,
-            refused("request_headers.user-agent"),
-        ),
-        (
-            headers(&[("mcp-session-id", "forged")]),
-            false,
-            refused("request_headers.mcp-session-id"),
-        ),
-        (
-            headers(&[("x-tenant", "one\r\nx-other: two")]),
-            false,
-            refused("request_headers.x-tenant"),
-        ),
-        (
             headers(&[("X-Tenant", "one"), ("x-tenant", "two")]),
             false,
             refused("request_headers.x-tenant"),
         ),
-        (
-            headers(&[("x-api-key", "constant")]),
-            false,
-            refused("request_headers.x-api-key"),
-        ),
         (too_many, false, refused("request_headers")),
-        (
-            headers(&[("accept", "application/json")]),
-            true,
-            refused("request_headers.accept"),
-        ),
+    ];
+    for (name, value, mcp) in [
+        ("Authorization", "Bearer not-a-service-header", false),
+        ("content-type", "text/plain", false),
+        ("user-agent", "custom", false),
+        ("mcp-session-id", "forged", false),
+        ("x-tenant", "one\r\nx-other: two", false),
+        ("x-api-key", "constant", false),
+        ("accept", "application/json", true),
+        ("coral-run-id", "forged-run-canary", false),
+        ("Coral-Run-Id", "forged-run-canary", true),
+        ("CORAL-RUN-ID", "forged-run-canary", false),
+        ("coral-invocation-id", "forged-invocation-canary", false),
+        ("Coral-Invocation-Id", "forged-invocation-canary", true),
+        ("CORAL-INVOCATION-ID", "forged-invocation-canary", true),
     ] {
+        cases.push((
+            headers(&[("X-Kept", "acme"), (name, value)]),
+            mcp,
+            refused(&format!("request_headers.{name}")),
+        ));
+    }
+    for (submitted, mcp, expected) in cases {
         let mut configuration = document.configuration_review().unwrap().suggested;
         configuration.authentication = Some(one_header_key("x-api-key"));
         configuration.credential_fields = key_field(configuration.authentication.as_ref().unwrap());
         configuration.request_headers = submitted.clone();
         // MCP owns the Accept header, so only MCP configuration refuses it.
         let outcome = if mcp {
-            configuration
+            let before = configuration.request_headers.clone();
+            let result = configuration
                 .normalize_request_headers(true)
-                .map(|()| configuration.request_headers)
+                .map(|()| configuration.request_headers.clone());
+            if result.is_err() {
+                assert_eq!(configuration.request_headers, before);
+            }
+            result
         } else {
+            let mut normalized = submitted.clone();
+            if coral_catalog::normalize_request_headers(
+                &mut normalized,
+                configuration.authentication.as_ref(),
+                false,
+            )
+            .is_err()
+            {
+                assert_eq!(normalized, submitted);
+            }
             document
                 .configure(configuration)
                 .map(|configured| configured.configuration().unwrap().request_headers.clone())
         };
+        if let Err(errors) = &outcome {
+            assert!(!serde_json::to_string(errors).unwrap().contains("canary"));
+        }
         let outcome = outcome.map_err(|errors| {
             errors
                 .into_iter()

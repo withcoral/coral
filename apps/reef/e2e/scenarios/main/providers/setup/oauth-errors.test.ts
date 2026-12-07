@@ -1,5 +1,10 @@
 import { expect, test } from 'vitest'
+import {
+  ProviderAccountScope,
+  ProviderAccountState,
+} from '../../../../generated/coral/management/v1/account_pb.ts'
 import { withOwnerSession } from '../../../../support/actors.ts'
+import { managementClients } from '../../../../support/management.ts'
 import { oauthApiServer } from '../../../../support/provider-fixtures.ts'
 import {
   acceptTools,
@@ -7,7 +12,6 @@ import {
   chooseFile,
   confirmConfiguration,
   createWorkspace,
-  nextPublication,
   waitForPublication,
   signInAndShareAccount,
 } from '../../../../support/providers.ts'
@@ -15,11 +19,10 @@ import {
 test('Denied OAuth consent settles the setup and allows a new sign-in', async (context) => {
   const upstream = await oauthApiServer(context, `denied-${crypto.randomUUID()}`)
   await withOwnerSession(context, async ({ page, step, actor }) => {
+    const api = managementClients(actor.accessToken)
+    let workspace = ''
     await step('Deny access to the shared account', async () => {
-      const workspace = await createWorkspace(
-        actor.accessToken,
-        `Denied consent ${crypto.randomUUID()}`,
-      )
+      workspace = await createWorkspace(actor.accessToken, `Denied consent ${crypto.randomUUID()}`)
       await page.goto(`/workspaces/${workspace}/providers/new`)
       await chooseFile(page, 'oauth.json', upstream.document('Denied consent'))
       await page.getByRole('button', { name: 'Read', exact: true }).click()
@@ -45,12 +48,16 @@ test('Denied OAuth consent settles the setup and allows a new sign-in', async (c
     })
     await step('Start a new authorization and add the provider with it', async () => {
       await signInAndShareAccount(page)
-      const published = nextPublication(page)
       await page.getByRole('link', { name: 'Approve fixture access', exact: true }).click()
-      // The new sign-in answers the account question, so it adds the provider.
-      expect((await published).get('account')).toBe('fixed')
+      // The new sign-in answers the account question, so Coral adds the provider on callback.
       await waitForPublication(page)
       expect(upstream.counts.tokens).toBe(1)
+      const shared = await api.accounts.getProviderAccount({
+        parent: `workspaces/${workspace}`,
+        provider: new URL(page.url()).pathname.slice(1),
+        scope: ProviderAccountScope.SHARED,
+      })
+      expect(shared.account?.state).toBe(ProviderAccountState.READY)
     })
   })
 })

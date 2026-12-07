@@ -4,7 +4,7 @@ import { theme } from '@/wax/theme/theme.css'
 
 export const page = style({
   alignItems: 'center',
-  backgroundColor: theme.surface.main,
+  backgroundColor: theme.surface.mainContent,
   boxSizing: 'border-box',
   display: 'flex',
   minHeight: '100dvh',

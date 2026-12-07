@@ -4,8 +4,10 @@
 //! Nothing observes these rows, so the writes use `execute`, not
 //! `execute_change`: they must not wake activity observers or Run waits.
 
-use coral_db::{QueryExecutor, Transaction, UnixNanos};
-use sea_query::{Expr, ExprTrait as _, Iden, OnConflict, Query};
+use std::collections::HashSet;
+
+use coral_db::{QueryExecutor, RowLock, Transaction, UnixNanos};
+use sea_query::{ColumnRef, Expr, ExprTrait as _, Iden, OnConflict, Query};
 
 use super::PasswordHash;
 use crate::UserId;
@@ -23,6 +25,21 @@ enum SignInCredentials {
 #[derive(sqlx::FromRow)]
 struct HashRow {
     password_hash: String,
+}
+
+#[derive(sqlx::FromRow)]
+struct CredentialRow {
+    password_hash: String,
+    set_at_unix_nanos: UnixNanos,
+    failed_attempts: i64,
+    last_failed_at_unix_nanos: Option<UnixNanos>,
+}
+
+pub(super) struct StoredCredential {
+    pub(super) password_hash: PasswordHash,
+    pub(super) set_at: UnixNanos,
+    pub(super) failed_attempts: i64,
+    pub(super) last_failed_at: Option<UnixNanos>,
 }
 
 /// Inserts the row of `user`, or replaces its hash and clears its count of
@@ -81,6 +98,98 @@ pub(super) async fn find_hash(
         )
         .await?;
     Ok(row.map(|row| PasswordHash(row.password_hash)))
+}
+
+/// The Sign-in Credential row of `user`, with the requested row lock.
+pub(super) async fn find_credential(
+    tx: &mut Transaction<'_>,
+    user: &UserId,
+    lock: RowLock,
+) -> Result<Option<StoredCredential>, coral_db::Error> {
+    let row: Option<CredentialRow> = tx
+        .fetch_optional_locked(
+            Query::select()
+                .columns([
+                    SignInCredentials::PasswordHash,
+                    SignInCredentials::SetAtUnixNanos,
+                    SignInCredentials::FailedAttempts,
+                    SignInCredentials::LastFailedAtUnixNanos,
+                ])
+                .from(SignInCredentials::Table)
+                .and_where(Expr::col(SignInCredentials::UserId).eq(user.as_str()))
+                .to_owned(),
+            lock,
+        )
+        .await?;
+    Ok(row.map(|row| StoredCredential {
+        password_hash: PasswordHash(row.password_hash),
+        set_at: row.set_at_unix_nanos,
+        failed_attempts: row.failed_attempts,
+        last_failed_at: row.last_failed_at_unix_nanos,
+    }))
+}
+
+/// Every current Organization Member holding a Sign-in Credential, read in one
+/// statement.
+pub(super) async fn current_member_holders(
+    tx: &mut Transaction<'_>,
+) -> Result<HashSet<UserId>, crate::Error> {
+    let mut query = Query::select();
+    query
+        .column(SignInCredentials::UserId)
+        .from(SignInCredentials::Table);
+    coral_workspace::organization_member_repository::restrict_current_members(
+        &mut query,
+        ColumnRef::Column(SignInCredentials::UserId.into()),
+    );
+    crate::repository::fetch_user_id_set(
+        tx,
+        query,
+        "Sign-in Credential row has invalid Coral User identity",
+    )
+    .await
+}
+
+/// Whether `user` holds a Sign-in Credential.
+pub(super) async fn exists(
+    executor: impl QueryExecutor,
+    user: &UserId,
+) -> Result<bool, coral_db::Error> {
+    let row: Option<(i64,)> = executor
+        .fetch_optional(
+            Query::select()
+                .expr(Expr::val(1_i64))
+                .from(SignInCredentials::Table)
+                .and_where(Expr::col(SignInCredentials::UserId).eq(user.as_str()))
+                .limit(1)
+                .to_owned(),
+        )
+        .await?;
+    Ok(row.is_some())
+}
+
+/// Updates the failed sign-in attempt counter and timestamp for `user`.
+pub(super) async fn set_failures(
+    tx: &mut Transaction<'_>,
+    user: &UserId,
+    failed_attempts: i64,
+    last_failed_at: Option<UnixNanos>,
+) -> Result<(), coral_db::Error> {
+    tx.execute(
+        Query::update()
+            .table(SignInCredentials::Table)
+            .values([
+                (SignInCredentials::FailedAttempts, failed_attempts.into()),
+                (
+                    SignInCredentials::LastFailedAtUnixNanos,
+                    last_failed_at.into(),
+                ),
+            ])
+            .and_where(Expr::col(SignInCredentials::UserId).eq(user.as_str()))
+            .to_owned(),
+    )
+    .await?;
+    Ok(())
 }
 
 /// Deletes the row of `user`, and says whether there was one.

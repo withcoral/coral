@@ -157,8 +157,8 @@ test.for(placements)('Set up $name by hand, then call a tool', async (placement,
       )
       await dialog.getByLabel('First', { exact: true }).fill(FIRST)
       await dialog.getByLabel('Second', { exact: true }).fill(SECOND)
-      await dialog.getByRole('button', { name: 'Save and share the account', exact: true }).click()
-      await page.getByRole('button', { name: 'Add provider', exact: true }).click()
+      // The save answers the account question, so it adds the provider.
+      await dialog.getByRole('button', { name: 'Save and add provider', exact: true }).click()
       await waitForPublication(page)
       await enableTool(page, 'me')
     })

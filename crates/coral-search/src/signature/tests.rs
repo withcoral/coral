@@ -131,6 +131,7 @@ fn signature_lines_inline_the_input_one_level_and_name_the_rest() {
     let shadowed_global = "type Array = Array[] | string;\nexport default function shadow(input: { list: Array }): number;";
     let escaped_literal = "function quoted(): Promise<{ data: \"x\\\"|y\" | \"z\"; metadata: { readonly status: 200 } }>;";
     let lone_surrogate = "export default function surrogate(input: { \"\\uD800\": number; mode: \"\\uD800\" | \"a\" }): number;";
+    let key_forms = "export default function keys(input: { \"content-type\": string; 1: number; [\"bracketed\"]: boolean; [2]: boolean }): number;";
     let markers = "export default function markers(input: { pair: [number, number?]; cb?: ((value?: number) => number) | null; sum: (...values: number[]) => number }): number;";
 
     for (declaration, callable, expected, complete) in [
@@ -360,6 +361,12 @@ fn signature_lines_inline_the_input_one_level_and_name_the_rest() {
             lone_surrogate,
             Callable::AuthoredTool { leaf: "surrogate" },
             r#"surrogate(input: { …; mode: … | "a" }): number"#,
+            false,
+        ),
+        (
+            key_forms,
+            Callable::AuthoredTool { leaf: "keys" },
+            r#"keys(input: { "content-type": string; 1: number; …; … }): number"#,
             false,
         ),
         (

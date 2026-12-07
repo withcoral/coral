@@ -24,7 +24,7 @@ use url::Url;
 use crate::{
     ModeEnvironment, ModeName, ModeRequest, ModeSettings, ModeUrl, Named, PersonIdentifier,
     ProvenPerson, Refusal, SameSite, SettingError, SignInMode, SignInModeFactory, SignInValue,
-    StaticAsset,
+    StaticAsset, refusal_code,
 };
 
 /// The most bytes of body the test mode's POST reads.
@@ -149,14 +149,16 @@ impl SignInMode for TestMode {
     fn names(&self, request: &ModeRequest<'_>, now: UnixNanos) -> Named {
         let mut values = values(request, "sign_in");
         match (values.next(), values.next()) {
-            (None, _) => Named::NoSignIn(Refusal::new("test_not_requested", now)),
+            (None, _) => Named::NoSignIn(Refusal::new(refusal_code!("test_not_requested"), now)),
             (Some(value), None) => Named::SignIn(SignInValue::new(value.into_owned())),
-            (Some(_), Some(_)) => Named::Refused(Refusal::new("test_malformed", now)),
+            (Some(_), Some(_)) => {
+                Named::Refused(Refusal::new(refusal_code!("test_malformed"), now))
+            }
         }
     }
 
     fn no_sign_in_cookie(&self, now: UnixNanos) -> Refusal {
-        Refusal::new("test_no_sign_in", now)
+        Refusal::new(refusal_code!("test_no_sign_in"), now)
     }
 
     async fn check(
@@ -167,10 +169,10 @@ impl SignInMode for TestMode {
     ) -> Result<ProvenPerson, Refusal> {
         let now = clock.now();
         if values(request, "sign_in").next().as_deref() != Some(sign_in.as_str()) {
-            return Err(Refusal::new("test_mismatch", now));
+            return Err(Refusal::new(refusal_code!("test_mismatch"), now));
         }
         if self.refuse {
-            return Err(Refusal::new("test_refused", now));
+            return Err(Refusal::new(refusal_code!("test_refused"), now));
         }
         values(request, "person")
             .next()
@@ -179,7 +181,7 @@ impl SignInMode for TestMode {
                     .with_display_name(Some(person.into_owned()))
                     .with_observed_at(now)
             })
-            .ok_or_else(|| Refusal::new("test_malformed", now))
+            .ok_or_else(|| Refusal::new(refusal_code!("test_malformed"), now))
     }
 
     fn first_owner(&self) -> Option<PersonIdentifier<'_>> {

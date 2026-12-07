@@ -27,6 +27,11 @@ coral-catalog.workspace = true
 coral-policy.workspace = true
 coral-search.workspace = true
 coral-secret-store.workspace = true
+coral-outbound.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+zeroize.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 
@@ -38,11 +43,9 @@ coral-tools = { workspace = true, features = ["test-fixtures"] }
 coral-test-support.workspace = true
 coral-catalog = { workspace = true, features = ["test-fixtures"] }
 sea-query.workspace = true
-serde.workspace = true
 serde_yaml.workspace = true
 sqlx.workspace = true
 tokio.workspace = true
 tempfile.workspace = true
 uuid.workspace = true
-
-coral-outbound.workspace = true
+wiremock.workspace = true

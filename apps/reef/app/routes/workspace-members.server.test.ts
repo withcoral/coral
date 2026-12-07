@@ -1,7 +1,11 @@
 import { ConnectError, Code } from '@connectrpc/connect'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { authRouteTestArgs } from '@/auth/server-context.test-helper'
-import { WorkspaceRole, WorkspaceState } from '@/generated/coral/management/v1/workspace_pb'
+import {
+  InviteMode,
+  WorkspaceRole,
+  WorkspaceState,
+} from '@/generated/coral/management/v1/workspace_pb'
 import { fakeManagementTransport } from '@/lib/management.test-support'
 import { action, loader } from './workspace-members'
 
@@ -20,11 +24,13 @@ const person = (id: string, email: string, enabled = true) => ({
 })
 let added: { email: string; requestId: string }[]
 let refuse: Set<string>
+let inviteMode: InviteMode
 let listOrganization: () => { memberships: ReturnType<typeof person>[] }
 
 beforeEach(() => {
   added = []
   refuse = new Set()
+  inviteMode = InviteMode.UNSPECIFIED
   listOrganization = () => ({
     memberships: [
       person('ada', 'ada@example.com'),
@@ -40,6 +46,7 @@ beforeEach(() => {
         name,
         effectiveRole: WorkspaceRole.OWNER,
         state: WorkspaceState.ACTIVE,
+        inviteMode,
       }),
     },
     memberships: {
@@ -143,14 +150,24 @@ it('offers enabled organization members with an email who are not members yet', 
   expect(result.data.candidates?.map((p) => p.email)).toEqual(['eli@example.com'])
 })
 
-// Catches: a workspace owner who cannot list the organization losing the page.
-it('falls back to typed emails when you cannot list the organization', async () => {
-  listOrganization = () => {
-    throw new ConnectError('denied', Code.PermissionDenied)
-  }
-  const result = await load()
-  expect(result.data.candidates).toBeNull()
-})
+// Catches: a workspace owner who cannot list the organization losing the page,
+// or losing invite_mode needed for the Add members dialog hint.
+it.each([
+  ['none (unspecified)', InviteMode.UNSPECIFIED, 'none'],
+  ['credential_link', InviteMode.CREDENTIAL_LINK, 'credential_link'],
+  ['identity_provider', InviteMode.IDENTITY_PROVIDER, 'identity_provider'],
+] as const)(
+  'falls back to typed emails and projects invite_mode %s when you cannot list the organization',
+  async (_, mode, expectedMode) => {
+    inviteMode = mode
+    listOrganization = () => {
+      throw new ConnectError('denied', Code.PermissionDenied)
+    }
+    const result = await load()
+    expect(result.data.candidates).toBeNull()
+    expect(result.data.inviteMode).toBe(expectedMode)
+  },
+)
 
 // Catches: one idempotency key shared across several adds, which the server
 // would treat as one request, or keys that change when the form is resent.

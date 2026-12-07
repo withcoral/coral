@@ -15,7 +15,10 @@ use coral_administration::LoginWorkflow;
 use coral_auth::authorization_codes::{AuthorizationGrant, CodeIssue};
 use coral_auth::{LoginProvisioning, VerifiedLogin};
 use coral_db::UnixNanos;
-use coral_sign_in::{ModeRequest, Named, PersonIdentifier, ProvenPerson, SignInValue};
+use coral_sign_in::{
+    ModeRequest, Named, PersonIdentifier, ProvenPerson, Refusal, RefusalCode, SignInValue,
+    refusal_code,
+};
 use coral_telemetry::safe;
 use coral_workspace::UserId;
 
@@ -197,12 +200,16 @@ pub(super) async fn issue_code(
 const ISSUER_MISMATCH_DESCRIPTION: &str = "this account is already registered under a different \
      identity provider; ask your Coral operator to reconcile the user directory";
 
+const NOT_INVITED: RefusalCode = refusal_code!("not_invited");
+
 /// Why a verified login could not be turned into an internal `user_id`.
 enum ProvisioningFailure {
     /// The subject is already bound to a different issuer.
     IssuerMismatch,
     /// Coral-side disablement cannot be undone by upstream sign-in.
     Disabled,
+    /// Invite-only admission refused an uninvited first sign-in.
+    NotInvited(UnixNanos),
     /// Coral could not record the login at all.
     Unavailable,
 }
@@ -213,6 +220,7 @@ impl ProvisioningFailure {
             Self::IssuerMismatch => trusted.error("access_denied", ISSUER_MISMATCH_DESCRIPTION),
             Self::Unavailable => trusted.error("server_error", "authorization failed"),
             Self::Disabled => trusted.error("access_denied", "access is disabled"),
+            Self::NotInvited(now) => trusted.refused(&Refusal::new(NOT_INVITED, now)),
         }
     }
 }
@@ -252,6 +260,7 @@ async fn provision(
     match provisioning {
         Ok(LoginProvisioning::Provisioned(user_id)) => Ok(user_id),
         Ok(LoginProvisioning::Disabled) => Err(ProvisioningFailure::Disabled),
+        Ok(LoginProvisioning::NotInvited) => Err(ProvisioningFailure::NotInvited(now)),
         Ok(LoginProvisioning::IssuerMismatch) => {
             tracing::warn!(
                 "Sign-in refused a login whose subject is already bound to a different \
@@ -1683,19 +1692,13 @@ mod tests {
         let form = "sign_in_refused 1970-01-01T00:00:00Z";
         for (refusal, error, description, logged) in [
             (
-                coral_sign_in::Refusal::new("sign_in_refused", epoch),
+                coral_sign_in::Refusal::new(coral_sign_in::refusal_code!("sign_in_refused"), epoch),
                 "access_denied",
                 form,
                 Some("sign_in_refused"),
             ),
             (
-                coral_sign_in::Refusal::new("Not a code", epoch),
-                "access_denied",
-                coral_sign_in::DENIED,
-                None,
-            ),
-            (
-                coral_sign_in::Refusal::failed("mode_failed"),
+                coral_sign_in::Refusal::failed(coral_sign_in::refusal_code!("mode_failed")),
                 "server_error",
                 "authorization failed",
                 None,
@@ -2102,5 +2105,96 @@ mod tests {
                 "{held:?}: {response:?}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn invited_admission_refuses_uninvited_first_sign_in_with_not_invited_code_and_admits_invited_email()
+     {
+        let server = MockServer::start().await;
+        let fixture = database().await;
+        let epoch = UnixNanos::new(1_700_000_000 * 1_000_000_000);
+        let clock = Arc::new(ManualClock::starting_at(epoch));
+        let mut app = http_state(
+            &fixture,
+            &server.uri(),
+            "admission = 'invited'\nbootstrap_owner_subject = 'owner-sub'\n",
+            &[RESOURCE],
+        );
+        app.clock = clock.clone();
+
+        // 1. Uninvited OIDC sign-in is refused with `not_invited <time>`, logs `not_invited`,
+        // and writes no User, User Identifier, or authorization code.
+        let mut claims = id_token_claims_at(epoch);
+        set_claim(&mut claims, "email", json!("stranger@example.test"));
+        set_claim(&mut claims, "email_verified", json!(true));
+        mount_provider_with(&server, 200, 200, &nonce(), claims).await;
+        let before = sign_in_rows(&fixture).await;
+        let (refused_resp, logs) = callback_with_logs(
+            app.clone(),
+            &[("state", OIDC_STATE), ("code", PROVIDER_CODE)],
+        )
+        .await;
+        assert_eq!(sign_in_rows(&fixture).await, before);
+        let refused_query = redirect_query(&refused_resp);
+        assert!(refused_query.contains(&("error".into(), "access_denied".into())));
+        assert!(refused_query.contains(&(
+            "error_description".into(),
+            "not_invited 2023-11-14T22:13:20Z".into(),
+        )));
+        assert_logged_only_the_code(&logs, "not_invited", &["stranger@example.test"]);
+
+        // 2. Invite `ada@example.test` via bootstrap Owner, grant a Workspace, then sign in.
+        let db = fixture.database();
+        let owner = coral_test_support::provision_user(
+            db.clone(),
+            "owner-sub",
+            coral_workspace::OrganizationRole::Owner,
+        )
+        .await;
+        let invited = UserDirectory::new(db.clone())
+            .create_from_email(
+                &coral_test_support::change(owner.clone(), epoch.get(), '1'),
+                &coral_workspace::RequestId::generate(),
+                "ada@example.test",
+                coral_workspace::EmailAdmission::On,
+            )
+            .await
+            .unwrap()
+            .membership;
+        let workspaces = coral_workspace::WorkspaceModule::new(db.clone());
+        let workspace = workspaces
+            .create(
+                &coral_test_support::change(owner.clone(), epoch.get(), '2'),
+                coral_workspace::WorkspaceDisplayName::parse("General").unwrap(),
+            )
+            .await
+            .unwrap();
+        workspaces
+            .grant_membership_by_email(
+                &coral_test_support::change(owner.clone(), epoch.get(), '3'),
+                &coral_workspace::RequestId::generate(),
+                workspace.id(),
+                "ada@example.test",
+                coral_workspace::WorkspaceRole::Member,
+            )
+            .await
+            .unwrap();
+
+        server.reset().await;
+        let mut invited_claims = id_token_claims_at(epoch);
+        set_claim(&mut invited_claims, "email", json!("ada@example.test"));
+        set_claim(&mut invited_claims, "email_verified", json!(true));
+        mount_provider_with(&server, 200, 200, &nonce(), invited_claims).await;
+        let accepted = callback(app, &[("state", OIDC_STATE), ("code", PROVIDER_CODE)]).await;
+        let code = redirect_query(&accepted)
+            .into_iter()
+            .find(|(key, _)| key == "code")
+            .expect("authorization code")
+            .1;
+        let redeemed_user_id = redeem_at(&db, &code, epoch)
+            .await
+            .expect("authorization")
+            .user_id;
+        assert_eq!(redeemed_user_id, invited.user_id().as_str());
     }
 }

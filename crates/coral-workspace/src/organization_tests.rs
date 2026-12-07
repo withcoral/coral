@@ -389,11 +389,12 @@ async fn a_change_of_an_organization_membership_refuses_a_precondition_it_does_n
     }
 
     let current = IfMatch::version(disabled.version());
-    let promoted = organization
+    let (promoted, promoted_profile) = organization
         .set_role(&owner, member_id, &current, OrganizationRole::Owner)
         .await
         .unwrap();
     assert_eq!(promoted.role(), OrganizationRole::Owner);
+    assert_eq!(&promoted_profile.user_id, member_id);
     organization
         .set_enabled(
             &owner,
@@ -403,6 +404,18 @@ async fn a_change_of_an_organization_membership_refuses_a_precondition_it_does_n
         )
         .await
         .unwrap();
+    // Self-demotion with another enabled Owner returns the updated Membership and profile.
+    let (demoted_self, self_profile) = organization
+        .set_role(
+            &owner,
+            owner.actor().user_id(),
+            &at_version(1),
+            OrganizationRole::Member,
+        )
+        .await
+        .unwrap();
+    assert_eq!(demoted_self.role(), OrganizationRole::Member);
+    assert_eq!(&self_profile.user_id, owner.actor().user_id());
 }
 
 /// The hold that a write about a User takes admits a current Membership,
@@ -742,6 +755,22 @@ async fn upstream_can_suspend_the_last_owner_and_designate_a_replacement_without
     // Suspend `second` upstream; `first` is now the last effectively enabled Owner.
     set_upstream(&database, second.actor().user_id(), true, 2).await;
 
+    let events_before_denials = organization
+        .list_lifecycle_events(first.actor())
+        .await
+        .unwrap()
+        .len();
+    assert!(matches!(
+        organization
+            .set_role(
+                &first,
+                first.actor().user_id(),
+                &at_version(1),
+                OrganizationRole::Member
+            )
+            .await,
+        Err(crate::Error::LastOrganizationOwner)
+    ));
     assert!(matches!(
         organization
             .set_enabled(&first, first.actor().user_id(), &at_version(1), false)
@@ -753,8 +782,18 @@ async fn upstream_can_suspend_the_last_owner_and_designate_a_replacement_without
         .await
         .unwrap();
     assert_eq!(first_after_denial.version().get(), 1);
+    assert_eq!(first_after_denial.role(), OrganizationRole::Owner);
     assert!(!first_after_denial.manually_disabled());
     assert!(first_after_denial.enabled());
+    assert_eq!(
+        organization
+            .list_lifecycle_events(first.actor())
+            .await
+            .unwrap()
+            .len(),
+        events_before_denials,
+        "refusing demotion or disablement of the last enabled Owner writes no event"
+    );
 
     // Upstream suspension of `first` (the last enabled Owner) succeeds.
     let suspended_last = set_upstream(&database, first.actor().user_id(), true, 3).await;

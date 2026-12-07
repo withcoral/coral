@@ -6,7 +6,8 @@ import { theme } from '@/wax/theme/theme.css'
 export const card = style({
   background: theme.surface.card,
   border: `1px solid ${theme.stroke.secondary}`,
-  borderRadius: '12px',
+  borderRadius: '14px',
+  boxShadow: theme.elevation.e1,
   display: 'flex',
   flexDirection: 'column',
   gap: '8px',
@@ -17,6 +18,7 @@ export const card = style({
 
 // A row in a dense list of cards: the icon sets the height, with a small margin.
 export const cardCompact = style({
+  borderRadius: '10px',
   padding: '8px',
   paddingInlineEnd: '12px',
 })

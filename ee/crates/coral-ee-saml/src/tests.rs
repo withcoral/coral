@@ -9,8 +9,8 @@ use coral_db::{Clock as _, UnixNanos};
 use coral_edition::test_fixtures::SwitchedEdition;
 use coral_edition::{Edition, EditionCheck};
 use coral_sign_in::{
-    ModeEnvironment, ModeRequest, ModeSettings, Named, PersonIdentifier, RefusalError, SameSite,
-    SettingError, SignInMode, SignInModeFactory as _, SignInValue,
+    Admission, ModeEnvironment, ModeRequest, ModeSettings, Named, PersonIdentifier, RefusalError,
+    SameSite, SettingError, SignInMode, SignInModeFactory as _, SignInValue,
 };
 use coral_test_support::ManualClock;
 use url::Url;
@@ -22,6 +22,7 @@ use super::response::{self, parsing_options};
 use super::settings::Settings;
 
 pub(crate) mod keys;
+mod okta_fixtures;
 
 use keys::{P256, RSA_2048, RsaOfBits, TestKey, certificate_holding};
 
@@ -178,6 +179,11 @@ fn refuses_to_start() {
             false,
         ),
         (
+            with("admission = 'sk-live-0123456789abcdef'"),
+            "admission: must be `open` or `invited`",
+            false,
+        ),
+        (
             good.replace(SIGN_IN_URL, "http://idp.example.test/sso"),
             "sign_in_url: SAML sign-in needs https",
             false,
@@ -270,7 +276,7 @@ fn builds_with_the_defaults() {
     let pems = [
         certificate_ending(2030, 1, 1),
         format!(
-            "the Identity Provider's certificate\n{}",
+            "\n  the Identity Provider's certificate\n{}\n\n  \n",
             certificate_ending(2031, 1, 1)
         ),
     ];
@@ -282,6 +288,19 @@ fn builds_with_the_defaults() {
 
     let mode = build(&settings_toml(&pems, ""), enterprise()).expect("the mode");
     assert_eq!(mode.first_owner(), None);
+    assert_eq!(mode.admission(), Admission::Open);
+    assert_eq!(
+        build(&settings_toml(&pems, "admission = 'open'"), enterprise())
+            .expect("open admission")
+            .admission(),
+        Admission::Open
+    );
+    assert_eq!(
+        build(&settings_toml(&pems, "admission = 'invited'"), enterprise())
+            .expect("invited admission")
+            .admission(),
+        Admission::Invited
+    );
     assert_eq!(mode.same_site(), SameSite::None);
     assert_eq!(mode.urls(), [super::ACS]);
     assert_refused(
@@ -824,14 +843,11 @@ enum Outcome {
 
 /// The codes of the mode's refusals that a row of [`checks_each_fault`]
 /// cannot show.
-const SHOWN_ELSEWHERE: [&str; 3] = [
+const SHOWN_ELSEWHERE: [&str; 2] = [
     // `refuses_each_sign_in_while_community` shows it.
     "saml_needs_enterprise",
     // `reads_the_clock_once` shows it.
     "saml_certificate_expired",
-    // `begin` gives it for a request it could not write in memory, which
-    // no test can cause.
-    "saml_request",
 ];
 
 /// Each fault of a response refuses it with its exact code, and a response
@@ -911,7 +927,10 @@ async fn checks_each_fault() {
     let confirmation_data = part("<saml:SubjectConfirmationData", "/>");
     let conditions = part("<saml:Conditions", "</saml:Conditions>");
     let audience_restriction = part("<saml:AudienceRestriction>", "</saml:AudienceRestriction>");
+    let authn_statement = part("<saml:AuthnStatement", "</saml:AuthnStatement>");
     let attribute_statement = part("<saml:AttributeStatement", "</saml:AttributeStatement>");
+    let max_name = format!("{}N", "é".repeat(127));
+    let max_email = format!("{}@example.test", "e".repeat(320 - "@example.test".len()));
     // The confirmation's `InResponseTo`, and the bound after it.
     let confirmation_request =
         format!("InResponseTo=\"_{SIGN_IN}\" {CONFIRMATION_NOT_ON_OR_AFTER}");
@@ -1411,13 +1430,17 @@ async fn checks_each_fault() {
             }),
         ),
         (
-            "an `SPNameQualifier` of Coral, and the confirmation's own `NotBefore`",
+            "an `SPNameQualifier` of Coral, a `NameQualifier` of the Identity Provider, \
+             and the confirmation's own `NotBefore`",
             signed_edited(&[
                 (
                     NAME_ID_OPEN,
                     &NAME_ID_OPEN.replace(
                         " Format=",
-                        &format!(" SPNameQualifier=\"{CORAL_ENTITY_ID}\" Format="),
+                        &format!(
+                            " NameQualifier=\"http://idp.example.test/exk1\" \
+                             SPNameQualifier=\"{CORAL_ENTITY_ID}\" Format="
+                        ),
                     ),
                 ),
                 (
@@ -1426,6 +1449,54 @@ async fn checks_each_fault() {
                 ),
             ]),
             Proven(ADA),
+        ),
+        (
+            "whitespace-only email and name attributes",
+            signed_edited(&[
+                ("ada@example.test", "   \u{00a0}"),
+                ("Ada Lovelace", " \u{00a0} "),
+            ]),
+            Proven(Person {
+                name: None,
+                email: None,
+                ..ADA
+            }),
+        ),
+        (
+            "attributes with control characters",
+            signed_edited(&[
+                ("ada@example.test", "ada&#10;@example.test"),
+                ("Ada Lovelace", "Ada&#x7f;Lovelace"),
+            ]),
+            Proven(Person {
+                name: None,
+                email: None,
+                ..ADA
+            }),
+        ),
+        (
+            "attributes at their byte limits",
+            signed_edited(&[
+                ("ada@example.test", &max_email),
+                ("Ada Lovelace", &max_name),
+            ]),
+            Proven(Person {
+                name: Some(max_name.clone().leak()),
+                email: Some(max_email.clone().leak()),
+                ..ADA
+            }),
+        ),
+        (
+            "attributes one byte past their limits",
+            signed_edited(&[
+                ("ada@example.test", &format!("{max_email}x")),
+                ("Ada Lovelace", &format!("{max_name}x")),
+            ]),
+            Proven(Person {
+                name: None,
+                email: None,
+                ..ADA
+            }),
         ),
         (
             "no `NotBefore` and no `Format` on the issuers",
@@ -1445,6 +1516,21 @@ async fn checks_each_fault() {
                 &format!("<saml:Audience>urn:other</saml:Audience>{AUDIENCE_ELEMENT}"),
             )]),
             Proven(ADA),
+        ),
+        // An authentication statement in the assertion.
+        (
+            "no authentication statement",
+            signed_edited(&[(&authn_statement, "")]),
+            Checked(MALFORMED),
+        ),
+        (
+            "an authentication statement only in another namespace",
+            signed_edited(&[(
+                &authn_statement,
+                "<x:AuthnStatement xmlns:x=\"urn:example:x\" \
+                 AuthnInstant=\"2026-11-25T10:15:40Z\"/>",
+            )]),
+            Checked(MALFORMED),
         ),
         // Check 7: each issuer is the Identity Provider.
         (
@@ -1731,6 +1817,39 @@ async fn checks_each_fault() {
             signed_edited(&[(
                 NAME_ID_OPEN,
                 &NAME_ID_OPEN.replace(" Format=", " SPNameQualifier=\"urn:other\" Format="),
+            )]),
+            Checked(NAME_ID),
+        ),
+        (
+            "a NameID from another qualifier",
+            signed_edited(&[(
+                NAME_ID_OPEN,
+                &NAME_ID_OPEN.replace(" Format=", " NameQualifier=\"urn:other\" Format="),
+            )]),
+            Checked(NAME_ID),
+        ),
+        (
+            "a whitespace-only NameID",
+            signed_edited(&[("00u1abcd", "   \u{00a0}")]),
+            Checked(NAME_ID),
+        ),
+        (
+            "a NameID with a control character",
+            signed_edited(&[("00u1abcd", "00u1&#10;abcd")]),
+            Checked(NAME_ID),
+        ),
+        (
+            "a NameID with DEL",
+            signed_edited(&[("00u1abcd", "00u1&#x7f;abcd")]),
+            Checked(NAME_ID),
+        ),
+        (
+            "a NameID naming the local Owner",
+            signed_edited(&[(
+                "00u1abcd",
+                coral_workspace::local_organization_owner()
+                    .user_id()
+                    .as_str(),
             )]),
             Checked(NAME_ID),
         ),

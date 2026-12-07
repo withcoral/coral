@@ -887,6 +887,7 @@ async fn a_reference_set_in_setup_seals_nothing_read_and_reaches_the_published_a
             &setup,
             revision,
             reference("team", PATH, "token"),
+            None,
         )
         .await
         .unwrap();
@@ -997,7 +998,7 @@ async fn a_reference_refused_in_setup_changes_nothing() {
 
         let result = f
             .accounts
-            .authorize_setup_fields(&f.owner, &f.workspace, &setup, submitted, fields)
+            .authorize_setup_fields(&f.owner, &f.workspace, &setup, submitted, fields, None)
             .await;
 
         match fails {
@@ -1059,6 +1060,7 @@ async fn setup_refuses_a_reference_from_a_member_and_on_oauth() {
             &setup,
             revision,
             reference("team", PATH, "token"),
+            None,
         )
         .await;
     assert!(
@@ -1101,7 +1103,8 @@ async fn setup_refuses_a_reference_from_a_member_and_on_oauth() {
                 &f.workspace,
                 oauth.id(),
                 review.revision,
-                reference("team", PATH, "token")
+                reference("team", PATH, "token"),
+                None,
             )
             .await,
         Err(Error::AccountInput)
@@ -1157,6 +1160,7 @@ async fn discovery_refuses_a_reference() {
             setup.id(),
             confirmed.revision,
             reference("team", PATH, "token"),
+            None,
         )
         .await;
 
@@ -1196,6 +1200,7 @@ async fn publication_refuses_references_for_a_callers_account() {
             &setup,
             revision,
             reference("team", PATH, "token"),
+            None,
         )
         .await
         .unwrap()
@@ -1300,6 +1305,7 @@ async fn updating_a_provider_moves_the_setups_references_to_its_shared_account()
             setup.id(),
             review.revision,
             reference("team", PATH, "token"),
+            None,
         )
         .await
         .unwrap()
@@ -1534,5 +1540,294 @@ async fn removing_an_agent_removes_its_typed_values_and_references_and_leaves_th
     assert_eq!(
         scrubbed, 1,
         "removal took the typed value and the reference"
+    );
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one test covers discovery, update, reference-route, and namespace refusals plus publication settlement and exact replay"
+)]
+async fn authorize_setup_fields_with_publication_publishes_replays_and_refuses_invalid_targets() {
+    let f = shared().await;
+    let typed_field = || {
+        BTreeMap::from([(
+            CredentialValues::TOKEN.to_owned(),
+            CredentialField::Value(Secret::new("fresh-token-canary".into()).unwrap()),
+        )])
+    };
+    let pub_for = |request_id, ns: &str, route| {
+        crate::SetupPublication::new(
+            request_id,
+            crate::ProviderNamespace::parse(ns).unwrap(),
+            route,
+        )
+        .unwrap()
+    };
+
+    // 1. Discovery Setup refuses a publication commitment without saving anything.
+    let mcp = crate::setup_tests::mcp_server("stored-canary").await;
+    let discovery = f
+        .providers
+        .prepare_setup(
+            &f.owner,
+            &f.workspace,
+            crate::tests::mcp_url(mcp.uri()),
+            None,
+        )
+        .await
+        .unwrap();
+    let rev = f
+        .providers
+        .review_setup_configuration(f.owner.actor(), &f.workspace, discovery.id())
+        .await
+        .unwrap();
+    let mut vals = rev.document.unwrap().suggested;
+    vals.authentication = Some(coral_catalog::AuthenticationConfiguration::Bearer);
+    let confirmed = f
+        .providers
+        .confirm_setup_configuration(&f.owner, &f.workspace, discovery.id(), rev.revision, vals)
+        .await
+        .unwrap();
+    let initial_providers = f
+        .providers
+        .inspect_providers(f.owner.actor(), &f.workspace)
+        .await
+        .unwrap()
+        .len();
+    assert!(matches!(
+        f.accounts
+            .authorize_setup_fields(
+                &f.owner,
+                &f.workspace,
+                discovery.id(),
+                confirmed.revision,
+                typed_field(),
+                Some(pub_for(
+                    authorization_request(),
+                    "discovered",
+                    crate::CredentialRoute::Fixed,
+                )),
+            )
+            .await,
+        Err(Error::ProviderSetupNotReady)
+    ));
+    let after_discovery_refusal = f
+        .providers
+        .inspect_setup(
+            f.owner.actor(),
+            &f.workspace,
+            discovery.id(),
+            UnixNanos::new(11),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        after_discovery_refusal.setup.state(),
+        crate::ProviderSetupState::AwaitingAuthorization
+    );
+    assert!(!after_discovery_refusal.authentication.authorized);
+    assert_eq!(
+        f.providers
+            .inspect_providers(f.owner.actor(), &f.workspace)
+            .await
+            .unwrap()
+            .len(),
+        initial_providers
+    );
+
+    // 2. Update Setup refuses a publication commitment without saving anything.
+    let update = f
+        .providers
+        .prepare_update_fixture(
+            &f.owner,
+            &f.workspace,
+            &f.provider,
+            crate::OpenApiDocument::parse(CREDENTIAL_REQUIRED_OPENAPI).unwrap(),
+        )
+        .await
+        .unwrap();
+    let update_rev = f
+        .providers
+        .review_setup_configuration(f.owner.actor(), &f.workspace, update.id())
+        .await
+        .unwrap();
+    assert!(matches!(
+        f.accounts
+            .authorize_setup_fields(
+                &f.owner,
+                &f.workspace,
+                update.id(),
+                update_rev.revision,
+                typed_field(),
+                Some(pub_for(
+                    authorization_request(),
+                    "updated",
+                    crate::CredentialRoute::Fixed,
+                )),
+            )
+            .await,
+        Err(Error::ProviderSetupNotApplicable)
+    ));
+    let after_update_refusal = f
+        .providers
+        .inspect_setup(
+            f.owner.actor(),
+            &f.workspace,
+            update.id(),
+            UnixNanos::new(11),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        after_update_refusal.setup.state(),
+        crate::ProviderSetupState::Ready
+    );
+    assert!(!after_update_refusal.authentication.authorized);
+    assert_eq!(
+        f.providers
+            .inspect_providers(f.owner.actor(), &f.workspace)
+            .await
+            .unwrap()
+            .len(),
+        initial_providers
+    );
+
+    // 3. Ready Setup refuses Secret References for a Caller route and refuses an in-use namespace,
+    //    leaving the Setup ready and reusable.
+    let (setup, revision) = f.setup().await;
+    let reads = f.store.reads();
+    assert!(matches!(
+        f.accounts
+            .authorize_setup_fields(
+                &f.owner,
+                &f.workspace,
+                &setup,
+                revision,
+                reference("team", PATH, "token"),
+                Some(pub_for(
+                    authorization_request(),
+                    "fresh",
+                    crate::CredentialRoute::Caller,
+                )),
+            )
+            .await,
+        Err(Error::SecretReferenceNotAllowed)
+    ));
+    assert_eq!(f.store.reads(), reads);
+    assert!(matches!(
+        f.accounts
+            .authorize_setup_fields(
+                &f.owner,
+                &f.workspace,
+                &setup,
+                revision,
+                typed_field(),
+                Some(pub_for(
+                    authorization_request(),
+                    "shared",
+                    crate::CredentialRoute::Fixed,
+                )),
+            )
+            .await,
+        Err(Error::ProviderCallRootConflict)
+    ));
+    let before_valid_publish = f
+        .providers
+        .inspect_setup(f.owner.actor(), &f.workspace, &setup, UnixNanos::new(11))
+        .await
+        .unwrap();
+    assert_eq!(
+        before_valid_publish.setup.state(),
+        crate::ProviderSetupState::Ready
+    );
+    assert!(!before_valid_publish.authentication.authorized);
+    assert_eq!(
+        f.providers
+            .inspect_providers(f.owner.actor(), &f.workspace)
+            .await
+            .unwrap()
+            .len(),
+        initial_providers
+    );
+
+    // 4. Ready Setup with a valid publication commitment seals and publishes in one call,
+    //    and replays idempotently under the same request_id while refusing a mismatched reuse.
+    let req_id = authorization_request();
+    let publish = pub_for(req_id.clone(), "forecast", crate::CredentialRoute::Fixed);
+    f.accounts
+        .authorize_setup_fields(
+            &f.owner,
+            &f.workspace,
+            &setup,
+            revision,
+            reference("team", PATH, "token"),
+            Some(publish.clone()),
+        )
+        .await
+        .unwrap();
+    let reads_after_publish = f.store.reads();
+    assert_eq!(reads_after_publish, reads + 1);
+    let inspected = f
+        .providers
+        .inspect_setup(f.owner.actor(), &f.workspace, &setup, UnixNanos::new(11))
+        .await
+        .unwrap();
+    let publication = inspected.publication.expect("published");
+    assert_eq!(
+        publication.outcome(),
+        crate::ProviderPublicationOutcome::Succeeded
+    );
+    let provider = publication.published_provider().unwrap();
+    assert_eq!(provider.call_root().as_str(), "coral.providers.forecast");
+    let shared_view = f
+        .accounts
+        .get_account(&f.owner, &f.workspace, provider.id(), &AccountScope::Shared)
+        .await
+        .unwrap();
+    assert_eq!(
+        shared_view.account.unwrap().secret_references,
+        BTreeMap::from([(
+            CredentialValues::TOKEN.to_owned(),
+            SecretReference::new("team".into(), PATH.into(), Some("token".into())).unwrap(),
+        )])
+    );
+
+    // Exact replay returns without touching the Secret Store again.
+    f.accounts
+        .authorize_setup_fields(
+            &f.owner,
+            &f.workspace,
+            &setup,
+            revision,
+            reference("team", PATH, "token"),
+            Some(publish),
+        )
+        .await
+        .unwrap();
+    assert_eq!(f.store.reads(), reads_after_publish);
+
+    // Reusing request_id with a different namespace is refused with RequestIdConflict
+    // without creating another provider.
+    assert!(matches!(
+        f.accounts
+            .authorize_setup_fields(
+                &f.owner,
+                &f.workspace,
+                &setup,
+                revision,
+                typed_field(),
+                Some(pub_for(req_id, "other", crate::CredentialRoute::Fixed)),
+            )
+            .await,
+        Err(Error::RequestIdConflict)
+    ));
+    assert_eq!(
+        f.providers
+            .inspect_providers(f.owner.actor(), &f.workspace)
+            .await
+            .unwrap()
+            .len(),
+        initial_providers + 1
     );
 }

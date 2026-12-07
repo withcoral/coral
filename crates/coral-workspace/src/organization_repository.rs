@@ -297,6 +297,16 @@ pub(crate) fn current_member_ids() -> sea_query::SelectStatement {
     member_ids_by_removed(0)
 }
 
+/// Restricts an owning repository's selection to Users with a current
+/// Organization Membership (`removed = 0`). Call in the same snapshot that
+/// authorized Organization Owner directory inspection.
+pub fn restrict_current_members(
+    query: &mut sea_query::SelectStatement,
+    user: sea_query::ColumnRef,
+) {
+    query.and_where(Expr::col(user).in_subquery(current_member_ids()));
+}
+
 /// Selects the User ids of removed Organization Memberships (`removed = 1`).
 pub(crate) fn removed_member_ids() -> sea_query::SelectStatement {
     member_ids_by_removed(1)
@@ -542,6 +552,7 @@ impl EventRow {
             "organization_membership.role_updated" => OrganizationLifecycleAction::RoleUpdated,
             "organization_membership.removed" => OrganizationLifecycleAction::Removed,
             "organization_membership.state_updated" => OrganizationLifecycleAction::StateUpdated,
+            "organization_membership.email_updated" => OrganizationLifecycleAction::EmailUpdated,
             _ => return Err(corrupt()),
         };
         Ok(OrganizationLifecycleEvent {

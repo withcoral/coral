@@ -97,6 +97,15 @@ impl AccountModule {
         if loaded.configuration_revision != configuration_revision {
             return Err(Error::EtagMismatch);
         }
+        if let Some(publish) = &client.publish {
+            if flow.kind != FlowKind::Ready {
+                return Err(Error::ProviderSetupNotReady);
+            }
+            let contract =
+                crate::configuration::effective_contract(self.providers.outbound_policy, &loaded)?;
+            self.validate_setup_publication(&mut tx, owner, &loaded, &contract, publish)
+                .await?;
+        }
         let previous = load(&mut tx, owner, id).await?;
         if let Some(previous) = &previous
             && !previous.belongs_to(context.actor())
@@ -188,6 +197,12 @@ impl AccountModule {
         {
             return Err(Error::ProviderSetupNotApplicable);
         }
+        if let Some(publish) = &client.publish {
+            let contract =
+                crate::configuration::effective_contract(self.providers.outbound_policy, &loaded)?;
+            self.validate_setup_publication(&mut tx, owner, &loaded, &contract, publish)
+                .await?;
+        }
         check_replacement(&flow, current.as_ref(), &client, context)?;
         // Only the flow/grant reviewed before bootstrap may be superseded.
         self.save_client_secret(
@@ -215,6 +230,7 @@ impl AccountModule {
                 navigation: &navigation,
                 authorization_expires_at,
                 state_digest: &state_digest,
+                publish: client.publish.as_ref(),
             },
         )
         .await?;
@@ -438,8 +454,8 @@ impl AccountModule {
             });
         }
         let selected = super::client_bootstrap::select(
-            self.client_bootstrap_policy,
-            self.client_id_metadata_document.as_deref(),
+            self.runtime.client_bootstrap_policy,
+            self.runtime.client_id_metadata_document.as_deref(),
             requirement.client_id_metadata_document_supported,
             requirement.registration_endpoint.as_deref(),
             self.providers.consent.resolver(),
@@ -508,7 +524,16 @@ impl AccountModule {
             if row.callback_fingerprint.as_deref() != Some(fingerprint.as_str()) {
                 return Err(Error::AccountInput);
             }
+            let incomplete_publish = (authorization_state == SetupAuthorizationState::Succeeded
+                && loaded.setup.state() == ProviderSetupState::Ready)
+                .then(|| row.publish.clone().map(|publish| (row.grant_id, publish)))
+                .flatten();
             tx.commit().await?;
+            let context = advanced(context, started);
+            if let Some((grant_id, publish)) = incomplete_publish {
+                self.settle_setup_publication(&context, owner, id, grant_id, publish)
+                    .await?;
+            }
             return self
                 .providers
                 .setup_authentication(context.actor(), owner, id, context.occurred_at())
@@ -654,9 +679,14 @@ impl AccountModule {
                     LifecycleOutcome::Succeeded,
                 )
                 .await?;
+                let grant_id = row.grant_id;
+                let publish = row.publish.clone();
                 tx.commit().await?;
                 if flow.kind == FlowKind::BeforeDiscovery {
                     Box::pin(self.discover(&context, owner, id, None)).await?;
+                } else if let Some(publish) = publish {
+                    self.settle_setup_publication(&context, owner, id, grant_id, publish)
+                        .await?;
                 }
             }
             Err(error) => {

@@ -20,6 +20,7 @@ const ops = {
 const shell = {
   actionCounts: null,
   organizationOwner: true,
+  consoleUrl: null,
   newerRelease: undefined,
   auth: { mode: 'disabled' as const },
   userName: undefined,

@@ -20,6 +20,7 @@ import {
   type RunRow,
   type TaskRow,
 } from './types'
+import type { WaterfallGap } from './trace'
 
 export const ActivityNavigationContext = createContext<ReturnType<
   typeof activityNavigation
@@ -200,25 +201,30 @@ export function activityNavigation(
     }
     return `${path}?${next}`
   }
-  const recordHref = (name: string) => href({ ...clearSelection, record: name })
-  /** `stopLive` also turns live mode off, for a collapse that hides the Run it follows. */
-  const toggleHref = (name: string, stopLive = false) =>
-    href({
-      ...(stopLive && { live: null, liveExpanded: null }),
-      tree: '1',
-      expand: page.expanded.includes(name)
-        ? page.expanded.filter((item) => item !== name)
-        : [...page.expanded, name],
-    })
-  /** Collapses `name` and selects it, for a collapse that hides the selected record. */
-  const collapseHref = (name: string) =>
-    href({
-      ...clearSelection,
-      record: name,
-      tree: '1',
-      expand: page.expanded.filter((item) => item !== name),
-    })
-  const backHref = href(clearSelection)
+  /** Address changes that keep the waterfall of the top-level record `root` open. */
+  const keepOpen = (root?: string | null) =>
+    root && !page.expanded.includes(root) && page.expanded.length < MAX_EXPANDED_RECORDS
+      ? { tree: '1', expand: [...page.expanded, root] }
+      : undefined
+  /**
+   * Selects `name`. With `root`, the top-level record it sits under, the address also names
+   * that root, so its waterfall stays open after the selection closes.
+   */
+  const recordHref = (name: string, root?: string | null) =>
+    href({ ...clearSelection, record: name, ...keepOpen(root) })
+  /**
+   * Opens the waterfall of the top-level record `name` alone. With `select`, `name` is
+   * also selected; otherwise nothing is.
+   */
+  const rootHref = (name: string, select = false) =>
+    href({ ...clearSelection, tree: '1', expand: [name], ...(select && { record: name }) })
+  /** The list with no waterfall open, where closing the drawer goes back to. */
+  const listHref = href({ ...clearSelection, tree: '1', expand: [] })
+  /**
+   * Closes the selection and keeps the waterfall of `root` open, which a link can name by
+   * its selection alone.
+   */
+  const closeHref = (root: string | null) => href({ ...clearSelection, ...keepOpen(root) })
   /** What live mode follows, or null while it is off. */
   const liveScope = liveScopeOf(query.get('live'))
   const owned = query.getAll('liveExpanded')
@@ -299,10 +305,10 @@ export function activityNavigation(
     query,
     href,
     recordHref,
-    toggleHref,
-    collapseHref,
+    rootHref,
+    listHref,
     revealHref,
-    backHref,
+    closeHref,
     liveScope,
     liveHref,
     liveRoom,
@@ -680,9 +686,13 @@ export interface RecordStop {
   parents: string[]
   /** It shows its children below it. */
   expanded: boolean
+  /** A mark rests on the row that draws it. */
+  host?: string
+  /** The operation a mark follows, even when a descendant draws it. */
+  owner?: string
 }
 /** In table order, the records ↑ and ↓ reach and the boundaries they stop at. */
-export type ActivityStop = RecordStop | { kind: 'boundary' }
+export type ActivityStop = RecordStop | { kind: 'boundary'; gap?: WaterfallGap }
 /** A record the keys start from, which the table may not show. */
 export interface StopPosition {
   name: string
@@ -702,36 +712,6 @@ export function recordParents(row: ActivityRow): string[] {
   const run = row.kind === 'invocation' || row.kind === 'output' ? row.run : ''
   const task = row.kind === 'task' ? '' : (row.task ?? '')
   return [call, run, task].filter(Boolean)
-}
-
-/**
- * The displayed record tree in order. An unloaded run of child ordinals and an
- * unavailable history are boundaries, so the keys never skip records.
- */
-export function activityStops(page: ActivityPage, roots: ActivityRow[]): ActivityStop[] {
-  const stops: ActivityStop[] = []
-  const visit = (rows: ActivityRow[], parents: string[]) => {
-    for (const row of rows) {
-      const expanded = expandable(row) && page.expanded.includes(row.name)
-      stops.push({ kind: 'record', row, parents, expanded })
-      if (!expanded) continue
-      const branch = page.branches[row.name]
-      if (!branch || branch.unavailable) {
-        stops.push({ kind: 'boundary' })
-        continue
-      }
-      const { items, total } = childWindow(branch)
-      let next = 0
-      for (const item of items.toSorted((x, y) => x.index - y.index)) {
-        if (item.index > next) stops.push({ kind: 'boundary' })
-        visit([item.row], [row.name, ...parents])
-        next = item.index + 1
-      }
-      if (total > next) stops.push({ kind: 'boundary' })
-    }
-  }
-  visit(roots, [])
-  return stops
 }
 
 /**
@@ -771,6 +751,34 @@ export function stepStop(
   const from = resolveStop(stops, position)
   const next = from < 0 ? undefined : stops[from + step]
   return next?.kind === 'record' ? next : null
+}
+
+/** Move to a sibling, falling back to the nearest ancestor with a sibling in that direction. */
+export function stepOperation(
+  stops: ActivityStop[],
+  position: StopPosition | null,
+  step: 1 | -1,
+): ActivityStop | null {
+  if (!position) return null
+  let from = resolveStop(stops, position)
+  const mark = stops[from]
+  if (mark?.kind === 'record' && mark.host)
+    from = resolveStop(stops, { name: mark.owner ?? mark.host, parents: mark.parents })
+  const record = stops[from]
+  if (record?.kind !== 'record') return null
+  // In the flattened tree, siblings of the current row come before siblings of
+  // its ancestors in either direction. Skip the ancestors themselves on the way back.
+  const ancestors = new Set<string | undefined>([...record.parents, undefined])
+  for (let index = from + step; index >= 0 && index < stops.length; index += step) {
+    const next = stops[index]!
+    if (next.kind === 'boundary') {
+      if (!next.gap || ancestors.has(next.gap.parent)) return next
+      continue
+    }
+    if (next.row.kind === 'output' || ancestors.has(next.row.name)) continue
+    if (ancestors.has(next.parents[0])) return next
+  }
+  return null
 }
 
 /**

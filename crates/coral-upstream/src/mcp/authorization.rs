@@ -369,6 +369,8 @@ impl Fetcher {
         for (name, value) in headers {
             request = request.header(name, value);
         }
+        let request = crate::without_attribution_headers(request)
+            .map_err(|_error| AuthorizationDiscoveryError::ResourceMetadataUnavailable)?;
         let mut response = match request.send().await {
             Ok(response) => response,
             Err(error) => {

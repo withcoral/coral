@@ -31,9 +31,11 @@ interface SidebarProps {
 
 /**
  * The navigation of an app, for the `navigation` of an `AppFrame`: a masthead
- * with the brand and the collapse toggle, above the app's own pages and menus.
- * On a desktop it stays beside the page and collapses to a rail of icons. On a
- * phone it is a drawer that the page's top bar opens.
+ * with the brand and collapse toggle (stationary beside macOS window controls,
+ * and gliding beneath the mark when collapsed on the web), above the app's own
+ * pages and menus. On a desktop it stays beside the page and collapses to a
+ * narrow icon strip that blends into the main canvas. On a phone it is a drawer
+ * that the page's top bar opens.
  */
 export function Sidebar({ brandLabel, home, isMinimized, onToggle, children }: SidebarProps) {
   const location = useLocation()
@@ -88,6 +90,7 @@ function Navigation({
       )}
       data-sidebar-minimized={isMinimized}
     >
+      {!mobile && <div aria-hidden="true" className={styles.titlebarDrag} />}
       <div className={classNames(styles.masthead, isMinimized && styles.mastheadMinimized)}>
         <Link
           to={home}
@@ -96,9 +99,10 @@ function Navigation({
         >
           <Brand compact={isMinimized} label={brandLabel} />
         </Link>
-        {mobile ? (
-          <NavigationClose />
-        ) : (
+        {mobile && <NavigationClose />}
+      </div>
+      {!mobile && (
+        <div className={classNames(styles.toggleFloating, isMinimized && styles.toggleMinimized)}>
           <KeyboardShortcut
             handler={(event) => {
               event.preventDefault()
@@ -116,8 +120,8 @@ function Navigation({
               variant="bare"
             />
           </KeyboardShortcut>
-        )}
-      </div>
+        </div>
+      )}
       {children(isMinimized)}
     </nav>
   )

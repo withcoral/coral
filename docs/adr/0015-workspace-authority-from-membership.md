@@ -26,13 +26,14 @@ Workspace automatically when its last Owner leaves, which would stop every Agent
 
 ## Identity-provider deprovisioning
 
-Deprovisioning from an identity provider suspends a joined User, ends their Refresh Grants, and never removes the
-Organization Membership, even on a hard delete ([#3619](https://github.com/withcoral/coral/issues/3619)). Removal
-deletes credentials and Private Tools and can need a transfer target, so a person decides it. Only an unjoined
+Deprovisioning from an identity provider suspends a joined User, ends their Refresh Grants and Web Sessions, and never
+removes the Organization Membership, even on a hard delete ([#3619](https://github.com/withcoral/coral/issues/3619)).
+Removal deletes credentials and Private Tools and can need a transfer target, so a person decides it. Only an unjoined
 invitation—a User created from an email who holds no identifier from an identity provider and is not the sole designated
 Owner of a Workspace—is removed when removed upstream.
 
-Upstream suspension and manual disablement by an Organization Owner are independent: a manual disablement stays in force
-when the identity provider later reports the User as active, and enabling a User in Reef does not lift an upstream
-suspension. Unlike manual disablement, upstream suspension may suspend the last enabled Organization Owner, because the
+Suspension of a joined Membership comes only from an upstream identity directory; within Coral, an Organization Owner
+ends a person's access by removing the Membership ([#3718](https://github.com/withcoral/coral/issues/3718)), so Reef
+never holds a Coral-local disable switch that competes with the directory's. While Coral denies demoting or removing
+the last enabled Organization Owner, upstream suspension may suspend the last enabled Organization Owner, because the
 directory or operator sits above the deployment and can designate a replacement Organization Owner to recover.

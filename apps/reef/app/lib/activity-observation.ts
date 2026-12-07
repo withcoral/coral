@@ -23,6 +23,8 @@ import {
 } from './activity-list'
 import { activityPageFetchKey, fetchedActivityPage } from './activity-page-fetch'
 import { subscribeActivityStream } from './activity-stream'
+import { useActivityTrace } from './activity-trace-reader'
+import { openRoot } from '@/views/activity/trace'
 
 const idle = () => {}
 // Selection, expansion and reading position never change which list is loaded.
@@ -284,7 +286,11 @@ function pageHref(page: ActivityPage, search: string, query: Record<string, stri
  * A loader replacement inside the same list joins the loaded records; any other
  * replacement opens a new list from its freshly authorized page.
  */
-export function useActivityReader(initial: ActivityPage) {
+export function useActivityReader(
+  initial: ActivityPage,
+  /** `trace` reads everything under the open top-level record, for its waterfall. */
+  { trace: traced = true }: { trace?: boolean } = {},
+) {
   const location = useLocation()
   const navigate = useNavigate()
   const transition = useNavigation()
@@ -343,6 +349,8 @@ export function useActivityReader(initial: ActivityPage) {
   }
   const state = useAtomValue(current.atom)
   const page = activityView(state)
+  // A waterfall is read only for the Task or Run the address names.
+  const trace = useActivityTrace(page, traced ? openRoot(page) : null, state.page)
   const firstVisible = state.visible.find((name) =>
     state.list.rows.some((row) => row.name === name),
   )
@@ -419,6 +427,7 @@ export function useActivityReader(initial: ActivityPage) {
     page,
     windowKey: `${listKey}#${state.generation}`,
     revealRecord,
+    trace: trace ?? undefined,
     list: {
       count: state.list.rows.length,
       newer: control('newer', state.list.hasNewer),

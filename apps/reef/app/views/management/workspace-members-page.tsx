@@ -5,6 +5,7 @@ import { InfoTip } from '@/wax/components/tooltip'
 import type {
   ActionResult,
   FormContext,
+  InviteModeView,
   MembershipView,
   OwnerView,
   PersonView,
@@ -20,6 +21,7 @@ import * as styles from './management.css'
 
 export interface WorkspaceMembersPageProps {
   workspace: WorkspaceView
+  inviteMode?: InviteModeView
   memberships: MembershipView[]
   owners: OwnerView[]
   ownMembership: MembershipView | null
@@ -34,6 +36,7 @@ export interface WorkspaceMembersPageProps {
 
 export function WorkspaceMembersPage({
   workspace: w,
+  inviteMode = 'none',
   memberships,
   owners,
   ownMembership,
@@ -68,8 +71,8 @@ export function WorkspaceMembersPage({
   const rows = Array.from(members, ([user, person]) => ({
     key: user,
     profile: person.profile,
-    role: person.owner ? 'Owner' : 'Member',
-    enabled: person.enabled,
+    role: person.owner ? ('Owner' as const) : ('Member' as const),
+    state: person.enabled ? ('Enabled' as const) : ('Disabled' as const),
     actions: person.member && active && (owner || person.member.user === w.currentUser) && (
       <MembershipActions
         membership={person.member}
@@ -106,6 +109,7 @@ export function WorkspaceMembersPage({
               currentUser={w.currentUser}
               disabled={!active}
               form={form}
+              inviteMode={inviteMode}
               labelClassName={toolbarActionLabel}
             />
           )

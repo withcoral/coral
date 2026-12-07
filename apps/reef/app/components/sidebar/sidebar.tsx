@@ -40,6 +40,8 @@ interface SidebarProps {
   organizationOwner?: boolean
   /** False when the deployment turned secret stores off. */
   secretStoresEnabled?: boolean
+  /** External organization console base URL without a trailing slash; null when unset. */
+  consoleUrl?: string | null
   userName?: string
   initialIsMinimized: boolean
   workspaces?: SidebarWorkspace[]
@@ -210,6 +212,7 @@ function SidebarContents({
   area = 'work',
   organizationOwner = false,
   secretStoresEnabled = true,
+  consoleUrl,
   userName,
   workspaces = [],
   workspace,
@@ -230,6 +233,7 @@ function SidebarContents({
   const reader = { organizationOwner, people, secretStoresEnabled }
   // The section Settings opens: the first one this reader has.
   const firstSection = settingsNav(reader)[0]
+  const switchOrganizationUrl = people && consoleUrl ? `${consoleUrl}/organizations` : undefined
   const logout = useRef<HTMLFormElement>(null)
   // You open a Workspace only as its member, so every entry here is one of yours.
   // The route's Workspace is fresher than the list, and stands in when the list
@@ -249,11 +253,7 @@ function SidebarContents({
         Boolean(d.also && location.pathname.startsWith(d.also))
   // The current Workspace's pages. A page outside any Workspace shows none.
   const destinations = workspace && (
-    <div
-      role="group"
-      aria-label={workspace.displayName}
-      className={isMinimized ? styles.railDestinations : styles.destinations}
-    >
+    <div role="group" aria-label={workspace.displayName} className={styles.destinations}>
       {workspaceDestinations(workspace, people, actionCounts?.[workspace.path]).map((d) => (
         <SidebarButton
           key={d.to}
@@ -295,7 +295,7 @@ function SidebarContents({
   )
   return (
     <>
-      <div className={isMinimized ? styles.rail : styles.workspace}>
+      <div className={styles.workspace}>
         {!inSettings && (
           <WorkspaceSwitcher
             workspace={workspace}
@@ -305,20 +305,17 @@ function SidebarContents({
             isMinimized={isMinimized}
           />
         )}
-        {isMinimized ? (
-          navigation
-        ) : (
-          // Only the pages scroll, so the switcher and the footer stay put.
-          <ScrollArea.Container
-            className={styles.destinationsScroll}
-            constrainWidth
-            height="auto"
-            scrollDirection="vertical"
-            width="calc(100% + 12px)"
-          >
-            {navigation}
-          </ScrollArea.Container>
-        )}
+        {/* Keep one scroll container mounted across expanded and collapsed states
+            so toggling never unmounts the navigation links. */}
+        <ScrollArea.Container
+          className={styles.destinationsScroll}
+          constrainWidth
+          height="auto"
+          scrollDirection="vertical"
+          width="calc(100% + 12px)"
+        >
+          {navigation}
+        </ScrollArea.Container>
       </div>
       <div className={styles.footer}>
         {release}
@@ -337,7 +334,7 @@ function SidebarContents({
           </Menu.Trigger>
           <Menu.Content align={isMinimized ? 'end' : 'start'} side={isMinimized ? 'right' : 'top'}>
             {helpLinks.map((link) => (
-              <Menu.Item key={link.href} href={link.href} icon={link.icon}>
+              <Menu.Item key={link.href} href={link.href} newTab icon={link.icon}>
                 {link.label}
               </Menu.Item>
             ))}
@@ -359,12 +356,19 @@ function SidebarContents({
           <Menu.Content align={isMinimized ? 'end' : 'start'} side={isMinimized ? 'right' : 'top'}>
             <AppearanceMenu />
             <Menu.Separator />
-            {/* Only an organization owner has settings. */}
-            {firstSection && (
+            {(firstSection || switchOrganizationUrl) && (
               <>
-                <Menu.Item to={firstSection.to} icon="Settings">
-                  Settings
-                </Menu.Item>
+                {/* Only an organization owner has settings. */}
+                {firstSection && (
+                  <Menu.Item to={firstSection.to} icon="Settings">
+                    Settings
+                  </Menu.Item>
+                )}
+                {switchOrganizationUrl && (
+                  <Menu.Item href={switchOrganizationUrl} icon="Building2">
+                    Switch organization
+                  </Menu.Item>
+                )}
                 <Menu.Separator />
               </>
             )}
@@ -474,14 +478,14 @@ function WorkspaceSwitcher({
           render={
             <SidebarButton
               ref={trigger}
-              icon={shown ? avatar(shown, isMinimized ? '28' : '20') : icon}
+              icon={shown ? avatar(shown, '20') : icon}
               trailingIcon="ChevronDown"
               badge={elsewhere?.badge}
-              variant={shown ? 'default' : 'muted'}
+              variant={shown ? 'prominent' : 'muted'}
               isMinimized={isMinimized}
               aria-label={label}
               title={label}
-              className={isMinimized ? styles.railTile : styles.switcher}
+              className={styles.switcher}
             />
           }
         >

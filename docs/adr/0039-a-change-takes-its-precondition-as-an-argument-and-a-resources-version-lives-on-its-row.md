@@ -48,16 +48,21 @@ same request, and the second is refused.
 - Tests may write without a precondition through a value that exists only in test builds.
 - The move takes four releases, one step each. 1.9.0 adds the version and the times to each row, and raises and
   writes them with every change, while it still shows the random token and checks it against the table of
-  concurrency metadata. 1.11.0 reads the version and the times from the row, and still writes the table. The release
-  after it stops writing the table, and the one after that drops it. Two releases that follow one another agree on
-  what a change is checked against: each reads only what the one before it writes.
+  concurrency metadata. 1.11.0 reads the version and the times from the row, and still writes the table. 1.12.0 stops
+  writing the table, and a release after 1.14.0 drops it. Two of those releases that follow one another agree
+  on what a change is checked against: each reads only what the one before it writes.
+- The drop is a required stop. On Postgres, Coral applies it only to a database that a Coral from 1.12.0 or later
+  has started on, and it tells the operator to start 1.12.0 first. Afterwards no Coral from before 1.12.0 starts on
+  the database, on Postgres or SQLite. That proves that a Coral from 1.12.0 started, not that every older one has
+  stopped: the database keeps no record of the Coral Instances that serve it. An instance from before 1.12.0 that
+  still serves when the table goes fails every change it makes, so the operator stops those first.
 - On `main` the steps merged one at a time, and each finished its rollout before the next merged. Nothing in the code
   enforces that order. A deployment that tracks `main` and skips a build has the window below.
 
 ### The risk we accept
 
 A self-hoster on Postgres who does a rolling upgrade across more than one of those steps, such as from 1.10.0 straight
-to the release that stops writing the table, runs both on one database for a while. A rolling upgrade from one step
+to 1.12.0, runs both on one database for a while. A rolling upgrade from one step
 to the next has no such window. On SQLite one process holds the state root, so two releases never serve one database.
 In that window:
 

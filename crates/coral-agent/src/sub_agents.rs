@@ -2,13 +2,14 @@
 //! Turn is its work from one message to its answer: it calls the model, runs
 //! the tool calls of each reply, and ends on a reply without one.
 
+use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use coral_db::{Clock, Database, Transaction, UnixNanos};
 use coral_run::{RunId, RunModule, RunObservation};
 use coral_search::UniversalSearchModule;
-use coral_task::{TaskCommands, TaskId, TaskModule};
+use coral_task::{FoundTaskId, SubAgentOrigin, TaskCommands, TaskId, TaskModule};
 use coral_telemetry::safe;
 use coral_workspace::{AuthenticatedPrincipal, WorkspaceId};
 use futures_util::future::join_all;
@@ -141,24 +142,23 @@ impl SubAgents {
             .require_current_at(now)
             .map_err(coral_task::Error::from)?;
         let sub_agent_id = insert_sub_agent(&mut transaction, actor, workspace_id, task_id).await?;
-        let turn = RunningTurn {
-            trace: TurnTrace::begin(&sub_agent_id, actor, workspace_id, task.telemetry_id()),
-            id: uuid::Uuid::new_v4().to_string(),
-            sub_agent_id: sub_agent_id.clone(),
+        let turn_number = NonZeroU32::MIN;
+        let turn = RunningTurn::new(
+            actor,
+            workspace_id,
+            task_id.clone(),
+            task.telemetry_id(),
+            sub_agent_id.clone(),
+            turn_number,
             model,
-            caller: Caller {
-                principal: actor.clone(),
-                workspace_id: workspace_id.clone(),
-                task_id: task_id.clone(),
-                started_runs: Mutex::default(),
-            },
-        };
+        )?;
         let lease_end = now.saturating_add(TURN_LEASE);
         repository::insert_turn(
             &mut transaction,
             workspace_id,
             &sub_agent_id,
             &turn.id,
+            turn_number,
             now,
             lease_end,
         )
@@ -543,6 +543,34 @@ pub(crate) struct RunningTurn {
     /// The model that was set when the Turn started.
     pub(crate) model: TurnModel,
     pub(crate) caller: Caller,
+}
+
+impl RunningTurn {
+    pub(crate) fn new(
+        actor: &AuthenticatedPrincipal,
+        workspace_id: &WorkspaceId,
+        task_id: TaskId,
+        task_telemetry_id: FoundTaskId<'_>,
+        sub_agent_id: String,
+        turn_number: NonZeroU32,
+        model: TurnModel,
+    ) -> Result<Self, Error> {
+        let sub_agent = SubAgentOrigin::new(&sub_agent_id, turn_number)
+            .map_err(|_invalid| Error::CorruptData)?;
+        Ok(Self {
+            trace: TurnTrace::begin(&sub_agent_id, actor, workspace_id, task_telemetry_id),
+            id: uuid::Uuid::new_v4().to_string(),
+            sub_agent_id,
+            model,
+            caller: Caller {
+                principal: actor.clone(),
+                workspace_id: workspace_id.clone(),
+                task_id,
+                sub_agent,
+                started_runs: Mutex::default(),
+            },
+        })
+    }
 }
 
 /// Why a Sub-agent call did nothing.

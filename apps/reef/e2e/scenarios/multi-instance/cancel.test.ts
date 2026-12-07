@@ -35,7 +35,7 @@ test('Reef cancels through one Coral Instance a Run that the other owns, over it
             .click()
           // The Coral Instance that holds the Run ends it once the cancellation commits.
           await page
-            .getByRole('dialog', { name: 'Activity details' })
+            .getByRole('region', { name: 'Activity details' })
             .locator('header')
             .getByText('canceled', { exact: true })
             .waitFor({ timeout: 15_000 })

@@ -1,5 +1,5 @@
 import { style } from '@vanilla-extract/css'
-import { theme } from '@/wax/theme/theme.css'
+import { animation, theme } from '@/wax/theme/theme.css'
 
 // The switcher and the current Workspace's pages take the spare height. Only
 // the pages scroll, so the switcher and the footer stay put.
@@ -7,13 +7,12 @@ export const workspace = style({
   display: 'flex',
   flex: 1,
   flexDirection: 'column',
-  gap: 8,
+  gap: 10,
   minHeight: 0,
 })
-// A fine ring sets the switcher apart from the pages beneath it: it opens a
-// menu, and they open pages.
+// Borderless at rest so the Workspace trigger never stacks a second rectangle
+// directly above the current page's pill.
 export const switcher = style({
-  boxShadow: `inset 0 0 0 1px ${theme.stroke.primary}`,
   // As tall with an icon as with the 20px avatar.
   minHeight: 32,
 })
@@ -27,6 +26,7 @@ export const destinations = style({
   gap: 2,
   paddingInlineEnd: 12,
 })
+const { panel } = animation
 // The settings nav: the way back, then the organization's sections under their
 // label. It scrolls as the workspace's pages do.
 export const settingsNav = style({
@@ -34,12 +34,33 @@ export const settingsNav = style({
   flexDirection: 'column',
   gap: 16,
   paddingInlineEnd: 12,
+  transition: `gap ${panel.open} ${panel.ease}`,
+  '@media': { '(prefers-reduced-motion: reduce)': { transition: 'none' } },
+})
+export const settingsNavMinimized = style({
+  gap: 6,
+  transition: `gap ${panel.close} ${panel.ease}`,
+  '@media': { '(prefers-reduced-motion: reduce)': { transition: 'none' } },
 })
 export const settingsGroup = style({ display: 'flex', flexDirection: 'column', gap: 2 })
 export const settingsGroupLabel = style({
   color: theme.content.tertiary,
+  maxHeight: 32,
+  opacity: 1,
+  overflow: 'hidden',
   paddingBlock: 6,
   paddingInline: 8,
+  transition: `opacity 160ms ease 40ms, max-height ${panel.open} ${panel.ease}, padding-block ${panel.open} ${panel.ease}`,
+  whiteSpace: 'nowrap',
+  '@media': { '(prefers-reduced-motion: reduce)': { transition: 'none' } },
+})
+export const settingsGroupLabelMinimized = style({
+  maxHeight: 0,
+  opacity: 0,
+  paddingBlock: 0,
+  pointerEvents: 'none',
+  transition: `opacity 100ms ease, max-height ${panel.close} ${panel.ease}, padding-block ${panel.close} ${panel.ease}`,
+  '@media': { '(prefers-reduced-motion: reduce)': { transition: 'none' } },
 })
 // The switcher's menu holds workspace names. It is wider than a menu of short commands.
 export const menu = style({ width: 240 })
@@ -87,25 +108,5 @@ export const menuAvatar = style({
 })
 // Keeps a count clear of the menu item's edge, as its check mark is.
 export const menuCount = style({ display: 'flex', flexShrink: 0, marginInlineEnd: 4 })
-// Collapsed, the switcher is the current Workspace's avatar, with its pages
-// beneath it.
-export const rail = style({
-  alignItems: 'center',
-  display: 'flex',
-  flex: 1,
-  flexDirection: 'column',
-  gap: 8,
-  minHeight: 0,
-  overflowY: 'auto',
-  scrollbarWidth: 'none',
-})
-// A 34px square holds the 28px avatar, larger than the icons beneath it.
-export const railTile = style({ borderRadius: 10, height: 34, paddingBlock: 0 })
 // The release notice and the help and account menus are rows like the pages above them.
 export const footer = style({ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 })
-export const railDestinations = style({
-  alignItems: 'center',
-  display: 'flex',
-  flexDirection: 'column',
-  gap: 2,
-})

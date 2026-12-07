@@ -3,6 +3,7 @@ mod agents;
 mod builtin_catalog;
 mod logins;
 mod owner_transfer;
+mod people_directory;
 mod providers;
 mod provisional;
 mod repository;

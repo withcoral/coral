@@ -142,7 +142,7 @@ test('Activity keeps one hierarchy, exact retained evidence, and narrow-screen r
           expect(await page.getByRole('button', { name: 'Workspace scope' }).count()).toBe(0)
           const heading = await breadcrumb(page).boundingBox()
           const tableBounds = await page
-            .getByRole('table', { name: 'Activity records', exact: true })
+            .getByRole('table', { name: 'Tasks and runs', exact: true })
             .boundingBox()
           expect(tableBounds!.x).toBe(heading!.x)
           expect(tableBounds!.y).toBeGreaterThan(heading!.y + heading!.height)
@@ -153,39 +153,53 @@ test('Activity keeps one hierarchy, exact retained evidence, and narrow-screen r
           expect(await page.getByRole('link', { name: /^Scope to / }).count()).toBe(0)
           expect(await page.getByRole('link', { name: 'all', exact: true }).count()).toBe(0)
           // The other workspace's goal has the same intent but belongs to its own Activity.
-          expect(await page.getByRole('link', { name: intent, exact: true }).count()).toBe(1)
-          expect(
-            await page
-              .getByRole('table', { name: 'Activity records' })
-              .getByRole('columnheader')
-              .allInnerTexts(),
-          ).toEqual(['TIME · UTC', 'RECORD', 'DUR', 'CONTEXT'])
+          const roots = page.getByRole('table', { name: 'Tasks and runs', exact: true })
+          expect(await roots.getByRole('link', { name: intent, exact: true }).count()).toBe(1)
+          expect(await roots.getByRole('columnheader').allInnerTexts()).toEqual([
+            'UTC',
+            'RECORD',
+            'DUR',
+            'CONTEXT',
+          ])
+          // A goal picked in the list heads its waterfall in the drawer, on one time axis.
+          expect(await page.getByRole('dialog').count()).toBe(0)
+          await roots.getByRole('link', { name: intent, exact: true }).click()
+          await page
+            .getByRole('dialog', { name: 'Task activity', exact: true })
+            .getByRole('heading', { name: intent, exact: true })
+            .waitFor()
+          await page.getByRole('radio', { name: 'Call time', exact: true }).waitFor()
           expect(await page.content()).not.toContain('historical-source-249')
           expect(await page.content()).not.toContain('replacement-source-249')
-          expect(await page.content()).not.toContain('No invoice export tool')
+          expect(
+            await page.getByRole('table', { name: 'Activity records', exact: true }).innerText(),
+          ).not.toContain('No invoice export tool')
           await page.goto(`/workspaces/${second}/activity`)
           await breadcrumb(page, 'Activity').waitFor()
-          expect(await page.getByRole('link', { name: intent, exact: true }).count()).toBe(1)
+          expect(await roots.getByRole('link', { name: intent, exact: true }).count()).toBe(1)
           expect(await page.content()).not.toContain('historical-source-249')
         },
       )
-      await step('Read completion feedback only in exact goal detail', async () => {
-        await page.goto(
-          `/workspaces/${first}/activity?record=${encodeURIComponent(`workspaces/${first}/tasks/${task}`)}`,
-        )
-        await page.getByText('No invoice export tool 🪸', { exact: true }).waitFor()
-        await page
-          .getByRole('dialog')
-          .locator('header')
-          .getByText('failure', { exact: true })
-          .waitFor()
-        expect(await page.content()).not.toContain('Must not replace feedback')
-        expect(
+      await step(
+        'Read completion feedback in the exact goal header, not the waterfall',
+        async () => {
+          await page.goto(
+            `/workspaces/${first}/activity?record=${encodeURIComponent(`workspaces/${first}/tasks/${task}`)}`,
+          )
+          const taskHeader = page.getByRole('region', { name: 'Task', exact: true })
+          await taskHeader.getByText('No invoice export tool 🪸', { exact: true }).waitFor()
           await page
-            .getByRole('table', { name: 'Activity records', includeHidden: true })
-            .innerText(),
-        ).not.toContain('No invoice export tool')
-      })
+            .getByRole('dialog', { name: 'Task activity', exact: true })
+            .getByRole('img', { name: 'failure', exact: true })
+            .waitFor()
+          expect(await page.content()).not.toContain('Must not replace feedback')
+          expect(
+            await page
+              .getByRole('table', { name: 'Activity records', includeHidden: true })
+              .innerText(),
+          ).not.toContain('No invoice export tool')
+        },
+      )
       await step('Inspect the recorded description instead of today’s private tool', async () => {
         await page.goto(
           `/workspaces/${first}/activity?${new URLSearchParams({ expand: `workspaces/${first}/tasks/${task}` })}`,
@@ -193,10 +207,13 @@ test('Activity keeps one hierarchy, exact retained evidence, and narrow-screen r
         await page.getByRole('link', { name: 'Find tools', exact: true }).first().click()
         await openRecordedSource(page, 'historical-source-249')
         expect(await page.content()).not.toContain('replacement-source-249')
+        // The row states its exact outcome in its description; it keeps no duplicate title.
         const rejectedRow = page
           .getByRole('row', { includeHidden: true })
-          .and(page.getByTitle('rejected', { exact: true }))
+          .and(page.locator('[aria-description="rejected"]'))
         await rejectedRow.waitFor()
+        expect(await rejectedRow.getAttribute('aria-description')).toBe('rejected')
+        expect(await rejectedRow.getAttribute('title')).toBeNull()
         expect(
           await page.getByRole('button', { name: 'Copy record link', exact: true }).count(),
         ).toBe(0)
@@ -212,7 +229,7 @@ test('Activity keeps one hierarchy, exact retained evidence, and narrow-screen r
           await page.waitForURL((url) => !url.searchParams.has('record'))
           // The address changes first; the detail keeps its evidence while it exits.
           await page
-            .getByRole('dialog', { name: 'Activity details', exact: true })
+            .getByRole('region', { name: 'Activity details', exact: true })
             .waitFor({ state: 'detached' })
           expect(await page.content()).not.toContain('historical-source-249')
           await page.goBack()
@@ -234,11 +251,6 @@ test('Activity keeps one hierarchy, exact retained evidence, and narrow-screen r
           expect(
             await page.getByRole('link', { name: /^(Next|Previous|First) records$/ }).count(),
           ).toBe(0)
-          // The list starts at the top bar's gutter, where the drawer trigger opens it.
-          const barStart = await page
-            .getByRole('button', { name: 'Open navigation', exact: true })
-            .boundingBox()
-          expect((await list.boundingBox())!.x).toBe(barStart!.x)
           const overflowingAncestors = await list.evaluate((element) => {
             const overflowing = []
             for (
@@ -253,6 +265,11 @@ test('Activity keeps one hierarchy, exact retained evidence, and narrow-screen r
             return overflowing
           })
           expect(overflowingAncestors).toEqual([])
+          // The waterfall reads the rest of the Task in the background. Read a position only
+          // once it holds every record.
+          await page
+            .getByText(/^Loading records… \d/)
+            .waitFor({ state: 'detached', timeout: 30_000 })
           await list.evaluate((element) => {
             element.scrollTop = element.scrollHeight
           })
@@ -263,11 +280,13 @@ test('Activity keeps one hierarchy, exact retained evidence, and narrow-screen r
           const before = await relativePosition()
           await selectedLink.click()
           await openRecordedSource(page, 'replacement-source-249')
-          await page.getByRole('dialog', { name: 'Activity details' }).waitFor()
+          await page.getByRole('region', { name: 'Activity details' }).waitFor()
           expect(await list.isVisible()).toBe(true)
           await page.getByRole('button', { name: 'Close details', exact: true }).click()
           await list.waitFor({ state: 'visible' })
-          await page.getByRole('dialog').waitFor({ state: 'hidden' })
+          await page
+            .getByRole('region', { name: 'Activity details', exact: true })
+            .waitFor({ state: 'hidden' })
           await expect.poll(relativePosition, { timeout: 10_000 }).toBeCloseTo(before, 0)
           expect(new URL(page.url()).searchParams.getAll('expand')).toContain(
             `workspaces/${first}/tasks/${task}`,
@@ -287,7 +306,8 @@ test('Activity keeps one hierarchy, exact retained evidence, and narrow-screen r
           .getByRole('link', { name: 'emission #31', exact: true, includeHidden: true })
           .waitFor()
         await shownPayload(page, '29').waitFor()
-        // The list anchored at the emission, as Activity reveals a record, opens no drawer.
+        // The list anchored at the emission, as Activity reveals a record, opens the
+        // Task's drawer with no record's details.
         await page.goto(
           revealedAt(
             `workspaces/${first}/tasks/${task}`,
@@ -298,7 +318,10 @@ test('Activity keeps one hierarchy, exact retained evidence, and narrow-screen r
         await page.waitForURL(
           (url) => url.searchParams.get(`anchor.workspaces/${first}/runs/${run}`) === selected,
         )
-        await page.getByRole('dialog').waitFor({ state: 'hidden' })
+        await page.getByRole('dialog', { name: 'Task activity', exact: true }).waitFor()
+        await page
+          .getByRole('region', { name: 'Activity details', exact: true })
+          .waitFor({ state: 'hidden' })
         // With no record selected, no row outside the page shows, so the link
         // below is the revealed page's own row.
         await page
@@ -313,16 +336,11 @@ test('Activity keeps one hierarchy, exact retained evidence, and narrow-screen r
         expect(new URL(page.url()).searchParams.get(`anchor.workspaces/${first}/runs/${run}`)).toBe(
           selected,
         )
-        await table
-          .getByRole('rowgroup', { name: 'Call one Tool records', exact: true })
-          .evaluate((element) => {
-            const port = element.closest('[role=table]')!
-            port.scrollTop +=
-              element.getBoundingClientRect().top - port.getBoundingClientRect().top - 40
-          })
+        // The waterfall reads the whole Run in the background, so the Run's first emission
+        // is a mark on its row too, with no scrolling to load it.
         await table
           .getByRole('link', { name: 'emission #2', exact: true })
-          .waitFor({ timeout: 10_000 })
+          .waitFor({ timeout: 15_000 })
         expect(
           await table.getByRole('link', { name: 'execution accepted', exact: true }).count(),
         ).toBe(0)
@@ -334,7 +352,7 @@ test('Activity keeps one hierarchy, exact retained evidence, and narrow-screen r
         expect(await table.getByRole('link', { name: 'return value', exact: true }).count()).toBe(0)
         await table
           .locator(`[data-record-key="workspaces/${first}/runs/${run}"]`)
-          .locator('a[href]')
+          .locator('[data-record-link]')
           .click()
         // The Run returns the snapshot's own value, and its panel counts it as its own share.
         await shownPayload(page, 'historical-source-249').waitFor()
@@ -349,7 +367,9 @@ test('Activity keeps one hierarchy, exact retained evidence, and narrow-screen r
       await step('Open a stable Run link in its workspace', async () => {
         await page.goto(`/workspaces/${first}/runs/${run}`)
         // A Run panel leads with its timing; it keeps no source or snapshots.
-        const started = page.getByRole('dialog').getByText('Started', { exact: true })
+        const started = page
+          .getByRole('region', { name: 'Activity details', exact: true })
+          .getByText('Started', { exact: true })
         await started.waitFor()
         // A Run page sits in its workspace, like the workspace's other pages.
         expect(
@@ -403,9 +423,21 @@ test('Activity keeps one hierarchy, exact retained evidence, and narrow-screen r
           })
         const table = page.getByRole('table', { name: 'Activity records', exact: true })
         // The Run returns only the failure code, so its context is that code's JSON: on the
-        // Task and the Run, and on no row of its own.
+        // Task in the root list and its header, and the Run, and on no row of its own.
         const added = `${JSON.stringify('tool_disabled').length} B added`
-        expect(await table.getByLabel(added, { exact: true }).count()).toBe(2)
+        expect(
+          await page
+            .getByRole('table', { name: 'Tasks and runs', exact: true })
+            .getByLabel(added, { exact: true })
+            .count(),
+        ).toBe(1)
+        expect(
+          await page
+            .getByRole('region', { name: 'Task', exact: true })
+            .getByLabel(added, { exact: true })
+            .count(),
+        ).toBe(1)
+        expect(await table.getByLabel(added, { exact: true }).count()).toBe(1)
         expect(await table.getByLabel('No net context change', { exact: true }).count()).toBe(1)
         await toolLink.click()
         // The one scalar argument shows under its own field, with its exact JSON spelling.

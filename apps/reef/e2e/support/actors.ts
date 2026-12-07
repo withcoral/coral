@@ -92,6 +92,7 @@ async function oauthToken(
   resource: string,
   audience: 'reef' | undefined,
   target = authenticatedTarget(),
+  options?: { viaBrowserPage?: boolean },
 ) {
   const { issuerURL, oidcURL } = target.authentication
   const verifier = randomBytes(32).toString('base64url')
@@ -108,12 +109,31 @@ async function oauthToken(
     code_challenge: createHash('sha256').update(verifier).digest('base64url'),
     code_challenge_method: 'S256',
   }).toString()
-  // The context's real IdP session selects this actor again. This is a second,
-  // genuine OAuth client, configured as trusted only to omit Coral's consent
-  // ceremony. APIRequestContext follows the actual redirects without taking
-  // the recorded browser away from Reef. PKCE and one-use redemption still run.
-  const authorized = await page.request.get(authorization.toString())
-  const callback = new URL(authorized.url())
+  let callback: URL
+  let status = 200
+  if (options?.viaBrowserPage) {
+    // SAML HTTP-POST binding auto-submits an HTML <form> across origins, so a
+    // real browser tab executes the SAML leg without moving the recorded page.
+    const oauthPage = await page.context().newPage()
+    try {
+      await oauthPage.goto(authorization.toString(), SIGN_IN_REDIRECT)
+      await oauthPage.waitForURL(
+        (url) => url.origin === oidcURL && url.pathname === '/fixture/callback',
+        SIGN_IN_REDIRECT,
+      )
+      callback = new URL(oauthPage.url())
+    } finally {
+      await oauthPage.close()
+    }
+  } else {
+    // The context's real IdP session selects this actor again. This is a second,
+    // genuine OAuth client, configured as trusted only to omit Coral's consent
+    // ceremony. APIRequestContext follows the actual redirects without taking
+    // the recorded browser away from Reef. PKCE and one-use redemption still run.
+    const authorized = await page.request.get(authorization.toString())
+    status = authorized.status()
+    callback = new URL(authorized.url())
+  }
   const code = callback.searchParams.get('code')
   if (
     callback.origin !== oidcURL ||
@@ -125,7 +145,7 @@ async function oauthToken(
     // Name where the redirects ended, without the code or state they carry.
     const reason = callback.searchParams.get('error')
     throw new Error(
-      `Fixture OAuth callback failed or has invalid state: HTTP ${authorized.status()} at ` +
+      `Fixture OAuth callback failed or has invalid state: HTTP ${status} at ` +
         `${callback.origin}${callback.pathname}${reason ? `, error ${reason}` : ''}`,
     )
   }
@@ -146,6 +166,28 @@ async function oauthToken(
     throw new Error('Fixture OAuth exchange returned no bearer credential')
   }
   return body.access_token as string
+}
+
+function decodeUserId(accessToken: string): string {
+  const claims = JSON.parse(Buffer.from(accessToken.split('.')[1], 'base64url').toString())
+  if (typeof claims.sub !== 'string' || !claims.sub)
+    throw new Error('Coral issued no User identity')
+  return claims.sub
+}
+
+/**
+ * Mints a genuine Reef-audience bearer credential and decodes Coral's stable
+ * User identity (`sub`) via a temporary browser tab, for flows such as SAML
+ * HTTP-POST whose Identity Provider handoff requires HTML form execution.
+ */
+export async function browserOAuthIdentity(
+  page: Page,
+  target = authenticatedTarget(),
+): Promise<{ accessToken: string; userId: string }> {
+  const accessToken = await oauthToken(page, target.baseURL, 'reef', target, {
+    viaBrowserPage: true,
+  })
+  return { accessToken, userId: decodeUserId(accessToken) }
 }
 
 /** A genuine User OAuth grant for the exact Workspace MCP resource, not a Reef token. */
@@ -170,10 +212,7 @@ export async function loginActor(
       })
       const storageState = await page.context().storageState()
       const accessToken = await oauthToken(page, target.baseURL, 'reef', target)
-      const claims = JSON.parse(Buffer.from(accessToken.split('.')[1], 'base64url').toString())
-      if (typeof claims.sub !== 'string' || !claims.sub)
-        throw new Error('Coral issued no User identity')
-      actor = { ...user, userId: claims.sub, storageState, accessToken }
+      actor = { ...user, userId: decodeUserId(accessToken), storageState, accessToken }
     },
     { target, actor: user.label, label: 'Login', purpose: 'setup' },
   )

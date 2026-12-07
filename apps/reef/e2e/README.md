@@ -777,7 +777,7 @@ Maintained management recordings:
 
 Keep later journeys with the work that owns them:
 
-- **Organization administration:** Organization role/disablement screens and last-enabled-Owner protection.
+- **Organization administration:** Organization role changes, upstream suspension, and last-enabled-Owner protection.
 - **Scoped Accounts:** each scoped Account feature owns its journeys. The integrated
   cutover scenarios compose their existing assertions and own joint Update/offboarding
   races, rather than adding alternative product flows.

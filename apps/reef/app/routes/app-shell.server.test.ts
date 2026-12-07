@@ -2,6 +2,7 @@ import type { ShouldRevalidateFunctionArgs } from 'react-router'
 import { Code, ConnectError } from '@connectrpc/connect'
 import { expect, it, vi } from 'vitest'
 import { authRouteTestArgs } from '@/auth/server-context.test-helper'
+import { hostedRuntimeConfig } from '@/auth/test-config'
 import { Edition, EnterpriseFeatureState } from '@/generated/coral/management/v1/edition_pb'
 import { OrganizationRole } from '@/generated/coral/management/v1/organization_membership_pb'
 import { WorkspaceRole, WorkspaceState } from '@/generated/coral/management/v1/workspace_pb'
@@ -143,6 +144,21 @@ it.each([
   edition = answer
   const result = await loader(authRouteTestArgs(new Request('http://reef/activity'), {}, null))
   expect(result.data.edition).toEqual(expected)
+})
+
+// Catches: losing the configured console URL between bootstrap runtime context and the shell.
+it.each([
+  [
+    'when configured',
+    { ...hostedRuntimeConfig, consoleUrl: 'https://console.withcoral.com' },
+    'https://console.withcoral.com',
+  ],
+  ['when unset', hostedRuntimeConfig, null],
+] as const)('projects consoleUrl %s', async (_case, runtime, expected) => {
+  const result = await loader(
+    authRouteTestArgs(new Request('http://reef/activity'), {}, 'test-coral-token', runtime),
+  )
+  expect(result.data.consoleUrl).toBe(expected)
 })
 
 // A row opens its review through the query. The sidebar must not reload for it, but a refresh

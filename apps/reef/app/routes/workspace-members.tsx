@@ -30,7 +30,7 @@ export function shouldRevalidate() {
 export async function loader({ request, context, params }: Route.LoaderArgs) {
   assertPeopleManagement(context)
   try {
-    const { api, workspace: w } = await authorizedWorkspace(context, params.workspace)
+    const { api, workspace: w, inviteMode } = await authorizedWorkspace(context, params.workspace)
     const owner = w.effectiveRole === 'owner'
     const query = new URL(request.url).searchParams
     const [members, owners, own, people] = await Promise.all([
@@ -51,6 +51,7 @@ export async function loader({ request, context, params }: Route.LoaderArgs) {
     return data(
       {
         workspace: w,
+        inviteMode,
         memberships: members?.memberships.map(membershipView) ?? [],
         owners: owners.owners.map(ownerView),
         ownMembership: own ? membershipView(own) : null,

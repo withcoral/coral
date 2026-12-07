@@ -37,8 +37,9 @@
 //! exact rule, and hands search the Private Tool's id after the commit.
 //!
 //! [`AccessLifecycleModule`] removes Workspace Membership (including self-service
-//! leave), Organization Membership, or an exact Workspace-owned Agent. Callers
-//! submit one command with its change context and target, not a cleanup scope list.
+//! leave), Organization Membership, or an exact Workspace-owned Agent, and
+//! manually disables or re-enables Organization Memberships. Callers submit one
+//! command with its change context and target, not a cleanup scope list.
 //!
 //! Workspace authorizes and locks the mutation and prepares transaction-bound
 //! lost-access evidence. Provider retires credentials and pending workflows;
@@ -67,6 +68,7 @@
 //! commit is sufficient to block later dispatch at the Policy Enforcement Point;
 //! no post-commit cleanup is required.
 mod logins;
+mod people_directory;
 mod private_tools;
 mod providers;
 mod secret_stores;
@@ -77,6 +79,10 @@ mod upstream_lifecycle;
 mod workspaces;
 
 pub use logins::LoginWorkflow;
+pub use people_directory::{
+    DIRECTORY_REQUEST_TIMEOUT, DirectoryHook, DirectoryToken, OrganizationPeopleWorkflow,
+    PeopleError,
+};
 pub use private_tools::PrivateToolWorkflow;
 pub use providers::ProviderWorkflow;
 pub use secret_stores::{
@@ -156,6 +162,37 @@ impl AccessLifecycleModule {
             },
         )
         .await
+    }
+    /// Manually disables or re-enables the Organization Membership that the
+    /// caller read at `if_match`, retiring the User's active Refresh Grants and
+    /// cascading Web Sessions when disabling while preserving retained work and
+    /// `upstream_disabled`.
+    /// # Errors
+    /// Rejects absent authority, a Membership that changed since, and disabling
+    /// the last enabled Organization Owner, rolling back any failed step.
+    pub async fn set_organization_member_enabled(
+        &self,
+        context: &ChangeContext,
+        user: &UserId,
+        if_match: &IfMatch,
+        enabled: bool,
+    ) -> Result<
+        (
+            coral_workspace::OrganizationMembership,
+            coral_workspace::UserProfile,
+        ),
+        Error,
+    > {
+        let mut tx = self.database.begin().await?;
+        let updated = coral_workspace::OrganizationModule::set_enabled_in_transaction(
+            &mut tx, context, user, if_match, enabled,
+        )
+        .await?;
+        if !enabled {
+            coral_auth::user_tokens::retire_user_grants_in_transaction(&mut tx, user).await?;
+        }
+        tx.commit().await?;
+        Ok(updated)
     }
     /// Removes the current work and Registration of the Agent that the caller
     /// read at `if_match`, retaining attribution.

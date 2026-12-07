@@ -68,63 +68,68 @@ const LONGEST_CODE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 const TOO_LONG_CODE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 /// Each refusal sends its OAuth error and a text that is either fixed or in
-/// the form `<code> <time>`, and a code only in the form of one.
+/// the form `<code> <time>`, and [`RefusalCode::new`] enforces the code's form.
 #[test]
 fn a_refusal_names_its_answer() {
+    const LONGEST: RefusalCode = match RefusalCode::new(LONGEST_CODE) {
+        Ok(code) => code,
+        Err(_) => panic!("longest code is valid"),
+    };
     let now = UnixNanos::new(1_500_000_000);
     let form = "sign_in_refused 1970-01-01T00:00:01Z";
     let longest = format!("{LONGEST_CODE} 1970-01-01T00:00:01Z");
-    for (refusal, error, description, checked, code) in [
+    for (refusal, error, description, names_code, expected_code) in [
         (
-            Refusal::new("sign_in_refused", now),
+            Refusal::new(crate::refusal_code!("sign_in_refused"), now),
             RefusalError::AccessDenied,
             form,
-            Some(form),
-            Some("sign_in_refused"),
+            true,
+            "sign_in_refused",
         ),
         (
-            Refusal::new(LONGEST_CODE, now),
+            Refusal::new(LONGEST, now),
             RefusalError::AccessDenied,
             &*longest,
-            Some(&*longest),
-            Some(LONGEST_CODE),
+            true,
+            LONGEST_CODE,
         ),
         (
-            Refusal::denied("provider_denied"),
+            Refusal::denied(crate::refusal_code!("provider_denied")),
             RefusalError::AccessDenied,
             DENIED,
-            None,
-            Some("provider_denied"),
+            false,
+            "provider_denied",
         ),
         (
-            Refusal::failed("token_exchange"),
+            Refusal::failed(crate::refusal_code!("token_exchange")),
             RefusalError::ServerError,
             "authorization failed",
-            None,
-            Some("token_exchange"),
+            false,
+            "token_exchange",
         ),
         (
-            Refusal::invalid("callback_malformed", "callback request is malformed"),
+            Refusal::invalid(
+                crate::refusal_code!("callback_malformed"),
+                "callback request is malformed",
+            ),
             RefusalError::InvalidRequest,
             "callback request is malformed",
-            None,
-            Some("callback_malformed"),
+            false,
+            "callback_malformed",
         ),
     ] {
         assert_eq!(
             (
                 refusal.error(),
                 refusal.description(),
-                refusal.checked(),
-                refusal.code()
+                refusal.names_code(),
+                refusal.code().as_str()
             ),
-            (error, description, checked, code),
+            (error, description, names_code, expected_code),
             "{refusal:?}"
         );
     }
-    // A code of another form sends none of itself, to the client or the
-    // log.
-    for code in [
+    for invalid in [
         "",
         "Refused",
         "1refused",
@@ -132,12 +137,8 @@ fn a_refusal_names_its_answer() {
         "refused here",
         TOO_LONG_CODE,
     ] {
-        let refusal = Refusal::new(code, now);
-        assert_eq!(
-            (refusal.description(), refusal.checked(), refusal.code()),
-            (DENIED, None, None),
-            "{code}"
-        );
+        assert_eq!(RefusalCode::new(invalid), Err(InvalidCode), "{invalid}");
+        assert!(!RefusalCode::is_code(invalid), "{invalid}");
     }
     assert_eq!(
         [
@@ -415,10 +416,45 @@ impl Clock for At {
 /// refusal by the clock it is given.
 #[tokio::test]
 async fn the_test_mode_begins_names_and_checks() {
+    #[derive(serde::Deserialize)]
+    struct WithAdmission {
+        #[serde(default)]
+        admission: Admission,
+    }
     let now = UnixNanos::new(0);
     let clock = At(UnixNanos::new(1_000_000_000));
     let mode = super::testing::mode("sign_in_url = 'https://idp.example.test/start'");
     assert_eq!(mode.first_owner(), None);
+    assert_eq!(mode.admission(), Admission::Open);
+    for (raw, expected) in [
+        ("", Admission::Open),
+        ("admission = 'open'", Admission::Open),
+        ("admission = 'invited'", Admission::Invited),
+    ] {
+        let (decoded, _) = settings(raw);
+        assert_eq!(
+            decoded
+                .decode::<WithAdmission>()
+                .expect("admission")
+                .admission,
+            expected,
+            "{raw}"
+        );
+    }
+    for (bad, reason) in [
+        (
+            format!("admission = '{SECRET}'"),
+            "must be `open` or `invited`",
+        ),
+        ("admission = 9".to_owned(), "unsupported value"),
+    ] {
+        let (decoded, _) = settings(&bad);
+        let Err(error) = decoded.decode::<WithAdmission>() else {
+            panic!("{bad}: expected a refusal");
+        };
+        assert_eq!((error.field(), error.reason()), ("admission", reason));
+        assert!(!error.to_string().contains(SECRET));
+    }
     let sign_in = SignInValue::new("value-1".to_owned());
     let begin = mode.begin(&sign_in, now).await.expect("begin");
     assert_eq!(
@@ -449,12 +485,12 @@ async fn the_test_mode_begins_names_and_checks() {
         panic!("an answer with no sign-in names none");
     };
     assert_eq!(
-        refusal.checked(),
-        Some("test_not_requested 1970-01-01T00:00:00Z")
+        refusal.description(),
+        "test_not_requested 1970-01-01T00:00:00Z"
     );
     assert_eq!(
-        mode.no_sign_in_cookie(now).checked(),
-        Some("test_no_sign_in 1970-01-01T00:00:00Z")
+        mode.no_sign_in_cookie(now).description(),
+        "test_no_sign_in 1970-01-01T00:00:00Z"
     );
     let malformed = ModeRequest {
         query: "sign_in=a&sign_in=b",
@@ -463,20 +499,14 @@ async fn the_test_mode_begins_names_and_checks() {
     let Named::Refused(refusal) = mode.names(&malformed, now) else {
         panic!("two sign-ins are refused");
     };
-    assert_eq!(
-        refusal.checked(),
-        Some("test_malformed 1970-01-01T00:00:00Z")
-    );
+    assert_eq!(refusal.description(), "test_malformed 1970-01-01T00:00:00Z");
 
     let other = SignInValue::new("value-2".to_owned());
     let refusal = mode
         .check(&answer, &other, &clock)
         .await
         .expect_err("mismatch");
-    assert_eq!(
-        refusal.checked(),
-        Some("test_mismatch 1970-01-01T00:00:01Z")
-    );
+    assert_eq!(refusal.description(), "test_mismatch 1970-01-01T00:00:01Z");
     let refusing = super::testing::mode(
         "sign_in_url = 'https://idp.example.test/start'\nrefuse = true\nfirst_owner = '00u9'",
     );
@@ -484,7 +514,7 @@ async fn the_test_mode_begins_names_and_checks() {
         .check(&answer, &sign_in, &clock)
         .await
         .expect_err("refused");
-    assert_eq!(refusal.checked(), Some("test_refused 1970-01-01T00:00:01Z"));
+    assert_eq!(refusal.description(), "test_refused 1970-01-01T00:00:01Z");
     assert_eq!(
         refusing.first_owner(),
         Some(PersonIdentifier::NameId("00u9"))

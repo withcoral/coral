@@ -628,161 +628,233 @@ async fn the_configured_owner_limits_reach_the_shared_run_module() {
 }
 
 // Catches: exposing lifecycle routes when `[listeners.lifecycle]` is omitted,
-// or failing to start and wire the loopback lifecycle listener when configured.
-#[tokio::test]
+// admitting a loopback `[listeners.lifecycle]` without `token_env`, or failing
+// to start and wire the authenticated lifecycle listener when configured.
+#[test]
 #[expect(
     clippy::too_many_lines,
-    reason = "end-to-end composed server check for unconfigured and loopback lifecycle listeners"
+    reason = "end-to-end composed server check for unconfigured, tokenless-refused, and authenticated lifecycle listeners"
 )]
-async fn lifecycle_listener_is_unexposed_by_default_and_serves_when_configured() {
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+#[expect(
+    clippy::disallowed_methods,
+    reason = "re-executes this exact test in a child process so token_env can be supplied without mutating process environment"
+)]
+fn lifecycle_listener_is_unexposed_by_default_and_serves_when_configured() {
+    const CHILD_MARKER: &str = "CORAL_LIFECYCLE_RUNTIME_TEST_CHILD";
+    const TOKEN_ENV_NAME: &str = "CORAL_TEST_LIFECYCLE_TOKEN";
+    const TOKEN_VALUE: &str = "composed-lifecycle-bearer-token-0123456789";
+    const TEST_NAME: &str = "bootstrap::runtime::tests::lifecycle_listener_is_unexposed_by_default_and_serves_when_configured";
 
-    // 1. Default `[auth]` deployment: no lifecycle listener, and neither MCP nor
-    // Auth exposes `/lifecycle/*` routes.
-    let unconfigured = TempDir::new().unwrap();
-    write_authenticated_config(unconfigured.path());
-    let server = start(ServerBuilder::new().with_config_dir(unconfigured.path()))
-        .await
-        .unwrap();
-    assert_eq!(server.lifecycle_http_addr(), None);
-    let mcp_addr = server.mcp_http_addr();
-    let auth_addr = server.auth_http_addr().unwrap();
-    for (addr, host) in [(mcp_addr, Some("mcp.example.test")), (auth_addr, None)] {
-        let mut req = client
-            .post(format!("http://{addr}/lifecycle/v1/members/sync"))
-            .json(&serde_json::json!({
-                "idp_iss": "https://accounts.example.test",
-                "idp_sub": "user-1",
-                "upstream_disabled": true
-            }));
-        if let Some(host) = host {
-            req = req.header("Host", host);
-        }
-        let status = req.send().await.unwrap().status();
-        assert_eq!(status, 404, "unexpected lifecycle route on {addr}");
+    if std::env::var_os(CHILD_MARKER).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .args(["--exact", TEST_NAME, "--nocapture"])
+            .env(CHILD_MARKER, "1")
+            .env(TOKEN_ENV_NAME, TOKEN_VALUE)
+            .output()
+            .expect("spawn child test process");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success(),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            stdout.contains("1 passed"),
+            "child process did not run {TEST_NAME}:\n{stdout}"
+        );
+        return;
     }
-    server.shutdown().await.unwrap();
 
-    // 2. Configured loopback `[listeners.lifecycle]`: binds, reports health,
-    // designates an Owner, and suspends/reactivates them.
-    let configured = TempDir::new().unwrap();
-    write_authenticated_config(configured.path());
-    let existing = std::fs::read_to_string(configured.path().join("config.toml")).unwrap();
-    std::fs::write(
-        configured.path().join("config.toml"),
-        format!("{existing}\n[listeners.lifecycle]\nbind = '127.0.0.1:0'\n"),
-    )
-    .unwrap();
-    let server = start(ServerBuilder::new().with_config_dir(configured.path()))
-        .await
-        .unwrap();
-    let addr = server
-        .lifecycle_http_addr()
-        .expect("configured lifecycle listener");
-    let base = format!("http://{addr}");
-
-    assert_eq!(
-        client
-            .get(format!("{base}/healthz"))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        200
-    );
-    assert_eq!(
-        client
-            .get(format!("{base}/readyz"))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        200
-    );
-
-    let designated: serde_json::Value = client
-        .post(format!("{base}/lifecycle/v1/owners/designate"))
-        .json(&serde_json::json!({
-            "idp_iss": "https://accounts.example.test",
-            "idp_sub": "owner-1",
-            "email": "owner@example.test",
-            "name": "Owner One"
-        }))
-        .send()
-        .await
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
         .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(
-        designated
-            .get("outcome")
-            .and_then(serde_json::Value::as_str),
-        Some("created")
-    );
-    assert_eq!(
-        designated
-            .get("created")
-            .and_then(serde_json::Value::as_bool),
-        Some(true)
-    );
-    assert_eq!(
-        designated
-            .get("enabled")
-            .and_then(serde_json::Value::as_bool),
-        Some(true)
-    );
-    let user_id = designated
-        .get("user_id")
-        .and_then(serde_json::Value::as_str)
-        .unwrap()
-        .to_owned();
+        .block_on(async {
+            let client = reqwest::Client::builder().no_proxy().build().unwrap();
 
-    let suspended: serde_json::Value = client
-        .post(format!("{base}/lifecycle/v1/members/sync"))
-        .json(&serde_json::json!({
-            "idp_iss": "https://accounts.example.test",
-            "idp_sub": "owner-1",
-            "upstream_disabled": true
-        }))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(
-        suspended,
-        serde_json::json!({
-            "outcome": "updated",
-            "user_id": user_id,
-            "enabled": false
-        })
-    );
+            // 1. Default `[auth]` deployment: no lifecycle listener, and neither MCP nor
+            // Auth exposes `/lifecycle/*` routes.
+            let unconfigured = TempDir::new().unwrap();
+            write_authenticated_config(unconfigured.path());
+            let server = start(ServerBuilder::new().with_config_dir(unconfigured.path()))
+                .await
+                .unwrap();
+            assert_eq!(server.lifecycle_http_addr(), None);
+            let mcp_addr = server.mcp_http_addr();
+            let auth_addr = server.auth_http_addr().unwrap();
+            for (addr, host) in [(mcp_addr, Some("mcp.example.test")), (auth_addr, None)] {
+                let mut req = client
+                    .post(format!("http://{addr}/lifecycle/v1/members/sync"))
+                    .json(&serde_json::json!({
+                        "idp_iss": "https://accounts.example.test",
+                        "idp_sub": "user-1",
+                        "upstream_disabled": true
+                    }));
+                if let Some(host) = host {
+                    req = req.header("Host", host);
+                }
+                let status = req.send().await.unwrap().status();
+                assert_eq!(status, 404, "unexpected lifecycle route on {addr}");
+            }
+            server.shutdown().await.unwrap();
 
-    let reactivated: serde_json::Value = client
-        .post(format!("{base}/lifecycle/v1/members/sync"))
-        .json(&serde_json::json!({
-            "idp_iss": "https://accounts.example.test",
-            "idp_sub": "owner-1",
-            "upstream_disabled": false
-        }))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(
-        reactivated,
-        serde_json::json!({
-            "outcome": "updated",
-            "user_id": user_id,
-            "enabled": true
-        })
-    );
+            // 2. Loopback `[listeners.lifecycle]` without `token_env` is refused at prepare.
+            let tokenless = TempDir::new().unwrap();
+            write_authenticated_config(tokenless.path());
+            let existing = std::fs::read_to_string(tokenless.path().join("config.toml")).unwrap();
+            std::fs::write(
+                tokenless.path().join("config.toml"),
+                format!("{existing}\n[listeners.lifecycle]\nbind = '127.0.0.1:0'\n"),
+            )
+            .unwrap();
+            let Err(tokenless_err) = start(ServerBuilder::new().with_config_dir(tokenless.path()))
+                .await
+            else {
+                panic!("loopback lifecycle listener without token_env must be refused");
+            };
+            assert!(
+                tokenless_err
+                    .to_string()
+                    .contains("listeners.lifecycle.token_env"),
+                "unexpected error: {tokenless_err}"
+            );
 
-    server.shutdown().await.unwrap();
+            // 3. Configured loopback `[listeners.lifecycle]` with `token_env`: binds, reports
+            // unauthenticated health, rejects unauthenticated writes, and designates/syncs with bearer auth.
+            let configured = TempDir::new().unwrap();
+            write_authenticated_config(configured.path());
+            let existing = std::fs::read_to_string(configured.path().join("config.toml")).unwrap();
+            std::fs::write(
+                configured.path().join("config.toml"),
+                format!(
+                    "{existing}\n[listeners.lifecycle]\nbind = '127.0.0.1:0'\ntoken_env = '{TOKEN_ENV_NAME}'\n"
+                ),
+            )
+            .unwrap();
+            let server = start(ServerBuilder::new().with_config_dir(configured.path()))
+                .await
+                .unwrap();
+            let addr = server
+                .lifecycle_http_addr()
+                .expect("configured lifecycle listener");
+            let base = format!("http://{addr}");
+
+            assert_eq!(
+                client
+                    .get(format!("{base}/healthz"))
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                200
+            );
+            assert_eq!(
+                client
+                    .get(format!("{base}/readyz"))
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                200
+            );
+            assert_eq!(
+                client
+                    .post(format!("{base}/lifecycle/v1/owners/designate"))
+                    .json(&serde_json::json!({ "email": "owner@example.test" }))
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                401
+            );
+
+            let designated: serde_json::Value = client
+                .post(format!("{base}/lifecycle/v1/owners/designate"))
+                .bearer_auth(TOKEN_VALUE)
+                .json(&serde_json::json!({
+                    "idp_iss": "https://accounts.example.test",
+                    "idp_sub": "owner-1",
+                    "email": "owner@example.test",
+                    "name": "Owner One"
+                }))
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(
+                designated
+                    .get("outcome")
+                    .and_then(serde_json::Value::as_str),
+                Some("created")
+            );
+            assert_eq!(
+                designated
+                    .get("created")
+                    .and_then(serde_json::Value::as_bool),
+                Some(true)
+            );
+            assert_eq!(
+                designated
+                    .get("enabled")
+                    .and_then(serde_json::Value::as_bool),
+                Some(true)
+            );
+            let user_id = designated
+                .get("user_id")
+                .and_then(serde_json::Value::as_str)
+                .unwrap()
+                .to_owned();
+
+            let suspended: serde_json::Value = client
+                .post(format!("{base}/lifecycle/v1/members/sync"))
+                .bearer_auth(TOKEN_VALUE)
+                .json(&serde_json::json!({
+                    "idp_iss": "https://accounts.example.test",
+                    "idp_sub": "owner-1",
+                    "upstream_disabled": true
+                }))
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(
+                suspended,
+                serde_json::json!({
+                    "outcome": "updated",
+                    "user_id": user_id,
+                    "enabled": false
+                })
+            );
+
+            let reactivated: serde_json::Value = client
+                .post(format!("{base}/lifecycle/v1/members/sync"))
+                .bearer_auth(TOKEN_VALUE)
+                .json(&serde_json::json!({
+                    "idp_iss": "https://accounts.example.test",
+                    "idp_sub": "owner-1",
+                    "upstream_disabled": false
+                }))
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(
+                reactivated,
+                serde_json::json!({
+                    "outcome": "updated",
+                    "user_id": user_id,
+                    "enabled": true
+                })
+            );
+
+            server.shutdown().await.unwrap();
+        });
 }
 
 // Catches: bearer verification accepting missing/wrong tokens, rejecting a
@@ -795,10 +867,17 @@ async fn lifecycle_listener_is_unexposed_by_default_and_serves_when_configured()
 )]
 async fn lifecycle_http_bearer_authentication_rotation_and_status_mapping() {
     use crate::bootstrap::health::EngineReadiness;
-    use crate::bootstrap::lifecycle::{LifecycleCredentials, LifecycleListener};
+    use crate::bootstrap::lifecycle::{
+        LifecycleCredentials, LifecycleListener, LifecycleTokenError,
+    };
     use std::net::{Ipv4Addr, SocketAddr};
     use std::sync::Arc;
     use zeroize::Zeroizing;
+
+    assert_eq!(
+        LifecycleCredentials::from_tokens(std::iter::empty()).unwrap_err(),
+        (0, LifecycleTokenError::Missing)
+    );
 
     let db = coral_test_support::TestDatabase::new(coral_db::migration_plan())
         .await
@@ -823,7 +902,7 @@ async fn lifecycle_http_bearer_authentication_rotation_and_status_mapping() {
     let base = format!("http://{}", listener.local_addr());
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
 
-    // Unauthenticated, wrong-scheme, and wrong-token calls return 401 with WWW-Authenticate.
+    // Unauthenticated, wrong-scheme, wrong-token, and duplicated Authorization headers return 401 with WWW-Authenticate.
     for header_val in [
         None,
         Some("Basic dXNlcjpwYXNz"),
@@ -848,6 +927,147 @@ async fn lifecycle_http_bearer_authentication_rotation_and_status_mapping() {
             Some("Bearer")
         );
     }
+    let duplicate_auth = client
+        .post(format!("{base}/lifecycle/v1/owners/designate"))
+        .header("Authorization", format!("Bearer {token_primary}"))
+        .header("Authorization", format!("Bearer {token_rotated}"))
+        .header("Content-Type", "application/json")
+        .body(r#"{"email":"unmodified@example.test"}"#)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(duplicate_auth.status(), 401);
+
+    // Requests carrying browser `Origin` or `Sec-Fetch-Site` headers are rejected with 403.
+    for (route, body) in [
+        ("owners/designate", r#"{"email":"unmodified@example.test"}"#),
+        (
+            "members/sync",
+            r#"{"email":"unmodified@example.test","upstream_disabled":true,"removed":true}"#,
+        ),
+    ] {
+        for (header_name, header_val, content_type, with_token) in [
+            (
+                "Origin",
+                "https://app.example.test",
+                "text/plain;charset=UTF-8",
+                false,
+            ),
+            (
+                "Origin",
+                "https://app.example.test",
+                "application/json",
+                true,
+            ),
+            ("Origin", "null", "application/json", true),
+            ("Sec-Fetch-Site", "cross-site", "text/plain", true),
+        ] {
+            let mut req = client
+                .post(format!("{base}/lifecycle/v1/{route}"))
+                .header(header_name, header_val)
+                .header("Content-Type", content_type)
+                .body(body);
+            if with_token {
+                req = req.bearer_auth(token_primary);
+            }
+            let resp = req.send().await.unwrap();
+            assert_eq!(
+                resp.status(),
+                403,
+                "{route} {header_name}={header_val} ct={content_type} auth={with_token}"
+            );
+        }
+    }
+
+    // Non-JSON or duplicated `Content-Type` headers are rejected with 415 without mutating state.
+    for (route, body) in [
+        ("owners/designate", r#"{"email":"unmodified@example.test"}"#),
+        (
+            "members/sync",
+            r#"{"email":"unmodified@example.test","upstream_disabled":true}"#,
+        ),
+    ] {
+        for content_type in [
+            None,
+            Some("text/plain"),
+            Some("text/plain; charset=utf-8"),
+            Some("application/x-www-form-urlencoded"),
+            Some("multipart/form-data; boundary=x"),
+        ] {
+            let mut req = client
+                .post(format!("{base}/lifecycle/v1/{route}"))
+                .bearer_auth(token_primary)
+                .body(body);
+            if let Some(ct) = content_type {
+                req = req.header("Content-Type", ct);
+            }
+            let resp = req.send().await.unwrap();
+            assert_eq!(resp.status(), 415, "{route} content-type={content_type:?}");
+        }
+        let dup_ct = client
+            .post(format!("{base}/lifecycle/v1/{route}"))
+            .bearer_auth(token_primary)
+            .header("Content-Type", "application/json")
+            .header("Content-Type", "application/json")
+            .body(body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(dup_ct.status(), 415, "{route} duplicate content-type");
+    }
+
+    // Bodies exceeding 16 KiB are rejected with 413 JSON errors without mutating state.
+    let oversized_name = "x".repeat(17 * 1024);
+    for (route, oversized_body) in [
+        (
+            "owners/designate",
+            serde_json::json!({
+                "email": "unmodified@example.test",
+                "name": oversized_name
+            }),
+        ),
+        (
+            "members/sync",
+            serde_json::json!({
+                "idp_iss": "https://idp.example.test",
+                "idp_sub": oversized_name,
+                "email": "unmodified@example.test",
+                "upstream_disabled": true
+            }),
+        ),
+    ] {
+        let oversized_resp = client
+            .post(format!("{base}/lifecycle/v1/{route}"))
+            .bearer_auth(token_primary)
+            .json(&oversized_body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(oversized_resp.status(), 413, "{route} oversized body");
+        let error_json: serde_json::Value = oversized_resp.json().await.unwrap();
+        assert_eq!(
+            error_json.get("error").and_then(serde_json::Value::as_str),
+            Some("payload_too_large"),
+            "{route} oversized error payload"
+        );
+    }
+
+    // None of the rejected requests above provisioned `unmodified@example.test`, and
+    // `application/json; charset=utf-8` is accepted.
+    let untouched: serde_json::Value = client
+        .post(format!("{base}/lifecycle/v1/members/sync"))
+        .bearer_auth(token_primary)
+        .header("Content-Type", "application/json; charset=utf-8")
+        .body(r#"{"email":"unmodified@example.test","upstream_disabled":true,"removed":true}"#)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(untouched, serde_json::json!({ "outcome": "not_found" }));
 
     // Both primary and rotated tokens are admitted.
     let created: serde_json::Value = client

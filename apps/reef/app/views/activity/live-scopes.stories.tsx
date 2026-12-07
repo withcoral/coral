@@ -11,6 +11,7 @@ import { useEffect } from 'react'
 import { expect, waitFor, within } from 'storybook/test'
 import { PageLayout } from '@/wax/components/page-layout'
 import { trail } from '@/views/management/layout'
+import { resizeViewport } from '@/wax/storybook/browser'
 import { Activity } from './activity'
 import { MIN_LIVE_RECORD_STAY_MS, TAKS_MAX_AGE } from './navigation'
 import { ActionReviewSession } from '../actions/review'
@@ -514,47 +515,66 @@ function outstay() {
 }
 
 async function surface({ canvasElement, userEvent }: Play) {
-  const canvas = within(canvasElement)
+  const canvas = within(canvasElement.ownerDocument.body)
   const screen = within(canvasElement.ownerDocument.body)
-  const table = await canvas.findByRole('table', { name: 'Activity records', hidden: true })
-  const rail = () => screen.getByRole('dialog', { name: /^(Activity details|Review action)$/ })
+  // The waterfall is in the drawer, which opens once a record is named.
+  const table = () => canvas.getByRole('table', { name: 'Activity records', hidden: true })
+  const rail = () => screen.getByRole('region', { name: /^(Activity details|Review action)$/ })
   const address = () => new URLSearchParams(canvas.getByLabelText('Address').textContent ?? '')
   return {
     canvas,
     rail,
     address,
-    /** The toggle above the list. A docked rail sits in the page too, so leave out its own. */
+    /** The toggle above the list. The details have their own in the drawer, so leave it out. */
     latest: () =>
       canvas
         .getAllByRole('button', { name: 'Live' })
         .find((button) => !button.closest('[role="dialog"]'))!,
     railToggle: (name: string) => within(rail()).getByRole('button', { name }),
+    /** The live toggle in the drawer's heading, of the Task the waterfall shows. The details
+     * have one of the same name, so leave it out. */
+    taskToggle: () =>
+      within(screen.getByRole('dialog', { name: 'Task activity' }))
+        .getAllByRole('button', { name: 'Follow this task' })
+        .find((button) => !button.closest('[aria-label="Activity details"]'))!,
+    /**
+     * Waits until the header above the waterfall states the Task `heading`, which the address
+     * selects. A Task opens no details, and the table holds no row of it to select.
+     */
+    selectsTask: (heading: string) =>
+      waitFor(() => {
+        const header = screen.getByRole('dialog', { name: 'Task activity' })
+        expect(within(header).getByRole('heading', { name: heading, level: 2 })).toBeVisible()
+        expect(address().get('record')).toMatch(/\/tasks\/[^/]+$/)
+        expect(screen.queryByRole('region', { name: /^Activity details$/ })).toBeNull()
+        expect(table().querySelectorAll('[role="row"][aria-selected="true"]')).toHaveLength(0)
+      }, stays),
     press: (name: string) => userEvent.click(canvas.getByRole('button', { name })),
     idle: async () => {
       await waitFor(() => expect(canvas.getByLabelText('Navigation')).toHaveTextContent('idle'))
       await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
     },
     /**
-     * Waits until the rail heads with `heading` and the table selects `row`, and only it,
+     * Waits until the details head with `heading` and the table selects `row`, and only it,
      * which live mode does once the record before showed long enough.
      */
     selects: (heading: string, row: string) =>
       waitFor(() => {
         expect(within(rail()).getByRole('heading', { name: heading, level: 2 })).toBeVisible()
-        const selected = [...table.querySelectorAll('[role="row"][aria-selected="true"]')]
+        const selected = [...table().querySelectorAll('[role="row"][aria-selected="true"]')]
         expect(selected.map((item) => item.querySelector('a[href]')?.textContent)).toEqual([row])
       }, stays),
-    /** The rail reviews the approval of the call `call`, and the table selects it. */
+    /** The details review the approval of the call `call`, and the table selects it. */
     reviews: (call: string) =>
       waitFor(() => {
         expect(within(rail()).getByRole('region', { name: `Review ${call}` })).toBeVisible()
-        const selected = [...table.querySelectorAll('[role="row"][aria-selected="true"]')]
+        const selected = [...table().querySelectorAll('[role="row"][aria-selected="true"]')]
         expect(selected.map((item) => item.querySelector('a[href]')?.textContent)).toEqual([call])
       }, stays),
-    /** The rail is closed and nothing is selected. */
+    /** The details are closed and nothing is selected. */
     closed: () =>
       waitFor(() => {
-        expect(screen.queryByRole('dialog', { name: /^Activity details$/ })).toBeNull()
+        expect(screen.queryByRole('region', { name: /^Activity details$/ })).toBeNull()
         expect(address().has('record')).toBe(false)
       }),
   }
@@ -565,10 +585,11 @@ export const OpensActivityThenStaysOnIt: Story = {
   beforeEach: () => world.reset([]),
   play: async (context) => {
     const { userEvent } = context
-    const { latest, address, press, selects, closed, idle, canvas } = await surface(context)
+    const { latest, address, press, selects, selectsTask, closed, idle, canvas } =
+      await surface(context)
     const before = address().toString()
 
-    // With no record yet, live mode waits, and the rail stays closed.
+    // With no record yet, live mode waits, and nothing opens.
     await userEvent.click(latest())
     await waitFor(() => expect(latest()).toHaveAttribute('aria-pressed', 'true'))
     // Pressed, it keeps its label; its description says pressing it again stops.
@@ -580,9 +601,9 @@ export const OpensActivityThenStaysOnIt: Story = {
     await idle()
     await closed()
 
-    // A new Task without a Run opens in the rail. Focus stays on the control you used.
+    // A new Task without a Run opens in the drawer. Focus stays on the control you used.
     await press('Add task')
-    await selects('Task t1', 'Task t1')
+    await selectsTask('Task t1')
     await expect(canvas.getByRole('button', { name: 'Add task' })).toHaveFocus()
     latest().focus()
     outstay()
@@ -648,13 +669,17 @@ export const KeepsWhatYouExpanded: Story = {
     await expect(address().get('record')).toBe(runRow('s2', '').name)
     await expect(address().getAll('expand')).toEqual([task, runRow('s2', '').name])
 
-    // A Run you pick opens. As before, picking a record turns live mode off, and keeps
-    // what live mode expanded open. Later activity never takes the selection back.
-    await userEvent.click(canvas.getByRole('link', { name: 'run r1' }))
-    await selects('Run r1', 'run r1')
+    // The list opens another top-level record's waterfall. As before, your own pick turns
+    // live mode off, and the waterfall shows that record alone. Beside the drawer the
+    // list has the most room on a very wide screen.
+    await resizeViewport(2000, 900)
+    await userEvent.click(await canvas.findByRole('link', { name: 'Task kept' }))
     await waitFor(() => expect(address().has('live')).toBe(false))
     await expect(address().has('liveExpanded')).toBe(false)
-    await expect(address().getAll('expand')).toContain(runRow('s2', '').name)
+    await expect(address().getAll('expand')).toEqual([task])
+    // A Run you pick there opens. Later activity never takes the selection back.
+    await userEvent.click(await canvas.findByRole('link', { name: 'run r1' }))
+    await selects('Run r1', 'run r1')
     await press('Add standalone run')
     await idle()
     await selects('Run r1', 'run r1')
@@ -721,7 +746,7 @@ export const MovesToNewerWorkOnceItsRunEnds: Story = {
   },
   play: async (context) => {
     const { userEvent } = context
-    const { latest, rail, address, press, selects, closed, idle } = await surface(context)
+    const { latest, address, press, selects, closed, idle } = await surface(context)
 
     await userEvent.click(latest())
     await selects('call.old-op-1', 'call.old-op-1')
@@ -752,8 +777,8 @@ export const MovesToNewerWorkOnceItsRunEnds: Story = {
     await selects('Run s3', 'run s3')
     await expect(address().get('record')).toBe(runRow('s3', '').name)
 
-    // Closing the rail turns live mode off. Later activity never opens it again.
-    await userEvent.click(within(rail()).getByRole('button', { name: 'Close details' }))
+    // Closing the details turns live mode off. Later activity never opens them again.
+    await userEvent.click(within(document.body).getByRole('button', { name: 'Close details' }))
     await closed()
     await expect(address().has('live')).toBe(false)
     await press('End oldest running run')
@@ -895,7 +920,7 @@ export const PassesTasksOlderThanAnHour: Story = {
   },
   play: async (context) => {
     const { userEvent } = context
-    const { latest, address, press, selects, closed, idle } = await surface(context)
+    const { latest, address, press, selectsTask, closed, idle } = await surface(context)
 
     // The Task started over an hour ago: live mode opens neither it nor its Run.
     await userEvent.click(latest())
@@ -906,7 +931,7 @@ export const PassesTasksOlderThanAnHour: Story = {
 
     // A Task that starts now opens.
     await press('Add task')
-    await selects('Task t1', 'Task t1')
+    await selectsTask('Task t1')
   },
 }
 
@@ -953,14 +978,16 @@ export const FollowsTheTaskYouOpen: Story = {
   },
   play: async (context) => {
     const { userEvent } = context
-    const { railToggle, address, press, selects, latest, idle } = await surface(context)
-    await selects('Task work', 'Task work')
+    const { railToggle, taskToggle, address, press, selects, selectsTask, latest, idle } =
+      await surface(context)
+    await selectsTask('Task work')
 
-    // From the Task, live mode starts on its first Run that has not ended.
-    await userEvent.click(railToggle('Follow this task'))
+    // From the Task's header, live mode starts on its first Run that has not ended.
+    await userEvent.click(taskToggle())
     await selects('call.w2-op-1', 'call.w2-op-1')
     await expect(address().get('live')).toBe('task')
     await expect(railToggle('Follow this task')).toHaveAttribute('aria-pressed', 'true')
+    await expect(taskToggle()).toHaveAttribute('aria-pressed', 'true')
     await expect(latest()).toHaveAttribute('aria-pressed', 'false')
 
     // When that Run ends, it selects the Run itself. It never moves on to the
@@ -1005,9 +1032,9 @@ export const OneScopeAtATime: Story = {
     await expect(railToggle('Follow latest activity')).toHaveAttribute('aria-pressed', 'true')
     await expect(within(rail()).queryByRole('button', { name: 'Follow latest record' })).toBeNull()
 
-    // Closing the rail turns live mode off. New activity then opens nothing, and the
-    // rail does not open again.
-    await userEvent.click(within(rail()).getByRole('button', { name: 'Close details' }))
+    // Closing the details turns live mode off. New activity then opens nothing, and the
+    // details do not open again.
+    await userEvent.click(within(document.body).getByRole('button', { name: 'Close details' }))
     await closed()
     await expect(address().has('live')).toBe(false)
     await waitFor(() => expect(latest()).toHaveAttribute('aria-pressed', 'false'))
@@ -1035,17 +1062,16 @@ export const StopsAtTheExpansionLimit: Story = {
     // sends no mouseenter. Move it off first, then back.
     await userEvent.unhover(latest())
     await userEvent.hover(latest())
-    // The tooltip itself, not the toggle's hidden description. It fades in, so
-    // wait until it is visible, not only until it exists.
+    // The tooltip itself, not the toggle's hidden description. It fades in.
     await waitFor(() =>
       expect(
-        screen.getByText('Collapse a record before you follow the latest activity.', {
+        screen.getByText('Too many records are open. Open a task or run from the list first.', {
           selector: ':not([id])',
         }),
       ).toBeVisible(),
     )
     await expect(latest()).toHaveAccessibleDescription(
-      'Collapse a record before you follow the latest activity.',
+      'Too many records are open. Open a task or run from the list first.',
     )
     // Pressed, the toggle still turns live mode off.
     await expect(latest()).toHaveAttribute('aria-pressed', 'true')
@@ -1196,7 +1222,7 @@ export const PassesARunThatAKeptWindowSaysRuns: Story = {
   },
   play: async (context) => {
     const { userEvent } = context
-    const { latest, address, press, selects, idle } = await surface(context)
+    const { latest, address, press, selects, selectsTask, idle } = await surface(context)
     const a = runRow('a', keptTask).name
     await userEvent.click(latest())
     await selects('Run a', 'run a')
@@ -1205,9 +1231,9 @@ export const PassesARunThatAKeptWindowSaysRuns: Story = {
     // so live mode shows the newest record and stays there.
     outstay()
     await press('End oldest task')
-    await selects('Task newer', 'Task newer')
+    await selectsTask('Task newer')
     await idle()
-    await selects('Task newer', 'Task newer')
+    await selectsTask('Task newer')
     await expect(address().get('record')).toBe(nextTask)
 
     // A new Run of the newer Task opens, with no further click.
@@ -1277,7 +1303,7 @@ async function inspect(
   label = 'Provider response',
 ) {
   const page = within(canvasElement.ownerDocument.body)
-  const rail = page.getByRole('dialog', { name: 'Activity details' })
+  const rail = page.getByRole('region', { name: 'Activity details' })
   const expand = within(rail).getByRole('button', { name: `Expand ${label}` })
   await userEvent.click(expand)
   const viewer = await page.findByRole('dialog', { name: label })
@@ -1364,11 +1390,11 @@ const staysOffWhenLiveEnds = (label: string, find: string | null): Story => ({
   beforeEach: () => world.reset([]),
   play: async (context) => {
     const { userEvent } = context
-    const { latest, address, press, selects, idle } = await surface(context)
+    const { latest, address, press, selects, selectsTask, idle } = await surface(context)
     const page = within(context.canvasElement.ownerDocument.body)
     await userEvent.click(latest())
     await press('Add task')
-    await selects('Task t1', 'Task t1')
+    await selectsTask('Task t1')
     outstay()
     await press('Add run to newest task')
     await selects('Run r2', 'run r2')
@@ -1411,11 +1437,11 @@ const resumesWhenTheViewerGoesAway = (
   beforeEach: () => world.reset([]),
   play: async (context) => {
     const { userEvent } = context
-    const { latest, address, press, selects, idle } = await surface(context)
+    const { latest, address, press, selects, selectsTask, idle } = await surface(context)
     const page = within(context.canvasElement.ownerDocument.body)
     await userEvent.click(latest())
     await press('Add task')
-    await selects('Task t1', 'Task t1')
+    await selectsTask('Task t1')
     outstay()
     await press('Add run to newest task')
     await selects('Run r2', 'run r2')
@@ -1441,7 +1467,7 @@ export const ResumesWhenTheOpenViewerGoesAway = resumesWhenTheViewerGoesAway(
   'a',
   (address) => address.set('record', runRow('r2', '').name),
 )
-// The source stays for its Run, so the rail closes: its viewer unmounts with the rail.
+// The source stays for its Run, so the details close: its viewer unmounts with them.
 export const ResumesWhenTheOpenSourceGoesAway = resumesWhenTheViewerGoesAway(
   'Accepted source',
   null,

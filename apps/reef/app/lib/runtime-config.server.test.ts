@@ -87,4 +87,70 @@ describe('Coral web startup configuration', () => {
 
     expect(() => readCoralWebRuntimeConfig()).not.toThrow()
   })
+
+  // Catches: an unset console URL rendering a broken link, or trailing slashes producing
+  // `//organizations` when the sidebar appends `/organizations`.
+  it.each([
+    [undefined, null],
+    ['', null],
+    ['   ', null],
+    ['https://console.withcoral.com', 'https://console.withcoral.com'],
+    ['  https://console.withcoral.com///  ', 'https://console.withcoral.com'],
+    ['https://console.withcoral.com/cloud///', 'https://console.withcoral.com/cloud'],
+    ['http://localhost:3000/', 'http://localhost:3000'],
+    ['http://127.0.0.1:3000', 'http://127.0.0.1:3000'],
+    ['http://[::1]:3000/', 'http://[::1]:3000'],
+  ])('reads CORAL_WEB_CONSOLE_URL=%j as %j', (value, consoleUrl) => {
+    stubHostedEnv({ CORAL_WEB_CONSOLE_URL: value })
+
+    expect(readCoralWebRuntimeConfig().consoleUrl).toBe(consoleUrl)
+  })
+
+  // Catches: non-HTTPS, credential-bearing, or query/fragment URLs reaching the account
+  // menu anchor or breaking `${consoleUrl}/organizations` composition.
+  it.each([
+    ['not-a-url', 'CORAL_WEB_CONSOLE_URL must be an absolute HTTP(S) URL'],
+    ['/organizations', 'CORAL_WEB_CONSOLE_URL must be an absolute HTTP(S) URL'],
+    ['javascript:alert(1)', 'CORAL_WEB_CONSOLE_URL must be an absolute HTTP(S) URL'],
+    [
+      'http://console.withcoral.com',
+      'CORAL_WEB_CONSOLE_URL must use HTTPS or explicit-loopback HTTP',
+    ],
+    [
+      'http://console.localhost:3000',
+      'CORAL_WEB_CONSOLE_URL must use HTTPS or explicit-loopback HTTP',
+    ],
+    [
+      'https://user:secret@console.withcoral.com',
+      'CORAL_WEB_CONSOLE_URL must not include credentials, a query string, or a fragment',
+    ],
+    [
+      'https://user@console.withcoral.com',
+      'CORAL_WEB_CONSOLE_URL must not include credentials, a query string, or a fragment',
+    ],
+    [
+      'https://:secret@console.withcoral.com',
+      'CORAL_WEB_CONSOLE_URL must not include credentials, a query string, or a fragment',
+    ],
+    [
+      'https://console.withcoral.com?org=acme',
+      'CORAL_WEB_CONSOLE_URL must not include credentials, a query string, or a fragment',
+    ],
+    [
+      'https://console.withcoral.com?',
+      'CORAL_WEB_CONSOLE_URL must not include credentials, a query string, or a fragment',
+    ],
+    [
+      'https://console.withcoral.com#section',
+      'CORAL_WEB_CONSOLE_URL must not include credentials, a query string, or a fragment',
+    ],
+    [
+      'https://console.withcoral.com#',
+      'CORAL_WEB_CONSOLE_URL must not include credentials, a query string, or a fragment',
+    ],
+  ])('rejects invalid CORAL_WEB_CONSOLE_URL=%j', (value, message) => {
+    stubHostedEnv({ CORAL_WEB_CONSOLE_URL: value })
+
+    expect(() => readCoralWebRuntimeConfig()).toThrow(message)
+  })
 })

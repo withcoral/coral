@@ -15,6 +15,8 @@ import {
 import {
   CredentialMethod,
   CredentialRoute_Kind,
+  ProviderPublicationOutcome,
+  ProviderSetupState,
   SetupAuthorizationState,
 } from '@/generated/coral/management/v1/provider_pb'
 import {
@@ -30,6 +32,7 @@ import {
 const mocks = vi.hoisted(() => ({
   workspace: vi.fn(),
   getProvider: vi.fn(),
+  publishProvider: vi.fn(),
   getAgent: vi.fn(),
   getProviderAccount: vi.fn(),
   listUserAccounts: vi.fn(),
@@ -39,12 +42,18 @@ const mocks = vi.hoisted(() => ({
   cancelProviderAccountAuthorization: vi.fn(),
   resolveAccountConnectionRequest: vi.fn(),
   completeProviderSetupAuthorization: vi.fn(),
+  getProviderSetup: vi.fn(),
   countRequiredActions: vi.fn(),
   listProviders: vi.fn(),
   listWorkspaceSecretStores: vi.fn(),
 }))
 const handlers = {
-  providers: { getProvider: mocks.getProvider, listProviders: mocks.listProviders },
+  providers: {
+    getProvider: mocks.getProvider,
+    listProviders: mocks.listProviders,
+    publishProvider: mocks.publishProvider,
+  },
+  setups: { getProviderSetup: mocks.getProviderSetup },
   agents: { getAgent: mocks.getAgent },
   accounts: {
     getProviderAccount: mocks.getProviderAccount,
@@ -598,6 +607,161 @@ it.each([
     expect(callback.headers.get('Location')).toBe(`${base}/account-authorizations/${authorization}`)
   },
 )
+
+it('redirects a completed setup OAuth publication straight to the added provider', async () => {
+  const setupId = '55555555-5555-4555-8555-555555555555'
+  const setupResource = `workspaces/${workspace}/providerSetups/${setupId}`
+  const published = `workspaces/${workspace}/providers/99999999-9999-4999-8999-999999999999`
+  const cookie = await commitCallbackReturn(
+    { setup: setupResource, returnTo: `${base}/providers/new?setup=${setupId}&toolsAccepted=1` },
+    context,
+  )
+  mocks.completeProviderSetupAuthorization.mockResolvedValue({
+    workflow: { case: 'providerSetup', value: setupResource },
+  })
+  mocks.getProviderSetup.mockResolvedValue({
+    name: setupResource,
+    state: ProviderSetupState.CONSUMED,
+    publicationResult: {
+      outcome: ProviderPublicationOutcome.SUCCEEDED,
+      provider: published,
+    },
+  })
+  const callback = await oauthCallback(
+    authRouteTestArgs(
+      new Request('http://localhost/provider-setup/oauth/callback?state=opaque&code=dummy-code', {
+        headers: { cookie: cookie.split(';')[0] },
+      }),
+      {},
+      null,
+    ),
+  )
+  expect(callback.headers.get('Location')).toBe(
+    `${base}/providers/99999999-9999-4999-8999-999999999999`,
+  )
+})
+
+it('returns discovery or failed setup OAuth callbacks to the stepper', async () => {
+  const setupId = '55555555-5555-4555-8555-555555555555'
+  const setupResource = `workspaces/${workspace}/providerSetups/${setupId}`
+  const returnTo = `${base}/providers/new?setup=${setupId}&toolsAccepted=1&account=fixed`
+  const cookie = await commitCallbackReturn({ setup: setupResource, returnTo }, context)
+  mocks.completeProviderSetupAuthorization.mockResolvedValue({
+    workflow: { case: 'providerSetup', value: setupResource },
+  })
+  mocks.getProviderSetup.mockResolvedValue({
+    name: setupResource,
+    state: ProviderSetupState.READY,
+  })
+  const callback = await oauthCallback(
+    authRouteTestArgs(
+      new Request('http://localhost/provider-setup/oauth/callback?state=opaque&code=dummy-code', {
+        headers: { cookie: cookie.split(';')[0] },
+      }),
+      {},
+      null,
+    ),
+  )
+  expect(callback.headers.get('Location')).toBe(returnTo)
+  expect(mocks.publishProvider).not.toHaveBeenCalled()
+})
+
+it('publishes via signed callback cookie when an older Coral leaves a connect sign-in ready', async () => {
+  const setupId = '55555555-5555-4555-8555-555555555555'
+  const setupResource = `workspaces/${workspace}/providerSetups/${setupId}`
+  const requestId = '66666666-6666-4666-8666-666666666666'
+  const grant = '77777777-7777-4777-8777-777777777777'
+  const published = `workspaces/${workspace}/providers/99999999-9999-4999-8999-999999999999`
+  const cookie = await commitCallbackReturn(
+    {
+      setup: setupResource,
+      returnTo: `${base}/providers/new?setup=${setupId}&toolsAccepted=1&account=fixed`,
+      publish: { requestId, namespace: 'records', account: 'fixed' },
+    },
+    context,
+  )
+  mocks.completeProviderSetupAuthorization.mockResolvedValue({
+    workflow: { case: 'providerSetup', value: setupResource },
+  })
+  mocks.getProviderSetup.mockResolvedValue({
+    name: setupResource,
+    state: ProviderSetupState.READY,
+    authorized: true,
+    provisionalGrantId: grant,
+  })
+  mocks.publishProvider.mockResolvedValue({
+    outcome: ProviderPublicationOutcome.SUCCEEDED,
+    provider: published,
+  })
+  const callback = await oauthCallback(
+    authRouteTestArgs(
+      new Request('http://localhost/provider-setup/oauth/callback?state=opaque&code=dummy-code', {
+        headers: { cookie: cookie.split(';')[0] },
+      }),
+      {},
+      null,
+    ),
+  )
+  expect(mocks.publishProvider).toHaveBeenCalledWith(
+    expect.objectContaining({
+      parent: `workspaces/${workspace}`,
+      setup: setupResource,
+      requestId,
+      namespace: 'records',
+      credentialRoute: expect.objectContaining({ kind: CredentialRoute_Kind.FIXED }),
+      accountGrant: grant,
+    }),
+    expect.anything(),
+  )
+  expect(callback.headers.get('Location')).toBe(
+    `${base}/providers/99999999-9999-4999-8999-999999999999`,
+  )
+})
+
+it('redirects a failed rolling-upgrade callback publication to its frozen attempt for Retry', async () => {
+  const setupId = '55555555-5555-4555-8555-555555555555'
+  const setupResource = `workspaces/${workspace}/providerSetups/${setupId}`
+  const requestId = '66666666-6666-4666-8666-666666666666'
+  const grant = '77777777-7777-4777-8777-777777777777'
+  const cookie = await commitCallbackReturn(
+    {
+      setup: setupResource,
+      returnTo: `${base}/providers/new?setup=${setupId}&toolsAccepted=1&account=fixed`,
+      publish: { requestId, namespace: 'records', account: 'fixed' },
+    },
+    context,
+  )
+  mocks.completeProviderSetupAuthorization.mockResolvedValue({
+    workflow: { case: 'providerSetup', value: setupResource },
+  })
+  mocks.getProviderSetup.mockResolvedValue({
+    name: setupResource,
+    state: ProviderSetupState.READY,
+    authorized: true,
+    provisionalGrantId: grant,
+    configuration: { revision: 3n },
+  })
+  mocks.publishProvider.mockResolvedValue({
+    outcome: ProviderPublicationOutcome.FAILED,
+    diagnostic: { message: 'Call root already exists.' },
+  })
+  const callback = await oauthCallback(
+    authRouteTestArgs(
+      new Request('http://localhost/provider-setup/oauth/callback?state=opaque&code=dummy-code', {
+        headers: { cookie: cookie.split(';')[0] },
+      }),
+      {},
+      null,
+    ),
+  )
+  const redirected = new URL(callback.headers.get('Location')!, 'http://localhost')
+  expect(redirected.pathname).toBe(`${base}/providers/new`)
+  expect(redirected.searchParams.get('requestId')).toBe(requestId)
+  expect(redirected.searchParams.get('accountGrant')).toBe(grant)
+  expect(redirected.searchParams.get('account')).toBe('fixed')
+  expect(redirected.searchParams.get('namespace')).toBe('records')
+  expect(redirected.searchParams.get('configurationRevision')).toBe('3')
+})
 
 it('does not hide a pending authorization rejection behind an expiry redirect', async () => {
   const error = new ConnectError('not available', Code.FailedPrecondition)

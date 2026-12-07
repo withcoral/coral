@@ -6,8 +6,8 @@ import { theme } from '@/wax/theme/theme.css'
 // real available space; `minHeight` only keeps the split usable when the
 // drawer is short. The two panes inside own their own scrolling, so the
 // drawer itself does not also scroll past this point. It draws no box of its
-// own: the split sits directly in the drawer, and only the divider parts the panes.
-// It clips nothing, so the divider can reach through the drawer's padding.
+// own: only the divider parts the panes. It clips nothing, so in a padded drawer the
+// divider can reach through the padding.
 export const root = style({
   display: 'flex',
   flexDirection: 'column',
@@ -15,6 +15,8 @@ export const root = style({
   minHeight: 360,
   minWidth: 0,
 })
+/** In a panel that sizes and scrolls the split itself, it takes the height it is given. */
+export const filled = style([root, { minHeight: 0 }])
 export const split = style({
   flex: 1,
   minHeight: 0,
@@ -22,6 +24,7 @@ export const split = style({
   display: 'flex',
   flexDirection: 'column',
 })
+export const columns = style([split, { flexDirection: 'row' }])
 // `flexGrow`/`flexBasis: 0` (set inline, per the live split ratio) divide whatever
 // height `.split` actually has; `minHeight` keeps each pane usable even when the
 // other is dragged toward it or the drawer itself shrinks, with no JS measurement.
@@ -75,3 +78,5 @@ export const sourcePane = style({
   minWidth: 0,
   padding: '12px 16px',
 })
+export const detailColumn = style([detailPane, { minWidth: 120 }])
+export const sourceColumn = style([sourcePane, { minWidth: 120 }])

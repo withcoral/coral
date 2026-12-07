@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: LicenseRef-Coral-Enterprise
 
+use coral_sign_in::RefusalCode;
 use roxmltree::Document;
 
 use super::{InclusivePrefixes, canonical_form};
+use crate::SIGNATURE;
 use crate::response::parsing_options;
-
-const SIGNATURE: &str = "saml_signature";
 
 /// Parses `xml` with check 2's options. The test's documents are no
 /// responses, so the rest of check 2 does not apply.
@@ -15,7 +15,7 @@ fn parse(xml: &str) -> Document<'_> {
 
 /// The canonical form of the first element named `apex` in `xml`, less the
 /// first element named `omitted`, with the prefix list `list`.
-fn form(xml: &str, apex: &str, omitted: Option<&str>, list: &str) -> Result<String, &'static str> {
+fn form(xml: &str, apex: &str, omitted: Option<&str>, list: &str) -> Result<String, RefusalCode> {
     let document = parse(xml);
     let named = |name: &str| {
         document

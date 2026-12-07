@@ -173,10 +173,8 @@ test('Organization owner grants a KV v2 store, and a tool sends the value a refe
         await chooseSecretStore(page, 'Token', SECRET_STORE.name, dialog)
         await dialog.getByRole('textbox', { name: 'Path for Token' }).fill(SECRET_STORE.path)
         await dialog.getByRole('textbox', { name: 'Key for Token' }).fill(SECRET_STORE.key)
-        await dialog
-          .getByRole('button', { name: 'Save and share the account', exact: true })
-          .click()
-        await page.getByRole('button', { name: 'Add provider', exact: true }).click()
+        // The save answers the account question, so it adds the provider.
+        await dialog.getByRole('button', { name: 'Save and add provider', exact: true }).click()
         await waitForPublication(page)
         await enableTool(page, 'getClimate')
         upstream.sent = ''

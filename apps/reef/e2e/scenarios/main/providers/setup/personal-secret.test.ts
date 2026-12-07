@@ -59,13 +59,14 @@ test.for(['initial', 'different'] as const)(
           await page.getByRole('button', { name: 'Connect your account', exact: true }).click()
           const dialog = page.getByRole('dialog', { name: 'Connect your account', exact: true })
           await dialog.getByLabel('Token', { exact: true }).fill(personalToken)
-          await dialog.getByRole('button', { name: 'Save your account', exact: true }).click()
-          await page.getByRole('button', { name: 'Add provider', exact: true }).waitFor()
-          grant = new URL(page.url()).searchParams.get('accountGrant')!
+          // The save answers the account question, so Coral adds the provider
+          // with the account it saved in the same submission.
+          await dialog.getByRole('button', { name: 'Save and add provider', exact: true }).click()
+          await waitForPublication(page)
+          const settled = await api.setups.getProviderSetup({ name: setupName })
+          grant = settled.provisionalGrantId
           expect(grant).toBeTruthy()
           expect(grant).not.toBe(discovery.provisionalGrantId)
-          await page.getByRole('button', { name: 'Add provider', exact: true }).click()
-          await waitForPublication(page)
           provider = new URL(page.url()).pathname.slice(1)
           const inspect = (scope: ProviderAccountScope) =>
             api.accounts.getProviderAccount({ parent: `workspaces/${workspace}`, provider, scope })
@@ -73,7 +74,7 @@ test.for(['initial', 'different'] as const)(
           expect(account.id).toBe(grant)
           expect(account.state).toBe(ProviderAccountState.READY)
           expect((await inspect(ProviderAccountScope.SHARED)).account).toBeUndefined()
-          expect((await api.setups.getProviderSetup({ name: setupName })).authorized).toBe(false)
+          expect(settled.authorized).toBe(false)
           expect(upstream.counts.discovery).toBe(1)
         })
         await step('Only the personal credential authorizes the real upstream call', async () => {

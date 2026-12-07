@@ -1100,15 +1100,26 @@ export const StepAccountDifferentPersonal: Story = {
     const canvas = within(canvasElement)
     // Individual accounts can start with a new sign-in, without sharing it.
     await userEvent.click(canvas.getByRole('radio', { name: 'Connect now with another account' }))
-    await expect(canvas.getByRole('button', { name: 'Sign in again' })).toBeEnabled()
+    // That sign-in is the answer, so it adds the provider too.
+    await expect(canvas.getByRole('button', { name: 'Sign in and add provider' })).toBeEnabled()
   },
 }
 export const StepAccountPersonalOAuthPending: Story = {
   render: () => (
     <StepperPage
       {...stepperWorkspace}
-      setup={{ ...setupOpenApiOAuth, authorization: pendingConsent('manual-client', 'manual') }}
-      attempt={{ ...stepperWorkspace.attempt, account: 'caller', returnFromConnect: true }}
+      setup={{
+        ...setupOpenApiOAuth,
+        authorization: {
+          ...pendingConsent('manual-client', 'manual'),
+          publish: {
+            requestId: 'b0000000-0000-4000-8000-000000000001',
+            namespace: 'weather',
+            route: 'caller',
+          },
+        },
+      }}
+      attempt={{ ...stepperWorkspace.attempt, account: 'caller' }}
     />
   ),
   parameters: workspaceEntry,

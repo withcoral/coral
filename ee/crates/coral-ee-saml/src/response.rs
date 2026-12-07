@@ -7,6 +7,7 @@ use std::collections::HashSet;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use coral_sign_in::RefusalCode;
 use roxmltree::{Document, Node, NodeType, ParsingOptions};
 
 use crate::{ASSERTION, ENCRYPTED, MALFORMED, PROTOCOL, STATUS};
@@ -22,7 +23,7 @@ const MAX_XMLNS: usize = 256;
 /// `SAMLResponse` field in base64. Other fields, such as `RelayState`, are
 /// ignored. ASCII whitespace in the value is skipped, since an Identity
 /// Provider may break it into lines.
-pub(crate) fn xml(body: &[u8]) -> Result<String, &'static str> {
+pub(crate) fn xml(body: &[u8]) -> Result<String, RefusalCode> {
     let fields = url::form_urlencoded::parse(body)
         .filter(|(key, _)| key == "SAMLResponse")
         .map(|(_, value)| value);
@@ -59,7 +60,10 @@ impl<'input> Response<'input> {
     /// `:xmlns` before an `=`, parses with no DTD, no element declares the
     /// default namespace twice, its root is a `Response` of version 2.0,
     /// and no two elements share an [`id`].
-    pub(crate) fn parse(xml: &'input str) -> Result<Self, &'static str> {
+    pub(crate) fn parse(xml: &'input str) -> Result<Self, RefusalCode> {
+        // `roxmltree` 0.21.2 copies in-scope namespaces per element
+        // (`parse.rs:958`), misparses `p:xmlns="..."` as a default namespace,
+        // and skips duplicate checks on `xmlns="..."` (`parse.rs:818-831`).
         if xml.matches("xmlns").nth(MAX_XMLNS).is_some() || names_prefixed_xmlns(xml) {
             return Err(MALFORMED);
         }
@@ -113,7 +117,7 @@ impl<'input> Response<'input> {
 
     /// Check 4: the `Response` has one `Status`, which has one
     /// `StatusCode`, whose value is `Success`.
-    pub(crate) fn status(&self) -> Result<(), &'static str> {
+    pub(crate) fn status(&self) -> Result<(), RefusalCode> {
         let value = only_child(self.root(), PROTOCOL, "Status")
             .and_then(|status| only_child(status, PROTOCOL, "StatusCode"))
             .and_then(|code| attribute(code, "Value"));
@@ -129,7 +133,7 @@ impl<'input> Response<'input> {
     /// may occur anywhere. Both count in any namespace (a name with no
     /// namespace matches the local name), so the assertion that the later
     /// checks read is the document's only one.
-    pub(crate) fn assertion(&self) -> Result<Node<'_, 'input>, &'static str> {
+    pub(crate) fn assertion(&self) -> Result<Node<'_, 'input>, RefusalCode> {
         if self
             .0
             .descendants()

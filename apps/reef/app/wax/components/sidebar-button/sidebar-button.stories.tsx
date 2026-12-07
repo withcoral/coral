@@ -112,6 +112,25 @@ export const MutedVariant: Story = {
   ),
 }
 
+// Primary label contrast at rest, for header triggers such as a workspace switcher.
+export const ProminentVariant: Story = {
+  args: {
+    children: 'Operations team',
+    icon: 'Folders',
+    variant: 'prominent',
+  },
+  render: () => (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 8, width: 200 }}>
+      <SidebarButton icon="Folders" trailingIcon="ChevronDown" variant="prominent">
+        Operations team
+      </SidebarButton>
+      <SidebarButton disabled icon="Folders" trailingIcon="ChevronDown" variant="prominent">
+        Operations team (disabled)
+      </SidebarButton>
+    </div>
+  ),
+}
+
 function PendingActions() {
   const [count, setCount] = useState(0)
   return (

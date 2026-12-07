@@ -27,6 +27,29 @@ const icons: Record<IconPlateTone, IconName> = {
   gray: 'Circle',
 }
 
+/** One retained state's label and colour, shared by detail panels and hover summaries. */
+export function StatusPill({
+  state,
+  label = state.replaceAll('_', ' '),
+  size = 'default',
+}: {
+  state: string
+  label?: string
+  size?: 'small' | 'default'
+}) {
+  return (
+    <Pill color={tones[state] ?? 'gray'} size={size}>
+      {label}
+    </Pill>
+  )
+}
+
+/** The icon and tone that stand for a retained state. The icons differ in shape. */
+export function stateIcon(state: string) {
+  const tone = tones[state] ?? 'gray'
+  return { name: icons[tone], tone }
+}
+
 /** A retained record's header: its exact state picks the icon and tone, never colour alone. */
 export function DetailHeader({
   title,
@@ -37,6 +60,7 @@ export function DetailHeader({
   showStatus = true,
   meta,
   provider,
+  actions,
 }: {
   title: string
   /** The exact retained state; it selects the tone and icon. */
@@ -51,17 +75,24 @@ export function DetailHeader({
   meta?: ReactNode
   /** A call's provider. Its logo leads the title in place of the state icon. */
   provider?: CallProvider | null
+  /** Controls for the record, after its state, such as following it live. */
+  actions?: ReactNode
 }) {
-  const tone = tones[status] ?? 'gray'
+  const { name, tone } = stateIcon(status)
   return (
     <PanelHeader
-      icon={provider ? undefined : icons[tone]}
+      icon={provider ? undefined : name}
       tone={tone}
       title={provider ? <CallTitle callPath={title} provider={provider} /> : title}
       heading={heading}
       sticky={sticky}
       details={meta}
-      status={showStatus && <Pill color={tone}>{label}</Pill>}
+      status={
+        <>
+          {showStatus && <StatusPill state={status} label={label} />}
+          {actions}
+        </>
+      }
     />
   )
 }
@@ -70,8 +101,6 @@ export function DetailHeader({
  * panel's own: "program run: failed". Text carries the meaning; the colour repeats it. */
 export function StateBadge({ entity, state }: { entity: string; state: string }) {
   return (
-    <Pill color={tones[state] ?? 'gray'} size="small">
-      {`${entity}: ${state.replaceAll('_', ' ')}`}
-    </Pill>
+    <StatusPill state={state} label={`${entity}: ${state.replaceAll('_', ' ')}`} size="small" />
   )
 }

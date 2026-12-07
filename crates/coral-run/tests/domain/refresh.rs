@@ -44,7 +44,8 @@ async fn a_waiting_invocations_cancellation_or_deadline_does_not_cancel_the_refr
         let tool = fixture
             .user_tool_at("user:stopped-refresh", "Stopped waiter", &server.uri())
             .await;
-        let (_directory, accounts) = oauth_account(&fixture, &tool, &server, &endpoint.url).await;
+        let (_directory, accounts) =
+            Box::pin(oauth_account(&fixture, &tool, &server, &endpoint.url)).await;
         let runs = fixture.live(Some(accounts)).await;
         let source = "return await coral.providers.weather.getForecast({});";
         let first = runs
@@ -127,7 +128,8 @@ async fn reconnect_disconnect_and_setting_changes_block_invocations_waiting_on_a
         let tool = fixture
             .user_tool_at("user:enforced-refresh", "Enforced refresh", &server.uri())
             .await;
-        let (_directory, accounts) = oauth_account(&fixture, &tool, &server, &endpoint.url).await;
+        let (_directory, accounts) =
+            Box::pin(oauth_account(&fixture, &tool, &server, &endpoint.url)).await;
         let context = change(tool.user.clone(), 40, '4');
         let account = accounts
             .get_account(
@@ -282,7 +284,8 @@ async fn offboarding_and_rejoin_block_a_late_refresh_without_overwriting_the_new
             &server.uri(),
         )
         .await;
-    let (_directory, accounts) = oauth_account(&fixture, &tool, &server, &endpoint.url).await;
+    let (_directory, accounts) =
+        Box::pin(oauth_account(&fixture, &tool, &server, &endpoint.url)).await;
     let runs = fixture.live(Some(accounts.clone())).await;
     let run = runs.start(&tool.principal, &tool.workspace_id,
         submission("try { await coral.providers.weather.getForecast({}); } catch (error) { return error.code; }")).await.unwrap();
@@ -375,7 +378,8 @@ async fn failed_refresh_settles_waiting_invocations_without_retrying_the_exchang
         let tool = fixture
             .user_tool_at("user:failed-refresh", "Failed refresh", &server.uri())
             .await;
-        let (_directory, accounts) = oauth_account(&fixture, &tool, &server, &endpoint.url).await;
+        let (_directory, accounts) =
+            Box::pin(oauth_account(&fixture, &tool, &server, &endpoint.url)).await;
         let context = change(tool.user.clone(), 40, '4');
         let before = accounts
             .get_account(
@@ -466,7 +470,8 @@ async fn concurrent_invocations_wait_for_one_refresh_across_catalog_update_and_e
             &server.uri(),
         )
         .await;
-    let (_directory, accounts) = oauth_account(&fixture, &tool, &server, &endpoint.url).await;
+    let (_directory, accounts) =
+        Box::pin(oauth_account(&fixture, &tool, &server, &endpoint.url)).await;
     let runs = fixture.live(Some(accounts)).await;
     let source = "coral.emit('once'); return await coral.providers.weather.getForecast({});";
     let first = runs

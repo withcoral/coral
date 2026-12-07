@@ -14,7 +14,6 @@ import {
   collectDataResponses,
   confirmConfiguration,
   createWorkspace,
-  nextPublication,
   openCustomSource,
   programRunner,
   signInToReadTools,
@@ -81,31 +80,26 @@ export async function separateUserAccount(choice: 'connect' | 'retry', context: 
         await page.getByText('Coral cannot read the tools', { exact: true }).waitFor()
         upstream.knobs.discoveryBroken = false
         await page.getByRole('button', { name: 'Try again', exact: true }).click()
-        grant = (
-          await api.setups.getProviderSetup({
-            name: `workspaces/${workspace}/providerSetups/${new URL(page.url()).searchParams.get('setup')}`,
-          })
-        ).provisionalGrantId
+        const setupName = `workspaces/${workspace}/providerSetups/${new URL(page.url()).searchParams.get('setup')}`
+        grant = (await api.setups.getProviderSetup({ name: setupName })).provisionalGrantId
         expect(grant).not.toBe(originalGrant)
         const rediscovered = grant
         await acceptTools(page)
         // Individual accounts can start with a new sign-in: the outcome names
         // the grant it replaces, and never shares the account it produces.
-        // That sign-in answers the question, so it adds the provider.
+        // That sign-in answers the question, so Coral adds the provider on callback.
         await chooseAccount(page, 'own-connect')
-        await page.getByRole('button', { name: 'Sign in again', exact: true }).click()
-        const published = nextPublication(page)
+        await page.getByRole('button', { name: 'Sign in and add provider', exact: true }).click()
         await approveConsent()
-        const form = await published
-        expect(form.get('account')).toBe('caller')
-        grant = form.get('accountGrant') ?? ''
+        await waitForPublication(page)
+        grant = (await api.setups.getProviderSetup({ name: setupName })).provisionalGrantId
         expect(grant).toBeTruthy()
         expect(grant).not.toBe(rediscovered)
       } else {
         await chooseAccount(page, 'own-later')
         await page.getByRole('button', { name: 'Add provider', exact: true }).click()
+        await waitForPublication(page)
       }
-      await waitForPublication(page)
       provider = new URL(page.url()).pathname.slice(1)
       const account = (await inspect()).account
       if (choice !== 'connect') {
