@@ -400,7 +400,21 @@ export interface SetupView {
     /** The public client identifier the sign-in runs through; never a secret. */
     clientId: string
     expiresAt: string
+    /**
+     * What this sign-in adds once it finishes. Absent for a discovery or an
+     * update sign-in.
+     */
+    publish?: { requestId: string; namespace: string; route: AccountChoice | null }
   } | null
+  /**
+   * The outcome of the add that consumed this Setup. Absent while the Setup is
+   * open, and for an update Setup.
+   */
+  publicationResult?: {
+    outcome: 'succeeded' | 'failed'
+    provider: string
+    diagnostic: string
+  }
   /** Why the last attempt to list Tools after sign-in did not complete; empty otherwise. */
   discoveryFailure: string
   /** When this attempt expires; empty when it does not. */

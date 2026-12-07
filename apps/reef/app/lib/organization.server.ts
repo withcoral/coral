@@ -28,12 +28,12 @@ export async function enabledOrganizationPeople(
 }
 
 /**
- * One organization member, enabled or not, by user name. Null for a person who left. Only an
- * organization owner can list the members.
+ * One organization member, enabled or not, by membership name or user name.
+ * Null for a person who left. Only an organization owner can list the members.
  */
 export async function organizationMember(
   api: Pick<ManagementApi, 'organizationMemberships'>,
-  user: string,
+  target: string,
 ): Promise<PersonView | null> {
   let pageToken = ''
   do {
@@ -41,8 +41,8 @@ export async function organizationMember(
       pageSize: 100,
       pageToken,
     })
-    const member = page.memberships.find((m) => m.profile?.user === user)
-    if (member) return profileView(member.profile, user)
+    const member = page.memberships.find((m) => m.name === target || m.profile?.user === target)
+    if (member) return profileView(member.profile, member.profile?.user ?? '')
     pageToken = page.nextPageToken
   } while (pageToken)
   return null

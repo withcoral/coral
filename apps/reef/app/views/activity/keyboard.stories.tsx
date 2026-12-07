@@ -14,6 +14,7 @@ import { ActionReviewSession } from '../actions/review'
 import { activityPage, invocationRow, runRow, taskRow, toolRow } from './fixtures'
 import { ProviderMarksContext } from './call-tool'
 import type { ActivityPage } from './types'
+import { settledDrawer } from './drawer.story-support'
 import {
   click,
   emulateReducedMotion,
@@ -61,7 +62,7 @@ function pageFor(url: URL): ActivityPage {
       ].map((row, position) => ({ ...row, position }))
   const selectedRow =
     [collect, ...children, identityCall].find((row) => row.name === record) ?? null
-  // The list alone, as the single-pane flow goes back to it, expands nothing.
+  // The list alone, as closing the drawer goes back to it, expands nothing.
   const listed = url.searchParams.get('tree') === '1' && !url.searchParams.has('expand')
   return activityPage({
     rows: url.searchParams.has('standalone') ? [collect, solo] : [collect],
@@ -202,7 +203,7 @@ type Story = StoryObj<typeof meta>
 const barOf = (row: HTMLElement) => row.querySelector<HTMLElement>('[data-timeline-track]')!
 
 async function surface(canvasElement: HTMLElement) {
-  const canvas = within(canvasElement)
+  const canvas = within(canvasElement.ownerDocument.body)
   const screen = within(canvasElement.ownerDocument.body)
   const table = await canvas.findByRole('table', { name: 'Activity records', hidden: true })
   const row = (label: string) =>
@@ -215,7 +216,7 @@ async function surface(canvasElement: HTMLElement) {
     table,
     row,
     address: () => canvas.getByLabelText('Address').textContent ?? '',
-    rail: () => screen.queryByRole('dialog', { name: 'Activity details' }),
+    rail: () => screen.queryByRole('region', { name: 'Activity details' }),
     /** The label of the row the cursor shows on. */
     cursor: () => table.querySelector('[data-active] a[href]')?.textContent ?? null,
     heading: (rail: HTMLElement, name: string) =>
@@ -246,12 +247,14 @@ export const FocusOrder: Story = {
     // cursor row does.
     await press('{Tab}')
     await expect(canvas.getByRole('button', { name: 'Live' })).toHaveFocus()
-    // Each stop on the way, in order: the list's record, the Task header's live toggle,
-    // the time breakdown's info control, the controls of the axis, the overview, the buttons
-    // that expand or collapse every record, then the table.
+    // Each stop on the way, in order: the list's record, the Task's live toggle, the drawer's
+    // controls, the time breakdown's controls, the controls of the axis, the overview, the buttons
+    // that expand or collapse every record, Find, then the table.
     const stops = [
       canvas.getByRole('table', { name: 'Tasks and runs' }).querySelector('a[href]'),
       canvas.getByRole('button', { name: 'Follow this task' }),
+      canvas.getByRole('button', { name: 'Full screen' }),
+      canvas.getByRole('button', { name: 'Close' }),
       ...within(await canvas.findByRole('group', { name: 'Time breakdown chart' })).getAllByRole(
         'button',
       ),
@@ -264,6 +267,7 @@ export const FocusOrder: Story = {
       canvas.getByRole('slider', { name: 'Visible time range' }),
       canvas.getByRole('button', { name: 'Expand all records' }),
       canvas.getByRole('button', { name: 'Collapse all records' }),
+      canvas.getByRole('searchbox', { name: 'Find in task' }),
       table,
     ]
     for (const stop of stops) {
@@ -279,13 +283,17 @@ export const FocusOrder: Story = {
     // The table is one Tab stop: Tab leaves it, past its records and their controls.
     await press('{Tab}')
     await expect(table.contains(document.activeElement)).toBe(false)
+    // It is the drawer's last stop, so come back to it and leave it backwards too.
+    table.focus()
     await press('{Shift>}{Tab}{/Shift}')
+    await expect(canvas.getByRole('searchbox', { name: 'Find in task' })).toHaveFocus()
+    await press('{Tab}')
     await expect(table).toHaveFocus()
     await expect(cursor()).toBe('Task 1')
 
     // Enter opens the cursor record beside the table, and focus stays in the table.
     await press('{Enter}')
-    const opened = await within(document.body).findByRole('dialog', { name: 'Activity details' })
+    const opened = await within(document.body).findByRole('region', { name: 'Activity details' })
     await heading(opened, 'Task 1')
     await expect(table).toHaveFocus()
     await expect(row('Task 1')).toHaveAttribute('aria-selected', 'true')
@@ -293,14 +301,15 @@ export const FocusOrder: Story = {
     await press('{ArrowDown}')
     await heading(opened, 'Task 2')
     await expect(table).toHaveFocus()
-    // Tab goes from the table to the rail's first control, and Shift+Tab comes back.
-    const close = within(opened).getByRole('button', { name: 'Close details' })
+    // Tab goes from the table to the line above the details, and Shift+Tab comes back.
     await press('{Tab}')
-    await expect(close).toHaveFocus()
+    await expect(
+      within(document.body).getByRole('separator', { name: 'Resize timeline and details' }),
+    ).toHaveFocus()
     await press('{Shift>}{Tab}{/Shift}')
     await expect(table).toHaveFocus()
 
-    // ↓ on the rail itself steps the record in the same rail, and focus stays.
+    // ↓ on the details themselves steps the record in the same panel, and focus stays.
     await userEvent.click(within(opened).getByRole('heading', { name: 'Task 2', level: 2 }))
     await waitFor(() => expect(opened).toHaveFocus())
     await press('{ArrowDown}')
@@ -308,7 +317,7 @@ export const FocusOrder: Story = {
     await expect(rail()).toBe(opened)
     await expect(opened).toHaveFocus()
     await expect(address()).toContain('t3')
-    // Escape closes the rail and returns focus to the table, on the record it showed.
+    // Escape closes the details and returns focus to the table, on the record it showed.
     await press('{Escape}')
     await waitFor(() => expect(rail()).toBeNull())
     await waitFor(() => expect(table).toHaveFocus())
@@ -320,8 +329,8 @@ export const FocusOrder: Story = {
 }
 
 /**
- * A Task picked in the list shows in the Task header above its waterfall without opening a rail.
- * A child picked after it opens the rail, and picking the Task again closes the rail.
+ * A Task picked in the list shows in the Task header above its waterfall without opening details.
+ * A child picked after it opens its details, and picking the Task again closes them.
  */
 export const TaskFromListOrTimeline: Story = {
   play: async ({ canvasElement }) => {
@@ -333,49 +342,51 @@ export const TaskFromListOrTimeline: Story = {
     const record = () => new URLSearchParams(address()).get('record')
     await expect(rail()).toBeNull()
 
-    // A click on the Task in the list selects it in its header, not a rail.
+    // A click on the Task in the list selects it in its header, not in details below.
     await click(listed.closest('[role="row"]')!.querySelector('[role="cell"]')!)
     await waitFor(() => expect(record()).toBe(collect.name))
     await expect(rail()).toBeNull()
-    const taskHeader = canvas.getByRole('region', { name: 'Task' })
+    const taskHeader = canvas.getByRole('dialog', { name: 'Task activity' })
     await expect(
       within(taskHeader).getByRole('heading', { name: 'Collect invoices' }),
     ).toBeVisible()
 
-    // A child picked in the waterfall opens the rail, and the Task stays expanded.
+    // A child picked in the waterfall opens its details, and the Task stays expanded.
     await click(row('Task 2'))
-    const fromChild = await within(document.body).findByRole('dialog', { name: 'Activity details' })
+    const fromChild = await within(document.body).findByRole('region', { name: 'Activity details' })
     await heading(fromChild, 'Task 2')
     await expect(record()).toBe(tasks[1].name)
     await expect(address()).toContain(`expand=${encodeURIComponent(collect.name)}`)
 
-    // Enter on the Task in the list closes the child rail and returns focus to the table.
-    // Let the rail's initial focus land before moving it to the list.
+    // Enter on the Task in the list closes the child details and keeps focus on the list (#3717).
+    // Let the details' initial focus land before moving it to the list.
     await waitFor(() =>
-      expect(within(fromChild).getByRole('button', { name: 'Close details' })).toHaveFocus(),
+      expect(within(document.body).getByRole('button', { name: 'Close details' })).toHaveFocus(),
     )
     listed.focus()
     await press('{Enter}')
     await waitFor(() => expect(rail()).toBeNull())
     await expect(record()).toBe(collect.name)
-    await waitFor(() =>
-      expect(canvas.getByRole('table', { name: 'Activity records' })).toHaveFocus(),
-    )
+    await expect(listed).toHaveFocus()
 
-    // One pane at a time on a narrow screen: the list, then the Task's waterfall.
+    // On a narrow screen the drawer fills the window, and closing it shows the list (#3717).
     if (!(await resizeViewport(390, 800))) return
-    await click(canvas.getByRole('link', { name: 'Back to list' }))
+    await click(canvas.getByRole('button', { name: 'Close' }))
+    await waitFor(() => expect(canvas.queryByRole('dialog')).toBeNull())
     await waitFor(() => expect(roots).toBeVisible())
     await click(listed.closest('[role="row"]')!.querySelector('[role="cell"]')!)
-    await waitFor(() => expect(canvas.getByRole('link', { name: 'Back to list' })).toBeVisible())
-    await waitFor(() => expect(roots).not.toBeVisible())
+    const drawer = await canvas.findByRole('dialog', { name: 'Task activity' })
+    await waitFor(() => {
+      const box = drawer.getBoundingClientRect()
+      expect([box.left, box.width]).toEqual([0, window.innerWidth])
+    })
     await expect(rail()).toBeNull()
   },
 }
 
 /**
- * Enter in the list on a Task closes an open child rail and keeps focus on the list;
- * Enter on a standalone Run opens its waterfall without opening a rail.
+ * Enter in the list on a Task closes open child details and keeps focus on the list;
+ * Enter on a standalone Run opens its waterfall without opening details.
  */
 export const ListEnterThenClick: Story = {
   parameters: { initialEntry: '/workspaces/finance/activity?standalone=1' },
@@ -387,21 +398,19 @@ export const ListEnterThenClick: Story = {
     const listed = (name: string) => within(roots).getByRole('link', { name })
     const record = () => new URLSearchParams(address()).get('record')
 
-    // The rail shows a child; Enter on its Task in the list closes the rail and selects the Task.
+    // The details show a child; Enter on its Task in the list closes them and selects the Task.
     await click(row('Task 2'))
-    const open = await within(document.body).findByRole('dialog', { name: 'Activity details' })
+    const open = await within(document.body).findByRole('region', { name: 'Activity details' })
     await heading(open, 'Task 2')
-    // The heading can paint before the rail takes its initial focus.
+    // The heading can paint before the details take their initial focus.
     await waitFor(() =>
-      expect(within(open).getByRole('button', { name: 'Close details' })).toHaveFocus(),
+      expect(within(document.body).getByRole('button', { name: 'Close details' })).toHaveFocus(),
     )
     listed('Collect invoices').focus()
     await press('{Enter}')
     await waitFor(() => expect(rail()).toBeNull())
     await expect(record()).toBe(collect.name)
-    await waitFor(() =>
-      expect(canvas.getByRole('table', { name: 'Activity records' })).toHaveFocus(),
-    )
+    await expect(listed('Collect invoices')).toHaveFocus()
 
     // Enter on a standalone Run opens its waterfall and selects nothing.
     listed('Solo run').focus()
@@ -455,24 +464,31 @@ export const RevealAndDetailScroll: Story = {
       visibleTop('Call 14') + 1,
     )
 
-    // A new record in the rail starts at its top.
+    // A new record in the details starts at its top.
     await press('{ArrowDown}'.repeat(20))
     await expect(cursor()).toBe('Long run')
     await press('{Enter}')
-    const opened = await within(document.body).findByRole('dialog', { name: 'Activity details' })
+    const opened = await within(document.body).findByRole('region', { name: 'Activity details' })
     await heading(opened, 'Long run')
-    // A short window leaves the detail taller than the rail.
+    // A short window leaves the record taller than its pane.
     await resizeViewport(1200, 240)
-    await waitFor(() => expect(opened.scrollHeight).toBeGreaterThan(opened.clientHeight + 50))
-    opened.scrollTop = opened.scrollHeight
-    await waitFor(() => expect(opened.scrollTop).toBeGreaterThan(0))
-    // Focus the rail itself, as a click on its text does.
+    /** What scrolls in the details: the panel itself, or a record's pane beside its program. */
+    const scrollers = () =>
+      [opened, ...opened.querySelectorAll<HTMLElement>('*')].filter((element) =>
+        /auto|scroll/.test(getComputedStyle(element).overflowY),
+      )
+    const record = () =>
+      scrollers().find((element) => element.closest('[aria-label="Selected record"]'))!
+    await waitFor(() => expect(record().scrollHeight).toBeGreaterThan(record().clientHeight + 50))
+    record().scrollTop = record().scrollHeight
+    await waitFor(() => expect(record().scrollTop).toBeGreaterThan(0))
+    // Focus the details themselves, as a click on their text does.
     opened.focus()
     await waitFor(() => expect(opened).toHaveFocus())
     await press('{ArrowUp}')
     await heading(opened, 'Task 3')
     await expect(rail()).toBe(opened)
-    await expect(opened.scrollTop).toBe(0)
+    await waitFor(() => expect(scrollers().filter((element) => element.scrollTop > 0)).toEqual([]))
   },
 }
 
@@ -485,6 +501,7 @@ export const FocusReturnAfterScroll: Story = {
     loads.open()
     if (!(await resizeViewport(1200, 800))) return
     const { canvas, table, row, cursor, address } = await surface(canvasElement)
+    await settledDrawer(document)
     const target = () => row('Call 5')
     const inView = () => {
       const box = target().getBoundingClientRect()
@@ -510,7 +527,7 @@ export const FocusReturnAfterScroll: Story = {
     }
     const tabBack = async () => {
       await press('{Shift>}{Tab}{/Shift}')
-      await expect(canvas.getByRole('button', { name: 'Collapse all records' })).toHaveFocus()
+      await expect(canvas.getByRole('searchbox', { name: 'Find in task' })).toHaveFocus()
       await press('{Tab}')
       await expect(table).toHaveFocus()
       await waitFor(() => expect(inView(), 'cursor fully visible').toBe(true))
@@ -518,9 +535,9 @@ export const FocusReturnAfterScroll: Story = {
       await expect(getComputedStyle(target()).boxShadow).not.toBe('none')
       await expect(address()).toBe(initialAddress)
     }
-    const details = await within(document.body).findByRole('dialog', { name: 'Activity details' })
+    await within(document.body).findByRole('region', { name: 'Activity details' })
     await waitFor(() =>
-      expect(within(details).getByRole('button', { name: 'Close details' })).toHaveFocus(),
+      expect(within(document.body).getByRole('button', { name: 'Close details' })).toHaveFocus(),
     )
     table.focus({ preventScroll: true })
     await waitFor(() => expect(inView(), 'cursor fully visible').toBe(true))
@@ -575,7 +592,7 @@ export const CompactCallIdentityInDetails: Story = {
     await waitFor(() => expect(screen.queryByRole('tooltip')).toBeNull())
     table.focus({ preventScroll: true })
     await press('{ArrowDown}{ArrowDown}{Enter}')
-    const opened = await screen.findByRole('dialog', { name: 'Activity details' })
+    const opened = await screen.findByRole('region', { name: 'Activity details' })
     await heading(opened, `Accounting ${identityPath}`)
     await expect(new URLSearchParams(address()).get('record')).toBe(identityCall.name)
     await expect(table).toHaveFocus()
@@ -583,7 +600,7 @@ export const CompactCallIdentityInDetails: Story = {
     await waitFor(() => expect(rail()).toBeNull())
     await click(call)
     await heading(
-      await screen.findByRole('dialog', { name: 'Activity details' }),
+      await screen.findByRole('region', { name: 'Activity details' }),
       `Accounting ${identityPath}`,
     )
   },
@@ -598,13 +615,13 @@ export const KeysDuringLoads: Story = {
     const open = async (label: string) => {
       loads.open()
       await userEvent.click(barOf(row(label)))
-      const opened = await within(document.body).findByRole('dialog', {
-        name: 'Activity details',
-      })
+      const opened = await within(document.body).findByRole('region', { name: 'Activity details' })
       await heading(opened, label)
-      // The rail takes focus as it opens; let that land before moving it. A click
+      // The details take focus as they open; let that land before moving it. A click
       // on the open record's row then returns focus to the table.
-      await waitFor(() => expect(opened.contains(document.activeElement)).toBe(true))
+      await waitFor(() =>
+        expect(within(document.body).getByRole('button', { name: 'Close details' })).toHaveFocus(),
+      )
       await userEvent.click(barOf(row(label)))
       await waitFor(() => expect(table.contains(document.activeElement)).toBe(true))
       return opened
@@ -623,12 +640,18 @@ export const KeysDuringLoads: Story = {
         await landed(started + 1)
         await expect(rail()).toBeNull()
         await expect(address()).not.toContain('record=')
-        // Focus and the cursor return to the record the rail last showed.
+        // Focus and the cursor return to the record the details last showed.
         await waitFor(() => expect(table.contains(document.activeElement)).toBe(true))
         await expect(cursor()).toBe('Task 1')
         // Back reopens the record; the cancelled step is gone, so ↓ starts from it.
-        await userEvent.click(within(canvasElement).getByRole('button', { name: 'History back' }))
-        await waitFor(() => expect(rail()?.contains(document.activeElement)).toBe(true))
+        await userEvent.click(
+          within(canvasElement.ownerDocument.body).getByRole('button', { name: 'History back' }),
+        )
+        await waitFor(() =>
+          expect(
+            within(document.body).getByRole('button', { name: 'Close details' }),
+          ).toHaveFocus(),
+        )
         await heading(rail()!, 'Task 1')
         table.focus()
         await press('{ArrowDown}')
@@ -664,7 +687,7 @@ export const KeysDuringLoads: Story = {
   },
 }
 
-/** At the mobile width the rail stays modal: its keys step it, and the table is out of reach. */
+/** At the mobile width the drawer is modal: keys step the details, and the list is out of reach. */
 export const Mobile: Story = {
   parameters: {
     initialEntry: `/workspaces/finance/activity?record=${encodeURIComponent(tasks[0].name)}`,
@@ -673,28 +696,31 @@ export const Mobile: Story = {
     loads.open()
     if (!(await resizeViewport(390, 800))) return
     const { table, rail, address, heading } = await surface(canvasElement)
-    const opened = await within(document.body).findByRole('dialog', { name: 'Activity details' })
-    await waitFor(() => expect(opened.contains(document.activeElement)).toBe(true))
+    const opened = await within(document.body).findByRole('region', { name: 'Activity details' })
+    await waitFor(() =>
+      expect(within(document.body).getByRole('button', { name: 'Close details' })).toHaveFocus(),
+    )
     opened.focus()
     await press('{ArrowDown}')
     await heading(opened, 'Task 2')
     await expect(rail()).toBe(opened)
-    // Tab stays in the rail; the table behind it never takes focus.
+    // Tab stays in the drawer; the list behind it never takes focus.
+    const drawer = within(document.body).getByRole('dialog', { name: 'Task activity' })
     for (let step = 0; step < 4; step++) {
       await press('{Tab}')
-      await expect(table.contains(document.activeElement)).toBe(false)
+      await waitFor(() => expect(drawer.contains(document.activeElement)).toBe(true))
     }
     await expect(address()).toContain('t2')
-    // Enter from the table opens a modal rail here, so the rail takes focus.
+    // Details that close with focus inside leave it to the waterfall's table, and a
+    // keyboard pick there keeps it (#3717).
+    opened.focus()
     await press('{Escape}')
     await waitFor(() => expect(rail()).toBeNull())
     await waitFor(() => expect(table).toHaveFocus())
     await press('{Enter}')
-    const reopened = await within(document.body).findByRole('dialog', {
-      name: 'Activity details',
-    })
+    const reopened = await within(document.body).findByRole('region', { name: 'Activity details' })
     await heading(reopened, 'Task 2')
-    await waitFor(() => expect(reopened.contains(document.activeElement)).toBe(true))
+    await expect(table).toHaveFocus()
   },
 }
 
@@ -716,26 +742,28 @@ export const SingleFocusIndicator: Story = {
       await expect(getComputedStyle(table).outlineStyle).toBe('none')
       await expect(table.querySelector(':focus')).toBeNull()
     }
-    // A click opens the first record; the rail takes focus as it opens.
+    // A click opens the first record; its details take focus as they open.
     await click(link('Task 1'))
-    const opened = await within(document.body).findByRole('dialog', { name: 'Activity details' })
+    const opened = await within(document.body).findByRole('region', { name: 'Activity details' })
     await heading(opened, 'Task 1')
-    await waitFor(() => expect(opened.contains(document.activeElement)).toBe(true))
-    // A click on another record's link, beside the open rail.
+    await waitFor(() =>
+      expect(within(document.body).getByRole('button', { name: 'Close details' })).toHaveFocus(),
+    )
+    // A click on another record's link, beside the open drawer.
     await click(link('Task 2'))
     await heading(opened, 'Task 2')
     await indicatesOnly('Task 2')
-    // Enter with the rail open changes nothing.
+    // Enter with the details open changes nothing.
     await press('{Enter}')
     await indicatesOnly('Task 2')
-    // Escape closes the rail; the cursor row keeps the record.
+    // Escape closes the details; the cursor row keeps the record.
     await press('{Escape}')
     await waitFor(() => expect(rail()).toBeNull())
     await indicatesOnly('Task 2')
     // Enter opens it again, beside the table.
     await press('{Enter}')
     await heading(
-      await within(document.body).findByRole('dialog', { name: 'Activity details' }),
+      await within(document.body).findByRole('region', { name: 'Activity details' }),
       'Task 2',
     )
     await indicatesOnly('Task 2')

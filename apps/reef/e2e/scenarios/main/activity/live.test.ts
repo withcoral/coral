@@ -161,15 +161,15 @@ test('Activity automatically streams new rows and reads a long Task in full with
         await chosen.scrollIntoViewIfNeeded()
         // The URL anchors at the first record on screen, even one partly hidden.
         const anchor = (await (await onScreen(true)).getAttribute('data-record-key'))!
-        // A Task of the list opens its waterfall and persistent header beside the list.
+        // A Task of the list opens its waterfall and persistent header in the drawer.
         expect(name).toContain('/tasks/')
         await chosen.getByRole('link').first().click()
         await page.waitForURL((url) => url.searchParams.getAll('expand').includes(name))
         expect(new URL(page.url()).searchParams.get('record')).toBe(name)
-        const taskHeader = page.getByRole('region', { name: 'Task', exact: true })
+        const taskHeader = page.getByRole('dialog', { name: 'Task activity', exact: true })
         const taskHeading = taskHeader.getByRole('heading', { name: title, exact: true })
         await taskHeading.waitFor()
-        expect(await page.getByRole('dialog').count()).toBe(0)
+        expect(await page.getByRole('region', { name: 'Activity details' }).count()).toBe(0)
         expect(new URL(page.url()).searchParams.get('anchor')).toBe(anchor)
         await trace.locator('[data-record-key]').first().waitFor()
         await page.reload()
@@ -437,29 +437,45 @@ test('Activity automatically streams new rows and reads a long Task in full with
         const top = await relativePosition()
         expect(await trace.evaluate((element) => element.scrollTop)).toBeGreaterThan(0)
         await link.click()
-        await page.getByRole('dialog').waitFor()
+        await page.getByRole('region', { name: 'Activity details', exact: true }).waitFor()
         await observedArrival()
         // The witness describes a tool in the still-open Task, adding a second Run
         // after the tool-saving Run. Reload must retain both live arrivals.
         await expect.poll(counted, { timeout: 10_000 }).toBe(loadedRecords + 2)
         expect(new URL(page.url()).searchParams.get('record')).toBe(selected)
         await shownPayload(page, '299').waitFor()
+        // The details take height from the table, which scrolls only as far as keeps the
+        // picked mark's row in view, clear of its scroll bar.
+        await expect
+          .poll(() =>
+            link.evaluate((mark) => {
+              const port = mark.closest('[role=table]')!
+              const bottom = port.getBoundingClientRect().top + port.clientHeight
+              return mark.closest('[role=row]')!.getBoundingClientRect().bottom - bottom
+            }),
+          )
+          .toBeLessThan(2)
+        const beside = await relativePosition()
+        expect(beside).toBeLessThan(top + 2)
         await page.getByRole('button', { name: 'Close details', exact: true }).click()
         await page.waitForURL((url) => !url.searchParams.has('record'))
         // Back must reopen the detail, not find the one still exiting.
         await page
-          .getByRole('dialog', { name: 'Activity details', exact: true })
+          .getByRole('region', { name: 'Activity details', exact: true })
           .waitFor({ state: 'detached' })
-        // The mark is back where it was, within the 2 px the list's reading checks allow.
+        // Closing the details does not move the mark, within the 2 px the list's reading
+        // checks allow.
         await expect
-          .poll(async () => Math.abs((await relativePosition()) - top), { timeout: 10_000 })
+          .poll(async () => Math.abs((await relativePosition()) - beside), { timeout: 10_000 })
           .toBeLessThan(2)
         await page.goBack()
         await page.waitForURL((url) => url.searchParams.get('record') === selected)
         await shownPayload(page, '299').waitFor()
         await page.goForward()
         await page.waitForURL((url) => !url.searchParams.has('record'))
-        await page.getByRole('dialog').waitFor({ state: 'hidden' })
+        await page
+          .getByRole('region', { name: 'Activity details', exact: true })
+          .waitFor({ state: 'hidden' })
         const before = await relativePosition()
         await page.context().setOffline(true)
         await page
@@ -660,12 +676,12 @@ test('Current Run and tool actions settle live while exact review stays selected
           await page.goto(`${activityUrl}?${query}`)
           const table = page.getByRole('table', { name: 'Activity records', exact: true })
           await table.getByRole('link', { name: 'Live gate lookup', exact: true }).first().click()
-          await page.getByRole('dialog', { name: 'Review action', exact: true }).waitFor()
+          await page.getByRole('region', { name: 'Review action', exact: true }).waitFor()
           await page.waitForURL((url) => Boolean(url.searchParams.get('request')))
           await page.getByRole('button', { name: 'Close details', exact: true }).click()
           await page.waitForURL((url) => !url.searchParams.has('record'))
           await table.getByRole('link', { name: 'Call one Tool', exact: true }).click()
-          await page.getByRole('dialog', { name: 'Activity details', exact: true }).waitFor()
+          await page.getByRole('region', { name: 'Activity details', exact: true }).waitFor()
           expect(new URL(page.url()).searchParams.get('record')).toBe(run)
           expect(await page.getByRole('button', { name: 'Approve', exact: true }).count()).toBe(0)
           // The Run's own action list opens the review of a call that waits on you.
@@ -688,7 +704,7 @@ test('Current Run and tool actions settle live while exact review stays selected
             .click()
           await page.getByRole('link', { name: 'Open in activity', exact: true }).click()
         }
-        await page.getByRole('dialog', { name: 'Review action', exact: true }).waitFor()
+        await page.getByRole('region', { name: 'Review action', exact: true }).waitFor()
         const history = page.getByRole('table', {
           name: 'Activity records',
           exact: true,
@@ -716,7 +732,7 @@ test('Current Run and tool actions settle live while exact review stays selected
             .then(Number)
         expect(await level('Live gate lookup')).toBe((await level('Call one Tool')) + 1)
         await page
-          .getByRole('region', { name: 'Task', exact: true, includeHidden: true })
+          .getByRole('dialog', { name: 'Task activity', exact: true, includeHidden: true })
           .getByRole('heading', {
             name: `Concurrent ${scope} actions`,
             exact: true,
@@ -778,7 +794,7 @@ test('Current Run and tool actions settle live while exact review stays selected
         await expect
           .poll(() => selectedRow.getAttribute('data-record-key'))
           .toBe(remaining.invocation)
-        await page.getByRole('dialog', { name: 'Review action', exact: true }).waitFor()
+        await page.getByRole('region', { name: 'Review action', exact: true }).waitFor()
         await page.getByRole('button', { name: 'Approve', exact: true }).waitFor()
         // The decision keeps the exact comment as its Comment fact.
         const approved = await api.activity.inspectApproval({ name: decided.name })

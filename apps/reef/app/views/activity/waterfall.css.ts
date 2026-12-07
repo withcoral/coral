@@ -1,6 +1,7 @@
 import { globalStyle, keyframes, style } from '@vanilla-extract/css'
 import { theme } from '@/wax/theme/theme.css'
 import { SINGLE_PANE_MAX_WIDTH } from './breakpoint'
+import { compactTimes } from './time-breakdown.css'
 
 export const narrow = `(max-width: ${SINGLE_PANE_MAX_WIDTH}px)`
 
@@ -14,8 +15,6 @@ export const pane = style({
 })
 export const heading = style({ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 })
 export const title = style({ minWidth: 0, flex: '1 1 auto' })
-/** Only the single-pane flow needs a way back to the list. */
-export const back = style({ display: 'none', '@media': { [narrow]: { display: 'inline-flex' } } })
 export const toolbar = style({
   display: 'flex',
   flexWrap: 'wrap',
@@ -41,29 +40,53 @@ export const tooltipAnchor = style({
   width: 0,
   pointerEvents: 'none',
 })
+/** The width of the three times beside their ring. */
+const besideWidth = 344
+/**
+ * Where the open record's time went, then what its header says of it: one line where both
+ * fit.
+ */
+export const summary = style({
+  display: 'flex',
+  flexWrap: 'wrap',
+  alignItems: 'center',
+  columnGap: 24,
+  rowGap: 8,
+  // The same room above and below, whichever of the two stands taller. A panel short of
+  // height gives the table most of it.
+  paddingBlock: 16,
+  borderBlockEnd: `1px solid ${theme.stroke.primary}`,
+  minWidth: 0,
+  '@container': { [compactTimes]: { paddingBlock: 8 } },
+})
+/** The open Task's facts take the room the breakdown leaves, up to a line of feedback that
+ * still reads comfortably. */
+export const summaryHeader = style({ flex: '1 1 232px', maxWidth: 640, minWidth: 0 })
 /**
  * The time breakdown is as tall as what it says, so the controls sit right under it. Its
  * parts and notes keep their places while values load or a note goes, so the table under
- * it does not move. On a short screen it gives its room to the table.
+ * it does not move.
  */
-export const breakdown = style({
-  borderBlockEnd: `1px solid ${theme.stroke.primary}`,
-  flex: '0 1 auto',
-  maxHeight: 'clamp(104px, 28vh, 196px)',
-  minHeight: 0,
-  overflowY: 'auto',
-})
-/** One line that is always there: what loads, or how to read the axis. */
+export const breakdown = style({ flex: '1 1 100%', minWidth: 0 })
+/** Beside a header it keeps one width, so the header starts at the same place for each. */
+export const breakdownBeside = style({ flex: `0 1 ${besideWidth}px`, minWidth: 0 })
+/**
+ * The line above the table, always there: the folding buttons, Find and what loads. Only a
+ * failed read in a narrow waterfall takes a second line.
+ */
 export const status = style({
   display: 'flex',
+  flexWrap: 'wrap',
   alignItems: 'center',
-  gap: 4,
+  columnGap: 8,
+  rowGap: 4,
   flexShrink: 0,
-  height: 22,
+  minHeight: 32,
   minWidth: 0,
-  overflow: 'hidden',
   whiteSpace: 'nowrap',
 })
+/** The loading line gives its room to Find, down to nothing, and never takes a second line. */
+export const loadingStatus = style({ flex: '1 1 0', minWidth: 0, overflow: 'hidden' })
 /** The table always has room for its heading and a few records. */
 export const table = style({
   display: 'flex',
@@ -71,6 +94,9 @@ export const table = style({
   flex: '1 1 0',
   minHeight: 132,
 })
+// In a short panel only the table gives up height: the panel scrolls before a control or
+// the minimap is crushed.
+globalStyle(`${pane} > :not(${table})`, { flexShrink: 0 })
 /** A timeline cell: the track fills the row, so bars centre in it. */
 export const trackCell = style({
   alignSelf: 'stretch',

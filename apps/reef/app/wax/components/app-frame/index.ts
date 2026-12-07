@@ -1,2 +1,9 @@
 export { AppFrame } from './app-frame'
-export { TOP_BAR_CENTRE_PX } from './constants'
+export {
+  COLLAPSED_SIDEBAR_WIDTH_PX,
+  EXPANDED_SIDEBAR_WIDTH_PX,
+  SIDEBAR_MINIMIZED_SELECTOR,
+  SIDEBAR_MOUNTED_SELECTOR,
+  TOGGLE_BUTTON_SIZE_PX,
+  TOP_BAR_CENTRE_PX,
+} from './constants'

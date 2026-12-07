@@ -875,3 +875,250 @@ async fn replacement_rechecks_the_grant_deadline_after_client_bootstrap() {
     );
     assert_eq!(upstream.knobs.tokens.load(Ordering::SeqCst), 1);
 }
+
+struct FailOncePublisher {
+    fail_next: std::sync::atomic::AtomicBool,
+    providers: crate::ProviderModule,
+}
+
+#[async_trait::async_trait]
+impl crate::WorkspaceProviderPublisher for FailOncePublisher {
+    async fn publish_workspace_provider(
+        &self,
+        context: &crate::ChangeContext,
+        request: WorkspaceProviderPublicationRequest,
+    ) -> Result<crate::ProviderPublication, Error> {
+        if self.fail_next.swap(false, Ordering::SeqCst) {
+            return Err(Error::Internal(crate::InternalFault::Encoding));
+        }
+        Ok(
+            Box::pin(self.providers.publish_workspace_provider(context, request))
+                .await?
+                .into_parts()
+                .0,
+        )
+    }
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one journey verifies discovery refusal, ready publication commitment, callback settlement into publication, and callback replay"
+)]
+async fn ready_oauth_authorization_with_publication_publishes_on_callback_and_discovery_refuses_it()
+{
+    let upstream = OAuthMcp::start().await;
+    let harness = harness(None).await;
+    let (actor, workspace) = workspace_owner(&harness, "user:oauth-settle-publish").await;
+    let owner = workspace.id();
+    let context = change_context(actor.clone(), 10, '1');
+    let setup = harness
+        .accounts
+        .prepare_remote_fixture(
+            &context,
+            owner,
+            crate::tests::mcp_url(upstream.mcp_url()),
+            None,
+        )
+        .await
+        .unwrap();
+    let publish = crate::SetupPublication::new(
+        super::super::account_tests::authorization_request(),
+        crate::access::ProviderNamespace::parse("weather").unwrap(),
+        CredentialRoute::Fixed,
+    )
+    .unwrap();
+    // Discovery OAuth may never carry a publication commitment.
+    assert!(matches!(
+        harness
+            .accounts
+            .start_setup_authorization(
+                &context,
+                owner,
+                setup.id(),
+                1,
+                client().publishing(publish.clone())
+            )
+            .await,
+        Err(Error::ProviderSetupNotReady)
+    ));
+    assert_eq!(upstream.knobs.registrations.load(Ordering::SeqCst), 0);
+    let after_refused = harness
+        .providers
+        .inspect_setup(&actor, owner, setup.id(), UnixNanos::new(11))
+        .await
+        .unwrap();
+    assert_eq!(
+        after_refused.setup.state(),
+        ProviderSetupState::AwaitingAuthorization
+    );
+    assert!(after_refused.authentication.authorization.is_none());
+    assert!(!after_refused.authentication.authorized);
+    assert_eq!(after_refused.publication, None);
+
+    // Discovery sign-in without a publication commitment leaves the Setup ready and unpublished.
+    let discovery_started = harness
+        .accounts
+        .start_setup_authorization(&context, owner, setup.id(), 1, client())
+        .await
+        .unwrap();
+    assert_eq!(
+        discovery_started.authorization.as_ref().unwrap().publish,
+        None
+    );
+    let discovery_completed = harness
+        .accounts
+        .complete_setup_authorization(
+            &context,
+            Some((owner, setup.id())),
+            &state_of(
+                discovery_started
+                    .authorization
+                    .unwrap()
+                    .authorization_url
+                    .as_deref()
+                    .unwrap(),
+            ),
+            Secret::new(CODE.into()).unwrap(),
+        )
+        .await
+        .unwrap();
+    let discovery_grant = discovery_completed
+        .authentication
+        .provisional_grant_id
+        .unwrap();
+    let after_discovery = harness
+        .providers
+        .inspect_setup(&actor, owner, setup.id(), UnixNanos::new(11))
+        .await
+        .unwrap();
+    assert_eq!(after_discovery.setup.state(), ProviderSetupState::Ready);
+    assert_eq!(after_discovery.publication, None);
+    assert_eq!(
+        harness
+            .providers
+            .inspect_providers(&actor, owner)
+            .await
+            .unwrap()
+            .len(),
+        0
+    );
+
+    // Starting the runtime sign-in from the ready Setup records the publication commitment.
+    let revision = after_discovery.configuration.revision;
+    let runtime_started = harness
+        .accounts
+        .start_setup_authorization(
+            &context,
+            owner,
+            setup.id(),
+            revision,
+            client()
+                .replacing_grant(discovery_grant)
+                .publishing(publish.clone()),
+        )
+        .await
+        .unwrap();
+    let auth = runtime_started.authorization.unwrap();
+    assert_eq!(auth.publish, Some(publish.clone()));
+    let runtime_state = state_of(auth.authorization_url.as_deref().unwrap());
+
+    // Completing the callback after a transient post-seal failure replays into publication
+    // without exchanging the OAuth code a second time.
+    let accounts = harness
+        .accounts
+        .clone()
+        .with_provider_publisher(std::sync::Arc::new(FailOncePublisher {
+            fail_next: std::sync::atomic::AtomicBool::new(true),
+            providers: harness.providers.clone(),
+        }));
+    assert!(matches!(
+        accounts
+            .complete_setup_authorization(
+                &context,
+                Some((owner, setup.id())),
+                &runtime_state,
+                Secret::new(CODE.into()).unwrap(),
+            )
+            .await,
+        Err(Error::Internal(crate::InternalFault::Encoding))
+    ));
+    assert_eq!(upstream.knobs.tokens.load(Ordering::SeqCst), 2);
+    let mid_settlement = harness
+        .providers
+        .inspect_setup(&actor, owner, setup.id(), UnixNanos::new(11))
+        .await
+        .unwrap();
+    assert_eq!(mid_settlement.setup.state(), ProviderSetupState::Ready);
+    assert_eq!(mid_settlement.publication, None);
+
+    accounts
+        .complete_setup_authorization(
+            &context,
+            Some((owner, setup.id())),
+            &runtime_state,
+            Secret::new(CODE.into()).unwrap(),
+        )
+        .await
+        .unwrap();
+    let settled = harness
+        .providers
+        .inspect_setup(&actor, owner, setup.id(), UnixNanos::new(12))
+        .await
+        .unwrap();
+    let publication = settled
+        .publication
+        .expect("callback settles into publication");
+    assert_eq!(publication.outcome(), ProviderPublicationOutcome::Succeeded);
+    assert_eq!(
+        settled.setup.state(),
+        ProviderSetupState::Consumed(publication.id().clone())
+    );
+    let provider = publication.published_provider().unwrap();
+    assert_eq!(provider.call_root().as_str(), "coral.providers.weather");
+    let shared = harness
+        .accounts
+        .get_account(&context, owner, provider.id(), &AccountScope::Shared)
+        .await
+        .unwrap()
+        .account
+        .unwrap();
+    assert_eq!(shared.state, AccountState::Ready);
+    assert_ne!(shared.id, discovery_grant);
+    assert_eq!(upstream.knobs.tokens.load(Ordering::SeqCst), 2);
+
+    // Replaying the exact callback after consumption changes nothing and keeps the same publication.
+    let settled_publication_id = publication.id().clone();
+    accounts
+        .complete_setup_authorization(
+            &context,
+            Some((owner, setup.id())),
+            &runtime_state,
+            Secret::new(CODE.into()).unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(upstream.knobs.tokens.load(Ordering::SeqCst), 2);
+    let after_replay = harness
+        .providers
+        .inspect_setup(&actor, owner, setup.id(), UnixNanos::new(13))
+        .await
+        .unwrap();
+    assert_eq!(
+        after_replay.setup.state(),
+        ProviderSetupState::Consumed(settled_publication_id.clone())
+    );
+    assert_eq!(
+        after_replay.publication.unwrap().id(),
+        &settled_publication_id
+    );
+    assert_eq!(
+        harness
+            .providers
+            .inspect_providers(&actor, owner)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+}

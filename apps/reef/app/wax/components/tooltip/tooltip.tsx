@@ -30,7 +30,15 @@ interface TooltipBaseProps {
 
 export type TooltipProps = TooltipBaseProps &
   (
-    | { openOnTap?: false; showOnlyWhenTruncated?: boolean }
+    | {
+        openOnTap?: false
+        showOnlyWhenTruncated?: boolean
+        /**
+         * When false, the tip closes as the pointer leaves the trigger, so what the tip
+         * covers takes the pointer, such as rows that are picked next. True by default.
+         */
+        hoverable?: boolean
+      }
     | {
         /**
          * Also opens on a tap, a click, Enter or keyboard focus, as a popover. Base UI
@@ -40,6 +48,7 @@ export type TooltipProps = TooltipBaseProps &
          */
         openOnTap: true
         showOnlyWhenTruncated?: never
+        hoverable?: never
       }
   )
 
@@ -50,6 +59,7 @@ export function Tooltip({
   className,
   content,
   delay = 400,
+  hoverable = true,
   maxWidth = DEFAULT_MAX_WIDTH,
   openOnTap = false,
   showOnlyWhenTruncated = false,
@@ -80,6 +90,7 @@ export function Tooltip({
       className={className}
       content={content}
       delay={delay}
+      hoverable={hoverable}
       maxWidth={maxWidth}
       showOnlyWhenTruncated={showOnlyWhenTruncated}
       side={side}
@@ -156,6 +167,7 @@ function HoverTooltip({
   className,
   content,
   delay,
+  hoverable,
   maxWidth,
   showOnlyWhenTruncated,
   side,
@@ -163,6 +175,7 @@ function HoverTooltip({
   onOpenChange,
 }: Required<
   Omit<TooltipBaseProps, 'className' | 'anchor' | 'onOpenChange'> & {
+    hoverable: boolean
     showOnlyWhenTruncated: boolean
   }
 > &
@@ -178,7 +191,11 @@ function HoverTooltip({
 
   return (
     <BaseTooltip.Provider delay={delay}>
-      <BaseTooltip.Root disabled={disabled} onOpenChange={(open) => onOpenChange?.(open)}>
+      <BaseTooltip.Root
+        disabled={disabled}
+        disableHoverablePopup={!hoverable}
+        onOpenChange={(open) => onOpenChange?.(open)}
+      >
         <BaseTooltip.Trigger
           ref={composedRef}
           render={children as React.ReactElement<Record<string, unknown>>}

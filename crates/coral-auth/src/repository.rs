@@ -5,8 +5,10 @@
 //! one also finds a User there. The store for User Identifiers finds every User
 //! at sign-in in this release.
 
+use std::collections::HashSet;
+
 use coral_db::{QueryExecutor, RowLock, Transaction};
-use sea_query::{Expr, ExprTrait as _, Iden, Query};
+use sea_query::{ColumnRef, Expr, ExprTrait as _, Iden, Query, UnionType};
 
 use crate::user_identifiers::repository::UserIdentifiers;
 use crate::{Error, UserId, VerifiedLogin};
@@ -41,7 +43,9 @@ pub(crate) enum StoredUpstreamSubject {
     Present(UpstreamSubject),
     /// Both columns are empty, as a login without a Subject writes them.
     Absent,
-    /// `users` lacks the User's row or holds only one of the two columns.
+    /// `users` has no row for the User.
+    MissingRow,
+    /// `users` holds only one of `issuer` or `subject`.
     Corrupt,
 }
 
@@ -147,30 +151,88 @@ pub(super) async fn insert_user_columns(
     Ok(())
 }
 
-/// Records `issuer` and `subject` on an unjoined `users` row when an OIDC
-/// identity is bound to it.
-pub(super) async fn bind_oidc_subject(
+/// OIDC `(issuer, subject)` columns written when binding an unjoined `users` row.
+pub(super) struct OidcSubjectColumns<'a> {
+    pub(super) issuer: &'a str,
+    pub(super) subject: &'a str,
+}
+
+/// Records `oidc_subject` and `display_name` on an unjoined `users` row when
+/// an upstream identity is bound to it.
+pub(super) async fn bind_unjoined_user_columns(
     transaction: &mut Transaction<'_>,
     user_id: &UserId,
-    issuer: &str,
-    subject: &str,
+    oidc_subject: Option<OidcSubjectColumns<'_>>,
     display_name: Option<&str>,
 ) -> Result<(), Error> {
+    if oidc_subject.is_none() && display_name.is_none() {
+        return Ok(());
+    }
     let mut update = Query::update();
     update
         .table(Users::Table)
-        .values([
-            (Users::Issuer, Expr::val(Some(issuer.to_string()))),
-            (Users::Subject, Expr::val(Some(subject.to_string()))),
-        ])
         .and_where(Expr::col(Users::UserId).eq(user_id.as_str()))
         .and_where(Expr::col(Users::Issuer).is_null())
         .and_where(Expr::col(Users::Subject).is_null());
+    if let Some(OidcSubjectColumns { issuer, subject }) = oidc_subject {
+        update.values([
+            (Users::Issuer, Expr::val(Some(issuer.to_string()))),
+            (Users::Subject, Expr::val(Some(subject.to_string()))),
+        ]);
+    }
     if let Some(name) = display_name {
         update.value(Users::DisplayName, Expr::val(Some(name.to_string())));
     }
     transaction.execute(update).await?;
     Ok(())
+}
+
+/// Executes `query` (selecting a single `user_id` column) and parses the rows
+/// into a [`HashSet<UserId>`].
+pub(crate) async fn fetch_user_id_set(
+    tx: &mut Transaction<'_>,
+    query: sea_query::SelectStatement,
+    corrupt_message: &'static str,
+) -> Result<HashSet<UserId>, Error> {
+    let rows: Vec<UserIdRow> = tx.fetch_all(query).await?;
+    rows.into_iter()
+        .map(|row| {
+            UserId::parse(&row.user_id).map_err(|_error| Error::CorruptData(corrupt_message.into()))
+        })
+        .collect()
+}
+
+/// Every current Organization Member holding a User Identifier in the store or
+/// a Subject from before the store on `users.subject`, read in one statement.
+pub(super) async fn current_member_identifier_holders(
+    tx: &mut Transaction<'_>,
+) -> Result<HashSet<UserId>, Error> {
+    let mut legacy = Query::select();
+    legacy
+        .column(Users::UserId)
+        .from(Users::Table)
+        .and_where(Expr::col(Users::Subject).is_not_null());
+    coral_workspace::organization_member_repository::restrict_current_members(
+        &mut legacy,
+        ColumnRef::Column(Users::UserId.into()),
+    );
+
+    let mut identifiers = Query::select();
+    identifiers
+        .column(UserIdentifiers::UserId)
+        .from(UserIdentifiers::Table);
+    coral_workspace::organization_member_repository::restrict_current_members(
+        &mut identifiers,
+        ColumnRef::Column(UserIdentifiers::UserId.into()),
+    );
+    identifiers.union(UnionType::Distinct, legacy);
+
+    fetch_user_id_set(
+        tx,
+        identifiers,
+        "authentication directory row has invalid Coral User identity",
+    )
+    .await
 }
 
 /// Whether `users` holds a legacy or OIDC `subject` for `user_id`.
@@ -238,8 +300,8 @@ pub(crate) async fn upstream_subject(
             issuer: None,
             subject: None,
         }) => StoredUpstreamSubject::Absent,
-        None
-        | Some(
+        None => StoredUpstreamSubject::MissingRow,
+        Some(
             UpstreamSubjectRow {
                 issuer: Some(_),
                 subject: None,

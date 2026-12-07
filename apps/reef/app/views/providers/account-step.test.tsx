@@ -1,11 +1,15 @@
 /** @vitest-environment happy-dom */
 
-import { screen } from '@testing-library/react'
+import { fireEvent, screen } from '@testing-library/react'
 import { act } from 'react'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 
 import { LocalDeploymentContext } from '@/lib/deployment'
-import type { CreationAttempt } from '@/lib/provider-publication-attempt/model'
+import {
+  parseAttempt,
+  reconcileAttempt,
+  type CreationAttempt,
+} from '@/lib/provider-publication-attempt/model'
 import { markupRoute, renderRoute } from '@/test-support/route'
 import { AccountStep } from './account-step'
 import type { ConfigurationReviewView, SetupView, StepperResult } from './types'
@@ -227,7 +231,12 @@ describe('the account step', () => {
   })
 })
 
-// A device sign-in in flight, and what the page reads once it finishes in the other tab.
+// A device sign-in in flight, started from the account question.
+const devicePublish = {
+  requestId: '22222222-2222-4222-8222-222222222222',
+  namespace: 'example',
+  route: 'caller' as const,
+}
 const device: Partial<SetupView> = {
   ...credentialed,
   credentialMethod: 'device',
@@ -239,6 +248,7 @@ const device: Partial<SetupView> = {
     failure: '',
     clientId: 'client',
     expiresAt: '',
+    publish: devicePublish,
   },
 }
 const deviceDone: Partial<SetupView> = {
@@ -250,130 +260,192 @@ const deviceDone: Partial<SetupView> = {
 
 it.each([
   // Starting the sign-in reloads the page before any account is in hand.
-  ['a device sign-in in flight', 'pending', true, 'Connect now'],
+  ['a device sign-in in flight', { ...device.authorization! }, 'Connect now'],
+  // Against an older Coral server during a rolling upgrade, publish is absent.
+  [
+    'a device sign-in in flight on an older Coral server',
+    { ...device.authorization!, publish: undefined },
+    'Connect now',
+  ],
   // A failed sign-in keeps the answer, so the person can see the error and retry.
-  ['a failed device sign-in', 'failed', true, 'Connect now'],
-  // Choosing to connect later after starting a sign-in leaves it pending.
-  // The later answer wins over the sign-in it abandoned.
-  ['a sign-in abandoned for a later answer', 'pending', false, 'Connect later'],
-] as const)(
-  'keeps the right answer on reload after %s',
-  (_case, state, returnFromConnect, chosen) => {
-    renderRoute(() => (
+  [
+    'a failed device sign-in',
+    { ...device.authorization!, state: 'failed' as const, failure: 'access_denied' },
+    'Connect now',
+  ],
+  // Without an open or failed sign-in on the ready Setup, caller connects later.
+  ['an answer to connect later', null, 'Connect later'],
+] as const)('keeps the right answer on reload after %s', (_case, authorization, chosen) => {
+  renderRoute(() => (
+    <AccountStep
+      attempt={{ ...attempt, account: 'caller' }}
+      setup={{
+        ...setup,
+        ...device,
+        authorization,
+      }}
+      basePath="/workspaces/demo/providers/new"
+      form={{ csrf: 'test-csrf', requestId: '22222222-2222-4222-8222-222222222222' }}
+      pending={false}
+      callbackUrl="https://coral.test/callback"
+      backPath="/workspaces/demo/providers/new?setup=1"
+    />
+  ))
+  // The sign-in code dialog covers the step, so the answer sits behind it.
+  expect(
+    screen.getByRole('radio', { name: chosen, hidden: true }).getAttribute('aria-checked'),
+  ).toBe('true')
+})
+
+// Catches: an in-flight OAuth or device sign-in leaving the account radios
+// editable, so switching to "Connect now" or "Connect later" misleads the owner
+// while Coral settles or resumes the already-committed shared-account route.
+it('locks the account choice and offers Start over while an OAuth sign-in is pending', () => {
+  renderRoute(() => (
+    <AccountStep
+      attempt={{ ...attempt, account: 'fixed' }}
+      setup={{
+        ...setup,
+        ...credentialed,
+        credentialMethod: 'oauth',
+        authorization: {
+          ...device.authorization!,
+          userCode: undefined,
+          publish: { ...devicePublish, route: 'fixed' },
+        },
+      }}
+      basePath="/workspaces/demo/providers/new"
+      form={{ csrf: 'test-csrf', requestId: '22222222-2222-4222-8222-222222222222' }}
+      pending={false}
+      callbackUrl="https://coral.test/callback"
+      backPath="/workspaces/demo/providers/new?setup=1"
+    />
+  ))
+
+  const shared = screen.getByRole('radio', { name: 'Connect an account' })
+  const ownNow = screen.getByRole('radio', { name: 'Connect now' })
+  const ownLater = screen.getByRole('radio', { name: 'Connect later' })
+  expect(shared.getAttribute('aria-checked')).toBe('true')
+  expect(shared.getAttribute('aria-disabled')).toBe('true')
+  expect(ownNow.getAttribute('aria-disabled')).toBe('true')
+  expect(ownLater.getAttribute('aria-disabled')).toBe('true')
+
+  fireEvent.click(ownNow)
+  fireEvent.click(ownLater)
+  expect(shared.getAttribute('aria-checked')).toBe('true')
+
+  const resume = screen.getByRole('button', { name: 'Continue sign-in' }).closest('form')
+  expect(resume).not.toBeNull()
+  const resumeFields = new FormData(resume!)
+  expect(resumeFields.get('intent')).toBe('oauth-resume')
+  expect(resumeFields.get('account')).toBe('fixed')
+
+  const startOver = screen.getByRole('button', { name: 'Start over' }).closest('form')
+  expect(startOver).not.toBeNull()
+  expect(new FormData(startOver!).get('intent')).toBe('cancel')
+})
+
+// A Setup with a completed discovery OAuth grant.
+const discoveryOAuthDone: Partial<SetupView> = {
+  ...held,
+  credentialMethod: 'oauth',
+  authorization: {
+    ...deviceDone.authorization!,
+    userCode: undefined,
+    publish: undefined,
+  },
+}
+
+// Catches: a malicious Program that prepared a setup directing an owner who
+// completed discovery OAuth to ?setup=<id>&account=fixed&toolsAccepted=1&returnFromConnect=1,
+// causing AccountStep to auto-submit PublishProvider with the owner's CSRF token
+// and share the discovery grant with the workspace.
+it.each([
+  ['a forged shared-account return link', 'account=fixed&toolsAccepted=1&returnFromConnect=1'],
+  ['a forged own-account return link', 'account=caller&toolsAccepted=1&returnFromConnect=1'],
+  [
+    'a forged link that also names the grant',
+    `account=fixed&accountGrant=${held.provisionalGrantId}&toolsAccepted=1&returnFromConnect=1`,
+  ],
+] as const)('never auto-submits on %s', async (_, query) => {
+  const submissions: FormData[] = []
+  const programSetup: SetupView = {
+    ...setup,
+    ...discoveryOAuthDone,
+    request: { namespace: 'weather', route: 'caller' },
+  }
+  const forged = reconcileAttempt(
+    parseAttempt('workspace', new URLSearchParams(`setup=${setup.id}&${query}`)),
+    programSetup,
+  )
+  const { router } = renderRoute(
+    () => (
       <AccountStep
-        attempt={{ ...attempt, account: 'caller', returnFromConnect }}
-        setup={{ ...setup, ...device, authorization: { ...device.authorization!, state } }}
+        attempt={forged}
+        setup={programSetup}
         basePath="/workspaces/demo/providers/new"
         form={{ csrf: 'test-csrf', requestId: '22222222-2222-4222-8222-222222222222' }}
         pending={false}
         callbackUrl="https://coral.test/callback"
         backPath="/workspaces/demo/providers/new?setup=1"
       />
-    ))
-    // The sign-in code dialog covers the step, so the answer sits behind it.
-    expect(
-      screen.getByRole('radio', { name: chosen, hidden: true }).getAttribute('aria-checked'),
-    ).toBe('true')
-  },
-)
-
-// A redirect sign-in returns through its callback with the account in hand.
-const redirectDone: Partial<SetupView> = {
-  ...held,
-  credentialMethod: 'oauth',
-  authorization: { ...deviceDone.authorization!, userCode: undefined },
-}
-// A Setup that a Program's addProvider call prepared.
-const programSetup: Partial<SetupView> = {
-  ...redirectDone,
-  request: { namespace: 'weather', route: 'caller' },
-}
-
-// The return from a connect started at the question, and a save from it, which
-// names the grant it saved.
-const returned = { returnFromConnect: true }
-const saved = { ...returned, accountGrant: held.provisionalGrantId }
-
-it.each([
-  // The device sign-in lands while this page revalidates in the first tab.
-  ['a device sign-in for your own account', 'caller', returned, device, deviceDone, true],
-  ['a device sign-in for the shared account', 'fixed', returned, device, deviceDone, true],
-  // The redirect callback reloads this step with the account already in hand.
-  ['a redirect sign-in', 'caller', returned, redirectDone, redirectDone, true],
-  // A save from the question answers it as a sign-in does.
-  ['a saved credential', 'fixed', saved, held, held, true],
-  // A token entered to read the tools answered nothing, even when a link or a
-  // revisited configuration carries the return.
-  ['a discovery save', 'fixed', returned, held, held, false],
-  // Add provider is unavailable, so the sign-in cannot send it either.
-  [
-    'a sign-in with an invalid namespace',
-    'caller',
-    returned,
-    redirectDone,
-    redirectDone,
-    false,
-    true,
-  ],
-  // "Sign in and add provider" was the answer, whoever prepared the Setup.
-  ["a sign-in for a Program's Setup", 'caller', returned, programSetup, programSetup, true],
-  // Without the return, keeping a sign-in in hand is still a choice to make.
-  ['a visit with a sign-in in hand', 'caller', {}, redirectDone, redirectDone, false],
-] as const)(
-  'adds the provider after %s only when that answered the question and Add provider is available',
-  async (_case, account, back, before, after, adds, disabled: boolean = false) => {
-    const submissions: FormData[] = []
-    // What the page showed when the add went out.
-    const shown: { status: boolean; question: boolean }[] = []
-    const { router } = renderRoute(
-      (location) => (
-        <AccountStep
-          attempt={{ ...attempt, account, ...back }}
-          setup={{ ...setup, ...(location.search ? after : before) }}
-          basePath="/workspaces/demo/providers/new"
-          form={{ csrf: 'test-csrf', requestId: '22222222-2222-4222-8222-222222222222' }}
-          pending={false}
-          disabled={disabled}
-          callbackUrl="https://coral.test/callback"
-          backPath="/workspaces/demo/providers/new?setup=1"
-        />
-      ),
-      {
-        routes: [
-          {
-            path: '/workspaces/demo/providers/new',
-            action: async ({ request }) => {
-              shown.push({
-                status: screen.queryByText('Adding Example…') !== null,
-                question:
-                  screen.queryByRole('radiogroup', { name: 'Whose account does it use?' }) !== null,
-              })
-              submissions.push(await request.formData())
-              return null
-            },
+    ),
+    {
+      routes: [
+        {
+          path: '/workspaces/demo/providers/new',
+          action: async ({ request }) => {
+            submissions.push(await request.formData())
+            return null
           },
-        ],
-      },
-    )
-    await act(() => router.navigate('/?done'))
-    if (!adds) {
-      expect(screen.getByRole('button', { name: 'Add provider' })).toBeTruthy()
-      expect(submissions).toEqual([])
-      return
-    }
-    await vi.waitFor(() => expect(submissions).toHaveLength(1))
-    // The step showed the add in place of the question it already asked.
-    expect(shown).toEqual([{ status: true, question: false }])
-    const sent = submissions[0]!
-    expect(sent.get('intent')).toBe('publish')
-    expect(sent.get('account')).toBe(account)
-    expect(sent.get('accountGrant')).toBe(held.provisionalGrantId)
-  },
-)
+        },
+      ],
+    },
+  )
+  await act(() => router.navigate('/?settled'))
+  expect(submissions).toEqual([])
+  expect(screen.getByRole('radiogroup', { name: 'Whose account does it use?' })).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Add provider' })).toBeTruthy()
+})
 
-// Catches: a failed publication returning to this step with no OAuth application
-// Coral can set up, and the sign-in button then sending a form that Reef rejects.
-// Otherwise attemptProgress sends such a Setup to configuration, not here.
+it('submits the reconciled namespace when starting sign-in from a Program setup link', () => {
+  const programSetup: SetupView = {
+    ...setup,
+    ...credentialed,
+    credentialMethod: 'oauth',
+    request: { namespace: 'weather', route: 'caller' },
+  }
+  const reconciled = reconcileAttempt(
+    parseAttempt('workspace', new URLSearchParams(`setup=${setup.id}&toolsAccepted=1`)),
+    programSetup,
+  )
+  renderRoute(
+    <AccountStep
+      attempt={reconciled}
+      setup={programSetup}
+      basePath="/workspaces/demo/providers/new"
+      form={{ csrf: 'test-csrf', requestId: '22222222-2222-4222-8222-222222222222' }}
+      pending={false}
+      callbackUrl="https://coral.test/callback"
+      backPath="/workspaces/demo/providers/new?setup=1"
+    />,
+  )
+  const submit = screen.getByRole<HTMLButtonElement>('button', { name: 'Sign in and add provider' })
+  const submitted = new FormData(submit.form!)
+  expect(submitted.get('intent')).toBe('oauth-start')
+  expect(submitted.get('namespace')).toBe('weather')
+  expect(submitted.get('account')).toBe('caller')
+  expect(submitted.get('requestId')).toBe('22222222-2222-4222-8222-222222222222')
+  fireEvent.click(screen.getByRole('radio', { name: 'Connect an account' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Sign in' }))
+  const sharedSubmit = screen.getByRole('button', { name: 'Sign in and add provider' })
+  const sharedForm = document.getElementById(sharedSubmit.getAttribute('form')!) as HTMLFormElement
+  expect(new FormData(sharedForm).get('account')).toBe('fixed')
+  expect(new FormData(sharedForm).get('namespace')).toBe('weather')
+})
+
+// Catches: a step reached with no OAuth application Coral can set up letting
+// the sign-in button send a form that Reef rejects.
 it.each([
   // The shared account confirms in a dialog before it signs in.
   ['the shared account', 'fixed', 'Sign in with Gmail'],
@@ -383,18 +455,18 @@ it.each([
   (_, account, label) => {
     renderRoute(
       <AccountStep
-        attempt={{ ...attempt, account, returnFromConnect: true }}
+        attempt={{ ...attempt, account }}
         setup={{
           ...setup,
           ...credentialed,
-          // Coral says no sign-in can start.
+          // Coral says no sign-in can start, now or later.
           connectAvailable: false,
+          connectLaterAvailable: false,
           credentialMethod: 'oauth',
           serverName: 'Gmail',
         }}
         basePath="/workspaces/demo/providers/new"
         form={{ csrf: 'test-csrf', requestId: '22222222-2222-4222-8222-222222222222' }}
-        result={{ error: null, credential: null, failed: 'publication_failed' }}
         pending={false}
         callbackUrl="https://coral.test/callback"
         backPath="/workspaces/demo/providers/new?setup=1"
@@ -407,7 +479,7 @@ it.each([
 it('opens a device sign-in in a new tab, so this page stays to pick up the result', () => {
   renderRoute(
     <AccountStep
-      attempt={{ ...attempt, account: 'caller', returnFromConnect: true }}
+      attempt={{ ...attempt, account: 'caller' }}
       setup={{ ...setup, ...device }}
       basePath="/workspaces/demo/providers/new"
       form={{ csrf: 'test-csrf', requestId: '22222222-2222-4222-8222-222222222222' }}
@@ -421,25 +493,33 @@ it('opens a device sign-in in a new tab, so this page stays to pick up the resul
   expect(resume.form!.getAttribute('target')).toBe('_blank')
 })
 
-// Catches: an automatic add that fails bringing back the question it answered,
-// or hiding the reason behind the status.
+// Catches: a failed publication (either from a POST action or recorded on a
+// consumed Setup after background OAuth) bringing back the account question
+// instead of showing the failure and Start over.
 it.each([
   [
-    'Coral refuses the provider',
+    'an action failure',
+    discoveryOAuthDone,
     { failed: 'A provider already uses this namespace.', error: null, credential: null },
-    'A provider already uses this namespace.',
-    'Start over',
   ],
   [
-    'Coral cannot be reached',
-    { error: 'Coral could not add the provider.', credential: null },
-    'Coral could not add the provider.',
-    'Add provider',
+    'a consumed Setup publication failure',
+    {
+      ...discoveryOAuthDone,
+      state: 'consumed' as const,
+      authorized: false,
+      publicationResult: {
+        outcome: 'failed' as const,
+        provider: '',
+        diagnostic: 'A provider already uses this namespace.',
+      },
+    },
+    undefined,
   ],
-] as const)('keeps the question answered when %s after a sign-in', (_, result, reason, action) => {
-  const html = render(redirectDone, { account: 'fixed', returnFromConnect: true }, false, result)
+] as const)('shows Start over without the account question after %s', (_, over, result) => {
+  const html = render(over, { account: 'fixed' }, false, result)
   expect(html).not.toContain('Whose account does it use?')
-  expect(html).not.toContain('Adding Example')
-  expect(html).toContain(reason)
-  expect(html).toContain(action)
+  expect(html).toContain('Not added')
+  expect(html).toContain('A provider already uses this namespace.')
+  expect(html).toContain('Start over')
 })

@@ -60,3 +60,4 @@ uuid.workspace = true
 semver.workspace = true
 url.workspace = true
 wiremock.workspace = true
+zeroize.workspace = true

@@ -369,7 +369,25 @@ impl RegenerationPublicationRow {
     }
 }
 
-pub(super) async fn publication_by_request_in_transaction(
+pub(crate) async fn publication_by_id_in_transaction(
+    transaction: &mut Transaction<'_>,
+    workspace_id: &WorkspaceId,
+    id: &ProviderPublicationId,
+) -> Result<Option<ProviderPublication>, Error> {
+    let row: Option<PublicationRow> = transaction
+        .fetch_optional(
+            publication_columns()
+                .and_where(
+                    Expr::col(ProviderPublications::WorkspaceId).eq(workspace_id.to_string()),
+                )
+                .and_where(Expr::col(ProviderPublications::Id).eq(id.to_string()))
+                .to_owned(),
+        )
+        .await?;
+    row.map(PublicationRow::decode).transpose()
+}
+
+pub(crate) async fn publication_by_request_in_transaction(
     transaction: &mut Transaction<'_>,
     workspace_id: &WorkspaceId,
     request_id: &ManagementRequestId,
@@ -380,10 +398,7 @@ pub(super) async fn publication_by_request_in_transaction(
     row.map(PublicationRow::decode).transpose()
 }
 
-fn publication_statement(
-    workspace_id: &WorkspaceId,
-    request_id: &ManagementRequestId,
-) -> sea_query::SelectStatement {
+fn publication_columns() -> sea_query::SelectStatement {
     Query::select()
         .columns([
             ProviderPublications::Id,
@@ -402,6 +417,14 @@ fn publication_statement(
             ProviderPublications::CompletedAtUnixNanos,
         ])
         .from(ProviderPublications::Table)
+        .to_owned()
+}
+
+fn publication_statement(
+    workspace_id: &WorkspaceId,
+    request_id: &ManagementRequestId,
+) -> sea_query::SelectStatement {
+    publication_columns()
         .and_where(Expr::col(ProviderPublications::WorkspaceId).eq(workspace_id.to_string()))
         .and_where(Expr::col(ProviderPublications::RequestId).eq(request_id.to_string()))
         .to_owned()
@@ -503,7 +526,7 @@ pub(super) async fn insert_regeneration_publication(
     Ok(())
 }
 
-pub(super) async fn publication_request_key_exists_in_transaction(
+pub(crate) async fn publication_request_key_exists_in_transaction(
     transaction: &mut Transaction<'_>,
     workspace_id: &WorkspaceId,
     request_id: &ManagementRequestId,
@@ -515,7 +538,7 @@ pub(super) async fn publication_request_key_exists_in_transaction(
     )
 }
 
-pub(super) async fn publication_request_actor_in_transaction(
+pub(crate) async fn publication_request_actor_in_transaction(
     transaction: &mut Transaction<'_>,
     workspace_id: &WorkspaceId,
     request_id: &ManagementRequestId,

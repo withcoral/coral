@@ -82,6 +82,7 @@ use coral_workspace::{
 pub use account::{
     OAuthClientAuthentication, OAuthClientConfiguration, ProviderSetupInspection,
     SetupAuthentication, SetupAuthorization, SetupAuthorizationState, SetupOAuthClient,
+    SetupPublication,
 };
 pub use coral_catalog::{
     CatalogDiagnostic as PublicationDiagnostic, MCP_DISCOVERY_SNAPSHOT_MAX_BYTES,
@@ -95,7 +96,7 @@ pub mod usage_repository;
 pub use publication::{
     ActivatedGeneration, ProviderPublication, ProviderPublicationId, ProviderPublicationOutcome,
     ProviderRegenerationPublication, ProviderRegenerationRequest, ProviderRenamer,
-    WorkspaceProviderPublicationRequest,
+    WorkspaceProviderPublicationRequest, WorkspaceProviderPublisher,
 };
 pub use types::{
     AdministrativeLifecycleEvent, InvocationToolVerification, LifecycleAction, LifecycleActor,

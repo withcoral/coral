@@ -68,6 +68,7 @@
 //! commit is sufficient to block later dispatch at the Policy Enforcement Point;
 //! no post-commit cleanup is required.
 mod logins;
+mod people_directory;
 mod private_tools;
 mod providers;
 mod secret_stores;
@@ -78,6 +79,10 @@ mod upstream_lifecycle;
 mod workspaces;
 
 pub use logins::LoginWorkflow;
+pub use people_directory::{
+    DIRECTORY_REQUEST_TIMEOUT, DirectoryHook, DirectoryToken, OrganizationPeopleWorkflow,
+    PeopleError,
+};
 pub use private_tools::PrivateToolWorkflow;
 pub use providers::ProviderWorkflow;
 pub use secret_stores::{

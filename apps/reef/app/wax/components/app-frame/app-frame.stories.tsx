@@ -47,20 +47,20 @@ function frameOf(canvasElement: HTMLElement) {
 }
 
 /**
- * The page is a frame beside the navigation. A fine line and round corners on
- * every side set it a little inside the window's edge.
+ * The page runs flush to the top, right and bottom edges of the window beside
+ * the navigation, separated by a single vertical line.
  */
 export const Desktop: Story = {
-  // Catches: a page that runs to the window's edge, or a frame with a line on one side only.
+  // Catches: an outer inset or card border returning around the flush canvas, or
+  // losing the vertical divider beside the navigation.
   play: async ({ canvasElement }) => {
     if (!(await resizeViewport(1280, 800))) return
     const { box, lines, radius } = frameOf(canvasElement)
-    await expect(lines).toEqual(['1px', '1px', '1px', '1px'])
-    await expect(radius).toBe('12px')
-    await expect(box.top).toBe(8)
-    await expect(window.innerWidth - box.right).toBe(8)
-    await expect(window.innerHeight - box.bottom).toBe(8)
-    // The navigation's own padding is the gap on its side.
+    await expect(lines).toEqual(['0px', '0px', '0px', '1px'])
+    await expect(radius).toBe('0px')
+    await expect(box.top).toBe(0)
+    await expect(window.innerWidth - box.right).toBe(0)
+    await expect(window.innerHeight - box.bottom).toBe(0)
     const navigation = within(canvasElement).getByRole('navigation', { name: 'Example navigation' })
     await expect(box.left).toBe(navigation.getBoundingClientRect().right)
   },

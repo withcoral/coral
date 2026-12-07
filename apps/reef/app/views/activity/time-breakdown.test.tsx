@@ -33,7 +33,8 @@ it('groups the interval-union summary into Programs, Provider calls and Outside 
   ]) {
     expect(parts.getByText(label!).closest('li')).toHaveTextContent(duration!)
   }
-  expect(screen.getByText('12.0s')).toBeInTheDocument()
+  // The whole time shows in the ring, and in the line that stands in where no ring fits.
+  expect(screen.getAllByText('12.0s')).toHaveLength(2)
 })
 
 const empty: TimeSummary = {
@@ -56,7 +57,7 @@ it.each([{ ...empty }, { ...empty, total: 0.4, calls: 0.4 }])(
     expect(within(chart).getAllByRole('listitem')).toHaveLength(3)
     expect(container.innerHTML).not.toMatch(/NaN|Infinity/)
     if (summary.total === 0) {
-      expect(within(chart).getAllByText('0ms')).toHaveLength(4)
+      expect(within(chart).getAllByText('0ms')).toHaveLength(5)
       expect(within(chart).queryByRole('button', { name: / · / })).not.toBeInTheDocument()
     } else {
       expect(
@@ -86,6 +87,16 @@ it.each([
   expect(screen.getByText(message)).toBeInTheDocument()
   expect(screen.queryByRole('group', { name: 'Time breakdown chart' })).not.toBeInTheDocument()
 })
+
+// The stacked drawer layout (#3717): the drawer's header states how long its Task took.
+// Catches: a Task losing its own recorded time because its records did not load.
+it.each(['failed', 'unavailable'] as const)(
+  'keeps the whole time of a Task whose records are %s',
+  (state) => {
+    render(<TimeBreakdown root="missing" summary={{ state }} rootRow={traceTask()} announced />)
+    expect(screen.getByText(/^Total time/)).toHaveTextContent('Total time 1m 0s')
+  },
+)
 
 it('holds departed notes for the same root and resets their places for a new root', () => {
   const props = { root: 'live', announced: true }

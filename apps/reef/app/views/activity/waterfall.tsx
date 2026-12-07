@@ -15,26 +15,29 @@ import {
 } from 'react'
 import { Link } from 'react-router'
 import type { ActivityTraceReader } from '@/lib/activity-trace-reader'
-import { openTrace, traceProgress, traceRuns, type ActivityTraceStore } from '@/lib/activity-trace'
+import { traceProgress, traceRuns, type ActivityTraceStore } from '@/lib/activity-trace'
 import { Button, Typography } from '@/wax/components'
+import { FindControls } from '@/wax/components/find-controls'
 import { Icon } from '@/wax/components/icon'
 import { SegmentedControl } from '@/wax/components/segmented-control'
 import { SkeletonText } from '@/wax/components/skeleton'
 import { Tooltip } from '@/wax/components/tooltip'
 import * as Table from '@/wax/components/table'
 import * as Timeline from '@/wax/components/timeline'
+import { filterQuery, type FilterQuery } from '@/wax/utils/filter-query'
 import { visuallyHidden } from '@/wax/components/visually-hidden.css'
 import { ProviderMarksContext } from './call-tool'
 import { ContextImpact, describeContextImpact } from './context-impact'
-import { contextColumn } from './task-activity.css'
 import { preciseDuration } from './duration'
 import { TimeBreakdown, useTimeSummary } from './time-breakdown'
 import { RecordLabel, recordIcon, rowDuration, rowLabel, rowStatus } from './record'
 import { RecordTooltip } from './record-tooltip'
+import { findStatus, foundLabel, matchFrom, recordFinder, stepMatch } from './record-find'
 import {
   overview,
   pendingWaitReason,
   recordFailed,
+  showsRecord,
   waterfall,
   type EventRow,
   type OverviewCounts,
@@ -44,7 +47,7 @@ import {
   type WaterfallRecord,
   type WaterfallRow,
 } from './trace'
-import { selectedTime, useRecordReveal } from './record-reveal'
+import { panToTime, selectedTime, useRecordReveal } from './record-reveal'
 import { useVirtualWaterfall, type VirtualWaterfallItem } from './virtual-waterfall'
 import type { ActivityRow } from './types'
 import * as styles from './waterfall.css'
@@ -57,8 +60,6 @@ const timeModes = [
 ] as const
 
 const NONE: ReadonlySet<string> = new Set()
-/** What the waterfall lays out while no top-level record is open: nothing. */
-const NO_TRACE = openTrace('')
 const utcClock = (time: number) => new Date(time).toISOString().slice(11, 23)
 
 /** The current time, read again each second while `ticking`, so work in progress grows. */
@@ -149,6 +150,8 @@ interface RecordRowProps {
   mark: string | null
   activeMark: string | null
   active: boolean
+  /** The Find that matched this row, when one did. */
+  find?: FilterQuery
   /** What a call that still waits is waiting for, when its Run says. */
   reason: ReturnType<typeof pendingWaitReason>
 }
@@ -186,6 +189,7 @@ function sameRecordRow(a: RecordRowProps, b: RecordRowProps) {
     a.mark !== b.mark ||
     a.activeMark !== b.activeMark ||
     a.active !== b.active ||
+    a.find !== b.find ||
     a.reason !== b.reason ||
     a.from !== b.from ||
     a.to !== b.to
@@ -196,7 +200,16 @@ function sameRecordRow(a: RecordRowProps, b: RecordRowProps) {
 }
 
 /** What a record's row is, whether it is a plain row or heads the records under it. */
-function recordRow({ record, parents, context, selected, mark, active, bands }: RecordRowProps) {
+function recordRow({
+  record,
+  parents,
+  context,
+  selected,
+  mark,
+  active,
+  find,
+  bands,
+}: RecordRowProps) {
   const { row } = record
   return {
     className: bands?.some((band) => !band.outlineOnly) ? styles.enclosureRow : undefined,
@@ -204,6 +217,7 @@ function recordRow({ record, parents, context, selected, mark, active, bands }: 
     'aria-level': record.depth + 1,
     selected: selected || mark !== null,
     active,
+    found: find !== undefined,
     status: rowStatus(row),
     tooltip: <RecordTooltip row={row} parents={parents} />,
     tooltipAnchor: '[data-record-tooltip-anchor]',
@@ -267,11 +281,13 @@ const RecordCells = memo(function RecordCells({
   mark: selectedMark,
   activeMark,
   reason,
+  find,
 }: RecordRowProps) {
   const providers = useContext(ProviderMarksContext)
   const { row, end, wait } = record
   const { open } = context
   const failed = recordFailed(row)
+  const found = find && foundLabel(find, row, providers)
   return (
     <>
       <Table.Cell className={styles.nameCell}>
@@ -302,7 +318,11 @@ const RecordCells = memo(function RecordCells({
               open.select(row)
             }}
           >
-            <RecordLabel row={row} showTitle={false} />
+            <RecordLabel
+              row={row}
+              showTitle={false}
+              found={find && found ? { text: found, query: find } : undefined}
+            />
           </Link>
         </Table.Record>
       </Table.Cell>
@@ -496,8 +516,8 @@ export const rangeText = (from: number, to: number) =>
   `${utcClock(from)} – ${utcClock(to)} UTC · ${preciseDuration(to - from)}`
 
 export interface WaterfallProps {
-  /** Null while no top-level record is open: the table then holds no record. */
-  store: ActivityTraceStore | null
+  /** The records of the open top-level record. */
+  store: ActivityTraceStore
   /** Reads what the trace does not hold yet. Absent, the waterfall shows what `store` holds. */
   reader?: ActivityTraceReader
   /** The rows to show, as `waterfall` lays them out for the records you collapsed. */
@@ -513,6 +533,12 @@ export interface WaterfallProps {
   toggle: (name: string) => void
   /** Collapses, or expands, every group of the waterfall at once. */
   foldAll: (collapse: boolean) => void
+  /**
+   * Takes you to a record Find matched: opens the records around it and moves the cursor
+   * there. With `follow`, open details move to it too. Answers false when the review asks
+   * about an unsent comment first.
+   */
+  goTo: (record: WaterfallRecord, follow: boolean) => boolean
   /** A group is collapsed, so Expand all has work. */
   canExpand: boolean
   /** A group in view is open, so Collapse all has work. */
@@ -522,9 +548,8 @@ export interface WaterfallProps {
   /** The records are concealed for now, so the reading position waits for them. */
   paused?: boolean
   tableRef: React.Ref<HTMLDivElement>
-  /** Where the single-pane flow goes back to: the root list. */
-  listHref: string
-  /** A Task's own header above its waterfall, when a Task is open. */
+  /** The open Task's facts, shown beside the time breakdown. Without them, a heading
+   * here names the root. */
   header?: ReactNode
 }
 
@@ -532,10 +557,10 @@ export interface WaterfallProps {
  * One top-level record on a time axis: every record under it on a row of its own, with a
  * Run's Events as marks on the Run. Above it, where its time went, the controls of the axis
  * and its overview.
- * The table stays the same element whatever record is open, or none, so focus in it stays.
+ * The table stays the same element whatever record is open, so focus in it stays.
  */
 export function Waterfall({
-  store: opened,
+  store,
   reader,
   rows,
   selected,
@@ -545,15 +570,14 @@ export function Waterfall({
   open,
   toggle,
   foldAll,
+  goTo,
   canExpand,
   canCollapse,
   reveal,
   paused,
   tableRef,
-  listHref,
   header,
 }: WaterfallProps) {
-  const store = opened ?? NO_TRACE
   const [mode, setMode] = useState<TimeMode>('call')
   const [marks, setMarks] = useState(true)
   const [ticking, setTicking] = useState(false)
@@ -681,16 +705,39 @@ export function Waterfall({
     estimateSize: estimateRowHeight,
   })
 
+  // Find's text stays while you move between top-level records.
+  const providers = useContext(ProviderMarksContext)
+  const [findText, setFindText] = useState('')
+  const query = useMemo(() => filterQuery(findText), [findText])
+  // Over every record of the trace, also the ones a collapsed record hides.
+  const find = useMemo(() => recordFinder(timing.rows, providers), [timing.rows, providers])
+  const matches = find(query)
+  const matched = useMemo(() => new Set(matches.map((match) => match.row.name)), [matches])
+  // The current match is the one the table's cursor rests on, which is the open record
+  // while details show.
+  const currentAt = matches.findIndex((match) => match.row.name === cursor)
+  const currentMatch = matches[currentAt]?.row.name
+  // A match to bring into view, once the records around it have opened.
+  const [jump, setJump] = useState<{ name: string } | null>(null)
+  const goToMatch = (match: WaterfallRecord | undefined, follow: boolean) => {
+    if (match && goTo(match, follow)) setJump({ name: match.row.name })
+  }
+  const showJump = useEffectEvent((name: string) => {
+    const time = selectedTime(timing.rows, name, to)
+    if (time) panToTime(controller, time)
+    // Also a match you are on, after you scrolled away from it.
+    scrollToRecord(name, { reveal: true })
+  })
+  useEffect(() => {
+    if (jump) showJump(jump.name)
+  }, [jump])
+
   const revealCursor = useEffectEvent(() => {
     if (paused || !cursor) return
     // Marks use their containing row. Activity already resolves collapsed cursors;
     // focus neither expands groups nor selects a different record.
-    const host = rows.find(
-      (row) =>
-        row.kind === 'record' &&
-        (row.row.name === cursor || row.marks.some((mark) => mark.row.name === cursor)),
-    )
-    if (host?.kind === 'record') scrollToRecord(host.row.name, { reveal: true })
+    const host = rows.find(showsRecord(cursor))
+    if (host) scrollToRecord(host.row.name, { reveal: true })
   })
   // Only the focus transition caused by this Tab is reveal intent. Focus restored by
   // dialogs, reconnects or history (and pointer focus) must keep the reading position.
@@ -801,7 +848,8 @@ export function Waterfall({
       selected: row.row.name === selected,
       mark: row.row.name === holder ? selected : null,
       activeMark: row.marks.some((mark) => mark.row.name === active) ? active : null,
-      active: row.row.name === active,
+      active: row.row.name === active || row.row.name === currentMatch,
+      find: matched.has(row.row.name) ? query : undefined,
       reason:
         row.row.kind === 'invocation' && row.wait?.to === null
           ? pendingWaitReason(row.row, runs.get(row.row.run))
@@ -824,39 +872,30 @@ export function Waterfall({
     !store.failed && Boolean(reader) && !progress.complete && !progress.unavailable
   const root = store.rootRow
   // The axis and the breakdown need a record that Coral returned.
-  const shown = opened !== null && !store.unavailable
+  const shown = !store.unavailable
   const timeSummary = useTimeSummary(store, now)
   return (
     <Timeline.Root controller={controller} className={styles.pane} data-activity-waterfall="">
-      {opened && (
+      {!header && (
         <div className={styles.heading} key="heading">
-          <Button.InternalLink
-            to={listHref}
-            variant="secondary"
-            size="x-small"
-            className={styles.back}
-            preventScrollReset
-          >
-            Back to list
-          </Button.InternalLink>
-          {!header && (
-            <Typography.HeadingSmall as="h2" truncate className={styles.title}>
-              {root ? rowLabel(root) : 'Timeline'}
-            </Typography.HeadingSmall>
-          )}
+          <Typography.HeadingSmall as="h2" truncate className={styles.title}>
+            {root ? rowLabel(root) : 'Timeline'}
+          </Typography.HeadingSmall>
         </div>
       )}
-      {opened && header}
-      {shown && (
-        <div className={styles.breakdown} key="breakdown">
-          <TimeBreakdown
-            root={store.root}
-            summary={timeSummary}
-            rootRow={root ?? undefined}
-            announced={loadingShown}
-          />
-        </div>
-      )}
+      <div className={styles.summary} key="summary">
+        {shown && (
+          <div className={header ? styles.breakdownBeside : styles.breakdown}>
+            <TimeBreakdown
+              root={store.root}
+              summary={timeSummary}
+              rootRow={root ?? undefined}
+              announced={loadingShown}
+            />
+          </div>
+        )}
+        {header && <div className={styles.summaryHeader}>{header}</div>}
+      </div>
       {shown && (
         <div className={styles.toolbar} key="toolbar" role="group" aria-label="Timeline controls">
           <SegmentedControl
@@ -921,6 +960,8 @@ export function Waterfall({
           scale={scale}
           folded={mode === 'call' && scale.folds.length > 0}
           complete={progress.complete}
+          matches={matches}
+          current={currentMatch}
           onPanCommit={onMinimapCommit}
           windowContent={
             minimapHint?.root === store.root && (
@@ -963,10 +1004,25 @@ export function Waterfall({
               onClick={() => canCollapse && foldAll(true)}
             />
           </span>
+          <FindControls
+            label="task"
+            placeholder="Find in task"
+            query={findText}
+            onQueryChange={(text) => {
+              setFindText(text)
+              const found = find(filterQuery(text))
+              // Typing leaves open details on their record.
+              goToMatch(matchFrom(timing.rows, found, cursor), false)
+            }}
+            status={query.text ? findStatus(matches.length, currentAt) : ''}
+            pending={loadingShown}
+            count={matches.length}
+            onStep={(by) => goToMatch(stepMatch(timing.rows, matches, cursor, by), true)}
+          />
           {store.failed ? (
             <ReadFailed retry={reader?.retry} />
           ) : loadingShown ? (
-            <div role="status">
+            <div role="status" className={styles.loadingStatus}>
               <span className={visuallyHidden}>
                 {progress.total
                   ? `Loading records… ${progress.loaded.toLocaleString('en-US')} of ${Math.max(progress.total, progress.loaded).toLocaleString('en-US')}`
@@ -985,7 +1041,7 @@ export function Waterfall({
           ref={port}
           // The rows you read stay where they are while records load above them, and each
           // top-level record you return to opens where you left it.
-          readingKey={opened ? store.root : undefined}
+          readingKey={store.root}
           readingPaused={paused}
           revealRecord={revealRow}
           focusable
@@ -1007,8 +1063,7 @@ export function Waterfall({
             },
             { width: 72, label: 'DUR' },
             {
-              // The page narrows this column to nothing where the waterfall has no room.
-              width: contextColumn,
+              width: 88,
               label: 'CONTEXT',
               ariaLabel: 'Context impact',
               align: 'right',
@@ -1019,11 +1074,7 @@ export function Waterfall({
           <Table.Body>
             {!shown && (
               <Table.Status>
-                <Typography.Body>
-                  {opened
-                    ? 'This history is unavailable.'
-                    : 'Select a task or a run to see its timeline.'}
-                </Typography.Body>
+                <Typography.Body>This history is unavailable.</Typography.Body>
               </Table.Status>
             )}
             {shown && (
@@ -1070,6 +1121,8 @@ function MinimapStrip({
   scale,
   folded,
   complete,
+  matches,
+  current,
   onPanCommit,
   windowContent,
 }: {
@@ -1080,6 +1133,9 @@ function MinimapStrip({
   folded: boolean
   /** Every record of the trace has loaded. Until then the strip counts only what has. */
   complete: boolean
+  /** The records Find matched, and the name of the current one. */
+  matches: readonly WaterfallRecord[]
+  current?: string
   onPanCommit: (state: Timeline.TimelineView, interaction: Timeline.MinimapInteraction) => void
   windowContent?: ReactNode
 }) {
@@ -1121,6 +1177,13 @@ function MinimapStrip({
           color={minimapColor(span)}
           end={span.end}
           flagged={span.failed}
+        />
+      ))}
+      {matches.map((match) => (
+        <Timeline.MinimapMatch
+          key={match.row.name}
+          at={scale.toAxis(match.start)}
+          current={match.row.name === current}
         />
       ))}
     </Timeline.Minimap>

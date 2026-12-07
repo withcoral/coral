@@ -7,7 +7,8 @@ import * as Dialog from '@/wax/components/dialog'
 import { IconPlate, type IconName, type IconPlateTone } from '@/wax/components/icon'
 import * as styles from './panel.css'
 
-/** The drawer's close control. A panel's sticky header places it beside the status. */
+/** The control a docked panel adds to its header, such as its close button. A panel's
+ * sticky header places it beside the status. */
 export const PanelClose = createContext<ReactNode>(null)
 
 /** True inside a pane that scrolls on its own: sticky edges meet that pane, not the
@@ -84,7 +85,7 @@ export function PanelHeader({
   details?: ReactNode
   /** Text, never colour alone, such as a Pill. */
   status: ReactNode
-  /** A sticky header leads the drawer and carries its close control; a nested one does not. */
+  /** A sticky header leads its pane and carries `PanelClose`; a nested one does not. */
   sticky?: boolean
 }) {
   const close = useContext(PanelClose)

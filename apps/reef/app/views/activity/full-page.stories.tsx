@@ -21,6 +21,7 @@ import {
 import { workspace } from './fixtures'
 import { instant, traceCall, traceEvent, traceRun, traceTask } from './trace-fixtures'
 import { programAt } from './side-panel-fixtures'
+import { settledDrawer } from './drawer.story-support'
 import {
   approvalStats,
   freezeApprovalStatsClock,
@@ -426,7 +427,7 @@ function approvalStatsStory(state: ApprovalStatsState): Story {
       },
     },
     play: async ({ canvasElement }) => {
-      const canvas = within(canvasElement)
+      const canvas = within(canvasElement.ownerDocument.body)
       const chart = await canvas.findByRole('group', { name: 'Time breakdown chart' })
       await waitFor(() => expect(chart).not.toHaveAttribute('aria-busy', 'true'))
       const parts = within(chart).getByRole('list', { name: 'Time by part' })
@@ -438,9 +439,14 @@ function approvalStatsStory(state: ApprovalStatsState): Story {
             : ['1.50s', '1.50s', '9.00s']
       for (const [index, label] of ['Programs', 'Provider calls', 'Outside Coral'].entries())
         await expect(within(parts).getByText(label).closest('li')).toHaveTextContent(times[index]!)
-      await expect(within(chart).getByText('12.0s')).toBeVisible()
+      // The ring holds the total, or a line under the parts does where it makes room (#3717).
+      // One of the two shows, and the other is not drawn.
+      const totals = within(chart)
+        .getAllByText('12.0s')
+        .filter((total) => total.checkVisibility({ visibilityProperty: true }))
+      await expect(totals).toHaveLength(1)
       const review = await within(canvasElement.ownerDocument.body).findByRole('region', {
-        name: /^Review /,
+        name: `Review ${example.request.callPath}`,
       })
       await waitFor(() => expect(review).toBeVisible())
       await expect(
@@ -467,6 +473,129 @@ export const ApprovalApprovedAfterWait: Story = {
   ...approvalStatsStory('approved'),
   name: 'Approval approved after 8s',
 }
+/**
+ * The stacked drawer layout (#3717). No task opens by itself. A task opens a drawer over
+ * the list, which stays usable beside it. Full screen widens that same drawer, Escape
+ * undoes one step at a time from the list too, and closing returns to the last task.
+ */
+export const TaskDrawerChecks: Story = {
+  play: async ({ canvasElement, userEvent }) => {
+    if (!(await inTestBrowser())) return
+    await resizeViewport(1440, 900)
+    const body = within(canvasElement.ownerDocument.body)
+    const tasks = within(await body.findByRole('table', { name: 'Tasks and runs' }))
+    const link = (name: string) => tasks.getByRole('link', { name })
+    await expect(body.queryByRole('dialog')).toBeNull()
+    await expect(body.queryByRole('table', { name: 'Activity records' })).toBeNull()
+
+    await userEvent.click(link('Audit support history'))
+    const drawer = await settledDrawer(canvasElement.ownerDocument)
+    const shows = (title: string) =>
+      waitFor(() =>
+        expect(within(drawer).getByRole('heading', { name: title, level: 2 })).toBeVisible(),
+      )
+    await shows('Audit support history')
+    // calc(100vw - min(520px, 38vw)) leaves 520px of the list at this width.
+    await expect(drawer.getBoundingClientRect().width).toBeCloseTo(920, 0)
+
+    // A press on the page beside the drawer leaves it open.
+    await userEvent.click(body.getByRole('heading', { name: 'Your recent activity' }))
+    await expect(body.getByRole('dialog', { name: 'Task activity' })).toBe(drawer)
+
+    // Another task replaces the content of this drawer, and the arrows go on from it.
+    await userEvent.click(link('Summarize the open support queue'))
+    await shows('Summarize the open support queue')
+    await waitFor(() => expect(link('Summarize the open support queue')).toHaveFocus())
+    await press('{ArrowDown}')
+    await shows('Audit support history')
+    await expect(link('Audit support history')).toHaveFocus()
+    await press('{ArrowUp}')
+    await shows('Summarize the open support queue')
+    await userEvent.click(link('Audit support history'))
+    await shows('Audit support history')
+    await expect(body.getByRole('dialog', { name: 'Task activity' })).toBe(drawer)
+
+    const records = within(drawer).getByRole('table', { name: 'Activity records' })
+    const row = () =>
+      records.querySelector<HTMLElement>('[data-record-key$="/support-audit-1-listIssues"]')!
+    await waitFor(() => expect(row()).not.toBeNull())
+    await userEvent.click(within(row()).getByRole('link'))
+    const details = await within(drawer).findByRole('region', { name: 'Activity details' })
+    const program = await within(details).findByRole('region', { name: 'Accepted source' })
+    await userEvent.click(within(drawer).getByRole('button', { name: 'Full screen' }))
+    await waitFor(() => expect(drawer.getBoundingClientRect().width).toBeCloseTo(1440, 0))
+    // Full screen, the drawer is a modal: the list it covers leaves the accessibility tree.
+    await waitFor(() => expect(body.queryByRole('table', { name: 'Tasks and runs' })).toBeNull())
+    // The same elements, with the same row selected: nothing mounted anew.
+    await expect(body.getByRole('dialog', { name: 'Task activity' })).toBe(drawer)
+    await expect(within(drawer).getByRole('table', { name: 'Activity records' })).toBe(records)
+    await expect(within(details).getByRole('region', { name: 'Accepted source' })).toBe(program)
+    await expect(row()).toHaveAttribute('aria-selected', 'true')
+
+    // A short window holds both panels at their least heights, and the divider between
+    // them reports the share they have, not the one the drawer opened with.
+    await resizeViewport(1440, 600)
+    const divider = within(drawer).getByRole('separator', { name: 'Resize timeline and details' })
+    const height = (element: Element) => element.getBoundingClientRect().height
+    await waitFor(() => {
+      const [above, below] = [height(divider.previousElementSibling!), height(details)]
+      expect(above / (above + below)).toBeGreaterThan(0.6)
+      expect(divider).toHaveAttribute(
+        'aria-valuenow',
+        `${Math.round((above * 100) / (above + below))}`,
+      )
+    })
+    await resizeViewport(1440, 900)
+
+    // The keyboard reaches the control, and its first Escape still leaves full screen.
+    await userEvent.click(within(drawer).getByRole('button', { name: 'Exit full screen' }))
+    await userEvent.click(within(drawer).getByRole('button', { name: 'Full screen' }))
+    within(drawer).getByRole('button', { name: 'Close details' }).focus()
+    await userEvent.tab()
+    await expect(within(drawer).getByRole('button', { name: 'Exit full screen' })).toHaveFocus()
+    await press('{Escape}')
+    await waitFor(() => expect(drawer.getBoundingClientRect().width).toBeCloseTo(920, 0))
+    await expect(details).toBeVisible()
+
+    // From the list, one press at a time: full screen, the details, then the drawer.
+    await userEvent.click(within(drawer).getByRole('button', { name: 'Full screen' }))
+    await press('{Escape}')
+    await waitFor(() => expect(drawer.getBoundingClientRect().width).toBeCloseTo(920, 0))
+    await expect(details).toBeVisible()
+    link('Audit support history').focus()
+    await press('{Escape}')
+    await waitFor(() => expect(details).not.toBeInTheDocument())
+    await expect(body.getByRole('dialog', { name: 'Task activity' })).toBe(drawer)
+    await press('{ArrowUp}')
+    await shows('Summarize the open support queue')
+    await press('{Escape}')
+    // The leaving drawer keeps its task until it is gone.
+    await waitFor(() => expect(drawer).toHaveAttribute('data-ending-style'))
+    await expect(drawer).toHaveTextContent('Summarize the open support queue')
+    await waitFor(() => expect(body.queryByRole('dialog')).toBeNull())
+    await expect(link('Summarize the open support queue')).toHaveFocus()
+
+    // A full-screen drawer that the window narrows around has no full screen left to
+    // leave, so the first press closes the details.
+    await userEvent.click(link('Audit support history'))
+    const reopened = await settledDrawer(canvasElement.ownerDocument)
+    const first = () =>
+      reopened.querySelector<HTMLElement>('[data-record-key$="/support-audit-1-listIssues"]')!
+    await waitFor(() => expect(first()).not.toBeNull())
+    await userEvent.click(within(first()).getByRole('link'))
+    const narrowed = await within(reopened).findByRole('region', { name: 'Activity details' })
+    await userEvent.click(within(reopened).getByRole('button', { name: 'Full screen' }))
+    await resizeViewport(800, 900)
+    // The narrow drawer has rendered once it offers no full screen to leave.
+    await waitFor(() =>
+      expect(within(reopened).queryByRole('button', { name: 'Exit full screen' })).toBeNull(),
+    )
+    narrowed.focus()
+    await press('{Escape}')
+    await waitFor(() => expect(narrowed).not.toBeInTheDocument())
+    await expect(body.getByRole('dialog', { name: 'Task activity' })).toBe(reopened)
+  },
+}
 export const VirtualizedTimelineChecks: Story = {
   args: {
     initialEntry: `/workspaces/finance/activity?tree=1&record=${encodeURIComponent(audit.name)}&expand=${encodeURIComponent(audit.name)}`,
@@ -474,7 +603,9 @@ export const VirtualizedTimelineChecks: Story = {
   play: async ({ canvasElement }) => {
     if (!(await inTestBrowser())) return
     await resizeViewport(1512, 982)
-    const table = await within(canvasElement).findByRole('table', { name: 'Activity records' })
+    const table = await within(canvasElement.ownerDocument.body).findByRole('table', {
+      name: 'Activity records',
+    })
     const first = () => table.querySelector('[data-record-key$="/runs/support-audit-1"]')
     const last = () => table.querySelector('[data-record-key$="/runs/support-audit-24"]')
     const mounted = () => table.querySelectorAll('[data-record-key]').length
@@ -497,7 +628,7 @@ export const MinimapAndHeaderStackingChecks: Story = {
   play: async ({ canvasElement, userEvent }) => {
     if (!(await inTestBrowser())) return
     await resizeViewport(1512, 982)
-    const canvas = within(canvasElement)
+    const canvas = within(canvasElement.ownerDocument.body)
     const tasks = await canvas.findByRole('table', { name: 'Tasks and runs' })
     await userEvent.click(within(tasks).getByRole('link', { name: 'Audit support history' }))
     const table = await canvas.findByRole('table', { name: 'Activity records' })
@@ -540,7 +671,7 @@ export const MinimapPointerNavigationChecks: Story = {
   play: async ({ canvasElement, userEvent }) => {
     if (!(await inTestBrowser())) return
     await resizeViewport(1512, 982)
-    const canvas = within(canvasElement)
+    const canvas = within(canvasElement.ownerDocument.body)
     const table = await canvas.findByRole('table', { name: 'Activity records' })
     await within(table).findAllByRole('link')
     for (let step = 0; step < 3; step++)
@@ -557,17 +688,23 @@ export const MinimapPointerNavigationChecks: Story = {
     )
     await expect(table.scrollTop).toBe(top)
     await waitFor(() =>
-      expect(canvasElement.querySelector('[data-minimap-click-hint]')).toBeInTheDocument(),
+      expect(
+        canvasElement.ownerDocument.body.querySelector('[data-minimap-click-hint]'),
+      ).toBeInTheDocument(),
     )
     await waitFor(
       () =>
-        expect(canvasElement.querySelector('[data-minimap-click-hint]')).not.toBeInTheDocument(),
+        expect(
+          canvasElement.ownerDocument.body.querySelector('[data-minimap-click-hint]'),
+        ).not.toBeInTheDocument(),
       { timeout: 3000 },
     )
     await click(minimap)
     await waitFor(() => expect(table.scrollTop).toBeGreaterThan(top))
     await waitFor(() =>
-      expect(canvasElement.querySelector('[data-minimap-click-hint]')).not.toBeInTheDocument(),
+      expect(
+        canvasElement.ownerDocument.body.querySelector('[data-minimap-click-hint]'),
+      ).not.toBeInTheDocument(),
     )
   },
 }
@@ -580,7 +717,7 @@ export const OneLineTableChecks: Story = {
   play: async ({ canvasElement, userEvent }) => {
     if (!(await inTestBrowser())) return
     await resizeViewport(1440, 900)
-    const canvas = within(canvasElement)
+    const canvas = within(canvasElement.ownerDocument.body)
     const tasks = await canvas.findByRole('table', { name: 'Tasks and runs' })
     const table = await canvas.findByRole('table', { name: 'Activity records' })
     await userEvent.click(
@@ -610,7 +747,7 @@ export const OneLineTableChecks: Story = {
     await userEvent.click(group.getByRole('button', { name: 'Expand record' }))
     await waitFor(() => expect(child()).toBeInTheDocument())
     await userEvent.click(run)
-    // The rail animates in, so check it until it shows, not once.
+    // The drawer animates in, so check it until it shows, not once.
     await waitFor(() =>
       expect(within(canvasElement.ownerDocument.body).getByRole('dialog')).toBeVisible(),
     )
@@ -627,7 +764,7 @@ export const InteractiveChecks: Story = {
   play: async ({ canvasElement, userEvent }) => {
     if (!(await inTestBrowser())) return
     await resizeViewport(1440, 900)
-    const canvas = within(canvasElement)
+    const canvas = within(canvasElement.ownerDocument.body)
     await expect(await canvas.findByRole('link', { name: 'Tools' })).toBeVisible()
     await expect(canvas.getByRole('link', { name: 'Activity' })).toHaveAttribute(
       'href',
@@ -649,7 +786,7 @@ export const InteractiveChecks: Story = {
     await expect(await canvas.findByText('Inspect support batch 1')).toBeVisible()
     await waitFor(() => expect(fake.calls.some((query) => query.get('load') === 'page')).toBe(true))
     await userEvent.click(canvas.getByText('Inspect support batch 1'))
-    const runRow = canvasElement
+    const runRow = canvasElement.ownerDocument.body
       .querySelector('[data-record-link][href*="invoices-1"]')!
       .closest('[role="row"]')!
     await waitFor(() => expect(runRow).toHaveAttribute('aria-selected', 'true'))
@@ -712,5 +849,177 @@ export const InteractiveChecks: Story = {
         'true',
       ),
     )
+  },
+}
+
+/** Opens the audit task, which holds far more records than the table draws at once. */
+async function openAudit(canvasElement: HTMLElement) {
+  await resizeViewport(1512, 982)
+  const canvas = within(canvasElement.ownerDocument.body)
+  const tasks = await canvas.findByRole('table', { name: 'Tasks and runs' })
+  await click(within(tasks).getByRole('link', { name: 'Audit support history' }))
+  const table = await canvas.findByRole('table', { name: 'Activity records' })
+  const row = (id: string) => table.querySelector<HTMLElement>(`[data-record-key$="/${id}"]`)
+  await waitFor(() => expect(row('invocations/support-audit-1-listComments')).not.toBeNull())
+  /** Waits until `id` is the current match, drawn, tinted and inside the table. */
+  const current = (id: string, kind = 'invocations') =>
+    waitFor(() => {
+      const found = row(`${kind}/${id}`)!
+      expect(found).toHaveAttribute('data-found')
+      expect(found).toHaveAttribute('data-active')
+      expect(found.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+        table.getBoundingClientRect().top,
+      )
+      expect(found.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+        table.getBoundingClientRect().bottom,
+      )
+    })
+  const ticks = (kind = '') =>
+    canvasElement.ownerDocument.body.querySelectorAll(
+      `[data-timeline-match${kind && `="${kind}"`}]`,
+    )
+  const field = canvas.getByRole('searchbox', { name: 'Find in task' })
+  const button = (name: string) => canvas.getByRole('button', { name })
+  const details = () =>
+    within(canvasElement.ownerDocument.body).queryByRole('region', { name: 'Activity details' })
+  return { canvas, tasks, table, row, current, ticks, field, button, details }
+}
+
+/** The request: search in a task marks its matches and gives a way to step through them. */
+export const FindInTaskChecks: Story = {
+  ...Representative,
+  play: async ({ canvasElement, userEvent }) => {
+    if (!(await inTestBrowser())) return
+    const { canvas, tasks, table, row, current, ticks, field, button, details } =
+      await openAudit(canvasElement)
+
+    await userEvent.type(field, 'COMMENTS')
+    await canvas.findByText('1 of 24')
+    await current('support-audit-1-listComments')
+    const first = row('invocations/support-audit-1-listComments')!
+    await expect(first.querySelector('mark')).toHaveTextContent('Comments')
+    // Marking hides no row, and typing opens nothing.
+    await expect(row('invocations/support-audit-1-listIssues')).not.toHaveAttribute('data-found')
+    await expect(details()).not.toBeInTheDocument()
+    await expect(ticks()).toHaveLength(24)
+    await expect(ticks('current')).toHaveLength(1)
+
+    // Back past the first reaches the last, far below what the table had drawn.
+    await expect(row('invocations/support-audit-24-listComments')).not.toBeInTheDocument()
+    await press('{Shift>}{Enter}{/Shift}')
+    await canvas.findByText('24 of 24')
+    await current('support-audit-24-listComments')
+    await press('{Enter}')
+    await canvas.findByText('1 of 24')
+    await current('support-audit-1-listComments')
+    await userEvent.click(button('Next match'))
+    await canvas.findByText('2 of 24')
+    await current('support-audit-2-listComments')
+    await userEvent.click(button('Previous match'))
+    await canvas.findByText('1 of 24')
+
+    // Matches that collapsed records hide still count. A step opens only their own records.
+    await userEvent.click(button('Collapse all records'))
+    await waitFor(() => expect(row('invocations/support-audit-1-listComments')).toBeNull())
+    await expect(canvas.getByText('24 matches')).toBeVisible()
+    await expect(ticks()).toHaveLength(24)
+    await userEvent.click(button('Next match'))
+    await current('support-audit-1-listComments')
+    await expect(row('invocations/support-audit-2-listComments')).toBeNull()
+    await userEvent.click(button('Next match'))
+    await current('support-audit-2-listComments')
+    await expect(row('invocations/support-audit-3-listComments')).toBeNull()
+
+    // A zoomed time axis moves to a match outside it and keeps its zoom.
+    await userEvent.click(field)
+    for (let step = 0; step < 3; step++) await userEvent.click(button('Zoom in'))
+    const shown = canvas.getByRole('slider', { name: 'Visible time range' })
+    const before = shown.getBoundingClientRect()
+    await userEvent.click(field)
+    await press('{Shift>}{Enter}{Enter}{Enter}{/Shift}')
+    await current('support-audit-23-listComments')
+    await waitFor(() => {
+      const after = shown.getBoundingClientRect()
+      expect(after.left).toBeGreaterThan(before.right)
+      expect(Math.abs(after.width - before.width)).toBeLessThan(1)
+    })
+
+    // A run is found by its intent, which its row then spells. A step brings you back to
+    // the only match after you scrolled away from it.
+    await userEvent.click(button('Expand all records'))
+    await userEvent.clear(field)
+    await userEvent.type(field, 'audit support batch 23')
+    await canvas.findByText('1 of 1')
+    await current('support-audit-23', 'runs')
+    await expect(row('runs/support-audit-23')!.querySelector('mark')).toHaveTextContent(
+      'Audit support batch 23',
+    )
+    table.scrollTop = 0
+    await waitFor(() => expect(row('runs/support-audit-23')).toBeNull())
+    await userEvent.click(field)
+    await press('{Enter}')
+    await current('support-audit-23', 'runs')
+
+    // Only a logo stands for the provider in a row, so a match on its name spells it.
+    await userEvent.clear(field)
+    await userEvent.type(field, 'linear.getUser')
+    await waitFor(() => expect(table.querySelector('mark')).toHaveTextContent('linear.getUser'))
+
+    await userEvent.clear(field)
+    await userEvent.type(field, 'zebra')
+    await canvas.findByText('No matches')
+    await expect(ticks()).toHaveLength(0)
+    await expect(table.querySelector('[data-found]')).toBeNull()
+    await expect(button('Next match')).toBeDisabled()
+    await userEvent.click(button('Clear search'))
+    await expect(field).toHaveValue('')
+
+    // The text stays when another task opens.
+    await userEvent.type(field, 'collect')
+    await userEvent.click(
+      within(tasks).getByRole('link', { name: 'Summarize the open support queue' }),
+    )
+    await waitFor(() => expect(row('runs/support-audit-1')).toBeNull())
+    await expect(canvas.getByRole('searchbox', { name: 'Find in task' })).toHaveValue('collect')
+  },
+}
+
+/** Open details follow a step through the matches, and typing never changes them. */
+export const FindWithDetailsChecks: Story = {
+  ...Representative,
+  play: async ({ canvasElement, userEvent }) => {
+    if (!(await inTestBrowser())) return
+    const { canvas, table, row, current, field, details } = await openAudit(canvasElement)
+    await userEvent.type(field, 'comments')
+    await current('support-audit-1-listComments')
+    const link = (batch: number) =>
+      within(row(`invocations/support-audit-${batch}-listComments`)!).getByRole('link')
+    const shown = (id: string) =>
+      waitFor(() => expect(row(`invocations/${id}`)).toHaveAttribute('aria-selected', 'true'))
+    await userEvent.click(link(1))
+    await shown('support-audit-1-listComments')
+    await waitFor(() => expect(details()).toBeVisible())
+    // Step once the details have taken their place under the table: until then the table
+    // is still taking its new size.
+    await waitFor(() => {
+      const panel = details()!.getBoundingClientRect()
+      expect(panel.right).toBeLessThanOrEqual(window.innerWidth)
+      expect(table.getBoundingClientRect().bottom).toBeLessThanOrEqual(panel.top)
+    })
+
+    await userEvent.click(field)
+    await press('{Enter}')
+    await shown('support-audit-2-listComments')
+    await current('support-audit-2-listComments')
+    await canvas.findByText('2 of 24')
+
+    await userEvent.clear(field)
+    await userEvent.type(field, 'getUser')
+    await waitFor(() => expect(table.querySelector('[data-found]')).toBeInTheDocument())
+    await expect(row('invocations/support-audit-2-listComments')).toHaveAttribute(
+      'aria-selected',
+      'true',
+    )
+    await expect(details()).toBeVisible()
   },
 }

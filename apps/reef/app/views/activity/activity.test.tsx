@@ -3,6 +3,7 @@ import { act, fireEvent, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { markupRoute, renderLivePage, renderRoute } from '@/test-support/route'
+import * as animations from '@/wax/animations/animations.css'
 import { Activity, duration } from './activity'
 import { ActivityArchivedContext } from './live'
 import { ProviderMarksContext } from './call-tool'
@@ -183,15 +184,16 @@ const records = () => screen.getByRole('table', { name: 'Activity records' })
 it('marks only the tool call as needing action, never its containing Run', () => {
   const asking = { ...run, task: '', state: 'running' as const, requiresAction: true }
   expect(render(asking)).not.toContain('needs action')
-  const markup = markupRoute(
+  // The waterfall shows in a drawer, which renders in a document only.
+  renderRoute(
     <Activity
       page={waterfallPage(asking, {
         [asking.name]: [{ ...invocation, task: '', state: 'pending', requiresAction: true }],
       })}
     />,
-    '/activity',
+    { entry: '/activity' },
   )
-  expect(markup.split('needs action')).toHaveLength(2)
+  expect(document.body.innerHTML.split('needs action')).toHaveLength(2)
 })
 
 it('retains the selected review and draft across a live refresh, but conceals access loss', async () => {
@@ -328,7 +330,7 @@ it.each<[string, ActivityViewProps['more'], string[]]>([
   expect(screen.queryAllByRole('button', { name: /^(Collapse|Expand) record$/ })).toHaveLength(0)
   if (!more)
     expect(
-      within(screen.getByRole('region', { name: 'Task' })).getByRole('heading', {
+      within(screen.getByRole('dialog', { name: 'Task activity' })).getByRole('heading', {
         name: goal.intent,
       }),
     ).toBeInTheDocument()
@@ -425,9 +427,9 @@ it('says that the history of an open record is unavailable, under that record', 
     />,
     { entry: '/activity' },
   )
-  // The Task's header names it; under the column heading, its history says it is unavailable.
+  // The drawer's heading names the Task; under the column heading, its history says it is unavailable.
   expect(
-    within(screen.getByRole('region', { name: 'Task' })).getByRole('heading', {
+    within(screen.getByRole('dialog', { name: 'Task activity' })).getByRole('heading', {
       name: goal.intent,
     }),
   ).toBeInTheDocument()
@@ -488,11 +490,23 @@ it('ends the detail of a record outside the list without a link back to it', () 
     />,
     { entry: '/activity?record=x' },
   )
-  // A Task states its details in the header above its waterfall, never in a rail.
-  expect(screen.queryByRole('dialog', { name: 'Activity details' })).toBeNull()
-  const header = screen.getByRole('region', { name: 'Task' })
+  // A Task states its details above its waterfall, never below it.
+  expect(screen.queryByRole('region', { name: 'Activity details' })).toBeNull()
+  const header = screen.getByRole('dialog', { name: 'Task activity' })
   expect(within(header).getByRole('heading', { level: 2, name: goal.intent })).toBeInTheDocument()
   expect(screen.queryByRole('link', { name: 'Reveal record' })).toBeNull()
+})
+
+// Intent: layout feedback on #3717, the Task's icon, beside its name in the drawer heading,
+// states its outcome alone.
+// Catches: a badge that repeats the icon, or an icon that no longer names the outcome.
+it('states a Task outcome on the icon beside its name, with no badge', () => {
+  renderRoute(<Activity page={activityPage({ rows: [], selectedRow: goal })} />, {
+    entry: '/activity',
+  })
+  const header = within(screen.getByRole('heading', { name: goal.intent }).closest('header')!)
+  expect(header.getByRole('img', { name: goal.outcome })).toBeInTheDocument()
+  expect(header.queryByText(goal.outcome)).toBeNull()
 })
 
 const recordNames = () =>
@@ -706,6 +720,22 @@ it('says a history loads until Coral answers, and that it did not load when a re
   expect(within(records()).getAllByRole('row').slice(1)).toHaveLength(1)
 })
 
+// Intent: the count in Find reads plainly and pulses while records load. Catches: it
+// standing still while it can still grow, or pulsing on after the load failed.
+it('pulses the count in Find only while records load', async () => {
+  const looking = openTrace(foreignCall.task)
+  const view = renderLivePage(
+    (trace: ReturnType<typeof reader>) => <Activity page={foreignPage} trace={trace} />,
+    reader(looking),
+    { entry: '/activity?record=x' },
+  )
+  await userEvent.type(screen.getByRole('searchbox', { name: 'Find in task' }), 'zebra')
+  expect(screen.getByText('No matches')).toHaveClass(animations.pulseAnimation)
+
+  await view.update(reader({ ...looking, failed: true }))
+  expect(screen.getByText('No matches')).not.toHaveClass(animations.pulseAnimation)
+})
+
 /** A call of the Run at child ordinal `position`. */
 const callAt = (position: number): ActivityRow => ({
   ...invocation,
@@ -778,10 +808,12 @@ it('counts the time of work in progress in the breakdown as the clock moves', as
 })
 
 // Catches: the controls of an axis shown around a table with no record on it.
-it('shows the table alone while no record is open', () => {
-  renderRoute(<Activity page={activityPage({ rows: [] })} />, { entry: '/activity' })
-  expect(within(records()).getByText('Select a task or a run to see its timeline.')).toBeVisible()
-  expect(screen.queryByRole('group', { name: 'Timeline controls' })).toBeNull()
+// The stacked drawer layout (#3717): with no task selected, the list is the whole page.
+it('shows the list alone while no record is open', () => {
+  renderRoute(<Activity page={activityPage({ rows: [goal, run] })} />, { entry: '/activity' })
+  expect(screen.getByRole('table', { name: 'Tasks and runs' })).toBeVisible()
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(screen.queryByRole('table', { name: 'Activity records' })).toBeNull()
 })
 
 it('asks for the children that end where ↑ stopped, from a record below them', async () => {
@@ -799,7 +831,7 @@ it('asks for the children that end where ↑ stopped, from a record below them',
   })
   const trace = reader(absorbPage(openTrace(goal.name), page))
   renderRoute(<Activity page={page} trace={trace} />, { entry: '/activity?record=x' })
-  // The rail shows the record, so the keys start from it.
+  // The details show the record, so the keys start from it.
   const rail = await screen.findByRole('dialog')
   act(() => rail.focus())
   await user.keyboard('{ArrowUp}')
@@ -1002,7 +1034,7 @@ it.each([
       />,
       { entry: '/activity?record=one' },
     )
-    const drawer = screen.getByRole('dialog', { name: 'Activity details' })
+    const drawer = screen.getByRole('region', { name: 'Activity details' })
     expect(within(drawer).getByRole('region', { name: 'Accepted source' })).toBeInTheDocument()
     const selected = within(drawer).getByRole('region', {
       name: 'Selected record',
@@ -1012,10 +1044,13 @@ it.each([
     })
     expect(others).toHaveLength(0)
     expect(heading).toHaveTextContent(title)
-    const header = heading!.closest('header')!
-    expect(within(drawer).getAllByRole('button', { name: 'Close details' })).toEqual([
-      within(header).getByRole('button', { name: 'Close details' }),
-    ])
+    // The drawer's own header closes the details, so the record's header has no control for it.
+    expect(
+      within(screen.getByRole('dialog', { name: 'Task activity' })).getAllByRole('button', {
+        name: 'Close details',
+      }),
+    ).toHaveLength(1)
+    expect(within(drawer).queryByRole('button', { name: 'Close details' })).toBeNull()
     for (const name of ['View in history', 'Reveal record'])
       expect(within(drawer).queryByRole('link', { name })).toBeNull()
   },

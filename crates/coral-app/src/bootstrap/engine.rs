@@ -76,6 +76,8 @@ pub(crate) struct EngineParts {
     pub(crate) edition: coral_edition::EditionInspection,
     /// Usage data; none when the launch supplied no environment.
     pub(crate) usage: Option<UsageReporting>,
+    /// Optional outbound directory synchronization hook (`[auth.directory]`).
+    pub(crate) directory_hook: Option<coral_administration::DirectoryHook>,
 }
 
 /// What the Provider Account module is built from.
@@ -317,6 +319,7 @@ struct Modules {
     edition: coral_edition::EditionInspection,
     usage: Option<coral_usage::UsageData>,
     agent_models: coral_agent_model::AgentModels,
+    directory_hook: Option<coral_administration::DirectoryHook>,
     readiness: EngineReadiness,
     /// The instance's one clock, which the periodic passes and the modules
     /// each surface builds read.
@@ -465,6 +468,7 @@ impl Engine {
             releases,
             edition,
             usage,
+            directory_hook,
         } = parts;
         let workspaces = coral_workspace::WorkspaceModule::new(database.clone());
         let prepared = |catalog: Result<_, coral_catalog::Error>| {
@@ -497,6 +501,7 @@ impl Engine {
             search.modules(&database, &workspaces, &clock);
         let provider_workflow =
             coral_administration::ProviderWorkflow::new(providers.clone(), search_index.clone());
+        let accounts = accounts.with_provider_publisher(Arc::new(provider_workflow.clone()));
         install_coral_providers(&provider_workflow, clock.now()).await?;
         let RunExecutors {
             link,
@@ -558,6 +563,7 @@ impl Engine {
                 edition,
                 usage: usage.as_ref().map(|usage| usage.data.clone()),
                 agent_models,
+                directory_hook,
                 readiness,
                 clock,
                 local_run_executors,
@@ -623,8 +629,22 @@ impl Engine {
             self.modules.runtime_limits.compilation_timeout(),
         )
         .with_clock(Arc::clone(clock));
+        let organization = coral_workspace::OrganizationModule::new(database.clone());
+        let user_directory = coral_auth::UserDirectory::new(database.clone());
+        let access_lifecycle =
+            coral_administration::AccessLifecycleModule::new(database.clone(), workspaces.clone());
+        let organization_people = coral_administration::OrganizationPeopleWorkflow::new(
+            database.clone(),
+            organization.clone(),
+            workspaces.clone(),
+            user_directory.clone(),
+            access_lifecycle.clone(),
+            self.modules.directory_hook.clone(),
+        );
         coral_grpc::Dependencies {
-            organization: coral_workspace::OrganizationModule::new(database.clone()),
+            organization,
+            user_directory,
+            organization_people,
             // A publish and a removal tell the search index after they commit.
             shared_tool_workflow: coral_administration::SharedToolWorkflow::new(
                 database.clone(),
@@ -634,10 +654,7 @@ impl Engine {
             ),
             provider_readiness: self.modules.search.clone(),
             policies: coral_policy::ToolPolicyModule::new(database.clone(), workspaces.clone()),
-            access_lifecycle: coral_administration::AccessLifecycleModule::new(
-                database.clone(),
-                workspaces.clone(),
-            ),
+            access_lifecycle,
             provider_workflow: self.modules.provider_workflow.clone(),
             workspace_workflow: self.modules.workspace_workflow(),
             workspaces: workspaces.clone(),

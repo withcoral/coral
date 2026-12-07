@@ -1,51 +1,60 @@
 import type { ReactNode } from 'react'
+import { Typography } from '@/wax/components'
 import * as DescriptionList from '@/wax/components/description-list'
+import { IconPlate } from '@/wax/components/icon'
 import { ContextImpact } from './context-impact'
-import { DetailHeader } from './detail-header'
-import { RecordedDuration } from './duration'
+import { stateIcon } from './detail-header'
 import { Instant } from './instant'
-import { isOngoing } from './trace'
 import type { ActivityRow } from './types'
 import * as styles from './task-header.css'
 
 type TaskRow = Extract<ActivityRow, { kind: 'task' }>
 
 /**
- * A Task above its waterfall, with what its own details said: its state, the context its
- * results used, how long it took and when, and the feedback its agent gave. Its waterfall
- * below holds the records under it, so no rail shows the Task itself.
+ * The open Task's name, which heads its drawer. Its state shows on the icon, whose shape
+ * differs by tone, and which carries the state's name.
  */
-export function TaskHeader({
+export function TaskTitle({
+  task,
+  actions,
+}: {
+  task: Omit<TaskRow, 'kind'>
+  /** Controls for the Task, such as following it live. */
+  actions?: ReactNode
+}) {
+  const { name, tone } = stateIcon(task.outcome)
+  return (
+    <header className={styles.title}>
+      <IconPlate name={name} tone={tone} label={task.outcome} />
+      <div className={styles.name}>
+        <Typography.HeadingSmall as="h2" className={styles.intent}>
+          {task.intent}
+        </Typography.HeadingSmall>
+      </div>
+      <div className={styles.controls}>{actions}</div>
+    </header>
+  )
+}
+
+/**
+ * What a Task's own details said, beside where its time went: the context its results
+ * used, when it ran, and the feedback its agent gave. Its waterfall below holds the
+ * records under it, so no details panel shows the Task itself.
+ */
+export function TaskFacts({
   task,
   feedback,
-  actions,
 }: {
   task: Omit<TaskRow, 'kind'>
   /** What the agent said of the Task when it ended, when Coral has it. */
   feedback?: string
-  /** Controls for the Task, such as following it live. */
-  actions?: ReactNode
 }) {
   return (
-    <section aria-label="Task" className={styles.header}>
-      <DetailHeader
-        title={task.intent}
-        status={task.outcome}
-        heading="h2"
-        sticky={false}
-        actions={actions}
-      />
-      <DescriptionList.List density="inline">
+    <section aria-label="Task">
+      <DescriptionList.List density="dense">
         {/* The Task's stored total, as its row in the list shows it: — when unavailable. */}
         <DescriptionList.Row label="Context">
           <ContextImpact bytes={task.contextImpactBytes} partial={task.contextImpactPartial} />
-        </DescriptionList.Row>
-        <DescriptionList.Row label="Duration">
-          <RecordedDuration
-            startedAt={task.startedAt}
-            endedAt={task.endedAt}
-            ongoing={isOngoing({ kind: 'task', ...task })}
-          />
         </DescriptionList.Row>
         <DescriptionList.Row label="Started">
           <Instant value={task.startedAt} />

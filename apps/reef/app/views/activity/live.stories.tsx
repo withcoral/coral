@@ -31,8 +31,8 @@ import type {
   RunEvent,
 } from './types'
 
-// Live mode in Chromium: records that arrive while the rail follows them, what the
-// rail and table select, the address, and focus. The step rule is navigation.test.ts's.
+// Live mode in Chromium: records that arrive while the details follow them, what the
+// details and table select, the address, and focus. The step rule is navigation.test.ts's.
 
 const at = '2026-09-18T14:02:00.000Z'
 const task = taskRow('reconcile', 'Reconcile invoices')
@@ -416,11 +416,11 @@ type Story = StoryObj<typeof meta>
 type Play = Parameters<NonNullable<Story['play']>>[0]
 
 async function surface({ canvasElement, userEvent }: Play) {
-  const canvas = within(canvasElement)
+  const canvas = within(canvasElement.ownerDocument.body)
   const screen = within(canvasElement.ownerDocument.body)
   const table = await canvas.findByRole('table', { name: 'Activity records', hidden: true })
   // An approval review names the drawer for its decision.
-  const rail = () => screen.getByRole('dialog', { name: /^(Activity details|Review action)$/ })
+  const rail = () => screen.getByRole('region', { name: /^(Activity details|Review action)$/ })
   const toggle = () => within(rail()).getByRole('button', { name: 'Follow latest record' })
   const address = () => new URLSearchParams(canvas.getByLabelText('Address').textContent ?? '')
   const idle = async () => {
@@ -436,7 +436,7 @@ async function surface({ canvasElement, userEvent }: Play) {
     idle,
     link: (label: string) => within(table).getByRole('link', { name: label }),
     press: (name: string) => userEvent.click(canvas.getByRole('button', { name })),
-    /** Waits until the rail heads with `heading` and the table selects `row`, and only it. */
+    /** Waits until the details head with `heading` and the table selects `row`, and only it. */
     selects: (heading: string, row: string) =>
       waitFor(() => {
         expect(within(rail()).getByRole('heading', { name: heading, level: 2 })).toBeVisible()
@@ -537,7 +537,7 @@ export const YourSelectionStopsIt: Story = {
     await following(true)
     await selects('coral.emit #3', 'emission #3')
 
-    // A key step turns it off too: ↑ selects the mark before the one the rail shows.
+    // A key step turns it off too: ↑ selects the mark before the one the details show.
     rail().focus()
     await userEvent.keyboard('{ArrowUp}')
     await following(false)
@@ -557,11 +557,11 @@ export const YourSelectionStopsIt: Story = {
     await waitFor(() => expect(address().get('live')).toBeNull())
     await selects('Send reminders', 'Reminder run')
 
-    // Closing the rail turns it off, and the next record opens without it.
+    // Closing the details turns it off, and the next record opens without it.
     await userEvent.click(toggle())
     await following(true)
     await selects('console.info #4', 'log #4')
-    await userEvent.click(within(rail()).getByRole('button', { name: 'Close details' }))
+    await userEvent.click(within(document.body).getByRole('button', { name: 'Close details' }))
     await waitFor(() => expect(address().has('record')).toBe(false))
     await expect(address().has('live')).toBe(false)
     await expect(address().get('filter')).toBe('kept')
@@ -582,7 +582,7 @@ export const WaitsForRecords: Story = {
     await press('Add tool')
     await selects('mail.send', 'mail.send')
 
-    // Focus on the old record's content returns to the rail, not to the page.
+    // Focus on the old record's content returns to the details, not to the page.
     const focusable = rail().querySelector<HTMLElement>('summary')!
     focusable.focus()
     await expect(rail().contains(document.activeElement)).toBe(true)
@@ -664,14 +664,13 @@ export const FollowsInTheSourceSplit: Story = {
       [...rail().querySelectorAll('[data-line][data-highlighted]')].map((line) =>
         Number(line.getAttribute('data-line')),
       )
-    /** The selected record's own header holds the toggle beside the close control. */
+    /** The selected record's own header holds the toggle. */
     const ownHeader = async (title: string) => {
       const selected = drawer().getByRole('region', { name: 'Selected record' })
       const headings = within(selected).getAllByRole('heading', { level: 2 })
       await expect(headings.map((heading) => heading.textContent)).toEqual([title])
       const header = headings[0]!.closest('header')!
       await expect(header).toContainElement(toggle())
-      await expect(header).toContainElement(drawer().getByRole('button', { name: 'Close details' }))
     }
     /** Live mode selects `record`, and the source shows the line Coral stored for it. */
     const shows = async (heading: string, row: string, record: string, line: number) => {
@@ -689,7 +688,7 @@ export const FollowsInTheSourceSplit: Story = {
     const separator = () =>
       drawer().getByRole('separator', { name: 'Resize detail and source panes' })
     separator().focus()
-    await userEvent.keyboard('{ArrowUp}')
+    await userEvent.keyboard('{ArrowLeft}')
     const split = separator().getAttribute('aria-valuenow')
     await expect(split).not.toBe('50')
 
@@ -763,7 +762,7 @@ const withActions = () =>
     output(program.name, 5, 'program.logged'),
   ])
 
-/** The rail reviews the approval of `call`, and the table selects that tool only. */
+/** The details review the approval of `call`, and the table selects that tool only. */
 async function reviews(context: Play, call: Child) {
   const { rail, table, address } = await surface(context)
   const label = call.kind === 'invocation' ? call.callPath : call.label

@@ -141,12 +141,25 @@ impl AccountModule {
                 .finish_setup_device(&context, &owner, &id, &generation, result, &lease)
                 .await
             {
-                Ok(discover) => {
+                Ok(settled) => {
+                    if let SettledSetupDevice::Publish(grant_id, publish) = &settled
+                        && let Err(error) = module
+                            .settle_setup_publication(
+                                &context,
+                                &owner,
+                                &id,
+                                *grant_id,
+                                publish.clone(),
+                            )
+                            .await
+                    {
+                        return log_worker_stop(&owner, WorkerStop::Settle, &error);
+                    }
                     if let Err(error) = lease.finish().await {
                         log_worker_stop(&owner, WorkerStop::Finish, &error);
                     }
                     // The sign-in is settled; only the discovery it unblocked failed.
-                    if discover
+                    if matches!(settled, SettledSetupDevice::Discover)
                         && let Err(error) =
                             module.retry_setup_discovery(&context, &owner, &id).await
                     {
@@ -258,7 +271,7 @@ impl AccountModule {
         generation: &str,
         result: Result<oauth::TokenResponse, Error>,
         lease: &Lease,
-    ) -> Result<bool, Error> {
+    ) -> Result<SettledSetupDevice, Error> {
         let mut tx = self.providers.database.begin().await?;
         lease.hold(&mut tx, context.occurred_at()).await?;
         let (authority, loaded) = self.lock_pre_ready(&mut tx, context, owner, id).await?;
@@ -272,10 +285,19 @@ impl AccountModule {
             )
         {
             tx.commit().await?;
-            return Ok(false);
+            return Ok(SettledSetupDevice::None);
         }
         let discover =
             result.is_ok() && loaded.setup.state() == ProviderSetupState::AwaitingAuthorization;
+        let settled = if discover {
+            SettledSetupDevice::Discover
+        } else if result.is_ok()
+            && let Some(publish) = row.publish.clone()
+        {
+            SettledSetupDevice::Publish(row.grant_id, publish)
+        } else {
+            SettledSetupDevice::None
+        };
         let outcome = match result {
             Ok(token) => {
                 let ciphertext = self
@@ -338,8 +360,14 @@ impl AccountModule {
         )
         .await?;
         tx.commit().await?;
-        Ok(discover)
+        Ok(settled)
     }
+}
+
+enum SettledSetupDevice {
+    None,
+    Discover,
+    Publish(super::ProviderAccountId, super::SetupPublication),
 }
 
 fn require_setup_flow(row: &super::setup::Provisional, generation: &str) -> Result<(), Error> {
@@ -753,10 +781,12 @@ impl Lease {
 impl AccountModule {
     fn track_device_task(&self, task: impl Future<Output = ()> + Send + 'static) {
         let mut tasks = self
+            .runtime
             .device_tasks
             .lock()
             .expect("device tasks mutex poisoned");
         if self
+            .runtime
             .device_stopped
             .load(std::sync::atomic::Ordering::SeqCst)
         {
@@ -778,7 +808,7 @@ impl AccountModule {
             &mut tx,
             owner,
             id,
-            &self.device_worker_id,
+            &self.runtime.device_worker_id,
             &token,
             context.occurred_at(),
             lease_end(context.occurred_at()),
@@ -881,12 +911,26 @@ impl AccountModule {
         if let device_repository::Target::Setup(id) = &job.target {
             if let Some(row) = setup_repository::load(&mut tx, &owner, id).await?
                 && row.credential_generation == job.id
-                && row.authorization_state == SetupAuthorizationState::Pending
-                && let Some(requirement) = StoredRequirement::from_contract(&row.contract)
             {
-                tx.commit().await?;
-                self.spawn_setup_device(&context, &owner, id, job.id, requirement);
-                return Ok(());
+                if row.authorization_state == SetupAuthorizationState::Pending
+                    && let Some(requirement) = StoredRequirement::from_contract(&row.contract)
+                {
+                    tx.commit().await?;
+                    self.spawn_setup_device(&context, &owner, id, job.id, requirement);
+                    return Ok(());
+                }
+                if row.authorization_state == SetupAuthorizationState::Succeeded
+                    && let Some(publish) = row.publish
+                {
+                    let grant_id = row.grant_id;
+                    tx.commit().await?;
+                    if let Some(lease) = self.claim_device(&owner, &job.id, &context).await? {
+                        self.settle_setup_publication(&context, &owner, id, grant_id, publish)
+                            .await?;
+                        lease.finish().await?;
+                    }
+                    return Ok(());
+                }
             }
         } else if let device_repository::Target::Account(id) = job.target {
             let row = match super::load_authorization(&mut tx, &owner, id).await {
@@ -920,10 +964,12 @@ impl AccountModule {
         self.abort_device_authorizations();
         let tasks = {
             let mut tasks = self
+                .runtime
                 .device_tasks
                 .lock()
                 .expect("device tasks mutex poisoned");
-            self.device_stopped
+            self.runtime
+                .device_stopped
                 .store(true, std::sync::atomic::Ordering::SeqCst);
             std::mem::take(&mut *tasks)
         };
@@ -934,7 +980,7 @@ impl AccountModule {
             drop(task.await);
         }
         let mut tx = self.providers.database.begin().await?;
-        device_repository::release(&mut tx, &self.device_worker_id).await?;
+        device_repository::release(&mut tx, &self.runtime.device_worker_id).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -947,10 +993,12 @@ impl AccountModule {
     /// Panics if a previous worker poisoned the task registry mutex.
     pub fn abort_device_authorizations(&self) {
         let tasks = self
+            .runtime
             .device_tasks
             .lock()
             .expect("device tasks mutex poisoned");
-        self.device_stopped
+        self.runtime
+            .device_stopped
             .store(true, std::sync::atomic::Ordering::SeqCst);
         for task in tasks.iter() {
             task.abort();

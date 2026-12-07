@@ -268,6 +268,10 @@ test('the mod+backslash shortcut collapses and expands the sidebar', async () =>
   // Toggling saves the preference, which later renders would read.
   onTestFinished(clearSidebarCookie)
   render('/workspaces/ops')
+  const toggle = within(screen.getByRole('navigation', { name: 'Coral' })).getByRole('button', {
+    name: 'Collapse sidebar',
+  })
+  expect(toggle.compareDocumentPosition(switcher())).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
   await userEvent.keyboard('{Control>}[Backslash]{/Control}')
   expect(screen.getByRole('button', { name: 'Expand sidebar' })).toBeInTheDocument()
   await userEvent.keyboard('{Control>}[Backslash]{/Control}')

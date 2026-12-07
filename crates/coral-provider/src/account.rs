@@ -290,6 +290,15 @@ pub struct AccountModule {
     vault: CredentialVault,
     /// The stores this deployment defines. Grants decide which a Workspace may name.
     secret_stores: coral_secret_store::SecretStores,
+    runtime: std::sync::Arc<AccountRuntime>,
+    #[cfg(test)]
+    exchange_gate: Option<std::sync::Arc<OAuthExchangeGate>>,
+    #[cfg(test)]
+    renewal_gate: Option<std::sync::Arc<RenewalGate>>,
+}
+
+#[derive(Clone)]
+pub(crate) struct AccountRuntime {
     device_worker_id: String,
     device_stopped: std::sync::Arc<std::sync::atomic::AtomicBool>,
     device_tasks: std::sync::Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>>,
@@ -299,10 +308,8 @@ pub struct AccountModule {
     client_bootstrap_policy: ClientBootstrapPolicy,
     /// Measures how long work that outlives its request's instant has run.
     clock: std::sync::Arc<dyn coral_db::Clock>,
-    #[cfg(test)]
-    exchange_gate: Option<std::sync::Arc<OAuthExchangeGate>>,
-    #[cfg(test)]
-    renewal_gate: Option<std::sync::Arc<RenewalGate>>,
+    /// Publishes a Setup whose credential settles into creation, notifying search.
+    publisher: Option<std::sync::Arc<dyn crate::WorkspaceProviderPublisher>>,
 }
 
 /// Holds each renewal between the read that found it due and its write, and
@@ -451,12 +458,15 @@ impl AccountModule {
             providers,
             vault,
             secret_stores: coral_secret_store::SecretStores::default(),
-            device_worker_id: uuid::Uuid::new_v4().to_string(),
-            device_stopped: std::sync::Arc::default(),
-            device_tasks: std::sync::Arc::default(),
-            client_id_metadata_document: None,
-            client_bootstrap_policy: ClientBootstrapPolicy::default(),
-            clock,
+            runtime: std::sync::Arc::new(AccountRuntime {
+                device_worker_id: uuid::Uuid::new_v4().to_string(),
+                device_stopped: std::sync::Arc::default(),
+                device_tasks: std::sync::Arc::default(),
+                client_id_metadata_document: None,
+                client_bootstrap_policy: ClientBootstrapPolicy::default(),
+                clock,
+                publisher: None,
+            }),
             #[cfg(test)]
             exchange_gate: None,
             #[cfg(test)]
@@ -468,7 +478,8 @@ impl AccountModule {
     /// HTTPS origin, enabling that bootstrap for authorization servers that accept it.
     #[must_use]
     pub fn with_client_id_metadata_document(mut self, document_url: String) -> Self {
-        self.client_id_metadata_document = Some(document_url);
+        std::sync::Arc::make_mut(&mut self.runtime).client_id_metadata_document =
+            Some(document_url);
         self
     }
 
@@ -482,8 +493,8 @@ impl AccountModule {
     /// Selects the operator policy for new automatic client identities. The
     /// default assesses the metadata document's addresses before preferring it.
     #[must_use]
-    pub const fn with_client_bootstrap_policy(mut self, policy: ClientBootstrapPolicy) -> Self {
-        self.client_bootstrap_policy = policy;
+    pub fn with_client_bootstrap_policy(mut self, policy: ClientBootstrapPolicy) -> Self {
+        std::sync::Arc::make_mut(&mut self.runtime).client_bootstrap_policy = policy;
         self
     }
 
@@ -491,13 +502,24 @@ impl AccountModule {
     /// or a device worker has run, so that a test moves that time itself.
     #[must_use]
     pub fn with_clock(mut self, clock: std::sync::Arc<dyn coral_db::Clock>) -> Self {
-        self.clock = clock;
+        std::sync::Arc::make_mut(&mut self.runtime).clock = clock;
+        self
+    }
+
+    /// Publishes Setups whose authorization settles into creation through
+    /// `publisher`, so Universal Search indexes the new Generation.
+    #[must_use]
+    pub fn with_provider_publisher(
+        mut self,
+        publisher: std::sync::Arc<dyn crate::WorkspaceProviderPublisher>,
+    ) -> Self {
+        std::sync::Arc::make_mut(&mut self.runtime).publisher = Some(publisher);
         self
     }
 
     /// Reads the clock as work that outlives its request's instant begins.
     pub(crate) fn started(&self) -> Started<'_> {
-        Started::begin(self.clock.as_ref())
+        Started::begin(self.runtime.clock.as_ref())
     }
 
     #[cfg(test)]
@@ -1234,7 +1256,7 @@ pub(crate) mod update;
 mod update_repository;
 pub use setup::{
     ProviderSetupInspection, SetupAuthentication, SetupAuthorization, SetupAuthorizationCompletion,
-    SetupAuthorizationState, SetupConnectReadiness, SetupOAuthClient,
+    SetupAuthorizationState, SetupConnectReadiness, SetupOAuthClient, SetupPublication,
 };
 #[cfg(test)]
 mod input;

@@ -30,10 +30,19 @@ export function Icon({ className, color = 'primary', name, size = '20' }: IconPr
 
 export type IconPlateTone = keyof typeof plate
 
-/** An icon on a tinted plate, coloured like the pill that names the same state. */
-export function IconPlate({ name, tone }: { name: IconName; tone: IconPlateTone }) {
+/** An icon on a tinted plate, coloured like the pill that names the same state. Give it a
+ * `label` where no pill or text beside it names that state. */
+export function IconPlate({
+  name,
+  tone,
+  label,
+}: {
+  name: IconName
+  tone: IconPlateTone
+  label?: string
+}) {
   return (
-    <span className={plate[tone]}>
+    <span className={plate[tone]} role={label ? 'img' : undefined} aria-label={label}>
       <Icon name={name} color="inherit" size="18" />
     </span>
   )

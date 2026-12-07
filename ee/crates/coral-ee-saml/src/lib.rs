@@ -46,9 +46,9 @@ use std::sync::Arc;
 use coral_db::{Clock, UnixNanos};
 use coral_edition::{EditionCheck, EnterpriseFeature, EnterpriseFeatureId};
 use coral_sign_in::{
-    ModeEnvironment, ModeName, ModeRequest, ModeSettings, ModeUrl, Named, PersonIdentifier,
-    ProvenPerson, Refusal, RefusalCode, SameSite, SettingError, SignInMode, SignInModeFactory,
-    SignInValue, StaticAsset, refusal_code,
+    Admission, ModeEnvironment, ModeName, ModeRequest, ModeSettings, ModeUrl, Named,
+    PersonIdentifier, ProvenPerson, Refusal, RefusalCode, SameSite, SettingError, SignInMode,
+    SignInModeFactory, SignInValue, StaticAsset, refusal_code,
 };
 use url::Url;
 
@@ -329,6 +329,10 @@ impl SignInMode for SamlMode {
             .bootstrap_owner_name_id
             .as_deref()
             .map(PersonIdentifier::NameId)
+    }
+
+    fn admission(&self) -> Admission {
+        self.settings.admission
     }
 }
 

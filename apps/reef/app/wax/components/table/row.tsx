@@ -24,6 +24,11 @@ export type RowProps = PropsWithChildren<{
   'aria-level'?: number
   /** Indicates the row whose exact detail is open. */
   selected?: boolean
+  /**
+   * A find matched this row, which tints it. Mark the matched text too: a tint alone is
+   * color alone.
+   */
+  found?: boolean
   /** Marks the keyboard cursor independently of selection; the table's controller owns focus. */
   active?: boolean
   /** Stable identity for reading-position preservation, never an authority grant. */
@@ -39,6 +44,8 @@ export type RowProps = PropsWithChildren<{
   tooltip?: ReactNode
   /** A selector within this row to position its tooltip against; hover still covers the row. */
   tooltipAnchor?: string
+  /** Whether the pointer can move onto the tooltip; see `Tooltip`'s `hoverable`. */
+  tooltipHoverable?: boolean
   /** Opens the row's detail; the row shows a pointer. */
   onClick?: MouseEventHandler<HTMLDivElement>
   /** A second action on the row, such as fitting a chart to it. It never replaces `onClick`. */
@@ -93,11 +100,13 @@ function RowElement({
   style,
   selected = false,
   active = false,
+  found = false,
   recordKey,
   status,
   statusTooltip = true,
   tooltip,
   tooltipAnchor,
+  tooltipHoverable,
   onClick,
   onDoubleClick,
   'aria-busy': busy,
@@ -129,6 +138,7 @@ function RowElement({
         onClick && styles.interactiveRow,
         selected && styles.selectedRow,
         active && styles.activeRow,
+        found && styles.foundRow,
         status && styles.markedRow,
         className,
       )}
@@ -142,6 +152,7 @@ function RowElement({
       aria-selected={selected || undefined}
       data-status={status?.tone}
       data-active={active || undefined}
+      data-found={found || undefined}
       // A row can take programmatic focus without adding another Tab stop.
       tabIndex={active || tooltip ? -1 : undefined}
       data-record-key={recordKey}
@@ -170,6 +181,7 @@ function RowElement({
           {tooltip}
         </div>
       }
+      hoverable={tooltipHoverable}
       maxWidth={420}
       side="bottom"
       onOpenChange={setSummaryOpen}

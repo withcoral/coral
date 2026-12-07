@@ -1,6 +1,6 @@
 import { WorkspaceState, type Workspace } from '@/generated/coral/management/v1/workspace_pb'
 import type { RouterContextProvider } from 'react-router'
-import { workspaceView } from './management-views.server'
+import { inviteModeView, workspaceView } from './management-views.server'
 import { management, privateHeaders, workspaceName } from './management.server'
 
 /**
@@ -15,10 +15,11 @@ export async function authorizedWorkspace(
   options: { ownerOnly?: boolean } = {},
 ) {
   const api = management(context)
-  const workspace = workspaceView(await api.workspaces.getWorkspace({ name: workspaceName(id) }))
+  const raw = await api.workspaces.getWorkspace({ name: workspaceName(id) })
+  const workspace = workspaceView(raw)
   if (options.ownerOnly && workspace.effectiveRole !== 'owner')
     throw new Response('Forbidden', { status: 403, headers: privateHeaders })
-  return { api, workspace }
+  return { api, workspace, inviteMode: inviteModeView(raw.inviteMode) }
 }
 
 /** Every Workspace the caller is a member of, active or archived, in listing order.

@@ -1,5 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import { expect, waitFor, within } from 'storybook/test'
+import * as donut from '@/wax/components/charts/donut/donut.css'
 import { resizeViewport } from '@/wax/storybook/browser'
 import { TimeBreakdown } from './time-breakdown'
 
@@ -34,6 +35,12 @@ export const Ready: Story = {
       expect(within(document.body).getByText('Programs · 3.16s · 26%')).toBeVisible(),
     )
     await userEvent.unhover(ring.querySelector('span')!)
+    // The ring leads the breakdown, left of the parts and their explanations.
+    const parts = canvas.getByRole('list', { name: 'Time by part' })
+    await expect(ring.closest('[aria-label="Time breakdown chart"]')).toContainElement(parts)
+    await expect(ring.querySelector('span')!.getBoundingClientRect().right).toBeLessThanOrEqual(
+      parts.querySelector('li')!.querySelector('svg')!.getBoundingClientRect().left,
+    )
     await userEvent.tab()
     await expect(ring).toHaveFocus()
     await waitFor(() =>
@@ -89,6 +96,44 @@ export const SinglePart: Story = {
       agentModel: 0,
       calls: 12_000,
     },
+  },
+}
+
+/** A Task of weeks, whose total is about the longest the ring has to hold inside it. */
+export const LongTotal: Story = {
+  args: {
+    summary: {
+      ...meta.args.summary,
+      total: 6_648_660_000,
+      programs: 3_000,
+      discovery: 0,
+      calls: 2_000,
+      waiting: 0,
+      agentModel: 6_648_655_000,
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const chart = within(canvasElement).getByRole('group', { name: 'Time breakdown chart' })
+    const label = within(chart)
+      .getAllByText('Total time')
+      .find((text) => text.checkVisibility({ visibilityProperty: true }))!
+    const middle = label.parentElement!.getBoundingClientRect()
+    const radius = donut.size / 2 - donut.inset - donut.thickness
+    const lines = [...label.parentElement!.children]
+    await expect(lines[0]).toHaveTextContent('1846h 51m')
+    for (const line of lines) {
+      const box = line.getBoundingClientRect()
+      // The corner of a line farthest from the middle stays inside the ring.
+      const x = Math.max(
+        Math.abs(box.left - middle.left - middle.width / 2),
+        Math.abs(box.right - middle.left - middle.width / 2),
+      )
+      const y = Math.max(
+        Math.abs(box.top - middle.top - middle.height / 2),
+        Math.abs(box.bottom - middle.top - middle.height / 2),
+      )
+      await expect(Math.hypot(x, y)).toBeLessThan(radius + 3)
+    }
   },
 }
 

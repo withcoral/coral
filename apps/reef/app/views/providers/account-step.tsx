@@ -7,6 +7,7 @@ import {
   attemptProgress,
   isOAuthMethod,
   needsOAuthApplication,
+  publicationFailure,
   type AccountChoice,
   type AccountPlan,
   type CreationAttempt,
@@ -14,7 +15,6 @@ import {
 import { Banner, Button, Inputs, Radio, Typography } from '@/wax/components'
 import * as Dialog from '@/wax/components/dialog'
 import { DocumentSubmitButton } from '@/components/document-submit-button'
-import { EmptyPage } from '@/components/empty-page/empty-page'
 import { Fields } from '@/views/management/forms'
 import { accountLabels, connectAgain, useAccountAudience } from './account-labels'
 import { OAuthApplicationBlock } from './oauth-application'
@@ -111,15 +111,23 @@ export function AccountStep({
   const [confirming, setConfirming] = useState(false)
   const method = setup.credentialMethod
   const oauth = isOAuthMethod(method)
-  const shared = plan === 'shared-keep' || plan === 'shared-connect'
-  const choice: AccountChoice = shared ? 'fixed' : 'caller'
   const frozen = attempt.state === 'frozen'
+  // Once an OAuth or device sign-in is pending or exchanging on this step, Coral
+  // holds its publication route until it settles or the Setup is canceled.
+  const inFlight =
+    !frozen &&
+    !credentialFree &&
+    oauth &&
+    (authorization?.state === 'pending' || authorization?.state === 'exchanging')
+  const activePlan = inFlight && opening.reopens ? opening.plan : plan
+  const shared = activePlan === 'shared-keep' || activePlan === 'shared-connect'
+  const choice: AccountChoice = shared ? 'fixed' : 'caller'
   // The two outcomes that use the sign-in in hand, and the two that replace it.
-  const keeping = plan === 'shared-keep' || (plan === 'own-keep' && held)
-  const connecting = plan === 'shared-connect' || plan === 'own-connect'
+  const keeping = activePlan === 'shared-keep' || (activePlan === 'own-keep' && held)
+  const connecting = activePlan === 'shared-connect' || activePlan === 'own-connect'
   const replacing = connecting && held
   // A committed attempt is being retried: nothing here is a question any more.
-  const signingIn = !frozen && !credentialFree && connecting
+  const signingIn = !frozen && !credentialFree && (connecting || inFlight)
   // Whatever needs no sign-in is added from this page. There is no page after it.
   const submission: CreationAttempt = frozen
     ? attempt
@@ -130,10 +138,6 @@ export function AccountStep({
           account: choice,
           accountGrant: keeping ? grant : undefined,
         }
-  const inFlight =
-    signingIn &&
-    oauth &&
-    (authorization?.state === 'pending' || authorization?.state === 'exchanging')
   // A token, API key or password is entered in the confirmation, the same place
   // OAuth confirms before leaving for the service; neither belongs on the step,
   // where it would ask for a credential nobody has chosen to give yet.
@@ -154,53 +158,34 @@ export function AccountStep({
   // A sign-in and typed credentials both connect an account; only OAuth signs in.
   const again = connectAgain(oauth, held)
   const accountField = <input type="hidden" name="account" value={choice} />
+  const namespaceField = <input type="hidden" name="namespace" value={attempt.namespace} />
+  const connectFields = (
+    <>
+      {accountField}
+      {namespaceField}
+    </>
+  )
   const back = (
     <Button.InternalLink size="small" to={backPath} variant="secondary">
       Back
     </Button.InternalLink>
   )
-  // Connecting from this question is the answer. Back with the account in hand,
-  // the step adds the provider as Add provider would, and shows that in place
-  // of the question it already asked. A sign-in counts once it has succeeded.
-  // Typed credentials count once saved from here: only that save names its
-  // grant in the URL. A token entered to read the tools keeps the return, after
-  // a revisited configuration or in a link, but answers nothing.
-  const finishing =
-    !frozen &&
-    !disabled &&
-    opening.reopens &&
-    keeping &&
-    held &&
-    (oauth ? authorization?.state === 'succeeded' : attempt.accountGrant === grant)
+  const failed = publicationFailure(attempt, setup, result)
+  const publicationResult =
+    failed && !result?.failed ? { error: result?.error ?? null, credential: null, failed } : result
   const publication = usePublication({
-    submitNow: finishing,
     attempt: submission,
     setup,
     basePath,
     form,
-    result,
+    result: publicationResult,
     pending,
     disabled,
     backPath,
   })
   if (method === null) return <UnknownMethod title="Account" back={back} />
-  // A reload sends the add again under a new request id; Coral refuses it when
-  // the first was refused or already added it.
-  if (finishing && !result)
-    return (
-      // The status stands in for the step, centred as the page's other statuses
-      // are. The add needs no click, so the status offers none.
-      <>
-        <EmptyPage
-          iconName="Loader"
-          title={`Adding ${setup.configuration?.values.displayName || 'the provider'}…`}
-          description={shared ? kept.shared : kept.own}
-        />
-        {publication.body}
-      </>
-    )
-  // A failure shows its banner in the step, and the question stays answered.
-  if (finishing)
+  // A terminal publication failure consumed the Setup, so only Start over applies.
+  if (failed)
     return (
       <StepFrame title="Account" actions={publication.actions}>
         {publication.body}
@@ -229,7 +214,7 @@ export function AccountStep({
             setup={setup}
             extra={
               <>
-                {accountField}
+                {connectFields}
                 {/* Keeping the sign-in names it; replacing it names the one it replaces. */}
                 {keeping && <input type="hidden" name="accountGrant" value={grant} />}
                 {replacing && <input type="hidden" name="replacementGrant" value={grant} />}
@@ -243,8 +228,11 @@ export function AccountStep({
               layout="grid"
               className={styles.accountRoutes}
               aria-label="Whose account does it use?"
-              value={plan}
-              onValueChange={(next) => setPlan(next as AccountPlan)}
+              value={activePlan}
+              disabled={inFlight || pending}
+              onValueChange={(next) => {
+                if (!inFlight) setPlan(next as AccountPlan)
+              }}
             >
               <div className={styles.accountColumn}>
                 <Typography.BodyLargeStrong as="h3">
@@ -350,7 +338,7 @@ export function AccountStep({
                 form={form}
                 pending={pending}
                 id={secretFormId}
-                extra={accountField}
+                extra={connectFields}
                 secretStores={shared ? secretStores : []}
               />
               <Dialog.Actions>
@@ -408,14 +396,22 @@ export function AccountStep({
       )}
     </>
   ) : (
-    // Exchanging finishes on its own; the button stays, but has nothing to do.
+    // Exchanging finishes on its own; while pending, Start over cancels the Setup on Coral.
     <>
-      {back}
+      {authorization?.state === 'pending' && (
+        <Form method="post">
+          <Fields form={form} intent="cancel" />
+          <input type="hidden" name="setup" value={setup.id} />
+          <Button.TextButton type="submit" variant="secondary" disabled={pending}>
+            Start over
+          </Button.TextButton>
+        </Form>
+      )}
       <ContinueSignIn
         setup={setup}
         form={form}
         pending={pending || authorization?.state === 'exchanging'}
-        extra={accountField}
+        extra={connectFields}
       />
     </>
   )

@@ -31,6 +31,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use coral_db::{Clock, UnixNanos};
+use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use url::Url;
 
@@ -291,6 +292,28 @@ impl SignInModes {
     }
 }
 
+/// Who an identity-provider sign-in mode admits on first sign-in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Admission {
+    /// Any person the identity provider proves can sign in.
+    #[default]
+    Open,
+    /// Only an existing User, the configured bootstrap Owner, or an invited
+    /// Member matched on verified email can sign in.
+    Invited,
+}
+
+impl<'de> Deserialize<'de> for Admission {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = String::deserialize(deserializer)?;
+        match value.as_str() {
+            "open" => Ok(Self::Open),
+            "invited" => Ok(Self::Invited),
+            _ => Err(serde::de::Error::custom("must be `open` or `invited`")),
+        }
+    }
+}
+
 /// The `SameSite` value of a mode's sign-in cookie.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SameSite {
@@ -539,6 +562,11 @@ pub trait SignInMode: Send + Sync {
     /// reads it once, when the server starts.
     fn first_owner(&self) -> Option<PersonIdentifier<'_>> {
         None
+    }
+
+    /// Who this mode admits on first sign-in.
+    fn admission(&self) -> Admission {
+        Admission::Open
     }
 }
 

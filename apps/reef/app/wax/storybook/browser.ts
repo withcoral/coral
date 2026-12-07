@@ -128,7 +128,8 @@ export async function hover(element: Element) {
 export async function unhover(element: Element) {
   const context = await browser()
   if (!context) return false
-  await context.userEvent.unhover(element)
+  // The page's corner: its middle, which a plain unhover goes to, can lie on the element.
+  await context.userEvent.hover(element.ownerDocument.body, { position: { x: 1, y: 1 } })
   await confirm('the pointer off the element', () => !element.matches(':hover'))
   return true
 }

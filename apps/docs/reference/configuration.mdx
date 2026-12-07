@@ -85,12 +85,12 @@ Each request is a JSON body that names one person by an identifier, an email, or
 **`POST /lifecycle/v1/members/sync`** sets whether the directory has suspended a member. It also takes `upstream_disabled` (required) and `removed` (default `false`).
 
 - With `upstream_disabled: true`, the member cannot use Coral, and Coral ends their refresh tokens and web sessions. Coral keeps their workspace memberships, accounts, tools and history. This works on the last organization owner too.
-- With `upstream_disabled: false`, the member can use Coral again, unless an organization owner disabled them in Coral.
+- With `upstream_disabled: false`, the member can use Coral again. A member disabled in an earlier Coral version stays disabled.
 - With `removed: true` and `upstream_disabled: true`, Coral removes an invitation by email that nobody accepted yet. A member who already signed in stays suspended, and is not removed.
 
 The answer holds `outcome`: `updated`, `unchanged`, `invitation_removed` or `not_found`.
 
-**`POST /lifecycle/v1/owners/designate`** makes a person an organization owner, and lifts a suspension from the directory. It also takes an optional `name`. When no member matches, Coral adds the person as an organization owner before their first sign-in. A disablement by an organization owner in Coral stays. The answer holds `outcome` (`created`, `updated` or `unchanged`) and `enabled`.
+**`POST /lifecycle/v1/owners/designate`** makes a person an organization owner, and lifts a suspension from the directory. It also takes an optional `name`. When no member matches, Coral adds the person as an organization owner before their first sign-in. The answer holds `outcome` (`created`, `updated` or `unchanged`) and `enabled`.
 
 Both endpoints answer `400` for an invalid body, and `409` with `issuer_mismatch` or `ambiguous_email` when Coral cannot tell the person apart. The listener also serves `GET /healthz` and `GET /readyz`, which need no token.
 

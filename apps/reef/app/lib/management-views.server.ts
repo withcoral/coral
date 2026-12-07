@@ -5,6 +5,7 @@ import {
   type AgentRegistration,
 } from '@/generated/coral/management/v1/agent_pb'
 import {
+  InviteMode,
   WorkspaceState,
   WorkspaceRole,
   type Workspace,
@@ -20,8 +21,16 @@ import {
 } from '@/generated/coral/management/v1/authored_tool_pb'
 import type { PrivateTool } from '@/generated/coral/management/v1/private_tool_pb'
 import type { Timestamp } from '@bufbuild/protobuf/wkt'
+import type { InviteModeView } from '@/views/management/types'
 import type { PrivateToolDetailView, ToolDiagnosticView } from '@/views/tools/types'
 import { resourcePath } from './management.server'
+
+export function inviteModeView(mode: InviteMode): InviteModeView {
+  if (mode === InviteMode.CREDENTIAL_LINK) return 'credential_link'
+  if (mode === InviteMode.IDENTITY_PROVIDER) return 'identity_provider'
+  // An older Coral Instance during a rolling upgrade leaves `inviteMode` unset (ADR 0046).
+  return 'none'
+}
 
 export function workspaceView(w: Workspace) {
   return {

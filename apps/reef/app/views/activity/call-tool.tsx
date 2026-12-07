@@ -1,4 +1,4 @@
-import { createContext, useContext } from 'react'
+import { createContext, useContext, type ReactNode } from 'react'
 import { toolOwner } from '@/lib/call-root'
 import type { ProviderLogo } from '@/views/providers/types'
 import { Logo, type LogoIcons } from '@/wax/components/logo'
@@ -31,7 +31,10 @@ export function CallTool({
   callPath,
   size,
   showTitle = true,
+  children,
 }: {
+  /** What stands for the tool's name, such as one with a Find's matches marked. */
+  children?: ReactNode
   callPath: string
   size?: 'default' | 'small'
   showTitle?: boolean
@@ -45,7 +48,7 @@ export function CallTool({
         owner ? { name: owner.provider.displayName, icons: owner.provider.icons } : undefined
       }
     >
-      {owner?.relativePath ?? callPath}
+      {children ?? owner?.relativePath ?? callPath}
     </ToolName>
   )
 }

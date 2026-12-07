@@ -232,9 +232,14 @@ export const DeviceSignIn: Story = {
         failure: '',
         clientId: 'manual-client',
         expiresAt: '',
+        publish: {
+          requestId: 'storybook-request',
+          namespace: 'datadog_v1',
+          route: 'caller',
+        },
       },
     },
-    attempt: { ...workspaceAttempt, account: 'caller', returnFromConnect: true },
+    attempt: { ...workspaceAttempt, account: 'caller' },
   },
 }
 
@@ -317,32 +322,33 @@ export const Failed: Story = {
   },
 }
 
-/** Back from a sign-in this step started, with the account in hand. */
-const signedInHere: SetupView = {
-  ...signedIn,
-  provisionalGrantId: 'grant-1',
-  authorization: {
-    state: 'succeeded',
-    requestedScopes: [],
-    bootstrap: 'manual',
-    failure: '',
-    clientId: 'manual-client',
-    expiresAt: '',
-  },
-}
-
-/** The sign-in answered the question, so the step adds the provider instead of asking again. */
-export const AddingAfterSignIn: Story = {
-  args: {
-    setup: signedInHere,
-    attempt: { ...workspaceAttempt, account: 'fixed', returnFromConnect: true },
-  },
-}
-
-/** The add after the sign-in failed: the reason and a way on, and still no question. */
+/** A sign-in completed on Coral, and its committed publication failed: only Start over applies. */
 export const FailedAfterSignIn: Story = {
   args: {
-    ...AddingAfterSignIn.args,
-    result: { failed: 'A provider already uses this namespace.', error: '', credential: null },
+    setup: {
+      ...signedIn,
+      state: 'consumed',
+      authorized: false,
+      provisionalGrantId: 'grant-1',
+      authorization: {
+        state: 'succeeded',
+        requestedScopes: [],
+        bootstrap: 'manual',
+        failure: '',
+        clientId: 'manual-client',
+        expiresAt: '',
+        publish: {
+          requestId: 'storybook-request',
+          namespace: 'datadog_v1',
+          route: 'fixed',
+        },
+      },
+      publicationResult: {
+        outcome: 'failed',
+        provider: '',
+        diagnostic: 'A provider already uses this namespace.',
+      },
+    },
+    attempt: { ...workspaceAttempt, account: 'fixed' },
   },
 }
