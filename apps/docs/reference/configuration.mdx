@@ -577,7 +577,7 @@ Coral gives a refresh token with each access token to a client that lists `refre
 - **Lifetime.** Your users can refresh for `refresh_token_ttl_seconds` after they sign in. A refresh does not extend this time. When it ends, your users must sign in again.
 - **Single use.** Each refresh returns a new refresh token, and the old one stops working. If a client sends a used token again, refresh stops for that sign-in, also for the newest token. Your clients must not refresh with the same token twice at the same time. If a refresh response is lost, the user may have to sign in again.
 - **Current access.** Each refresh checks that the user is still an enabled member of the organization. For a workspace token, it also checks that the user is still a member of the workspace. A refresh does not contact your OIDC issuer. Changes you make at the issuer apply at the next sign-in. If you remove a membership, refresh stops for good, even if the user joins again.
-- **Revocation.** To revoke a refresh token, send `token` and `client_id` to `<listeners.auth.public_url>/oauth/revoke`. A client registered with `client_secret_post` also sends its `client_secret`. Revocation stops refresh only. Access tokens that Coral already issued work until they expire. To cut off a user at once, disable or remove their organization membership. Coral then refuses their access tokens on the next request.
+- **Revocation.** To revoke a refresh token, send `token` and `client_id` to `<listeners.auth.public_url>/oauth/revoke`. A client registered with `client_secret_post` also sends its `client_secret`. Revocation stops refresh only. Access tokens that Coral already issued work until they expire. To cut off a user at once, remove their organization membership. Coral then refuses their access tokens on the next request.
 - **Storage.** Coral stores only a SHA-256 digest of each refresh token, in its database. Refresh tokens survive restarts. If you run more than one Coral process, give them the same database so that each process can refresh any token.
 
 #### Web sessions
@@ -606,12 +606,24 @@ The Coral UI keeps your users signed in through a web session that Coral holds. 
 | `bootstrap_owner_subject` | Value of the `sub` claim of the user who gets Coral's organization owner role. Coral applies it at that user's first sign-in, and creates a `General` workspace when that owner signs in before any workspace exists. | No, but without it, Coral disables organization owner admin operations. Omit the key. Do not set it to an empty string. | N/A                              |
 | `auth_params`             | Extra parameters that Coral passes in the OIDC authorization request. See the reserved names below.                           | No                                                                                                                      | `{}`                             |
 | `required_claims`         | Claim values that must be present on the OIDC ID token to allow sign-in to Coral. See the value types below.                  | No                                                                                                                      | `{}`                             |
+| `admission`               | Who can join at their first sign-in. `open` admits anyone the issuer signs in. `invited` admits only people that an organization owner invited by email. See [Invitations](#invitations). | No                                                                                                                      | `open`                           |
 
 Register `<listeners.auth.public_url>/auth/oidc/callback` as the redirect URI at the OIDC issuer.
 
 `auth_params` cannot set `response_type`, `response_mode`, `client_id`, `redirect_uri`, `scope`, `state`, `nonce`, `code_challenge` or `code_challenge_method`. Coral sets these itself.
 
 Each `required_claims` value is a string, a boolean, a number, or an array of those. Write the value as the ID token spells it: `3` does not match `3.0`. Put a date or a time in quotes.
+
+#### Invitations
+
+With `admission = "invited"`, or with an [`[auth.directory]`](#auth-directory) section, organization owners invite people by email. An invited person is an organization member before their first sign-in, so workspace owners can add them to workspaces right away.
+
+With `admission = "invited"`, Coral refuses a first sign-in with the code `not_invited`, unless one of these holds:
+
+- The person is the bootstrap owner.
+- The verified email of the person matches an invitation that nobody accepted yet. Coral then links the sign-in to that member, who keeps the workspace memberships they got before signing in.
+
+People who already signed in to Coral keep their access.
 
 ### `[auth.provider.access_token]`
 
@@ -621,6 +633,28 @@ Optional section. Use it to require certain values on the OIDC access token.
 | ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | -------- | ------- |
 | `audience`        | `aud` claim that must be present on the OIDC access token                                                                                    | Yes      | N/A     |
 | `required_claims` | Claim values that must be present on the OIDC access token to allow sign-in to Coral. Same value types as `[auth.provider].required_claims`. | No       | `{}`    |
+
+### `[auth.directory]`
+
+Optional section. Coral calls your identity directory when an organization owner invites a person, resends an invitation, or removes a member. This keeps the directory in step with Coral. With this section, organization owners can also resend an invitation that nobody accepted yet.
+
+| Key         | Description                                                                                                                                                 | Required                         | Default |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------- | ------- |
+| `url`       | URL that Coral sends each request to. Must be https, or loopback http. Must not include credentials or a fragment.                                          | Yes, when the section is present | N/A     |
+| `token_env` | Name of the environment variable that holds the bearer token that Coral sends. The value must be visible ASCII, at most 16 KiB. Coral does not start without it. | Yes, when the section is present | N/A     |
+
+```toml
+[auth.directory]
+url = "https://directory.example.com/coral/members"
+token_env = "CORAL_DIRECTORY_TOKEN"
+```
+
+Each request is a `POST` with a JSON body, an `Authorization: Bearer <token>` header and an `Idempotency-Key` header. The body holds `action`:
+
+- `invite` and `resend` also send `email`.
+- `remove` also sends what Coral knows of the member: `email`, `idp_iss` and `idp_sub` for an OIDC sign-in, or `name_id` for a SAML sign-in.
+
+Coral changes nothing until the directory answers with a `2xx` status. With any other status, or no answer within 10 seconds, Coral refuses the action and the organization owner sees an error. `429` shows the owner that the directory is rate limiting requests.
 
 ## Database
 
