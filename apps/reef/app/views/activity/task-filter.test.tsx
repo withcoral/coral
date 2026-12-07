@@ -3,7 +3,6 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createMemoryRouter, RouterProvider, useLoaderData } from 'react-router'
 import { expect, it, onTestFinished, vi } from 'vitest'
-import { openTrace } from '@/lib/activity-trace'
 import { renderRoute } from '@/test-support/route'
 import { Activity } from './activity'
 import { TaskFilter } from './task-filter'
@@ -16,7 +15,7 @@ import type { ActivityPage } from './types'
 const listPath = `/${workspace}/activity`
 const support = taskRow('support', 'Audit support history')
 const chores = taskRow('chores', 'Weekly chores')
-/** The list as the loader reads it for an address that names no Task: the first is open. */
+/** The list with the support Task open in the drawer. */
 const opened = () => activityPage({ listPath, rows: [support, chores], expanded: [support.name] })
 const filtered = (overrides: Partial<ActivityPage> = {}) =>
   activityPage({
@@ -58,17 +57,15 @@ it('keeps the open task as you type, and asks for three characters', async () =>
   expect(address(router).getAll('expand')).toEqual([support.name])
 })
 
-// Catches: a filter that moves to the first record it lists when the address names none,
-// such as the newest Task, which a wide screen opens by itself.
-it('names the task that is open in the address, though the address named none', async () => {
+// Catches: a filter that opens the drawer on a record it lists when none was open.
+it('opens no task as you type with none open', async () => {
   const user = userEvent.setup()
-  const reader = { store: openTrace(support.name), retry: vi.fn(), prefer: vi.fn() }
   const page = activityPage({ listPath, rows: [support, chores] })
-  const { router } = renderRoute(() => <Activity page={page} trace={reader} />, {
-    entry: listPath,
-  })
+  const { router } = renderRoute(() => <Activity page={page} />, { entry: listPath })
   await user.type(field(), 'chores')
-  expect(address(router).getAll('expand')).toEqual([support.name])
+  expect(address(router).get('q')).toBe('chores')
+  expect(address(router).getAll('expand')).toEqual([])
+  expect(address(router).get('record')).toBeNull()
 })
 
 // Catches: marking or columns that leave the names no room, and a line under a task

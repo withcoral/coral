@@ -229,8 +229,8 @@ export function activityNavigation(
   const closeHref = (root: string | null) => href({ ...clearSelection, ...keepOpen(root) })
   /**
    * The list filtered by the typed text. It keeps the selection, and names `open`, the
-   * top-level record whose waterfall shows: the page would otherwise open the first
-   * record the filter lists. Another filter lists other records, from the newest.
+   * top-level record whose waterfall shows, so the drawer stays on it when the filtered
+   * list leaves it out. Another filter lists other records, from the newest.
    */
   const filterHref = (typed: string, open: string | null) => {
     const expand = context.getAll('expand')
