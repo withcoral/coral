@@ -3,13 +3,19 @@
 # Register an OAuth application. Personal access tokens are deprecated; OAuth token paste is supported. Webhook management requires client headers, independently of user-data OAuth.
 # Scopes cover email, profile, daily summaries, heart rate, workouts, tags, sessions, SpO2 and heart health.
 # Official logo: https://ouraring.com/assets/icons/apple-touch-icon.png
+# openapi.json is Oura's OpenAPI document version 1.43, from
+# https://cloud.ouraring.com/v2/static/json/openapi-1.43.json
+# Oura serves only its newest version. To refresh, find the version that
+# https://cloud.ouraring.com/v2/docs links, then save it with 2-space
+# indentation and sorted keys:
+# curl -s <url> | python3 -c 'import json,sys; print(json.dumps(json.load(sys.stdin), indent=2, sort_keys=True, ensure_ascii=False))' > apps/reef/recipes/oura/openapi.json
 schema_version: 1
 id: oura
 display_name: Oura
 description: Sleep, activity and health data from Oura.
 source:
   openapi:
-    url: https://cloud.ouraring.com/v2/static/json/openapi-1.43.json
+    file: openapi.json
 authentication:
   options:
     oauth:
