@@ -237,6 +237,7 @@ test("a setup routes the docs' ALB to the run's hosts, for the runner and the cl
     'alb.ingress.kubernetes.io/listen-ports': '[{"HTTPS": 443}]',
     'alb.ingress.kubernetes.io/certificate-arn': FOUND.certificateArn,
     'alb.ingress.kubernetes.io/load-balancer-attributes': 'idle_timeout.timeout_seconds=3600',
+    'alb.ingress.kubernetes.io/healthcheck-path': '/readyz',
     // The runner's address, then the one the cluster's pods leave by.
     'alb.ingress.kubernetes.io/inbound-cidrs': '198.51.100.4/32,203.0.113.7/32',
   })

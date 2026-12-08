@@ -1198,6 +1198,7 @@ function eksValues({
         'alb.ingress.kubernetes.io/listen-ports': '[{"HTTPS": 443}]',
         'alb.ingress.kubernetes.io/certificate-arn': certificateArn,
         'alb.ingress.kubernetes.io/load-balancer-attributes': 'idle_timeout.timeout_seconds=3600',
+        'alb.ingress.kubernetes.io/healthcheck-path': '/readyz',
         'alb.ingress.kubernetes.io/inbound-cidrs': inbound.join(','),
       },
     },
