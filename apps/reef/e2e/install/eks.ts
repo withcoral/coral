@@ -332,6 +332,9 @@ export async function startEksInstall(options: EksInstallOptions): Promise<Insta
       {
         server: database,
         sql: [
+          // RDS's master user is no superuser. From Postgres 16 it gets only
+          // ADMIN on a role it makes, and OWNER below needs SET as well.
+          `SET createrole_self_grant = 'set';`,
           `CREATE ROLE "${names.database}" LOGIN PASSWORD '${password}';`,
           `CREATE DATABASE "${names.database}" OWNER "${names.database}";`,
           // The docs' prerequisite: both extensions, in Coral's database.
