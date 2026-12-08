@@ -1,0 +1,22 @@
+# yaml-language-server: $schema=../schema.json
+# Official provider documentation: https://buildkite.com/docs/apis/mcp-server
+# Official brand asset: https://buildkite.com/_site/favicon.png
+# Buildkite takes API access tokens at /direct. Its /mcp endpoint is for sign-in.
+schema_version: 1
+id: buildkite_token
+service: buildkite
+button_label: API token
+display_name: Buildkite
+description: Pipelines, builds, jobs and tests from Buildkite.
+source:
+  mcp:
+    url: https://mcp.buildkite.com/direct
+authentication:
+  options:
+    api_token:
+      method: bearer
+      label: API access token
+      description: Use a Buildkite API access token. Its scopes decide which tools work.
+      documentation_url: https://buildkite.com/docs/apis/mcp-server
+icons:
+  light: logo.png
