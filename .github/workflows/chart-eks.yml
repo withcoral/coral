@@ -49,8 +49,10 @@ jobs:
     name: Chart on EKS with RDS
     runs-on: blacksmith-8vcpu-ubuntu-2404
     # A run by hand executes its branch's code with the account's role, so it
-    # waits for a reviewer. A release's runs on its tag, with no wait.
-    environment: ${{ github.ref_type == 'tag' && 'chart-test' || 'chart-test-manual' }}
+    # waits for a reviewer. A release's runs on its tag, with no wait. Only
+    # release.yml passes ref, so a run by hand never takes chart-test, even
+    # from a tag; the role trusts a run by hand only from a branch.
+    environment: ${{ inputs.ref != '' && 'chart-test' || 'chart-test-manual' }}
     concurrency:
       group: chart-eks
       cancel-in-progress: false
