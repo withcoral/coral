@@ -1058,6 +1058,7 @@ export async function albReady(
   const until = started + within
   let logged = -Infinity
   let last = ''
+  let dns: string | undefined
   for (;;) {
     try {
       await exec('curl', ['-fsS', '--max-time', '10', '-o', '/dev/null', `${origin}/readyz`], {
@@ -1068,6 +1069,11 @@ export async function albReady(
       signal.throwIfAborted()
       last = curlError(error)
       // curl's exit code says why: 6 is DNS, 7 or 28 the connection, 22 HTTP.
+      const unresolved = last.startsWith('curl: (6)')
+      if (unresolved && dns === undefined) {
+        dns = await dnsView(exec, new URL(origin).hostname, signal)
+        console.log(`Reel install: the runner cannot resolve ${origin}. Its DNS:\n${dns}`)
+      }
       if (Date.now() - logged >= 60_000) {
         logged = Date.now()
         const waited = Math.round((logged - started) / 1000)
@@ -1082,15 +1088,74 @@ export async function albReady(
           signal.throwIfAborted()
           return `unknown (${curlError(failure)})`
         })
+        const view = unresolved
+          ? `\nThe runner's DNS now:\n${await dnsView(exec, new URL(origin).hostname, signal)}`
+          : ''
         throw new Error(
           `${origin}/readyz did not answer through the ALB in ${within / 60_000} minutes: ${last}. ` +
-            `The ALB admits the runner at ${runner}; the runner is now at ${now}.`,
+            `The ALB admits the runner at ${runner}; the runner is now at ${now}.${view}`,
           { cause: error },
         )
       }
     }
     await sleep(pause, undefined, { signal })
   }
+}
+
+/**
+ * What the runner's resolver, a public resolver, and the zone's own name
+ * server each answer for `host`. curl's exit 6 covers both a name that a
+ * resolver holds as missing and a resolver that cannot answer: the status
+ * tells them apart, and a cached NXDOMAIN's SOA shows its TTL left.
+ */
+async function dnsView(exec: Exec, host: string, signal: AbortSignal) {
+  const zone = host.split('.').slice(1).join('.')
+  const ask = async (program: string, args: string[]) => {
+    try {
+      return (await exec(program, args, { signal })).trim()
+    } catch (failure) {
+      signal.throwIfAborted()
+      return `failed: ${curlError(failure)}`
+    }
+  }
+  // The status line, and the answer and authority records.
+  const dig = async (args: string[]) =>
+    (
+      await ask('dig', [
+        '+noall',
+        '+comments',
+        '+answer',
+        '+authority',
+        '+tries=1',
+        '+time=5',
+        ...args,
+      ])
+    )
+      .split('\n')
+      .filter(digLine)
+      .join('\n    ')
+  const server = (
+    await ask('dig', ['+short', '+tries=1', '+time=5', '@1.1.1.1', 'NS', zone])
+  ).split('\n')[0]
+  const resolvConf = (await ask('cat', ['/etc/resolv.conf']))
+    .split('\n')
+    .filter((line) => /^(nameserver|search|options|failed:)/.test(line))
+    .join('; ')
+  return [
+    `  /etc/resolv.conf: ${resolvConf}`,
+    `  getent ahosts: ${(await ask('getent', ['ahosts', host])).split('\n')[0] || 'no answer'}`,
+    `  resolvectl: ${(await ask('resolvectl', ['query', host])).split('\n').join(' ')}`,
+    `  the runner's resolver:\n    ${await dig([host])}`,
+    `  1.1.1.1:\n    ${await dig(['@1.1.1.1', host])}`,
+    `  the zone's server ${server}:\n    ${server && !server.startsWith('failed:') ? await dig(['+norecurse', `@${server}`, host]) : 'none found'}`,
+  ].join('\n')
+}
+
+/** A line of dig's output worth keeping: the status, a record, or a failure. */
+function digLine(line: string) {
+  return (
+    line.includes('status:') || line.startsWith('failed:') || (line !== '' && !line.startsWith(';'))
+  )
 }
 
 /** The last line of a failed command's output, where curl puts its error. */
