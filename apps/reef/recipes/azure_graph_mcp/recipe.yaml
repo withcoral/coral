@@ -18,5 +18,5 @@ authentication:
     access_token:
       method: bearer
       label: Paste a delegated OAuth access token
-      description: Get a token for https://mcp.svc.cloud.microsoft/admin with its MCP.Server.Access, User.Read and EntitlementMgmt-SubjectAccess.ReadWrite scopes. Renew the token when it expires.
+      description: 'Renew the token when it expires. Request these scopes: https://mcp.svc.cloud.microsoft/admin/MCP.Server.Access https://mcp.svc.cloud.microsoft/admin/User.Read https://mcp.svc.cloud.microsoft/admin/EntitlementMgmt-SubjectAccess.ReadWrite'
       documentation_url: https://learn.microsoft.com/en-us/graph/mcp-server/get-started
