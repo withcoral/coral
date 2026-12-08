@@ -235,7 +235,7 @@ Other controllers that are based on nginx have similar annotations. Look for the
 
 #### AWS Load Balancer Controller
 
-The Application Load Balancer ends TLS with a certificate from AWS Certificate Manager, so leave `ingress.tls.secretName` empty. It does not buffer responses. Raise its idle timeout to one hour:
+The Application Load Balancer ends TLS with a certificate from AWS Certificate Manager, so leave `ingress.tls.secretName` empty. It does not buffer responses. Raise its idle timeout to one hour. Set its health check path to `/readyz`: on the default path, `/`, Coral does not return 200, so the ALB marks every target unhealthy.
 
 ```yaml
 ingress:
@@ -247,6 +247,7 @@ ingress:
     alb.ingress.kubernetes.io/listen-ports: '[{"HTTPS": 443}]'
     alb.ingress.kubernetes.io/certificate-arn: arn:aws:acm:<region>:<account>:certificate/<id>
     alb.ingress.kubernetes.io/load-balancer-attributes: idle_timeout.timeout_seconds=3600
+    alb.ingress.kubernetes.io/healthcheck-path: /readyz
 ```
 
 The certificate must cover the three hosts.
