@@ -144,7 +144,11 @@ export async function startInstall(options: InstallOptions): Promise<Install> {
 
   const stop = async () => {
     changes.abort()
-    await serving
+    // A failure here must not stop the cleanup below; it is thrown at the end.
+    let served: { error: unknown } | undefined
+    await serving.catch((error: unknown) => {
+      served = { error }
+    })
     if (made.cluster) {
       // Envoy writes its access log every 10 seconds.
       await sleep(11_000)
@@ -184,6 +188,7 @@ export async function startInstall(options: InstallOptions): Promise<Install> {
         await rm(work, { recursive: true, force: true })
       }
     }
+    if (served) throw served.error
   }
 
   try {

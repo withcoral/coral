@@ -938,14 +938,17 @@ jobs:
           aws-region: ${{ env.AWS_REGION }}
           role-session-name: chart-test-${{ env.REEL_INSTALL_EKS_RUN }}-cleanup
       - name: Remove the run's namespace, database and records, and scale the nodes to 0
+        id: cleanup
         if: ${{ always() }}
         working-directory: apps/reef
         run: node e2e/install/eks-cleanup.ts "$REEL_INSTALL_EKS_RUN"
       # In this public repository the artifact is public. It holds the run's
       # Kubernetes objects, events and pod logs, never a Secret, and traces
-      # whose tokens belong to this run's Install, which is gone.
+      # whose tokens belong to this run's Install. So it is uploaded only once
+      # the cleanup above has removed the Install. If the cleanup failed, the
+      # job's log says what is left; coral-cloud's daily sweep removes it.
       - name: Retain review evidence for a failed or cancelled run
-        if: ${{ always() && (failure() || cancelled()) }}
+        if: ${{ always() && (failure() || cancelled()) && steps.cleanup.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: reel-helm-install-eks-${{ github.run_id }}-${{ github.run_attempt }}

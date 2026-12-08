@@ -14,7 +14,10 @@ export interface InstallHosts {
   idp: string
 }
 
-/** The hosts on kind, which the chart's HTTPRoutes serve. */
+/**
+ * The hosts on kind: the Install's three, which the chart's HTTPRoutes serve,
+ * and the identity provider's, which the Reel container serves.
+ */
 export const KIND_INSTALL_HOSTS: InstallHosts = {
   web: `coral.${INSTALL_DOMAIN}`,
   auth: `auth.coral.${INSTALL_DOMAIN}`,

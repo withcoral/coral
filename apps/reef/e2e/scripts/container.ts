@@ -103,7 +103,8 @@ try {
     await mkdir(directory, { recursive: true })
     console.log(`Reel host evidence: ${directory}`)
   }
-  // The helm-install suite's container joins kind's network instead of its own.
+  // The helm-install suite's container joins the network that its cluster's
+  // setup made, on kind or for the EKS tunnel, instead of its own.
   if (options.suite === 'helm-install') {
     if (engine !== 'docker') throw new Error('The helm-install suite needs Docker')
     install = process.env.REEL_INSTALL_PLATFORM === 'eks' ? await startEks() : await startKind()

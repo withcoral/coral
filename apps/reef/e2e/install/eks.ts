@@ -235,11 +235,12 @@ export async function startEksInstall(options: EksInstallOptions): Promise<Insta
   let forwarding: Promise<void> = Promise.resolve()
 
   const stop = async () => {
+    const failures: unknown[] = []
     changes.abort()
-    await serving
+    // A failure here must not stop the cleanup below.
+    await serving.catch((error: unknown) => failures.push(error))
     following.abort()
     await Promise.all([followed, forwarding])
-    const failures: unknown[] = []
     try {
       if (made.cluster)
         await collectEvidence((args) => kubectl(args), options.evidence, {
@@ -972,24 +973,37 @@ async function portForward(
       child.once('error', reject)
       child.once('exit', (code) => reject(new Error(`kubectl port-forward exited (${code})`)))
     })
-  let current = await start('')
-  const { port } = current
+  const first = await start('')
+  const { port } = first
+  const aborted = new Promise((resolve) =>
+    signal.addEventListener('abort', resolve, { once: true }),
+  )
   const closed = (async () => {
+    // Unset while no port-forward runs: the last start failed.
+    let child: ChildProcess | undefined = first.child
     while (!signal.aborted) {
-      const exited = new Promise((resolve) => current.child.once('exit', resolve))
-      await Promise.race([
-        exited,
-        new Promise((resolve) => signal.addEventListener('abort', resolve)),
-      ])
+      if (child) {
+        const running = child
+        const exited = new Promise((resolve) => {
+          if (running.exitCode !== null || running.signalCode !== null) resolve(undefined)
+          else running.once('exit', resolve)
+        })
+        await Promise.race([exited, aborted])
+        if (signal.aborted) break
+        console.warn('Reel install: the port-forward stopped; starting it again')
+      }
+      await sleep(1000, undefined, { signal }).catch(() => {})
       if (signal.aborted) break
-      console.warn('Reel install: the port-forward stopped; starting it again')
-      await sleep(1000)
-      current = await start(String(port)).catch((error) => {
-        console.warn(`Reel install: ${String(error)}`)
-        return current
-      })
+      // Keep trying until it starts or the run stops.
+      child = await start(String(port)).then(
+        (started) => started.child,
+        (error: unknown) => {
+          console.warn(`Reel install: ${String(error)}`)
+          return undefined
+        },
+      )
     }
-    current.child.kill()
+    child?.kill()
   })()
   return { port, closed }
 }

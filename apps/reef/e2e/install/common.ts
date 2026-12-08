@@ -371,6 +371,8 @@ export async function followLogs(
             ]),
             { env, stdio: ['ignore', file.fd, file.fd] },
           )
+          // A kubectl that fails to start emits only `error`.
+          child.once('error', () => void file.close())
           child.once('exit', () => void file.close())
           children.push(child)
         }
