@@ -91,7 +91,10 @@ async function standIns(
 }
 
 /** Runs a setup, then its cleanup, on stand-ins; returns what they saw. */
-async function eksRun(options: Parameters<typeof standIns>[1] = {}) {
+async function eksRun(
+  options: Parameters<typeof standIns>[1] = {},
+  upgradeFrom?: (directory: string) => Parameters<typeof startEksInstall>[0]['upgradeFrom'],
+) {
   const directory = await mkdtemp(join(tmpdir(), 'reel-eks-test-'))
   const path = process.env.PATH
   process.env.PATH = `${await standIns(directory, options)}:${path}`
@@ -108,6 +111,7 @@ async function eksRun(options: Parameters<typeof standIns>[1] = {}) {
           coral: `ghcr.io/withcoral/coral:1.2.3@sha256:${'a'.repeat(64)}`,
           web: `ghcr.io/withcoral/coral-web:1.2.3@sha256:${'b'.repeat(64)}`,
         },
+        ...(upgradeFrom ? { upgradeFrom: upgradeFrom(directory) } : {}),
         keep: false,
         evidence: join(directory, 'evidence'),
         signal: new AbortController().signal,
@@ -133,6 +137,24 @@ async function eksRun(options: Parameters<typeof standIns>[1] = {}) {
     await rm(directory, { recursive: true, force: true })
   }
 }
+
+test('an upgrade rehearsal first installs the chart on disk, with its images pinned by digest', async () => {
+  const { error, calls, values } = await eksRun({}, (directory) => ({
+    chart: join(directory, 'coral-1.2.2.tgz'),
+    images: {
+      coral: `ghcr.io/withcoral/coral:1.2.2@sha256:${'c'.repeat(64)}`,
+      web: `ghcr.io/withcoral/coral-web:1.2.2@sha256:${'d'.repeat(64)}`,
+    },
+  }))
+  assert.equal(error, undefined)
+  const installs = calls.filter((call) => call.startsWith('helm install '))
+  assert.equal(installs.length, 1, 'only the chart to upgrade from installs before the scenario')
+  assert.match(installs[0], /^helm install coral \S+coral-1\.2\.2\.tgz --namespace chart-test-1 /)
+  assert.doesNotMatch(installs[0], /--version|oci:\/\//)
+  const chart = JSON.parse(values.trim())
+  assert.equal(chart.coral.image.digest, `sha256:${'c'.repeat(64)}`)
+  assert.equal(chart.web.image.digest, `sha256:${'d'.repeat(64)}`)
+})
 
 test('a setup that fails after making its namespace still drops its database, deletes its records and namespace, and scales the nodes to 0', async () => {
   const { error, calls, manifests, changes } = await eksRun({ helmExit: 1 })
