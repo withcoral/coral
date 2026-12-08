@@ -107,6 +107,7 @@ try {
     'E2E_POSTGRES_TEST_URL',
     'E2E_FIXTURE_BIND_HOST',
     'E2E_FIXTURE_PUBLIC_HOST',
+    'E2E_FIXTURE_PORTS',
     'E2E_FIXTURE_TLS_CERT',
     'E2E_FIXTURE_TLS_KEY',
     'E2E_FIXTURE_CA',
@@ -117,6 +118,10 @@ try {
     'E2E_INSTALL_OWNER_SUBJECT',
     'E2E_INSTALL_CLIENT_SECRET',
     'E2E_INSTALL_UPGRADE_FROM',
+    'E2E_INSTALL_WEB_HOST',
+    'E2E_INSTALL_AUTH_HOST',
+    'E2E_INSTALL_MCP_HOST',
+    'E2E_INSTALL_IDP_HOST',
     // The install CA, which the container sets for the helm-install suite only.
     'NODE_EXTRA_CA_CERTS',
     'TMPDIR',

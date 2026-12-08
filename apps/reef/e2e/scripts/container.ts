@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join, resolve as absolute } from 'node:path'
 import { startInstall, type Install } from '../install/cluster.ts'
+import { K8S_INSTALL_TEST, pinnedImages, startEksInstall } from '../install/eks.ts'
 import {
   bootstrapConfig,
   commandOptions,
@@ -104,39 +105,8 @@ try {
   }
   // The helm-install suite's container joins kind's network instead of its own.
   if (options.suite === 'helm-install') {
-    if (engine !== 'docker') throw new Error('The helm-install suite runs kind, which needs Docker')
-    const kubernetes = process.env.REEL_INSTALL_KUBERNETES || 'newest'
-    if (kubernetes !== 'oldest' && kubernetes !== 'newest')
-      throw new Error('REEL_INSTALL_KUBERNETES must be oldest or newest')
-    const imagesTxt = process.env.REEL_INSTALL_IMAGES_TXT
-    install = await startInstall({
-      kubernetes,
-      // A release's packaged chart, or this checkout's.
-      chart: absolute(process.env.REEL_INSTALL_CHART || join(repoRoot, 'charts/coral')),
-      images: imagesTxt
-        ? { mirror: absolute(imagesTxt) }
-        : {
-            load: {
-              // Built from this checkout: make docker-build reef-docker-build.
-              coral: process.env.REEL_INSTALL_CORAL_IMAGE || 'coral:local',
-              web: process.env.REEL_INSTALL_WEB_IMAGE || 'coral-web:local',
-            },
-          },
-      // An upgrade rehearsal starts from a published chart, or a folder.
-      ...(process.env.REEL_INSTALL_UPGRADE_FROM
-        ? {
-            upgradeFrom: {
-              chart: process.env.REEL_INSTALL_UPGRADE_FROM.startsWith('oci://')
-                ? process.env.REEL_INSTALL_UPGRADE_FROM
-                : absolute(process.env.REEL_INSTALL_UPGRADE_FROM),
-              version: process.env.REEL_INSTALL_UPGRADE_FROM_VERSION || undefined,
-            },
-          }
-        : {}),
-      keep: process.env.REEL_KEEP_INSTALL === '1',
-      evidence: join(artifacts[0], 'install', 'cluster'),
-      signal: cancel.signal,
-    })
+    if (engine !== 'docker') throw new Error('The helm-install suite needs Docker')
+    install = process.env.REEL_INSTALL_PLATFORM === 'eks' ? await startEks() : await startKind()
   } else {
     await run(['network', 'create', name])
     networkCreated = true
@@ -207,4 +177,73 @@ try {
   await rm(scratch, { recursive: true, force: true })
   process.off('SIGINT', stop)
   process.off('SIGTERM', stop)
+}
+
+/** The helm-install suite on kind. */
+async function startKind() {
+  const kubernetes = process.env.REEL_INSTALL_KUBERNETES || 'newest'
+  if (kubernetes !== 'oldest' && kubernetes !== 'newest')
+    throw new Error('REEL_INSTALL_KUBERNETES must be oldest or newest')
+  const imagesTxt = process.env.REEL_INSTALL_IMAGES_TXT
+  return startInstall({
+    kubernetes,
+    // A release's packaged chart, or this checkout's.
+    chart: absolute(process.env.REEL_INSTALL_CHART || join(repoRoot, 'charts/coral')),
+    images: imagesTxt
+      ? { mirror: absolute(imagesTxt) }
+      : {
+          load: {
+            // Built from this checkout: make docker-build reef-docker-build.
+            coral: process.env.REEL_INSTALL_CORAL_IMAGE || 'coral:local',
+            web: process.env.REEL_INSTALL_WEB_IMAGE || 'coral-web:local',
+          },
+        },
+    // An upgrade rehearsal starts from a published chart, or a folder.
+    ...(process.env.REEL_INSTALL_UPGRADE_FROM
+      ? {
+          upgradeFrom: {
+            chart: process.env.REEL_INSTALL_UPGRADE_FROM.startsWith('oci://')
+              ? process.env.REEL_INSTALL_UPGRADE_FROM
+              : absolute(process.env.REEL_INSTALL_UPGRADE_FROM),
+            version: process.env.REEL_INSTALL_UPGRADE_FROM_VERSION || undefined,
+          },
+        }
+      : {}),
+    keep: process.env.REEL_KEEP_INSTALL === '1',
+    evidence: join(artifacts[0], 'install', 'cluster'),
+    signal: cancel.signal,
+  })
+}
+
+/**
+ * The helm-install suite on EKS with RDS: the release workflow's chart-eks
+ * job, which holds the release role. install/eks.ts says what a run makes.
+ */
+async function startEks() {
+  const imagesTxt = process.env.REEL_INSTALL_IMAGES_TXT
+  const upgradeFrom = process.env.REEL_INSTALL_UPGRADE_FROM
+  return startEksInstall({
+    run: eksSetting('REEL_INSTALL_EKS_RUN'),
+    account: K8S_INSTALL_TEST,
+    chart: absolute(eksSetting('REEL_INSTALL_CHART')),
+    // The release's images, by the digests images.txt pins.
+    images: imagesTxt ? pinnedImages(await readFile(imagesTxt, 'utf8')) : undefined,
+    ...(upgradeFrom
+      ? {
+          upgradeFrom: {
+            chart: upgradeFrom,
+            version: process.env.REEL_INSTALL_UPGRADE_FROM_VERSION || undefined,
+          },
+        }
+      : {}),
+    keep: process.env.REEL_KEEP_INSTALL === '1',
+    evidence: join(artifacts[0], 'install', 'cluster'),
+    signal: cancel.signal,
+  })
+}
+
+function eksSetting(key: string) {
+  const value = process.env[key]
+  if (!value) throw new Error(`The helm-install suite on EKS needs ${key}`)
+  return value
 }

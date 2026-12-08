@@ -12,8 +12,9 @@ name: Release
 # the release's chart: its checks, an install on kind on the oldest and the
 # newest Kubernetes it supports, an air-gap rehearsal from images.txt, and
 # an upgrade from the last stable release's chart under load, then a
-# rollback. They have no skip input; only the upgrade skips, when no earlier
-# release shipped a chart. The promote job publishes the release whole: it
+# rollback, and the same install, upgrade and rollback on EKS with RDS. They
+# have no skip input; only the upgrade skips, when no earlier release shipped
+# a chart. The promote job publishes the release whole: it
 # tags the images, pushes and signs the chart, attaches images.txt to this
 # repository's release, then publishes the draft.
 #
@@ -369,6 +370,7 @@ jobs:
         chart-air-gap,
         chart-upgrade-from,
         chart-upgrade,
+        chart-eks,
       ]
     # Every gate passed. chart-upgrade alone may skip, and only when no
     # earlier release shipped a chart.
@@ -382,6 +384,7 @@ jobs:
       && needs.chart-install.result == 'success'
       && needs.chart-air-gap.result == 'success'
       && needs.chart-upgrade-from.result == 'success'
+      && needs.chart-eks.result == 'success'
       && (needs.chart-upgrade.result == 'success'
         || (needs.chart-upgrade.result == 'skipped'
           && needs.chart-upgrade-from.outputs.version == '')) }}
@@ -811,6 +814,144 @@ jobs:
       ref: ${{ needs.validate.outputs.commit-sha }}
       release-artifact: chart
       upgrade-from: ${{ needs.chart-upgrade-from.outputs.version }}
+
+  # The documented reference platform: the release's chart on EKS, with its
+  # database on RDS and routing through an Ingress on the AWS Load Balancer
+  # Controller, in withcoral/coral-cloud's k8s-install-test account. It
+  # installs the last stable release's chart, upgrades it to this one under
+  # load, rolls it back, and runs the journey after each; for the chart's
+  # first release, it installs this one. The release role trusts a job of this
+  # file alone, in the chart-test environment, on a release tag, so the job
+  # lives here and not in reel.yml. Each run makes its own namespace, database
+  # and DNS records, and removes them whatever the outcome. One run at a time:
+  # a run scales the shared node group to 0 when it ends.
+  chart-eks:
+    name: Gate the chart on EKS with RDS
+    needs: [validate, chart, chart-upgrade-from]
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    environment: chart-test
+    concurrency:
+      group: chart-eks
+      cancel-in-progress: false
+    # The release role's longest session: past it, Reel's AWS and kubectl
+    # calls fail. The last steps take a fresh session to clean up.
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      # Takes the release role through GitHub's OIDC token.
+      id-token: write
+    env:
+      # The cluster's minor, which kubectl must be within one of.
+      KUBECTL_VERSION: v1.35.8
+      KUBECTL_SHA256: 874d5e72dbb819f43cff16bcd1e4f8bac5b7f2361fe1e55049b0a6c676fb0cbf
+      TOOLS: ${{ github.workspace }}/../install-tools
+      AWS_REGION: eu-west-1
+      RELEASE_ROLE: arn:aws:iam::300645427607:role/coral-k8s-install-test-chart-test
+      REEL_INSTALL_PLATFORM: eks
+      # Names the run's namespace, database and hosts; a rerun gets its own.
+      REEL_INSTALL_EKS_RUN: ${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.validate.outputs.commit-sha }}
+          persist-credentials: false
+      - name: Check that the runner has the AWS CLI
+        run: aws --version
+      # coral-cloud's daily sweep starts at 04:17 UTC and stops within 30
+      # minutes. It drops each test database whose namespace it did not list,
+      # so a run that makes its namespace meanwhile loses its database. The
+      # release role cannot see the sweep's pods, so this goes by the clock,
+      # from before the sweep starts, to cover the run's setup.
+      - name: Wait for the daily sweep to finish
+        run: |
+          now=$(date -u +%s)
+          from=$(date -u -d '04:00' +%s)
+          until=$(date -u -d '04:50' +%s)
+          if [ "$now" -ge "$from" ] && [ "$now" -lt "$until" ]; then
+            echo "Waiting $((until - now))s for the daily sweep"
+            sleep $((until - now))
+          fi
+      - uses: ./.github/actions/npm-install
+        with:
+          packages: apps/reef
+      # dl.k8s.io, not a GitHub release download; the digest is checked.
+      - name: Download and check kubectl
+        run: |
+          mkdir -p "$TOOLS"
+          curl -fsSLo "$TOOLS/kubectl" "https://dl.k8s.io/release/$KUBECTL_VERSION/bin/linux/amd64/kubectl"
+          printf '%s  %s\n' "$KUBECTL_SHA256" "$TOOLS/kubectl" | sha256sum -c -
+          chmod +x "$TOOLS/kubectl"
+          echo "$TOOLS" >> "$GITHUB_PATH"
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.3.2
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ env.RELEASE_ROLE }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: chart-test-${{ env.REEL_INSTALL_EKS_RUN }}
+          # The role's longest session.
+          role-duration-seconds: 7200
+      - timeout-minutes: 5
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: chart
+          path: ${{ runner.temp }}/release-chart
+      # The packaged chart, and images.txt, whose digests the cluster pulls:
+      # before promote, the release's tags do not exist.
+      - name: Take the chart and images from the release
+        env:
+          RELEASE: ${{ runner.temp }}/release-chart
+          UPGRADE_FROM: ${{ needs.chart-upgrade-from.outputs.version }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          charts=("$RELEASE"/coral-*.tgz)
+          if [ "${#charts[@]}" -ne 1 ]; then
+            echo "Expected one packaged chart in $RELEASE, found ${#charts[@]}"
+            exit 1
+          fi
+          {
+            echo "REEL_INSTALL_CHART=${charts[0]}"
+            echo "REEL_INSTALL_IMAGES_TXT=$RELEASE/images.txt"
+            if [ -n "$UPGRADE_FROM" ]; then
+              echo 'REEL_INSTALL_UPGRADE_FROM=oci://ghcr.io/withcoral/charts/coral'
+              echo "REEL_INSTALL_UPGRADE_FROM_VERSION=$UPGRADE_FROM"
+            fi
+          } >> "$GITHUB_ENV"
+      # Keeps the Reel image's layers and cache mounts between runs.
+      - uses: useblacksmith/setup-docker-builder@9657a6e02ca6445e6d6ce5ffaf370f4828dea50d # v2.4.0
+        with:
+          cache-key: reel
+      - name: Record the suite on EKS
+        env:
+          REEL_SELF_CHECK: "0"
+          E2E_FILM: "0"
+        run: npm run test:e2e --prefix apps/reef -- --suite helm-install
+      # Reel removes what the run made when it ends. A cancelled job can stop
+      # it first, so this runs whatever happened, with a fresh session, since
+      # the run may have used up the first.
+      - if: ${{ always() }}
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ env.RELEASE_ROLE }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: chart-test-${{ env.REEL_INSTALL_EKS_RUN }}-cleanup
+      - name: Remove the run's namespace, database and records, and scale the nodes to 0
+        if: ${{ always() }}
+        working-directory: apps/reef
+        run: node e2e/install/eks-cleanup.ts "$REEL_INSTALL_EKS_RUN"
+      # In this public repository the artifact is public. It holds the run's
+      # Kubernetes objects, events and pod logs, never a Secret, and traces
+      # whose tokens belong to this run's Install, which is gone.
+      - name: Retain review evidence for a failed or cancelled run
+        if: ${{ always() && (failure() || cancelled()) }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: reel-helm-install-eks-${{ github.run_id }}-${{ github.run_attempt }}
+          path: apps/reef/e2e/runs/
+          if-no-files-found: warn
+          retention-days: 7
 
   # The images keep the product's names, ghcr.io/withcoral/coral and
   # ghcr.io/withcoral/coral-web. This job is the images' counterpart of the
