@@ -324,7 +324,8 @@ export const FocusOrder: Story = {
     await expect(cursor()).toBe('Task 3')
     await press('{ArrowUp}')
     await expect(cursor()).toBe('Task 2')
-    await expect(address()).not.toContain('record=')
+    // The details close before the address does.
+    await waitFor(() => expect(address()).not.toContain('record='))
   },
 }
 
@@ -638,8 +639,9 @@ export const KeysDuringLoads: Story = {
         await waitFor(() => expect(rail()).toBeNull())
         loads.open()
         await landed(started + 1)
+        // The details close before the address does.
+        await waitFor(() => expect(address()).not.toContain('record='))
         await expect(rail()).toBeNull()
-        await expect(address()).not.toContain('record=')
         // Focus and the cursor return to the record the details last showed.
         await waitFor(() => expect(table.contains(document.activeElement)).toBe(true))
         await expect(cursor()).toBe('Task 1')
@@ -717,6 +719,8 @@ export const Mobile: Story = {
     await press('{Escape}')
     await waitFor(() => expect(rail()).toBeNull())
     await waitFor(() => expect(table).toHaveFocus())
+    // Pick once the close has landed: the details close before the address does.
+    await waitFor(() => expect(address()).not.toContain('record='))
     await press('{Enter}')
     const reopened = await within(document.body).findByRole('region', { name: 'Activity details' })
     await heading(reopened, 'Task 2')
