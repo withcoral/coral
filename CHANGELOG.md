@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.15.5](https://github.com/withcoral/coral/compare/v1.15.4...v1.15.5) (2026-12-08)
+
+
+### Bug Fixes
+
+* **chart:** publish releases while the EKS gate only reports ([#3794](https://github.com/withcoral/coral/issues/3794)) ([ad1aaf2](https://github.com/withcoral/coral/commit/ad1aaf2dab8a163fa62ca29641745ff28b43d32e))
+
 ## [1.15.4](https://github.com/withcoral/coral/compare/v1.15.3...v1.15.4) (2026-12-08)
 
 
