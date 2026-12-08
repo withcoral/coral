@@ -359,7 +359,7 @@ Run Executors take only `extraEnv`, with a `name` and a `value`. They run as the
 
 A [secret store](/reference/configuration#secret_stores) in AWS Secrets Manager needs AWS credentials in the `coral` pods. On EKS, use Pod Identity:
 
-1. Create an IAM role that Pod Identity can assume, and that can read the secrets. See [Give the role least privilege](/reference/configuration#give-the-role-least-privilege).
+1. Create an IAM role that Pod Identity can assume, and that can read the secrets. See [Give the role least privilege](/reference/configuration#read-from-aws-secrets-manager).
 2. Associate the role with the `coral` ServiceAccount:
 
    ```shell
