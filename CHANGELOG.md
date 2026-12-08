@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.15.3](https://github.com/withcoral/coral/compare/v1.15.2...v1.15.3) (2026-12-08)
+
+
+### Bug Fixes
+
+* **chart:** wait for the EKS gate's ALB before testing through it ([#3790](https://github.com/withcoral/coral/issues/3790)) ([85cf463](https://github.com/withcoral/coral/commit/85cf4632856c713a9e88a7a29f9737be78ea580f))
+
 ## [1.15.2](https://github.com/withcoral/coral/compare/v1.15.1...v1.15.2) (2026-12-08)
 
 
