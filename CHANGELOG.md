@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.15.1](https://github.com/withcoral/coral/compare/v1.15.0...v1.15.1) (2026-12-08)
+
+
+### Bug Fixes
+
+* **chart:** let the EKS gate make its database on RDS ([#3784](https://github.com/withcoral/coral/issues/3784)) ([4960d53](https://github.com/withcoral/coral/commit/4960d532a816e3bee21f433da00b8c1db25fb62c))
+
 ## [1.15.0](https://github.com/withcoral/coral/compare/v1.14.0...v1.15.0) (2026-12-08)
 
 
