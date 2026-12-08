@@ -503,6 +503,8 @@ export async function startEksInstall(options: EksInstallOptions): Promise<Insta
       ),
       signal,
     )
+    console.log(`Reel install: waiting for https://${hosts.web}/readyz through the ALB`)
+    await albReady(exec, `https://${hosts.web}`, signal)
     console.log(`Reel install: ready at https://${hosts.web}`)
 
     // In a file, not on the command line, where `ps` would show the secret.
@@ -1037,6 +1039,32 @@ async function helmInstall(
     ],
     { signal },
   )
+}
+
+/**
+ * Waits until Coral answers `/readyz` through the ALB. The Ingress names its
+ * ALB as soon as the controller makes it, minutes before the ALB is active
+ * and its targets pass their health checks: longer than Reel's own readiness
+ * wait allows.
+ */
+async function albReady(exec: Exec, origin: string, signal: AbortSignal) {
+  const until = Date.now() + 10 * 60_000
+  for (;;) {
+    try {
+      await exec('curl', ['-fsS', '--max-time', '10', '-o', '/dev/null', `${origin}/readyz`], {
+        signal,
+      })
+      return
+    } catch (error) {
+      signal.throwIfAborted()
+      if (Date.now() > until) {
+        throw new Error(`${origin}/readyz did not answer through the ALB in 10 minutes`, {
+          cause: error,
+        })
+      }
+    }
+    await sleep(5000, undefined, { signal })
+  }
 }
 
 /** The ALB's DNS name, once the controller has made it for the chart's Ingress. */

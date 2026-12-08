@@ -205,7 +205,9 @@ test("a setup routes the docs' ALB to the run's hosts, for the runner and the cl
   const install = at(/^helm install coral \S+coral-1\.2\.3\.tgz --namespace chart-test-1 /)
   const balancer = at(/^kubectl get ingress --namespace chart-test-1 /)
   const records = at(/^aws route53 change-resource-record-sets --hosted-zone-id ZFOUNDZONE /)
-  assert.ok(nodes < install && install < balancer && balancer < records)
+  // The ALB has a name long before it answers: the setup waits for Coral through it.
+  const readyz = at(/^curl .*https:\/\/chart-test-1\.k8s-install\.example\.com\/readyz$/)
+  assert.ok(nodes < install && install < balancer && balancer < records && records < readyz)
   const upsert = JSON.parse(changes.trim().split('\n')[0])
   assert.deepEqual(
     upsert.Changes.map(
