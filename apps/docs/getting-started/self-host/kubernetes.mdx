@@ -25,6 +25,14 @@ To try Coral without a Postgres server, use [Docker Compose](/getting-started/se
 
 The `coral` image holds the model for [semantic search](/getting-started/self-host#semantic-search), so the pods need no network access to get it.
 
+## Supported platforms
+
+You can install the chart on any conformant Kubernetes that upstream still supports.
+
+Coral tests each release on Amazon EKS, with the database on Amazon RDS for PostgreSQL and routing through an `Ingress` on the AWS Load Balancer Controller. If an earlier release of the chart exists, the test installs it, upgrades it to the new release and rolls it back. If not, the test installs the new release. Coral also tests each release on kind, on the oldest and the newest Kubernetes that the chart supports.
+
+Google Kubernetes Engine and Azure Kubernetes Service should work, but Coral doesn't test releases on them.
+
 ## Install
 
 1. Create the namespace:

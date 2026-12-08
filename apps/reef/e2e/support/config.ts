@@ -108,12 +108,26 @@ export interface DesktopApp {
 export interface FixtureAddress {
   bindHost: string
   advertisedHost: string
+  /**
+   * The ports a fixture may bind, first free one first. Unset means any free
+   * port. A cluster that reaches the fixtures through a tunnel forwards these.
+   */
+  ports?: number[]
   tls?: { certFile: string; keyFile: string; caFile: string }
 }
 
 export const loopbackFixtures: FixtureAddress = {
   bindHost: '127.0.0.1',
   advertisedHost: '127.0.0.1',
+}
+
+/** `<first>-<last>`, both included. */
+function portRange(range: string) {
+  const match = /^(\d+)-(\d+)$/.exec(range)
+  const [first, last] = match ? [Number(match[1]), Number(match[2])] : [0, 0]
+  if (first < 1 || last > 65535 || last < first)
+    throw new Error('E2E_FIXTURE_PORTS must be <first>-<last>, two ports in order')
+  return Array.from({ length: last - first + 1 }, (_, index) => first + index)
 }
 
 function fixtureAddress(env: NodeJS.ProcessEnv): FixtureAddress | undefined {
@@ -135,6 +149,7 @@ function fixtureAddress(env: NodeJS.ProcessEnv): FixtureAddress | undefined {
   return {
     bindHost,
     advertisedHost,
+    ...(env.E2E_FIXTURE_PORTS ? { ports: portRange(env.E2E_FIXTURE_PORTS) } : {}),
     ...(tls.every(Boolean)
       ? {
           tls: {

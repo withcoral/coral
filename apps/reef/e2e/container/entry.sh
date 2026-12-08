@@ -31,7 +31,8 @@ if [[ -f /run/reel-install/ca.pem ]]; then
 fi
 export E2E_CORAL_BINARY=/opt/reel/coral
 export E2E_FIXTURE_BIND_HOST=0.0.0.0
-export E2E_FIXTURE_PUBLIC_HOST=sidecar
+# A cloud cluster reaches the fixtures through a tunnel, under its own name.
+export E2E_FIXTURE_PUBLIC_HOST=${E2E_FIXTURE_PUBLIC_HOST:-sidecar}
 # Public classification without an external request. This is container-local DNS
 # evidence for consent rejection, never an address assigned on the host.
 printf '\n8.8.8.8 public-consent.test\n' >> /etc/hosts

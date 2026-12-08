@@ -112,28 +112,46 @@ test('the helm-install suite drives a cluster that brings its own Postgres and s
   // Without the host's setup, the suite fails at once, not at sign-in.
   assert.throws(
     () => bootstrapConfig({ E2E_SUITE: 'helm-install', E2E_DATABASE: 'postgres' }),
-    /install\/cluster\.ts sets up/,
+    /install\/cluster\.ts or install\/eks\.ts sets up/,
   )
   const ownerSubject = 'reel-00000000-0000-4000-8000-000000000000'
-  const config = bootstrapConfig({
+  const settings = {
     E2E_SUITE: 'helm-install',
     E2E_DATABASE: 'postgres',
     E2E_INSTALL_OWNER_SUBJECT: ownerSubject,
     E2E_INSTALL_CLIENT_SECRET: 'fixture-secret',
-  })
+    E2E_INSTALL_WEB_HOST: 'chart-test-1.integration.example',
+    E2E_INSTALL_AUTH_HOST: 'chart-test-1-auth.integration.example',
+    E2E_INSTALL_MCP_HOST: 'chart-test-1-mcp.integration.example',
+    E2E_INSTALL_IDP_HOST: 'reel-idp.chart-test-1.svc.cluster.local',
+  }
+  const config = bootstrapConfig(settings)
   // Reel provisions no database for it, so none is required or set.
   assert.equal(config.postgresURL, undefined)
   assert.equal(config.install?.ownerSubject, ownerSubject)
   assert.equal(config.install?.caFile, '/run/reel-install/ca.pem')
+  // The host names the Install's hosts: kind's or a cloud cluster's.
+  assert.deepEqual(config.install?.hosts, {
+    web: 'chart-test-1.integration.example',
+    auth: 'chart-test-1-auth.integration.example',
+    mcp: 'chart-test-1-mcp.integration.example',
+    idp: 'reel-idp.chart-test-1.svc.cluster.local',
+  })
   assert.equal(config.install?.upgradeFrom, undefined, 'an install is no upgrade rehearsal')
   const rehearsal = bootstrapConfig({
-    E2E_SUITE: 'helm-install',
-    E2E_DATABASE: 'postgres',
-    E2E_INSTALL_OWNER_SUBJECT: ownerSubject,
-    E2E_INSTALL_CLIENT_SECRET: 'fixture-secret',
+    ...settings,
     E2E_INSTALL_UPGRADE_FROM: 'oci://ghcr.io/withcoral/charts/coral:1.12.0',
   })
   assert.equal(rehearsal.install?.upgradeFrom, 'oci://ghcr.io/withcoral/charts/coral:1.12.0')
+  for (const [key, value] of [
+    ['E2E_INSTALL_WEB_HOST', ''],
+    ['E2E_INSTALL_MCP_HOST', 'https://mcp.example'],
+    ['E2E_INSTALL_IDP_HOST', 'idp.example:8443'],
+  ])
+    assert.throws(
+      () => bootstrapConfig({ ...settings, [key]: value }),
+      new RegExp(`${key} must be a host name`),
+    )
 })
 
 const routableFixtures = {
@@ -222,6 +240,20 @@ test('fixture bootstrap accepts HTTP private hostnames and requires complete TLS
   }
 })
 
+test('fixture bootstrap reads a port pool as a range, and refuses a malformed one', () => {
+  const fixtures = { E2E_FIXTURE_BIND_HOST: '0.0.0.0', E2E_FIXTURE_PUBLIC_HOST: 'reel-fixtures' }
+  assert.deepEqual(bootstrapConfig({ ...fixtures, E2E_FIXTURE_PORTS: '40001-40003' }).fixtures, {
+    bindHost: '0.0.0.0',
+    advertisedHost: 'reel-fixtures',
+    ports: [40001, 40002, 40003],
+  })
+  for (const ports of ['40001', '40003-40001', '0-2', '40001-70000', 'a-b'])
+    assert.throws(
+      () => bootstrapConfig({ ...fixtures, E2E_FIXTURE_PORTS: ports }),
+      /E2E_FIXTURE_PORTS must be <first>-<last>/,
+    )
+})
+
 test('fixture TLS failures are safe and occur before a listener starts', async () => {
   const fixtures = bootstrapConfig(routableFixtures).fixtures!
   await assert.rejects(validateFixtureTLS(fixtures), {
@@ -249,6 +281,43 @@ test('upstream fixture uses explicit addresses and closes its listener', async (
     await finish!()
   }
   await assert.rejects(fetch(fixture.origin, { signal: AbortSignal.timeout(1000) }))
+})
+
+async function freePort() {
+  const probe = createServer().listen(0, '127.0.0.1')
+  await new Promise((resolve) => probe.once('listening', resolve))
+  const { port } = probe.address() as { port: number }
+  await new Promise((resolve) => probe.close(resolve))
+  return port
+}
+
+test('an upstream fixture with a port pool binds the first free port, and fails once none is free', async () => {
+  const taken = createServer().listen(0, '127.0.0.1')
+  await new Promise((resolve) => taken.once('listening', resolve))
+  const takenPort = (taken.address() as { port: number }).port
+  const finishes: (() => unknown)[] = []
+  const context = {
+    onTestFinished: (callback: (context: never) => unknown) => {
+      finishes.push(() => callback({} as never))
+    },
+  }
+  try {
+    const free = await freePort()
+    const fixtures = { ...loopbackFixtures, ports: [takenPort, free] }
+    const fixture = await listen(
+      context,
+      createServer((_request, response) => response.end('pooled')),
+      fixtures,
+    )
+    assert.equal(fixture.origin, `http://127.0.0.1:${free}`)
+    assert.equal(await (await fetch(fixture.origin)).text(), 'pooled')
+    await assert.rejects(listen(context, createServer(), fixtures), {
+      message: `No fixture port is free in ${takenPort}, ${free}`,
+    })
+  } finally {
+    for (const finish of finishes) await finish()
+    await new Promise((resolve) => taken.close(resolve))
+  }
 })
 
 test('attached targets require explicit disposable loopback consent', () => {
