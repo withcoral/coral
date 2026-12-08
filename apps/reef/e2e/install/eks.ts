@@ -1045,11 +1045,17 @@ async function helmInstall(
  * Waits until Coral answers `/readyz` through the ALB. The Ingress names its
  * ALB as soon as the controller makes it, minutes before the ALB is active
  * and its targets pass their health checks: longer than Reel's own readiness
- * wait allows.
+ * wait allows. `runner` is the runner's address that the ALB admits.
  */
-async function albReady(exec: Exec, origin: string, runner: string, signal: AbortSignal) {
+export async function albReady(
+  exec: Exec,
+  origin: string,
+  runner: string,
+  signal: AbortSignal,
+  { within = 10 * 60_000, pause = 5000 } = {},
+) {
   const started = Date.now()
-  const until = started + 10 * 60_000
+  const until = started + within
   let logged = -Infinity
   let last = ''
   for (;;) {
@@ -1072,15 +1078,18 @@ async function albReady(exec: Exec, origin: string, runner: string, signal: Abor
         const now = await publicAddress(
           exec('curl', ['-fsS', '--max-time', '20', 'https://checkip.amazonaws.com'], { signal }),
           'the runner',
-        ).catch((failure: unknown) => `unknown (${curlError(failure)})`)
+        ).catch((failure: unknown) => {
+          signal.throwIfAborted()
+          return `unknown (${curlError(failure)})`
+        })
         throw new Error(
-          `${origin}/readyz did not answer through the ALB in 10 minutes: ${last}. ` +
+          `${origin}/readyz did not answer through the ALB in ${within / 60_000} minutes: ${last}. ` +
             `The ALB admits the runner at ${runner}; the runner is now at ${now}.`,
           { cause: error },
         )
       }
     }
-    await sleep(5000, undefined, { signal })
+    await sleep(pause, undefined, { signal })
   }
 }
 
