@@ -9,7 +9,7 @@ display_name: Oura
 description: Sleep, activity and health data from Oura.
 source:
   openapi:
-    url: https://cloud.ouraring.com/v2/static/json/openapi-1.41.json
+    url: https://cloud.ouraring.com/v2/static/json/openapi-1.43.json
 authentication:
   options:
     oauth:
