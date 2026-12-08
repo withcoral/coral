@@ -368,14 +368,21 @@ test("the records wait asks the zone's server until each host has an address", a
   assert.equal(asked.length, 3)
   assert.ok(
     asked.every((call) =>
-      call.endsWith('+norecurse +tries=1 +time=5 @ns-1.awsdns-1.net A chart-test-1.example.com'),
+      call.endsWith(
+        '-4 +short +norecurse +tries=1 +time=5 @ns-1.awsdns-1.net A chart-test-1.example.com',
+      ),
     ),
   )
 })
 
 test('a records wait whose ALB never becomes active names the hosts left', async () => {
   const error = await recordsAnswer(
-    async (_program, args) => (args.at(-1) === 'chart-test-1.example.com' ? '192.0.2.10' : ''),
+    async (_program, args) => {
+      if (args.at(-1) === 'chart-test-1.example.com') return '192.0.2.10'
+      throw Object.assign(new Error('Command failed: dig'), {
+        stderr: ';; UDP setup with 2600:9000:5300::1#53 for host failed: network unreachable.\n',
+      })
+    },
     async () => 'ns-1.awsdns-1.net',
     'ZFOUNDZONE',
     ['chart-test-1.example.com', 'chart-test-1-mcp.example.com'],
@@ -385,7 +392,7 @@ test('a records wait whose ALB never becomes active names the hosts left', async
   assert.ok(error instanceof Error)
   assert.match(
     error.message,
-    /^ns-1\.awsdns-1\.net gave no address for chart-test-1-mcp\.example\.com in /,
+    /^ns-1\.awsdns-1\.net gave no address for chart-test-1-mcp\.example\.com in .*Its last answer: failed: ;; UDP setup with .*network unreachable\.$/,
   )
 })
 

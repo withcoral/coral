@@ -1139,29 +1139,34 @@ export async function recordsAnswer(
   let logged = Date.now()
   for (;;) {
     const waiting: string[] = []
+    let last = ''
     for (const host of hosts) {
+      // -4: the runner has no IPv6 route, and dig may try the server's IPv6
+      // address first.
       const answer = await exec(
         'dig',
-        ['+short', '+norecurse', '+tries=1', '+time=5', `@${server}`, 'A', host],
+        ['-4', '+short', '+norecurse', '+tries=1', '+time=5', `@${server}`, 'A', host],
         { signal },
       ).catch((failure: unknown) => {
         signal.throwIfAborted()
         return `failed: ${curlError(failure)}`
       })
-      if (!answer.split('\n').some((line) => /^\d{1,3}(\.\d{1,3}){3}$/.test(line.trim())))
+      if (!answer.split('\n').some((line) => /^\d{1,3}(\.\d{1,3}){3}$/.test(line.trim()))) {
         waiting.push(host)
+        last = answer.trim().split('\n').at(-1) || 'no answer'
+      }
     }
     if (!waiting.length) return
     const waited = Math.round((Date.now() - started) / 1000)
     if (Date.now() - started > within)
       throw new Error(
-        `${server} gave no address for ${waiting.join(', ')} in ${within / 60_000} minutes: ` +
-          `their ALB is not active.`,
+        `${server} gave no address for ${waiting.join(', ')} in ${within / 60_000} minutes. ` +
+          `Its last answer: ${last}`,
       )
     if (Date.now() - logged >= 60_000) {
       logged = Date.now()
       console.log(
-        `Reel install: after ${waited}s, ${server} gives no address for ${waiting.join(', ')}`,
+        `Reel install: after ${waited}s, ${server} gives no address for ${waiting.join(', ')}: ${last}`,
       )
     }
     await sleep(pause, undefined, { signal })
@@ -1188,6 +1193,7 @@ async function dnsView(exec: Exec, host: string, signal: AbortSignal) {
   const dig = async (args: string[]) =>
     (
       await ask('dig', [
+        '-4',
         '+noall',
         '+comments',
         '+answer',
@@ -1201,7 +1207,7 @@ async function dnsView(exec: Exec, host: string, signal: AbortSignal) {
       .filter(digLine)
       .join('\n    ')
   const server = (
-    await ask('dig', ['+short', '+tries=1', '+time=5', '@1.1.1.1', 'NS', zone])
+    await ask('dig', ['-4', '+short', '+tries=1', '+time=5', '@1.1.1.1', 'NS', zone])
   ).split('\n')[0]
   const resolvConf = (await ask('cat', ['/etc/resolv.conf']))
     .split('\n')
