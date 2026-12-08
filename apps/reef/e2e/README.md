@@ -287,7 +287,8 @@ Supported host options are `REEL_CONTAINER_ENGINE` (`docker` or `podman`),
 `REEL_INSTALL_CHART`, `REEL_INSTALL_IMAGES_TXT`, `REEL_INSTALL_UPGRADE_FROM`,
 `REEL_INSTALL_UPGRADE_FROM_VERSION` and `REEL_KEEP_INSTALL=1` (see
 [The Helm chart on kind](#the-helm-chart-on-kind)), and on EKS
-`REEL_INSTALL_PLATFORM=eks` and `REEL_INSTALL_EKS_RUN` (see
+`REEL_INSTALL_PLATFORM=eks`, `REEL_INSTALL_EKS_RUN` and
+`REEL_INSTALL_UPGRADE_FROM_IMAGES_TXT` (see
 [The Helm chart on EKS](#the-helm-chart-on-eks)). Other developer credentials, database URLs,
 fixture settings and TLS-disable variables do not cross into the container.
 Viewer settings remain `E2E_RESULTS_PORT` and `E2E_RESULTS_ORIGIN` as described above.
@@ -477,6 +478,11 @@ without an administrator's access to the account.
   `REEL_INSTALL_IMAGES_TXT`, the default sizes, and the docs' ALB
   annotations. The ALB serves that certificate. It answers only the runner's
   address and the one the cluster's pods leave by.
+- An upgrade rehearsal first installs the chart in `REEL_INSTALL_UPGRADE_FROM`,
+  a `.tgz` on disk, never an `oci://` reference, with the images that
+  `REEL_INSTALL_UPGRADE_FROM_IMAGES_TXT` pins by digest. The job pulls that
+  chart and checks it and both images with cosign against the earlier
+  release's identity first.
 - Once the ALB exists, an A and an AAAA alias in the zone point each of
   `chart-test-<run>`, `chart-test-<run>-auth` and `chart-test-<run>-mcp` at
   it.

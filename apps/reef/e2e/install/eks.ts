@@ -146,9 +146,11 @@ export interface EksInstallOptions {
   images?: { coral: string; web: string }
   /**
    * Rehearse an upgrade: install this published chart first, then upgrade to
-   * `chart`, and roll back, when the scenario asks.
+   * `chart`, and roll back, when the scenario asks. The chart is a verified
+   * packaged `.tgz`, and its images are pinned by digest, as the release's
+   * images.txt lists them: a tag could change under the run.
    */
-  upgradeFrom?: { chart: string; version?: string }
+  upgradeFrom?: { chart: string; images: { coral: string; web: string } }
   /** Leave the namespace, database and records after the run, for a person to look at. */
   keep: boolean
   /** Where the namespace's objects, events and pod logs go when the run ends. */
@@ -447,8 +449,8 @@ export async function startEksInstall(options: EksInstallOptions): Promise<Insta
     const valuesFile = join(work, 'values.json')
     if (from) {
       console.log(`Reel install: installing the chart to upgrade from, ${from.chart}`)
-      await writeFile(valuesFile, JSON.stringify(values(undefined, true)))
-      await helmInstall(exec, namespace, from.chart, valuesFile, from.version, signal)
+      await writeFile(valuesFile, JSON.stringify(values(from.images, true)))
+      await helmInstall(exec, namespace, from.chart, valuesFile, signal)
       await mkdir(control)
       let upgrades = 0
       serving = serveInstallChanges(
@@ -471,7 +473,7 @@ export async function startEksInstall(options: EksInstallOptions): Promise<Insta
     } else {
       console.log('Reel install: installing the chart')
       await writeFile(valuesFile, JSON.stringify(values(options.images)))
-      await helmInstall(exec, namespace, options.chart, valuesFile, undefined, signal)
+      await helmInstall(exec, namespace, options.chart, valuesFile, signal)
     }
 
     const balancer = await loadBalancerName(kubectl, namespace, signal)
@@ -505,9 +507,7 @@ export async function startEksInstall(options: EksInstallOptions): Promise<Insta
       `E2E_INSTALL_OWNER_SUBJECT=${secrets.ownerSubject}\nE2E_INSTALL_CLIENT_SECRET=${secrets.clientSecret}\n` +
         installHostSettings(hosts) +
         `E2E_FIXTURE_PUBLIC_HOST=${names.fixtures}\nE2E_FIXTURE_PORTS=${FIXTURE_PORTS.first}-${FIXTURE_PORTS.last}\n` +
-        (from
-          ? `E2E_INSTALL_UPGRADE_FROM=${from.chart}${from.version ? `:${from.version}` : ''}\n`
-          : ''),
+        (from ? `E2E_INSTALL_UPGRADE_FROM=${from.chart}\n` : ''),
       { mode: 0o600 },
     )
     return {
@@ -1013,7 +1013,6 @@ async function helmInstall(
   namespace: string,
   chart: string,
   values: string,
-  version: string | undefined,
   signal: AbortSignal,
 ) {
   // The docs' upgrade timeout: Coral migrates before it listens.
@@ -1023,7 +1022,6 @@ async function helmInstall(
       'install',
       'coral',
       chart,
-      ...(version ? ['--version', version] : []),
       '--namespace',
       namespace,
       '--values',

@@ -229,11 +229,15 @@ async function startEks() {
     chart: absolute(eksSetting('REEL_INSTALL_CHART')),
     // The release's images, by the digests images.txt pins.
     images: imagesTxt ? pinnedImages(await readFile(imagesTxt, 'utf8')) : undefined,
+    // The release workflow pulls and verifies the chart to upgrade from, and
+    // its images by digest, so EKS never installs a published tag.
     ...(upgradeFrom
       ? {
           upgradeFrom: {
-            chart: upgradeFrom,
-            version: process.env.REEL_INSTALL_UPGRADE_FROM_VERSION || undefined,
+            chart: eksLocalChart(upgradeFrom),
+            images: pinnedImages(
+              await readFile(eksSetting('REEL_INSTALL_UPGRADE_FROM_IMAGES_TXT'), 'utf8'),
+            ),
           },
         }
       : {}),
@@ -241,6 +245,14 @@ async function startEks() {
     evidence: join(artifacts[0], 'install', 'cluster'),
     signal: cancel.signal,
   })
+}
+
+function eksLocalChart(chart: string) {
+  if (chart.startsWith('oci://'))
+    throw new Error(
+      'On EKS, REEL_INSTALL_UPGRADE_FROM is a verified chart on disk, not a reference',
+    )
+  return absolute(chart)
 }
 
 function eksSetting(key: string) {

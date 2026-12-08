@@ -897,12 +897,56 @@ jobs:
         with:
           name: chart
           path: ${{ runner.temp }}/release-chart
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      # The release to upgrade from runs in the shared cluster with the run's
+      # Secret, so it must be that release's own: its chart and Coral images
+      # signed by this workflow on its tag. Helm pulls the chart, and cosign
+      # checks the digest of the bytes Helm pulled, so a tag moved meanwhile
+      # cannot swap them. The images are pinned by the digests that cosign
+      # checks, never by tag.
+      - name: Pull and verify the release to upgrade from
+        if: ${{ needs.chart-upgrade-from.outputs.version != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPGRADE_FROM: ${{ needs.chart-upgrade-from.outputs.version }}
+          FROM: ${{ runner.temp }}/upgrade-from
+        run: |
+          set -euo pipefail
+          identity="https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release.yml@refs/tags/v${UPGRADE_FROM}"
+          verify() {
+            cosign verify \
+              --certificate-identity "$identity" \
+              --certificate-oidc-issuer "$SIGNER_ISSUER" \
+              "$1" > /dev/null
+            echo "Verified $1"
+          }
+          mkdir -p "$FROM/chart"
+          chart=ghcr.io/withcoral/charts/coral
+          helm pull "oci://$chart" --version "$UPGRADE_FROM" --destination "$FROM/chart" 2>&1 | tee "$FROM/pull.txt"
+          digest="$(sed -n 's/^Digest: \(sha256:[0-9a-f]\{64\}\)$/\1/p' "$FROM/pull.txt")"
+          if [ -z "$digest" ]; then
+            echo "helm pull printed no digest." >&2
+            exit 1
+          fi
+          verify "${chart}@${digest}"
+          gh release download "v${UPGRADE_FROM}" --repo "$GITHUB_REPOSITORY" \
+            --pattern images.txt --dir "$FROM"
+          for name in coral coral-web; do
+            pattern="ghcr\.io/withcoral/${name}:[^@]+@sha256:[0-9a-f]{64}"
+            if [ "$(grep -cxE "$pattern" "$FROM/images.txt" || true)" != 1 ]; then
+              echo "v${UPGRADE_FROM}'s images.txt must pin ghcr.io/withcoral/${name} once." >&2
+              exit 1
+            fi
+            image="$(grep -xE "$pattern" "$FROM/images.txt")"
+            verify "ghcr.io/withcoral/${name}@${image##*@}"
+          done
       # The packaged chart, and images.txt, whose digests the cluster pulls:
       # before promote, the release's tags do not exist.
       - name: Take the chart and images from the release
         env:
           RELEASE: ${{ runner.temp }}/release-chart
           UPGRADE_FROM: ${{ needs.chart-upgrade-from.outputs.version }}
+          FROM: ${{ runner.temp }}/upgrade-from
         run: |
           set -euo pipefail
           shopt -s nullglob
@@ -915,8 +959,13 @@ jobs:
             echo "REEL_INSTALL_CHART=${charts[0]}"
             echo "REEL_INSTALL_IMAGES_TXT=$RELEASE/images.txt"
             if [ -n "$UPGRADE_FROM" ]; then
-              echo 'REEL_INSTALL_UPGRADE_FROM=oci://ghcr.io/withcoral/charts/coral'
-              echo "REEL_INSTALL_UPGRADE_FROM_VERSION=$UPGRADE_FROM"
+              from=("$FROM"/chart/*.tgz)
+              if [ "${#from[@]}" -ne 1 ]; then
+                echo "Expected one chart to upgrade from in $FROM/chart, found ${#from[@]}"
+                exit 1
+              fi
+              echo "REEL_INSTALL_UPGRADE_FROM=${from[0]}"
+              echo "REEL_INSTALL_UPGRADE_FROM_IMAGES_TXT=$FROM/images.txt"
             fi
           } >> "$GITHUB_ENV"
       # Keeps the Reel image's layers and cache mounts between runs.
