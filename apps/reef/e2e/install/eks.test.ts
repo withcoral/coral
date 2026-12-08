@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 
-import { cleanUpEksRun, startEksInstall, type EksAccount } from './eks.ts'
+import { albReady, cleanUpEksRun, startEksInstall, type EksAccount } from './eks.ts'
 
 const ACCOUNT: EksAccount = {
   region: 'eu-west-1',
@@ -314,3 +314,44 @@ for (const { lacking, options, error } of [
       /^kubectl create namespace|^aws eks update-nodegroup-config/m,
     )
   })
+
+/** A stand-in for Reel's exec whose curl fails like execFile's, but for checkip. */
+function failingCurl(checkip: (args: string[]) => Promise<string>) {
+  return async (_program: string, args: string[]) => {
+    if (args.includes('https://checkip.amazonaws.com')) return checkip(args)
+    throw Object.assign(new Error(`Command failed: curl ${args.join(' ')}`), {
+      stderr: 'curl: (6) Could not resolve host: chart-test-1.example.com\n',
+    })
+  }
+}
+
+test("an ALB that never answers fails with curl's last error and the runner's addresses then and now", async () => {
+  const error = await albReady(
+    failingCurl(async () => '203.0.113.9\n'),
+    'https://chart-test-1.example.com',
+    '198.51.100.4/32',
+    new AbortController().signal,
+    { within: 50, pause: 10 },
+  ).catch((caught: unknown) => caught)
+  assert.ok(error instanceof Error)
+  assert.match(error.message, /curl: \(6\) Could not resolve host: chart-test-1\.example\.com/)
+  assert.match(
+    error.message,
+    /admits the runner at 198\.51\.100\.4\/32; the runner is now at 203\.0\.113\.9\/32/,
+  )
+})
+
+test("a run cancelled while the ALB wait checks the runner's address ends cancelled, not timed out", async () => {
+  const controller = new AbortController()
+  const error = await albReady(
+    failingCurl(async () => {
+      controller.abort()
+      throw controller.signal.reason
+    }),
+    'https://chart-test-1.example.com',
+    '198.51.100.4/32',
+    controller.signal,
+    { within: 50, pause: 10 },
+  ).catch((caught: unknown) => caught)
+  assert.equal(error, controller.signal.reason)
+})
