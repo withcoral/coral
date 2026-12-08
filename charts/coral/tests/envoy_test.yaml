@@ -161,6 +161,15 @@ tests:
           path: data["envoy.yaml"]
           pattern: "connection_limit.v3.ConnectionLimit\n *stat_prefix: health\n *max_connections: 100\n"
 
+  # Over HTTP/2, one connection could hold any number of unfinished
+  # requests and their headers, and take Envoy past its memory limit.
+  - it: holds each health connection to one small, prompt HTTP/1.1 request
+    template: templates/envoy.yaml
+    asserts:
+      - matchRegex:
+          path: data["envoy.yaml"]
+          pattern: "stat_prefix: health\n *codec_type: HTTP1\n *max_request_headers_kb: 8\n *request_headers_timeout: 5s\n *request_timeout: 5s\n"
+
   # A flood on the health listener must not restart Envoy and drop every
   # stream: Kubernetes restarts the sidecar when it exits, and the startup
   # probe still holds coral-web until Envoy is up.
