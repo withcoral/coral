@@ -504,7 +504,7 @@ export async function startEksInstall(options: EksInstallOptions): Promise<Insta
       signal,
     )
     console.log(`Reel install: waiting for https://${hosts.web}/readyz through the ALB`)
-    await albReady(exec, `https://${hosts.web}`, signal)
+    await albReady(exec, `https://${hosts.web}`, runner, signal)
     console.log(`Reel install: ready at https://${hosts.web}`)
 
     // In a file, not on the command line, where `ps` would show the secret.
@@ -1047,8 +1047,11 @@ async function helmInstall(
  * and its targets pass their health checks: longer than Reel's own readiness
  * wait allows.
  */
-async function albReady(exec: Exec, origin: string, signal: AbortSignal) {
-  const until = Date.now() + 10 * 60_000
+async function albReady(exec: Exec, origin: string, runner: string, signal: AbortSignal) {
+  const started = Date.now()
+  const until = started + 10 * 60_000
+  let logged = -Infinity
+  let last = ''
   for (;;) {
     try {
       await exec('curl', ['-fsS', '--max-time', '10', '-o', '/dev/null', `${origin}/readyz`], {
@@ -1057,14 +1060,43 @@ async function albReady(exec: Exec, origin: string, signal: AbortSignal) {
       return
     } catch (error) {
       signal.throwIfAborted()
+      last = curlError(error)
+      // curl's exit code says why: 6 is DNS, 7 or 28 the connection, 22 HTTP.
+      if (Date.now() - logged >= 60_000) {
+        logged = Date.now()
+        const waited = Math.round((logged - started) / 1000)
+        console.log(`Reel install: ${origin}/readyz, after ${waited}s: ${last}`)
+      }
       if (Date.now() > until) {
-        throw new Error(`${origin}/readyz did not answer through the ALB in 10 minutes`, {
-          cause: error,
-        })
+        // The ALB admits the address the runner had at setup: say whether it still has it.
+        const now = await publicAddress(
+          exec('curl', ['-fsS', '--max-time', '20', 'https://checkip.amazonaws.com'], { signal }),
+          'the runner',
+        ).catch((failure: unknown) => `unknown (${curlError(failure)})`)
+        throw new Error(
+          `${origin}/readyz did not answer through the ALB in 10 minutes: ${last}. ` +
+            `The ALB admits the runner at ${runner}; the runner is now at ${now}.`,
+          { cause: error },
+        )
       }
     }
     await sleep(5000, undefined, { signal })
   }
+}
+
+/** The last line of a failed command's output, where curl puts its error. */
+function curlError(error: unknown) {
+  const output =
+    error && typeof error === 'object' && 'stderr' in error && error.stderr
+      ? String(error.stderr)
+      : String(error)
+  return (
+    output
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .at(-1) ?? 'no output'
+  )
 }
 
 /** The ALB's DNS name, once the controller has made it for the chart's Ingress. */
