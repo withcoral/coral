@@ -458,12 +458,15 @@ logs are in that folder, not beside the scenario.
 
 `REEL_INSTALL_PLATFORM=eks` runs the same suite on the documented reference
 platform: Amazon EKS, with the database on RDS and routing through an
-`Ingress` on the AWS Load Balancer Controller. The release workflow's
-`chart-eks` job runs it in withcoral/coral-cloud's `k8s-install-test`
-account, whose `infra/k8s-install-test` README is the contract for what a run
-may do.
-Only that job holds the release role, so a person can't run it by hand
-without an administrator's access to the account.
+`Ingress` on the AWS Load Balancer Controller. The workflow
+`.github/workflows/chart-eks.yml` runs it in withcoral/coral-cloud's
+`k8s-install-test` account, whose `infra/k8s-install-test` README is the
+contract for what a run may do. `release.yml` calls it on each release.
+
+To try a change to the check without a release, dispatch **Chart on EKS** on
+your branch, and give it a published version whose chart and images to test.
+The run waits until a reviewer of the environment `chart-test-manual` approves
+it: it runs your branch's code with the account's role.
 
 `install/eks.ts` sets up the run on the host. `REEL_INSTALL_EKS_RUN` names it:
 
