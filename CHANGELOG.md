@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.15.4](https://github.com/withcoral/coral/compare/v1.15.3...v1.15.4) (2026-12-08)
+
+
+### Bug Fixes
+
+* **docs:** give the ALB a health check path in the Kubernetes guide ([#3792](https://github.com/withcoral/coral/issues/3792)) ([ff3c328](https://github.com/withcoral/coral/commit/ff3c328a49b275832af962ed2448e252c07a4382))
+
 ## [1.15.3](https://github.com/withcoral/coral/compare/v1.15.2...v1.15.3) (2026-12-08)
 
 
