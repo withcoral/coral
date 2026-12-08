@@ -1130,7 +1130,8 @@ async function changeRecords(
 /**
  * The chart's values on EKS: the run's hosts, the release's images, the docs'
  * ALB Ingress, the RDS CA, and the default sizes. A published chart to
- * upgrade from may predate the otel values, and brings its own images.
+ * upgrade from may predate the otel values. Its images are pinned by digest
+ * too, since its own tags could change under the run.
  */
 function eksValues({
   names,
