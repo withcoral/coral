@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 
-import { albReady, cleanUpEksRun, startEksInstall, type EksAccount } from './eks.ts'
+import { albReady, cleanUpEksRun, recordsAnswer, startEksInstall, type EksAccount } from './eks.ts'
 
 const ACCOUNT: EksAccount = {
   region: 'eu-west-1',
@@ -58,6 +58,7 @@ async function standIns(
       ].join(',')}]}' ;;`,
       `  *list-hosted-zones-by-name*) echo '${zones}' ;;`,
       `  *list-certificates*) echo '${certificates}' ;;`,
+      "  *get-hosted-zone\\ *) echo 'ns-1.awsdns-1.net' ;;",
       `  *change-resource-record-sets*) for argument in "$@"; do case "$argument" in file://*) { cat "\${argument#file://}"; echo; } >> '${join(directory, 'changes.log')}' ;; esac; done; echo 'change-1' ;;`,
       'esac',
     ].join('\n'),
@@ -73,6 +74,7 @@ async function standIns(
       'esac',
     ].join('\n'),
     helm: `previous=""\nfor argument in "$@"; do\n  if [ "$previous" = --values ]; then { cat "$argument"; echo; } >> '${join(directory, 'values.log')}'; fi\n  previous="$argument"\ndone\ncase "$1" in install) exit ${helmExit} ;; esac`,
+    dig: "echo '192.0.2.10'",
     docker: ['case "$*" in', "  network\\ inspect*) echo '172.30.0.1' ;;", 'esac'].join('\n'),
     curl: [
       'case "$*" in',
@@ -205,9 +207,16 @@ test("a setup routes the docs' ALB to the run's hosts, for the runner and the cl
   const install = at(/^helm install coral \S+coral-1\.2\.3\.tgz --namespace chart-test-1 /)
   const balancer = at(/^kubectl get ingress --namespace chart-test-1 /)
   const records = at(/^aws route53 change-resource-record-sets --hosted-zone-id ZFOUNDZONE /)
+  // An alias of an ALB that is not active yet answers no address, and a
+  // resolver keeps that for 15 minutes: the zone's server answers each host
+  // before anything on the runner looks one up.
+  const answered = ['chart-test-1', 'chart-test-1-auth', 'chart-test-1-mcp'].map((name) =>
+    at(new RegExp(`^dig .*@ns-1\\.awsdns-1\\.net A ${name}\\.k8s-install\\.example\\.com$`)),
+  )
   // The ALB has a name long before it answers: the setup waits for Coral through it.
   const readyz = at(/^curl .*https:\/\/chart-test-1\.k8s-install\.example\.com\/readyz$/)
-  assert.ok(nodes < install && install < balancer && balancer < records && records < readyz)
+  assert.ok(nodes < install && install < balancer && balancer < records)
+  assert.ok(answered.every((index) => records < index && index < readyz))
   const upsert = JSON.parse(changes.trim().split('\n')[0])
   assert.deepEqual(
     upsert.Changes.map(
@@ -340,6 +349,45 @@ function failingCurl(checkip: (args: string[]) => Promise<string>) {
     })
   }
 }
+
+test("the records wait asks the zone's server until each host has an address", async () => {
+  const asked: string[] = []
+  let answered = 0
+  await recordsAnswer(
+    async (program, args) => {
+      asked.push(`${program} ${args.join(' ')}`)
+      // The alias answers no address until the ALB is active, on the third ask.
+      return ++answered > 2 ? '192.0.2.10\n' : ''
+    },
+    async () => 'ns-1.awsdns-1.net\n',
+    'ZFOUNDZONE',
+    ['chart-test-1.example.com'],
+    new AbortController().signal,
+    { pause: 1 },
+  )
+  assert.equal(asked.length, 3)
+  assert.ok(
+    asked.every((call) =>
+      call.endsWith('+norecurse +tries=1 +time=5 @ns-1.awsdns-1.net A chart-test-1.example.com'),
+    ),
+  )
+})
+
+test('a records wait whose ALB never becomes active names the hosts left', async () => {
+  const error = await recordsAnswer(
+    async (_program, args) => (args.at(-1) === 'chart-test-1.example.com' ? '192.0.2.10' : ''),
+    async () => 'ns-1.awsdns-1.net',
+    'ZFOUNDZONE',
+    ['chart-test-1.example.com', 'chart-test-1-mcp.example.com'],
+    new AbortController().signal,
+    { within: 20, pause: 5 },
+  ).catch((caught: unknown) => caught)
+  assert.ok(error instanceof Error)
+  assert.match(
+    error.message,
+    /^ns-1\.awsdns-1\.net gave no address for chart-test-1-mcp\.example\.com in /,
+  )
+})
 
 test("an ALB that never answers fails with curl's last error and the runner's addresses then and now", async () => {
   const error = await albReady(

@@ -503,6 +503,8 @@ export async function startEksInstall(options: EksInstallOptions): Promise<Insta
       ),
       signal,
     )
+    console.log(`Reel install: waiting for the zone's server to answer the hosts`)
+    await recordsAnswer(exec, aws, zoneId, [hosts.web, hosts.auth, hosts.mcp], signal)
     console.log(`Reel install: waiting for https://${hosts.web}/readyz through the ALB`)
     await albReady(exec, `https://${hosts.web}`, runner, signal)
     console.log(`Reel install: ready at https://${hosts.web}`)
@@ -1097,6 +1099,70 @@ export async function albReady(
           { cause: error },
         )
       }
+    }
+    await sleep(pause, undefined, { signal })
+  }
+}
+
+/**
+ * Waits until the zone's own name server answers each of `hosts` with an
+ * address. A run's records are aliases of its ALB, and Route 53 answers an
+ * alias with no address until the ALB is active. A resolver keeps that empty
+ * answer for the zone's negative TTL, 15 minutes, so nothing on the runner
+ * may look a host up before then. The zone's server keeps no cache, so
+ * asking it early costs nothing.
+ */
+export async function recordsAnswer(
+  exec: Exec,
+  aws: Aws,
+  zoneId: string,
+  hosts: string[],
+  signal: AbortSignal,
+  { within = 15 * 60_000, pause = 5000 } = {},
+) {
+  const server = (
+    await aws(
+      [
+        'route53',
+        'get-hosted-zone',
+        '--id',
+        zoneId,
+        '--query',
+        'DelegationSet.NameServers[0]',
+        '--output',
+        'text',
+      ],
+      signal,
+    )
+  ).trim()
+  const started = Date.now()
+  let logged = Date.now()
+  for (;;) {
+    const waiting: string[] = []
+    for (const host of hosts) {
+      const answer = await exec(
+        'dig',
+        ['+short', '+norecurse', '+tries=1', '+time=5', `@${server}`, 'A', host],
+        { signal },
+      ).catch((failure: unknown) => {
+        signal.throwIfAborted()
+        return `failed: ${curlError(failure)}`
+      })
+      if (!answer.split('\n').some((line) => /^\d{1,3}(\.\d{1,3}){3}$/.test(line.trim())))
+        waiting.push(host)
+    }
+    if (!waiting.length) return
+    const waited = Math.round((Date.now() - started) / 1000)
+    if (Date.now() - started > within)
+      throw new Error(
+        `${server} gave no address for ${waiting.join(', ')} in ${within / 60_000} minutes: ` +
+          `their ALB is not active.`,
+      )
+    if (Date.now() - logged >= 60_000) {
+      logged = Date.now()
+      console.log(
+        `Reel install: after ${waited}s, ${server} gives no address for ${waiting.join(', ')}`,
+      )
     }
     await sleep(pause, undefined, { signal })
   }
