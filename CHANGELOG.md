@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.15.2](https://github.com/withcoral/coral/compare/v1.15.1...v1.15.2) (2026-12-08)
+
+
+### Bug Fixes
+
+* **chart:** let the RDS admin keep the EKS gate's database ([#3787](https://github.com/withcoral/coral/issues/3787)) ([bc1876f](https://github.com/withcoral/coral/commit/bc1876f7ee5540adfaef1929cda6759cece67871))
+
 ## [1.15.1](https://github.com/withcoral/coral/compare/v1.15.0...v1.15.1) (2026-12-08)
 
 
