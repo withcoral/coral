@@ -217,8 +217,8 @@ async function startKind() {
 }
 
 /**
- * The helm-install suite on EKS with RDS: the release workflow's chart-eks
- * job, which holds the release role. install/eks.ts says what a run makes.
+ * The helm-install suite on EKS with RDS: .github/workflows/chart-eks.yml,
+ * which holds the account's role. install/eks.ts says what a run makes.
  */
 async function startEks() {
   const imagesTxt = process.env.REEL_INSTALL_IMAGES_TXT
