@@ -4,7 +4,7 @@
  * `(` in it matches as typed and no query is invalid.
  */
 export interface FilterQuery {
-  /** The query as typed, trimmed, for a message such as "No agents match “…”". Empty for no query. */
+  /** The query, trimmed unless the caller supplies already-normalized text. Empty for no query. */
   readonly text: string
   /** Whether any of `texts` matches. An empty query matches everything. */
   matches(...texts: readonly (string | null | undefined)[]): boolean

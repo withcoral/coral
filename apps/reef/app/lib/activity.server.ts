@@ -1919,7 +1919,7 @@ export async function loadActivity(
     }
   }
   const tasks = page.rows.flatMap((row) => (row.kind === 'task' ? [row.name] : []))
-  // Live mode may follow the Task you keep open while the filter leaves it out.
+  // An open Task retains its waterfall even when the filter leaves it out of the list.
   const open = page.selectedRow
   const openTask = open?.kind === 'task' ? open.name : open && 'task' in open ? open.task : ''
   if (page.query && openTask && !tasks.includes(openTask)) tasks.push(openTask)

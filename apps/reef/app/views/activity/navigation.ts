@@ -413,6 +413,7 @@ export const MIN_LIVE_RECORD_STAY_MS = 5000
  * - `latest`: what `latestTarget` names, recomputed from each snapshot.
  * - `task`: the open record's Run, ended or not, else the open Task's first Run by
  *   submission that has not ended, else its last Run.
+ * Run and task live modes wait while the filter excludes their selected Task.
  */
 export function liveTarget(
   page: ActivityPage,
