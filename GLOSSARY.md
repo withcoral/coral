@@ -1354,3 +1354,7 @@ Owner action, but cannot inspect or resolve the request. A terminal Run has no r
 
 _Avoid_: Full execution history, stream chunk, transport result, treating a required action as Run state or a Program
 Run Event
+
+**Seeker**: The row of dots above a strip, one per item, such as the records above the overview of the Activity
+timeline. It lifts the items nearest the pointer or keyboard focus onto an arc, where a person reads and picks one.
+_Avoid_: genie, minimap
