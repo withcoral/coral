@@ -17,7 +17,7 @@ use super::{
     OrganizationLifecycleAction, OrganizationMembership, OrganizationModule, absent_target,
     hold_target, next_version, read_membership, repository, require_owner,
 };
-use crate::profile::{MAX_EMAIL_BYTES, MAX_NAME_BYTES};
+use crate::profile::{MAX_EMAIL_BYTES, ProfileName};
 use crate::{
     AuthenticatedUser, ChangeContext, Error, IfMatch, OrganizationRole, RequestId, TraceId, UserId,
 };
@@ -69,7 +69,7 @@ pub enum EmailChanges {
 /// Intentionally not `Debug` so raw profile input stays out of debug logs.
 pub struct FirstOwnerProfile<'a> {
     email: OwnerEmail<'a>,
-    name: &'a str,
+    name: ProfileName,
 }
 
 impl<'a> FirstOwnerProfile<'a> {
@@ -77,24 +77,18 @@ impl<'a> FirstOwnerProfile<'a> {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::InvalidInput`] for an invalid email or an empty,
-    /// control-character-bearing, or overlong display name.
-    pub fn parse(email: &'a str, name: &'a str) -> Result<Self, Error> {
+    /// Returns [`Error::InvalidInput`] for an invalid email or a name that
+    /// [`ProfileName::parse`] refuses.
+    pub fn parse(email: &'a str, name: &str) -> Result<Self, Error> {
         let email = OwnerEmail::parse(email)?;
-        let name = name.trim();
-        if name.is_empty() || name.len() > MAX_NAME_BYTES || name.chars().any(char::is_control) {
-            return Err(Error::InvalidInput(
-                "a display name must be non-empty, within 256 bytes, and contain no control characters"
-                    .into(),
-            ));
-        }
+        let name = ProfileName::parse(name)?;
         Ok(Self { email, name })
     }
 
     /// The trimmed display name, as written.
     #[must_use]
-    pub const fn name(&self) -> &'a str {
-        self.name
+    pub fn name(&self) -> &str {
+        self.name.as_str()
     }
 
     pub(crate) const fn email(&self) -> &'a str {

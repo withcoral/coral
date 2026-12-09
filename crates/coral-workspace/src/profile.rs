@@ -174,9 +174,6 @@ impl OrganizationModule {
 /// The longest normalized email key Coral stores or looks up, in bytes.
 pub(crate) const MAX_EMAIL_BYTES: usize = 320;
 
-/// The longest first-owner display name Coral accepts, in UTF-8 bytes.
-pub(crate) const MAX_NAME_BYTES: usize = 256;
-
 async fn members_by_email_in_set(
     tx: &mut Transaction<'_>,
     email: &str,

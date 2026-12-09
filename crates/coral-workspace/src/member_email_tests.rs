@@ -411,15 +411,17 @@ fn invite_mode_allows_changing_email_only_with_credential_link() {
     assert!(!InviteMode::IdentityProvider.can_change_email());
 }
 
-// Catches: `FirstOwnerProfile::parse` accepting invalid emails or names.
+// Catches: `FirstOwnerProfile::parse` accepting invalid emails or names, or
+// counting UTF-8 bytes instead of Unicode scalar values (`ProfileName`).
 #[test]
 fn first_owner_profile_refuses_invalid_emails_and_names() {
-    let long_name = "a".repeat(257);
+    let at_limit = "é".repeat(crate::MAX_PROFILE_NAME_CHARS);
+    let over_limit = "é".repeat(crate::MAX_PROFILE_NAME_CHARS + 1);
     for (email, name) in [
         ("not-an-email", "Ada"),
         ("ada@example.test", "   "),
         ("ada@example.test", "Ada\nLovelace"),
-        ("ada@example.test", &long_name),
+        ("ada@example.test", &over_limit),
     ] {
         assert!(matches!(
             FirstOwnerProfile::parse(email, name),
@@ -428,6 +430,12 @@ fn first_owner_profile_refuses_invalid_emails_and_names() {
     }
     let parsed = FirstOwnerProfile::parse("  Ada@Example.test ", "  Ada Lovelace  ").unwrap();
     assert_eq!(parsed.name(), "Ada Lovelace");
+    assert_eq!(
+        FirstOwnerProfile::parse("ada@example.test", &at_limit)
+            .unwrap()
+            .name(),
+        at_limit
+    );
 }
 
 async fn try_first_owner(db: &coral_db::Database, id: &str, email: &str, name: &str) -> Outcome {
