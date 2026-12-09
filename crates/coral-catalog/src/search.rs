@@ -16,13 +16,15 @@ const MAX_SCHEMA_DEPTH: usize = 64;
 pub struct DeclarationIndexEntry {
     path: DeclarationPath,
     text: String,
+    is_success_output: bool,
 }
 
 impl DeclarationIndexEntry {
-    fn new(path: DeclarationPath, text: impl Into<String>) -> Self {
+    fn new(path: DeclarationPath, text: impl Into<String>, is_success_output: bool) -> Self {
         Self {
             path,
             text: text.into(),
+            is_success_output,
         }
     }
 
@@ -36,6 +38,13 @@ impl DeclarationIndexEntry {
     #[must_use]
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    /// Returns whether this path was reached from a 2xx HTTP response or a
+    /// declared MCP or Built-in output schema.
+    #[must_use]
+    pub const fn is_success_output(&self) -> bool {
+        self.is_success_output
     }
 }
 
@@ -119,6 +128,7 @@ impl StoredDeclarationFields {
 struct EvidenceProjection {
     direction: crate::schema::Direction,
     honor_property_access: bool,
+    is_success_output: bool,
 }
 
 /// Declaration fields for one Tool, and the warnings the walk left:
@@ -174,9 +184,9 @@ pub(crate) fn prepare_tool_declaration_fields(
     let entries = walk
         .fields
         .into_iter()
-        .map(|(path, values)| {
-            let text = values.into_iter().collect::<Vec<_>>().join("\n");
-            DeclarationIndexEntry::new(path, text)
+        .map(|(path, field)| {
+            let text = field.values.into_iter().collect::<Vec<_>>().join("\n");
+            DeclarationIndexEntry::new(path, text, field.is_success_output)
         })
         .collect();
     PreparedDeclarationFields { entries, warnings }
@@ -199,19 +209,21 @@ fn walk_declarations(
             EvidenceProjection {
                 direction: crate::schema::Direction::Input,
                 honor_property_access,
+                is_success_output: false,
             },
         )?;
     }
-    let output_projection = EvidenceProjection {
-        direction: crate::schema::Direction::Output,
-        honor_property_access,
-    };
     match binding {
         ExecutionBinding::Http(binding) => {
             let output_path = DeclarationPath::result()
                 .property("data")
                 .ok_or_else(invalid_index)?;
             for response in binding.responses() {
+                let output_projection = EvidenceProjection {
+                    direction: crate::schema::Direction::Output,
+                    honor_property_access,
+                    is_success_output: response.status().is_success(),
+                };
                 for content in response.content() {
                     walk.index_root(content.schema(), &output_path, output_projection)?;
                 }
@@ -223,14 +235,30 @@ fn walk_declarations(
                     .property("data")
                     .and_then(|path| path.property("structuredContent"))
                     .ok_or_else(invalid_index)?;
-                walk.index_root(output_schema, &output_path, output_projection)?;
+                walk.index_root(
+                    output_schema,
+                    &output_path,
+                    EvidenceProjection {
+                        direction: crate::schema::Direction::Output,
+                        honor_property_access,
+                        is_success_output: true,
+                    },
+                )?;
             }
         }
         ExecutionBinding::Builtin(binding) => {
             let output_path = DeclarationPath::result()
                 .property("data")
                 .ok_or_else(invalid_index)?;
-            walk.index_root(binding.output_schema(), &output_path, output_projection)?;
+            walk.index_root(
+                binding.output_schema(),
+                &output_path,
+                EvidenceProjection {
+                    direction: crate::schema::Direction::Output,
+                    honor_property_access,
+                    is_success_output: true,
+                },
+            )?;
         }
         // Universal Search finds Private Tools through coral-tools.
         ExecutionBinding::Code(_) => {}
@@ -281,6 +309,11 @@ struct PendingChildren<'g> {
     ancestry: Ancestry,
 }
 
+struct IndexedField {
+    values: BTreeSet<String>,
+    is_success_output: bool,
+}
+
 /// Breadth-first declaration walk shared by every root of one Tool.
 ///
 /// Work at one path (references and composition branches) runs inline;
@@ -288,8 +321,8 @@ struct PendingChildren<'g> {
 struct DeclarationWalk<'g> {
     graph: &'g SchemaGraph,
     queue: VecDeque<PendingChildren<'g>>,
-    visited: BTreeSet<(SchemaId, DeclarationPath)>,
-    fields: BTreeMap<DeclarationPath, BTreeSet<String>>,
+    visited: BTreeSet<(SchemaId, DeclarationPath, bool)>,
+    fields: BTreeMap<DeclarationPath, IndexedField>,
     omitted: bool,
 }
 
@@ -367,7 +400,15 @@ impl<'g> DeclarationWalk<'g> {
             return Ok(());
         }
         if is_resolving(ancestry, schema_id)
-            || !self.visited.insert((schema_id.clone(), path.clone()))
+            || (!projection.is_success_output
+                && self
+                    .visited
+                    .contains(&(schema_id.clone(), path.clone(), true)))
+            || !self.visited.insert((
+                schema_id.clone(),
+                path.clone(),
+                projection.is_success_output,
+            ))
         {
             return Ok(());
         }
@@ -392,7 +433,7 @@ impl<'g> DeclarationWalk<'g> {
             return Ok(());
         }
         let Some(object) = schema.as_object() else {
-            self.add_field(path, &schema.to_string());
+            self.add_field(path, &schema.to_string(), projection.is_success_output);
             return Ok(());
         };
 
@@ -427,7 +468,7 @@ impl<'g> DeclarationWalk<'g> {
                 ancestry,
             );
         }
-        self.add_field(path, &descriptors.join("\n"));
+        self.add_field(path, &descriptors.join("\n"), projection.is_success_output);
 
         if let Some(reference) = object.get("$ref").and_then(Value::as_str) {
             self.index_reference(
@@ -524,7 +565,7 @@ impl<'g> DeclarationWalk<'g> {
             Some(items) => Some(items),
         };
         if prefix_items.is_empty() && items.is_none() {
-            self.add_field(&item_path, item_path.as_str());
+            self.add_field(&item_path, item_path.as_str(), projection.is_success_output);
             return Ok(());
         }
         let children = prefix_items
@@ -552,7 +593,11 @@ impl<'g> DeclarationWalk<'g> {
             Some(Value::Bool(false)) => None,
             Some(Value::Bool(true)) | None => {
                 if let Some(index_path) = &index_path {
-                    self.add_field(index_path, index_path.as_str());
+                    self.add_field(
+                        index_path,
+                        index_path.as_str(),
+                        projection.is_success_output,
+                    );
                 }
                 None
             }
@@ -590,12 +635,18 @@ impl<'g> DeclarationWalk<'g> {
     }
 
     /// Records one descriptor, refusing new paths once the field bound is full.
-    fn add_field(&mut self, path: &DeclarationPath, text: &str) {
-        if let Some(values) = self.fields.get_mut(path) {
-            values.insert(text.to_string());
+    fn add_field(&mut self, path: &DeclarationPath, text: &str, is_success_output: bool) {
+        if let Some(field) = self.fields.get_mut(path) {
+            field.values.insert(text.to_string());
+            field.is_success_output |= is_success_output;
         } else if self.fields.len() < MAX_SEARCH_FIELDS {
-            self.fields
-                .insert(path.clone(), BTreeSet::from([text.to_string()]));
+            self.fields.insert(
+                path.clone(),
+                IndexedField {
+                    values: BTreeSet::from([text.to_string()]),
+                    is_success_output,
+                },
+            );
         } else {
             self.omitted = true;
         }
@@ -787,6 +838,7 @@ mod tests {
             EvidenceProjection {
                 direction: crate::schema::Direction::Input,
                 honor_property_access: false,
+                is_success_output: false,
             },
         )
         .expect("root");
@@ -837,5 +889,438 @@ mod tests {
             .expect("the root field is indexed");
         assert!(field.text().len() > 256 * 1024);
         assert_eq!(prepared.warnings, [] as [CatalogDiagnostic; 0]);
+    }
+
+    fn prepare_catalog_tool(
+        catalog: &crate::PreparedProviderCatalog,
+        tool_key: &str,
+    ) -> PreparedDeclarationFields {
+        let tool = catalog
+            .tools()
+            .iter()
+            .find(|tool| tool.key().as_str() == tool_key)
+            .expect("expected Tool");
+        let searchable = SearchableTool::new(
+            tool.key().clone(),
+            tool.relative_path().to_string(),
+            tool.presentation().clone(),
+            tool.execution_binding().clone(),
+            tool.input_schema().clone(),
+        );
+        StoredDeclarationFields::new(catalog.schema_graph().clone())
+            .searchable_tool(&searchable)
+            .expect("prepare declaration fields")
+    }
+
+    fn materialize_openapi_fields(document: &str, tool_key: &str) -> PreparedDeclarationFields {
+        let input = crate::ProviderSetupInput::OpenApi(
+            crate::OpenApiDocument::parse(document).expect("valid OpenAPI fixture"),
+        );
+        let crate::MaterializationOutcome::Ready(catalog) =
+            crate::materialize(coral_outbound::DestinationPolicy::default(), &input, &[])
+        else {
+            panic!("OpenAPI fixture must materialize");
+        };
+        prepare_catalog_tool(&catalog, tool_key)
+    }
+
+    const ORDERS_RESPONSES_OPENAPI: &str = r##"openapi: 3.1.0
+info:
+  title: Orders
+  version: 1.0.0
+servers:
+  - url: https://orders.example
+security: []
+paths:
+  /orders/{orderId}:
+    post:
+      operationId: createOrder
+      parameters:
+        - name: orderId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Existing order
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  okField:
+                    type: string
+                  sharedBoth:
+                    $ref: "#/components/schemas/SharedDetail"
+        "201":
+          description: Created order
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  createdId:
+                    type: string
+        "2XX":
+          description: Other success
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  rangeSuccess:
+                    type: string
+                  sharedRange:
+                    $ref: "#/components/schemas/SharedRangeDetail"
+        "400":
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  badRequestCode:
+                    type: string
+                  sharedBoth:
+                    $ref: "#/components/schemas/SharedDetail"
+                  sharedRange:
+                    $ref: "#/components/schemas/SharedRangeDetail"
+        "404":
+          description: Not found
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  missingResource:
+                    type: string
+        "500":
+          description: Server error
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  traceToken:
+                    type: string
+        default:
+          description: Fallback error
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  fallbackError:
+                    type: string
+components:
+  schemas:
+    SharedDetail:
+      type: object
+      properties:
+        detailId:
+          type: string
+          description: Shared identifier
+    SharedRangeDetail:
+      type: object
+      properties:
+        rangeId:
+          type: string
+          description: Shared across 400 and 2XX
+"##;
+
+    #[test]
+    fn openapi_tags_only_2xx_outputs_including_shared_refs_and_keeps_entries_intact() {
+        let prepared = materialize_openapi_fields(ORDERS_RESPONSES_OPENAPI, "createOrder");
+        let flags: BTreeMap<&str, bool> = prepared
+            .entries()
+            .iter()
+            .map(|entry| (entry.path().as_str(), entry.is_success_output()))
+            .collect();
+
+        // Input and non-2xx error-only paths are false.
+        for path in [
+            "input",
+            "input.orderId",
+            "result.data.badRequestCode",
+            "result.data.missingResource",
+            "result.data.traceToken",
+            "result.data.fallbackError",
+        ] {
+            assert_eq!(
+                flags.get(path),
+                Some(&false),
+                "{path} must stay indexed with is_success_output = false"
+            );
+        }
+
+        // 200, 201, 2XX, and shared $ref schemas reachable from both 400 and 200/2XX are true.
+        for path in [
+            "result.data",
+            "result.data.okField",
+            "result.data.createdId",
+            "result.data.rangeSuccess",
+            "result.data.sharedBoth",
+            "result.data.sharedBoth.detailId",
+            "result.data.sharedRange",
+            "result.data.sharedRange.rangeId",
+        ] {
+            assert_eq!(
+                flags.get(path),
+                Some(&true),
+                "{path} must be tagged is_success_output = true"
+            );
+        }
+
+        // Lexical text for both error and shared paths stays intact.
+        let text_of = |path: &str| {
+            prepared
+                .entries()
+                .iter()
+                .find(|entry| entry.path().as_str() == path)
+                .map_or_else(
+                    || panic!("missing entry {path}"),
+                    DeclarationIndexEntry::text,
+                )
+        };
+        assert_eq!(
+            text_of("result.data.sharedBoth.detailId"),
+            "result.data.sharedBoth.detailId\nShared identifier\n\"string\""
+        );
+        assert_eq!(
+            text_of("result.data.sharedRange.rangeId"),
+            "result.data.sharedRange.rangeId\nShared across 400 and 2XX\n\"string\""
+        );
+        assert_eq!(
+            text_of("result.data.badRequestCode"),
+            "result.data.badRequestCode\n\"string\""
+        );
+        assert_eq!(
+            text_of("result.data.fallbackError"),
+            "result.data.fallbackError\n\"string\""
+        );
+    }
+
+    #[test]
+    fn shared_ref_visited_by_error_before_200_is_still_tagged_success_output() {
+        let graph = graph(&[
+            (
+                "input",
+                serde_json::json!({
+                    "type": "object",
+                    "properties": {"id": {"type": "string"}},
+                    "additionalProperties": false,
+                }),
+            ),
+            (
+                "shared",
+                serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "code": {"type": "string", "description": "Status code"},
+                        "nested": {"$ref": SchemaId::for_source("leaf").as_str()},
+                    },
+                    "additionalProperties": false,
+                }),
+            ),
+            (
+                "leaf",
+                serde_json::json!({
+                    "type": "object",
+                    "properties": {"value": {"type": "integer"}},
+                    "additionalProperties": false,
+                }),
+            ),
+        ]);
+        let shared = SchemaId::for_source("shared");
+        let binding = ExecutionBinding::Http(crate::HttpExecutionBinding::new(
+            crate::HttpMethod::Get,
+            Some("https://orders.example".to_string()),
+            "/orders/{id}".to_string(),
+            None,
+            crate::HttpRedirectPolicy::Follow,
+            Vec::new(),
+            None,
+            vec![
+                crate::HttpResponseBinding::new(
+                    crate::HttpResponseStatus::Code(400),
+                    Vec::new(),
+                    vec![crate::HttpContentBinding::new(
+                        "application/json".to_string(),
+                        shared.clone(),
+                        Vec::new(),
+                    )],
+                ),
+                crate::HttpResponseBinding::new(
+                    crate::HttpResponseStatus::Code(200),
+                    Vec::new(),
+                    vec![crate::HttpContentBinding::new(
+                        "application/json".to_string(),
+                        shared,
+                        Vec::new(),
+                    )],
+                ),
+            ],
+            Vec::new(),
+        ));
+
+        let prepared =
+            prepare_tool_declaration_fields(&binding, &SchemaId::for_source("input"), true, &graph);
+
+        let actual: Vec<(&str, &str, bool)> = prepared
+            .entries()
+            .iter()
+            .map(|entry| {
+                (
+                    entry.path().as_str(),
+                    entry.text(),
+                    entry.is_success_output(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            actual,
+            vec![
+                ("input", "input\n\"object\"", false),
+                ("input.id", "input.id\n\"string\"", false),
+                ("result.data", "result.data\n\"object\"", true),
+                (
+                    "result.data.code",
+                    "result.data.code\nStatus code\n\"string\"",
+                    true,
+                ),
+                (
+                    "result.data.nested",
+                    "result.data.nested\nresult.data.nested\n\"object\"",
+                    true,
+                ),
+                (
+                    "result.data.nested.value",
+                    "result.data.nested.value\n\"integer\"",
+                    true,
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn mcp_tools_tag_declared_output_schema_as_success_output() {
+        let snapshot = r#"{
+          "protocolVersion": "2025-11-25",
+          "serverInfo": { "name": "mcp-test", "title": "MCP Test", "version": "1" },
+          "server": { "transport": "streamable_http", "url": "https://mcp.example.test/mcp" },
+          "capabilities": { "tools": {} },
+          "tools": [
+            {
+              "name": "with_output",
+              "description": "Returns structured output.",
+              "inputSchema": {
+                "type": "object",
+                "properties": { "query": { "type": "string" } },
+                "additionalProperties": false
+              },
+              "outputSchema": {
+                "type": "object",
+                "properties": { "answer": { "type": "string" } },
+                "additionalProperties": false
+              }
+            },
+            {
+              "name": "without_output",
+              "description": "Has no outputSchema.",
+              "inputSchema": {
+                "type": "object",
+                "properties": { "topic": { "type": "string" } },
+                "additionalProperties": false
+              }
+            }
+          ]
+        }"#;
+        let input = crate::ProviderSetupInput::Mcp(
+            crate::McpDiscoverySnapshot::parse(snapshot).expect("valid MCP snapshot"),
+        );
+        let crate::MaterializationOutcome::Ready(catalog) =
+            crate::materialize(coral_outbound::DestinationPolicy::default(), &input, &[])
+        else {
+            panic!("MCP fixture must materialize");
+        };
+        let with_output = prepare_catalog_tool(&catalog, "with_output");
+        assert_eq!(
+            with_output
+                .entries()
+                .iter()
+                .map(|entry| (
+                    entry.path().as_str(),
+                    entry.text(),
+                    entry.is_success_output()
+                ))
+                .collect::<Vec<_>>(),
+            vec![
+                ("input", "input\n\"object\"", false),
+                ("input.query", "input.query\n\"string\"", false),
+                (
+                    "result.data.structuredContent",
+                    "result.data.structuredContent\n\"object\"",
+                    true,
+                ),
+                (
+                    "result.data.structuredContent.answer",
+                    "result.data.structuredContent.answer\n\"string\"",
+                    true,
+                ),
+            ]
+        );
+
+        let without_output = prepare_catalog_tool(&catalog, "without_output");
+        assert_eq!(
+            without_output
+                .entries()
+                .iter()
+                .map(|entry| (
+                    entry.path().as_str(),
+                    entry.text(),
+                    entry.is_success_output()
+                ))
+                .collect::<Vec<_>>(),
+            vec![
+                ("input", "input\n\"object\"", false),
+                ("input.topic", "input.topic\n\"string\"", false),
+            ]
+        );
+    }
+
+    #[test]
+    fn builtin_tools_tag_output_schema_as_success_output() {
+        let catalog = crate::BuiltinCatalog::running()
+            .expect("built-in catalog prepares")
+            .prepared();
+        let prepared = prepare_catalog_tool(&catalog, "addProvider");
+
+        let inputs: Vec<&DeclarationIndexEntry> = prepared
+            .entries()
+            .iter()
+            .filter(|entry| entry.path().as_str().starts_with("input"))
+            .collect();
+        let outputs: Vec<&DeclarationIndexEntry> = prepared
+            .entries()
+            .iter()
+            .filter(|entry| entry.path().as_str().starts_with("result."))
+            .collect();
+        assert!(!inputs.is_empty(), "Built-in Tool has input fields");
+        assert!(!outputs.is_empty(), "Built-in Tool has output fields");
+        assert!(
+            inputs.iter().all(|entry| !entry.is_success_output()),
+            "Built-in input fields must not be tagged as success outputs"
+        );
+        assert!(
+            outputs.iter().all(|entry| entry.is_success_output()),
+            "Built-in output fields must be tagged as success outputs"
+        );
+        assert!(
+            outputs
+                .iter()
+                .any(|entry| entry.path().as_str() == "result.data.url"),
+            "Built-in output path result.data.url remains present"
+        );
     }
 }

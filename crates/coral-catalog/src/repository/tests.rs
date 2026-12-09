@@ -1172,3 +1172,84 @@ async fn a_relative_path_too_long_for_postgres_fails_the_publish_at_the_first_su
     transaction.rollback().await.unwrap();
     assert!(stored.is_empty(), "the failed publish stores no Tool");
 }
+
+#[tokio::test]
+async fn searchable_tools_by_keys_loads_only_requested_available_tools_in_constant_statements() {
+    let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
+    let database = fixture.database();
+    let input = ProviderSetupInput::from(OpenApiDocument::parse(&sized_document(12, 1)).unwrap());
+    let MaterializationOutcome::Ready(prepared) =
+        crate::materialize(DestinationPolicy::default(), &input, &[])
+    else {
+        panic!("the fixture materializes");
+    };
+    let all_keys: Vec<ToolKey> = prepared.tools().iter().map(|t| t.key().clone()).collect();
+    let mut transaction = database.begin().await.unwrap();
+    let generation_id = publish_generation(
+        &mut transaction,
+        GenerationInput::Setup(&input),
+        &ProviderSetupInputDigest::of_setup_input(&input),
+        prepared,
+        "by-keys-fixture",
+        UnixNanos::new(1),
+    )
+    .await
+    .unwrap();
+    transaction.commit().await.unwrap();
+
+    let mut transaction = database.begin_read_snapshot().await.unwrap();
+    let all = crate::searchable_tools_in_transaction(&mut transaction, &generation_id)
+        .await
+        .unwrap();
+
+    // Empty request returns empty without issuing statements.
+    let before_empty = fixture.statements_sent();
+    let empty =
+        crate::searchable_tools_by_keys_in_transaction(&mut transaction, &generation_id, &[])
+            .await
+            .unwrap();
+    let empty_statements = fixture.statements_sent() - before_empty;
+    assert_eq!(empty.len(), 0);
+    assert_eq!(empty_statements, 0);
+
+    // One key vs ten keys (with duplicates and a missing key) sends the same statement count.
+    let first_key = all_keys.first().expect("at least one Tool").clone();
+    let one_key = [first_key.clone()];
+    let before_one = fixture.statements_sent();
+    let one =
+        crate::searchable_tools_by_keys_in_transaction(&mut transaction, &generation_id, &one_key)
+            .await
+            .unwrap();
+    let one_statements = fixture.statements_sent() - before_one;
+    assert_eq!(
+        one.iter()
+            .map(crate::SearchableTool::key)
+            .collect::<Vec<_>>(),
+        vec![&first_key]
+    );
+
+    let mut many_keys: Vec<ToolKey> = all_keys.iter().take(10).cloned().collect();
+    many_keys.push(first_key);
+    many_keys.push(ToolKey::parse("missing_tool_key").unwrap());
+    let before_many = fixture.statements_sent();
+    let many = crate::searchable_tools_by_keys_in_transaction(
+        &mut transaction,
+        &generation_id,
+        &many_keys,
+    )
+    .await
+    .unwrap();
+    let many_statements = fixture.statements_sent() - before_many;
+    assert_eq!(one_statements, many_statements);
+    assert_eq!(many.len(), 10);
+    for tool in &many {
+        let expected = all
+            .iter()
+            .find(|candidate| candidate.key() == tool.key())
+            .expect("matched key exists in full list");
+        assert_eq!(tool.relative_path(), expected.relative_path());
+        assert_eq!(tool.presentation(), expected.presentation());
+        assert_eq!(tool.input_schema(), expected.input_schema());
+    }
+    transaction.rollback().await.unwrap();
+}
