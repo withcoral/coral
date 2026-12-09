@@ -572,8 +572,8 @@ pub trait SignInMode: Send + Sync {
     /// The person who signs in as the Organization's first Owner, as the
     /// mode's settings name them, or `None` when they name no one. Core
     /// reads it once, when the server starts. A Coral User ID
-    /// ([`PersonIdentifier::UserId`]) names an existing User whose role Coral
-    /// already holds, so it never designates a first Owner.
+    /// ([`PersonIdentifier::UserId`]) is ignored for first-Owner designation;
+    /// core checks the ID against the directory and Membership at sign-in.
     fn first_owner(&self) -> Option<PersonIdentifier<'_>> {
         None
     }
@@ -958,7 +958,7 @@ impl ProvenPerson {
     }
 
     /// The person named by Coral's own User ID. Profile or display-name fields
-    /// attached to it may still identify the account on a sign-in page, while
+    /// attached to it may still identify the person on a sign-in page, while
     /// Coral keeps the User's stored directory profile.
     #[must_use]
     pub const fn user_id(user_id: UserId) -> Self {

@@ -146,16 +146,12 @@ impl<'a> VerifiedLogin<'a> {
         display_name: Option<&'a str>,
         occurred_at: UnixNanos,
     ) -> Self {
-        Self {
-            target: LoginTarget::Upstream(UpstreamLogin {
-                identifier: UserIdentifier::new(UserIdentifierKind::Subject, subject),
-                oidc_issuer: Some(issuer),
-                display_name,
-                profile: coral_workspace::VerifiedUserProfile::new(None, None, None, None),
-                profile_observed_at: occurred_at,
-            }),
+        Self::upstream(
+            UserIdentifier::new(UserIdentifierKind::Subject, subject),
+            Some(issuer),
+            display_name,
             occurred_at,
-        }
+        )
     }
 
     /// Builds the persistence input for a verified sign-in that names its
@@ -168,10 +164,24 @@ impl<'a> VerifiedLogin<'a> {
         display_name: Option<&'a str>,
         occurred_at: UnixNanos,
     ) -> Self {
+        Self::upstream(
+            UserIdentifier::new(UserIdentifierKind::NameId, value),
+            None,
+            display_name,
+            occurred_at,
+        )
+    }
+
+    const fn upstream(
+        identifier: UserIdentifier<'a>,
+        oidc_issuer: Option<&'a str>,
+        display_name: Option<&'a str>,
+        occurred_at: UnixNanos,
+    ) -> Self {
         Self {
             target: LoginTarget::Upstream(UpstreamLogin {
-                identifier: UserIdentifier::new(UserIdentifierKind::NameId, value),
-                oidc_issuer: None,
+                identifier,
+                oidc_issuer,
                 display_name,
                 profile: coral_workspace::VerifiedUserProfile::new(None, None, None, None),
                 profile_observed_at: occurred_at,
@@ -1280,7 +1290,7 @@ pub(crate) mod tests {
         ISSUER, assert_holders, insert_user_as_the_release_before, name_id, subject,
     };
     use coral_test_support::TestDatabase;
-    use sea_query::{Alias, Expr, Query};
+    use sea_query::{Alias, Query};
 
     #[tokio::test]
     async fn trusted_profile_refresh_preserves_identity_and_rejects_stale_login_updates() {
@@ -2104,7 +2114,7 @@ pub(crate) mod tests {
             (invited.user_id(), OrganizationRole::Member),
         ] {
             let expected_record = UserRecord {
-                last_login_at: coral_db::UnixNanos::new(200),
+                last_login_at_unix_nanos: coral_db::UnixNanos::new(200),
                 ..user_record(&fixture, target).await
             };
             let mut tx = db.begin().await.unwrap();
@@ -2308,7 +2318,7 @@ pub(crate) mod tests {
         issuer: Option<String>,
         subject: Option<String>,
         display_name: Option<String>,
-        last_login_at: coral_db::UnixNanos,
+        last_login_at_unix_nanos: coral_db::UnixNanos,
     }
 
     async fn all_user_records(fixture: &TestDatabase) -> Vec<UserRecord> {
@@ -2321,11 +2331,8 @@ pub(crate) mod tests {
                         Alias::new("issuer"),
                         Alias::new("subject"),
                         Alias::new("display_name"),
+                        Alias::new("last_login_at_unix_nanos"),
                     ])
-                    .expr_as(
-                        Expr::col(Alias::new("last_login_at_unix_nanos")),
-                        Alias::new("last_login_at"),
-                    )
                     .from(Alias::new("users"))
                     .order_by(Alias::new("user_id"), sea_query::Order::Asc)
                     .to_owned(),
