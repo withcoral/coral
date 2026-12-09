@@ -33,6 +33,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use coral_db::{Clock, UnixNanos};
+pub use coral_workspace::UserId;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use url::Url;
@@ -570,7 +571,9 @@ pub trait SignInMode: Send + Sync {
 
     /// The person who signs in as the Organization's first Owner, as the
     /// mode's settings name them, or `None` when they name no one. Core
-    /// reads it once, when the server starts.
+    /// reads it once, when the server starts. A Coral User ID
+    /// ([`PersonIdentifier::UserId`]) names an existing User whose role Coral
+    /// already holds, so it never designates a first Owner.
     fn first_owner(&self) -> Option<PersonIdentifier<'_>> {
         None
     }
@@ -921,10 +924,11 @@ impl fmt::Debug for ProvenPerson {
 enum Identifier {
     Subject { issuer: String, subject: String },
     NameId(String),
+    UserId(UserId),
 }
 
-/// How a proven person is named: the kind and the value of a User
-/// Identifier.
+/// How a proven person is named: a User Identifier from an identity provider,
+/// or Coral's own User ID.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PersonIdentifier<'a> {
     /// A Subject, and the issuer that verified it.
@@ -936,6 +940,8 @@ pub enum PersonIdentifier<'a> {
     },
     /// The value of a `NameID`.
     NameId(&'a str),
+    /// Coral's own User ID.
+    UserId(&'a UserId),
 }
 
 impl ProvenPerson {
@@ -949,6 +955,14 @@ impl ProvenPerson {
     #[must_use]
     pub const fn name_id(value: String) -> Self {
         Self::of(Identifier::NameId(value))
+    }
+
+    /// The person named by Coral's own User ID. Profile or display-name fields
+    /// attached to it may still identify the account on a sign-in page, while
+    /// Coral keeps the User's stored directory profile.
+    #[must_use]
+    pub const fn user_id(user_id: UserId) -> Self {
+        Self::of(Identifier::UserId(user_id))
     }
 
     const fn of(identifier: Identifier) -> Self {
@@ -1004,6 +1018,7 @@ impl ProvenPerson {
                 PersonIdentifier::Subject { issuer, subject }
             }
             Identifier::NameId(value) => PersonIdentifier::NameId(value),
+            Identifier::UserId(user_id) => PersonIdentifier::UserId(user_id),
         }
     }
 

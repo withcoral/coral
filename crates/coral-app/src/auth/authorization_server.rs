@@ -732,6 +732,7 @@ fn user_directory(
         coral_sign_in::PersonIdentifier::NameId(value) => {
             (coral_auth::UserIdentifierKind::NameId, value)
         }
+        coral_sign_in::PersonIdentifier::UserId(_) => return directory,
     };
     directory.with_bootstrap_owner(coral_auth::UserIdentifier::new(kind, value))
 }
