@@ -204,6 +204,39 @@ pub(crate) async fn fetch_user_id_set(
         .collect()
 }
 
+/// Restricts `query` to rows whose `user` holds neither a User Identifier in
+/// `user_identifiers` nor a legacy Subject on `users.subject`.
+pub(crate) fn restrict_without_upstream_identity(
+    query: &mut sea_query::SelectStatement,
+    user: ColumnRef,
+) {
+    query
+        .and_where(
+            Expr::exists(
+                Query::select()
+                    .expr(Expr::val(1_i64))
+                    .from(UserIdentifiers::Table)
+                    .and_where(
+                        Expr::col((UserIdentifiers::Table, UserIdentifiers::UserId))
+                            .equals(user.clone()),
+                    )
+                    .to_owned(),
+            )
+            .not(),
+        )
+        .and_where(
+            Expr::exists(
+                Query::select()
+                    .expr(Expr::val(1_i64))
+                    .from(Users::Table)
+                    .and_where(Expr::col((Users::Table, Users::UserId)).equals(user))
+                    .and_where(Expr::col((Users::Table, Users::Subject)).is_not_null())
+                    .to_owned(),
+            )
+            .not(),
+        );
+}
+
 /// Every current Organization Member holding a User Identifier in the store or
 /// a Subject from before the store on `users.subject`, read in one statement.
 pub(super) async fn current_member_identifier_holders(

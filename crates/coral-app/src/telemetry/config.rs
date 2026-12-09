@@ -4,13 +4,13 @@ use std::ffi::OsString;
 
 use serde::Deserialize;
 
-pub(super) const DEFAULT_TRACE_FILTER: &str = "coral.request=trace,coral_app=trace,coral_grpc=trace,coral_mcp=trace,coral_run=trace,coral_run_executor=info,coral_search=trace,coral_search::index::reconcile=info,coral_upstream=trace,coral_administration=trace,coral.http.body=off,coral.mcp.body=off";
+pub(super) const DEFAULT_TRACE_FILTER: &str = "coral.request=trace,coral_app=trace,coral_auth=info,coral_grpc=trace,coral_mcp=trace,coral_run=trace,coral_run_executor=info,coral_search=trace,coral_search::index::reconcile=info,coral_upstream=trace,coral_administration=trace,coral.http.body=off,coral.mcp.body=off";
 /// Spans that always get trace context, whatever `trace_filter` exports:
 /// every Coral span at info or above. A request's safe errors and records
 /// take their trace identifier from whichever of them is current, so a span
 /// left out would start a new trace.
 pub(super) const TRACE_CONTEXT_FILTER: &str = "coral=info";
-pub(super) const DEFAULT_LOG_FILTER: &str = "coral_app=info,coral_grpc=info,coral_mcp=info,coral_run_executor=info,coral_search=info,coral_administration=info,coral_provider::account::secret_references=info";
+pub(super) const DEFAULT_LOG_FILTER: &str = "coral_app=info,coral_auth=info,coral_grpc=info,coral_mcp=info,coral_run_executor=info,coral_search=info,coral_administration=info,coral_provider::account::secret_references=info";
 const DEFAULT_SERVICE_NAME: &str = "coral";
 
 /// The standard OpenTelemetry variables that Coral writes into a local
@@ -288,13 +288,14 @@ mod tests {
     fn default_filters_carry_universal_search_index_errors() {
         // Universal Search logs a failed index write; the Provider workflow
         // logs a publication whose search entries failed to prepare.
-        for target in ["coral_search::index", "coral_administration::providers"] {
+        for (target, level) in [
+            ("coral_search::index", tracing::Level::ERROR),
+            ("coral_administration::providers", tracing::Level::ERROR),
+            ("coral_auth", tracing::Level::INFO),
+        ] {
             for filter in [DEFAULT_TRACE_FILTER, DEFAULT_LOG_FILTER] {
                 let targets: Targets = filter.parse().expect("valid default filter");
-                assert!(
-                    targets.would_enable(target, &tracing::Level::ERROR),
-                    "{target} in {filter}"
-                );
+                assert!(targets.would_enable(target, &level), "{target} in {filter}");
             }
         }
     }

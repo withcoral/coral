@@ -587,7 +587,8 @@ impl AuthorizationServerHttpState {
         // Registered clients resolve from the database; every other client ID
         // falls through to its metadata document.
         let clients = OAuthClients::new(database.clone(), Arc::new(client_metadata_resolver));
-        let user_directory = user_directory(database.clone(), sign_in_mode.as_ref());
+        let user_directory =
+            settings.user_directory(database.clone(), sign_in_name, sign_in_mode.as_ref());
         let workspaces = coral_workspace::WorkspaceModule::new(database.clone());
         let organization = coral_workspace::OrganizationModule::new(database.clone());
         let providers = workspace_workflow.providers().clone();
@@ -713,31 +714,6 @@ impl AuthorizationResource {
     pub(super) fn picks_workspace(&self) -> bool {
         *self == Self::Mcp(coral_mcp::McpEndpoint::Organization)
     }
-}
-
-/// The User directory, with the admission rule and first Owner that `mode` names.
-fn user_directory(
-    database: Arc<coral_db::Database>,
-    mode: &dyn coral_sign_in::SignInMode,
-) -> UserDirectory {
-    let admission = match mode.admission() {
-        coral_sign_in::Admission::Open => coral_auth::LoginAdmission::Open,
-        coral_sign_in::Admission::Invited => coral_auth::LoginAdmission::Invited,
-    };
-    let directory = UserDirectory::new(database).with_login_admission(admission);
-    let Some(person) = mode.first_owner() else {
-        return directory;
-    };
-    let (kind, value) = match person {
-        coral_sign_in::PersonIdentifier::Subject { subject, .. } => {
-            (coral_auth::UserIdentifierKind::Subject, subject)
-        }
-        coral_sign_in::PersonIdentifier::NameId(value) => {
-            (coral_auth::UserIdentifierKind::NameId, value)
-        }
-        coral_sign_in::PersonIdentifier::UserId(_) => return directory,
-    };
-    directory.with_bootstrap_owner(coral_auth::UserIdentifier::new(kind, value))
 }
 
 /// Builds a test [`coral_administration::WorkspaceWorkflow`] with an inert

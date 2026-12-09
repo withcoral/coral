@@ -2144,44 +2144,11 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn invited_admission_refuses_uninvited_first_sign_in_with_not_invited_code_and_admits_invited_email()
-     {
-        let server = MockServer::start().await;
-        let fixture = database().await;
-        let epoch = UnixNanos::new(1_700_000_000 * 1_000_000_000);
-        let clock = Arc::new(ManualClock::starting_at(epoch));
-        let mut app = http_state(
-            &fixture,
-            &server.uri(),
-            "admission = 'invited'\nbootstrap_owner_subject = 'owner-sub'\n",
-            &[RESOURCE],
-        );
-        app.clock = clock.clone();
-
-        // 1. Uninvited OIDC sign-in is refused with `not_invited <time>`, logs `not_invited`,
-        // and writes no User, User Identifier, or authorization code.
-        let mut claims = id_token_claims_at(epoch);
-        set_claim(&mut claims, "email", json!("stranger@example.test"));
-        set_claim(&mut claims, "email_verified", json!(true));
-        mount_provider_with(&server, 200, 200, &nonce(), claims).await;
-        let before = sign_in_rows(&fixture).await;
-        let (refused_resp, logs) = callback_with_logs(
-            app.clone(),
-            &[("state", OIDC_STATE), ("code", PROVIDER_CODE)],
-        )
-        .await;
-        assert_eq!(sign_in_rows(&fixture).await, before);
-        let refused_query = redirect_query(&refused_resp);
-        assert!(refused_query.contains(&("error".into(), "access_denied".into())));
-        assert!(refused_query.contains(&(
-            "error_description".into(),
-            "not_invited 2023-11-14T22:13:20Z".into(),
-        )));
-        assert_logged_only_the_code(&logs, "not_invited", &["stranger@example.test"]);
-
-        // 2. Invite `ada@example.test` via bootstrap Owner, grant a Workspace, then sign in.
-        let db = fixture.database();
+    async fn seed_invited_member(
+        db: &Arc<coral_db::Database>,
+        email: &str,
+        epoch: UnixNanos,
+    ) -> coral_workspace::OrganizationMembership {
         let owner = coral_test_support::provision_user(
             db.clone(),
             "owner-sub",
@@ -2192,7 +2159,7 @@ mod tests {
             .create_from_email(
                 &coral_test_support::change(owner.clone(), epoch.get(), '1'),
                 &coral_workspace::RequestId::generate(),
-                "ada@example.test",
+                email,
                 coral_workspace::EmailAdmission::On,
             )
             .await
@@ -2208,31 +2175,122 @@ mod tests {
             .unwrap();
         workspaces
             .grant_membership_by_email(
-                &coral_test_support::change(owner.clone(), epoch.get(), '3'),
+                &coral_test_support::change(owner, epoch.get(), '3'),
                 &coral_workspace::RequestId::generate(),
                 workspace.id(),
-                "ada@example.test",
+                email,
                 coral_workspace::WorkspaceRole::Member,
             )
             .await
             .unwrap();
+        invited
+    }
 
-        server.reset().await;
-        let mut invited_claims = id_token_claims_at(epoch);
-        set_claim(&mut invited_claims, "email", json!("ada@example.test"));
-        set_claim(&mut invited_claims, "email_verified", json!(true));
-        mount_provider_with(&server, 200, 200, &nonce(), invited_claims).await;
-        let accepted = callback(app, &[("state", OIDC_STATE), ("code", PROVIDER_CODE)]).await;
-        let code = redirect_query(&accepted)
-            .into_iter()
-            .find(|(key, _)| key == "code")
-            .expect("authorization code")
-            .1;
-        let redeemed_user_id = redeem_at(&db, &code, epoch)
-            .await
-            .expect("authorization")
-            .user_id;
-        assert_eq!(redeemed_user_id, invited.user_id().as_str());
+    fn claims_with_email(
+        epoch: UnixNanos,
+        email: &str,
+        verified_claim: Option<serde_json::Value>,
+    ) -> serde_json::Value {
+        let mut claims = id_token_claims_at(epoch);
+        claims
+            .as_object_mut()
+            .expect("claims")
+            .remove("email_verified");
+        set_claim(&mut claims, "email", json!(email));
+        if let Some(claim) = verified_claim {
+            set_claim(&mut claims, "email_verified", claim);
+        }
+        claims
+    }
+
+    #[tokio::test]
+    async fn invited_admission_refuses_uninvited_first_sign_in_with_not_invited_code_and_admits_invited_email()
+     {
+        let server = MockServer::start().await;
+        let epoch = UnixNanos::new(1_700_000_000 * 1_000_000_000);
+        let clock = Arc::new(ManualClock::starting_at(epoch));
+
+        for (extra_provider, refused_cases, accepted_verified) in [
+            (
+                "admission = 'invited'\nbootstrap_owner_subject = 'owner-sub'\n",
+                [
+                    (
+                        "uninvited verified email",
+                        "stranger@example.test",
+                        Some(json!(true)),
+                    ),
+                    (
+                        "default trust_emails off, absent claim",
+                        "ADA@example.test",
+                        None,
+                    ),
+                ],
+                Some(json!(true)),
+            ),
+            (
+                "admission = 'invited'\nbootstrap_owner_subject = 'owner-sub'\ntrust_emails = true\n",
+                [
+                    (
+                        "trust_emails on, explicit false",
+                        "ADA@example.test",
+                        Some(json!(false)),
+                    ),
+                    (
+                        "trust_emails on, non-boolean string false",
+                        "ADA@example.test",
+                        Some(json!("false")),
+                    ),
+                ],
+                None,
+            ),
+        ] {
+            let fixture = database().await;
+            let mut app = http_state(&fixture, &server.uri(), extra_provider, &[RESOURCE]);
+            app.clock = clock.clone();
+            let db = fixture.database();
+            let invited = seed_invited_member(&db, "ada@example.test", epoch).await;
+
+            for (label, email, verified_claim) in refused_cases {
+                server.reset().await;
+                let claims = claims_with_email(epoch, email, verified_claim);
+                mount_provider_with(&server, 200, 200, &nonce(), claims).await;
+                let before = sign_in_rows(&fixture).await;
+                let (refused_resp, logs) = callback_with_logs(
+                    app.clone(),
+                    &[("state", OIDC_STATE), ("code", PROVIDER_CODE)],
+                )
+                .await;
+                assert_eq!(sign_in_rows(&fixture).await, before, "{label}");
+                let refused_query = redirect_query(&refused_resp);
+                assert!(
+                    refused_query.contains(&("error".into(), "access_denied".into())),
+                    "{label}"
+                );
+                assert!(
+                    refused_query.contains(&(
+                        "error_description".into(),
+                        "not_invited 2023-11-14T22:13:20Z".into(),
+                    )),
+                    "{label}"
+                );
+                assert_logged_only_the_code(&logs, "not_invited", &[email]);
+            }
+
+            server.reset().await;
+            let invited_claims = claims_with_email(epoch, "ADA@example.test", accepted_verified);
+            mount_provider_with(&server, 200, 200, &nonce(), invited_claims).await;
+            let accepted = callback(app, &[("state", OIDC_STATE), ("code", PROVIDER_CODE)]).await;
+            let code = redirect_query(&accepted)
+                .into_iter()
+                .find(|(key, _)| key == "code")
+                .expect("authorization code")
+                .1;
+            let redeemed_user_id = redeem_at(&db, &code, epoch)
+                .await
+                .expect("authorization")
+                .user_id;
+            assert_eq!(redeemed_user_id, invited.user_id().as_str());
+        }
     }
 
     /// Asserts that a mode's rendered HTML page carries every security header
