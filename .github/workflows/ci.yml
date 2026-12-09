@@ -32,7 +32,7 @@ jobs:
       pull-requests: read
     outputs:
       # A push to main runs every CI gate as before; only `images` filters on
-      # push as well so docs-only main merges skip `publish-staging`.
+      # push as well so non-image main merges (such as docs-only) skip `publish-staging`.
       code: ${{ github.event_name == 'pull_request' && steps.filter.outputs.code || '' }}
       rust: ${{ github.event_name == 'pull_request' && steps.filter.outputs.rust || '' }}
       images: ${{ steps.filter.outputs.images }}
@@ -397,7 +397,7 @@ jobs:
         run: exit 1
 
   # Publishes and keylessly signs immutable Staging images after every green
-  # non-docs push to main, then dispatches withcoral/coral-cloud's Staging
+  # image-affecting push to main, then dispatches withcoral/coral-cloud's Staging
   # rollout when CORAL_CLOUD_DISPATCH_APP_ID is configured. Required does not
   # depend on this job, so pull-request checks remain unchanged.
   publish-staging:

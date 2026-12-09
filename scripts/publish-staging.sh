@@ -69,35 +69,36 @@ sha256_hex() {
   fi
 }
 
+built_digest=""
 build_and_push() {
-  local image="$1" metadata="$temp_dir/metadata.json" digest tagged
+  local image="$1" metadata="$temp_dir/metadata.json" digest raw_hex tagged
   shift
+  rm -f "$metadata"
   docker buildx build --platform linux/amd64 --provenance=true "$@" \
     --tag "${image}:${tag}" \
     --push \
     --metadata-file "$metadata" . >&2
   digest="$(jq -er '."containerimage.digest"' "$metadata")"
-  tagged="sha256:$(docker buildx imagetools inspect --raw "${image}:${tag}" | sha256_hex)"
+  raw_hex="$(docker buildx imagetools inspect --raw "${image}:${tag}" | sha256_hex)"
+  tagged="sha256:${raw_hex}"
   if [[ "$tagged" != "$digest" ]]; then
     echo "publish-staging: ${image}:${tag} resolves to ${tagged}, not ${digest}" >&2
     exit 1
   fi
-  printf '%s\n' "$digest"
+  built_digest="$digest"
 }
 
-coral_digest="$(
-  build_and_push "$coral_image" --file docker/Dockerfile \
-    --build-arg "CORAL_GIT_SHA=${build_arg_git_sha}" \
-    --label "org.opencontainers.image.source=https://github.com/withcoral/coral" \
-    --label "org.opencontainers.image.version=${coral_version}" \
-    --label "org.opencontainers.image.revision=${commit_sha}"
-)"
+build_and_push "$coral_image" --file docker/Dockerfile \
+  --build-arg "CORAL_GIT_SHA=${build_arg_git_sha}" \
+  --label "org.opencontainers.image.source=https://github.com/withcoral/coral" \
+  --label "org.opencontainers.image.version=${coral_version}" \
+  --label "org.opencontainers.image.revision=${commit_sha}"
+coral_digest="$built_digest"
 
-reef_digest="$(
-  build_and_push "$reef_image" --file docker/Dockerfile.reef \
-    --build-arg "CORAL_WEB_VERSION=${coral_version}" \
-    --build-arg "CORAL_WEB_REVISION=${commit_sha}"
-)"
+build_and_push "$reef_image" --file docker/Dockerfile.reef \
+  --build-arg "CORAL_WEB_VERSION=${coral_version}" \
+  --build-arg "CORAL_WEB_REVISION=${commit_sha}"
+reef_digest="$built_digest"
 
 for ref in "${coral_image}@${coral_digest}" "${reef_image}@${reef_digest}"; do
   cosign sign --yes "$ref"

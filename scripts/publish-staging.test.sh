@@ -25,6 +25,10 @@ if [[ "${1:-}" == buildx && "${2:-}" == build ]]; then
     if [[ "$prev" == "--tag" ]]; then tag="$arg"; fi
     prev="$arg"
   done
+  if [[ -n "${DOCKER_BUILD_FAIL:-}" && "$tag" == *"$DOCKER_BUILD_FAIL"* ]]; then
+    echo "docker stand-in: build failed for $tag" >&2
+    exit 1
+  fi
   if [[ "$tag" == ghcr.io/withcoral/coral-staging:* ]]; then
     printf '{"containerimage.digest":"%s"}\n' "$FAKE_CORAL_DIGEST" >"$metadata"
   elif [[ "$tag" == ghcr.io/withcoral/coral-web-staging:* ]]; then
@@ -130,7 +134,7 @@ run_publish() {
   : >"$summary"
   (
     cd "$work/repo" &&
-      env -u CORAL_RELEASE_BUILD -u CORAL_CLOUD_DISPATCH_APP_ID -u GH_TOKEN -u COSIGN_FAIL \
+      env -u CORAL_RELEASE_BUILD -u CORAL_CLOUD_DISPATCH_APP_ID -u GH_TOKEN -u COSIGN_FAIL -u DOCKER_BUILD_FAIL \
         ${env_args[@]+"${env_args[@]}"} \
         PATH="$work/bin:$PATH" \
         RUNNER_TEMP="$work" \
@@ -231,5 +235,10 @@ refuse_before 'refuses when pushed tag resolves to an unexpected digest' '^(cosi
   CORAL_CLOUD_DISPATCH_APP_ID=123456 GH_TOKEN=ghs_token -- "$commit_sha"
 
 reset_manifests
+refuse_before 'stops immediately when docker buildx build fails' \
+  '^(docker buildx imagetools inspect --raw ghcr\.io/withcoral/coral-web-staging:|cosign |gh )' \
+  'docker stand-in: build failed' \
+  DOCKER_BUILD_FAIL=coral-web-staging CORAL_CLOUD_DISPATCH_APP_ID=123456 GH_TOKEN=ghs_token -- "$commit_sha"
+
 refuse_before 'refuses to dispatch when cosign verification fails' '^gh ' 'cosign stand-in: verify failed' \
   COSIGN_FAIL=verify CORAL_CLOUD_DISPATCH_APP_ID=123456 GH_TOKEN=ghs_token -- "$commit_sha"

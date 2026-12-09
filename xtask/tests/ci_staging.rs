@@ -147,19 +147,10 @@ fn publish_staging_is_gated_after_required_with_least_privilege() {
         BTreeSet::from(["changes".to_owned(), "required".to_owned()])
     );
 
-    let condition = str_field(publish, "if");
-    for required_clause in [
-        "github.repository == 'withcoral/coral'",
-        "github.event_name == 'push'",
-        "github.ref == 'refs/heads/main'",
-        "needs.required.result == 'success'",
-        "needs.changes.outputs.images != 'false'",
-    ] {
-        assert!(
-            condition.contains(required_clause),
-            "`publish-staging` `if` condition `{condition}` must contain `{required_clause}`"
-        );
-    }
+    assert_eq!(
+        str_field(publish, "if"),
+        "${{ github.repository == 'withcoral/coral' && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.required.result == 'success' && needs.changes.outputs.images != 'false' }}"
+    );
 
     let job_permissions = mapping(publish, "permissions");
     assert_eq!(job_permissions.len(), 3);
