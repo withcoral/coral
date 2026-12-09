@@ -503,6 +503,8 @@ export async function startEksInstall(options: EksInstallOptions): Promise<Insta
       ),
       signal,
     )
+    console.log(`Reel install: waiting for ${balancer} to have an address`)
+    await albAnswers(exec, balancer, signal)
     console.log(`Reel install: waiting for https://${hosts.web}/readyz through the ALB`)
     await albReady(exec, `https://${hosts.web}`, runner, signal)
     console.log(`Reel install: ready at https://${hosts.web}`)
@@ -1088,6 +1090,46 @@ export async function albReady(
           { cause: error },
         )
       }
+    }
+    await sleep(pause, undefined, { signal })
+  }
+}
+
+/**
+ * Waits until the runner's resolver gives the ALB's own name an address. A
+ * run's records are aliases of its ALB, and Route 53 answers an alias with no
+ * address until the ALB is active. A resolver keeps that empty answer for our
+ * zone's negative TTL, 15 minutes, so nothing on the runner may look a host
+ * up before the ALB answers. The ALB's zone lets a resolver keep an empty
+ * answer for 60 seconds only, so asking for its name early costs little.
+ */
+export async function albAnswers(
+  exec: Exec,
+  balancer: string,
+  signal: AbortSignal,
+  { within = 15 * 60_000, pause = 5000 } = {},
+) {
+  const started = Date.now()
+  let logged = Date.now()
+  for (;;) {
+    // getent resolves as curl does, through the runner's resolver.
+    const answer = await exec('getent', ['ahostsv4', balancer], { signal }).catch(
+      (failure: unknown) => {
+        signal.throwIfAborted()
+        return `failed: ${curlError(failure)}`
+      },
+    )
+    if (/^\d{1,3}(\.\d{1,3}){3}\s/m.test(answer)) return
+    const last = answer.trim().split('\n').at(-1) || 'no answer'
+    if (Date.now() - started > within)
+      throw new Error(
+        `The runner found no address for ${balancer} in ${within / 60_000} minutes: ` +
+          `the ALB is not active. The last answer: ${last}`,
+      )
+    if (Date.now() - logged >= 60_000) {
+      logged = Date.now()
+      const waited = Math.round((Date.now() - started) / 1000)
+      console.log(`Reel install: after ${waited}s, no address for ${balancer}: ${last}`)
     }
     await sleep(pause, undefined, { signal })
   }

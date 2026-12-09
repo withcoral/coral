@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 
-import { albReady, cleanUpEksRun, startEksInstall, type EksAccount } from './eks.ts'
+import { albReady, cleanUpEksRun, albAnswers, startEksInstall, type EksAccount } from './eks.ts'
 
 const ACCOUNT: EksAccount = {
   region: 'eu-west-1',
@@ -73,6 +73,7 @@ async function standIns(
       'esac',
     ].join('\n'),
     helm: `previous=""\nfor argument in "$@"; do\n  if [ "$previous" = --values ]; then { cat "$argument"; echo; } >> '${join(directory, 'values.log')}'; fi\n  previous="$argument"\ndone\ncase "$1" in install) exit ${helmExit} ;; esac`,
+    getent: "echo '192.0.2.10      STREAM k8s-alb.eu-west-1.elb.amazonaws.com'",
     docker: ['case "$*" in', "  network\\ inspect*) echo '172.30.0.1' ;;", 'esac'].join('\n'),
     curl: [
       'case "$*" in',
@@ -205,9 +206,14 @@ test("a setup routes the docs' ALB to the run's hosts, for the runner and the cl
   const install = at(/^helm install coral \S+coral-1\.2\.3\.tgz --namespace chart-test-1 /)
   const balancer = at(/^kubectl get ingress --namespace chart-test-1 /)
   const records = at(/^aws route53 change-resource-record-sets --hosted-zone-id ZFOUNDZONE /)
+  // An alias of an ALB that is not active yet answers no address, and a
+  // resolver keeps that for 15 minutes: the ALB's own name has an address
+  // before anything on the runner looks up a host.
+  const active = at(/^getent ahostsv4 k8s-alb\.eu-west-1\.elb\.amazonaws\.com$/)
   // The ALB has a name long before it answers: the setup waits for Coral through it.
   const readyz = at(/^curl .*https:\/\/chart-test-1\.k8s-install\.example\.com\/readyz$/)
-  assert.ok(nodes < install && install < balancer && balancer < records && records < readyz)
+  assert.ok(nodes < install && install < balancer && balancer < records)
+  assert.ok(balancer < active && active < readyz)
   const upsert = JSON.parse(changes.trim().split('\n')[0])
   assert.deepEqual(
     upsert.Changes.map(
@@ -324,6 +330,37 @@ function failingCurl(checkip: (args: string[]) => Promise<string>) {
     })
   }
 }
+
+test("the ALB wait asks the runner's resolver for the ALB's name until it has an address", async () => {
+  const asked: string[] = []
+  await albAnswers(
+    async (program, args) => {
+      asked.push(`${program} ${args.join(' ')}`)
+      if (asked.length < 3) throw Object.assign(new Error('Command failed: getent'), { stderr: '' })
+      return '192.0.2.10      STREAM k8s-alb.eu-west-1.elb.amazonaws.com\n'
+    },
+    'k8s-alb.eu-west-1.elb.amazonaws.com',
+    new AbortController().signal,
+    { pause: 1 },
+  )
+  assert.deepEqual(asked, Array(3).fill('getent ahostsv4 k8s-alb.eu-west-1.elb.amazonaws.com'))
+})
+
+test('an ALB wait whose ALB never becomes active says so', async () => {
+  const error = await albAnswers(
+    async () => {
+      throw Object.assign(new Error('Command failed: getent ahostsv4'), { stderr: '' })
+    },
+    'k8s-alb.eu-west-1.elb.amazonaws.com',
+    new AbortController().signal,
+    { within: 20, pause: 5 },
+  ).catch((caught: unknown) => caught)
+  assert.ok(error instanceof Error)
+  assert.match(
+    error.message,
+    /^The runner found no address for k8s-alb\.eu-west-1\.elb\.amazonaws\.com in .*: the ALB is not active\. The last answer: failed: /,
+  )
+})
 
 test("an ALB that never answers fails with curl's last error and the runner's addresses then and now", async () => {
   const error = await albReady(
