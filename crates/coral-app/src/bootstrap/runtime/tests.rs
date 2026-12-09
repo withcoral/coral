@@ -1394,3 +1394,84 @@ async fn built_in_sign_in_refuses_to_start_while_a_user_holds_a_user_identifier(
         recovered.shutdown().await.unwrap();
     }
 }
+
+/// Catches: `RunningRuntime` omitting the claim URL for an unclaimed Built-in
+/// Sign-in start, printing one after an Owner exists, or printing one under
+/// OIDC or local auth-disabled modes.
+#[tokio::test]
+async fn runtime_exposes_claim_url_only_for_unclaimed_built_in_sign_in() {
+    let local_dir = TempDir::new().unwrap();
+    coral_test_support::write_server_config(local_dir.path(), WEB);
+    let local = start(ServerBuilder::new().with_config_dir(local_dir.path()))
+        .await
+        .unwrap();
+    assert_eq!(local.first_owner_claim_url(), None);
+    local.shutdown().await.unwrap();
+
+    let oidc_dir = TempDir::new().unwrap();
+    write_authenticated_config(oidc_dir.path());
+    let oidc = start(ServerBuilder::new().with_config_dir(oidc_dir.path()))
+        .await
+        .unwrap();
+    assert_eq!(oidc.first_owner_claim_url(), None);
+    oidc.shutdown().await.unwrap();
+
+    let built_in_dir = TempDir::new().unwrap();
+    std::fs::write(
+        built_in_dir.path().join("session.key"),
+        coral_test_support::p256_pkcs8(),
+    )
+    .unwrap();
+    coral_test_support::write_server_config(
+        built_in_dir.path(),
+        &format!(
+            "[listeners.mcp]\npublic_url = 'https://mcp.example.test'\n{WEB}\
+             [auth]\n[listeners.auth]\npublic_url = 'https://auth.example.test'\n\
+             [auth.session]\nsigning_key_file = 'session.key'\n\
+             [auth.provider]\nmode = 'built-in'\n"
+        ),
+    );
+    let unclaimed = start(
+        ServerBuilder::new()
+            .with_config_dir(built_in_dir.path())
+            .with_built_in_sign_in(),
+    )
+    .await
+    .unwrap();
+    let claim_url = unclaimed
+        .first_owner_claim_url()
+        .expect("unclaimed built-in runtime exposes claim URL");
+    assert!(
+        claim_url.starts_with("https://auth.example.test/claim?value="),
+        "{claim_url}"
+    );
+    let query = claim_url.split_once('?').expect("claim query").1;
+    let auth_addr = unclaimed.auth_http_addr().expect("auth listener");
+    let get = reqwest::Client::new()
+        .get(format!("http://{auth_addr}/claim?{query}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(get.status(), 200);
+    coral_auth::UserDirectory::new(unclaimed.grpc.database())
+        .create_first_owner(
+            "ada@example.test",
+            "Ada",
+            "correct horse battery",
+            coral_db::UnixNanos::new(1_800_000_000_000_000_000),
+            TraceId::current_or_new(),
+        )
+        .await
+        .unwrap();
+    unclaimed.shutdown().await.unwrap();
+
+    let claimed = start(
+        ServerBuilder::new()
+            .with_config_dir(built_in_dir.path())
+            .with_built_in_sign_in(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(claimed.first_owner_claim_url(), None);
+    claimed.shutdown().await.unwrap();
+}

@@ -351,6 +351,16 @@ impl RunningRuntime {
             .map(RunningCoralAuthorizationServer::local_addr)
     }
 
+    /// The claim URL for the first Organization Owner when Built-in Sign-in
+    /// started with no Owner yet. `None` once an Owner exists, after the claim
+    /// retires, or under any other sign-in mode.
+    #[must_use]
+    pub fn first_owner_claim_url(&self) -> Option<String> {
+        self.auth_support
+            .as_ref()
+            .and_then(RunningCoralAuthorizationServer::first_owner_claim_url)
+    }
+
     /// The lifecycle listener address, when `[listeners.lifecycle]` is configured.
     #[must_use]
     pub fn lifecycle_http_addr(&self) -> Option<SocketAddr> {
