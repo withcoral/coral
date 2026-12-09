@@ -141,6 +141,81 @@ pub enum CredentialLinkError {
     CorruptData,
 }
 
+/// Why host-side Owner recovery ([`recover_owner`]) did not issue a Credential
+/// Link. Never holds a link value, verifier, password, or hash.
+#[derive(Debug, thiserror::Error)]
+pub enum OwnerRecoveryError {
+    /// No current Organization Owner holds the given email.
+    #[error("No Organization Owner holds that email.")]
+    NoOwner,
+    /// More than one current Organization Owner holds the given email.
+    #[error("More than one Organization Owner holds that email.")]
+    AmbiguousOwner,
+    /// The matching Organization Owner is disabled.
+    #[error("That Organization Owner is disabled.")]
+    OwnerDisabled,
+    /// The expiry falls outside the range the database can record.
+    #[error("host time is outside the range Credential Links can record")]
+    ClockOutOfRange,
+    /// The host could not obtain secure randomness.
+    #[error("could not generate Credential Link")]
+    Generation,
+    /// Organization lookup or data check failed.
+    #[error(transparent)]
+    Organization(#[from] coral_workspace::Error),
+    /// The database failed.
+    #[error(transparent)]
+    Database(#[from] coral_db::Error),
+}
+
+impl OwnerRecoveryError {
+    /// The database error behind this one, if any.
+    #[must_use]
+    pub const fn database_error(&self) -> Option<&coral_db::Error> {
+        match self {
+            Self::Database(error) => Some(error),
+            Self::Organization(error) => error.database_error(),
+            Self::NoOwner
+            | Self::AmbiguousOwner
+            | Self::OwnerDisabled
+            | Self::ClockOutOfRange
+            | Self::Generation => None,
+        }
+    }
+
+    /// The database error behind this one, by value, or this error back when it
+    /// holds none.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error itself when no database error is behind it.
+    pub fn into_database_error(self) -> Result<coral_db::Error, Self> {
+        match self {
+            Self::Database(error) => Ok(error),
+            Self::Organization(error) => error.into_database_error().map_err(Self::Organization),
+            Self::NoOwner
+            | Self::AmbiguousOwner
+            | Self::OwnerDisabled
+            | Self::ClockOutOfRange
+            | Self::Generation => Err(self),
+        }
+    }
+
+    /// The Workspace refusal this error wraps, if any.
+    #[must_use]
+    pub const fn workspace_refusal(&self) -> Option<AuthorityRefusal> {
+        match self {
+            Self::Organization(error) => error.refusal(),
+            Self::NoOwner
+            | Self::AmbiguousOwner
+            | Self::OwnerDisabled
+            | Self::ClockOutOfRange
+            | Self::Generation
+            | Self::Database(_) => None,
+        }
+    }
+}
+
 impl CredentialLinkError {
     /// The database error behind this one, if any.
     #[must_use]
@@ -304,6 +379,48 @@ pub async fn invite(
         },
         issued,
     ))
+}
+
+/// Issues a 7-day single-use Credential Link for the one enabled Organization
+/// Owner whose normalized profile email matches `email`, replacing any older
+/// live link for that Owner.
+///
+/// Used by host-side Owner recovery (`coral recover-owner <email>`): access to
+/// the host and database is the authority, so no authenticated actor is
+/// required. Every refusal writes nothing.
+///
+/// # Errors
+///
+/// Refuses with [`OwnerRecoveryError::NoOwner`] when no current Organization
+/// Owner holds `email`, [`OwnerRecoveryError::AmbiguousOwner`] when more than
+/// one does, [`OwnerRecoveryError::OwnerDisabled`] when that Owner is disabled,
+/// or clock, randomness, organization, or database errors.
+pub async fn recover_owner(
+    database: &Database,
+    email: &str,
+    now: UnixNanos,
+) -> Result<IssuedCredentialLink, OwnerRecoveryError> {
+    let expires_at = now
+        .checked_add(CREDENTIAL_LINK_LIFETIME)
+        .ok_or(OwnerRecoveryError::ClockOutOfRange)?;
+    let (value, verifier) = generate_link().map_err(|_error| OwnerRecoveryError::Generation)?;
+    let mut tx = database.begin().await?;
+    let owner = match OrganizationModule::hold_owner_by_email_in_transaction(&mut tx, email).await {
+        Ok(owner) => owner,
+        Err(coral_workspace::Error::OrganizationMembershipNotFound) => {
+            return Err(OwnerRecoveryError::NoOwner);
+        }
+        Err(coral_workspace::Error::AmbiguousEmail) => {
+            return Err(OwnerRecoveryError::AmbiguousOwner);
+        }
+        Err(error) => return Err(OwnerRecoveryError::Organization(error)),
+    };
+    if !owner.enabled() {
+        return Err(OwnerRecoveryError::OwnerDisabled);
+    }
+    repository::upsert(&mut tx, owner.user_id(), &verifier, expires_at).await?;
+    tx.commit().await?;
+    Ok(IssuedCredentialLink { value, expires_at })
 }
 
 /// Consumes a live Credential Link once, in one transaction: deletes the link,

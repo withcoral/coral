@@ -48,6 +48,11 @@ impl StateLock {
         Self::lock(file, layout)
     }
 
+    #[cfg(test)]
+    pub(crate) fn acquire_for_test(layout: &AppStateLayout) -> Result<Self, AppError> {
+        Self::acquire(layout)
+    }
+
     fn lock(file: File, layout: &AppStateLayout) -> Result<Self, AppError> {
         match file.try_lock() {
             Ok(()) => Ok(Self { _file: file }),
