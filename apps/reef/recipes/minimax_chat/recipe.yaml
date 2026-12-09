@@ -1,0 +1,25 @@
+# yaml-language-server: $schema=../schema.json
+schema_version: 1
+id: minimax_chat
+display_name: MiniMax Chat
+description: Chat completions from MiniMax, including MiniMax-M4.
+source:
+  openapi:
+    url: https://platform.minimax.io/docs/api-reference/text/api/openapi-chat-openai.json
+authentication:
+  options:
+    api_key:
+      method: bearer
+      label: Paste a MiniMax API key
+      documentation_url: https://platform.minimax.io/docs/guides/quickstart-preparation
+inputs:
+  api_url:
+    type: url
+    label: Regional API endpoint
+    default: https://api.minimax.io
+    enum:
+      - https://api.minimax.io
+      - https://api.minimax.cn
+servers:
+  '#/servers':
+    base_url: '{{input.api_url}}'
