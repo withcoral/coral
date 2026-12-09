@@ -442,6 +442,38 @@ export const ScrollTableStatus: Story = {
   },
 }
 
+function NarrowingColumns() {
+  const [narrow, setNarrow] = useState(false)
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', height: 200, width: 300 }}>
+      <Button.TextButton onClick={() => setNarrow(true)}>Hide the duration</Button.TextButton>
+      <Container
+        ariaLabel="Records"
+        layout="scroll"
+        columns={[
+          { label: 'Record', width: '200px' },
+          ...(narrow ? [] : [{ label: 'Duration', width: '200px' }]),
+        ]}
+      >
+        <Head />
+      </Container>
+    </div>
+  )
+}
+
+// Intent: filtering the task list hides columns, and the list then needs no sideways
+// scroll. Catches: a scrollbar that stays after the columns that needed it are gone.
+export const ScrollTableColumnsNarrowed: Story = {
+  render: () => <NarrowingColumns />,
+  play: async ({ canvasElement }) => {
+    const scrollbar = () =>
+      canvasElement.querySelector('[data-orientation="horizontal"][data-has-overflow-x]')
+    await waitFor(() => expect(scrollbar()).not.toBeNull())
+    await userEvent.click(within(canvasElement).getByRole('button', { name: 'Hide the duration' }))
+    await waitFor(() => expect(scrollbar()).toBeNull())
+  },
+}
+
 const recordCells = (time: string, label: string) => (
   <>
     <Cell mono>{time}</Cell>
