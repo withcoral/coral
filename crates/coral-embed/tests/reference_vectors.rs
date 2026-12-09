@@ -123,15 +123,43 @@ fn two_models_load_in_one_process() {
 fn model_counts_and_slices_tokens_through_embed_without_truncating() {
     let model: std::sync::Arc<dyn coral_embed::Embed> =
         std::sync::Arc::new(Model::load(&model_dir(), NonZeroUsize::MIN).expect("the model loads"));
-    assert_eq!(model.count_tokens("", false).unwrap(), 0);
-    assert_eq!(model.count_tokens("", true).unwrap(), 2);
+    assert_eq!(
+        model.count_tokens("", false).expect("empty text tokenizes"),
+        0
+    );
+    assert_eq!(
+        model.count_tokens("", true).expect("empty text tokenizes"),
+        2
+    );
 
     let long = vec!["forecast"; 600].join(" ");
-    assert_eq!(model.count_tokens(&long, false).unwrap(), 600);
-    assert_eq!(model.count_tokens(&long, true).unwrap(), 602);
-    let sliced = model.slice_content_tokens(&long, 510).unwrap();
-    assert_eq!(model.count_tokens(sliced, false).unwrap(), 510);
-    assert_eq!(model.count_tokens(sliced, true).unwrap(), 512);
+    assert_eq!(
+        model
+            .count_tokens(&long, false)
+            .expect("long text tokenizes"),
+        600
+    );
+    assert_eq!(
+        model
+            .count_tokens(&long, true)
+            .expect("long text tokenizes"),
+        602
+    );
+    let sliced = model
+        .slice_content_tokens(&long, 510)
+        .expect("long text slices");
+    assert_eq!(
+        model
+            .count_tokens(sliced, false)
+            .expect("sliced text tokenizes"),
+        510
+    );
+    assert_eq!(
+        model
+            .count_tokens(sliced, true)
+            .expect("sliced text tokenizes"),
+        512
+    );
 
     let slice_cases = [
         ("zero budget returns empty", "café résumé naïve", 0, ""),
@@ -175,7 +203,9 @@ fn model_counts_and_slices_tokens_through_embed_without_truncating() {
     ];
     for (case, text, max_tokens, expected) in slice_cases {
         assert_eq!(
-            model.slice_content_tokens(text, max_tokens).unwrap(),
+            model
+                .slice_content_tokens(text, max_tokens)
+                .expect("case text slices"),
             expected,
             "{case}"
         );

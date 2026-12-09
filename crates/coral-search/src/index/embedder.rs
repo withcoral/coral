@@ -20,7 +20,8 @@
 //! whose text another row's vector was made from takes that vector through
 //! the same write as a model vector. Unchanged Tools in a new Generation,
 //! unchanged texts after a same-model index-text change, and rows written
-//! again with the same text therefore run no model.
+//! again with the same text therefore run no model when a reusable vector
+//! holds a valid matching text digest.
 //!
 //! A batch that fails is retried once after a pause. If the database failed,
 //! the drain starts no other batch, lets the running ones end, and the next
