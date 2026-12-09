@@ -283,16 +283,6 @@ impl OrganizationModule {
         Ok(())
     }
 
-    /// Checks Owner authority in the caller's read snapshot without holding rows.
-    /// # Errors
-    /// Denies missing, disabled, and non-Owner Membership; never writes or commits.
-    pub async fn check_owner_in_snapshot(
-        tx: &mut Transaction<'_>,
-        actor: &AuthenticatedUser,
-    ) -> Result<(), Error> {
-        require_owner(tx, actor).await
-    }
-
     /// Checks Owner inspection authority in the caller's read snapshot.
     /// # Errors
     /// Denies missing, disabled, and non-Owner Membership; never writes or commits.

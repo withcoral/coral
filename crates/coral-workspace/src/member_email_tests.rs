@@ -405,17 +405,33 @@ async fn an_email_change_raises_the_membership_version_and_frees_the_old_email()
     fixture.create("bea", "ada@example.test").await.unwrap();
 }
 
-// Catches: `can_change_email` or `can_change_own_profile_name` reporting `true`
-// outside Built-in Sign-in or `false` for `InviteMode::CredentialLink`.
+// Catches: `can_change_email`, `email_changes`, or `profile_name_changes`
+// allowing edits outside Built-in Sign-in or refusing `InviteMode::CredentialLink`.
 #[test]
 fn invite_mode_allows_changing_email_only_with_credential_link() {
-    for (mode, allowed) in [
-        (InviteMode::None, false),
-        (InviteMode::CredentialLink, true),
-        (InviteMode::IdentityProvider, false),
+    for (mode, allowed, email_policy, name_policy) in [
+        (
+            InviteMode::None,
+            false,
+            EmailChanges::Off,
+            crate::ProfileNameChanges::Off,
+        ),
+        (
+            InviteMode::CredentialLink,
+            true,
+            EmailChanges::On,
+            crate::ProfileNameChanges::On,
+        ),
+        (
+            InviteMode::IdentityProvider,
+            false,
+            EmailChanges::Off,
+            crate::ProfileNameChanges::Off,
+        ),
     ] {
         assert_eq!(mode.can_change_email(), allowed, "{mode:?}");
-        assert_eq!(mode.can_change_own_profile_name(), allowed, "{mode:?}");
+        assert_eq!(mode.email_changes(), email_policy, "{mode:?}");
+        assert_eq!(mode.profile_name_changes(), name_policy, "{mode:?}");
     }
 }
 

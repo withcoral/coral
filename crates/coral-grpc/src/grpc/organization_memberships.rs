@@ -2,9 +2,7 @@ use super::status::{self, invalid, safe_status};
 use super::workspaces::{auth_error, change, error, invite_mode, page, profile};
 use super::{GrpcServices, management as wire};
 use coral_auth::credential_links::CredentialLinkIssuance;
-use coral_workspace::{
-    EmailChanges, IfMatch, OrganizationRole, ProfileNameChanges, RequestId, UserId,
-};
+use coral_workspace::{IfMatch, OrganizationRole, RequestId, UserId};
 use tonic::{Request, Response, Status};
 
 pub(super) fn member_name(user: &UserId) -> String {
@@ -212,14 +210,15 @@ impl wire::organization_membership_service_server::OrganizationMembershipService
         let input = request.into_inner();
         let user = member_id(&input.name)?;
         let if_match = IfMatch::parse(&input.etag).map_err(error)?;
-        let changes = if self.invite_mode.can_change_email() {
-            EmailChanges::On
-        } else {
-            EmailChanges::Off
-        };
         let updated = self
             .organization
-            .change_email(&change(actor), &user, &if_match, &input.email, changes)
+            .change_email(
+                &change(actor),
+                &user,
+                &if_match,
+                &input.email,
+                self.invite_mode.email_changes(),
+            )
             .await
             .map_err(error)?;
         Ok(Response::new(membership(updated)))
@@ -232,14 +231,13 @@ impl wire::organization_membership_service_server::OrganizationMembershipService
     ) -> Result<Response<wire::OrganizationMembership>, Status> {
         let actor = self.management_user(&request).await?;
         let input = request.into_inner();
-        let changes = if self.invite_mode.can_change_own_profile_name() {
-            ProfileNameChanges::On
-        } else {
-            ProfileNameChanges::Off
-        };
         let updated = self
             .organization
-            .set_own_profile_name(&actor, &input.display_name, changes)
+            .set_own_profile_name(
+                &actor,
+                &input.display_name,
+                self.invite_mode.profile_name_changes(),
+            )
             .await
             .map_err(error)?;
         Ok(Response::new(membership(updated)))

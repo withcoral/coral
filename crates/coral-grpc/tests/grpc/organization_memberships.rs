@@ -1295,10 +1295,20 @@ fn local_reef_request<T>(msg: T) -> tonic::Request<T> {
     r
 }
 
+async fn local_organization_memberships() -> (Fixture, MembershipClient) {
+    let local = Fixture::with_session_auth(false).await;
+    OrganizationModule::new(local.database.database())
+        .provision_login(&change(&coral_workspace::local_organization_owner()))
+        .await
+        .unwrap();
+    let client = local.organization_memberships();
+    (local, client)
+}
+
 // Catches: `MakeCredentialLink` allowing non-Owners or local mode, mis-mapping
 // `InviteMode::CredentialLink` vs post-IdP-move recovery, failing to map
-// invalid resource/absent-member/replay statuses, or leaking Credential Link
-// values into gRPC spans.
+// invalid resource/absent-member/replay statuses, mutating memberships on a
+// refusal, or leaking Credential Link values into gRPC spans.
 #[tokio::test]
 async fn make_credential_link_enforces_modes_and_maps_refusals() {
     const NOT_ALLOWED: (tonic::Code, &str) =
@@ -1321,6 +1331,7 @@ async fn make_credential_link_enforces_modes_and_maps_refusals() {
             &arrange_directory_combinations(&f, &pw_hash).await;
         let (owner, member) = (f.token(&f.owner, "reef"), f.token(&f.member, "reef"));
         let mut org = f.organization_memberships();
+        let before = current_memberships(&mut org, &owner).await;
 
         let denied = make_link_call(&mut org, &member, uncredentialed, &fresh())
             .await
@@ -1334,6 +1345,7 @@ async fn make_credential_link_enforces_modes_and_maps_refusals() {
                     .unwrap_err();
                 assert_eq!((err.code(), error_reason(&err).as_str()), NOT_ALLOWED);
             }
+            assert_eq!(current_memberships(&mut org, &owner).await, before);
             let recovery = make_link_call(&mut org, &owner, credentialed, &fresh())
                 .await
                 .unwrap();
@@ -1352,13 +1364,13 @@ async fn make_credential_link_enforces_modes_and_maps_refusals() {
                 .unwrap_err();
             assert_eq!((err.code(), error_reason(&err).as_str()), expected);
         }
+        assert_eq!(current_memberships(&mut org, &owner).await, before);
 
-        let first_req = fresh();
-        let uncred_link = make_link_call(&mut org, &owner, uncredentialed, &first_req)
+        let uncred_link = make_link_call(&mut org, &owner, uncredentialed, &id)
             .await
             .unwrap();
         assert!(uncred_link.starts_with("coral_cl_"));
-        let replay = make_link_call(&mut org, &owner, uncredentialed, &first_req)
+        let replay = make_link_call(&mut org, &owner, uncredentialed, &id)
             .await
             .unwrap_err();
         assert_eq!(
@@ -1385,13 +1397,8 @@ async fn make_credential_link_enforces_modes_and_maps_refusals() {
         }
     }
 
-    let local = Fixture::with_session_auth(false).await;
-    OrganizationModule::new(local.database.database())
-        .provision_login(&change(&coral_workspace::local_organization_owner()))
-        .await
-        .unwrap();
-    let local_err = local
-        .organization_memberships()
+    let (_local, mut local_org) = local_organization_memberships().await;
+    let local_err = local_org
         .make_credential_link(local_reef_request(management::MakeCredentialLinkRequest {
             name: "organizationMemberships/member".into(),
             request_id: fresh(),
@@ -1402,6 +1409,73 @@ async fn make_credential_link_enforces_modes_and_maps_refusals() {
         (local_err.code(), error_reason(&local_err).as_str()),
         NOT_ALLOWED
     );
+}
+
+// Catches: `InviteOrganizationMember` or `MakeCredentialLink` stamping link
+// expiry from `SystemClock` instead of the deployment clock, or a fresh
+// `MakeCredentialLink` leaving the older link usable.
+#[tokio::test]
+async fn invite_and_make_credential_link_stamp_seven_day_links_from_server_clock() {
+    use coral_auth::credential_links::{CREDENTIAL_LINK_LIFETIME, CredentialLinkError, consume};
+    use coral_auth::sign_in_credentials::NewPassword;
+
+    let start = coral_db::UnixNanos::new(1_800_000_000_000_000_000);
+    let clock = coral_test_support::ManualClock::starting_at(start);
+    let f = Fixture::with_invite_mode_and_clock(
+        coral_workspace::InviteMode::CredentialLink,
+        clock.clone(),
+    )
+    .await;
+    let owner = f.token(&f.owner, "reef");
+    let mut org = f.organization_memberships();
+
+    let invited = org
+        .invite_organization_member(request(
+            management::InviteOrganizationMemberRequest {
+                email: "clock@example.test".into(),
+                request_id: uuid::Uuid::new_v4().to_string(),
+            },
+            &owner,
+            "reef",
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    let member_name = invited.membership.unwrap().name;
+    let user_id = member_name
+        .strip_prefix("organizationMemberships/")
+        .unwrap();
+    let first_link = invited.credential_link.unwrap();
+
+    clock.advance(std::time::Duration::from_hours(24));
+    let owner = f.token(&f.owner, "reef");
+    let reissued_at = coral_db::Clock::now(&clock);
+    let second_link = make_link_call(
+        &mut org,
+        &owner,
+        &member_name,
+        &uuid::Uuid::new_v4().to_string(),
+    )
+    .await
+    .unwrap();
+
+    let db = f.database.database();
+    let name = coral_workspace::ProfileName::parse("Ada Lovelace").unwrap();
+    let pw = NewPassword::parse("correct horse battery").unwrap();
+    assert!(matches!(
+        consume(&db, &first_link, &name, &pw, reissued_at).await,
+        Err(CredentialLinkError::InvalidLink)
+    ));
+    let expires_at = reissued_at.checked_add(CREDENTIAL_LINK_LIFETIME).unwrap();
+    assert!(matches!(
+        consume(&db, &second_link, &name, &pw, expires_at).await,
+        Err(CredentialLinkError::InvalidLink)
+    ));
+    let last_valid = coral_db::UnixNanos::new(expires_at.get() - 1);
+    let consumed = consume(&db, &second_link, &name, &pw, last_valid)
+        .await
+        .unwrap();
+    assert_eq!(consumed.as_str(), user_id);
 }
 
 // Catches: `ChangeEmail` allowing non-Owners or non-Built-in Sign-in modes,
@@ -1493,13 +1567,8 @@ async fn change_email_enforces_modes_and_maps_refusals() {
         );
     }
 
-    let local = Fixture::with_session_auth(false).await;
-    OrganizationModule::new(local.database.database())
-        .provision_login(&change(&coral_workspace::local_organization_owner()))
-        .await
-        .unwrap();
-    let local_err = local
-        .organization_memberships()
+    let (_local, mut local_org) = local_organization_memberships().await;
+    let local_err = local_org
         .change_email(local_reef_request(management::ChangeEmailRequest {
             name: "organizationMemberships/member".into(),
             etag: "1".into(),
@@ -1515,8 +1584,8 @@ async fn change_email_enforces_modes_and_maps_refusals() {
 
 // Catches: `SetCurrentUserProfileName` allowing edits outside Built-in Sign-in
 // or for disabled Members, failing to map invalid names to `INVALID_ARGUMENT`,
-// or failing to project the updated profile name across membership and
-// Workspace reads.
+// mutating stored profiles on a refusal, or failing to project the updated
+// profile name across membership and Workspace reads.
 #[tokio::test]
 async fn set_current_user_profile_name_enforces_modes_and_projects_updated_name() {
     const NOT_ALLOWED: (tonic::Code, &str) =
@@ -1527,30 +1596,24 @@ async fn set_current_user_profile_name_enforces_modes_and_projects_updated_name(
         coral_workspace::InviteMode::IdentityProvider,
     ] {
         let f = Fixture::with_invite_mode(mode).await;
-        let member = f.token(&f.member, "reef");
+        f.sign_in_profiles(&[(&f.member, "Old Name", "member@example.test", false)])
+            .await;
+        let (owner, member) = (f.token(&f.owner, "reef"), f.token(&f.member, "reef"));
         let mut org = f.organization_memberships();
+        let before = current_memberships(&mut org, &owner).await;
         let err = set_name_call(&mut org, &member, "New Name")
             .await
             .unwrap_err();
-        assert_eq!(
-            (err.code(), error_reason(&err).as_str()),
-            NOT_ALLOWED,
-            "{mode:?}"
-        );
+        assert_eq!((err.code(), error_reason(&err).as_str()), NOT_ALLOWED);
+        assert_eq!(current_memberships(&mut org, &owner).await, before);
     }
 
-    let local = Fixture::with_session_auth(false).await;
-    OrganizationModule::new(local.database.database())
-        .provision_login(&change(&coral_workspace::local_organization_owner()))
-        .await
-        .unwrap();
-    let local_err = local
-        .organization_memberships()
-        .set_current_user_profile_name(local_reef_request(
-            management::SetCurrentUserProfileNameRequest {
-                display_name: "Local".into(),
-            },
-        ))
+    let (_local, mut local_org) = local_organization_memberships().await;
+    let local_req = management::SetCurrentUserProfileNameRequest {
+        display_name: "Local".into(),
+    };
+    let local_err = local_org
+        .set_current_user_profile_name(local_reef_request(local_req))
         .await
         .unwrap_err();
     assert_eq!(
@@ -1563,20 +1626,22 @@ async fn set_current_user_profile_name_enforces_modes_and_projects_updated_name(
         .await;
     let (owner, member) = (f.token(&f.owner, "reef"), f.token(&f.member, "reef"));
     let mut org = f.organization_memberships();
+    let before = current_memberships(&mut org, &owner).await;
 
     let bad = set_name_call(&mut org, &member, "   ").await.unwrap_err();
     assert_eq!((bad.code(), error_reason(&bad).as_str()), INVALID);
+    assert_eq!(current_memberships(&mut org, &owner).await, before);
 
     let updated = set_name_call(&mut org, &member, "  Ada Lovelace  ")
         .await
         .unwrap();
-    assert_eq!(
-        updated
-            .profile
-            .as_ref()
-            .map(|p| (p.display_name.as_str(), p.email.as_str())),
-        Some(("Ada Lovelace", "member@example.test"))
-    );
+    let expected_profile = Some(management::UserProfile {
+        user: "users/member".into(),
+        display_name: "Ada Lovelace".into(),
+        email: "member@example.test".into(),
+        local: false,
+    });
+    assert_eq!(updated.profile, expected_profile);
     let current = org
         .get_current_organization_membership(request(
             management::GetCurrentOrganizationMembershipRequest::default(),
@@ -1586,28 +1651,26 @@ async fn set_current_user_profile_name_enforces_modes_and_projects_updated_name(
         .await
         .unwrap()
         .into_inner();
-    assert_eq!(current.profile, updated.profile);
+    assert_eq!(current.profile, expected_profile);
     let listed = current_memberships(&mut org, &owner)
         .await
         .into_iter()
         .find(|m| m.name == "organizationMemberships/member")
         .unwrap();
-    assert_eq!(listed.profile, updated.profile);
+    assert_eq!(listed.profile, expected_profile);
+    let ws_req = management::GetWorkspaceRequest {
+        name: format!("workspaces/{}", f.workspace.id()),
+    };
     let ws = f
         .workspace_service()
-        .get_workspace(request(
-            management::GetWorkspaceRequest {
-                name: format!("workspaces/{}", f.workspace.id()),
-            },
-            &member,
-            "reef",
-        ))
+        .get_workspace(request(ws_req, &member, "reef"))
         .await
         .unwrap()
         .into_inner();
-    assert_eq!(ws.current_user_profile, updated.profile);
+    assert_eq!(ws.current_user_profile, expected_profile);
 
-    OrganizationModule::new(f.database.database())
+    let org_mod = OrganizationModule::new(f.database.database());
+    org_mod
         .set_enabled(
             &change(&f.owner),
             f.member.user_id(),
@@ -1616,6 +1679,7 @@ async fn set_current_user_profile_name_enforces_modes_and_projects_updated_name(
         )
         .await
         .unwrap();
+    let before_disabled = current_memberships(&mut org, &owner).await;
     let disabled_err = set_name_call(&mut org, &member, "Blocked")
         .await
         .unwrap_err();
@@ -1623,4 +1687,5 @@ async fn set_current_user_profile_name_enforces_modes_and_projects_updated_name(
         (disabled_err.code(), error_reason(&disabled_err).as_str()),
         (tonic::Code::Unauthenticated, "UNAUTHENTICATED")
     );
+    assert_eq!(current_memberships(&mut org, &owner).await, before_disabled);
 }

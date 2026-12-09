@@ -9,6 +9,7 @@ mod repository;
 mod tests;
 
 use std::fmt;
+use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -229,7 +230,7 @@ pub async fn create(
 /// `request` with `RequestAlreadyApplied`, or returns generation, clock,
 /// corrupt-data, or database errors. Every refusal writes nothing.
 pub async fn issue(
-    database: &Database,
+    database: &Arc<Database>,
     actor: &AuthenticatedUser,
     target: &UserId,
     request: &RequestId,
@@ -237,14 +238,15 @@ pub async fn issue(
     now: UnixNanos,
 ) -> Result<IssuedCredentialLink, CredentialLinkError> {
     if issuance == CredentialLinkIssuance::Off {
-        let mut tx = database.begin_read_snapshot().await?;
-        OrganizationModule::check_owner_in_snapshot(&mut tx, actor).await?;
-        tx.commit().await?;
+        OrganizationModule::new(database.clone())
+            .check_owner(actor)
+            .await?;
         return Err(CredentialLinkError::NotAllowedBySignIn);
     }
     let (issued, verifier) = prepare(now)?;
     let mut tx = database.begin().await?;
     OrganizationModule::hold_owner_target_in_transaction(&mut tx, actor, target).await?;
+    OrganizationModule::claim_owner_request_in_transaction(&mut tx, actor, request).await?;
     if crate::UserDirectory::has_upstream_identity_in_transaction(&mut tx, target)
         .await
         .map_err(map_directory_error)?
@@ -256,7 +258,6 @@ pub async fn issue(
     {
         return Err(CredentialLinkError::NotAllowedBySignIn);
     }
-    OrganizationModule::claim_owner_request_in_transaction(&mut tx, actor, request).await?;
     repository::upsert(&mut tx, target, &verifier, issued.expires_at).await?;
     tx.commit().await?;
     Ok(issued)

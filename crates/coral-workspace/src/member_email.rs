@@ -43,11 +43,22 @@ impl InviteMode {
         matches!(self, Self::CredentialLink)
     }
 
-    /// Whether a signed-in User may change their own profile name: only with
-    /// Built-in Sign-in.
+    /// The [`EmailChanges`] policy for this invitation mode.
     #[must_use]
-    pub const fn can_change_own_profile_name(self) -> bool {
-        matches!(self, Self::CredentialLink)
+    pub const fn email_changes(self) -> EmailChanges {
+        match self {
+            Self::CredentialLink => EmailChanges::On,
+            Self::None | Self::IdentityProvider => EmailChanges::Off,
+        }
+    }
+
+    /// The [`ProfileNameChanges`] policy for this invitation mode.
+    #[must_use]
+    pub const fn profile_name_changes(self) -> ProfileNameChanges {
+        match self {
+            Self::CredentialLink => ProfileNameChanges::On,
+            Self::None | Self::IdentityProvider => ProfileNameChanges::Off,
+        }
     }
 }
 
