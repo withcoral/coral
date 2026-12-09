@@ -252,7 +252,7 @@ ingress:
 
 The certificate must cover the three hosts.
 
-Turn on the controller's pod readiness gate in Coral's namespace. Without it, an upgrade can stop an old pod before the ALB sends traffic to its replacement, and requests fail with 502. Label the namespace before you install the chart:
+Turn on the controller's pod readiness gate in Coral's namespace. Without it, an upgrade can stop an old pod before the ALB sends traffic to its replacement, and requests fail with 502. Label the namespace before you install the chart. The controller adds the gate to new pods only, so label an existing install's namespace before its next upgrade:
 
 ```shell
 kubectl label namespace coral elbv2.k8s.aws/pod-readiness-gate-inject=enabled
@@ -587,7 +587,7 @@ Read [Upgrade Coral](/getting-started/self-host#upgrade-coral) first, and the re
 
    Do not use `--atomic`. Coral updates its database when it starts, and `--atomic` rolls the chart back after that update.
 
-   The pods roll one at a time, and each old pod stops only after its replacement is ready. A stopping `coral` pod keeps serving for `coral.stopDelaySeconds`, 15 by default, while clients move to the new pods. A stopping `web` pod does the same for `web.stopDelaySeconds`, 15 by default, while the load balancer moves to the new pods. `web.terminationGracePeriodSeconds` must be longer than that delay. `coral.terminationGracePeriodSeconds` must cover that delay, the drain (`shutdown_drain_seconds`, 30 seconds by default) and 6 seconds more. The chart refuses a shorter one. Each new `coral` pod updates the database before it serves. The chart gives it 15 minutes. For a large database, raise `coral.probes.startup.failureThreshold`.
+   The pods roll one at a time, and each old pod stops only after its replacement is ready. A stopping `coral` pod keeps serving for `coral.stopDelaySeconds`, 15 by default, while clients move to the new pods. A stopping `web` pod does the same for `web.stopDelaySeconds`, 15 by default, while the load balancer moves to the new pods. `web.terminationGracePeriodSeconds` must be longer than `web.stopDelaySeconds`. `coral.terminationGracePeriodSeconds` must cover `coral.stopDelaySeconds`, the drain (`shutdown_drain_seconds`, 30 seconds by default) and 6 seconds more. The chart refuses a shorter one. Each new `coral` pod updates the database before it serves. The chart gives it 15 minutes. For a large database, raise `coral.probes.startup.failureThreshold`.
 
    If you skip a release that a later one needs, the new `coral` pods do not start. Their logs name the release to upgrade to first. Upgrade to that release, then try the next one. Go one release at a time until you reach the one you want.
 
