@@ -114,7 +114,8 @@ pub(super) async fn insert_user(
         login.display_name,
         login.occurred_at,
     )
-    .await
+    .await?;
+    Ok(())
 }
 
 pub(super) async fn insert_user_columns(
@@ -124,7 +125,7 @@ pub(super) async fn insert_user_columns(
     subject: Option<&str>,
     display_name: Option<&str>,
     occurred_at: coral_db::UnixNanos,
-) -> Result<(), Error> {
+) -> Result<(), coral_db::Error> {
     transaction
         .execute(
             Query::insert()

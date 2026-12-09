@@ -352,6 +352,21 @@ async fn fetch_memberships(
         .collect()
 }
 
+pub(super) async fn has_current_owner(tx: &mut Transaction<'_>) -> Result<bool, Error> {
+    let row: Option<(i64,)> = tx
+        .fetch_optional(
+            Query::select()
+                .expr(Expr::val(1_i64))
+                .from(OrganizationAuthorityRecords::Table)
+                .and_where(Expr::col(OrganizationAuthorityRecords::Role).eq("owner"))
+                .and_where(Expr::col(OrganizationAuthorityRecords::Removed).eq(0_i64))
+                .limit(1)
+                .to_owned(),
+        )
+        .await?;
+    Ok(row.is_some())
+}
+
 pub(super) async fn enabled_owner_count(tx: &mut Transaction<'_>) -> Result<i64, Error> {
     let (count,): (i64,) = tx
         .fetch_optional(

@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use coral_db::{Clock, UnixNanos};
 use coral_sign_in::{
-    Admission, ModeRequest, ModeUrl, Named, PersonIdentifier, ProvenPerson, Refusal, RefusalCode,
-    SignInMode, SignInValue, refusal_code,
+    Admission, Checked, ModeRequest, ModeUrl, Named, PersonIdentifier, ProvenPerson, Refusal,
+    RefusalCode, SignInClient, SignInMode, SignInValue, refusal_code,
 };
 
 const CALLBACK_STATE_REQUIRED: RefusalCode = refusal_code!("callback_state_required");
@@ -89,8 +89,9 @@ impl SignInMode for OidcMode {
         &self,
         request: &ModeRequest<'_>,
         sign_in: &SignInValue,
+        _client: &SignInClient<'_>,
         clock: &dyn Clock,
-    ) -> Result<ProvenPerson, Refusal> {
+    ) -> Result<Checked, Refusal> {
         let query = parse_query(request.query).map_err(|()| malformed())?;
         let provider_code = match classify_result(&query) {
             Ok(CallbackResult::Code(code)) => code,
@@ -134,7 +135,7 @@ impl SignInMode for OidcMode {
                 );
                 Refusal::failed(error.refusal_code())
             })?;
-        Ok(proven(identity))
+        Ok(Checked::Person(proven(identity)))
     }
 
     fn first_owner(&self) -> Option<PersonIdentifier<'_>> {

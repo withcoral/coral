@@ -197,8 +197,9 @@ impl ClientRequest {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SignInSession {
     pub(crate) request: ClientRequest,
-    /// The client's self-asserted name, carried only to the Workspace picker
-    /// of an Organization MCP Endpoint sign-in.
+    /// The client's self-asserted name, carried for a sign-in mode's page or
+    /// the Workspace picker of an Organization MCP Endpoint sign-in. Omitted
+    /// for Coral's own web login.
     pub(crate) client_name: Option<String>,
 }
 
@@ -306,13 +307,13 @@ impl PendingApproval {
         })
     }
 
-    /// The sign-in this approval starts once the person allows it. Only a
-    /// sign-in that ends at the Workspace picker keeps the client's name, so
-    /// every other sign-in cookie stays as small as before.
-    pub(crate) fn into_sign_in(self, picks_workspace: bool) -> SignInSession {
+    /// The sign-in this approval starts once the person allows it. Non-web
+    /// clients keep their name so a sign-in mode's page or the Workspace
+    /// picker can name them; Coral's web login omits it.
+    pub(crate) fn into_sign_in(self, keep_client_name: bool) -> SignInSession {
         SignInSession {
             request: self.request,
-            client_name: picks_workspace.then_some(self.client_name),
+            client_name: keep_client_name.then_some(self.client_name),
         }
     }
 }

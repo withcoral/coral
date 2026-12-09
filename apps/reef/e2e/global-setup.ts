@@ -7,7 +7,7 @@ import { json, renderRun } from './support/artifacts.ts'
 import { ready, startStack } from './support/stack.ts'
 import { loopbackFixtures, type DesktopApp } from './support/config.ts'
 import { checkDesktopProfiles } from './support/desktop-profile.ts'
-import { INSTALL_HOSTS, type InstallSettings } from './support/install.ts'
+import type { InstallSettings } from './support/install.ts'
 import { startIdentityProvider } from './support/oidc-fixture.ts'
 import { validateFixtureTLS } from './support/provider-fixtures.ts'
 
@@ -108,14 +108,17 @@ export default async function setup(project: TestProject) {
 }
 
 /**
- * The Install that install/cluster.ts set up before this container started,
+ * The Install that install/cluster.ts or install/eks.ts set up before this
+ * container started,
  * and the identity provider it trusts, which runs here.
  */
 async function startInstallTarget(settings: InstallSettings) {
-  const web = `https://${INSTALL_HOSTS.web}`
-  const auth = `https://${INSTALL_HOSTS.auth}`
+  const { hosts } = settings
+  const web = `https://${hosts.web}`
+  const auth = `https://${hosts.auth}`
+  const mcp = `https://${hosts.mcp}`
   const idp = await startIdentityProvider(`${auth}/auth/oidc/callback`, web, {
-    host: INSTALL_HOSTS.idp,
+    host: hosts.idp,
     ...settings,
   })
   try {
@@ -124,8 +127,8 @@ async function startInstallTarget(settings: InstallSettings) {
       target: {
         name: 'helm-install' as const,
         baseURL: web,
-        mcpURL: `https://${INSTALL_HOSTS.mcp}`,
-        publicOrigins: [web, auth, `https://${INSTALL_HOSTS.mcp}`],
+        mcpURL: mcp,
+        publicOrigins: [web, auth, mcp],
         authentication: { issuerURL: auth, oidcURL: idp.origin, owner: idp.owner },
       },
       close: idp.close,

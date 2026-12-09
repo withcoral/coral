@@ -442,6 +442,8 @@
         "replicas",
         "resources",
         "probes",
+        "stopDelaySeconds",
+        "terminationGracePeriodSeconds",
         "podAnnotations",
         "serviceAccount",
         "extraEnv",
@@ -481,6 +483,14 @@
               "$ref": "#/definitions/probe"
             }
           }
+        },
+        "stopDelaySeconds": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "terminationGracePeriodSeconds": {
+          "type": "integer",
+          "minimum": 0
         },
         "agentsWithAvailablePlugins": {
           "type": "array",

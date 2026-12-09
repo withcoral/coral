@@ -427,6 +427,22 @@ pub async fn searchable_tools_in_transaction(
     repository::searchable_tools(transaction, generation_id).await
 }
 
+/// Loads what the search index reads of the requested structurally available
+/// Tools of one Generation: presentation, binding and input schema, without
+/// separately materialized schemas, declarations or diagnostics. Absent or
+/// unavailable keys are omitted.
+///
+/// # Errors
+///
+/// Returns a persistence or corrupt-package failure.
+pub async fn searchable_tools_by_keys_in_transaction(
+    transaction: &mut Transaction<'_>,
+    generation_id: &ProviderGenerationId,
+    keys: &[ToolKey],
+) -> Result<Vec<SearchableTool>, Error> {
+    repository::searchable_tools_by_keys(transaction, generation_id, keys).await
+}
+
 /// Whether the exact private Generation still holds the Tool, by one
 /// existence read of its row: a Generation's package is immutable, so a row
 /// that exists is the one admission retained.

@@ -515,10 +515,11 @@ export const TaskDrawerChecks: Story = {
     await shows('Audit support history')
     await expect(body.getByRole('dialog', { name: 'Task activity' })).toBe(drawer)
 
-    const records = within(drawer).getByRole('table', { name: 'Activity records' })
+    // Find the row in the drawer: the table can mount anew while the new task loads.
     const row = () =>
-      records.querySelector<HTMLElement>('[data-record-key$="/support-audit-1-listIssues"]')!
+      drawer.querySelector<HTMLElement>('[data-record-key$="/support-audit-1-listIssues"]')!
     await waitFor(() => expect(row()).not.toBeNull())
+    const records = within(drawer).getByRole('table', { name: 'Activity records' })
     await userEvent.click(within(row()).getByRole('link'))
     const details = await within(drawer).findByRole('region', { name: 'Activity details' })
     const program = await within(details).findByRole('region', { name: 'Accepted source' })
@@ -574,10 +575,19 @@ export const TaskDrawerChecks: Story = {
     await expect(drawer).toHaveTextContent('Summarize the open support queue')
     await waitFor(() => expect(body.queryByRole('dialog')).toBeNull())
     await expect(link('Summarize the open support queue')).toHaveFocus()
-
-    // A full-screen drawer that the window narrows around has no full screen left to
-    // leave, so the first press closes the details.
-    await userEvent.click(link('Audit support history'))
+  },
+}
+/**
+ * A full-screen drawer that the window narrows around has no full screen left to leave,
+ * so the first Escape closes the details.
+ */
+export const NarrowedFullScreenChecks: Story = {
+  play: async ({ canvasElement, userEvent }) => {
+    if (!(await inTestBrowser())) return
+    await resizeViewport(1440, 900)
+    const body = within(canvasElement.ownerDocument.body)
+    const tasks = within(await body.findByRole('table', { name: 'Tasks and runs' }))
+    await userEvent.click(tasks.getByRole('link', { name: 'Audit support history' }))
     const reopened = await settledDrawer(canvasElement.ownerDocument)
     const first = () =>
       reopened.querySelector<HTMLElement>('[data-record-key$="/support-audit-1-listIssues"]')!
@@ -747,10 +757,9 @@ export const OneLineTableChecks: Story = {
     await userEvent.click(group.getByRole('button', { name: 'Expand record' }))
     await waitFor(() => expect(child()).toBeInTheDocument())
     await userEvent.click(run)
-    // The drawer animates in, so check it until it shows, not once.
-    await waitFor(() =>
-      expect(within(canvasElement.ownerDocument.body).getByRole('dialog')).toBeVisible(),
-    )
+    // The task drawer was open before the click, so wait for the pick itself to land:
+    // until then Space reaches a table whose cursor is not on the run.
+    await waitFor(() => expect(row).toHaveAttribute('aria-selected', 'true'))
     await expect(table).toHaveFocus()
     await press('[Space]')
     await waitFor(() => expect(child()).not.toBeInTheDocument())
@@ -809,8 +818,14 @@ export const InteractiveChecks: Story = {
     await expect(
       await within(canvasElement.ownerDocument.body).findByText('Collected issues 20'),
     ).toBeVisible()
-    await userEvent.click(
-      within(timeline).getAllByRole('link', { name: 'coral.private.collectIssues' })[0]!,
+    const collect = within(timeline).getAllByRole('link', {
+      name: 'coral.private.collectIssues',
+    })[0]!
+    await userEvent.click(collect)
+    // Step from the call once its pick lands. A step before then starts from the log
+    // after it, and the details slide the other way.
+    await waitFor(() =>
+      expect(collect.closest('[role="row"]')).toHaveAttribute('aria-selected', 'true'),
     )
     const motion = recordAnimations((target) =>
       Boolean(target.closest('[aria-label="Selected record"]')),

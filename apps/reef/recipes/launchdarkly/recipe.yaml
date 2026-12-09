@@ -7,7 +7,7 @@ display_name: LaunchDarkly
 description: Feature flags and observability data from LaunchDarkly.
 source:
   mcp:
-    url: https://mcp.launchdarkly.com/mcp/launchdarkly
+    url: https://mcp.launchdarkly.com/mcp
 authentication:
   options:
     oauth:
