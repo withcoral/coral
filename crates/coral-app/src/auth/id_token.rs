@@ -398,9 +398,11 @@ fn validate_claims(
         display_name,
         profile_name: profile_text(claims, &provider.name_claim, MAX_DISPLAY_NAME_BYTES),
         email: profile_text(claims, &provider.email_claim, 320),
-        email_verified: claims
-            .get(&provider.email_verified_claim)
-            .and_then(Value::as_bool),
+        email_verified: match claims.get(&provider.email_verified_claim) {
+            None | Some(Value::Null) => None,
+            Some(Value::Bool(verified)) => Some(*verified),
+            Some(_) => Some(false),
+        },
         hosted_domain: profile_text(claims, "hd", 255),
         profile_observed_at: UnixNanos::new(
             i64::try_from(
@@ -1124,17 +1126,23 @@ pub(in crate::auth) mod tests {
     fn profile_claims_are_separate_and_email_verification_is_not_login_admission() {
         let provider = provider("display_name_claim = 'email'");
         let now = NOW.whole_seconds();
-        for verified in [Value::Null, json!(false), json!(true)] {
+        for (verified, expected) in [
+            (Value::Null, None),
+            (json!(false), Some(false)),
+            (json!(true), Some(true)),
+            (json!("false"), Some(false)),
+            (json!(0), Some(false)),
+        ] {
             let mut claims = claims();
             set_claim(&mut claims, "name", json!("Ada"));
             set_claim(&mut claims, "email", json!("Ada@Example.test"));
-            set_claim(&mut claims, "email_verified", verified.clone());
+            set_claim(&mut claims, "email_verified", verified);
             set_claim(&mut claims, "hd", json!("example.test"));
             let identity = validate_claims(&provider, "expected-nonce", &claims, now)
                 .expect("verification does not gate eligible login");
             assert_eq!(identity.profile_name.as_deref(), Some("Ada"));
             assert_eq!(identity.email.as_deref(), Some("Ada@Example.test"));
-            assert_eq!(identity.email_verified, verified.as_bool());
+            assert_eq!(identity.email_verified, expected);
             assert_eq!(identity.hosted_domain.as_deref(), Some("example.test"));
         }
     }

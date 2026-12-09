@@ -367,6 +367,40 @@ impl ResolvedAuthSettings {
         }
     }
 
+    /// Builds [`coral_auth::UserDirectory`] with the admission rule, provider
+    /// email trust, and first Owner configured for `(mode_name, mode)`.
+    pub(super) fn user_directory(
+        &self,
+        database: Arc<coral_db::Database>,
+        mode_name: ModeName,
+        mode: &dyn SignInMode,
+    ) -> coral_auth::UserDirectory {
+        let admission = match mode.admission() {
+            Admission::Open => coral_auth::LoginAdmission::Open,
+            Admission::Invited => coral_auth::LoginAdmission::Invited,
+        };
+        let trust_emails = match &self.sign_in {
+            SignIn::Oidc(provider) if mode_name == oidc_mode::NAME => provider.trust_emails,
+            SignIn::Oidc(_) | SignIn::BuiltIn(_) | SignIn::Mode(_, _) => false,
+        };
+        let directory = coral_auth::UserDirectory::new(database)
+            .with_login_admission(admission)
+            .with_trusted_provider_emails(trust_emails);
+        let Some(person) = mode.first_owner() else {
+            return directory;
+        };
+        let (kind, value) = match person {
+            coral_sign_in::PersonIdentifier::Subject { subject, .. } => {
+                (coral_auth::UserIdentifierKind::Subject, subject)
+            }
+            coral_sign_in::PersonIdentifier::NameId(value) => {
+                (coral_auth::UserIdentifierKind::NameId, value)
+            }
+            coral_sign_in::PersonIdentifier::UserId(_) => return directory,
+        };
+        directory.with_bootstrap_owner(coral_auth::UserIdentifier::new(kind, value))
+    }
+
     /// How an Organization Owner invites people in this deployment.
     pub(crate) fn invite_mode(&self) -> coral_workspace::InviteMode {
         if self.admission() == Admission::Invited || self.directory.is_some() {
@@ -1067,7 +1101,36 @@ mod tests {
         assert_eq!(provider.scopes, ["openid", "email", "profile"]);
         assert_eq!(provider.display_name_claim, "email");
         assert_eq!(provider.admission, coral_sign_in::Admission::Open);
+        assert!(!provider.trust_emails);
         assert_eq!(settings.invite_mode(), coral_workspace::InviteMode::None);
+        let trusted_emails = resolved(&raw.replace(
+            "display_name_claim = ' email '",
+            "display_name_claim = ' email '\ntrust_emails = true",
+        ));
+        assert!(trusted_emails.provider().trust_emails);
+        let invalid_trust_emails = reject(&raw.replace(
+            "display_name_claim = ' email '",
+            "display_name_claim = ' email '\ntrust_emails = 'secret-trust-value'",
+        ));
+        assert!(
+            invalid_trust_emails.contains("auth.provider.trust_emails: unsupported value"),
+            "{invalid_trust_emails}"
+        );
+        assert!(!invalid_trust_emails.contains("secret-trust-value"));
+        let non_oidc_trust_emails = auth_settings_with(
+            &format!(
+                "{SESSION}{AUTHORIZATION_SERVER}\
+                 [auth.provider]\nmode = 'test'\n\
+                 sign_in_url = 'https://idp.example.test/start'\ntrust_emails = true\n"
+            ),
+            &test_modes(),
+        )
+        .err()
+        .expect("non-OIDC mode must reject OIDC-only trust_emails");
+        assert!(
+            non_oidc_trust_emails.contains("trust_emails: not a setting of sign-in mode `test`"),
+            "{non_oidc_trust_emails}"
+        );
         let invited = resolved(&raw.replace(
             "display_name_claim = ' email '",
             "display_name_claim = ' email '\nadmission = 'invited'",
