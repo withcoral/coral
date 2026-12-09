@@ -94,6 +94,9 @@ const fixturePorts = Array.from(
 )
 // The Reel container's name on its network, which the tunnel's client dials.
 const REEL_ALIAS = 'reel'
+// The AWS Load Balancer Controller's label that adds its readiness gate to
+// each new pod of a namespace.
+const READINESS_GATE = 'elbv2.k8s.aws/pod-readiness-gate-inject'
 
 /** Coral's two images, as images.txt pins them by tag and digest. */
 export function pinnedImages(imagesTxt: string) {
@@ -299,7 +302,17 @@ export async function startEksInstall(options: EksInstallOptions): Promise<Insta
     await waitForNodes(kubectl, account.nodeGroup, nodes, signal)
 
     console.log(`Reel install: making the namespace ${namespace}`)
-    await kubectl(['create', 'namespace', namespace], signal)
+    // The release role can create a namespace but not label one, so the
+    // label goes in with it. It turns on the controller's readiness gate, so
+    // a rollout waits for the ALB to send to each new pod.
+    await exec('kubectl', ['create', '-f', '-'], {
+      input: JSON.stringify({
+        apiVersion: 'v1',
+        kind: 'Namespace',
+        metadata: { name: namespace, labels: { [READINESS_GATE]: 'enabled' } },
+      }),
+      signal,
+    })
     followed = followLogs(
       env,
       join(options.evidence, 'followed'),

@@ -516,6 +516,18 @@ it with Runs still held.
 {{- end -}}
 
 {{/*
+Fails when a stopping coral-web pod's grace period ends with its stop delay:
+Kubernetes would kill it before it finished the requests it holds.
+*/}}
+{{- define "coral.checkWebStopTime" -}}
+{{- $delay := int .Values.web.stopDelaySeconds -}}
+{{- $grace := int .Values.web.terminationGracePeriodSeconds -}}
+{{- if le $grace $delay -}}
+{{- fail (printf "web.terminationGracePeriodSeconds (%d) must be more than web.stopDelaySeconds (%d), so that a stopping pod can finish its requests" $grace $delay) -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
 The OpenTelemetry variables of one component, or none while no endpoint is
 set. Call with (list $ "service-name" "coral|web|run-executor"). coral reads
 its endpoint, name and ratio from config.toml. Run Executors get no headers:

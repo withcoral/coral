@@ -233,6 +233,13 @@ web:
       periodSeconds: 10
       timeoutSeconds: 5
       failureThreshold: 6
+  # A stopping coral-web pod leaves the Service's endpoints at once but keeps
+  # serving for this long. A load balancer that sends to pod IPs, such as an
+  # ALB, takes some seconds to stop sending to it.
+  stopDelaySeconds: 15
+  # Time a stopping coral-web pod has: the delay above, then its open
+  # requests. The chart refuses one no longer than the delay.
+  terminationGracePeriodSeconds: 30
 
   # An Envoy sidecar that spreads each of coral-web's gRPC requests across
   # every coral pod, found through a headless Service. Without it, coral-web

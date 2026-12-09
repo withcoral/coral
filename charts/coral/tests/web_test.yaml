@@ -19,6 +19,35 @@ tests:
               maxUnavailable: 0
               maxSurge: 1
 
+  # A load balancer that sends to pod IPs keeps sending to a stopping pod for
+  # some seconds; a pod that stopped listening at once answered it 502.
+  - it: keeps serving while it leaves the load balancer
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].lifecycle.preStop.sleep.seconds
+          value: 15
+      - equal:
+          path: spec.template.spec.terminationGracePeriodSeconds
+          value: 30
+  - it: refuses a grace period no longer than the stop delay
+    set:
+      web.stopDelaySeconds: 30
+    asserts:
+      - failedTemplate:
+          errorPattern: "web.terminationGracePeriodSeconds \\(30\\) must be more than web.stopDelaySeconds \\(30\\)"
+  - it: stops at once with no stop delay
+    set:
+      web.stopDelaySeconds: 0
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - notExists:
+          path: spec.template.spec.containers[0].lifecycle
+
   - it: probes readiness and liveness on their own paths
     documentSelector:
       path: kind
