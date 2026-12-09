@@ -328,8 +328,8 @@ test('Activity automatically streams new rows and reads a long Task in full with
         ).isError,
       ).not.toBe(true)
       expect(addedRun).not.toBe('')
-      // Later evidence reads only the Task's tail again. The strip counts the new Run as one
-      // more top-level record.
+      // The strip also counts the pending submission, so its count alone does not establish
+      // that the accepted Run has arrived. Wait for the Run's own row before browsing it.
       await expect.poll(counted, { timeout: 10_000 }).toBe(loadedRecords + 1)
       // At the end of the waterfall, the new Run has its row, and the call that saved the
       // tool a row under it.
