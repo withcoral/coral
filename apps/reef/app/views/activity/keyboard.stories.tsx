@@ -248,8 +248,9 @@ export const FocusOrder: Story = {
     await press('{Tab}')
     await expect(canvas.getByRole('button', { name: 'Live' })).toHaveFocus()
     // Each stop on the way, in order: the list's record, the Task's live toggle, the drawer's
-    // controls, the time breakdown's controls, the controls of the axis, the overview, the buttons
-    // that expand or collapse every record, Find, then the table.
+    // controls, the time breakdown's controls, the controls of the axis, the dots above the
+    // overview (one stop for them all), the overview, the buttons that expand or collapse
+    // every record, Find, then the table.
     const stops = [
       canvas.getByRole('table', { name: 'Tasks and runs' }).querySelector('a[href]'),
       canvas.getByRole('button', { name: 'Follow this task' }),
@@ -264,6 +265,9 @@ export const FocusOrder: Story = {
       canvas.getByRole('button', { name: 'Zoom in' }),
       canvas.getByRole('button', { name: 'Fit the whole timeline' }),
       canvas.getByRole('button', { name: 'Zoom to the selected record' }),
+      within(canvas.getByRole('group', { name: 'Records on the overview' })).getAllByRole(
+        'button',
+      )[0]!,
       canvas.getByRole('slider', { name: 'Visible time range' }),
       canvas.getByRole('button', { name: 'Expand all records' }),
       canvas.getByRole('button', { name: 'Collapse all records' }),

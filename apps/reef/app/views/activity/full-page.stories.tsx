@@ -14,6 +14,7 @@ import {
   click,
   drag,
   inTestBrowser,
+  movePointer,
   press,
   recordAnimations,
   resizeViewport,
@@ -792,12 +793,17 @@ export const InteractiveChecks: Story = {
       ),
     )
     await expect(await canvas.findByRole('table', { name: 'Activity records' })).toBeVisible()
-    await expect(await canvas.findByText('Inspect support batch 1')).toBeVisible()
+    // The Task you leave also has an "Inspect support batch 1", so wait for this Task's Run.
+    const run = await waitFor(() => {
+      const link = canvasElement.ownerDocument.body.querySelector<HTMLElement>(
+        '[data-record-link][href*="invoices-1"]',
+      )
+      expect(link).toBeVisible()
+      return link!
+    })
     await waitFor(() => expect(fake.calls.some((query) => query.get('load') === 'page')).toBe(true))
-    await userEvent.click(canvas.getByText('Inspect support batch 1'))
-    const runRow = canvasElement.ownerDocument.body
-      .querySelector('[data-record-link][href*="invoices-1"]')!
-      .closest('[role="row"]')!
+    await userEvent.click(run)
+    const runRow = run.closest('[role="row"]')!
     await waitFor(() => expect(runRow).toHaveAttribute('aria-selected', 'true'))
     const timeline = canvas.getByRole('table', { name: 'Activity records' })
     const childRow = await waitFor(() => {
@@ -810,7 +816,10 @@ export const InteractiveChecks: Story = {
         const mark = childRow.querySelector<HTMLElement>(`[data-timeline-mark="${shape}"]`)!
         expect(mark).not.toBeNull()
         const box = mark.getBoundingClientRect()
-        expect(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)).toBe(mark)
+        // The two marks sit a few pixels apart once the whole Task has loaded, and the later
+        // one lies on top. The diamond comes first, so only its leading edge is sure to be bare.
+        const x = shape === 'diamond' ? box.x + 3 : box.x + box.width / 2
+        expect(document.elementFromPoint(x, box.y + box.height / 2)).toBe(mark)
       })
     }
     const log = within(childRow).getByRole('link', { name: 'log #2' })
@@ -1036,5 +1045,317 @@ export const FindWithDetailsChecks: Story = {
       'true',
     )
     await expect(details()).toBeVisible()
+  },
+}
+
+// Intent: the requested semicircle reference above the overview strip, with the
+// requested blurred background over the controls that reaches 8 px past the icons.
+const seekerOf = async (canvasElement: HTMLElement) => {
+  await settledDrawer(canvasElement.ownerDocument)
+  const group = await within(canvasElement.ownerDocument.body).findByRole('group', {
+    name: 'Records on the overview',
+  })
+  const dot = (id: string) =>
+    group.querySelector<HTMLElement>(`[data-seeker-item$="/${id}"]`) as HTMLElement
+  const arc = group.querySelector<HTMLElement>('[data-seeker-arc]')!
+  /** Where the dots of one audit batch, its Run and its calls, are. */
+  const batch = (index: number) =>
+    [...group.querySelectorAll('[data-seeker-item]')]
+      .filter((icon) =>
+        new RegExp(`/support-audit-${index}(-[a-z]+)?$`, 'i').test(
+          icon.getAttribute('data-seeker-item')!,
+        ),
+      )
+      .map((icon) => middle(icon).x)
+  const lifted = () => [...group.querySelectorAll<HTMLElement>('[data-seeker-lifted]')]
+  return {
+    group,
+    dot,
+    dots: () => within(group).queryAllByRole('button'),
+    lifted,
+    liftedIds: () => lifted().map((icon) => icon.dataset.seekerItem!.split('/').at(-1)),
+    /** The counts beside the arc, left then right, as they show. */
+    more: () =>
+      [...group.querySelectorAll<HTMLElement>('[data-seeker-more]')].map((badge) =>
+        badge.hidden ? '' : badge.textContent,
+      ),
+    arc,
+    /** A place no dot is near: halfway between the third audit batch and the fourth. */
+    emptyTime: () => (Math.max(...batch(3)) + Math.min(...batch(4))) / 2,
+    center: () => middle(arc).x,
+    apex: () => lifted().find((icon) => Math.abs(middle(icon).x - middle(arc).x) < 1),
+  }
+}
+const middle = (element: Element) => {
+  const box = element.getBoundingClientRect()
+  return { x: box.left + box.width / 2, y: box.top + box.height / 2 }
+}
+const auditEntry = `/workspaces/finance/activity?tree=1&record=${encodeURIComponent(audit.name)}&expand=${encodeURIComponent(audit.name)}`
+/** The tenth audit Run's records: dots within 10 px of each other, 30 px or more from the next Run's. */
+const tenth = [
+  'support-audit-10-getIssue',
+  'support-audit-10-listComments',
+  'support-audit-10-getUser',
+  'support-audit-10-listIssueLabels',
+  'support-audit-10-listProjects',
+]
+
+export const OverviewSeekerPointerChecks: Story = {
+  args: { initialEntry: auditEntry },
+  play: async ({ canvasElement, userEvent }) => {
+    if (!(await inTestBrowser())) return
+    await resizeViewport(1440, 900)
+    const canvas = within(canvasElement.ownerDocument.body)
+    const table = await canvas.findByRole('table', { name: 'Activity records' })
+    const seeker = await seekerOf(canvasElement)
+    await waitFor(() => expect(seeker.dot('support-audit-24-getTeam')).not.toBeNull())
+    expect(within(seeker.group).queryByRole('button', { name: 'Audit support history' })).toBeNull()
+
+    // A dot sits where its record starts on the axis, as its bar in the table does.
+    const run = seeker.dot('runs/support-audit-2')
+    const row = table.querySelector('[data-record-key$="/runs/support-audit-2"]')!
+    const track = row.querySelector('[data-timeline-track]')!.getBoundingClientRect()
+    const bar = row.querySelector('[data-timeline-bar]')!.getBoundingClientRect()
+    const axis = seeker.group.getBoundingClientRect()
+    expect((middle(run).x - axis.left) / axis.width).toBeCloseTo(
+      (bar.left - track.left) / track.width,
+      2,
+    )
+
+    // A clear lane under the dots, over the strip and under the controls.
+    const dots = middle(seeker.dot('support-audit-10-getUser'))
+    const strip = canvas.getByRole('slider', { name: 'Visible time range' }).parentElement!
+    const controls = canvas.getByRole('group', { name: 'Timeline controls' })
+    expect(strip.getBoundingClientRect().top - dots.y).toBeCloseTo(15, 0)
+    expect(controls.getBoundingClientRect().bottom).toBeLessThanOrEqual(axis.top)
+    expect(seeker.arc).not.toBeVisible()
+
+    // The arc lifts the 5 records nearest the pointer and counts the other 3 beside it.
+    await movePointer(dots)
+    await waitFor(() => expect(seeker.liftedIds()).toEqual(tenth))
+    expect(seeker.more()).toEqual(['+2', '+1'])
+    expect(
+      within(seeker.group)
+        .getAllByRole('img', { name: /more record/ })
+        .map((badge) => badge.getAttribute('aria-label')),
+    ).toEqual(['2 more records on the left', '1 more record on the right'])
+    expect(within(seeker.group).queryByRole('tooltip')).toBeNull()
+    await waitFor(() => expect(seeker.arc).toBeVisible())
+    // They fill the arc, 44 px around its centre, in timeline order.
+    const apex = await waitFor(() => {
+      const top = seeker.apex()!
+      expect(middle(top).y).toBeCloseTo(dots.y - 44, 0)
+      expect(seeker.lifted()[0]!.getBoundingClientRect().left).toBeLessThan(seeker.center() - 50)
+      expect(middle(seeker.lifted()[4]!).x - seeker.center()).toBeCloseTo(42, 0)
+      return top
+    })
+    // The background ends 8 px past the icon at the top of the arc.
+    await waitFor(() =>
+      expect(apex.getBoundingClientRect().top - seeker.arc.getBoundingClientRect().top).toBeCloseTo(
+        8,
+        0,
+      ),
+    )
+
+    // Out in the scrub strip the arc does not jump to the pointer: it creeps toward it.
+    await movePointer({ x: seeker.center() + 30, y: dots.y })
+    expect(seeker.liftedIds()).toContain('support-audit-10-getUser')
+    await waitFor(() => expect(seeker.more()).not.toEqual(['+2', '+1']), { timeout: 4000 })
+    expect(seeker.liftedIds().every((id) => id!.startsWith('support-audit-10'))).toBe(true)
+
+    // Just past the scrub edge, it jumps on to the next records inside that end.
+    await movePointer({ x: dots.x, y: dots.y + 60 })
+    await movePointer(dots)
+    await waitFor(() => expect(seeker.liftedIds()).toEqual(tenth))
+    await movePointer({ x: seeker.center() + 60, y: dots.y })
+    await waitFor(() =>
+      expect(seeker.liftedIds().every((id) => id!.startsWith('support-audit-11-'))).toBe(true),
+    )
+    await expect(seeker.lifted()).toHaveLength(5)
+
+    // Over the strip itself the arc follows the pointer directly, over empty time too.
+    const stripY = strip.getBoundingClientRect().top + 8
+    await movePointer({ x: middle(seeker.dot('support-audit-20-getIssue')).x, y: stripY })
+    await waitFor(() =>
+      expect(seeker.liftedIds().every((id) => id!.startsWith('support-audit-20'))).toBe(true),
+    )
+    await movePointer({ x: seeker.emptyTime(), y: stripY })
+    await waitFor(() => expect(seeker.lifted()).toHaveLength(0))
+    expect(seeker.arc).toBeVisible()
+    expect(seeker.more()).toEqual(['', ''])
+
+    // A hovered icon shows its card, and the others make a little room for it.
+    await movePointer({ x: dots.x, y: dots.y + 60 })
+    await movePointer(dots)
+    await waitFor(() => expect(seeker.liftedIds()).toEqual(tenth))
+    const top = await waitFor(() => {
+      expect(middle(seeker.apex()!).y).toBeCloseTo(dots.y - 44, 0)
+      return seeker.apex()!
+    })
+    const beside = seeker.lifted()[seeker.lifted().indexOf(top) + 1]!
+    const was = await waitFor(() => {
+      const x = middle(beside).x
+      expect(x - seeker.center()).toBeGreaterThan(30)
+      return x
+    })
+    await movePointer(middle(top))
+    const card = await within(seeker.group).findByRole('tooltip')
+    // It names the record, and the Run it is in.
+    const [call, parent] = top.getAttribute('aria-label')!.split(' · ')
+    expect(card).toHaveTextContent(call!.split('.').at(-1)!)
+    expect(card).toHaveTextContent(`in${parent}`)
+    // The card shows whole. The drawer has no room for it above the arc here, so it opens
+    // under the strip, clear of the icons.
+    expect(card.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+      strip.getBoundingClientRect().bottom,
+    )
+    expect(card.getBoundingClientRect().bottom).toBeLessThanOrEqual(window.innerHeight)
+    await waitFor(() => expect(middle(beside).x).toBeGreaterThan(was + 1))
+
+    // Between two icons the pointer is over the controls, and the arc holds its records.
+    const between = { x: seeker.center(), y: dots.y - 24 }
+    expect(between.y).toBeLessThan(controls.getBoundingClientRect().bottom)
+    expect(document.elementFromPoint(between.x, between.y)).toBe(seeker.arc)
+    await movePointer(between)
+    await waitFor(() => expect(within(seeker.group).queryByRole('tooltip')).toBeNull())
+    expect(seeker.liftedIds()).toEqual(tenth)
+
+    // Leaving the seeker closes it.
+    await movePointer({ x: dots.x, y: table.getBoundingClientRect().bottom - 20 })
+    await waitFor(() => expect(seeker.lifted()).toHaveLength(0))
+    await waitFor(() => expect(seeker.arc).not.toBeVisible())
+
+    // A collapsed Run keeps its own dot and gives up its calls' dots.
+    const before = seeker.dots().length
+    const first = table.querySelector<HTMLElement>('[data-record-key$="/runs/support-audit-1"]')!
+    await userEvent.click(within(first).getByRole('button', { name: 'Collapse record' }))
+    await waitFor(() => expect(seeker.dots()).toHaveLength(before - 9))
+    expect(seeker.dot('runs/support-audit-1')).not.toBeNull()
+
+    // A click on an icon centres the view on its record, shows its row and opens it.
+    for (let step = 0; step < 3; step++)
+      await userEvent.click(canvas.getByRole('button', { name: 'Zoom in' }))
+    const places = new Map(
+      seeker.dots().map((dot) => [dot.getAttribute('data-seeker-item')!, middle(dot).x]),
+    )
+    const far = seeker.dot('support-audit-20-getIssue')
+    expect(table.querySelector('[data-record-key$="/support-audit-20-getIssue"]')).toBeNull()
+    await movePointer({ x: middle(far).x, y: dots.y })
+    const icon = await waitFor(() => {
+      const raised = seeker.apex()!
+      expect(middle(raised).y).toBeCloseTo(dots.y - 44, 0)
+      return raised
+    })
+    const picked = icon.getAttribute('data-seeker-item')!
+    await click(icon)
+    await waitFor(() => expect(icon).toHaveAttribute('aria-current', 'true'))
+    expect(seeker.lifted()).toHaveLength(0)
+    await waitFor(() =>
+      expect(table.querySelector(`[data-record-key="${picked}"]`)).toHaveAttribute(
+        'aria-selected',
+        'true',
+      ),
+    )
+    const view = canvas.getByRole('slider', { name: 'Visible time range' })
+    // Opening the record narrows the strip, so compare places as parts of its width.
+    const place = (places.get(picked)! - axis.left) / axis.width
+    await waitFor(() => {
+      const narrowed = view.parentElement!.getBoundingClientRect()
+      expect((middle(view).x - narrowed.left) / narrowed.width).toBeCloseTo(place, 2)
+    })
+    await expect(await within(canvasElement.ownerDocument.body).findByRole('dialog')).toBeVisible()
+  },
+}
+
+/**
+ * Runs `check` after so much time passes at once that the next tick of the clock moves the
+ * dot of work in progress 40 px left of `rest`, past the 16 px that a window left in place
+ * would reach. A Storybook spy reads the time itself, so the clock is replaced by hand.
+ */
+async function afterTimePasses(rest: number, check: () => Promise<unknown>) {
+  const now = Date.now
+  const jump = ((now() - Date.parse(ongoing.startedAt)) * 40) / (rest - 40)
+  Date.now = () => now() + jump
+  try {
+    await check()
+  } finally {
+    Date.now = now
+  }
+}
+
+/** Work in progress lays the dots out again as time passes. The open arc stays with them. */
+export const OverviewSeekerLiveChecks: Story = {
+  args: {
+    initialEntry: `/workspaces/finance/activity?tree=1&record=${encodeURIComponent(ongoing.name)}&expand=${encodeURIComponent(ongoing.name)}`,
+  },
+  play: async ({ canvasElement }) => {
+    if (!(await inTestBrowser())) return
+    await resizeViewport(1440, 900)
+    const seeker = await seekerOf(canvasElement)
+    await waitFor(() => expect(seeker.dot('runs/research-4')).not.toBeNull())
+    const run = seeker.dot('runs/research-4')
+    // Where the dot rests on the strip, which lifting it does not move.
+    const rest = run.offsetLeft
+    await movePointer(middle(run))
+    await waitFor(() => expect(run).toHaveAttribute('data-seeker-lifted'))
+    await afterTimePasses(rest, () =>
+      waitFor(
+        () => {
+          expect(rest - run.offsetLeft).toBeGreaterThan(30)
+          expect(run).toHaveAttribute('data-seeker-lifted')
+        },
+        { timeout: 3000 },
+      ),
+    )
+  },
+}
+
+// Intent: the requested Escape key dismisses the record card, while work in progress too.
+export const OverviewSeekerDismissChecks: Story = {
+  args: OverviewSeekerLiveChecks.args,
+  play: async ({ canvasElement }) => {
+    if (!(await inTestBrowser())) return
+    await resizeViewport(1440, 900)
+    const seeker = await seekerOf(canvasElement)
+    await waitFor(() => expect(seeker.dot('runs/research-4')).not.toBeNull())
+    const run = seeker.dot('runs/research-4')
+    const rest = run.offsetLeft
+    run.focus({ focusVisible: true } as FocusOptions)
+    await within(seeker.group).findByRole('tooltip')
+    await press('{Escape}')
+    await waitFor(() => expect(within(seeker.group).queryByRole('tooltip')).toBeNull())
+    await afterTimePasses(rest, async () => {
+      await waitFor(() => expect(rest - run.offsetLeft).toBeGreaterThan(30), { timeout: 3000 })
+      // The key put away the card alone: the drawer around it is still open.
+      await settledDrawer(canvasElement.ownerDocument)
+      await expect(run).toBeVisible()
+      expect(within(seeker.group).queryByRole('tooltip')).toBeNull()
+    })
+  },
+}
+
+// Intent: the requested reference marks the selected record on the line. A selected Event has
+// no dot of its own, so the dot of the record whose row holds its selection is marked.
+const auditEvent = children[children[audit.name]![0]!.name]!.find((row) => row.kind === 'output')!
+export const OverviewSeekerEventChecks: Story = {
+  args: {
+    initialEntry: `/workspaces/finance/activity?tree=1&record=${encodeURIComponent(auditEvent.name)}&expand=${encodeURIComponent(audit.name)}&expand=${encodeURIComponent(children[audit.name]![0]!.name)}`,
+  },
+  play: async ({ canvasElement }) => {
+    if (!(await inTestBrowser())) return
+    await resizeViewport(1440, 900)
+    const seeker = await seekerOf(canvasElement)
+    const table = await within(canvasElement.ownerDocument.body).findByRole('table', {
+      name: 'Activity records',
+    })
+    // The row the table gives the Event's selection to.
+    const holder = 'invocations/support-audit-1-collect-listIssues'
+    await waitFor(() =>
+      expect(table.querySelector(`[data-record-key$="${holder}"]`)).toHaveAttribute(
+        'aria-selected',
+        'true',
+      ),
+    )
+    await waitFor(() => expect(seeker.dot(holder)).toHaveAttribute('aria-current', 'true'))
   },
 }
