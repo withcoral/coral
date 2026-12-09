@@ -72,19 +72,7 @@ pub(super) async fn find_unlinked_subject(
                 .column(Users::UserId)
                 .from(Users::Table)
                 .and_where(Expr::col(Users::Subject).eq(subject))
-                .and_where(
-                    Expr::exists(
-                        Query::select()
-                            .expr(Expr::val(1))
-                            .from(UserIdentifiers::Table)
-                            .and_where(
-                                Expr::col((UserIdentifiers::Table, UserIdentifiers::UserId))
-                                    .equals((Users::Table, Users::UserId)),
-                            )
-                            .to_owned(),
-                    )
-                    .not(),
-                )
+                .and_where(no_stored_identifier((Users::Table, Users::UserId)))
                 .to_owned(),
         )
         .await?;
@@ -204,6 +192,17 @@ pub(crate) async fn fetch_user_id_set(
         .collect()
 }
 
+fn no_stored_identifier(user: impl sea_query::IntoColumnRef) -> Expr {
+    Expr::exists(
+        Query::select()
+            .expr(Expr::val(1_i64))
+            .from(UserIdentifiers::Table)
+            .and_where(Expr::col((UserIdentifiers::Table, UserIdentifiers::UserId)).equals(user))
+            .to_owned(),
+    )
+    .not()
+}
+
 /// Restricts `query` to rows whose `user` holds neither a User Identifier in
 /// `user_identifiers` nor a legacy Subject on `users.subject`.
 pub(crate) fn restrict_without_upstream_identity(
@@ -211,19 +210,7 @@ pub(crate) fn restrict_without_upstream_identity(
     user: ColumnRef,
 ) {
     query
-        .and_where(
-            Expr::exists(
-                Query::select()
-                    .expr(Expr::val(1_i64))
-                    .from(UserIdentifiers::Table)
-                    .and_where(
-                        Expr::col((UserIdentifiers::Table, UserIdentifiers::UserId))
-                            .equals(user.clone()),
-                    )
-                    .to_owned(),
-            )
-            .not(),
-        )
+        .and_where(no_stored_identifier(user.clone()))
         .and_where(
             Expr::exists(
                 Query::select()

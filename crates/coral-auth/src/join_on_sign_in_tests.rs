@@ -560,7 +560,8 @@ impl Harness {
                 ))
                 .await
                 .unwrap(),
-            LoginResolution::Completed(LoginProvisioning::Provisioned(fresh)) if &fresh != pending_cred
+            LoginResolution::Completed(LoginProvisioning::Provisioned(fresh))
+                if &fresh != pending_cred
         ));
     }
 }
