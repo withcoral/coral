@@ -218,14 +218,23 @@ fn walk_declarations(
             let output_path = DeclarationPath::result()
                 .property("data")
                 .ok_or_else(invalid_index)?;
-            for response in binding.responses() {
+            // Walk 2xx responses before non-2xx so shared `$ref` schemas are
+            // walked once with `is_success_output = true` and a large error
+            // response cannot exhaust the field bound before 2xx paths run.
+            for is_success_output in [true, false] {
                 let output_projection = EvidenceProjection {
                     direction: crate::schema::Direction::Output,
                     honor_property_access,
-                    is_success_output: response.status().is_success(),
+                    is_success_output,
                 };
-                for content in response.content() {
-                    walk.index_root(content.schema(), &output_path, output_projection)?;
+                for response in binding
+                    .responses()
+                    .iter()
+                    .filter(|response| response.status().is_success() == is_success_output)
+                {
+                    for content in response.content() {
+                        walk.index_root(content.schema(), &output_path, output_projection)?;
+                    }
                 }
             }
         }
@@ -891,6 +900,20 @@ mod tests {
         assert_eq!(prepared.warnings, [] as [CatalogDiagnostic; 0]);
     }
 
+    fn entry_tuples(prepared: &PreparedDeclarationFields) -> Vec<(&str, &str, bool)> {
+        prepared
+            .entries()
+            .iter()
+            .map(|entry| {
+                (
+                    entry.path().as_str(),
+                    entry.text(),
+                    entry.is_success_output(),
+                )
+            })
+            .collect()
+    }
+
     fn prepare_catalog_tool(
         catalog: &crate::PreparedProviderCatalog,
         tool_key: &str,
@@ -1167,19 +1190,8 @@ components:
         let prepared =
             prepare_tool_declaration_fields(&binding, &SchemaId::for_source("input"), true, &graph);
 
-        let actual: Vec<(&str, &str, bool)> = prepared
-            .entries()
-            .iter()
-            .map(|entry| {
-                (
-                    entry.path().as_str(),
-                    entry.text(),
-                    entry.is_success_output(),
-                )
-            })
-            .collect();
         assert_eq!(
-            actual,
+            entry_tuples(&prepared),
             vec![
                 ("input", "input\n\"object\"", false),
                 ("input.id", "input.id\n\"string\"", false),
@@ -1201,6 +1213,94 @@ components:
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn shared_ref_above_half_field_bound_and_oversized_error_do_not_break_2xx_walk() {
+        // 4,100 object-valued properties under a shared $ref exceed half of
+        // MAX_SEARCH_FIELDS; walking 400 and 2XX twice would exceed the queue
+        // bound in debug builds.
+        let wide_objects = (0..4_100)
+            .map(|index| {
+                (
+                    format!("p{index:04}"),
+                    serde_json::json!({
+                        "type": "object",
+                        "additionalProperties": false,
+                    }),
+                )
+            })
+            .collect::<serde_json::Map<_, _>>();
+        let graph = graph(&[
+            (
+                "input",
+                serde_json::json!({"type": "object", "additionalProperties": false}),
+            ),
+            (
+                "shared_wide",
+                serde_json::json!({
+                    "type": "object",
+                    "properties": wide_objects,
+                    "additionalProperties": false,
+                }),
+            ),
+            (
+                "huge_error",
+                serde_json::json!({
+                    "type": "object",
+                    "properties": {"err": wide_object(MAX_SEARCH_FIELDS + 100)},
+                    "additionalProperties": false,
+                }),
+            ),
+        ]);
+        let shared = SchemaId::for_source("shared_wide");
+        let binding = ExecutionBinding::Http(crate::HttpExecutionBinding::new(
+            crate::HttpMethod::Get,
+            Some("https://orders.example".to_string()),
+            "/orders".to_string(),
+            None,
+            crate::HttpRedirectPolicy::Follow,
+            Vec::new(),
+            None,
+            vec![
+                crate::HttpResponseBinding::new(
+                    crate::HttpResponseStatus::Code(400),
+                    Vec::new(),
+                    vec![
+                        crate::HttpContentBinding::new(
+                            "application/json".to_string(),
+                            shared.clone(),
+                            Vec::new(),
+                        ),
+                        crate::HttpContentBinding::new(
+                            "application/problem+json".to_string(),
+                            SchemaId::for_source("huge_error"),
+                            Vec::new(),
+                        ),
+                    ],
+                ),
+                crate::HttpResponseBinding::new(
+                    crate::HttpResponseStatus::Range(2),
+                    Vec::new(),
+                    vec![crate::HttpContentBinding::new(
+                        "application/json".to_string(),
+                        shared,
+                        Vec::new(),
+                    )],
+                ),
+            ],
+            Vec::new(),
+        ));
+
+        let prepared =
+            prepare_tool_declaration_fields(&binding, &SchemaId::for_source("input"), true, &graph);
+
+        let shared_prop = prepared
+            .entries()
+            .iter()
+            .find(|entry| entry.path().as_str() == "result.data.p4099")
+            .expect("all 2XX shared properties are indexed before error truncation");
+        assert!(shared_prop.is_success_output());
     }
 
     #[test]
@@ -1246,15 +1346,7 @@ components:
         };
         let with_output = prepare_catalog_tool(&catalog, "with_output");
         assert_eq!(
-            with_output
-                .entries()
-                .iter()
-                .map(|entry| (
-                    entry.path().as_str(),
-                    entry.text(),
-                    entry.is_success_output()
-                ))
-                .collect::<Vec<_>>(),
+            entry_tuples(&with_output),
             vec![
                 ("input", "input\n\"object\"", false),
                 ("input.query", "input.query\n\"string\"", false),
@@ -1273,15 +1365,7 @@ components:
 
         let without_output = prepare_catalog_tool(&catalog, "without_output");
         assert_eq!(
-            without_output
-                .entries()
-                .iter()
-                .map(|entry| (
-                    entry.path().as_str(),
-                    entry.text(),
-                    entry.is_success_output()
-                ))
-                .collect::<Vec<_>>(),
+            entry_tuples(&without_output),
             vec![
                 ("input", "input\n\"object\"", false),
                 ("input.topic", "input.topic\n\"string\"", false),
@@ -1316,11 +1400,13 @@ components:
             outputs.iter().all(|entry| entry.is_success_output()),
             "Built-in output fields must be tagged as success outputs"
         );
-        assert!(
-            outputs
-                .iter()
-                .any(|entry| entry.path().as_str() == "result.data.url"),
-            "Built-in output path result.data.url remains present"
+        let url_entry = outputs
+            .iter()
+            .find(|entry| entry.path().as_str() == "result.data.url")
+            .expect("Built-in output path result.data.url remains present");
+        assert_eq!(
+            url_entry.text(),
+            "result.data.url\nThe Coral UI page where a person finishes and publishes the provider.\n\"string\""
         );
     }
 }

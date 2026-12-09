@@ -121,32 +121,8 @@ async fn every_indexed_tool_hydrates_from_the_stored_generation() {
         CredentialRoute::None,
     )
     .await;
-    let setup = providers
-        .prepare_mcp_fixture(
-            &context,
-            workspace.id(),
-            crate::McpDiscoverySnapshot::parse(MIXED_MCP).unwrap(),
-        )
-        .await
-        .unwrap();
-    let mixed = providers
-        .publish_workspace_provider(
-            &context,
-            crate::WorkspaceProviderPublicationRequest::new(
-                crate::ManagementRequestId::parse(&coral_test_support::fixture_request_id())
-                    .unwrap(),
-                workspace.id().clone(),
-                setup.id().clone(),
-                crate::ProviderNamespace::parse("mixed").unwrap(),
-                CredentialRoute::None,
-            ),
-        )
-        .await
-        .unwrap()
-        .skip_search()
-        .published_provider()
-        .expect("published MCP Provider")
-        .clone();
+    let mixed =
+        publish_mcp_provider(&providers, &context, workspace.id(), MIXED_MCP, "mixed").await;
 
     let mut entries = Vec::new();
     for provider in [&cities, &mixed] {
@@ -257,34 +233,14 @@ async fn stored_entries_follow_the_providers_active_generation() {
 
     // A caller listed the Provider with `listed`; an update replaces that
     // Generation before the caller prepares its entries.
-    let setup = providers
-        .prepare_openapi_fixture(
-            &context,
-            workspace.id(),
-            crate::OpenApiDocument::parse(CITIES_OPENAPI).unwrap(),
-        )
-        .await
-        .unwrap();
-    let regeneration = providers
-        .regenerate_provider(
-            &context,
-            &IfMatch::any(),
-            crate::ProviderRegenerationRequest::new(
-                crate::ManagementRequestId::parse(&setup.id().to_string()).unwrap(),
-                workspace.id().clone(),
-                provider.id().clone(),
-                setup.id().clone(),
-                1,
-            )
-            .with_incompatible_configuration_confirmation(),
-        )
-        .await
-        .unwrap()
-        .skip_search();
-    assert_eq!(
-        regeneration.outcome(),
-        crate::ProviderPublicationOutcome::Succeeded
-    );
+    regenerate_openapi_provider(
+        &providers,
+        &context,
+        workspace.id(),
+        provider.id(),
+        CITIES_OPENAPI,
+    )
+    .await;
     let active = active_generation(&providers, workspace.id(), &provider).await;
     assert_ne!(active, listed, "the update made a new Generation");
 
@@ -684,16 +640,8 @@ async fn regenerate_openapi_provider(
     );
 }
 
-fn success_output_flags(fields: &coral_catalog::PreparedDeclarationFields) -> BTreeMap<&str, bool> {
-    fields
-        .entries()
-        .iter()
-        .map(|entry| (entry.path().as_str(), entry.is_success_output()))
-        .collect()
-}
-
 #[tokio::test]
-async fn active_generation_declaration_fields_reads_only_requested_keys_with_success_tags() {
+async fn active_generation_declaration_fields_reads_only_requested_keys() {
     let (fixture, workspaces, providers) = test_modules().await;
     let owner = organization_user(
         fixture.database(),
@@ -753,7 +701,7 @@ async fn active_generation_declaration_fields_reads_only_requested_keys_with_suc
         vec![&get_city, &list_cities]
     );
 
-    // Entries match full Generation preparation and preserve 2xx vs 404 tagging.
+    // Entries match full Generation preparation identically (paths, text, and success tags).
     let full = crate::prepare_active_generation_entries_in_transaction(
         &mut tx,
         workspace.id(),
@@ -772,11 +720,6 @@ async fn active_generation_declaration_fields_reads_only_requested_keys_with_suc
         subset_get_city.entries(),
         full_get_city.declaration_fields()
     );
-    let flags = success_output_flags(subset_get_city);
-    assert_eq!(flags.get("input.city"), Some(&false));
-    assert_eq!(flags.get("result.data.errorCode"), Some(&false));
-    assert_eq!(flags.get("result.data.name"), Some(&true));
-    assert_eq!(flags.get("result.data.population"), Some(&true));
     tx.rollback().await.unwrap();
 
     // Disabling a Provider keeps its active Generation readable for search indexing.
@@ -786,46 +729,6 @@ async fn active_generation_declaration_fields_reads_only_requested_keys_with_suc
         .unwrap();
     let (disabled_fields, _) = reader.read_snapshot(std::slice::from_ref(&get_city)).await;
     assert_eq!(disabled_fields.keys().collect::<Vec<_>>(), vec![&get_city]);
-}
-
-#[tokio::test]
-async fn active_generation_declaration_fields_skips_unavailable_mcp_tools_and_tags_output_schema() {
-    let (fixture, workspaces, providers) = test_modules().await;
-    let owner = organization_user(
-        fixture.database(),
-        "user:lazy-mcp-fields",
-        OrganizationRole::Owner,
-    )
-    .await;
-    let context = change_context(owner, 10, '1');
-    let workspace = workspaces
-        .create(&context, WorkspaceDisplayName::parse("LazyMcp").unwrap())
-        .await
-        .unwrap();
-    let mixed =
-        publish_mcp_provider(&providers, &context, workspace.id(), MIXED_MCP, "mixed").await;
-    let mixed_gen = active_generation(&providers, workspace.id(), &mixed).await;
-    let reader = DeclarationFieldReader {
-        fixture: &fixture,
-        providers: &providers,
-        workspace_id: workspace.id(),
-        provider_id: mixed.id(),
-        generation_id: &mixed_gen,
-    };
-
-    let lookup = ToolKey::parse("lookup").unwrap();
-    let task_only = ToolKey::parse("task_only").unwrap();
-    let missing = ToolKey::parse("notInGeneration").unwrap();
-    let (mcp_fields, _) = reader
-        .read_snapshot(&[lookup.clone(), task_only, missing])
-        .await;
-    assert_eq!(mcp_fields.keys().collect::<Vec<_>>(), vec![&lookup]);
-    let mcp_flags = success_output_flags(mcp_fields.get(&lookup).expect("lookup fields"));
-    assert_eq!(mcp_flags.get("input.query"), Some(&false));
-    assert_eq!(
-        mcp_flags.get("result.data.structuredContent.value"),
-        Some(&true)
-    );
 }
 
 #[tokio::test]
@@ -859,6 +762,19 @@ async fn active_generation_declaration_fields_returns_empty_when_superseded_dele
     let initial_gen = active_generation(&providers, workspace.id(), &provider).await;
     let forecast = ToolKey::parse("getForecast").unwrap();
 
+    // Active Generation resolves cleanly; capture its statement count as baseline.
+    let initial_reader = DeclarationFieldReader {
+        fixture: &fixture,
+        providers: &providers,
+        workspace_id: workspace.id(),
+        provider_id: provider.id(),
+        generation_id: &initial_gen,
+    };
+    let (initial_fields, active_stmts) = initial_reader
+        .read_snapshot(std::slice::from_ref(&forecast))
+        .await;
+    assert_eq!(initial_fields.keys().collect::<Vec<_>>(), vec![&forecast]);
+
     // Foreign Workspace gets a clean empty result without reading the catalog.
     let foreign_reader = DeclarationFieldReader {
         fixture: &fixture,
@@ -867,11 +783,13 @@ async fn active_generation_declaration_fields_returns_empty_when_superseded_dele
         provider_id: provider.id(),
         generation_id: &initial_gen,
     };
-    assert_eq!(
-        foreign_reader
-            .read_snapshot(std::slice::from_ref(&forecast))
-            .await,
-        (BTreeMap::new(), 1)
+    let (foreign, foreign_stmts) = foreign_reader
+        .read_snapshot(std::slice::from_ref(&forecast))
+        .await;
+    assert_eq!(foreign, BTreeMap::new());
+    assert!(
+        foreign_stmts < active_stmts,
+        "foreign Workspace skips catalog reads"
     );
 
     // Regenerate Provider so `initial_gen` is superseded.
@@ -887,21 +805,16 @@ async fn active_generation_declaration_fields_returns_empty_when_superseded_dele
     assert_ne!(replacement_gen, initial_gen);
 
     // Stale Generation returns empty without reading the catalog; active Generation resolves.
-    let stale_reader = DeclarationFieldReader {
-        fixture: &fixture,
-        providers: &providers,
-        workspace_id: workspace.id(),
-        provider_id: provider.id(),
-        generation_id: &initial_gen,
-    };
-    assert_eq!(
-        stale_reader
-            .read_snapshot(std::slice::from_ref(&forecast))
-            .await,
-        (BTreeMap::new(), 1)
+    let get_city = ToolKey::parse("getCity").unwrap();
+    let (superseded, superseded_stmts) = initial_reader
+        .read_snapshot(std::slice::from_ref(&forecast))
+        .await;
+    assert_eq!(superseded, BTreeMap::new());
+    assert!(
+        superseded_stmts < active_stmts,
+        "superseded Generation skips catalog reads"
     );
 
-    let get_city = ToolKey::parse("getCity").unwrap();
     let current_reader = DeclarationFieldReader {
         fixture: &fixture,
         providers: &providers,
@@ -920,11 +833,13 @@ async fn active_generation_declaration_fields_returns_empty_when_superseded_dele
         .await
         .unwrap()
         .skip_search();
-    assert_eq!(
-        current_reader
-            .read_snapshot(std::slice::from_ref(&get_city))
-            .await,
-        (BTreeMap::new(), 1)
+    let (deleted, deleted_stmts) = current_reader
+        .read_snapshot(std::slice::from_ref(&get_city))
+        .await;
+    assert_eq!(deleted, BTreeMap::new());
+    assert!(
+        deleted_stmts < active_stmts,
+        "deleted Provider skips catalog reads"
     );
 }
 

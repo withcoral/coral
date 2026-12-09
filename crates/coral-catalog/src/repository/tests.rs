@@ -1253,3 +1253,63 @@ async fn searchable_tools_by_keys_loads_only_requested_available_tools_in_consta
     }
     transaction.rollback().await.unwrap();
 }
+
+#[tokio::test]
+async fn searchable_tools_by_keys_omits_unavailable_tools() {
+    let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
+    let database = fixture.database();
+    let mcp_snapshot = r#"{
+      "protocolVersion": "2025-11-25",
+      "serverInfo": { "name": "mixed-mcp", "title": "Mixed MCP", "version": "1" },
+      "server": { "transport": "streamable_http", "url": "https://mixed.example.test/mcp" },
+      "capabilities": { "tools": {}, "tasks": {} },
+      "tools": [
+        {
+          "name": "lookup",
+          "inputSchema": { "type": "object", "additionalProperties": false }
+        },
+        {
+          "name": "task_only",
+          "inputSchema": { "type": "object", "additionalProperties": false },
+          "execution": { "taskSupport": "required" }
+        }
+      ]
+    }"#;
+    let mcp_input = ProviderSetupInput::from(McpDiscoverySnapshot::parse(mcp_snapshot).unwrap());
+    let MaterializationOutcome::Ready(mcp_prepared) =
+        crate::materialize(DestinationPolicy::default(), &mcp_input, &[])
+    else {
+        panic!("the MCP fixture materializes");
+    };
+    let mut transaction = database.begin().await.unwrap();
+    let mcp_generation = publish_generation(
+        &mut transaction,
+        GenerationInput::Setup(&mcp_input),
+        &ProviderSetupInputDigest::of_setup_input(&mcp_input),
+        mcp_prepared,
+        "by-keys-mcp-fixture",
+        UnixNanos::new(2),
+    )
+    .await
+    .unwrap();
+    transaction.commit().await.unwrap();
+
+    let lookup = ToolKey::parse("lookup").unwrap();
+    let task_only = ToolKey::parse("task_only").unwrap();
+    let mut transaction = database.begin_read_snapshot().await.unwrap();
+    let found = crate::searchable_tools_by_keys_in_transaction(
+        &mut transaction,
+        &mcp_generation,
+        &[lookup.clone(), task_only],
+    )
+    .await
+    .unwrap();
+    transaction.rollback().await.unwrap();
+    assert_eq!(
+        found
+            .iter()
+            .map(crate::SearchableTool::key)
+            .collect::<Vec<_>>(),
+        vec![&lookup]
+    );
+}
