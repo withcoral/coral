@@ -118,6 +118,16 @@ pub(super) fn direct_error(error: &'static str, description: &'static str) -> Re
     direct(StatusCode::BAD_REQUEST, error, description)
 }
 
+/// Reports an internal authorization-server failure directly with
+/// [`security_headers`].
+pub(super) fn direct_server_error(description: &'static str) -> Response {
+    direct(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "server_error",
+        description,
+    )
+}
+
 /// Refuses a body longer than the sign-in mode reads at its URL. It logs
 /// nothing, since anybody can send one.
 pub(super) fn body_too_large() -> Response {

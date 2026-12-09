@@ -105,7 +105,8 @@ pub(super) fn browser_binding_for_page(
 }
 
 /// Verified browser-bound POST form envelope shared by authorization-server
-/// HTML pages (approval, Workspace choice, and first-owner claim).
+/// HTML pages (approval, Workspace choice, first-owner claim, and Credential
+/// Link).
 pub(super) struct BrowserBoundForm {
     pub(super) browser_binding: BrowserBinding,
     pub(super) body: axum::body::Bytes,
