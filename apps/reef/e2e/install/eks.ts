@@ -503,8 +503,8 @@ export async function startEksInstall(options: EksInstallOptions): Promise<Insta
       ),
       signal,
     )
-    console.log(`Reel install: waiting for the zone's server to answer the hosts`)
-    await recordsAnswer(exec, aws, zoneId, [hosts.web, hosts.auth, hosts.mcp], signal)
+    console.log(`Reel install: waiting for ${balancer} to have an address`)
+    await albAnswers(exec, balancer, signal)
     console.log(`Reel install: waiting for https://${hosts.web}/readyz through the ALB`)
     await albReady(exec, `https://${hosts.web}`, runner, signal)
     console.log(`Reel install: ready at https://${hosts.web}`)
@@ -1105,69 +1105,42 @@ export async function albReady(
 }
 
 /**
- * Waits until the zone's own name server answers each of `hosts` with an
- * address. A run's records are aliases of its ALB, and Route 53 answers an
- * alias with no address until the ALB is active. A resolver keeps that empty
- * answer for the zone's negative TTL, 15 minutes, so nothing on the runner
- * may look a host up before then. The zone's server keeps no cache, so
- * asking it early costs nothing.
+ * Waits until the runner's resolver gives the ALB's own name an address. A
+ * run's records are aliases of its ALB, and Route 53 answers an alias with no
+ * address until the ALB is active. A resolver keeps that empty answer for our
+ * zone's negative TTL, 15 minutes, so nothing on the runner may look a host
+ * up before the ALB answers. The ALB's zone lets a resolver keep an empty
+ * answer for 60 seconds only, so asking for its name early costs little. The
+ * runner cannot ask our zone's server instead: its network answers DNS
+ * itself, from a cache.
  */
-export async function recordsAnswer(
+export async function albAnswers(
   exec: Exec,
-  aws: Aws,
-  zoneId: string,
-  hosts: string[],
+  balancer: string,
   signal: AbortSignal,
   { within = 15 * 60_000, pause = 5000 } = {},
 ) {
-  const server = (
-    await aws(
-      [
-        'route53',
-        'get-hosted-zone',
-        '--id',
-        zoneId,
-        '--query',
-        'DelegationSet.NameServers[0]',
-        '--output',
-        'text',
-      ],
-      signal,
-    )
-  ).trim()
   const started = Date.now()
   let logged = Date.now()
   for (;;) {
-    const waiting: string[] = []
-    let last = ''
-    for (const host of hosts) {
-      // -4: the runner has no IPv6 route, and dig may try the server's IPv6
-      // address first.
-      const answer = await exec(
-        'dig',
-        ['-4', '+short', '+norecurse', '+tries=1', '+time=5', `@${server}`, 'A', host],
-        { signal },
-      ).catch((failure: unknown) => {
+    // getent resolves as curl does, through the runner's resolver.
+    const answer = await exec('getent', ['ahostsv4', balancer], { signal }).catch(
+      (failure: unknown) => {
         signal.throwIfAborted()
         return `failed: ${curlError(failure)}`
-      })
-      if (!answer.split('\n').some((line) => /^\d{1,3}(\.\d{1,3}){3}$/.test(line.trim()))) {
-        waiting.push(host)
-        last = answer.trim().split('\n').at(-1) || 'no answer'
-      }
-    }
-    if (!waiting.length) return
-    const waited = Math.round((Date.now() - started) / 1000)
+      },
+    )
+    if (/^\d{1,3}(\.\d{1,3}){3}\s/m.test(answer)) return
+    const last = answer.trim().split('\n').at(-1) || 'no answer'
     if (Date.now() - started > within)
       throw new Error(
-        `${server} gave no address for ${waiting.join(', ')} in ${within / 60_000} minutes. ` +
-          `Its last answer: ${last}`,
+        `The runner found no address for ${balancer} in ${within / 60_000} minutes: ` +
+          `the ALB is not active. The last answer: ${last}`,
       )
     if (Date.now() - logged >= 60_000) {
       logged = Date.now()
-      console.log(
-        `Reel install: after ${waited}s, ${server} gives no address for ${waiting.join(', ')}: ${last}`,
-      )
+      const waited = Math.round((Date.now() - started) / 1000)
+      console.log(`Reel install: after ${waited}s, no address for ${balancer}: ${last}`)
     }
     await sleep(pause, undefined, { signal })
   }
@@ -1223,10 +1196,16 @@ async function dnsView(exec: Exec, host: string, signal: AbortSignal) {
   ].join('\n')
 }
 
-/** A line of dig's output worth keeping: the status, a record, or a failure. */
+/**
+ * A line of dig's output worth keeping: the status, the flags (a reply
+ * without aa came from a cache, not the zone's server), a record, or a failure.
+ */
 function digLine(line: string) {
   return (
-    line.includes('status:') || line.startsWith('failed:') || (line !== '' && !line.startsWith(';'))
+    line.includes('status:') ||
+    line.includes('flags:') ||
+    line.startsWith('failed:') ||
+    (line !== '' && !line.startsWith(';'))
   )
 }
 

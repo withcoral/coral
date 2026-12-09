@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 
-import { albReady, cleanUpEksRun, recordsAnswer, startEksInstall, type EksAccount } from './eks.ts'
+import { albReady, cleanUpEksRun, albAnswers, startEksInstall, type EksAccount } from './eks.ts'
 
 const ACCOUNT: EksAccount = {
   region: 'eu-west-1',
@@ -58,7 +58,6 @@ async function standIns(
       ].join(',')}]}' ;;`,
       `  *list-hosted-zones-by-name*) echo '${zones}' ;;`,
       `  *list-certificates*) echo '${certificates}' ;;`,
-      "  *get-hosted-zone\\ *) echo 'ns-1.awsdns-1.net' ;;",
       `  *change-resource-record-sets*) for argument in "$@"; do case "$argument" in file://*) { cat "\${argument#file://}"; echo; } >> '${join(directory, 'changes.log')}' ;; esac; done; echo 'change-1' ;;`,
       'esac',
     ].join('\n'),
@@ -74,7 +73,7 @@ async function standIns(
       'esac',
     ].join('\n'),
     helm: `previous=""\nfor argument in "$@"; do\n  if [ "$previous" = --values ]; then { cat "$argument"; echo; } >> '${join(directory, 'values.log')}'; fi\n  previous="$argument"\ndone\ncase "$1" in install) exit ${helmExit} ;; esac`,
-    dig: "echo '192.0.2.10'",
+    getent: "echo '192.0.2.10      STREAM k8s-alb.eu-west-1.elb.amazonaws.com'",
     docker: ['case "$*" in', "  network\\ inspect*) echo '172.30.0.1' ;;", 'esac'].join('\n'),
     curl: [
       'case "$*" in',
@@ -208,15 +207,13 @@ test("a setup routes the docs' ALB to the run's hosts, for the runner and the cl
   const balancer = at(/^kubectl get ingress --namespace chart-test-1 /)
   const records = at(/^aws route53 change-resource-record-sets --hosted-zone-id ZFOUNDZONE /)
   // An alias of an ALB that is not active yet answers no address, and a
-  // resolver keeps that for 15 minutes: the zone's server answers each host
-  // before anything on the runner looks one up.
-  const answered = ['chart-test-1', 'chart-test-1-auth', 'chart-test-1-mcp'].map((name) =>
-    at(new RegExp(`^dig .*@ns-1\\.awsdns-1\\.net A ${name}\\.k8s-install\\.example\\.com$`)),
-  )
+  // resolver keeps that for 15 minutes: the ALB's own name has an address
+  // before anything on the runner looks up a host.
+  const active = at(/^getent ahostsv4 k8s-alb\.eu-west-1\.elb\.amazonaws\.com$/)
   // The ALB has a name long before it answers: the setup waits for Coral through it.
   const readyz = at(/^curl .*https:\/\/chart-test-1\.k8s-install\.example\.com\/readyz$/)
   assert.ok(nodes < install && install < balancer && balancer < records)
-  assert.ok(answered.every((index) => records < index && index < readyz))
+  assert.ok(balancer < active && active < readyz)
   const upsert = JSON.parse(changes.trim().split('\n')[0])
   assert.deepEqual(
     upsert.Changes.map(
@@ -350,49 +347,34 @@ function failingCurl(checkip: (args: string[]) => Promise<string>) {
   }
 }
 
-test("the records wait asks the zone's server until each host has an address", async () => {
+test("the ALB wait asks the runner's resolver for the ALB's name until it has an address", async () => {
   const asked: string[] = []
-  let answered = 0
-  await recordsAnswer(
+  await albAnswers(
     async (program, args) => {
       asked.push(`${program} ${args.join(' ')}`)
-      // The alias answers no address until the ALB is active, on the third ask.
-      return ++answered > 2 ? '192.0.2.10\n' : ''
+      if (asked.length < 3) throw Object.assign(new Error('Command failed: getent'), { stderr: '' })
+      return '192.0.2.10      STREAM k8s-alb.eu-west-1.elb.amazonaws.com\n'
     },
-    async () => 'ns-1.awsdns-1.net\n',
-    'ZFOUNDZONE',
-    ['chart-test-1.example.com'],
+    'k8s-alb.eu-west-1.elb.amazonaws.com',
     new AbortController().signal,
     { pause: 1 },
   )
-  assert.equal(asked.length, 3)
-  assert.ok(
-    asked.every((call) =>
-      call.endsWith(
-        '-4 +short +norecurse +tries=1 +time=5 @ns-1.awsdns-1.net A chart-test-1.example.com',
-      ),
-    ),
-  )
+  assert.deepEqual(asked, Array(3).fill('getent ahostsv4 k8s-alb.eu-west-1.elb.amazonaws.com'))
 })
 
-test('a records wait whose ALB never becomes active names the hosts left', async () => {
-  const error = await recordsAnswer(
-    async (_program, args) => {
-      if (args.at(-1) === 'chart-test-1.example.com') return '192.0.2.10'
-      throw Object.assign(new Error('Command failed: dig'), {
-        stderr: ';; UDP setup with 2600:9000:5300::1#53 for host failed: network unreachable.\n',
-      })
+test('an ALB wait whose ALB never becomes active says so', async () => {
+  const error = await albAnswers(
+    async () => {
+      throw Object.assign(new Error('Command failed: getent ahostsv4'), { stderr: '' })
     },
-    async () => 'ns-1.awsdns-1.net',
-    'ZFOUNDZONE',
-    ['chart-test-1.example.com', 'chart-test-1-mcp.example.com'],
+    'k8s-alb.eu-west-1.elb.amazonaws.com',
     new AbortController().signal,
     { within: 20, pause: 5 },
   ).catch((caught: unknown) => caught)
   assert.ok(error instanceof Error)
   assert.match(
     error.message,
-    /^ns-1\.awsdns-1\.net gave no address for chart-test-1-mcp\.example\.com in .*Its last answer: failed: ;; UDP setup with .*network unreachable\.$/,
+    /^The runner found no address for k8s-alb\.eu-west-1\.elb\.amazonaws\.com in .*: the ALB is not active\. The last answer: failed: /,
   )
 })
 
