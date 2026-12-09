@@ -273,27 +273,22 @@ async fn provision(
     now: UnixNanos,
 ) -> Result<UserId, ProvisioningFailure> {
     let login = match person.identifier() {
-        PersonIdentifier::Subject { issuer, subject } => {
-            VerifiedLogin::oidc(issuer, subject, person.display_name(), now)
-        }
-        PersonIdentifier::NameId(value) => {
-            VerifiedLogin::name_id(value, person.display_name(), now)
-        }
-    }
-    .with_profile(coral_workspace::VerifiedUserProfile::new(
-        person.name(),
-        person.email(),
-        person.email_verified(),
-        person.hosted_domain(),
-    ));
-    let login = match person.observed_at() {
-        Some(observed_at) => login.with_profile_observed_at(observed_at),
-        None => login,
+        PersonIdentifier::UserId(user_id) => VerifiedLogin::user_id(user_id, now),
+        PersonIdentifier::Subject { issuer, subject } => with_person_profile(
+            VerifiedLogin::oidc(issuer, subject, person.display_name(), now),
+            person,
+        ),
+        PersonIdentifier::NameId(value) => with_person_profile(
+            VerifiedLogin::name_id(value, person.display_name(), now),
+            person,
+        ),
     };
     let provisioning = login_workflow.provision_login(login).await;
     match provisioning {
         Ok(LoginProvisioning::Provisioned(user_id)) => Ok(user_id),
-        Ok(LoginProvisioning::Disabled) => Err(ProvisioningFailure::Disabled),
+        Ok(LoginProvisioning::Disabled | LoginProvisioning::NoOrganizationMembership) => {
+            Err(ProvisioningFailure::Disabled)
+        }
         Ok(LoginProvisioning::NotInvited) => Err(ProvisioningFailure::NotInvited(now)),
         Ok(LoginProvisioning::IssuerMismatch) => {
             tracing::warn!(
@@ -309,6 +304,22 @@ async fn provision(
             );
             Err(ProvisioningFailure::Unavailable)
         }
+    }
+}
+
+fn with_person_profile<'a>(
+    login: VerifiedLogin<'a>,
+    person: &'a ProvenPerson,
+) -> VerifiedLogin<'a> {
+    let login = login.with_profile(coral_workspace::VerifiedUserProfile::new(
+        person.name(),
+        person.email(),
+        person.email_verified(),
+        person.hosted_domain(),
+    ));
+    match person.observed_at() {
+        Some(observed_at) => login.with_profile_observed_at(observed_at),
+        None => login,
     }
 }
 
@@ -2450,5 +2461,157 @@ mod tests {
             "the completed sign-in issued a redeemable code"
         );
         server.shutdown().await.expect("shutdown");
+    }
+
+    async fn users_last_logins(database: &TestDatabase) -> Vec<(String, UnixNanos)> {
+        let db = database.database();
+        let mut snap = db.begin_read_snapshot().await.expect("snapshot");
+        let rows = snap
+            .fetch_all_sql(
+                "SELECT user_id, last_login_at_unix_nanos FROM users ORDER BY user_id",
+                sea_query::Values(Vec::new()),
+            )
+            .await
+            .expect("users last logins");
+        snap.rollback().await.expect("rollback");
+        rows
+    }
+
+    async fn arrange_coral_user_members(db: &Arc<Database>) -> (UserId, UserId, UserId) {
+        let directory = UserDirectory::new(db.clone());
+        let workspaces = coral_workspace::WorkspaceModule::new(db.clone());
+        let lifecycle = coral_administration::AccessLifecycleModule::new(db.clone(), workspaces);
+        let owner = coral_test_support::provision_user(
+            db.clone(),
+            "owner-sub",
+            coral_workspace::OrganizationRole::Owner,
+        )
+        .await;
+        let invite = async |ch: char, email: &str| {
+            directory
+                .create_from_email(
+                    &coral_test_support::change(owner.clone(), 10, ch),
+                    &coral_workspace::RequestId::generate(),
+                    email,
+                    coral_workspace::EmailAdmission::On,
+                )
+                .await
+                .unwrap()
+                .membership
+        };
+        let known = invite('1', "ada@example.test").await;
+        let disabled = invite('2', "disabled@example.test").await;
+        lifecycle
+            .set_organization_member_enabled(
+                &coral_test_support::change(owner.clone(), 11, '3'),
+                disabled.user_id(),
+                &coral_workspace::IfMatch::version(disabled.version()),
+                false,
+            )
+            .await
+            .unwrap();
+        let removed = invite('4', "removed@example.test").await;
+        lifecycle
+            .remove_organization_member(
+                &coral_test_support::change(owner.clone(), 12, '5'),
+                removed.user_id(),
+                &coral_workspace::IfMatch::version(removed.version()),
+                None,
+            )
+            .await
+            .unwrap();
+        (
+            known.user_id().clone(),
+            disabled.user_id().clone(),
+            removed.user_id().clone(),
+        )
+    }
+
+    /// A sign-in mode can prove a User by Coral's own User ID: a known enabled
+    /// Member signs in and records the sign-in without creating a User or User
+    /// Identifier, while a disabled Member, a removed Member, or a User ID
+    /// naming no current Member is refused with `access is disabled` and writes
+    /// nothing.
+    #[tokio::test]
+    async fn a_mode_signs_in_a_coral_user_and_refuses_disabled_removed_or_unknown_ones() {
+        let fixture = database().await;
+        let db = fixture.database();
+        let epoch = UnixNanos::new(1_700_000_000 * 1_000_000_000);
+        let clock = Arc::new(ManualClock::starting_at(epoch));
+        let (known, disabled, removed) = arrange_coral_user_members(&db).await;
+
+        let mut app = mode_state(&fixture, super::super::test_state::test_mode(""));
+        app.clock = clock.clone();
+
+        let before_known = sign_in_rows(&fixture).await;
+        let (ok_response, ok_logs) = mode_answer(
+            app.clone(),
+            "value-known",
+            &format!("sign_in=value-known&user_id={known}"),
+        )
+        .await;
+        assert!(ok_logs.is_empty(), "{ok_logs}");
+        assert!(clears_sign_in_cookie(&ok_response));
+        let [
+            users_before,
+            ids_before,
+            ("oauth_authorization_codes", codes_before),
+        ] = before_known.as_slice()
+        else {
+            panic!("sign_in_rows counts three tables");
+        };
+        assert_eq!(
+            sign_in_rows(&fixture).await,
+            [
+                *users_before,
+                *ids_before,
+                ("oauth_authorization_codes", codes_before + 1),
+            ]
+        );
+        assert!(
+            users_last_logins(&fixture)
+                .await
+                .contains(&(known.as_str().to_owned(), epoch))
+        );
+        let code = redirect_query(&ok_response)
+            .into_iter()
+            .find(|(key, _)| key == "code")
+            .expect("authorization code")
+            .1;
+        let grant = redeem_at(&db, &code, epoch).await.expect("redeemed grant");
+        assert_eq!(grant.user_id, known.as_str());
+
+        clock.advance(Duration::from_secs(10));
+        let expected_refusal = [
+            ("tenant", "one"),
+            ("error", "access_denied"),
+            ("error_description", "access is disabled"),
+            ("state", CLIENT_STATE),
+            ("iss", crate::auth::test_config::AUTH_ISSUER),
+        ]
+        .map(|(key, value)| (key.to_owned(), value.to_owned()));
+        let rows_before = sign_in_rows(&fixture).await;
+        let logins_before = users_last_logins(&fixture).await;
+        for (case, sign_in, target) in [
+            ("disabled member", "value-disabled", disabled.as_str()),
+            ("removed member", "value-removed", removed.as_str()),
+            (
+                "unknown User ID",
+                "value-unknown",
+                "00000000-0000-0000-0000-000000000099",
+            ),
+        ] {
+            let (refused, logs) = mode_answer(
+                app.clone(),
+                sign_in,
+                &format!("sign_in={sign_in}&user_id={target}"),
+            )
+            .await;
+            assert!(logs.is_empty(), "{case}: {logs}");
+            assert!(clears_sign_in_cookie(&refused), "{case}");
+            assert_eq!(redirect_query(&refused), expected_refusal, "{case}");
+            assert_eq!(sign_in_rows(&fixture).await, rows_before, "{case}");
+            assert_eq!(users_last_logins(&fixture).await, logins_before, "{case}");
+        }
     }
 }

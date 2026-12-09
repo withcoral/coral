@@ -105,15 +105,35 @@ fn database_failure<R>(error: &coral_db::Error, refusal: R) -> R {
 /// of identifier has its own constructor, so a Subject always comes with the
 /// issuer that verified it.
 pub struct VerifiedLogin<'a> {
+    target: LoginTarget<'a>,
+    occurred_at: UnixNanos,
+}
+
+enum LoginTarget<'a> {
+    Upstream(UpstreamLogin<'a>),
+    UserId(&'a UserId),
+}
+
+pub(crate) struct UpstreamLogin<'a> {
     identifier: UserIdentifier<'a>,
     /// The verified issuer of an OIDC login. Its User keeps it and the Subject
     /// in `users` for User access-token `idp_iss` and `idp_sub` claims, and so
     /// the release before this one can read them there.
     oidc_issuer: Option<&'a str>,
-    display_name: Option<&'a str>,
+    pub(crate) display_name: Option<&'a str>,
     profile: coral_workspace::VerifiedUserProfile<'a>,
     profile_observed_at: UnixNanos,
-    occurred_at: UnixNanos,
+}
+
+impl<'a> UpstreamLogin<'a> {
+    /// The issuer and the Subject that a new User of this login keeps in
+    /// `users`. An OIDC login keeps both, for User access-token `idp_iss` and
+    /// `idp_sub` claims and for the release before this one. Any other login
+    /// keeps neither.
+    pub(crate) fn kept_columns(&self) -> Option<(&'a str, &'a str)> {
+        self.oidc_issuer
+            .map(|issuer| (issuer, self.identifier.value()))
+    }
 }
 
 impl<'a> VerifiedLogin<'a> {
@@ -126,12 +146,12 @@ impl<'a> VerifiedLogin<'a> {
         display_name: Option<&'a str>,
         occurred_at: UnixNanos,
     ) -> Self {
-        Self {
-            identifier: UserIdentifier::new(UserIdentifierKind::Subject, subject),
-            oidc_issuer: Some(issuer),
-            // The other fields are the same for every kind of identifier.
-            ..Self::name_id(subject, display_name, occurred_at)
-        }
+        Self::upstream(
+            UserIdentifier::new(UserIdentifierKind::Subject, subject),
+            Some(issuer),
+            display_name,
+            occurred_at,
+        )
     }
 
     /// Builds the persistence input for a verified sign-in that names its
@@ -144,37 +164,66 @@ impl<'a> VerifiedLogin<'a> {
         display_name: Option<&'a str>,
         occurred_at: UnixNanos,
     ) -> Self {
-        Self {
-            identifier: UserIdentifier::new(UserIdentifierKind::NameId, value),
-            oidc_issuer: None,
+        Self::upstream(
+            UserIdentifier::new(UserIdentifierKind::NameId, value),
+            None,
             display_name,
-            profile: coral_workspace::VerifiedUserProfile::new(None, None, None, None),
-            profile_observed_at: occurred_at,
+            occurred_at,
+        )
+    }
+
+    const fn upstream(
+        identifier: UserIdentifier<'a>,
+        oidc_issuer: Option<&'a str>,
+        display_name: Option<&'a str>,
+        occurred_at: UnixNanos,
+    ) -> Self {
+        Self {
+            target: LoginTarget::Upstream(UpstreamLogin {
+                identifier,
+                oidc_issuer,
+                display_name,
+                profile: coral_workspace::VerifiedUserProfile::new(None, None, None, None),
+                profile_observed_at: occurred_at,
+            }),
             occurred_at,
         }
     }
 
-    /// The issuer and the Subject that a new User of this login keeps in
-    /// `users`. An OIDC login keeps both, for User access-token `idp_iss` and
-    /// `idp_sub` claims and for the release before this one. Any other login
-    /// keeps neither.
-    fn kept_columns(&self) -> Option<(&'a str, &'a str)> {
-        self.oidc_issuer
-            .map(|issuer| (issuer, self.identifier.value()))
+    /// Builds the persistence input for a verified sign-in that names a User
+    /// that Coral already holds, by Coral's own [`UserId`]. Such a sign-in
+    /// finds that User and records the sign-in; it never creates a User, never
+    /// rejoins a removed Organization Membership, and never overwrites the
+    /// User's stored profile or display name.
+    #[must_use]
+    pub const fn user_id(user_id: &'a UserId, occurred_at: UnixNanos) -> Self {
+        Self {
+            target: LoginTarget::UserId(user_id),
+            occurred_at,
+        }
     }
 
-    /// Supplies separately configured trusted name, email, and verification claims.
+    /// Supplies separately configured trusted name, email, and verification
+    /// claims for an upstream identity-provider login ([`Self::oidc`] or
+    /// [`Self::name_id`]); a [`Self::user_id`] login keeps Coral's stored
+    /// profile.
     #[must_use]
     pub fn with_profile(mut self, profile: coral_workspace::VerifiedUserProfile<'a>) -> Self {
-        self.profile = profile;
+        if let LoginTarget::Upstream(upstream) = &mut self.target {
+            upstream.profile = profile;
+        }
         self
     }
 
-    /// Pins profile freshness to the verified token's issuance time, independently
-    /// of the callback's completion/event time. Older completions cannot win.
+    /// Pins profile freshness for an upstream identity-provider login to the
+    /// verified token's issuance time, independently of the callback's
+    /// completion/event time; a [`Self::user_id`] login keeps Coral's stored
+    /// profile. Older completions cannot win.
     #[must_use]
     pub const fn with_profile_observed_at(mut self, observed_at: UnixNanos) -> Self {
-        self.profile_observed_at = observed_at;
+        if let LoginTarget::Upstream(upstream) = &mut self.target {
+            upstream.profile_observed_at = observed_at;
+        }
         self
     }
 
@@ -294,6 +343,8 @@ pub enum LoginProvisioning {
     Disabled,
     /// Invite-only admission refused an uninvited first sign-in.
     NotInvited,
+    /// The Coral User ID names no current Organization Member.
+    NoOrganizationMembership,
 }
 
 /// Outcome of [`UserDirectory::provision_login_in_transaction`].
@@ -312,11 +363,13 @@ pub enum TransactionLogin {
     IssuerMismatch,
     /// Invite-only admission refused an uninvited first sign-in; caller must roll back.
     NotInvited,
+    /// The Coral User ID names no current Organization Member; caller must roll back.
+    NoOrganizationMembership,
 }
 
 impl TransactionLogin {
-    /// Commits a provisioned or disabled login, or rolls back an issuer
-    /// mismatch or uninvited refusal so no link commits.
+    /// Commits a provisioned or disabled login, or rolls back a refused login
+    /// so no partial state commits.
     ///
     /// # Errors
     ///
@@ -341,6 +394,10 @@ impl TransactionLogin {
             Self::NotInvited => {
                 transaction.rollback().await?;
                 Ok(LoginProvisioning::NotInvited)
+            }
+            Self::NoOrganizationMembership => {
+                transaction.rollback().await?;
+                Ok(LoginProvisioning::NoOrganizationMembership)
             }
         }
     }
@@ -552,22 +609,32 @@ impl UserDirectory {
         // Every login holds this row before it reads or writes a User, in this
         // release and in the one before it, so two logins never interleave.
         OrganizationModule::hold_profile_updates_in_transaction(transaction).await?;
+        let upstream = match login.target {
+            LoginTarget::Upstream(upstream) => upstream,
+            LoginTarget::UserId(user_id) => {
+                return self
+                    .provision_user_id_login_in_transaction(transaction, user_id, login.occurred_at)
+                    .await;
+            }
+        };
         let bootstrap_owner = self
             .bootstrap_owner
             .as_ref()
-            .is_some_and(|(kind, value)| UserIdentifier::new(*kind, value) == login.identifier);
+            .is_some_and(|(kind, value)| UserIdentifier::new(*kind, value) == upstream.identifier);
         let allow_create = self.admission == LoginAdmission::Open || bootstrap_owner;
-        let user_id = match locate_user(transaction, &login, allow_create).await? {
-            Located::Created(user_id) => user_id,
-            Located::Existing(user_id) => {
-                if issuer_conflicts(transaction, &user_id, login.oidc_issuer).await? {
-                    return Ok(TransactionLogin::IssuerMismatch);
+        let user_id =
+            match locate_user(transaction, &upstream, login.occurred_at, allow_create).await? {
+                Located::Created(user_id) => user_id,
+                Located::Existing(user_id) => {
+                    if issuer_conflicts(transaction, &user_id, upstream.oidc_issuer).await? {
+                        return Ok(TransactionLogin::IssuerMismatch);
+                    }
+                    repository::record_login(transaction, &user_id, &upstream, login.occurred_at)
+                        .await?;
+                    user_id
                 }
-                repository::record_login(transaction, &user_id, &login).await?;
-                user_id
-            }
-            Located::NotInvited => return Ok(TransactionLogin::NotInvited),
-        };
+                Located::NotInvited => return Ok(TransactionLogin::NotInvited),
+            };
         let initial_role = if bootstrap_owner {
             OrganizationRole::Owner
         } else {
@@ -585,8 +652,8 @@ impl UserDirectory {
         OrganizationModule::refresh_profile_in_transaction(
             transaction,
             &user_id,
-            login.profile,
-            login.profile_observed_at,
+            upstream.profile,
+            upstream.profile_observed_at,
         )
         .await?;
         if !membership.enabled() {
@@ -596,6 +663,35 @@ impl UserDirectory {
         Ok(TransactionLogin::Provisioned {
             actor: AuthenticatedUser::organization_member(user_id, membership.role()),
             bootstrap_owner,
+        })
+    }
+
+    async fn provision_user_id_login_in_transaction(
+        &self,
+        transaction: &mut Transaction<'_>,
+        user_id: &UserId,
+        occurred_at: UnixNanos,
+    ) -> Result<TransactionLogin, Error> {
+        if user_id.is_internal() {
+            return Ok(TransactionLogin::NoOrganizationMembership);
+        }
+        let actor = match OrganizationModule::new(self.database.clone())
+            .hold_member_in_transaction(transaction, user_id)
+            .await
+        {
+            Ok(actor) => actor,
+            Err(coral_workspace::Error::PermissionDenied(
+                coral_workspace::Denial::NoOrganizationMembership,
+            )) => return Ok(TransactionLogin::NoOrganizationMembership),
+            Err(coral_workspace::Error::PermissionDenied(
+                coral_workspace::Denial::OrganizationMembershipRequired,
+            )) => return Ok(TransactionLogin::Disabled),
+            Err(error) => return Err(Error::Organization(error)),
+        };
+        repository::record_existing_user_login(transaction, user_id, occurred_at).await?;
+        Ok(TransactionLogin::Provisioned {
+            actor,
+            bootstrap_owner: false,
         })
     }
 
@@ -1027,13 +1123,12 @@ async fn issuer_conflicts(
 
 async fn locate_user(
     transaction: &mut Transaction<'_>,
-    login: &VerifiedLogin<'_>,
+    login: &UpstreamLogin<'_>,
+    occurred_at: UnixNanos,
     allow_create: bool,
 ) -> Result<Located, Error> {
     let identifier = login.identifier;
-    if let Some(user_id) =
-        find_or_link_identifier(transaction, identifier, login.occurred_at).await?
-    {
+    if let Some(user_id) = find_or_link_identifier(transaction, identifier, occurred_at).await? {
         return Ok(Located::Existing(user_id));
     }
     if let Some(email) = verified_login_email(login)
@@ -1046,7 +1141,7 @@ async fn locate_user(
             identifier,
             login.oidc_issuer,
             login.display_name,
-            login.occurred_at,
+            occurred_at,
         )
         .await?;
         return Ok(Located::Existing(user_id));
@@ -1055,13 +1150,12 @@ async fn locate_user(
         return Ok(Located::NotInvited);
     }
     let candidate = UserId::parse(&uuid::Uuid::new_v4().to_string())?;
-    let outcome =
-        user_identifiers::link(transaction, identifier, &candidate, login.occurred_at).await?;
+    let outcome = user_identifiers::link(transaction, identifier, &candidate, occurred_at).await?;
     let holder = holder_after_link(outcome, &candidate)?;
     if holder != candidate {
         return Ok(Located::Existing(holder));
     }
-    repository::insert_user(transaction, &candidate, login).await?;
+    repository::insert_user(transaction, &candidate, login, occurred_at).await?;
     Ok(Located::Created(candidate))
 }
 
@@ -1077,7 +1171,7 @@ fn holder_after_link(outcome: LinkOutcome, user_id: &UserId) -> Result<UserId, E
     }
 }
 
-fn verified_login_email<'a>(login: &VerifiedLogin<'a>) -> Option<&'a str> {
+fn verified_login_email<'a>(login: &UpstreamLogin<'a>) -> Option<&'a str> {
     let email = login.profile.email()?;
     match login.identifier.kind() {
         UserIdentifierKind::Subject => {
@@ -1196,7 +1290,7 @@ pub(crate) mod tests {
         ISSUER, assert_holders, insert_user_as_the_release_before, name_id, subject,
     };
     use coral_test_support::TestDatabase;
-    use sea_query::{Alias, Expr, ExprTrait as _, Query};
+    use sea_query::{Alias, Query};
 
     #[tokio::test]
     async fn trusted_profile_refresh_preserves_identity_and_rejects_stale_login_updates() {
@@ -1964,6 +2058,297 @@ pub(crate) mod tests {
         );
     }
 
+    /// A sign-in naming a Coral User ID admits a current enabled Member and
+    /// records `last_login_at_unix_nanos` monotonically without altering stored
+    /// profile, `display_name`, `user_identifiers`, or lifecycle events.
+    #[tokio::test]
+    async fn a_login_naming_a_coral_user_id_records_current_enabled_members() {
+        use coral_test_support::change;
+        use coral_workspace::{
+            AuthenticatedUser, EmailAdmission, OrganizationModule, OrganizationRole, RequestId,
+            TraceId, VerifiedUserProfile,
+        };
+
+        let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
+        let db = fixture.database();
+        let organization = OrganizationModule::new(db.clone());
+        let directory = UserDirectory::new(db.clone())
+            .with_bootstrap_owner(subject("owner"))
+            .with_login_admission(super::LoginAdmission::Invited);
+
+        let owner_profile = VerifiedUserProfile::new(
+            Some("Ada Lovelace"),
+            Some("ada@example.test"),
+            Some(true),
+            None,
+        );
+        let owner_login = login(ISSUER, "owner", Some("Ada"), 100).with_profile(owner_profile);
+        let owner_id = provisioned(directory.provision_login(owner_login).await.unwrap());
+        let owner = organization
+            .resolve_user_authority(&owner_id)
+            .await
+            .unwrap();
+        let invited = directory
+            .create_from_email(
+                &change(owner.clone(), 110, '1'),
+                &RequestId::generate(),
+                "grace@example.test",
+                EmailAdmission::On,
+            )
+            .await
+            .unwrap()
+            .membership;
+
+        let members_before = directory
+            .list_organization_memberships(&owner)
+            .await
+            .unwrap();
+        let events_before = organization
+            .list_lifecycle_events(&owner)
+            .await
+            .unwrap()
+            .len();
+
+        for (target, expected_role) in [
+            (&owner_id, OrganizationRole::Owner),
+            (invited.user_id(), OrganizationRole::Member),
+        ] {
+            let expected_record = UserRecord {
+                last_login_at_unix_nanos: coral_db::UnixNanos::new(200),
+                ..user_record(&fixture, target).await
+            };
+            let mut tx = db.begin().await.unwrap();
+            let tx_outcome = directory
+                .provision_login_in_transaction(
+                    &mut tx,
+                    VerifiedLogin::user_id(target, coral_db::UnixNanos::new(200)),
+                    TraceId::current_or_new(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                tx_outcome,
+                super::TransactionLogin::Provisioned {
+                    actor: AuthenticatedUser::organization_member(target.clone(), expected_role),
+                    bootstrap_owner: false,
+                }
+            );
+            assert_eq!(
+                tx_outcome.finish(tx).await.unwrap(),
+                LoginProvisioning::Provisioned(target.clone())
+            );
+            assert_eq!(user_record(&fixture, target).await, expected_record);
+            let stale = VerifiedLogin::user_id(target, coral_db::UnixNanos::new(150));
+            assert_eq!(
+                directory.provision_login(stale).await.unwrap(),
+                LoginProvisioning::Provisioned(target.clone())
+            );
+            assert_eq!(user_record(&fixture, target).await, expected_record);
+        }
+        assert_holders(&fixture, &[(subject("owner"), Some(&owner_id))]).await;
+        assert_eq!(
+            directory
+                .list_organization_memberships(&owner)
+                .await
+                .unwrap(),
+            members_before
+        );
+        assert_eq!(
+            organization
+                .list_lifecycle_events(&owner)
+                .await
+                .unwrap()
+                .len(),
+            events_before
+        );
+    }
+
+    async fn arrange_refused_coral_users(
+        fixture: &TestDatabase,
+    ) -> (coral_workspace::AuthenticatedUser, UserId, UserId, UserId) {
+        use coral_test_support::change;
+        use coral_workspace::{IfMatch, OrganizationModule, OrganizationRole, TraceId};
+
+        let db = fixture.database();
+        let organization = OrganizationModule::new(db.clone());
+        let owner_id =
+            create_email_member(fixture, "owner@example.test", OrganizationRole::Owner, None).await;
+        let owner = organization
+            .resolve_user_authority(&owner_id)
+            .await
+            .unwrap();
+        let member = |email| create_email_member(fixture, email, OrganizationRole::Member, None);
+        let manually_disabled = member("disabled@example.test").await;
+        organization
+            .set_enabled(
+                &change(owner.clone(), 112, '3'),
+                &manually_disabled,
+                &IfMatch::any(),
+                false,
+            )
+            .await
+            .unwrap();
+        let upstream_disabled = member("suspended@example.test").await;
+        let mut tx = db.begin().await.unwrap();
+        OrganizationModule::hold_profile_updates_in_transaction(&mut tx)
+            .await
+            .unwrap();
+        OrganizationModule::set_upstream_disabled_in_transaction(
+            &mut tx,
+            &upstream_disabled,
+            true,
+            coral_db::UnixNanos::new(114),
+            &TraceId::current_or_new(),
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        let removed = member("removed@example.test").await;
+        remove_organization_member(
+            db,
+            &change(owner.clone(), 116, '6'),
+            &removed,
+            &IfMatch::any(),
+        )
+        .await;
+        (owner, manually_disabled, upstream_disabled, removed)
+    }
+
+    /// A sign-in naming a Coral User ID refuses a disabled Member as
+    /// `Disabled`, refuses a removed, unknown, or internal User ID as
+    /// `NoOrganizationMembership` while writing nothing, and flags an enabled
+    /// Membership missing its `users` row as `CorruptData`.
+    #[tokio::test]
+    async fn a_login_naming_a_coral_user_id_refuses_disabled_removed_or_unknown_users_without_writing()
+     {
+        use coral_test_support::provision_user;
+        use coral_workspace::{OrganizationModule, OrganizationRole};
+
+        let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
+        let db = fixture.database();
+        let organization = OrganizationModule::new(db.clone());
+        let directory = UserDirectory::new(db.clone());
+        let (owner, manually_disabled, upstream_disabled, removed) =
+            arrange_refused_coral_users(&fixture).await;
+
+        let users_before = all_user_records(&fixture).await;
+        let members_before = directory
+            .list_organization_memberships(&owner)
+            .await
+            .unwrap();
+        let events_before = organization
+            .list_lifecycle_events(&owner)
+            .await
+            .unwrap()
+            .len();
+        let unknown = UserId::parse("00000000-0000-0000-0000-000000000099").unwrap();
+        let internal = UserId::parse("coral:local").unwrap();
+        for (case, target, expected) in [
+            (
+                "manually disabled",
+                &manually_disabled,
+                LoginProvisioning::Disabled,
+            ),
+            (
+                "upstream disabled",
+                &upstream_disabled,
+                LoginProvisioning::Disabled,
+            ),
+            (
+                "removed member",
+                &removed,
+                LoginProvisioning::NoOrganizationMembership,
+            ),
+            (
+                "unknown User ID",
+                &unknown,
+                LoginProvisioning::NoOrganizationMembership,
+            ),
+            (
+                "internal Coral actor",
+                &internal,
+                LoginProvisioning::NoOrganizationMembership,
+            ),
+        ] {
+            assert_eq!(
+                directory
+                    .provision_login(VerifiedLogin::user_id(
+                        target,
+                        coral_db::UnixNanos::new(400)
+                    ))
+                    .await
+                    .unwrap(),
+                expected,
+                "{case}"
+            );
+            assert_eq!(all_user_records(&fixture).await, users_before, "{case}");
+            assert_eq!(
+                directory
+                    .list_organization_memberships(&owner)
+                    .await
+                    .unwrap(),
+                members_before,
+                "{case}"
+            );
+            assert_eq!(
+                organization
+                    .list_lifecycle_events(&owner)
+                    .await
+                    .unwrap()
+                    .len(),
+                events_before,
+                "{case}"
+            );
+        }
+
+        let orphan = provision_user(db, "orphan-without-users-row", OrganizationRole::Member).await;
+        let err = directory
+            .provision_login(VerifiedLogin::user_id(
+                orphan.user_id(),
+                coral_db::UnixNanos::new(500),
+            ))
+            .await
+            .expect_err("missing users row is corrupt data");
+        assert!(matches!(err, super::Error::CorruptData(_)), "{err:?}");
+    }
+
+    #[derive(Debug, PartialEq, Eq, sqlx::FromRow)]
+    struct UserRecord {
+        user_id: String,
+        issuer: Option<String>,
+        subject: Option<String>,
+        display_name: Option<String>,
+        last_login_at_unix_nanos: coral_db::UnixNanos,
+    }
+
+    async fn all_user_records(fixture: &TestDatabase) -> Vec<UserRecord> {
+        fixture
+            .database()
+            .fetch_all(
+                Query::select()
+                    .columns([
+                        Alias::new("user_id"),
+                        Alias::new("issuer"),
+                        Alias::new("subject"),
+                        Alias::new("display_name"),
+                        Alias::new("last_login_at_unix_nanos"),
+                    ])
+                    .from(Alias::new("users"))
+                    .order_by(Alias::new("user_id"), sea_query::Order::Asc)
+                    .to_owned(),
+            )
+            .await
+            .unwrap()
+    }
+
+    async fn user_record(fixture: &TestDatabase, user_id: &UserId) -> UserRecord {
+        all_user_records(fixture)
+            .await
+            .into_iter()
+            .find(|record| record.user_id == user_id.as_str())
+            .expect("the User has a users row")
+    }
+
     async fn wait_for_membership_lock(
         db: &std::sync::Arc<coral_db::Database>,
         is_finished: &dyn Fn() -> bool,
@@ -2043,22 +2428,8 @@ pub(crate) mod tests {
         fixture: &TestDatabase,
         user_id: &UserId,
     ) -> (Option<String>, Option<String>, Option<String>) {
-        fixture
-            .database()
-            .fetch_optional(
-                Query::select()
-                    .columns([
-                        Alias::new("issuer"),
-                        Alias::new("subject"),
-                        Alias::new("display_name"),
-                    ])
-                    .from(Alias::new("users"))
-                    .and_where(Expr::col(Alias::new("user_id")).eq(user_id.as_str()))
-                    .to_owned(),
-            )
-            .await
-            .unwrap()
-            .expect("the User has a users row")
+        let record = user_record(fixture, user_id).await;
+        (record.issuer, record.subject, record.display_name)
     }
 
     async fn columns(fixture: &TestDatabase, user_id: &UserId) -> (Option<String>, Option<String>) {
@@ -2111,7 +2482,8 @@ pub(crate) mod tests {
             LoginProvisioning::Provisioned(user_id) => user_id,
             LoginProvisioning::IssuerMismatch
             | LoginProvisioning::Disabled
-            | LoginProvisioning::NotInvited => {
+            | LoginProvisioning::NotInvited
+            | LoginProvisioning::NoOrganizationMembership => {
                 panic!("expected provisioned login")
             }
         }

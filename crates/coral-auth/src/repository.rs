@@ -11,7 +11,7 @@ use coral_db::{QueryExecutor, RowLock, Transaction};
 use sea_query::{ColumnRef, Expr, ExprTrait as _, Iden, Query, UnionType};
 
 use crate::user_identifiers::repository::UserIdentifiers;
-use crate::{Error, UserId, VerifiedLogin};
+use crate::{Error, UpstreamLogin, UserId};
 
 #[derive(sqlx::FromRow)]
 struct UserIdRow {
@@ -103,7 +103,8 @@ pub(super) async fn find_unlinked_subject(
 pub(super) async fn insert_user(
     transaction: &mut Transaction<'_>,
     user_id: &UserId,
-    login: &VerifiedLogin<'_>,
+    login: &UpstreamLogin<'_>,
+    occurred_at: coral_db::UnixNanos,
 ) -> Result<(), Error> {
     let (issuer, subject) = login.kept_columns().unzip();
     insert_user_columns(
@@ -112,7 +113,7 @@ pub(super) async fn insert_user(
         issuer,
         subject,
         login.display_name,
-        login.occurred_at,
+        occurred_at,
     )
     .await?;
     Ok(())
@@ -320,7 +321,8 @@ pub(crate) async fn upstream_subject(
 pub(super) async fn record_login(
     transaction: &mut Transaction<'_>,
     user_id: &UserId,
-    login: &VerifiedLogin<'_>,
+    login: &UpstreamLogin<'_>,
+    occurred_at: coral_db::UnixNanos,
 ) -> Result<(), Error> {
     transaction
         .execute(
@@ -331,10 +333,46 @@ pub(super) async fn record_login(
                         Users::DisplayName,
                         Expr::val(login.display_name.map(ToString::to_string)),
                     ),
-                    (Users::LastLoginAtUnixNanos, Expr::val(login.occurred_at)),
+                    (Users::LastLoginAtUnixNanos, Expr::val(occurred_at)),
                 ])
                 .and_where(Expr::col(Users::UserId).eq(user_id.as_str()))
-                .and_where(Expr::col(Users::LastLoginAtUnixNanos).lt(login.occurred_at))
+                .and_where(Expr::col(Users::LastLoginAtUnixNanos).lt(occurred_at))
+                .to_owned(),
+        )
+        .await?;
+    Ok(())
+}
+
+/// Holds `user_id`'s row in `users` exclusively and records a sign-in at
+/// `occurred_at` without changing `display_name`, `issuer`, or `subject`.
+pub(super) async fn record_existing_user_login(
+    transaction: &mut Transaction<'_>,
+    user_id: &UserId,
+    occurred_at: coral_db::UnixNanos,
+) -> Result<(), Error> {
+    let row: Option<UserIdRow> = transaction
+        .fetch_optional_locked(
+            Query::select()
+                .column(Users::UserId)
+                .from(Users::Table)
+                .and_where(Expr::col(Users::UserId).eq(user_id.as_str()))
+                .to_owned(),
+            RowLock::Exclusive,
+        )
+        .await?;
+    if row.is_none() {
+        return Err(Error::CorruptData(
+            "an Organization Membership names a User that the authentication directory lacks"
+                .to_string(),
+        ));
+    }
+    transaction
+        .execute(
+            Query::update()
+                .table(Users::Table)
+                .value(Users::LastLoginAtUnixNanos, Expr::val(occurred_at))
+                .and_where(Expr::col(Users::UserId).eq(user_id.as_str()))
+                .and_where(Expr::col(Users::LastLoginAtUnixNanos).lt(occurred_at))
                 .to_owned(),
         )
         .await?;

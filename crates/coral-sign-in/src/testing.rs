@@ -9,7 +9,8 @@
 //! Coral's URL as `return_to`. It answers a GET and a POST at `answer`, the
 //! POST's body at most [`BODY_LIMIT`] bytes, and a GET at `page` that renders
 //! an HTML form naming the client. A request names its sign-in by `sign_in`
-//! and its person by `person`, in the query or a form body; a request with
+//! and its person by `person`, or Coral's own User ID by `user_id`, in the
+//! query or a form body; a request with
 //! `retry` answers with the page again so the sign-in stays open. A
 //! request that names no sign-in is refused, where core answers it, with
 //! `test_not_requested`, and one whose cookie core lacks with
@@ -26,7 +27,7 @@ use url::Url;
 use crate::{
     Checked, ModeEnvironment, ModeName, ModeRequest, ModeSettings, ModeUrl, Named, Page,
     PersonIdentifier, ProvenPerson, Refusal, RequestMethod, SameSite, SettingError, SignInClient,
-    SignInMode, SignInModeFactory, SignInValue, StaticAsset, refusal_code,
+    SignInMode, SignInModeFactory, SignInValue, StaticAsset, UserId, refusal_code,
 };
 
 /// The most bytes of body the test mode's POST reads.
@@ -187,17 +188,20 @@ impl SignInMode for TestMode {
         if let Some(message) = values(request, "retry").next() {
             return Ok(Checked::Page(render_page(sign_in, *client, Some(&message))));
         }
-        values(request, "person")
-            .next()
-            .filter(|person| !person.trim().is_empty())
-            .map(|person| {
-                Checked::Person(
-                    ProvenPerson::name_id(person.clone().into_owned())
-                        .with_display_name(Some(person.into_owned()))
-                        .with_observed_at(now),
-                )
-            })
-            .ok_or_else(|| Refusal::new(refusal_code!("test_malformed"), now))
+        match (
+            values(request, "person").next(),
+            values(request, "user_id").next(),
+        ) {
+            (Some(person), None) if !person.trim().is_empty() => Ok(Checked::Person(
+                ProvenPerson::name_id(person.clone().into_owned())
+                    .with_display_name(Some(person.into_owned()))
+                    .with_observed_at(now),
+            )),
+            (None, Some(user_id)) => UserId::parse(&user_id)
+                .map(|user_id| Checked::Person(ProvenPerson::user_id(user_id)))
+                .map_err(|_error| Refusal::new(refusal_code!("test_malformed"), now)),
+            _ => Err(Refusal::new(refusal_code!("test_malformed"), now)),
+        }
     }
 
     fn first_owner(&self) -> Option<PersonIdentifier<'_>> {

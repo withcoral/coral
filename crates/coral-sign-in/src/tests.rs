@@ -202,6 +202,9 @@ fn a_proven_person_keeps_its_profile() {
             )
         );
     }
+    let user_id = UserId::parse("550e8400-e29b-41d4-a716-446655440000").expect("User ID");
+    let coral_user = ProvenPerson::user_id(user_id.clone());
+    assert_eq!(coral_user.identifier(), PersonIdentifier::UserId(&user_id));
 }
 
 #[test]
@@ -279,6 +282,13 @@ fn debug_prints_no_value() {
         ),
         (
             format!("{:?}", ProvenPerson::name_id("SECRET".to_owned())),
+            "ProvenPerson { .. }",
+        ),
+        (
+            format!(
+                "{:?}",
+                ProvenPerson::user_id(UserId::parse("SECRET").expect("User ID"))
+            ),
             "ProvenPerson { .. }",
         ),
         (
@@ -412,6 +422,24 @@ async fn the_test_mode_declares_its_urls_and_cookie() {
         panic!("expected a person");
     };
     assert_eq!(person.identifier(), PersonIdentifier::NameId("00u2"));
+
+    let by_user_id = ModeRequest {
+        segment: "answer",
+        method: RequestMethod::Post,
+        query: "",
+        body: b"sign_in=value-1&user_id=user-42",
+    };
+    let Checked::Person(coral_person) = none
+        .check(&by_user_id, &sign_in, &SignInClient::Web, &clock)
+        .await
+        .expect("a Coral User")
+    else {
+        panic!("expected a person");
+    };
+    assert_eq!(
+        coral_person.identifier(),
+        PersonIdentifier::UserId(&UserId::parse("user-42").expect("User ID"))
+    );
 }
 
 /// A clock that always reads one instant.
@@ -615,6 +643,10 @@ async fn the_test_mode_renders_a_page_naming_the_client_and_retries() {
     for blank in [
         b"sign_in=value-1&person=".as_slice(),
         b"sign_in=value-1&person=+++",
+        b"sign_in=value-1&user_id=",
+        b"sign_in=value-1&user_id=+++",
+        b"sign_in=value-1&user_id=has+space",
+        b"sign_in=value-1&person=00u1&user_id=user-42",
     ] {
         let blank_request = ModeRequest {
             segment: "answer",
