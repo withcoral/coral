@@ -41,7 +41,7 @@ use std::time::{Duration, Instant};
 
 use coral_catalog::{PreparedDeclarationFields, ProviderGenerationId, ToolKey};
 use coral_db::UnixNanos;
-use coral_embed::{Embed, EmbedError, EmbedderRevision, IndexText, MANIFEST};
+use coral_embed::{Embed, EmbedError, EmbedderRevision, MANIFEST};
 use coral_provider::ProviderId;
 use coral_telemetry::metric::{self, EmbedBatchOutcome};
 use coral_telemetry::safe;
@@ -55,9 +55,9 @@ use tracing::field::Empty;
 use super::SearchIndex;
 use crate::index_text::{
     IndexTextSource, bounded_provider_field_names, bounded_provider_index_text, index_text,
+    shapes_long_provider_tools,
 };
 use crate::indexer::{self, IndexError};
-use crate::types::EntityKind;
 
 use repository::{EntityText, EntityVector, StaleEntity, StampMove, TextSha256};
 
@@ -573,58 +573,48 @@ impl SearchIndex {
 
     /// Builds the embed text for each row in the batch.
     ///
-    /// Keeps baseline `C0` text for every Private Tool, every Shared Tool, and
-    /// every Provider Tool whose `C0` text fits within [`MANIFEST`]'s token
-    /// limit. Only when a batch holds at least one `> 512`-token Provider Tool
-    /// does this read `PreparedDeclarationFields` grouped by Generation in a
-    /// read snapshot (dropping the `SchemaGraph` before ONNX runs), skip any
-    /// row whose Generation was replaced or deleted, and shape the remaining
-    /// `> 512` Provider Tools to `C5p`.
+    /// Keeps baseline text for every Private Tool, every Shared Tool, and
+    /// every Provider Tool whose baseline text fits within [`MANIFEST`]'s
+    /// token limit. Only when a batch holds at least one `> 512`-token
+    /// Provider Tool does this read `PreparedDeclarationFields` grouped by
+    /// Generation in a read snapshot (dropping the `SchemaGraph` before ONNX
+    /// runs), skip any row whose Generation was replaced or deleted, and
+    /// shape the remaining `> 512` Provider Tools.
     async fn prepare_batch_texts(
         &self,
         model: &dyn Embed,
         workspace_id: &WorkspaceId,
         rows: Vec<EntityText>,
     ) -> Result<Vec<(EntityText, String)>, BatchError> {
-        let c0_texts = rows.iter().map(entity_index_text).collect::<Vec<_>>();
-        let shapes_long_provider_tools = match MANIFEST.index_text {
-            IndexText::PathTitleDescriptionParameterNames => false,
-            IndexText::BoundedProviderPathTitleDescriptionFieldNames => true,
-        };
-        if !shapes_long_provider_tools {
-            return Ok(rows.into_iter().zip(c0_texts).collect());
+        let baseline_texts = rows.iter().map(entity_index_text).collect::<Vec<_>>();
+        if !shapes_long_provider_tools() {
+            return Ok(rows.into_iter().zip(baseline_texts).collect());
         }
 
         let mut needs_shaping = HashSet::new();
         let mut grouped: HashMap<(ProviderId, ProviderGenerationId), Vec<ToolKey>> = HashMap::new();
-        for (index, (row, c0_text)) in rows.iter().zip(&c0_texts).enumerate() {
-            if row.kind != EntityKind::ProviderTool {
+        for (index, (row, baseline_text)) in rows.iter().zip(&baseline_texts).enumerate() {
+            let Some(identity) = &row.provider_tool else {
                 continue;
-            }
-            let Ok(tokens) = model.count_tokens(c0_text, true) else {
+            };
+            let Ok(tokens) = model.count_tokens(baseline_text, true) else {
                 return Err(BatchError::Embed);
             };
             if tokens <= MANIFEST.max_tokens {
                 continue;
             }
-            let (Some(provider_id), Some(generation_id), Some(tool_key)) = (
-                row.provider_id.as_ref(),
-                row.provider_generation_id.as_ref(),
-                row.tool_key.as_ref(),
-            ) else {
-                return Err(BatchError::Index(IndexError::Corrupt(
-                    "provider tool identity missing",
-                )));
-            };
             needs_shaping.insert(index);
             grouped
-                .entry((provider_id.clone(), generation_id.clone()))
+                .entry((
+                    identity.provider_id.clone(),
+                    identity.provider_generation_id.clone(),
+                ))
                 .or_default()
-                .push(tool_key.clone());
+                .push(identity.tool_key.clone());
         }
 
         if needs_shaping.is_empty() {
-            return Ok(rows.into_iter().zip(c0_texts).collect());
+            return Ok(rows.into_iter().zip(baseline_texts).collect());
         }
 
         let fields_by_tool: HashMap<(ProviderGenerationId, ToolKey), PreparedDeclarationFields> =
@@ -650,26 +640,25 @@ impl SearchIndex {
             .map_err(BatchError::Index)?;
 
         let mut prepared = Vec::with_capacity(rows.len());
-        for (index, (row, c0_text)) in rows.into_iter().zip(c0_texts).enumerate() {
+        for (index, (row, baseline_text)) in rows.into_iter().zip(baseline_texts).enumerate() {
             if !needs_shaping.contains(&index) {
-                prepared.push((row, c0_text));
+                prepared.push((row, baseline_text));
                 continue;
             }
-            let (Some(generation_id), Some(tool_key)) =
-                (row.provider_generation_id.as_ref(), row.tool_key.as_ref())
-            else {
-                return Err(BatchError::Index(IndexError::Corrupt(
-                    "provider tool identity missing",
-                )));
+            let Some(identity) = &row.provider_tool else {
+                continue;
             };
-            let Some(fields) = fields_by_tool.get(&(generation_id.clone(), tool_key.clone()))
-            else {
+            let Some(fields) = fields_by_tool.get(&(
+                identity.provider_generation_id.clone(),
+                identity.tool_key.clone(),
+            )) else {
                 // The Generation was replaced or deleted before our catalog
                 // snapshot; skip this row cleanly and let reconcile remove it.
                 continue;
             };
-            let f3 = bounded_provider_field_names(fields.entries());
-            let Ok(shaped) = bounded_provider_index_text(&entity_text_source(&row), &f3, model)
+            let bounded_fields = bounded_provider_field_names(fields.entries());
+            let Ok(shaped) =
+                bounded_provider_index_text(&entity_text_source(&row), &bounded_fields, model)
             else {
                 return Err(BatchError::Embed);
             };

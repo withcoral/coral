@@ -1983,7 +1983,7 @@ impl Embed for FixedVectors {
         if failing.is_some_and(|part| text.contains(&part)) {
             return Err(EmbedError::Output("injected count_tokens fault".to_owned()));
         }
-        Ok(text.split_whitespace().count() + if add_special_tokens { 2 } else { 0 })
+        DefaultTokenizer.count_tokens(text, add_special_tokens)
     }
 
     fn slice_content_tokens<'a>(
@@ -1997,14 +1997,14 @@ impl Embed for FixedVectors {
                 "injected slice_content_tokens fault".to_owned(),
             ));
         }
-        DefaultSlicer.slice_content_tokens(text, max_tokens)
+        DefaultTokenizer.slice_content_tokens(text, max_tokens)
     }
 }
 
-/// Delegates to `Embed`'s default whitespace-word token slicer.
-struct DefaultSlicer;
+/// Delegates to [`Embed`]'s default whitespace-word token counting and slicing.
+struct DefaultTokenizer;
 
-impl Embed for DefaultSlicer {
+impl Embed for DefaultTokenizer {
     fn embed_query(&self, _text: &str) -> Result<Vec<f32>, EmbedError> {
         Ok(Vec::new())
     }
@@ -2260,48 +2260,36 @@ impl World {
         doc_id.clone()
     }
 
-    /// Reads the raw stored `description` of `doc_id` from `search_entities`.
-    async fn entity_description(&self, doc_id: &str) -> String {
+    /// Reads one text column of `doc_id` from `search_entities`.
+    async fn entity_column(&self, doc_id: &str, column: &str) -> String {
         let rows: Vec<(String,)> = self
             .modules
             .search
             .database
             .fetch_all(
                 Query::select()
-                    .column(Alias::new("description"))
+                    .column(Alias::new(column))
                     .from(Alias::new("search_entities"))
                     .and_where(Expr::col(Alias::new("workspace_id")).eq(self.workspace.to_string()))
                     .and_where(Expr::col(Alias::new("doc_id")).eq(doc_id))
                     .to_owned(),
             )
             .await
-            .expect("read entity description");
-        let [(description,)] = rows.as_slice() else {
-            panic!("one description row for {doc_id}: {rows:?}");
+            .expect("read entity column");
+        let [(value,)] = rows.as_slice() else {
+            panic!("one {column} row for {doc_id}: {rows:?}");
         };
-        description.clone()
+        value.clone()
     }
 
-    /// Reads the stored `field_names` (`F0`) of `doc_id` from `search_entities`.
+    /// Reads the raw stored `description` of `doc_id` from `search_entities`.
+    async fn entity_description(&self, doc_id: &str) -> String {
+        self.entity_column(doc_id, "description").await
+    }
+
+    /// Reads the stored `field_names` of `doc_id` from `search_entities`.
     async fn entity_field_names(&self, doc_id: &str) -> String {
-        let rows: Vec<(String,)> = self
-            .modules
-            .search
-            .database
-            .fetch_all(
-                Query::select()
-                    .column(Alias::new("field_names"))
-                    .from(Alias::new("search_entities"))
-                    .and_where(Expr::col(Alias::new("workspace_id")).eq(self.workspace.to_string()))
-                    .and_where(Expr::col(Alias::new("doc_id")).eq(doc_id))
-                    .to_owned(),
-            )
-            .await
-            .expect("read entity field_names");
-        let [(field_names,)] = rows.as_slice() else {
-            panic!("one field_names row for {doc_id}: {rows:?}");
-        };
-        field_names.clone()
+        self.entity_column(doc_id, "field_names").await
     }
 
     /// Rewrites every stored vector in the Workspace to `prior_revision` with

@@ -4,7 +4,7 @@
 //! `tools/universal-search/prototype-semantic`). A change here changes the
 //! vectors without a new Embedder revision, so it keeps the harness's rules.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
 use coral_catalog::DeclarationIndexEntry;
 use coral_embed::{Embed, EmbedError, IndexText, MANIFEST};
@@ -14,17 +14,25 @@ use crate::types::EntityKind;
 /// The most field names one Search Entity's text holds, as in the harness.
 const FIELD_NAMES_CAP: usize = 100;
 
-/// The most distinct 2xx success-output leaf names appended after inputs in
-/// `F3` for `> 512`-token Provider Tools.
-const F3_RESULT_CAP: usize = 16;
+/// The most distinct 2xx success-output leaf names appended after inputs for
+/// `> 512`-token Provider Tools (`F3` in coral-benchmarks).
+const SUCCESS_OUTPUT_FIELD_CAP: usize = 16;
 
 /// Content tokens available inside the model's token window after reserving
 /// the two special tokens (`[CLS]` and `[SEP]`).
 const CONTENT_TOKEN_LIMIT: usize = MANIFEST.max_tokens.saturating_sub(2);
 
 /// Content tokens reserved at the tail of a `> 512`-token Provider Tool's
-/// shaped index text for `F3` field names (`TailReserve(K = 96)`).
-const TAIL_RESERVE_K: usize = 96;
+/// shaped index text for its bounded field names (`TailReserve(K = 96)`).
+const TAIL_FIELD_TOKEN_RESERVE: usize = 96;
+
+/// Whether the shipped [`MANIFEST`] shapes `> 512`-token Provider Tools.
+pub(crate) const fn shapes_long_provider_tools() -> bool {
+    match MANIFEST.index_text {
+        IndexText::PathTitleDescriptionParameterNames => false,
+        IndexText::BoundedProviderPathTitleDescriptionFieldNames => true,
+    }
+}
 
 /// The words of the leaf name of each declaration path in `paths`, in
 /// order, each distinct name once and at most [`FIELD_NAMES_CAP`] of them,
@@ -35,39 +43,34 @@ const TAIL_RESERVE_K: usize = 96;
 /// number, gives nothing.
 pub(crate) fn field_names<'a>(paths: impl IntoIterator<Item = &'a str>) -> String {
     let mut names: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
     for path in paths {
-        let Some(leaf) = identifier_path_leaf(path.trim()) else {
-            continue;
-        };
-        let name = segment_words(leaf).join(" ");
-        if name.is_empty() || names.contains(&name) {
-            continue;
-        }
-        names.push(name);
-        if names.len() >= FIELD_NAMES_CAP {
+        if push_distinct_leaf_name(path, &mut names, &mut seen) && names.len() >= FIELD_NAMES_CAP {
             break;
         }
     }
     names.join(" ")
 }
 
-/// Formats `F3` field names for a `> 512`-token Provider Tool from its
-/// prepared declaration fields: all distinct segmented `input.*` (`input.` /
-/// `input[`) leaf names in [`coral_catalog::DeclarationPath`] order up to
-/// [`FIELD_NAMES_CAP`], followed by up to [`F3_RESULT_CAP`] new distinct
-/// segmented `result.*` leaf names (within [`FIELD_NAMES_CAP`] total) where
-/// [`DeclarationIndexEntry::is_success_output`] holds, excluding synthetic
-/// roots `result.data` and `result.data.structuredContent` (with optional
-/// `[]`), sorted shallow-first by `(dot_depth, lexicographic_path)`.
+/// Formats bounded field names for a `> 512`-token Provider Tool (`F3`) from
+/// its prepared declaration fields: all distinct segmented `input.*` (`input.`
+/// / `input[`) leaf names in [`coral_catalog::DeclarationPath`] order up to
+/// [`FIELD_NAMES_CAP`], followed by up to [`SUCCESS_OUTPUT_FIELD_CAP`] new
+/// distinct segmented `result.*` leaf names (within [`FIELD_NAMES_CAP`] total)
+/// where [`DeclarationIndexEntry::is_success_output`] holds, excluding
+/// synthetic roots `result.data` and `result.data.structuredContent` (with
+/// optional `[]`), sorted shallow-first by `(dot_depth, lexicographic_path)`.
 pub(crate) fn bounded_provider_field_names(entries: &[DeclarationIndexEntry]) -> String {
-    f3_field_names(
+    bounded_field_names_from_paths(
         entries
             .iter()
             .map(|entry| (entry.path().as_str(), entry.is_success_output())),
     )
 }
 
-fn f3_field_names<'a>(entries: impl IntoIterator<Item = (&'a str, bool)>) -> String {
+fn bounded_field_names_from_paths<'a>(
+    entries: impl IntoIterator<Item = (&'a str, bool)>,
+) -> String {
     let mut names: Vec<String> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
     let mut result_paths: Vec<&'a str> = Vec::new();
@@ -96,7 +99,7 @@ fn f3_field_names<'a>(entries: impl IntoIterator<Item = (&'a str, bool)>) -> Str
         for path in result_paths {
             if push_distinct_leaf_name(path, &mut names, &mut seen) {
                 added_results += 1;
-                if added_results >= F3_RESULT_CAP || names.len() >= FIELD_NAMES_CAP {
+                if added_results >= SUCCESS_OUTPUT_FIELD_CAP || names.len() >= FIELD_NAMES_CAP {
                     break;
                 }
             }
@@ -326,10 +329,14 @@ fn closing_fence_info(line: &str) -> Option<(u8, usize)> {
     }
 }
 
+struct ClosingFenceCursor {
+    cursor: usize,
+    lines: Vec<(usize, usize)>,
+}
+
 struct FenceIndex {
-    closing_fences: HashMap<(u8, usize), Vec<(usize, usize)>>,
-    closing_backtick_lens: Vec<usize>,
-    closing_tilde_lens: Vec<usize>,
+    closing_backticks: BTreeMap<usize, ClosingFenceCursor>,
+    closing_tildes: BTreeMap<usize, ClosingFenceCursor>,
     backtick_runs: Vec<(usize, usize)>,
 }
 
@@ -338,28 +345,26 @@ impl FenceIndex {
         let bytes = text.as_bytes();
         let lines = split_lines(text);
 
-        let mut closing_fences: HashMap<(u8, usize), Vec<(usize, usize)>> = HashMap::new();
+        let mut closing_backticks: BTreeMap<usize, ClosingFenceCursor> = BTreeMap::new();
+        let mut closing_tildes: BTreeMap<usize, ClosingFenceCursor> = BTreeMap::new();
         for &line in &lines {
             let content = text.get(line.start..line.end).unwrap_or_default();
             if let Some((fence_byte, len)) = closing_fence_info(content) {
-                closing_fences
-                    .entry((fence_byte, len))
-                    .or_default()
+                let target = if fence_byte == b'`' {
+                    &mut closing_backticks
+                } else {
+                    &mut closing_tildes
+                };
+                target
+                    .entry(len)
+                    .or_insert_with(|| ClosingFenceCursor {
+                        cursor: 0,
+                        lines: Vec::new(),
+                    })
+                    .lines
                     .push((line.start, line.end));
             }
         }
-        let mut closing_backtick_lens: Vec<usize> = closing_fences
-            .keys()
-            .filter(|&&(byte, _)| byte == b'`')
-            .map(|&(_, len)| len)
-            .collect();
-        closing_backtick_lens.sort_unstable_by(|a, b| b.cmp(a));
-        let mut closing_tilde_lens: Vec<usize> = closing_fences
-            .keys()
-            .filter(|&&(byte, _)| byte == b'~')
-            .map(|&(_, len)| len)
-            .collect();
-        closing_tilde_lens.sort_unstable_by(|a, b| b.cmp(a));
 
         let mut backtick_runs: Vec<(usize, usize)> = Vec::new();
         let mut scan = 0;
@@ -381,15 +386,19 @@ impl FenceIndex {
         }
 
         Self {
-            closing_fences,
-            closing_backtick_lens,
-            closing_tilde_lens,
+            closing_backticks,
+            closing_tildes,
             backtick_runs,
         }
     }
 
+    /// Finds the earliest matching closing fence line for an opening fence of
+    /// length `fence_len`, trying lengths `<= fence_len` from longest to
+    /// shortest to match greedy backreference backtracking. Monotonic cursors
+    /// prune exhausted lengths permanently because `open_nl` strictly increases
+    /// across the forward scan.
     fn find_multiline_close(
-        &self,
+        &mut self,
         bytes: &[u8],
         fence_byte: u8,
         fence_len: usize,
@@ -401,21 +410,26 @@ impl FenceIndex {
             .iter()
             .position(|&candidate| candidate == b'\n')?;
         let open_nl = run_end + nl_offset;
-        let lens = if fence_byte == b'`' {
-            &self.closing_backtick_lens
+        let map = if fence_byte == b'`' {
+            &mut self.closing_backticks
         } else {
-            &self.closing_tilde_lens
+            &mut self.closing_tildes
         };
-        for &close_len in lens {
-            if close_len > fence_len {
-                continue;
+        while let Some((&close_len, _)) = map.range(..=fence_len).next_back() {
+            let Some(entry) = map.get_mut(&close_len) else {
+                break;
+            };
+            while entry
+                .lines
+                .get(entry.cursor)
+                .is_some_and(|&(start, _)| start <= open_nl + 1)
+            {
+                entry.cursor += 1;
             }
-            if let Some(candidates) = self.closing_fences.get(&(fence_byte, close_len)) {
-                let idx = candidates.partition_point(|&(start, _)| start <= open_nl + 1);
-                if let Some(&(_, close_end)) = candidates.get(idx) {
-                    return Some(close_end);
-                }
+            if let Some(&(_, close_end)) = entry.lines.get(entry.cursor) {
+                return Some(close_end);
             }
+            map.remove(&close_len);
         }
         None
     }
@@ -452,7 +466,7 @@ impl FenceIndex {
 
 fn strip_fenced_code_blocks(text: &str) -> Option<String> {
     let bytes = text.as_bytes();
-    let index = FenceIndex::build(text);
+    let mut index = FenceIndex::build(text);
 
     let mut output: Option<String> = None;
     let mut copied_until = 0;
@@ -755,13 +769,13 @@ pub(crate) fn index_text(source: &IndexTextSource<'_>) -> String {
 /// token counting or slicing.
 pub(crate) fn bounded_provider_index_text(
     source: &IndexTextSource<'_>,
-    f3_field_names: &str,
+    bounded_fields: &str,
     model: &dyn Embed,
 ) -> Result<String, EmbedError> {
     let path = segment_words(source.qualified_name).join(" ");
     let header = provider_header(source, &path);
     let remaining = CONTENT_TOKEN_LIMIT.saturating_sub(model.count_tokens(&header, false)?);
-    let fields_head = model.slice_content_tokens(f3_field_names, TAIL_RESERVE_K)?;
+    let fields_head = model.slice_content_tokens(bounded_fields, TAIL_FIELD_TOKEN_RESERVE)?;
     let description_budget = remaining.saturating_sub(model.count_tokens(fields_head, false)?);
     let cleaned_description = clean_provider_description(source.description);
     let description_head = model.slice_content_tokens(&cleaned_description, description_budget)?;
@@ -880,8 +894,8 @@ mod tests {
     use coral_embed::{Embed, EmbedError, MANIFEST};
 
     use super::{
-        IndexTextSource, bounded_provider_index_text, clean_provider_description, f3_field_names,
-        field_names, index_text, segment_words,
+        IndexTextSource, bounded_field_names_from_paths, bounded_provider_index_text,
+        clean_provider_description, field_names, index_text, segment_words,
     };
     use crate::types::EntityKind;
 
@@ -965,7 +979,7 @@ mod tests {
         ];
 
         assert_eq!(
-            f3_field_names(entries),
+            bounded_field_names_from_paths(entries),
             "repo name a deep content z shallow nested leaf answer"
         );
     }
@@ -978,7 +992,7 @@ mod tests {
         for index in 0..20 {
             entries.push((format!("result.data.out{index:02}"), true));
         }
-        let f3 = f3_field_names(
+        let bounded = bounded_field_names_from_paths(
             entries
                 .iter()
                 .map(|(path, success)| (path.as_str(), *success)),
@@ -987,7 +1001,7 @@ mod tests {
             .map(|index| format!("out {index:02}"))
             .collect::<Vec<_>>()
             .join(" ");
-        assert_eq!(f3, format!("shared id {expected_outputs}"));
+        assert_eq!(bounded, format!("shared id {expected_outputs}"));
 
         // 90 inputs leave only 10 slots within the 100-name total cap.
         let mut near_cap: Vec<(String, bool)> = (0..90)
@@ -996,26 +1010,38 @@ mod tests {
         for index in 0..20 {
             near_cap.push((format!("result.data.out{index:02}"), true));
         }
-        let near_cap_f3 = f3_field_names(
+        let near_cap_fields = bounded_field_names_from_paths(
             near_cap
                 .iter()
                 .map(|(path, success)| (path.as_str(), *success)),
         );
-        assert_eq!(near_cap_f3.split(' ').filter(|w| *w == "in").count(), 90);
-        assert_eq!(near_cap_f3.split(' ').filter(|w| *w == "out").count(), 10);
+        assert_eq!(
+            near_cap_fields.split(' ').filter(|w| *w == "in").count(),
+            90
+        );
+        assert_eq!(
+            near_cap_fields.split(' ').filter(|w| *w == "out").count(),
+            10
+        );
 
         // 105 inputs hit the 100-name cap and emit zero output names.
         let mut over_cap: Vec<(String, bool)> = (0..105)
             .map(|index| (format!("input.in{index:03}"), false))
             .collect();
         over_cap.push(("result.data.out00".to_owned(), true));
-        let over_cap_f3 = f3_field_names(
+        let over_cap_fields = bounded_field_names_from_paths(
             over_cap
                 .iter()
                 .map(|(path, success)| (path.as_str(), *success)),
         );
-        assert_eq!(over_cap_f3.split(' ').filter(|w| *w == "in").count(), 100);
-        assert_eq!(over_cap_f3.split(' ').filter(|w| *w == "out").count(), 0);
+        assert_eq!(
+            over_cap_fields.split(' ').filter(|w| *w == "in").count(),
+            100
+        );
+        assert_eq!(
+            over_cap_fields.split(' ').filter(|w| *w == "out").count(),
+            0
+        );
     }
 
     const LIST_COMMITS_DESC_SHORT: &str = concat!(

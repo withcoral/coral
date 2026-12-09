@@ -37,13 +37,19 @@ pub(super) struct StaleEntity {
     pub(super) indexed_at: UnixNanos,
 }
 
+/// A Provider Tool's catalog coordinates read from `search_entities`, present
+/// if and only if [`EntityText::kind`] is [`EntityKind::ProviderTool`].
+pub(super) struct ProviderToolIdentity {
+    pub(super) provider_id: ProviderId,
+    pub(super) provider_generation_id: ProviderGenerationId,
+    pub(super) tool_key: ToolKey,
+}
+
 /// The columns of one Search Entity's row that its text reads.
 pub(super) struct EntityText {
     pub(super) doc_id: String,
     pub(super) kind: EntityKind,
-    pub(super) provider_id: Option<ProviderId>,
-    pub(super) provider_generation_id: Option<ProviderGenerationId>,
-    pub(super) tool_key: Option<ToolKey>,
+    pub(super) provider_tool: Option<ProviderToolIdentity>,
     pub(super) qualified_name: String,
     pub(super) title: String,
     pub(super) description: String,
@@ -175,46 +181,40 @@ pub(super) async fn entity_texts(
     rows.into_iter()
         .map(|row| {
             let kind = entity_kind(&row.kind).ok_or(IndexError::Corrupt("search entity kind"))?;
-            let (provider_id, provider_generation_id, tool_key) = match kind {
-                EntityKind::ProviderTool => (
-                    Some(
-                        row.provider_id
-                            .as_deref()
-                            .ok_or(IndexError::Corrupt("provider tool provider id missing"))
-                            .and_then(|value| {
-                                ProviderId::parse(value).map_err(|_error| {
-                                    IndexError::Corrupt("search entity provider id")
-                                })
-                            })?,
-                    ),
-                    Some(
-                        row.provider_generation_id
-                            .as_deref()
-                            .ok_or(IndexError::Corrupt("provider tool generation id missing"))
-                            .and_then(|value| {
-                                ProviderGenerationId::parse(value).map_err(|_error| {
-                                    IndexError::Corrupt("search entity generation id")
-                                })
-                            })?,
-                    ),
-                    Some(
-                        row.tool_key
-                            .as_deref()
-                            .ok_or(IndexError::Corrupt("provider tool key missing"))
-                            .and_then(|value| {
-                                ToolKey::parse(value)
-                                    .map_err(|_error| IndexError::Corrupt("search entity tool key"))
-                            })?,
-                    ),
-                ),
-                EntityKind::PrivateTool | EntityKind::SharedTool => (None, None, None),
+            let provider_tool = match kind {
+                EntityKind::ProviderTool => Some(ProviderToolIdentity {
+                    provider_id: row
+                        .provider_id
+                        .as_deref()
+                        .ok_or(IndexError::Corrupt("provider tool provider id missing"))
+                        .and_then(|value| {
+                            ProviderId::parse(value)
+                                .map_err(|_error| IndexError::Corrupt("search entity provider id"))
+                        })?,
+                    provider_generation_id: row
+                        .provider_generation_id
+                        .as_deref()
+                        .ok_or(IndexError::Corrupt("provider tool generation id missing"))
+                        .and_then(|value| {
+                            ProviderGenerationId::parse(value).map_err(|_error| {
+                                IndexError::Corrupt("search entity generation id")
+                            })
+                        })?,
+                    tool_key: row
+                        .tool_key
+                        .as_deref()
+                        .ok_or(IndexError::Corrupt("provider tool key missing"))
+                        .and_then(|value| {
+                            ToolKey::parse(value)
+                                .map_err(|_error| IndexError::Corrupt("search entity tool key"))
+                        })?,
+                }),
+                EntityKind::PrivateTool | EntityKind::SharedTool => None,
             };
             Ok(EntityText {
                 doc_id: row.doc_id,
                 kind,
-                provider_id,
-                provider_generation_id,
-                tool_key,
+                provider_tool,
                 qualified_name: row.qualified_name,
                 title: row.title,
                 description: row.description,
