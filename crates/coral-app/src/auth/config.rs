@@ -59,6 +59,18 @@ pub struct AuthSettings {
 #[serde(transparent)]
 pub(crate) struct AuthSection(RawAuthSettings);
 
+impl AuthSection {
+    /// Whether `[auth.provider].mode` names `built-in`, or `None` when `mode`
+    /// is not a string so full auth validation reports the config error.
+    pub(crate) fn is_built_in_mode(&self) -> Option<bool> {
+        match self.0.provider.get("mode") {
+            None => Some(false),
+            Some(toml::Value::String(mode)) => Some(mode == built_in_mode::NAME.as_str()),
+            Some(_) => None,
+        }
+    }
+}
+
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawAuthSettings {
@@ -225,6 +237,14 @@ impl AuthSettings {
     /// The authorization server's issuer, from `listeners.auth.public_url`.
     pub(crate) fn issuer(&self) -> &str {
         &self.authorization_server.issuer
+    }
+
+    /// The authorization server's validated public URL when `[auth.provider]`
+    /// selects Built-in Sign-in (`mode = "built-in"`).
+    pub(crate) fn built_in_issuer_url(&self) -> Option<Url> {
+        matches!(self.sign_in, SignIn::BuiltIn(_))
+            .then(|| Url::parse(&self.authorization_server.issuer).ok())
+            .flatten()
     }
 
     /// Returns additional public-surface audiences, including the derived web

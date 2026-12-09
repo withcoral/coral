@@ -358,6 +358,41 @@ impl OrganizationModule {
         Ok(())
     }
 
+    /// Holds the Organization administration guard and the current Organization
+    /// Membership of the one Organization Owner whose normalized profile email
+    /// matches `email`, returning that held Membership (enabled or disabled).
+    ///
+    /// Used by host-side Owner recovery (`coral recover-owner`) so the caller
+    /// issues a Credential Link in the same transaction while the Owner's
+    /// Membership is held.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::OrganizationMembershipNotFound`] when no current
+    /// Organization Owner holds `email`, [`Error::AmbiguousEmail`] when more
+    /// than one current Organization Owner holds `email`, or a persistence or
+    /// corrupt-data failure; never commits independently.
+    pub async fn hold_owner_by_email_in_transaction(
+        tx: &mut Transaction<'_>,
+        email: &str,
+    ) -> Result<OrganizationMembership, Error> {
+        repository::hold_administration(tx).await?;
+        let candidates = Self::current_members_by_email_in_transaction(tx, email).await?;
+        let mut owners = Vec::new();
+        for (user_id, _email_verified) in candidates {
+            if let Some(membership) = repository::hold_membership(tx, &user_id).await?
+                && membership.role() == OrganizationRole::Owner
+            {
+                owners.push(membership);
+            }
+        }
+        match owners.len() {
+            0 => Err(Error::OrganizationMembershipNotFound),
+            1 => Ok(owners.remove(0)),
+            _ => Err(Error::AmbiguousEmail),
+        }
+    }
+
     /// Holds current Owner authority through the caller's administrative commit.
     /// # Errors
     /// Denies missing, disabled, and non-Owner Membership; never commits independently.

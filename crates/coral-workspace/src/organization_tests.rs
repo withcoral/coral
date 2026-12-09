@@ -1232,3 +1232,140 @@ async fn set_own_profile_name_enforces_enabled_membership_mode_and_validation() 
         );
     }
 }
+
+async fn seed_profile_emails(
+    database: &std::sync::Arc<coral_db::Database>,
+    entries: &[(&ChangeContext, &str)],
+) {
+    let mut tx = database.begin().await.unwrap();
+    OrganizationModule::hold_profile_updates_in_transaction(&mut tx)
+        .await
+        .unwrap();
+    for (actor, email) in entries {
+        OrganizationModule::refresh_profile_in_transaction(
+            &mut tx,
+            actor.actor().user_id(),
+            crate::VerifiedUserProfile::new(Some("Person"), Some(email), None, None),
+            UnixNanos::new(10),
+        )
+        .await
+        .unwrap();
+    }
+    tx.commit().await.unwrap();
+}
+
+async fn remove_org_member(
+    database: &std::sync::Arc<coral_db::Database>,
+    actor: &ChangeContext,
+    user: &crate::UserId,
+) {
+    let workspaces = crate::WorkspaceModule::new(database.clone());
+    let mut tx = database.begin().await.unwrap();
+    let prepared = workspaces
+        .prepare_access_removal_in_transaction(
+            &mut tx,
+            actor,
+            crate::AccessRemovalTarget::OrganizationMember {
+                user,
+                if_match: &IfMatch::any(),
+                transfer_to: None,
+            },
+        )
+        .await
+        .unwrap();
+    workspaces
+        .apply_access_removal_in_transaction(&mut tx, actor, prepared)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+}
+
+#[tokio::test]
+async fn hold_owner_by_email_selects_only_a_unique_current_owner() {
+    let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
+    let database = fixture.database();
+    let org = OrganizationModule::new(database.clone());
+    let enabled_owner = context("owner-enabled", OrganizationRole::Owner);
+    let disabled_owner = context("owner-disabled", OrganizationRole::Owner);
+    let removed_owner = context("owner-removed", OrganizationRole::Owner);
+    let member = context("member", OrganizationRole::Member);
+    let dup_a = context("dup-owner-a", OrganizationRole::Owner);
+    let dup_b = context("dup-owner-b", OrganizationRole::Owner);
+
+    for actor in [
+        &enabled_owner,
+        &disabled_owner,
+        &removed_owner,
+        &member,
+        &dup_a,
+        &dup_b,
+    ] {
+        org.provision_login(actor).await.unwrap();
+    }
+    seed_profile_emails(
+        &database,
+        &[
+            (&enabled_owner, "Owner@Example.Test"),
+            (&disabled_owner, "disabled@example.test"),
+            (&removed_owner, "removed@example.test"),
+            (&member, "member@example.test"),
+            (&dup_a, "dup@example.test"),
+            (&dup_b, "DUP@example.test"),
+        ],
+    )
+    .await;
+    org.set_enabled(
+        &enabled_owner,
+        disabled_owner.actor().user_id(),
+        &IfMatch::any(),
+        false,
+    )
+    .await
+    .unwrap();
+    remove_org_member(&database, &enabled_owner, removed_owner.actor().user_id()).await;
+
+    // Matches enabled Owner ignoring surrounding whitespace and ASCII case.
+    let mut tx = database.begin().await.unwrap();
+    let found =
+        OrganizationModule::hold_owner_by_email_in_transaction(&mut tx, "  owner@EXAMPLE.test  ")
+            .await
+            .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(found.user_id(), enabled_owner.actor().user_id());
+    assert!(found.enabled());
+
+    // Returns a disabled Owner with enabled() == false so callers distinguish it from absent.
+    let mut tx = database.begin().await.unwrap();
+    let disabled =
+        OrganizationModule::hold_owner_by_email_in_transaction(&mut tx, "disabled@example.test")
+            .await
+            .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(disabled.user_id(), disabled_owner.actor().user_id());
+    assert!(!disabled.enabled());
+
+    // Refuses unknown, blank, removed Owner, and ordinary Member.
+    for email in [
+        "",
+        "   ",
+        "nobody@example.test",
+        "removed@example.test",
+        "member@example.test",
+    ] {
+        let mut tx = database.begin().await.unwrap();
+        assert!(
+            matches!(
+                OrganizationModule::hold_owner_by_email_in_transaction(&mut tx, email).await,
+                Err(crate::Error::OrganizationMembershipNotFound)
+            ),
+            "{email:?}"
+        );
+    }
+
+    // Refuses when more than one current Owner holds the same email.
+    let mut tx = database.begin().await.unwrap();
+    assert!(matches!(
+        OrganizationModule::hold_owner_by_email_in_transaction(&mut tx, "dup@example.test").await,
+        Err(crate::Error::AmbiguousEmail)
+    ));
+}

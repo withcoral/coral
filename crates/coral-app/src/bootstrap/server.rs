@@ -885,10 +885,18 @@ fn resolve_database_config(
     layout: &AppStateLayout,
     raw: &str,
 ) -> Result<DatabaseOptions, AppError> {
+    resolve_database_config_with(layout, raw, &AppEnvironment::required_env_var)
+}
+
+pub(super) fn resolve_database_config_with(
+    layout: &AppStateLayout,
+    raw: &str,
+    read_env: &dyn Fn(&str, &str) -> Result<String, AppError>,
+) -> Result<DatabaseOptions, AppError> {
     match DatabaseConfig::from_toml(raw, layout)? {
         DatabaseConfig::Sqlite { path } => Ok(DatabaseOptions::Sqlite { path }),
         DatabaseConfig::Postgres { url_env } => Ok(DatabaseOptions::Postgres {
-            url: AppEnvironment::required_env_var("database backend 'postgres'", &url_env)?,
+            url: read_env("database backend 'postgres'", &url_env)?,
         }),
     }
 }
