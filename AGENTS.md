@@ -234,8 +234,9 @@ has the reasons; `ee/AGENTS.md` has the rules for work inside `ee/`.
   converts at its call edge with `UnixNanos::new` or `.get()`.
 - Give each independently identified entity one stable ID as its sole primary
   key. Use a composite primary key only when the tuple is the domain identity.
-- Identity Provider sign-ins look up Users through the `user_identifiers` store
-  by `(kind, value)`
+- Identity Provider sign-ins check `user_identifiers` first by `(kind, value)`,
+  falling back on a missing OIDC Subject to an unlinked `users.subject` row only
+  when that User holds no stored identifier yet and linking it
   ([ADR 0047](docs/adr/0047-a-saml-response-is-accepted-only-in-the-browser-that-began-the-sign-in-and-one-store-holds-every-user-identifier.md));
   Built-in Sign-in resolves Members by email and Sign-in Credential instead
   ([ADR 0045](docs/adr/0045-coral-can-sign-people-in-without-an-identity-provider.md)).
