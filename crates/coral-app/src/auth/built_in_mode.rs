@@ -25,7 +25,6 @@ pub(super) const NAME: ModeName = match ModeName::new("built-in") {
 };
 
 const SIGN_IN_SEGMENT: &str = "sign-in";
-const SIGN_IN_PATH: &str = "/auth/built-in/sign-in";
 const BODY_LIMIT: usize = 8 * 1024;
 const SIGN_IN_GET: ModeUrl = ModeUrl::get(SIGN_IN_SEGMENT);
 const SIGN_IN_POST: ModeUrl = ModeUrl::post(SIGN_IN_SEGMENT, BODY_LIMIT);
@@ -42,10 +41,10 @@ const SIGN_IN_UNAVAILABLE: RefusalCode = refusal_code!("built_in_sign_in_unavail
 pub(super) struct BuiltInProviderSettings {}
 
 /// Builds the mode's GET sign-in URL below `coral_url`.
-pub(super) fn sign_in_url(coral_url: &str) -> Result<Url, AuthServerError> {
+pub(super) fn sign_in_url(coral_url: &Url) -> Result<Url, AuthServerError> {
     Url::parse(&format!(
         "{}{}",
-        coral_url.trim_end_matches('/'),
+        coral_url.as_str().trim_end_matches('/'),
         SIGN_IN_GET.path(NAME)
     ))
     .map_err(|_error| config_error("listeners.auth.public_url is not a URL"))
@@ -119,7 +118,7 @@ impl SignInMode for BuiltInMode {
         if parsed.as_deref() != Some(sign_in.as_str()) {
             return Err(malformed());
         }
-        render_sign_in_page(sign_in, *client)
+        render_sign_in_page(self.sign_in_url.path(), sign_in, *client)
             .map(Checked::Page)
             .ok_or_else(|| Refusal::failed(SIGN_IN_UNAVAILABLE))
     }
@@ -145,7 +144,11 @@ fn parse_sign_in(raw: &str) -> Result<Option<String>, ()> {
     Ok(sign_in)
 }
 
-fn render_sign_in_page(sign_in: &SignInValue, client: SignInClient<'_>) -> Option<Page> {
+fn render_sign_in_page(
+    form_action: &str,
+    sign_in: &SignInValue,
+    client: SignInClient<'_>,
+) -> Option<Page> {
     let client_line = client.name().map_or_else(String::new, |name| {
         format!(
             "\n        <p>Sign in to continue to <bdi>{}</bdi>.</p>",
@@ -155,7 +158,7 @@ fn render_sign_in_page(sign_in: &SignInValue, client: SignInClient<'_>) -> Optio
     render_template(SIGN_IN_PAGE, |slot| {
         Some(match slot {
             "client" => Cow::Borrowed(&client_line),
-            "form_action" => Cow::Borrowed(SIGN_IN_PATH),
+            "form_action" => Cow::Borrowed(form_action),
             "sign_in" => Cow::Owned(escape_html(sign_in.as_str())),
             _ => return None,
         })
@@ -219,7 +222,7 @@ mod tests {
         let before = sign_in_rows(&fixture).await;
         let clock = ManualClock::starting_at(NOW);
         let mode = BuiltInMode::new(
-            sign_in_url(AUTH_ISSUER).expect("sign-in URL"),
+            sign_in_url(&Url::parse(AUTH_ISSUER).expect("issuer URL")).expect("sign-in URL"),
             UserDirectory::new(fixture.database()),
         );
         assert_eq!(mode.first_owner(), None);

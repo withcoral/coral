@@ -744,23 +744,34 @@ fn provider_choice(
             return Ok(SignIn::Oidc(Box::new(provider)));
         }
     };
-    if built_in == BuiltInAvailability::Enabled && name == built_in_mode::NAME.as_str() {
-        let BuiltInProviderSettings {} = ModeSettings::new(table).decode().map_err(|error| {
-            not_a_setting(name, &error).unwrap_or_else(|| config_error(at_provider(&error)))
-        })?;
-        return Ok(SignIn::BuiltIn(built_in_mode::sign_in_url(coral_url)?));
+    // `built-in` is core's own mode name: no registered factory can claim or
+    // list it, whether the configuration enables Built-in Sign-in or not.
+    if name == built_in_mode::NAME.as_str() {
+        if built_in != BuiltInAvailability::Enabled {
+            return Err(missing_mode(Some(name), modes));
+        }
+        let BuiltInProviderSettings {} = ModeSettings::new(table)
+            .decode()
+            .map_err(|error| provider_setting_error(name, &error))?;
+        let coral_url = parse_coral_url(coral_url)?;
+        return Ok(SignIn::BuiltIn(built_in_mode::sign_in_url(&coral_url)?));
     }
     let Some(factory) = modes.get(name) else {
         return Err(missing_mode(Some(name), modes));
     };
-    let coral_url = Url::parse(coral_url)
-        .map_err(|_error| config_error("listeners.auth.public_url is not a URL"))?;
+    let coral_url = parse_coral_url(coral_url)?;
     let mode = factory
         .build(&ModeSettings::new(table), &ModeEnvironment::new(coral_url))
-        .map_err(|error| {
-            not_a_setting(name, &error).unwrap_or_else(|| config_error(at_provider(&error)))
-        })?;
+        .map_err(|error| provider_setting_error(name, &error))?;
     Ok(SignIn::Mode(factory.name(), mode))
+}
+
+fn parse_coral_url(coral_url: &str) -> Result<Url, AuthServerError> {
+    Url::parse(coral_url).map_err(|_error| config_error("listeners.auth.public_url is not a URL"))
+}
+
+fn provider_setting_error(mode: &str, error: &SettingError) -> AuthServerError {
+    not_a_setting(mode, error).unwrap_or_else(|| config_error(at_provider(error)))
 }
 
 /// The refusal of a key of `[auth.provider]` that the mode `mode` does not
@@ -788,7 +799,11 @@ fn at_provider(error: &SettingError) -> String {
 /// a mode's name, since an operator can paste a secret under the wrong key.
 fn missing_mode(value: Option<&str>, modes: &SignInModes) -> AuthServerError {
     let oidc = oidc_mode::NAME.as_str();
-    let mut names: Vec<&str> = modes.names().filter(|name| *name != oidc).collect();
+    let built_in = built_in_mode::NAME.as_str();
+    let mut names: Vec<&str> = modes
+        .names()
+        .filter(|name| *name != oidc && *name != built_in)
+        .collect();
     names.sort_unstable();
     let names = std::iter::once(oidc)
         .chain(names)
@@ -1556,13 +1571,13 @@ mod tests {
         valid("").replace("[auth.provider]\n", "[auth.provider]\nmode = 'oidc'\n")
     }
 
-    /// A mode that a launcher registers as `oidc`. Its `build` fails, so a
-    /// start that builds it is refused.
-    struct Impostor;
+    /// A mode that a launcher registers under one of core's own names (`oidc`
+    /// or `built-in`). Its `build` fails, so a start that builds it is refused.
+    struct Impostor(ModeName);
 
     impl coral_sign_in::SignInModeFactory for Impostor {
         fn name(&self) -> ModeName {
-            oidc_mode::NAME
+            self.0
         }
 
         fn build(
@@ -1570,12 +1585,17 @@ mod tests {
             _settings: &ModeSettings,
             _environment: &ModeEnvironment,
         ) -> Result<Arc<dyn SignInMode>, SettingError> {
-            Err(SettingError::new("", "a mode registered as `oidc` built"))
+            Err(SettingError::new(
+                "",
+                "a mode registered under a core mode name built",
+            ))
         }
     }
 
     fn impostor_modes() -> SignInModes {
-        SignInModes::default().with(Arc::new(Impostor))
+        SignInModes::default()
+            .with(Arc::new(Impostor(oidc_mode::NAME)))
+            .with(Arc::new(Impostor(built_in_mode::NAME)))
     }
 
     /// A file of today has no `mode`, and means `oidc`. `oidc` is the
@@ -1615,6 +1635,11 @@ mod tests {
                 "'built-in'",
                 test_modes(),
                 "this build has no sign-in mode `built-in`. The modes of this build: `oidc`, `test`",
+            ),
+            (
+                "'built-in'",
+                impostor_modes(),
+                "this build has no sign-in mode `built-in`. The modes of this build: `oidc`",
             ),
             (
                 "'nope'",
