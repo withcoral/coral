@@ -513,3 +513,159 @@ fn a_build_trusts_the_test_key_only_when_it_has_no_release_date() {
         ["k4.pid.st8whdOWHmuzmpTwpoLR6TufziJyJJwnpdZaonWITHBG"]
     );
 }
+
+// Catches: a `[cloud]` grant that enables ungranted features, stops on License
+// rechecks, or allows `set_cloud_edition` to mutate an unconfigured source.
+#[test]
+fn cloud_grant_enables_only_its_features_while_licenses_enable_all() {
+    use coral_edition::{CloudEdition, EnterpriseFeatureId, FeatureState};
+
+    let secrets = EnterpriseFeatureId::new("external-secret-stores");
+    let saml = EnterpriseFeatureId::new("saml-sign-in");
+    let key = Signer::new();
+
+    for kind in ["commercial", "evaluation"] {
+        let licensed = build(&[&key], &[], "2026-11-01");
+        licensed
+            .apply(
+                Some(&key.sign(&payload_of(kind, "2027-06-30"))),
+                date("2026-11-18"),
+            )
+            .expect(kind);
+        assert_eq!(licensed.feature_state(secrets), FeatureState::Enabled);
+        assert_eq!(licensed.feature_state(saml), FeatureState::Enabled);
+    }
+
+    let unconfigured = build(&[&key], &[], "2026-11-01");
+    unconfigured.set_cloud_edition(CloudEdition::new(Edition::Enterprise, [secrets]));
+    assert_eq!(unconfigured.edition(), Edition::Community);
+    assert_eq!(
+        unconfigured.feature_state(secrets),
+        FeatureState::NeedsEnterprise
+    );
+
+    let cloud_url = url::Url::parse("https://api.withcoral.com/internal/v1/cell").expect("url");
+    let cloud = build(&[&key], &[], "2026-11-01");
+    cloud
+        .configure_cloud(&cloud_url, None)
+        .expect("unseeded cloud starts in community");
+    assert_eq!(cloud.edition(), Edition::Community);
+    assert_eq!(cloud.feature_state(secrets), FeatureState::NeedsEnterprise);
+
+    cloud.set_cloud_edition(CloudEdition::new(Edition::Enterprise, [secrets]));
+    assert_eq!(cloud.edition(), Edition::Enterprise);
+    assert_eq!(cloud.feature_state(secrets), FeatureState::Enabled);
+    assert_eq!(cloud.feature_state(saml), FeatureState::NeedsEnterprise);
+    cloud
+        .recheck_license(date("2099-01-01"))
+        .expect("cloud grants never expire on License rechecks");
+
+    cloud.set_cloud_edition(CloudEdition::new(Edition::Community, [] as [&str; 0]));
+    assert_eq!(cloud.edition(), Edition::Community);
+    assert_eq!(cloud.feature_state(secrets), FeatureState::NeedsEnterprise);
+}
+
+// Catches: a released `coral-ee` image pointed at a mock or non-Coral origin
+// to unlock Enterprise Features, or a development build that rejects loopback
+// test servers.
+#[test]
+fn released_builds_require_coral_cloud_origins_while_development_accepts_valid_endpoints() {
+    use coral_edition::{CloudEdition, EnterpriseFeatureId, FeatureState};
+
+    let secrets = EnterpriseFeatureId::new("external-secret-stores");
+    let released = Build::Released(date("2026-11-18"));
+    let development = Build::Development(date("2026-11-18"));
+
+    for (build, url, accepted) in [
+        (released, "https://api.withcoral.com/internal/v1/cell", true),
+        (
+            released,
+            "https://api.staging.withcoral.com/internal/v1/cell",
+            true,
+        ),
+        (
+            released,
+            "https://api.withcoral.com:443/internal/v1/cell",
+            true,
+        ),
+        (released, "http://api.withcoral.com/internal/v1/cell", false),
+        (
+            released,
+            "https://api.withcoral.com:8443/internal/v1/cell",
+            false,
+        ),
+        (
+            released,
+            "https://api.withcoral.com.evil.test/internal/v1/cell",
+            false,
+        ),
+        (
+            released,
+            "https://cloud.example.test/internal/v1/cell",
+            false,
+        ),
+        (released, "http://127.0.0.1:9999/internal/v1/cell", false),
+        (released, "http://localhost:9999/internal/v1/cell", false),
+        (
+            released,
+            "https://user:pass@api.withcoral.com/internal/v1/cell",
+            false,
+        ),
+        (
+            released,
+            "https://api.withcoral.com/internal/v1/cell#frag",
+            false,
+        ),
+        (development, "http://127.0.0.1:9999/internal/v1/cell", true),
+        (development, "http://localhost:9999/internal/v1/cell", true),
+        (development, "http://[::1]:9999/internal/v1/cell", true),
+        (
+            development,
+            "https://cloud.example.test/internal/v1/cell",
+            true,
+        ),
+        (
+            development,
+            "http://cloud.example.test/internal/v1/cell",
+            false,
+        ),
+        (
+            development,
+            "http://user:pass@127.0.0.1:9999/internal/v1/cell",
+            false,
+        ),
+        (
+            development,
+            "http://127.0.0.1:9999/internal/v1/cell#frag",
+            false,
+        ),
+    ] {
+        let source = LicensedEdition::new(Keys::for_build(build), build);
+        let parsed = url::Url::parse(url).expect(url);
+        let result = source.configure_cloud(
+            &parsed,
+            Some(CloudEdition::new(Edition::Enterprise, [secrets])),
+        );
+        if accepted {
+            result.unwrap_or_else(|refusal| panic!("{build:?} {url}: {refusal}"));
+            assert_eq!(source.edition(), Edition::Enterprise, "{build:?} {url}");
+            assert_eq!(
+                source.feature_state(secrets),
+                FeatureState::Enabled,
+                "{build:?} {url}"
+            );
+        } else {
+            let refusal = result.expect_err(url);
+            assert!(
+                refusal.to_string().contains("[cloud]"),
+                "{build:?} {url}: {refusal}"
+            );
+            assert_eq!(source.edition(), Edition::Community, "{build:?} {url}");
+            assert_eq!(
+                source.feature_state(secrets),
+                FeatureState::NeedsEnterprise,
+                "{build:?} {url}"
+            );
+        }
+    }
+}

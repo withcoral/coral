@@ -35,6 +35,7 @@ struct ServerConfigFile {
     credentials: CredentialSettings,
     updates: UpdateSettings,
     license: Option<LicenseSettings>,
+    cloud: Option<CloudSettings>,
     /// Decoded entry by entry in `secret_store_config`, so a failure can name the store.
     secret_stores: Vec<toml::Value>,
     auth: Option<AuthSection>,
@@ -179,6 +180,7 @@ impl LoadedServerConfig {
             credentials,
             updates,
             license,
+            cloud,
             secret_stores,
             auth: _,
             otel,
@@ -190,7 +192,7 @@ impl LoadedServerConfig {
         let search_reconcile_interval = search.reconcile_interval()?;
         let embedder_cores = search.embedder_cores()?;
         let credential_key_env = credentials.key_env()?;
-        let license = license.map(LicenseSettings::validate).transpose()?;
+        let (license, cloud) = edition_sources(license, cloud)?;
         let secret_stores = credentials
             .defined_secret_stores(&secret_stores)?
             .map(|defined| {
@@ -260,6 +262,7 @@ impl LoadedServerConfig {
             update_check: updates.check,
             credential_key_env,
             license,
+            cloud,
             secret_stores,
             sub_agent_factory: launcher.sub_agent_factory.clone(),
             session_auth,
@@ -295,6 +298,8 @@ pub(crate) struct DeploymentConfig {
     credential_key_env: Option<String>,
     /// Where the License is. None without `[license]`.
     license: Option<LicenseSource>,
+    /// Managed cloud control-plane settings. None without `[cloud]`.
+    cloud: Option<CloudConfig>,
     /// None when the deployment turned Secret Stores off.
     secret_stores: Option<SecretStoreDefinitions>,
     /// Builds the Sub-agent's Tools. None when the launch registered none.
@@ -458,6 +463,23 @@ impl DeploymentConfig {
                 })
             }
         }
+    }
+
+    /// The `[cloud]` control-plane endpoint and resolved bearer token, or
+    /// `None` without `[cloud]`.
+    ///
+    /// # Errors
+    ///
+    /// Returns what `read_env` refuses, or refuses a variable whose value is
+    /// not visible ASCII bearer token material.
+    pub(crate) fn cloud(
+        &self,
+        read_env: &dyn Fn(&str, &str) -> Result<String, AppError>,
+    ) -> Result<Option<ResolvedCloudConfig>, AppError> {
+        self.cloud
+            .as_ref()
+            .map(|cloud| cloud.resolve(read_env))
+            .transpose()
     }
 
     /// The `[otel]` section.
@@ -795,6 +817,106 @@ impl LicenseSettings {
             )),
             (None, None) => Err(refused("license", "must set key or key_env, or be removed")),
         }
+    }
+}
+
+/// The `[cloud]` section: managed cloud control-plane endpoint and the
+/// environment variable holding its bearer token.
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct CloudSettings {
+    url: Option<String>,
+    token_env: Option<String>,
+}
+
+const CLOUD_URL: &str = "cloud.url";
+const CLOUD_TOKEN_ENV: &str = "cloud.token_env";
+
+struct CloudConfig {
+    url: coral_outbound::EndpointUrl<coral_outbound::Configured>,
+    token_env: String,
+}
+
+/// Resolved `[cloud]` control-plane settings.
+#[derive(Debug)]
+pub(crate) struct ResolvedCloudConfig {
+    url: coral_outbound::EndpointUrl<coral_outbound::Configured>,
+    token: coral_credentials::Secret,
+}
+
+impl ResolvedCloudConfig {
+    pub(crate) const fn url(&self) -> &coral_outbound::EndpointUrl<coral_outbound::Configured> {
+        &self.url
+    }
+
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "CloudModule (#3722) reads the resolved token")
+    )]
+    pub(crate) const fn token(&self) -> &coral_credentials::Secret {
+        &self.token
+    }
+}
+
+impl CloudSettings {
+    fn validate(self) -> Result<CloudConfig, AppError> {
+        let raw_url = self.url.as_deref().map_or("", str::trim);
+        if raw_url.is_empty() {
+            return Err(refused(CLOUD_URL, "is required"));
+        }
+        let url = coral_outbound::EndpointUrl::<coral_outbound::Configured>::parse(raw_url)
+            .map_err(|error| refused(CLOUD_URL, format_args!("is invalid: {error}")))?;
+        let Some(raw_token_env) = self.token_env else {
+            return Err(refused(CLOUD_TOKEN_ENV, "is required"));
+        };
+        let token_env = super::env_var_name(CLOUD_TOKEN_ENV, &raw_token_env)
+            .map_err(|message| AppError::config(CLOUD_TOKEN_ENV, message))?;
+        Ok(CloudConfig { url, token_env })
+    }
+}
+
+fn edition_sources(
+    license: Option<LicenseSettings>,
+    cloud: Option<CloudSettings>,
+) -> Result<(Option<LicenseSource>, Option<CloudConfig>), AppError> {
+    if license.is_some() && cloud.is_some() {
+        return Err(AppError::config(
+            "cloud",
+            "configure [license] or [cloud], not both",
+        ));
+    }
+    Ok((
+        license.map(LicenseSettings::validate).transpose()?,
+        cloud.map(CloudSettings::validate).transpose()?,
+    ))
+}
+
+impl CloudConfig {
+    fn resolve(
+        &self,
+        read_env: &dyn Fn(&str, &str) -> Result<String, AppError>,
+    ) -> Result<ResolvedCloudConfig, AppError> {
+        let name = &self.token_env;
+        let raw = Zeroizing::new(read_env(CLOUD_TOKEN_ENV, name)?);
+        let trimmed = raw.trim();
+        let token = trimmed
+            .bytes()
+            .all(|byte| byte.is_ascii_graphic())
+            .then(|| coral_credentials::Secret::new(trimmed.to_owned()).ok())
+            .flatten()
+            .ok_or_else(|| {
+                AppError::invalid_secret(
+                    CLOUD_TOKEN_ENV,
+                    name,
+                    format!(
+                        "{CLOUD_TOKEN_ENV} names `{name}`, whose value must be visible ASCII bearer token material"
+                    ),
+                )
+            })?;
+        Ok(ResolvedCloudConfig {
+            url: self.url.clone(),
+            token,
+        })
     }
 }
 
@@ -2346,6 +2468,103 @@ client_secret = 'test-secret'
             matches!(&unset, AppError::MissingSecret { variable, .. } if variable == "CORAL_UNSET_LICENSE"),
             "{unset:?}"
         );
+    }
+
+    // Catches: `[cloud]` and `[license]` accepted together, an unvalidated
+    // `[cloud]` URL or token variable, or a token leaked through `Debug`.
+    #[test]
+    fn cloud_section_is_mutually_exclusive_with_license_and_validates_endpoint_and_token() {
+        const TOKEN: &str = "cell-secret-bearer-token-canary";
+        let read_env = |setting: &str, name: &str| -> Result<String, AppError> {
+            match name {
+                "CORAL_CLOUD_TOKEN" => Ok(format!("  {TOKEN}\n")),
+                "CORAL_BAD_CLOUD_TOKEN" => Ok("has space".to_owned()),
+                _ => Err(AppError::MissingSecret {
+                    setting: setting.to_owned(),
+                    variable: name.to_owned(),
+                }),
+            }
+        };
+
+        assert!(section("").unwrap().cloud(&read_env).unwrap().is_none());
+
+        for url in [
+            "https://api.withcoral.com/internal/v1/cell",
+            "http://127.0.0.1:9999/internal/v1/cell",
+        ] {
+            let raw = format!("[cloud]\nurl = ' {url} '\ntoken_env = ' CORAL_CLOUD_TOKEN '\n");
+            let cloud = section(&raw).unwrap().cloud(&read_env).unwrap().unwrap();
+            assert_eq!(cloud.url().as_url().as_str(), url);
+            assert_eq!(cloud.token().expose(), TOKEN);
+            assert!(!format!("{cloud:?}").contains(TOKEN));
+        }
+
+        for (raw, expected) in [
+            ("[cloud]", Refused::Setting("cloud.url")),
+            ("[cloud]\ntoken_env = 'T'", Refused::Setting("cloud.url")),
+            (
+                "[cloud]\nurl = ' '\ntoken_env = 'T'",
+                Refused::Setting("cloud.url"),
+            ),
+            (
+                "[cloud]\nurl = 'http://api.withcoral.com/v1'\ntoken_env = 'T'",
+                Refused::Setting("cloud.url"),
+            ),
+            (
+                "[cloud]\nurl = 'https://user:pass@api.withcoral.com/v1'\ntoken_env = 'T'",
+                Refused::Setting("cloud.url"),
+            ),
+            (
+                "[cloud]\nurl = 'https://api.withcoral.com/v1#frag'\ntoken_env = 'T'",
+                Refused::Setting("cloud.url"),
+            ),
+            (
+                "[cloud]\nurl = 'https://api.withcoral.com/v1'",
+                Refused::Setting("cloud.token_env"),
+            ),
+            (
+                "[cloud]\nurl = 'https://api.withcoral.com/v1'\ntoken_env = ' '",
+                Refused::Setting("cloud.token_env"),
+            ),
+            (
+                "[cloud]\nurl = 'https://api.withcoral.com/v1'\ntoken_env = 'BAD=NAME'",
+                Refused::Setting("cloud.token_env"),
+            ),
+            (
+                "[cloud]\nurl = 'https://api.withcoral.com/v1'\ntoken_env = 'T'\ntoken = 'inline'",
+                Refused::Decode("cloud.token: unknown field"),
+            ),
+        ] {
+            assert_refused(&section(raw).expect_err(raw), expected, raw);
+        }
+
+        for raw in [
+            "[license]\nkey = 'v4.public.inline'\n[cloud]\nurl = 'https://api.withcoral.com/v1'\ntoken_env = 'T'",
+            "[license]\n[cloud]",
+        ] {
+            let error = section(raw).expect_err(raw);
+            assert_refused(&error, Refused::Setting("cloud"), raw);
+            assert!(
+                error
+                    .to_string()
+                    .contains("configure [license] or [cloud], not both"),
+                "{raw}: {error}"
+            );
+        }
+
+        let unset = section("[cloud]\nurl = 'https://api.withcoral.com/v1'\ntoken_env = 'UNSET'")
+            .unwrap()
+            .cloud(&read_env)
+            .unwrap_err();
+        assert!(matches!(&unset, AppError::MissingSecret { variable, .. } if variable == "UNSET"));
+
+        let bad = section(
+            "[cloud]\nurl = 'https://api.withcoral.com/v1'\ntoken_env = 'CORAL_BAD_CLOUD_TOKEN'",
+        )
+        .unwrap()
+        .cloud(&read_env)
+        .unwrap_err();
+        assert_refused(&bad, Refused::Secret("CORAL_BAD_CLOUD_TOKEN"), "bad token");
     }
 
     #[test]

@@ -7,11 +7,12 @@
 //!
 //! [`SamlModeFactory`] builds the mode from `[auth.provider]` with
 //! `mode = "saml"`. The mode is the Enterprise Feature [`SAML_SIGN_IN`]: it
-//! asks the Edition at each use. While the Edition is Community it ends each
-//! sign-in before the browser leaves Coral, refuses each response before it
-//! reads it, both with `saml_needs_enterprise`, and its metadata answers 404
-//! Not Found. Nothing is deleted. With a License the mode begins sign-ins,
-//! checks each response, proves its person and serves its metadata again.
+//! asks whether [`SAML_SIGN_IN`] is enabled at each use. While it is not, the
+//! mode ends each sign-in before the browser leaves Coral, refuses each
+//! response before it reads it, both with `saml_needs_enterprise`, and its
+//! metadata answers 404 Not Found. Nothing is deleted. Once [`SAML_SIGN_IN`] is
+//! enabled the mode begins sign-ins, checks each response, proves its person
+//! and serves its metadata again.
 //!
 //! A sign-in begins with an unsigned `AuthnRequest` sent by the
 //! HTTP-Redirect binding, with no `RelayState`, whose ID is `_` and the
@@ -67,8 +68,8 @@ use settings::Settings;
 use signature::Signatures;
 
 /// The Enterprise Feature that signs people in by SAML 2.0, for a launching
-/// binary to register among its Enterprise Features. The mode asks the
-/// Edition itself and does not read this value.
+/// binary to register among its Enterprise Features, and the id the mode checks
+/// at each use.
 pub const SAML_SIGN_IN: EnterpriseFeature =
     EnterpriseFeature::new(EnterpriseFeatureId::new("saml-sign-in"), "SAML sign-in");
 
@@ -227,15 +228,15 @@ impl SignInMode for SamlMode {
         vec![self.metadata.clone()]
     }
 
-    /// While the Edition is Enterprise, asked at each request.
+    /// While [`SAML_SIGN_IN`] is enabled, asked at each request.
     fn serves_static_assets(&self) -> bool {
-        self.edition.is_enterprise()
+        self.edition.is_enabled(SAML_SIGN_IN.id())
     }
 
-    /// Warns, while the Edition is Community, that each sign-in is refused,
-    /// then of each certificate past its last day or ending soon.
+    /// Warns, while [`SAML_SIGN_IN`] is not enabled, that each sign-in is
+    /// refused, then of each certificate past its last day or ending soon.
     fn started(&self, now: UnixNanos) {
-        if !self.edition.is_enterprise() {
+        if !self.edition.is_enabled(SAML_SIGN_IN.id()) {
             tracing::warn!("SAML sign-in needs the Enterprise Edition, so each sign-in is refused");
         }
         certificate::warn_at_start(&self.settings.certificates, now);
@@ -247,7 +248,7 @@ impl SignInMode for SamlMode {
     }
 
     async fn begin(&self, sign_in: &SignInValue, now: UnixNanos) -> Result<Url, Refusal> {
-        if !self.edition.is_enterprise() {
+        if !self.edition.is_enabled(SAML_SIGN_IN.id()) {
             return Err(Refusal::new(NEEDS_ENTERPRISE, now));
         }
         Ok(request::redirect(
@@ -260,10 +261,10 @@ impl SignInMode for SamlMode {
     }
 
     /// Checks 1 to 3: the form, the XML, and the request the response
-    /// answers. While the Edition is Community, it reads nothing.
+    /// answers. While [`SAML_SIGN_IN`] is not enabled, it reads nothing.
     fn names(&self, request: &ModeRequest<'_>, now: UnixNanos) -> Named {
         let refused = |code| Named::Refused(Refusal::new(code, now));
-        if !self.edition.is_enterprise() {
+        if !self.edition.is_enabled(SAML_SIGN_IN.id()) {
             return refused(NEEDS_ENTERPRISE);
         }
         let xml = match response::xml(request.body) {
@@ -301,7 +302,7 @@ impl SignInMode for SamlMode {
     ) -> Result<Checked, Refusal> {
         let now = clock.now();
         let refused = |code| Refusal::new(code, now);
-        if !self.edition.is_enterprise() {
+        if !self.edition.is_enabled(SAML_SIGN_IN.id()) {
             return Err(refused(NEEDS_ENTERPRISE));
         }
         // Core hands `check` the request that `names` accepted, with the

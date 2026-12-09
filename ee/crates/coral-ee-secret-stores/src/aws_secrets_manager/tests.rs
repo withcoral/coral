@@ -365,26 +365,50 @@ async fn secrets_manager_calls(aws: &MockServer) -> usize {
         .count()
 }
 
-/// ADR 0033: an Enterprise Feature refuses while the Edition is Community,
-/// checks the Edition on every use, and deletes nothing.
+/// ADR 0033 & #3814: an Enterprise Feature refuses whenever its feature id is
+/// not enabled (including when the Edition is Enterprise with other features),
+/// checks on every use, and deletes nothing.
 #[tokio::test]
-async fn a_store_reads_only_while_the_edition_is_enterprise() {
+async fn a_store_reads_only_while_external_secret_stores_is_enabled() {
+    use coral_edition::CloudEdition;
+
     let aws = aws().await;
     answer(&aws, 200, json!({ "SecretString": "v" })).await;
     let switch = Arc::new(SwitchedEdition::default());
-    let store = AwsSecretsManagerKind::new(EditionCheck::new(Arc::clone(&switch) as _))
+    let check = EditionCheck::new(Arc::clone(&switch) as _);
+    let store = AwsSecretsManagerKind::new(check.clone())
         .build(&store_name(), &settings(&aws.uri()), &environment(&aws))
         .unwrap();
     let reference = reference("team/jira", None);
 
+    for case in ["community", "enterprise without external-secret-stores"] {
+        if case != "community" {
+            check.set_cloud_edition(CloudEdition::new(Edition::Enterprise, ["saml-sign-in"]));
+        }
+        assert_eq!(store.status(), StoreStatus::NeedsEnterprise, "{case}");
+        assert_eq!(
+            store.read(&reference).await.unwrap_err(),
+            Error::NeedsEnterprise,
+            "{case}"
+        );
+        assert!(
+            aws.received_requests().await.unwrap().is_empty(),
+            "{case}: a refused read sends nothing"
+        );
+    }
+
+    check.set_cloud_edition(CloudEdition::new(
+        Edition::Enterprise,
+        [crate::EXTERNAL_SECRET_STORES.id()],
+    ));
+    assert_eq!(store.status(), StoreStatus::Available);
+    assert_eq!(store.read(&reference).await.unwrap().expose(), "v");
+
+    check.set_cloud_edition(CloudEdition::new(Edition::Enterprise, ["saml-sign-in"]));
     assert_eq!(store.status(), StoreStatus::NeedsEnterprise);
     assert_eq!(
         store.read(&reference).await.unwrap_err(),
         Error::NeedsEnterprise
-    );
-    assert!(
-        aws.received_requests().await.unwrap().is_empty(),
-        "a refused read sends nothing"
     );
 
     switch.set(Edition::Enterprise);

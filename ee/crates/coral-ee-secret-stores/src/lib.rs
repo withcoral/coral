@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: LicenseRef-Coral-Enterprise
 
-//! Secret Store kinds that need the Enterprise Edition (ADR 0036).
+//! Secret Store kinds that need [`EXTERNAL_SECRET_STORES`] (ADR 0036).
 //!
 //! [`KvV2Kind`] builds `HashiCorp` Vault and `OpenBao` KV version 2 stores, and
-//! [`AwsSecretsManagerKind`] AWS Secrets Manager stores. Each store asks the
-//! Edition on every read: while it is Community, the read fails with
-//! [`Error::NeedsEnterprise`] before anything is sent, and nothing is deleted.
+//! [`AwsSecretsManagerKind`] AWS Secrets Manager stores. Each store asks
+//! whether [`EXTERNAL_SECRET_STORES`] is enabled on every read: while it is
+//! not, the read fails with [`Error::NeedsEnterprise`] before anything is sent,
+//! and nothing is deleted.
 
 use std::sync::Arc;
 
@@ -251,7 +252,7 @@ impl SecretStoreFactory for AwsSecretsManagerKind {
     }
 }
 
-/// A store that reads only while the Edition is Enterprise.
+/// A store that reads only while [`EXTERNAL_SECRET_STORES`] is enabled.
 struct EnterpriseOnly<S> {
     edition: EditionCheck,
     store: S,
@@ -264,14 +265,14 @@ impl<S: SecretStore> SecretStore for EnterpriseOnly<S> {
     }
 
     async fn read(&self, reference: &SecretReference) -> Result<Secret, Error> {
-        if !self.edition.is_enterprise() {
+        if !self.edition.is_enabled(EXTERNAL_SECRET_STORES.id()) {
             return Err(Error::NeedsEnterprise);
         }
         self.store.read(reference).await
     }
 
     fn status(&self) -> StoreStatus {
-        if self.edition.is_enterprise() {
+        if self.edition.is_enabled(EXTERNAL_SECRET_STORES.id()) {
             self.store.status()
         } else {
             StoreStatus::NeedsEnterprise

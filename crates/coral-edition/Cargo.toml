@@ -16,3 +16,4 @@ test-fixtures = []
 [dependencies]
 chrono.workspace = true
 coral-credentials.workspace = true
+url.workspace = true

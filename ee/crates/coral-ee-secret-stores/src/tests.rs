@@ -180,10 +180,13 @@ fn building_a_store_sends_nothing() {
     .unwrap();
 }
 
-/// ADR 0033: an Enterprise Feature refuses while the Edition is Community,
-/// checks the Edition on every use, and deletes nothing.
+/// ADR 0033 & #3814: an Enterprise Feature refuses whenever its feature id is
+/// not enabled (including when the Edition is Enterprise with other features),
+/// checks on every use, and deletes nothing.
 #[tokio::test]
-async fn a_store_reads_only_while_the_edition_is_enterprise() {
+async fn a_store_reads_only_while_external_secret_stores_is_enabled() {
+    use coral_edition::CloudEdition;
+
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/v1/auth/approle/login"))
@@ -200,19 +203,40 @@ async fn a_store_reads_only_while_the_edition_is_enterprise() {
         .mount(&server)
         .await;
     let switch = Arc::new(SwitchedEdition::default());
-    let kind = KvV2Kind::new(EditionCheck::new(Arc::clone(&switch) as _));
+    let check = EditionCheck::new(Arc::clone(&switch) as _);
+    let kind = KvV2Kind::new(check.clone());
     let store = build(&kind, &good(&server.uri()), Some("secret-id")).unwrap();
     let reference =
         SecretReference::new("store".into(), "team/jira".into(), Some("token".into())).unwrap();
 
+    for case in ["community", "enterprise without external-secret-stores"] {
+        if case != "community" {
+            check.set_cloud_edition(CloudEdition::new(Edition::Enterprise, ["saml-sign-in"]));
+        }
+        assert_eq!(store.status(), StoreStatus::NeedsEnterprise, "{case}");
+        assert_eq!(
+            store.read(&reference).await.unwrap_err(),
+            Error::NeedsEnterprise,
+            "{case}"
+        );
+        assert!(
+            server.received_requests().await.unwrap().is_empty(),
+            "{case}: a refused read sends nothing"
+        );
+    }
+
+    check.set_cloud_edition(CloudEdition::new(
+        Edition::Enterprise,
+        [super::EXTERNAL_SECRET_STORES.id()],
+    ));
+    assert_eq!(store.status(), StoreStatus::Available);
+    assert_eq!(store.read(&reference).await.unwrap().expose(), "value");
+
+    check.set_cloud_edition(CloudEdition::new(Edition::Enterprise, ["saml-sign-in"]));
     assert_eq!(store.status(), StoreStatus::NeedsEnterprise);
     assert_eq!(
         store.read(&reference).await.unwrap_err(),
         Error::NeedsEnterprise
-    );
-    assert!(
-        server.received_requests().await.unwrap().is_empty(),
-        "a refused read sends nothing"
     );
 
     switch.set(Edition::Enterprise);

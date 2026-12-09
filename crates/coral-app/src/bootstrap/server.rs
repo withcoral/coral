@@ -393,7 +393,7 @@ impl PreparedServerBuilder {
         } = self;
         let launcher = builder.launcher;
         let clock = launcher.clock();
-        let license_notices = apply_license(&deployment_config, &launcher, clock.as_ref())?;
+        let license_notices = configure_edition(&deployment_config, &launcher, clock.as_ref())?;
         let policy = deployment_config.outbound_policy(builder.outbound_defaults);
         let vault = open_credential_vault(
             deployment_config.credential_key_env(),
@@ -706,17 +706,25 @@ fn build_authorization_server(
     ))
 }
 
-/// Hands the configured License to the launching binary's Edition source,
-/// once, and returns what to log about it once telemetry starts. A License
-/// Coral must not start with refuses the start.
+/// Configures the launching binary's Edition source from `[cloud]` or
+/// `[license]`, once, and returns what to log about a License once telemetry
+/// starts. A source Coral must not start with refuses the start.
 ///
 /// The clock is read once. Only an Evaluation License is decided with it
 /// (ADR 0038).
-fn apply_license(
+fn configure_edition(
     deployment_config: &DeploymentConfig,
     launcher: &Launcher,
     clock: &dyn coral_db::Clock,
 ) -> Result<Vec<coral_edition::LicenseNotice>, AppError> {
+    if let Some(cloud) = deployment_config.cloud(&AppEnvironment::required_env_var)? {
+        launcher
+            .extensions
+            .edition
+            .configure_cloud(cloud.url().as_url(), None)
+            .map_err(|refusal| AppError::config("cloud.url", refusal.to_string()))?;
+        return Ok(Vec::new());
+    }
     let license = deployment_config.license(&AppEnvironment::required_env_var)?;
     launcher
         .extensions

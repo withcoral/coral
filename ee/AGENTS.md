@@ -9,9 +9,10 @@ The root `AGENTS.md` applies here too. These rules add to it.
 - When an Enterprise Feature needs something new from the rest of Coral, add a
   general extension point outside `ee/` first, then implement it here. Reach
   it through `coral_app::Extensions`.
-- An Enterprise Feature checks `EditionCheck::is_enterprise` each time it is
-  used, not once at startup, so it never caches the Edition. Give each one a
-  test that it refuses to work while the Edition is Community.
+- An Enterprise Feature checks `EditionCheck::is_enabled` with its own
+  `EnterpriseFeatureId` each time it is used, not once at startup. Give each
+  one a test that it fails closed while its feature is omitted, even when the
+  Edition is Enterprise with other features enabled.
 - Never add a private signing key to the repository or CI. A test that needs
   a License other than the ones in `crates/coral-test-support/test-licenses/`
   signs it with a signing key it generates (ADR 0038). Those are for development and

@@ -48,19 +48,23 @@ on. It holds only dates, counts and values from fixed lists. A process that an e
 blocks never makes or sends one, and a day that only blocked processes saw gets none. _Avoid_: telemetry (Coral's traces
 and metrics), analytics event, ping
 
-**Edition**: Whether a Coral deployment runs as the Community Edition or the Enterprise Edition. A License sets it when
-Coral starts. Since a deployment holds one Organization, the Edition is also the Organization's.
+**Edition**: Whether a Coral deployment runs as the Community Edition or the Enterprise Edition. A self-hosted
+deployment sets it from a License or an AWS Marketplace contract, while a managed cloud deployment sets it from the
+control plane over `[cloud]`. Since a deployment holds one Organization, the Edition is also the Organization's.
 _Avoid_: tier, plan, license (for the Edition itself)
 
-**Community Edition**: The Edition with no Enterprise Features enabled. Every build runs as Community until a License
-says otherwise. _Avoid_: OSS edition, core, free edition
+**Community Edition**: The Edition with no Enterprise Features enabled. Every build starts as Community until a
+License, an AWS Marketplace contract, or the control plane over `[cloud]` says otherwise. _Avoid_: OSS edition, core,
+free edition
 
-**Enterprise Edition**: The Edition that enables the Enterprise Features a build contains. _Avoid_: EE (outside code
-paths), commercial edition, pro
+**Enterprise Edition**: The Edition in which Enterprise Features a build contains can be enabled. _Avoid_: EE (outside
+code paths), commercial edition, pro
 
 **Enterprise Feature**: A product feature that only the Enterprise Edition enables, such as External Secret Stores. It
-may cover several kinds of one thing, as External Secret Stores covers every Secret Store kind but `env`. A build that
-contains it enables it only while the Edition is Enterprise. A build that lacks it does not know that it exists.
+may cover several kinds of one thing, as External Secret Stores covers every Secret Store kind but `env`. A self-hosted
+deployment whose License or AWS Marketplace contract sets Enterprise enables every Enterprise Feature the build
+contains, while a managed cloud deployment enables the specific Enterprise Features granted by the control plane over
+`[cloud]`. A build that lacks an Enterprise Feature does not know that it exists.
 _Avoid_: capability (a Program term), entitlement, add-on
 
 **External Secret Stores**: The Enterprise Feature that reads Credential Fields from a Secret Store of any kind but
