@@ -240,3 +240,92 @@ pub(crate) async fn insert_user_as_the_release_before(
         .unwrap();
     user_id
 }
+
+/// Reports whether any User holds a User Identifier from an Identity Provider:
+/// false for an empty database or Built-in Users (with or without a Sign-in
+/// Credential), and true once any User holds an OIDC Subject or `NameID`, even
+/// after that User's Organization Membership is removed.
+#[tokio::test]
+async fn any_exists_distinguishes_built_in_users_from_identity_provider_users() {
+    use coral_test_support::{change, trace};
+    use coral_workspace::{AuthenticatedUser, EmailAdmission, IfMatch, RequestId};
+
+    // Empty database and Built-in Users (first Owner with Sign-in Credential
+    // and an invited Member with none) hold no User Identifier.
+    let built_in_only = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
+    let db = built_in_only.database();
+    assert!(!super::any_exists(&db).await.unwrap(), "empty database");
+
+    let directory = UserDirectory::new(db.clone());
+    let owner = directory
+        .create_first_owner(
+            "owner@example.test",
+            "Owner",
+            "correct horse battery",
+            NOW,
+            trace('1'),
+        )
+        .await
+        .unwrap();
+    let owner_actor = AuthenticatedUser::organization_member(owner.user_id().clone(), owner.role());
+    directory
+        .create_from_email(
+            &change(owner_actor, NOW.get() + 1, '2'),
+            &RequestId::generate(),
+            "member@example.test",
+            EmailAdmission::On,
+        )
+        .await
+        .unwrap();
+    assert!(
+        !super::any_exists(&db).await.unwrap(),
+        "Built-in Users hold no User Identifier"
+    );
+
+    // An OIDC Subject or NameID User makes `any_exists` true, and removing
+    // that User's Organization Membership keeps their identifier.
+    for (case, login) in [
+        (
+            "OIDC Subject",
+            VerifiedLogin::oidc(ISSUER, "ana", None, NOW),
+        ),
+        ("NameID", VerifiedLogin::name_id("ana-name-id", None, NOW)),
+    ] {
+        let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
+        let db = fixture.database();
+        let directory = UserDirectory::new(db.clone());
+        let owner = directory
+            .create_first_owner(
+                "owner@example.test",
+                "Owner",
+                "correct horse battery",
+                NOW,
+                trace('3'),
+            )
+            .await
+            .unwrap();
+        let owner_actor =
+            AuthenticatedUser::organization_member(owner.user_id().clone(), owner.role());
+        let LoginProvisioning::Provisioned(user_id) =
+            directory.provision_login(login).await.unwrap()
+        else {
+            panic!("{case}: login must provision a User");
+        };
+        assert!(
+            super::any_exists(&db).await.unwrap(),
+            "{case}: User holds a User Identifier"
+        );
+
+        crate::tests::remove_organization_member(
+            db.clone(),
+            &change(owner_actor, NOW.get() + 10, '4'),
+            &user_id,
+            &IfMatch::any(),
+        )
+        .await;
+        assert!(
+            super::any_exists(&db).await.unwrap(),
+            "{case}: removed Member still holds their User Identifier"
+        );
+    }
+}

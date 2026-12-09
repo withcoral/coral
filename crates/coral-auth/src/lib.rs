@@ -53,7 +53,7 @@ pub use audience::PrivateAudience;
 mod repository;
 mod session;
 pub mod sign_in_credentials;
-mod user_identifiers;
+pub mod user_identifiers;
 pub mod user_tokens;
 
 pub use authentication::{AuthenticationError, PrincipalAuthentication, WorkspaceFixedBy};

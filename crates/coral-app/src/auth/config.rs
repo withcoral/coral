@@ -241,6 +241,11 @@ impl AuthSettings {
             .map(|web| web.public_url.as_str())
     }
 
+    /// Whether `[auth.provider]` selects Built-in Sign-in.
+    pub(crate) const fn is_built_in(&self) -> bool {
+        matches!(self.sign_in, SignIn::BuiltIn(_))
+    }
+
     /// Fetches the secrets the config only points at — the OIDC provider's
     /// client secret, when the mode is OIDC, and the session signing key —
     /// and builds the session-token issuer keyed by the latter. A registered
@@ -320,6 +325,11 @@ impl ResolvedAuthSettings {
     /// How long a Refresh Grant can refresh after its sign-in.
     pub(super) fn refresh_token_ttl(&self) -> Duration {
         self.refresh_token_ttl
+    }
+
+    /// The name of the sign-in mode that `[auth.provider]` configures.
+    pub(crate) const fn sign_in_mode_name(&self) -> ModeName {
+        self.sign_in.mode_name()
     }
 
     /// The sign-in mode that `[auth.provider]` configures, and the name its
@@ -708,6 +718,16 @@ enum SignIn<P> {
     Oidc(Box<P>),
     BuiltIn(Url),
     Mode(ModeName, Arc<dyn SignInMode>),
+}
+
+impl<P> SignIn<P> {
+    const fn mode_name(&self) -> ModeName {
+        match self {
+            Self::Oidc(_) => oidc_mode::NAME,
+            Self::BuiltIn(_) => built_in_mode::NAME,
+            Self::Mode(name, _) => *name,
+        }
+    }
 }
 
 /// Reads `mode` from `[auth.provider]` and gives the rest of the table to

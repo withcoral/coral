@@ -10,7 +10,7 @@ pub(crate) mod repository;
 #[cfg(test)]
 pub(crate) mod tests;
 
-use coral_db::{QueryExecutor, Transaction, UnixNanos};
+use coral_db::{Database, QueryExecutor, Transaction, UnixNanos};
 
 use crate::{Error, UserId};
 
@@ -66,6 +66,20 @@ pub(crate) enum LinkOutcome {
     /// Nobody holds the identifier, and the User holds another one of this
     /// kind. Nothing changed.
     UserHoldsAnother,
+}
+
+/// Whether any User in the deployment holds a User Identifier in the store.
+///
+/// Opens a read snapshot so `SQLite` does not take a write lock.
+///
+/// # Errors
+///
+/// Returns a database failure.
+pub async fn any_exists(database: &Database) -> Result<bool, coral_db::Error> {
+    let mut transaction = database.begin_read_snapshot().await?;
+    let exists = repository::any_exists(&mut transaction).await?;
+    transaction.commit().await?;
+    Ok(exists)
 }
 
 /// Finds the User that holds `identifier`, by its exact value.

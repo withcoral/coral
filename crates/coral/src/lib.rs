@@ -220,6 +220,9 @@ async fn run_runtime(extensions: coral_app::Extensions) -> Result<(), ProcessErr
         println!("Coral Provider OAuth callback listening on {callback}");
     }
     println!("Coral Instance {} started", server.coral_instance_id());
+    if let Some(line) = sign_in_mode_line(server.sign_in_mode()) {
+        println!("{line}");
+    }
     println!("Coral gRPC server listening on {endpoint}");
     println!(
         "Coral Run Executor listener on {}",
@@ -464,6 +467,12 @@ async fn wait_for_shutdown_signal_or_server_exit(
     }
 }
 
+/// The operator stdout line naming the deployment's configured sign-in mode,
+/// or `None` when sign-in is off (local mode).
+fn sign_in_mode_line(mode: Option<&str>) -> Option<String> {
+    mode.map(|mode| format!("Coral sign-in mode: {mode}"))
+}
+
 /// Warns when `listener`, bound to `address`, is reachable from another
 /// machine.
 fn exposure_warning(
@@ -680,6 +689,22 @@ mod tests {
                 exposure_warning(listener, address.parse().unwrap(), authenticated),
                 expected,
                 "{address}"
+            );
+        }
+    }
+
+    #[test]
+    fn sign_in_mode_line_names_every_configured_mode_and_omits_local_mode() {
+        for (mode, expected) in [
+            (None, None),
+            (Some("oidc"), Some("Coral sign-in mode: oidc")),
+            (Some("built-in"), Some("Coral sign-in mode: built-in")),
+            (Some("test"), Some("Coral sign-in mode: test")),
+        ] {
+            assert_eq!(
+                sign_in_mode_line(mode).as_deref(),
+                expected,
+                "mode={mode:?}"
             );
         }
     }

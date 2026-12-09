@@ -373,6 +373,13 @@ impl DeploymentConfig {
         self.session_auth.is_some()
     }
 
+    /// Whether `[auth.provider]` selects Built-in Sign-in.
+    pub(crate) fn is_built_in_sign_in(&self) -> bool {
+        self.session_auth
+            .as_ref()
+            .is_some_and(|auth| auth.settings.is_built_in())
+    }
+
     /// The operator's outbound permissions over the composition's `defaults`.
     pub(crate) fn outbound_policy(
         &self,
@@ -1363,6 +1370,11 @@ impl SessionAuthSettings {
     /// How an Organization Owner invites people in this deployment.
     pub(crate) fn invite_mode(&self) -> coral_workspace::InviteMode {
         self.settings.invite_mode()
+    }
+
+    /// The sign-in mode configured in `[auth.provider]`.
+    pub(crate) const fn sign_in_mode(&self) -> coral_sign_in::ModeName {
+        self.settings.sign_in_mode_name()
     }
 
     /// Outbound external directory synchronization settings, when configured.
