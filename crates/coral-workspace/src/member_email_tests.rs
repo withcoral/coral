@@ -8,8 +8,8 @@ use crate::tests::at_version;
 use crate::{
     AccessRemovalTarget, AuthenticatedUser, ChangeContext, EmailAdmission, EmailChanges, Error,
     FirstOwnerProfile, IfMatch, InviteMode, OrganizationLifecycleAction as Action,
-    OrganizationMembership,
-    OrganizationModule, OrganizationRole, RequestId, TraceId, UserId, UserProfile, WorkspaceModule,
+    OrganizationMembership, OrganizationModule, OrganizationRole, RequestId, TraceId, UserId,
+    UserProfile, WorkspaceModule,
 };
 
 type Outcome = Result<OrganizationMembership, Error>;
@@ -445,13 +445,13 @@ async fn try_first_owner(db: &coral_db::Database, id: &str, email: &str, name: &
     Ok(created)
 }
 
-async fn org_snapshot(
-    db: &coral_db::Database,
-) -> (
+type OrgSnapshot = (
     Vec<(String, String, i64, i64)>,
-    Vec<(String, Option<String>, Option<String>)>,
-    Vec<(String, String, String)>,
-) {
+    Vec<(String, Option<String>, Option<String>, Option<i64>, i64)>,
+    Vec<(String, String, String, i64, String)>,
+);
+
+async fn org_snapshot(db: &coral_db::Database) -> OrgSnapshot {
     let sel = |table: &str, cols: &[&str], order: &str| {
         Query::select()
             .columns(cols.iter().copied().map(Alias::new))
@@ -469,19 +469,50 @@ async fn org_snapshot(
         .unwrap(),
         db.fetch_all(sel(
             "user_profiles",
-            &["user_id", "name", "email"],
+            &["user_id", "name", "email", "email_verified", "observed_at"],
             "user_id",
         ))
         .await
         .unwrap(),
         db.fetch_all(sel(
             "organization_lifecycle_events",
-            &["actor_user_id", "target_user_id", "action"],
+            &[
+                "actor_user_id",
+                "target_user_id",
+                "action",
+                "occurred_at_unix_nanos",
+                "trace_id",
+            ],
             "target_user_id",
         ))
         .await
         .unwrap(),
     )
+}
+
+fn expected_after_first_owner(
+    mut before: OrgSnapshot,
+    winner: &UserId,
+    name: &str,
+    email: &str,
+    trace: &TraceId,
+) -> OrgSnapshot {
+    let id = winner.as_str().to_owned();
+    before.0.push((id.clone(), "owner".into(), 1, 0));
+    before.0.sort();
+    before
+        .1
+        .push((id.clone(), Some(name.into()), Some(email.into()), None, 0));
+    before.1.sort();
+    before.2.push((
+        id.clone(),
+        id,
+        Action::Created.as_str().into(),
+        42,
+        trace.as_str().to_owned(),
+    ));
+    before.2.sort_by(|a, b| a.1.cmp(&b.1));
+    before
 }
 
 // Catches: `create_first_owner_in_transaction` accepting a held email, leaving
@@ -513,18 +544,19 @@ async fn creating_the_first_owner_commits_once_and_refuses_once_an_owner_exists(
     .await
     .unwrap();
     tx.commit().await.unwrap();
-    let before_held = org_snapshot(&db).await;
+    let before_race = org_snapshot(&db).await;
 
     let held = try_first_owner(&db, "owner-held", " MEMBER@example.test ", "Ada").await;
     assert!(matches!(&held, Err(Error::EmailHeld(h)) if h == &user("member")));
-    assert_eq!(org_snapshot(&db).await, before_held);
+    assert_eq!(org_snapshot(&db).await, before_race);
 
     let (first, second) = tokio::join!(
         try_first_owner(&db, "owner-a", "  Ada@Example.test ", "  Ada Lovelace  "),
         try_first_owner(&db, "owner-b", "bea@example.test", "Bea"),
     );
-    let (created, refused) = match (first, second) {
-        (Ok(created), Err(refused)) | (Err(refused), Ok(created)) => (created, refused),
+    let (created, refused, winner_name, winner_email) = match (first, second) {
+        (Ok(created), Err(refused)) => (created, refused, "Ada Lovelace", "Ada@Example.test"),
+        (Err(refused), Ok(created)) => (created, refused, "Bea", "bea@example.test"),
         other => panic!("one commits and the other is refused: {other:?}"),
     };
     assert!(matches!(refused, Error::OrganizationOwnerAlreadyExists));
@@ -533,21 +565,40 @@ async fn creating_the_first_owner_commits_once_and_refuses_once_an_owner_exists(
         (OrganizationRole::Owner, true, 1)
     );
     assert!(organization.has_owner().await.unwrap());
+    assert_eq!(
+        org_snapshot(&db).await,
+        expected_after_first_owner(
+            before_race,
+            created.user_id(),
+            winner_name,
+            winner_email,
+            &trace
+        )
+    );
     let actor = organization
         .resolve_user_authority(created.user_id())
         .await
         .unwrap();
-    let mut member_ids: Vec<_> = organization
-        .list_memberships(&actor)
+    let (_, profile) = organization
+        .inspect_current_membership(&actor)
         .await
-        .unwrap()
-        .into_iter()
-        .map(|(m, _)| m.user_id().clone())
-        .collect();
-    member_ids.sort();
-    let mut expected_ids = vec![user("member"), created.user_id().clone()];
-    expected_ids.sort();
-    assert_eq!(member_ids, expected_ids);
+        .unwrap();
+    assert_eq!(
+        (profile.name.as_deref(), profile.email.as_deref()),
+        (Some(winner_name), Some(winner_email))
+    );
+    assert!(
+        organization
+            .list_lifecycle_events(&actor)
+            .await
+            .unwrap()
+            .iter()
+            .any(|e| &e.actor_user_id == created.user_id()
+                && &e.target_user_id == created.user_id()
+                && e.action == Action::Created
+                && e.occurred_at == UnixNanos::new(42)
+                && e.trace_id == trace)
+    );
 
     // An upstream-suspended Owner still counts as a current Owner and writes nothing on refusal.
     let mut tx = db.begin().await.unwrap();
