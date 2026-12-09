@@ -155,6 +155,8 @@ enum ProviderGenerationTypes {
 const SHARED_TYPE_ROWS_PER_INSERT: usize = 256;
 /// Shared type names looked up per select, within every database's bind limit.
 const SHARED_TYPE_NAMES_PER_SELECT: usize = 256;
+/// Tool Keys looked up per select, within every database's bind limit.
+const TOOL_KEYS_PER_SELECT: usize = 256;
 
 /// The columns of a Tool row other than its Generation, which
 /// [`tool_columns`] names.
@@ -1238,40 +1240,68 @@ pub(super) async fn available_search_targets(
     rows.into_iter().map(SearchTargetRow::decode).collect()
 }
 
+const SEARCHABLE_TOOL_COLUMNS: [MaterializedTools; 10] = [
+    MaterializedTools::ToolKey,
+    MaterializedTools::RelativePath,
+    MaterializedTools::Protocol,
+    MaterializedTools::Title,
+    MaterializedTools::Description,
+    MaterializedTools::Deprecated,
+    MaterializedTools::TagsJson,
+    MaterializedTools::Guidance,
+    MaterializedTools::DefinitionJson,
+    MaterializedTools::InputSchemaId,
+];
+
+fn searchable_tools_query(generation_id: &ProviderGenerationId) -> sea_query::SelectStatement {
+    Query::select()
+        .columns(SEARCHABLE_TOOL_COLUMNS)
+        .from(MaterializedTools::Table)
+        .and_where(Expr::col(MaterializedTools::ProviderGenerationId).eq(generation_id.to_string()))
+        .and_where(
+            Expr::col(MaterializedTools::Availability)
+                .eq(ToolAvailability::Available.as_storage_str()),
+        )
+        .order_by(MaterializedTools::ToolKey, Order::Asc)
+        .to_owned()
+}
+
 pub(super) async fn searchable_tools(
     transaction: &mut Transaction<'_>,
     generation_id: &ProviderGenerationId,
 ) -> Result<Vec<crate::SearchableTool>, Error> {
     let contract = retained_credential_contract(transaction, generation_id).await?;
     let rows: Vec<SearchableToolRow> = transaction
-        .fetch_all(
-            Query::select()
-                .columns([
-                    MaterializedTools::ToolKey,
-                    MaterializedTools::RelativePath,
-                    MaterializedTools::Protocol,
-                    MaterializedTools::Title,
-                    MaterializedTools::Description,
-                    MaterializedTools::Deprecated,
-                    MaterializedTools::TagsJson,
-                    MaterializedTools::Guidance,
-                    MaterializedTools::DefinitionJson,
-                    MaterializedTools::InputSchemaId,
-                ])
-                .from(MaterializedTools::Table)
-                .and_where(
-                    Expr::col(MaterializedTools::ProviderGenerationId)
-                        .eq(generation_id.to_string()),
-                )
-                .and_where(
-                    Expr::col(MaterializedTools::Availability)
-                        .eq(ToolAvailability::Available.as_storage_str()),
-                )
-                .order_by(MaterializedTools::ToolKey, Order::Asc)
-                .to_owned(),
-        )
+        .fetch_all(searchable_tools_query(generation_id))
         .await?;
     rows.into_iter().map(|row| row.decode(&contract)).collect()
+}
+
+pub(super) async fn searchable_tools_by_keys(
+    transaction: &mut Transaction<'_>,
+    generation_id: &ProviderGenerationId,
+    keys: &[ToolKey],
+) -> Result<Vec<crate::SearchableTool>, Error> {
+    if keys.is_empty() {
+        return Ok(Vec::new());
+    }
+    let contract = retained_credential_contract(transaction, generation_id).await?;
+    let unique_keys: Vec<&str> = keys
+        .iter()
+        .map(ToolKey::as_str)
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let mut tools = Vec::with_capacity(unique_keys.len());
+    for chunk in unique_keys.chunks(TOOL_KEYS_PER_SELECT) {
+        let mut query = searchable_tools_query(generation_id);
+        query.and_where(Expr::col(MaterializedTools::ToolKey).is_in(chunk.iter().copied()));
+        let rows: Vec<SearchableToolRow> = transaction.fetch_all(query).await?;
+        for row in rows {
+            tools.push(row.decode(&contract)?);
+        }
+    }
+    Ok(tools)
 }
 
 /// The columns a [`ToolListingRow`] decodes.
