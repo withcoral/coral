@@ -107,12 +107,18 @@ test('Activity keeps one hierarchy, exact retained evidence, and narrow-screen r
           ).not.toBe(true)
           const rejected = await execute.exec('return { invalid syntax;')
           expect(rejected.isError).toBe(true)
-          // Keep enough children to require real scrolling in the continuous history.
-          for (let index = 0; index < 45; index++) {
-            expect((await execute.describe('coral.private.history.snapshot')).isError).not.toBe(
-              true,
-            )
+          // Rejected submissions fill the waterfall without starting Runs. The last
+          // discovery still records the replacement source at the bottom of the Task.
+          for (let index = 0; index < 44; index++) {
+            const filler = await execute.callTool('exec', {
+              task_id: task,
+              intent: `History scroll fixture ${index + 1}`,
+              program: 'return { invalid syntax;',
+            })
+            expect(filler.error).toBeUndefined()
+            expect(filler.result?.isError).toBe(true)
           }
+          expect((await execute.describe('coral.private.history.snapshot')).isError).not.toBe(true)
           expect((await execute.endTask('failure', 'No invoice export tool 🪸')).isError).not.toBe(
             true,
           )
@@ -211,6 +217,13 @@ test('Activity keeps one hierarchy, exact retained evidence, and narrow-screen r
         const rejectedRow = page
           .getByRole('row', { includeHidden: true })
           .and(page.locator('[aria-description="rejected"]'))
+          .filter({
+            has: page.getByRole('link', {
+              name: 'Call one Tool',
+              exact: true,
+              includeHidden: true,
+            }),
+          })
         await rejectedRow.waitFor()
         expect(await rejectedRow.getAttribute('aria-description')).toBe('rejected')
         expect(await rejectedRow.getAttribute('title')).toBeNull()
