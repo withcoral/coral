@@ -438,7 +438,7 @@ const directActivation = activation('add or reconnect the server')
 const pluginActivation = activation('add or reconnect the server or install a plugin')
 /** A configured server may not work, so the role's steps wait for a call that does. */
 const liveCheck =
-  '7. If your client needs a reload, a restart or a new chat, ask me to do that now. Wait for me. On the server with this exact URL, call exec with a read-only TypeScript Program: return (await coral.listProviders({})).data; If I chose to use or reconnect another server, use that server instead. Pass goal and intent on this first exec. Pass intent on every later exec and reuse the task_id. While the Run is running or has_more is true, call wait with the same run_id and the latest next_cursor as cursor until the result is complete. For each new invoking_user required action, share its full URL, call show_required_actions once, and keep waiting on the same Run. Do not repeat a write. When the Task is done or cannot continue, call end_task with its outcome. A configured server is not enough. If the call fails, do not say that the server is ready. Ask me if I want to reconnect. If I do, go to step 4. Do not continue until the call works.'
+  '7. If your client needs a reload, a restart or a new chat, ask me to do that now. Wait for me. On the server with this exact URL, call exec with a read-only TypeScript program: return (await coral.listProviders({})).data; If I chose to use or reconnect another server, use that server instead. Pass goal and intent on this first exec. Pass intent on every later exec and reuse the task_id. While the Run is running or has_more is true, call wait until the result is complete. Pass the same run_id and the latest next_cursor as cursor. For each new invoking_user required action, share its full URL, call show_required_actions once, and keep waiting on the same Run. Do not repeat a write. When the Task is done or cannot continue, call end_task with its outcome. A configured server is not enough. If the call fails, do not say that the server is ready. Ask me if I want to reconnect. If I do, go to step 4. Do not continue until the call works.'
 /** The whole prompt: the opener, the steps that connect to the MCP server, then `steps`. */
 const promptCopy = (opener: string, connect: string[], steps: string[], data: string) =>
   [
@@ -467,12 +467,12 @@ const onboardingCopy = (connect: string[], data = dataRule) =>
     'Help me connect to my Coral workspace "Operations team". Then help me add a provider if I want one.',
     connect,
     [
-      '8. Use coral.search inside exec to discover provider tools and read their declarations. Call tools by their complete literal paths in Programs.',
+      '8. Use coral.search inside exec to discover provider tools and read their declarations. Call tools by their complete literal paths in programs.',
       '9. Ask me if I want to add a provider now. Suggest one or two services for it. Base them only on what you already know about me. Do not search my files, messages or other data for ideas. Do not say that you know my tools when you do not. If you know nothing relevant, give general examples, such as GitHub or a weather service. Tell me that these are only examples. I can name any other service. I can also skip this step. Do not choose one for me. If you give me choices, always include "Another service" and "Skip for now". If I choose another service, ask me which one. If your tool cannot take a typed answer, ask me in this chat.',
       '10. If I skip, tell me that I can add a provider later. End the Task as in step 7, then stop. Do not use coral.addProvider.',
-      '11. Inside exec, use coral.search({ paths: ["coral.addProvider"] }) to read the declaration. If you cannot find it, ask me if I want to reconnect. If I do, go to step 4. Then call the literal coral.addProvider path in a Program to add the provider I name. If the Run requires approval, use the approval and wait instructions in step 7 for that same Run. Do not repeat the write.',
-      '12. When the completed Run returns needs_person, give me the Reef Setup link. I review the setup, sign in if needed, and publish the provider on that page. The call does not wait for me.',
-      '13. When I tell you I am done, run coral.listProviders inside exec to check providers for publication, not pending setups. Use the published callRoot, even if I changed its namespace. Do not add the provider again if the result is ambiguous. Use coral.search inside exec to read tool declarations, then call the complete literal provider paths in Programs.',
+      '11. Inside exec, use coral.search({ paths: ["coral.addProvider"] }) to read the declaration. If you cannot find it, this server may not act as me. Ask me if I want to reconnect. If I do, go to step 4. Then call the literal coral.addProvider path in a program to add the provider I name. If the Run requires approval, use the approval and wait instructions in step 7 for that same Run. Do not repeat the write.',
+      '12. When the completed Run returns needs_person, give me the returned link. I review the setup, sign in if needed, and publish the provider on that page. The call does not wait for me.',
+      '13. When I tell you I am done, run coral.listProviders inside exec to check providers for publication, not pending setups. Use the published callRoot, even if I changed its namespace. Do not add the provider again if the result is ambiguous. Use coral.search inside exec to read tool declarations, then call the complete literal provider paths in programs.',
       '14. When the provider is published, ask me if I want to review its tool policy. Wait for my answer.',
       `15. ${policyReview}`,
       '16. If I want a change, propose it. Wait for me to confirm it.',
@@ -486,8 +486,8 @@ const memberCopy = (connect: string[], data = dataRule) =>
     'Help me connect to my Coral workspace "Operations team".',
     connect,
     [
-      '8. Show me the providers returned by the readiness Program in this workspace.',
-      '9. Use coral.search inside exec to read provider tool declarations. Call each tool by its complete literal path in a Program inside exec.',
+      '8. Show me the providers from step 7 in this workspace.',
+      '9. Use coral.search inside exec to read provider tool declarations. Call each tool by its complete literal path in a program inside exec.',
       '10. Only a workspace owner can add a provider. If I want a new provider, tell me to ask a workspace owner. Do not call coral.addProvider.',
       "11. After you show me the providers, ask me if I want to review a provider's tool policy. Wait for my answer.",
       `12. ${policyReview}`,
