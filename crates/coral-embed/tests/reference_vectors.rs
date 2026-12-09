@@ -117,3 +117,89 @@ fn two_models_load_in_one_process() {
         assert_matches("query", &vector, &text.vector);
     }
 }
+
+#[test]
+#[ignore = "loads the model; set CORAL_EMBED_MODEL_DIR"]
+fn model_counts_and_slices_tokens_through_embed_without_truncating() {
+    let model: std::sync::Arc<dyn coral_embed::Embed> =
+        std::sync::Arc::new(Model::load(&model_dir(), NonZeroUsize::MIN).expect("the model loads"));
+    assert_eq!(model.count_tokens("", false).unwrap(), 0);
+    assert_eq!(model.count_tokens("", true).unwrap(), 2);
+
+    let long = vec!["forecast"; 600].join(" ");
+    assert_eq!(model.count_tokens(&long, false).unwrap(), 600);
+    assert_eq!(model.count_tokens(&long, true).unwrap(), 602);
+    let sliced = model.slice_content_tokens(&long, 510).unwrap();
+    assert_eq!(model.count_tokens(sliced, false).unwrap(), 510);
+    assert_eq!(model.count_tokens(sliced, true).unwrap(), 512);
+
+    let slice_cases = [
+        ("zero budget returns empty", "café résumé naïve", 0, ""),
+        (
+            "under budget returns original text",
+            "café résumé",
+            5,
+            "café résumé",
+        ),
+        (
+            "exact token count returns original text",
+            "café résumé   ",
+            2,
+            "café résumé   ",
+        ),
+        (
+            "over budget trims trailing whitespace at cut",
+            "alpha   beta   gamma",
+            2,
+            "alpha   beta",
+        ),
+        (
+            "accented UTF-8 boundary",
+            "café résumé naïve",
+            2,
+            "café résumé",
+        ),
+        (
+            "em-dash and emoji UTF-8 boundary",
+            "alpha — 🚀 beta",
+            3,
+            "alpha — 🚀",
+        ),
+        ("CJK UTF-8 boundary", "alpha 中文 beta", 3, "alpha 中文"),
+    ];
+    for (case, text, max_tokens, expected) in slice_cases {
+        assert_eq!(
+            model.slice_content_tokens(text, max_tokens).unwrap(),
+            expected,
+            "{case}"
+        );
+    }
+
+    // Concurrent tokenization runs beside ONNX inference on a single session.
+    let reference = reference();
+    std::thread::scope(|scope| {
+        let embed_model = std::sync::Arc::clone(&model);
+        scope.spawn(move || {
+            for case in &reference.documents {
+                embed_model
+                    .embed_document(&case.text)
+                    .expect("document embeds");
+            }
+        });
+        for _ in 0..4 {
+            let tok_model = std::sync::Arc::clone(&model);
+            let long_ref = &long;
+            scope.spawn(move || {
+                for _ in 0..20 {
+                    assert_eq!(tok_model.count_tokens(long_ref, false).unwrap(), 600);
+                    assert_eq!(
+                        tok_model
+                            .slice_content_tokens("café résumé naïve", 2)
+                            .unwrap(),
+                        "café résumé"
+                    );
+                }
+            });
+        }
+    });
+}
