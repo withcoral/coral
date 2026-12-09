@@ -46,8 +46,8 @@ use std::sync::Arc;
 use coral_db::{Clock, UnixNanos};
 use coral_edition::{EditionCheck, EnterpriseFeature, EnterpriseFeatureId};
 use coral_sign_in::{
-    Admission, ModeEnvironment, ModeName, ModeRequest, ModeSettings, ModeUrl, Named,
-    PersonIdentifier, ProvenPerson, Refusal, RefusalCode, SameSite, SettingError, SignInMode,
+    Admission, Checked, ModeEnvironment, ModeName, ModeRequest, ModeSettings, ModeUrl, Named,
+    PersonIdentifier, Refusal, RefusalCode, SameSite, SettingError, SignInClient, SignInMode,
     SignInModeFactory, SignInValue, StaticAsset, refusal_code,
 };
 use url::Url;
@@ -296,8 +296,9 @@ impl SignInMode for SamlMode {
         &self,
         request: &ModeRequest<'_>,
         sign_in: &SignInValue,
+        _client: &SignInClient<'_>,
         clock: &dyn Clock,
-    ) -> Result<ProvenPerson, Refusal> {
+    ) -> Result<Checked, Refusal> {
         let now = clock.now();
         let refused = |code| Refusal::new(code, now);
         if !self.edition.is_enterprise() {
@@ -321,6 +322,7 @@ impl SignInMode for SamlMode {
             .verify(&self.settings.certificates, now)
             .map_err(refused)?;
         self.prove(&response, &verified, sign_in, now)
+            .map(Checked::Person)
             .map_err(refused)
     }
 
