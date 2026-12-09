@@ -214,6 +214,20 @@ test("a setup routes the docs' ALB to the run's hosts, for the runner and the cl
   const readyz = at(/^curl .*https:\/\/chart-test-1\.k8s-install\.example\.com\/readyz$/)
   assert.ok(nodes < install && install < balancer && balancer < records)
   assert.ok(balancer < active && active < readyz)
+  // The namespace turns on the controller's readiness gate, so an upgrade
+  // waits for the ALB to send to each new pod before it stops an old one.
+  // A JSON manifest has no last newline, so its --- ends its line.
+  const namespace = manifests
+    .split(/---$/m)
+    .map((part) => part.trim())
+    .filter((part) => part.startsWith('{'))
+    .map((part) => JSON.parse(part))
+    .find((manifest) => manifest.kind === 'Namespace')
+  assert.deepEqual(namespace?.metadata, {
+    name: 'chart-test-1',
+    labels: { 'elbv2.k8s.aws/pod-readiness-gate-inject': 'enabled' },
+  })
+  assert.ok(at(/^kubectl create -f -$/) < install)
   const upsert = JSON.parse(changes.trim().split('\n')[0])
   assert.deepEqual(
     upsert.Changes.map(
@@ -317,7 +331,7 @@ for (const { lacking, options, error } of [
     assert.match(String(run.error), error)
     assert.doesNotMatch(
       run.calls.join('\n'),
-      /^kubectl create namespace|^aws eks update-nodegroup-config/m,
+      /^kubectl create -f -|^aws eks update-nodegroup-config/m,
     )
   })
 
