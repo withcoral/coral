@@ -18,7 +18,9 @@
 
 use std::fmt::Write as _;
 
+use coral_catalog::{ProviderGenerationId, ToolKey};
 use coral_db::{DatabaseSystem, Error, Transaction, UnixNanos};
+use coral_provider::ProviderId;
 use coral_workspace::WorkspaceId;
 use sea_query::{Value, Values};
 
@@ -39,6 +41,9 @@ pub(super) struct StaleEntity {
 pub(super) struct EntityText {
     pub(super) doc_id: String,
     pub(super) kind: EntityKind,
+    pub(super) provider_id: Option<ProviderId>,
+    pub(super) provider_generation_id: Option<ProviderGenerationId>,
+    pub(super) tool_key: Option<ToolKey>,
     pub(super) qualified_name: String,
     pub(super) title: String,
     pub(super) description: String,
@@ -157,8 +162,8 @@ pub(super) async fn entity_texts(
     doc_ids: &[&str],
 ) -> Result<Vec<EntityText>, IndexError> {
     let sql = format!(
-        "SELECT doc_id, kind, qualified_name, title, description, provider_name, field_names, \
-         indexed_at_unix_nanos \
+        "SELECT doc_id, kind, provider_id, provider_generation_id, tool_key, qualified_name, \
+         title, description, provider_name, field_names, indexed_at_unix_nanos \
          FROM search_entities \
          WHERE workspace_id = {} AND field_names_fingerprint = fingerprint AND doc_id IN ({})",
         bind(transaction, 1),
@@ -168,44 +173,73 @@ pub(super) async fn entity_texts(
     values.extend(doc_ids.iter().map(|doc_id| Value::from(*doc_id)));
     let rows: Vec<EntityTextRow> = transaction.fetch_all_sql(&sql, Values(values)).await?;
     rows.into_iter()
-        .map(
-            |(
-                doc_id,
+        .map(|row| {
+            let kind = entity_kind(&row.kind).ok_or(IndexError::Corrupt("search entity kind"))?;
+            let (provider_id, provider_generation_id, tool_key) = match kind {
+                EntityKind::ProviderTool => (
+                    Some(
+                        row.provider_id
+                            .as_deref()
+                            .ok_or(IndexError::Corrupt("provider tool provider id missing"))
+                            .and_then(|value| {
+                                ProviderId::parse(value).map_err(|_error| {
+                                    IndexError::Corrupt("search entity provider id")
+                                })
+                            })?,
+                    ),
+                    Some(
+                        row.provider_generation_id
+                            .as_deref()
+                            .ok_or(IndexError::Corrupt("provider tool generation id missing"))
+                            .and_then(|value| {
+                                ProviderGenerationId::parse(value).map_err(|_error| {
+                                    IndexError::Corrupt("search entity generation id")
+                                })
+                            })?,
+                    ),
+                    Some(
+                        row.tool_key
+                            .as_deref()
+                            .ok_or(IndexError::Corrupt("provider tool key missing"))
+                            .and_then(|value| {
+                                ToolKey::parse(value)
+                                    .map_err(|_error| IndexError::Corrupt("search entity tool key"))
+                            })?,
+                    ),
+                ),
+                EntityKind::PrivateTool | EntityKind::SharedTool => (None, None, None),
+            };
+            Ok(EntityText {
+                doc_id: row.doc_id,
                 kind,
-                qualified_name,
-                title,
-                description,
-                provider_name,
-                field_names,
-                indexed_at,
-            )| {
-                Ok(EntityText {
-                    doc_id,
-                    kind: entity_kind(&kind).ok_or(IndexError::Corrupt("search entity kind"))?,
-                    qualified_name,
-                    title,
-                    description,
-                    provider_name,
-                    field_names,
-                    indexed_at,
-                })
-            },
-        )
+                provider_id,
+                provider_generation_id,
+                tool_key,
+                qualified_name: row.qualified_name,
+                title: row.title,
+                description: row.description,
+                provider_name: row.provider_name,
+                field_names: row.field_names,
+                indexed_at: row.indexed_at_unix_nanos,
+            })
+        })
         .collect()
 }
 
-/// `doc_id`, `kind`, `qualified_name`, `title`, `description`,
-/// `provider_name`, `field_names` and `indexed_at_unix_nanos`.
-type EntityTextRow = (
-    String,
-    String,
-    String,
-    String,
-    String,
-    String,
-    String,
-    UnixNanos,
-);
+#[derive(sqlx::FromRow)]
+struct EntityTextRow {
+    doc_id: String,
+    kind: String,
+    provider_id: Option<String>,
+    provider_generation_id: Option<String>,
+    tool_key: Option<String>,
+    qualified_name: String,
+    title: String,
+    description: String,
+    provider_name: String,
+    field_names: String,
+    indexed_at_unix_nanos: UnixNanos,
+}
 
 /// Writes each vector of `vectors` with `revision` and the digest of its
 /// text, when its row still holds the stamp the vector was made from and the

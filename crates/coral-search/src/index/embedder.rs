@@ -39,8 +39,10 @@ use std::num::NonZeroUsize;
 use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
 
+use coral_catalog::{PreparedDeclarationFields, ProviderGenerationId, ToolKey};
 use coral_db::UnixNanos;
-use coral_embed::{Embed, EmbedError, MANIFEST};
+use coral_embed::{Embed, EmbedError, EmbedderRevision, IndexText, MANIFEST};
+use coral_provider::ProviderId;
 use coral_telemetry::metric::{self, EmbedBatchOutcome};
 use coral_telemetry::safe;
 use coral_workspace::WorkspaceId;
@@ -51,8 +53,11 @@ use tracing::Instrument as _;
 use tracing::field::Empty;
 
 use super::SearchIndex;
-use crate::index_text::{IndexTextSource, index_text};
+use crate::index_text::{
+    IndexTextSource, bounded_provider_field_names, bounded_provider_index_text, index_text,
+};
 use crate::indexer::{self, IndexError};
+use crate::types::EntityKind;
 
 use repository::{EntityText, EntityVector, StaleEntity, StampMove, TextSha256};
 
@@ -361,11 +366,17 @@ impl SearchIndex {
             Err(BatchError::Index(_)) => return Ok(BatchOutcome::Down),
             Err(BatchError::Embed) => {}
         }
-        let probe = threads.embed(vec![PROBE_TEXT.to_owned()]).await?;
-        if !probe
-            .iter()
-            .all(|vector| vector.as_deref().is_ok_and(finite))
-        {
+        let tokenizer_ok = threads.model().count_tokens(PROBE_TEXT, true).is_ok()
+            && threads.model().slice_content_tokens(PROBE_TEXT, 1).is_ok();
+        let probe_ok = if tokenizer_ok {
+            let probe = threads.embed(vec![PROBE_TEXT.to_owned()]).await?;
+            probe
+                .iter()
+                .all(|vector| vector.as_deref().is_ok_and(finite))
+        } else {
+            false
+        };
+        if !probe_ok {
             tracing::warn!(
                 error.type = safe::kind("model_down"),
                 "the search model embeds no text; the Embedder tries again at its next wake"
@@ -468,30 +479,31 @@ impl SearchIndex {
         if rows.is_empty() {
             return Ok(Ok(0));
         }
-        let texts = rows.iter().map(entity_index_text).collect::<Vec<_>>();
+        let prepared = match self
+            .prepare_batch_texts(threads.model(), workspace_id, rows)
+            .await
+        {
+            Ok(prepared) => prepared,
+            Err(error) => return Ok(Err(error)),
+        };
+        if prepared.is_empty() {
+            return Ok(Ok(0));
+        }
+        let (rows, texts): (Vec<_>, Vec<_>) = prepared.into_iter().unzip();
         let digests = texts
             .iter()
             .map(|text| text_sha256(text))
             .collect::<Vec<_>>();
         let revision = MANIFEST.embedder_revision();
-        let reusable_revisions = self
-            .embedder_reusable_revisions
+        let reusable_revisions_owned = MANIFEST.reusable_embedder_revisions();
+        let reusable_revisions = reusable_revisions_owned
             .iter()
-            .map(String::as_str)
+            .map(EmbedderRevision::as_str)
             .collect::<Vec<_>>();
-        let reusable = self
-            .read_snapshot(async |transaction| {
-                Reusable::read(
-                    transaction,
-                    workspace_id,
-                    &reusable_revisions,
-                    &rows,
-                    &digests,
-                )
-                .await
-            })
-            .await;
-        let reusable = match reusable {
+        let reusable = match self
+            .read_reusable(workspace_id, &reusable_revisions, &rows, &digests)
+            .await
+        {
             Ok(reusable) => reusable,
             Err(error) => return Ok(Err(BatchError::Index(error))),
         };
@@ -501,7 +513,11 @@ impl SearchIndex {
             embedded,
             texts,
         } = reusable.plan(&rows, texts, &digests);
-        let model_vectors = threads.embed(texts).await?;
+        let model_vectors = if texts.is_empty() {
+            Vec::new()
+        } else {
+            threads.embed(texts).await?
+        };
         let model_vectors = match model_vectors.into_iter().collect::<Result<Vec<_>, _>>() {
             Ok(vectors) if vectors.iter().all(|vector| finite(vector)) => vectors,
             Ok(_) | Err(_) => return Ok(Err(BatchError::Embed)),
@@ -540,6 +556,126 @@ impl SearchIndex {
                 written.reused + written.embedded
             })
             .map_err(BatchError::Index))
+    }
+
+    async fn read_reusable(
+        &self,
+        workspace_id: &WorkspaceId,
+        reusable_revisions: &[&str],
+        rows: &[EntityText],
+        digests: &[TextSha256],
+    ) -> Result<Reusable, IndexError> {
+        self.read_snapshot(async |transaction| {
+            Reusable::read(transaction, workspace_id, reusable_revisions, rows, digests).await
+        })
+        .await
+    }
+
+    /// Builds the embed text for each row in the batch.
+    ///
+    /// Keeps baseline `C0` text for every Private Tool, every Shared Tool, and
+    /// every Provider Tool whose `C0` text fits within [`MANIFEST`]'s token
+    /// limit. Only when a batch holds at least one `> 512`-token Provider Tool
+    /// does this read `PreparedDeclarationFields` grouped by Generation in a
+    /// read snapshot (dropping the `SchemaGraph` before ONNX runs), skip any
+    /// row whose Generation was replaced or deleted, and shape the remaining
+    /// `> 512` Provider Tools to `C5p`.
+    async fn prepare_batch_texts(
+        &self,
+        model: &dyn Embed,
+        workspace_id: &WorkspaceId,
+        rows: Vec<EntityText>,
+    ) -> Result<Vec<(EntityText, String)>, BatchError> {
+        let c0_texts = rows.iter().map(entity_index_text).collect::<Vec<_>>();
+        let shapes_long_provider_tools = match MANIFEST.index_text {
+            IndexText::PathTitleDescriptionParameterNames => false,
+            IndexText::BoundedProviderPathTitleDescriptionFieldNames => true,
+        };
+        if !shapes_long_provider_tools {
+            return Ok(rows.into_iter().zip(c0_texts).collect());
+        }
+
+        let mut needs_shaping = HashSet::new();
+        let mut grouped: HashMap<(ProviderId, ProviderGenerationId), Vec<ToolKey>> = HashMap::new();
+        for (index, (row, c0_text)) in rows.iter().zip(&c0_texts).enumerate() {
+            if row.kind != EntityKind::ProviderTool {
+                continue;
+            }
+            let Ok(tokens) = model.count_tokens(c0_text, true) else {
+                return Err(BatchError::Embed);
+            };
+            if tokens <= MANIFEST.max_tokens {
+                continue;
+            }
+            let (Some(provider_id), Some(generation_id), Some(tool_key)) = (
+                row.provider_id.as_ref(),
+                row.provider_generation_id.as_ref(),
+                row.tool_key.as_ref(),
+            ) else {
+                return Err(BatchError::Index(IndexError::Corrupt(
+                    "provider tool identity missing",
+                )));
+            };
+            needs_shaping.insert(index);
+            grouped
+                .entry((provider_id.clone(), generation_id.clone()))
+                .or_default()
+                .push(tool_key.clone());
+        }
+
+        if needs_shaping.is_empty() {
+            return Ok(rows.into_iter().zip(c0_texts).collect());
+        }
+
+        let fields_by_tool: HashMap<(ProviderGenerationId, ToolKey), PreparedDeclarationFields> =
+            self.read_snapshot(async |transaction| {
+                let mut fields_by_tool = HashMap::new();
+                for ((provider_id, generation_id), tool_keys) in &grouped {
+                    let prepared =
+                        coral_provider::active_generation_declaration_fields_in_transaction(
+                            transaction,
+                            workspace_id,
+                            provider_id,
+                            generation_id,
+                            tool_keys,
+                        )
+                        .await?;
+                    for (tool_key, fields) in prepared {
+                        fields_by_tool.insert((generation_id.clone(), tool_key), fields);
+                    }
+                }
+                Ok(fields_by_tool)
+            })
+            .await
+            .map_err(BatchError::Index)?;
+
+        let mut prepared = Vec::with_capacity(rows.len());
+        for (index, (row, c0_text)) in rows.into_iter().zip(c0_texts).enumerate() {
+            if !needs_shaping.contains(&index) {
+                prepared.push((row, c0_text));
+                continue;
+            }
+            let (Some(generation_id), Some(tool_key)) =
+                (row.provider_generation_id.as_ref(), row.tool_key.as_ref())
+            else {
+                return Err(BatchError::Index(IndexError::Corrupt(
+                    "provider tool identity missing",
+                )));
+            };
+            let Some(fields) = fields_by_tool.get(&(generation_id.clone(), tool_key.clone()))
+            else {
+                // The Generation was replaced or deleted before our catalog
+                // snapshot; skip this row cleanly and let reconcile remove it.
+                continue;
+            };
+            let f3 = bounded_provider_field_names(fields.entries());
+            let Ok(shaped) = bounded_provider_index_text(&entity_text_source(&row), &f3, model)
+            else {
+                return Err(BatchError::Embed);
+            };
+            prepared.push((row, shaped));
+        }
+        Ok(prepared)
     }
 
     /// Writes one batch in one transaction under the Workspace's index lock:
@@ -769,15 +905,19 @@ fn text_sha256(text: &str) -> TextSha256 {
     Sha256::digest(text.as_bytes()).into()
 }
 
-fn entity_index_text(row: &EntityText) -> String {
-    index_text(&IndexTextSource {
+fn entity_text_source(row: &EntityText) -> IndexTextSource<'_> {
+    IndexTextSource {
         kind: row.kind,
         qualified_name: &row.qualified_name,
         title: &row.title,
         description: &row.description,
         provider_name: &row.provider_name,
         field_names: &row.field_names,
-    })
+    }
+}
+
+fn entity_index_text(row: &EntityText) -> String {
+    index_text(&entity_text_source(row))
 }
 
 enum BatchOutcome {
@@ -825,6 +965,7 @@ struct ThreadGone;
 /// The OS threads that run the model for the Embedder, at low priority,
 /// each one batch at a time. They stop when the Embedder drops this handle.
 struct EmbedThreads {
+    model: Arc<dyn Embed>,
     jobs: std::sync::mpsc::Sender<EmbedJob>,
 }
 
@@ -862,7 +1003,14 @@ impl EmbedThreads {
                     });
                 })?;
         }
-        Ok(Self { jobs })
+        Ok(Self {
+            model: Arc::clone(model),
+            jobs,
+        })
+    }
+
+    fn model(&self) -> &dyn Embed {
+        self.model.as_ref()
     }
 
     async fn embed(

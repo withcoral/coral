@@ -90,12 +90,6 @@ pub struct SearchIndex {
     clock: Arc<dyn coral_db::Clock>,
     /// The Embedder, when the vector side is on.
     embedder: Option<Arc<EmbedderState>>,
-    /// The Embedder revisions whose stored vectors share the shipped model and
-    /// can be reused by text digest. Temporary test seam while
-    /// `IndexText::ALL` has one variant; remove this field in #3781 once a
-    /// second `IndexText` variant ships and read
-    /// `MANIFEST.reusable_embedder_revisions()` directly.
-    embedder_reusable_revisions: Arc<[String]>,
     /// The pause before the Embedder retries a failed batch.
     embedder_retry_pause: Duration,
     #[cfg(test)]
@@ -182,11 +176,6 @@ impl SearchIndex {
             telemetry: Arc::new(telemetry::IndexTelemetry::default()),
             clock: Arc::new(coral_db::SystemClock),
             embedder: None,
-            embedder_reusable_revisions: coral_embed::MANIFEST
-                .reusable_embedder_revisions()
-                .into_iter()
-                .map(|revision| revision.as_str().to_owned())
-                .collect(),
             embedder_retry_pause: embedder::RETRY_PAUSE,
             #[cfg(test)]
             row_build_pause: None,
@@ -231,17 +220,6 @@ impl SearchIndex {
     #[must_use]
     pub const fn with_embedder_retry_pause(mut self, pause: Duration) -> Self {
         self.embedder_retry_pause = pause;
-        self
-    }
-
-    /// Replaces the Embedder revisions treated as reusable by text digest, so
-    /// tests can exercise cross-revision promotion while `IndexText::ALL` has
-    /// one variant. Remove this setter (and `embedder_reusable_revisions`) in
-    /// #3781 once the second `IndexText` variant ships.
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) fn with_embedder_reusable_revisions(mut self, revisions: Vec<String>) -> Self {
-        self.embedder_reusable_revisions = revisions.into();
         self
     }
 

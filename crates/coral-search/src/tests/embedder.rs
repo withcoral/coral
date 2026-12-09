@@ -16,17 +16,23 @@ use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use coral_catalog::ToolAccessState;
 use coral_embed::{Embed, EmbedError, MANIFEST};
 use coral_telemetry::testing::{ExportCapture, MetricCapture, SpanCapture, attribute};
-use coral_workspace::{AuthenticatedUser, IfMatch, WorkspaceId};
+use coral_tools::{
+    AuthoredToolDescription, AuthoredToolSource, SharedToolOrigin, SharedToolPath,
+    SharedToolPublish,
+};
+use coral_workspace::{AuthenticatedPrincipal, AuthenticatedUser, IfMatch, WorkspaceId};
 use sea_query::{Alias, Expr, ExprTrait as _, Query};
+use sha2::{Digest as _, Sha256};
 use tokio::sync::watch;
 use tracing_subscriber::layer::SubscriberExt as _;
 use wiremock::MockServer;
 
 use super::{TestModules, change, exported_keys, organization_user};
 use crate::index::BATCH_ROWS;
-use crate::{ModelLoad, SearchIndex};
+use crate::{ModelLoad, SearchIndex, SearchLimit, SearchQuery, SearchRequest};
 
 const USER: &str = "user:search-embedder";
 
@@ -305,9 +311,9 @@ async fn a_new_generation_runs_the_model_only_for_the_tools_whose_text_changed()
     }
 }
 
-/// Stand-in prior `IndexText` revision on the same model while `IndexText::ALL`
-/// holds one variant. Replace with `MANIFEST`'s real prior revision in #3781.
-const PRIOR_REUSABLE_REVISION: &str = "prior-index-text";
+/// Prior shipped `IndexText` revision (`PathTitleDescriptionParameterNames`)
+/// on the same model, retained in `MANIFEST.reusable_embedder_revisions()`.
+const PRIOR_REUSABLE_REVISION: &str = "a7566a6108994f30";
 const NON_REUSABLE_REVISION: &str = "other-model-revision";
 
 #[tokio::test]
@@ -336,10 +342,6 @@ async fn a_vector_is_a_source_only_of_a_reusable_revision_and_with_its_digest_wr
             3_usize,
             false,
         ),
-    ];
-    let reusable = vec![
-        PRIOR_REUSABLE_REVISION.to_owned(),
-        MANIFEST.embedder_revision().to_string(),
     ];
     for (case, change, embedded_again, expect_copied) in cases {
         let upstream = MockServer::start().await;
@@ -370,9 +372,7 @@ async fn a_vector_is_a_source_only_of_a_reusable_revision_and_with_its_digest_wr
         // A salted model produces different vectors if it runs, proving reused
         // peer rows copied the stored vectors rather than re-embedding.
         let model = FixedVectors::with_salt(1);
-        let index = world
-            .index_with(&model)
-            .with_embedder_reusable_revisions(reusable.clone());
+        let index = world.index_with(&model);
         let _background = Background(index.spawn_embedder());
 
         world
@@ -446,26 +446,15 @@ async fn a_prior_reusable_revision_promotes_in_place_without_running_the_model()
         ),
     ];
 
-    let reusable = vec![
-        PRIOR_REUSABLE_REVISION.to_owned(),
-        MANIFEST.embedder_revision().to_string(),
-    ];
     for (case, setup_sql, expected_embedded, expect_in_place) in cases {
-        assert_cross_revision_promotion_case(
-            case,
-            &setup_sql,
-            &reusable,
-            expected_embedded,
-            expect_in_place,
-        )
-        .await;
+        assert_cross_revision_promotion_case(case, &setup_sql, expected_embedded, expect_in_place)
+            .await;
     }
 }
 
 async fn assert_cross_revision_promotion_case(
     case: &str,
     setup_sql: &str,
-    reusable: &[String],
     expected_embedded: usize,
     expect_in_place: bool,
 ) {
@@ -492,9 +481,7 @@ async fn assert_cross_revision_promotion_case(
     // A salted model returns different vectors if it runs, proving promoted
     // rows kept their original stored vectors untouched.
     let model = FixedVectors::with_salt(1);
-    let index = world
-        .index_with(&model)
-        .with_embedder_reusable_revisions(reusable.to_vec());
+    let index = world.index_with(&model);
     let _background = Background(index.spawn_embedder());
     index.embedded().await;
     if expect_in_place {
@@ -528,6 +515,409 @@ async fn assert_cross_revision_promotion_case(
             "{case}: re-embedded rows receive new vectors from the model"
         );
     }
+}
+
+struct UpgradeFixture {
+    long_description: String,
+    long_responses_doc: String,
+    long_inputs_doc: String,
+    promoted_ids: Vec<String>,
+}
+
+async fn seed_prior_revision_upgrade_workspace(
+    world: &World,
+    principal: &AuthenticatedPrincipal,
+) -> UpgradeFixture {
+    let long_description = long_provider_description();
+    let long_provider_doc = long_provider_openapi(&long_description);
+    let long_provider = world
+        .modules
+        .publish_openapi(
+            &world.user,
+            &world.workspace,
+            &long_provider_doc,
+            "docs",
+            55,
+        )
+        .await;
+    let short_private = world
+        .modules
+        .save_source(
+            principal,
+            &world.workspace,
+            "internal.shortHelper",
+            "Short private helper description",
+            "export default function run(input: { query: string }): { ok: boolean } { return { ok: true }; }",
+            60,
+        )
+        .await;
+    let long_private_desc = (0..550)
+        .map(|i| format!("r{i:03}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let long_private = world
+        .modules
+        .save_source(
+            principal,
+            &world.workspace,
+            "internal.longRunbook",
+            &long_private_desc,
+            "export default function run(input: { ticket: string }): { done: boolean } { return { done: true }; }",
+            61,
+        )
+        .await;
+    let shared_tool = world
+        .modules
+        .publish_shared_tool(
+            &world.user,
+            &world.workspace,
+            SharedToolPublish::review(
+                SharedToolPath::parse("team.sharedDigest").unwrap(),
+                SharedToolOrigin::PrivateTool {
+                    owner: principal.principal().clone(),
+                    path: short_private.path().clone(),
+                },
+                AuthoredToolDescription::parse("Weekly team digest shared tool").unwrap(),
+                AuthoredToolSource::parse(
+                    "export default function run(input: { teamId: string }): { summary: string } { return { summary: input.teamId }; }",
+                )
+                .unwrap(),
+                ToolAccessState::Enabled,
+                0,
+            ),
+        )
+        .await;
+
+    {
+        let seed_model = FixedVectors::default();
+        let seed = world.index_with(&seed_model);
+        let _background = Background(seed.spawn_embedder());
+        seed.index_active_generation(world.workspace.clone(), world.tracer.clone());
+        seed.index_active_generation(world.workspace.clone(), long_provider.clone());
+        seed.sync_authored_tool(world.workspace.clone(), short_private.id().clone());
+        seed.sync_authored_tool(world.workspace.clone(), long_private.id().clone());
+        seed.sync_authored_tool(world.workspace.clone(), shared_tool.id().clone());
+        seed.settled().await;
+        seed.embedded().await;
+        world.assert_every_vector_current().await;
+    }
+
+    let long_responses_doc = world.newest_doc_id_titled("Long responses tool").await;
+    let long_inputs_doc = world.newest_doc_id_titled("Long inputs tool").await;
+    let short_op_doc = world.newest_doc_id_titled("Short op").await;
+    let tracer_doc = world.newest_doc_id_titled("Get one weather forecast").await;
+
+    assert_f3_equals_f0_on_105_inputs(world, &long_inputs_doc).await;
+
+    world
+        .seed_prior_revision_with_c0_digests(PRIOR_REUSABLE_REVISION)
+        .await;
+    UpgradeFixture {
+        long_description,
+        long_responses_doc,
+        long_inputs_doc,
+        promoted_ids: vec![
+            tracer_doc,
+            short_op_doc,
+            short_private.id().to_string(),
+            long_private.id().to_string(),
+            shared_tool.id().to_string(),
+        ],
+    }
+}
+
+async fn assert_f3_equals_f0_on_105_inputs(world: &World, long_inputs_doc: &str) {
+    // `input.body` plus the first 99 of 105 body properties saturate all 100 F0 slots before any result path.
+    let f0 = world.entity_field_names(long_inputs_doc).await;
+    assert!(f0.starts_with("body "));
+    assert_eq!(
+        f0.split(' ').filter(|word| *word == "in").count(),
+        99,
+        "`body` plus 99 input properties fill all 100 F0 slots so F3 == F0"
+    );
+    assert!(
+        !f0.contains("output only field"),
+        "output field is beyond the 100-input cap in both F0 and F3"
+    );
+}
+
+fn assert_shaped_upgrade_documents(model: &FixedVectors, embedded_docs: &[String]) {
+    assert_eq!(
+        embedded_docs.len(),
+        2,
+        "only the two >512 Provider Tools run the model: {embedded_docs:?}"
+    );
+    let shaped_responses = embedded_docs
+        .iter()
+        .find(|text| text.contains("Long responses tool"))
+        .expect("longWithResponses was re-embedded");
+    assert!(
+        model.count_tokens(shaped_responses, true).unwrap() <= MANIFEST.max_tokens,
+        "shaped longWithResponses fits within 512 tokens"
+    );
+    assert!(
+        !shaped_responses.contains("Signature verification object")
+            && !shaped_responses.contains("zephyrappendixword")
+            && !shaped_responses.contains("https://")
+            && !shaped_responses.contains("curl ")
+            && !shaped_responses.contains("| 200 |"),
+        "boilerplate stripped from embedded copy: {shaped_responses}"
+    );
+    assert!(
+        shaped_responses.contains("## Commit Details"),
+        "non-appendix headings preserved: {shaped_responses}"
+    );
+    let responses_tail = shaped_responses.lines().last().unwrap_or_default();
+    assert_eq!(
+        responses_tail, "body branch ref repo name a deep content z shallow nested leaf",
+        "F3 tail preserves inputs + shallow 2xx outputs (including HTTP content) and excludes 4xx and wrapper roots"
+    );
+    assert!(
+        !responses_tail.contains("error code") && !responses_tail.contains("documentation url"),
+        "4xx error fields excluded from F3 tail"
+    );
+
+    let shaped_inputs = embedded_docs
+        .iter()
+        .find(|text| text.contains("Long inputs tool"))
+        .expect("longInputsOnly (F3 == F0) was re-embedded");
+    assert!(
+        model.count_tokens(shaped_inputs, true).unwrap() <= MANIFEST.max_tokens,
+        "shaped F3 == F0 Provider Tool fits within 512 tokens"
+    );
+    let inputs_tail = shaped_inputs.lines().last().unwrap_or_default();
+    assert_eq!(
+        model.count_tokens(inputs_tail, false).unwrap(),
+        96,
+        "TailReserve(K = 96) preserves 96 tail field tokens on F3 == F0 row"
+    );
+}
+
+#[tokio::test]
+async fn upgrading_from_the_prior_index_text_revision_promotes_short_and_authored_tools_and_shapes_long_provider_tools()
+ {
+    let upstream = MockServer::start().await;
+    let world = World::publish_tracer(&upstream).await;
+    let principal = AuthenticatedPrincipal::user(world.user.clone());
+    let fixture = seed_prior_revision_upgrade_workspace(&world, &principal).await;
+    let vectors_before = world.stored_vectors().await;
+
+    // Upgrade drain with a salted model: any row promoted in place via `move_stamps`
+    // keeps its prior vector untouched; any row that re-embeds gets a new vector.
+    let model = FixedVectors::with_salt(1);
+    let index = world.index_with(&model);
+    let _background = Background(index.spawn_embedder());
+    index.embedded().await;
+
+    world.assert_every_vector_current().await;
+    assert!(world.digest_stamps_match_source().await);
+    assert_shaped_upgrade_documents(&model, &model.documents());
+
+    let vectors_after = world.stored_vectors().await;
+    for doc_id in &fixture.promoted_ids {
+        assert_eq!(
+            vectors_after.get(doc_id),
+            vectors_before.get(doc_id),
+            "<=512 Provider Tool or Private/Shared Tool {doc_id} promoted in place without rewriting vector"
+        );
+    }
+    for doc_id in [&fixture.long_responses_doc, &fixture.long_inputs_doc] {
+        assert_ne!(
+            vectors_after.get(doc_id),
+            vectors_before.get(doc_id),
+            ">512 Provider Tool {doc_id} re-embedded with its shaped C5p text"
+        );
+    }
+
+    // Raw description stays unstripped in `search_entities.description`, Search Hit
+    // `Description Snippet`, and lexical search.
+    assert_eq!(
+        world.entity_description(&fixture.long_responses_doc).await,
+        fixture.long_description,
+        "search_entities.description retains raw unstripped text"
+    );
+    let page = world
+        .modules
+        .search
+        .search(
+            &principal,
+            &world.workspace,
+            &SearchRequest::query(SearchQuery::parse("zephyrappendixword").unwrap())
+                .with_limit(SearchLimit::parse(10).unwrap()),
+        )
+        .await
+        .expect("lexical search for word stripped from embedded copy");
+    let hit = page
+        .hits()
+        .iter()
+        .find(|hit| hit.call_path().as_str().ends_with("longWithResponses"))
+        .expect("lexical search matches word stripped from embedded copy");
+    assert!(
+        hit.description_snippet()
+            .contains("[commit guide](https://docs.example.test/commits)"),
+        "Description Snippet retains raw unstripped description: {:?}",
+        hit.description_snippet()
+    );
+}
+
+#[tokio::test]
+async fn a_long_provider_tool_whose_generation_was_replaced_or_deleted_is_skipped_cleanly() {
+    for case in ["replaced Generation", "deleted Provider"] {
+        let upstream = MockServer::start().await;
+        let world = World::publish_tracer(&upstream).await;
+        let long_doc = long_provider_openapi(&long_provider_description());
+        let long_provider = world
+            .modules
+            .publish_openapi(&world.user, &world.workspace, &long_doc, "docs", 55)
+            .await;
+        // Index both Providers without vectors so their rows share one stale batch.
+        world
+            .index_without_vectors(&[&world.tracer, &long_provider])
+            .await;
+
+        if case == "replaced Generation" {
+            // Publish a replacement Generation without updating the search index yet.
+            world.regenerate(&long_provider, LEDGER, 61).await;
+        } else {
+            world
+                .modules
+                .providers
+                .delete_provider(
+                    &change(world.user.clone(), 80, '9'),
+                    &world.workspace,
+                    &long_provider,
+                    &IfMatch::any(),
+                )
+                .await
+                .expect("delete Provider")
+                .skip_search();
+        }
+
+        let metrics = MetricCapture::default();
+        let _measured = tracing::subscriber::set_default(metrics.subscriber());
+        let model = FixedVectors::default();
+        let index = world.index_with(&model);
+        let _background = Background(index.spawn_embedder());
+
+        index.embedded().await;
+        index.observe_backlog().await;
+
+        assert_eq!(
+            world.vectors_of(&world.tracer).await.len(),
+            1,
+            "{case}: healthy <=512 sibling in the same batch still embeds"
+        );
+        // `shortOp` (<=512) inside `long_provider` needed no catalog snapshot so it embedded;
+        // the two >512 Tools whose Generation was superseded/deleted were skipped cleanly.
+        assert_eq!(
+            world.vectors_of(&long_provider).await.len(),
+            1,
+            "{case}: only the <=512 sibling embedded; both >512 rows skipped cleanly"
+        );
+        assert_eq!(
+            batch_outcomes(&metrics),
+            ["ok".to_owned()].into(),
+            "{case}: skipping superseded/deleted >512 rows never fails the batch"
+        );
+        assert_eq!(
+            gauge(&metrics, "coral.search.embed.skipped"),
+            Some(0.0),
+            "{case}: skipped superseded rows do not pollute the model skip list"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_tokenizer_error_during_shaping_triggers_retry_probe_and_row_skip() {
+    // Subcase 1: single-row tokenizer failure (both `count_tokens` and `slice_content_tokens`)
+    // fails the batch, passes the `PROBE_TEXT` probe, writes healthy rows, and skips the bad row.
+    for fault_stage in ["count_tokens", "slice_content_tokens"] {
+        let upstream = MockServer::start().await;
+        let world = World::publish_tracer(&upstream).await;
+        let long_doc = long_provider_openapi(&long_provider_description());
+        let long_provider = world
+            .modules
+            .publish_openapi(&world.user, &world.workspace, &long_doc, "docs", 55)
+            .await;
+        world
+            .index_without_vectors(&[&world.tracer, &long_provider])
+            .await;
+        let bad_doc = world.newest_doc_id_titled("Long responses tool").await;
+
+        let metrics = MetricCapture::default();
+        let spans = SpanCapture::default();
+        let _measured = tracing::subscriber::set_default(
+            tracing_subscriber::Registry::default()
+                .with(metrics.layer())
+                .with(spans.layer()),
+        );
+        let model = FixedVectors::default();
+        if fault_stage == "count_tokens" {
+            model.fail_count_tokens_with("Long responses tool");
+        } else {
+            model.fail_slice_tokens_with("nested leaf");
+        }
+        let index = world.index_with(&model);
+        let _background = Background(index.spawn_embedder());
+
+        index.embedded().await;
+        index.observe_backlog().await;
+
+        let vectors = world.vectors().await;
+        assert!(
+            !vectors.contains_key(&bad_doc),
+            "{fault_stage}: bad row has no vector"
+        );
+        assert_eq!(
+            vectors.len(),
+            world.entity_stamps().await.len() - 1,
+            "{fault_stage}: every other row in the batch embedded cleanly"
+        );
+        assert_eq!(
+            gauge(&metrics, "coral.search.embed.skipped"),
+            Some(1.0),
+            "{fault_stage}: bad row lands on the skip list"
+        );
+        assert_eq!(
+            batch_outcomes(&metrics),
+            ["failed".to_owned(), "ok".to_owned()].into(),
+            "{fault_stage}: batch failed then healthy rows succeeded"
+        );
+        assert!(
+            spans
+                .finished()
+                .iter()
+                .filter(|span| span.name == "coral.search.embed_batch")
+                .any(|span| attribute(span, "error.type").as_deref() == Some("embed_failed")),
+            "{fault_stage}: failed batch span recorded embed_failed"
+        );
+    }
+
+    // Subcase 2: global tokenizer failure fails the `PROBE_TEXT` health probe and skips nothing;
+    // once cleared, the next pass embeds every row.
+    let upstream = MockServer::start().await;
+    let world = World::publish_tracer(&upstream).await;
+    world.index_without_vectors(&[&world.tracer]).await;
+    let metrics = MetricCapture::default();
+    let _measured = tracing::subscriber::set_default(metrics.subscriber());
+    let model = FixedVectors::default();
+    model.fail_count_tokens_with("");
+    let index = world.index_with(&model);
+    let _background = Background(index.spawn_embedder());
+
+    index.embedded().await;
+    index.observe_backlog().await;
+    assert_eq!(world.vectors().await, BTreeMap::new());
+    assert_eq!(
+        gauge(&metrics, "coral.search.embed.skipped"),
+        Some(0.0),
+        "global tokenizer outage skips no row"
+    );
+
+    model.clear_tokenizer_faults();
+    index.reconcile().await;
+    index.embedded().await;
+    world.assert_every_vector_current().await;
 }
 
 #[tokio::test]
@@ -1234,6 +1624,144 @@ enum Staleness {
     ChangedRows,
 }
 
+fn long_provider_description() -> String {
+    let prose = (0..520)
+        .map(|i| format!("p{i:03}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    format!(
+        "Read the [commit guide](https://docs.example.test/commits) or https://api.example.test/status.\n\n\
+         ```bash\ncurl -s https://api.example.test/repos/o/r/commits\n```\n\n\
+         | Code | Reason |\n| --- | --- |\n| 200 | OK |\n\n\
+         **Signature verification object**\n\
+         Stripped appendix marker zephyrappendixword for lexical search.\n\n\
+         ## Commit Details\n\
+         {prose}"
+    )
+}
+
+fn long_responses_operation(long_description: &str) -> serde_json::Value {
+    serde_json::json!({
+        "post": {
+            "operationId": "longWithResponses",
+            "summary": "Long responses tool",
+            "description": long_description,
+            "requestBody": {
+                "required": true,
+                "content": {
+                    "application/json": {
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "properties": {
+                                "repoName": { "type": "string" },
+                                "branchRef": { "type": "string" }
+                            }
+                        }
+                    }
+                }
+            },
+            "responses": {
+                "200": {
+                    "description": "OK",
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "properties": {
+                                    "aDeep": {
+                                        "type": "object",
+                                        "additionalProperties": false,
+                                        "properties": { "nestedLeaf": { "type": "string" } }
+                                    },
+                                    "zShallow": { "type": "integer" },
+                                    "content": { "type": "string" }
+                                }
+                            }
+                        }
+                    }
+                },
+                "400": {
+                    "description": "Bad Request",
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "properties": {
+                                    "errorCode": { "type": "string" },
+                                    "documentationUrl": { "type": "string" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    })
+}
+
+fn long_provider_openapi(long_description: &str) -> String {
+    let many_inputs = (0..105)
+        .map(|i| (format!("in{i:03}"), serde_json::json!({ "type": "string" })))
+        .collect::<serde_json::Map<_, _>>();
+    let long_inputs_desc = (0..550)
+        .map(|i| format!("q{i:03}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    serde_json::json!({
+        "openapi": "3.1.0",
+        "info": { "title": "Docs", "version": "1.0.0" },
+        "servers": [{ "url": "https://docs.example.test" }],
+        "paths": {
+            "/short": {
+                "get": {
+                    "operationId": "shortOp",
+                    "summary": "Short op",
+                    "description": "Short operation under the token limit.",
+                    "responses": { "200": { "description": "OK" } }
+                }
+            },
+            "/long-responses": long_responses_operation(long_description),
+            "/long-inputs": {
+                "post": {
+                    "operationId": "longInputsOnly",
+                    "summary": "Long inputs tool",
+                    "description": long_inputs_desc,
+                    "requestBody": {
+                        "required": true,
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "additionalProperties": false,
+                                    "properties": many_inputs
+                                }
+                            }
+                        }
+                    },
+                    "responses": {
+                        "200": {
+                            "description": "OK",
+                            "content": {
+                                "application/json": {
+                                    "schema": {
+                                        "type": "object",
+                                        "additionalProperties": false,
+                                        "properties": { "outputOnlyField": { "type": "string" } }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    })
+    .to_string()
+}
+
 /// [`LEDGER`] on another server: a new Generation whose Tool texts, which
 /// name no server, stay the same.
 fn ledger_on_another_server() -> String {
@@ -1300,8 +1828,12 @@ struct FixedVectors {
     documents: Arc<Mutex<Vec<String>>>,
     /// A barrier the first texts wait at.
     meeting: Arc<Mutex<Option<Meeting>>>,
-    /// Texts that hold this fail; `None` fails none.
+    /// Texts that hold this fail in `embed_document`; `None` fails none.
     failing: Arc<Mutex<Option<String>>>,
+    /// Texts that hold this fail in `count_tokens`; `None` fails none.
+    failing_count_tokens: Arc<Mutex<Option<String>>>,
+    /// Texts that hold this fail in `slice_content_tokens`; `None` fails none.
+    failing_slice_tokens: Arc<Mutex<Option<String>>>,
     /// The next text panics, which ends the Embedder thread that embeds it.
     panic_next: Arc<AtomicBool>,
     /// Salt mixed into generated vectors so a test can tell stored vectors
@@ -1361,6 +1893,19 @@ impl FixedVectors {
 
     fn fail_texts_with_nothing(&self) {
         *self.failing.lock().unwrap() = None;
+    }
+
+    fn fail_count_tokens_with(&self, part: &str) {
+        *self.failing_count_tokens.lock().unwrap() = Some(part.to_owned());
+    }
+
+    fn fail_slice_tokens_with(&self, part: &str) {
+        *self.failing_slice_tokens.lock().unwrap() = Some(part.to_owned());
+    }
+
+    fn clear_tokenizer_faults(&self) {
+        *self.failing_count_tokens.lock().unwrap() = None;
+        *self.failing_slice_tokens.lock().unwrap() = None;
     }
 
     /// The texts embedded or tried that hold `part`.
@@ -1431,6 +1976,41 @@ impl Embed for FixedVectors {
             return Err(EmbedError::Output("injected embedding fault".to_owned()));
         }
         Ok(Self::vector_with_salt(text, self.salt))
+    }
+
+    fn count_tokens(&self, text: &str, add_special_tokens: bool) -> Result<usize, EmbedError> {
+        let failing = lock(&self.failing_count_tokens).clone();
+        if failing.is_some_and(|part| text.contains(&part)) {
+            return Err(EmbedError::Output("injected count_tokens fault".to_owned()));
+        }
+        Ok(text.split_whitespace().count() + if add_special_tokens { 2 } else { 0 })
+    }
+
+    fn slice_content_tokens<'a>(
+        &self,
+        text: &'a str,
+        max_tokens: usize,
+    ) -> Result<&'a str, EmbedError> {
+        let failing = lock(&self.failing_slice_tokens).clone();
+        if failing.is_some_and(|part| text.contains(&part)) {
+            return Err(EmbedError::Output(
+                "injected slice_content_tokens fault".to_owned(),
+            ));
+        }
+        DefaultSlicer.slice_content_tokens(text, max_tokens)
+    }
+}
+
+/// Delegates to `Embed`'s default whitespace-word token slicer.
+struct DefaultSlicer;
+
+impl Embed for DefaultSlicer {
+    fn embed_query(&self, _text: &str) -> Result<Vec<f32>, EmbedError> {
+        Ok(Vec::new())
+    }
+
+    fn embed_document(&self, _text: &str) -> Result<Vec<f32>, EmbedError> {
+        Ok(Vec::new())
     }
 }
 
@@ -1680,7 +2260,128 @@ impl World {
         doc_id.clone()
     }
 
-    /// The document id of the Workspace's newest row titled `title`.
+    /// Reads the raw stored `description` of `doc_id` from `search_entities`.
+    async fn entity_description(&self, doc_id: &str) -> String {
+        let rows: Vec<(String,)> = self
+            .modules
+            .search
+            .database
+            .fetch_all(
+                Query::select()
+                    .column(Alias::new("description"))
+                    .from(Alias::new("search_entities"))
+                    .and_where(Expr::col(Alias::new("workspace_id")).eq(self.workspace.to_string()))
+                    .and_where(Expr::col(Alias::new("doc_id")).eq(doc_id))
+                    .to_owned(),
+            )
+            .await
+            .expect("read entity description");
+        let [(description,)] = rows.as_slice() else {
+            panic!("one description row for {doc_id}: {rows:?}");
+        };
+        description.clone()
+    }
+
+    /// Reads the stored `field_names` (`F0`) of `doc_id` from `search_entities`.
+    async fn entity_field_names(&self, doc_id: &str) -> String {
+        let rows: Vec<(String,)> = self
+            .modules
+            .search
+            .database
+            .fetch_all(
+                Query::select()
+                    .column(Alias::new("field_names"))
+                    .from(Alias::new("search_entities"))
+                    .and_where(Expr::col(Alias::new("workspace_id")).eq(self.workspace.to_string()))
+                    .and_where(Expr::col(Alias::new("doc_id")).eq(doc_id))
+                    .to_owned(),
+            )
+            .await
+            .expect("read entity field_names");
+        let [(field_names,)] = rows.as_slice() else {
+            panic!("one field_names row for {doc_id}: {rows:?}");
+        };
+        field_names.clone()
+    }
+
+    /// Rewrites every stored vector in the Workspace to `prior_revision` with
+    /// the SHA-256 of each Search Entity's baseline `C0` index text, simulating
+    /// a Workspace embedded under `prior_revision` before upgrade.
+    async fn seed_prior_revision_with_c0_digests(&self, prior_revision: &str) {
+        let rows: Vec<(String, String, String, String, String, String, String)> = self
+            .read(
+                match self.modules.search.database.system() {
+                    coral_db::DatabaseSystem::Postgres => {
+                        "SELECT doc_id, kind, qualified_name, title, description, provider_name, field_names \
+                         FROM search_entities WHERE workspace_id = $1"
+                    }
+                    coral_db::DatabaseSystem::Sqlite => {
+                        "SELECT doc_id, kind, qualified_name, title, description, provider_name, field_names \
+                         FROM search_entities WHERE workspace_id = ?1"
+                    }
+                },
+                vec![self.workspace.to_string().into()],
+            )
+            .await;
+        let sql = match self.modules.search.database.system() {
+            coral_db::DatabaseSystem::Postgres => {
+                "UPDATE search_entity_embeddings \
+                 SET embedder_revision = $1, \
+                     text_sha256 = $2, \
+                     text_sha256_source_indexed_at_unix_nanos = source_indexed_at_unix_nanos \
+                 WHERE workspace_id = $3 AND doc_id = $4"
+            }
+            coral_db::DatabaseSystem::Sqlite => {
+                "UPDATE search_entity_embeddings \
+                 SET embedder_revision = ?1, \
+                     text_sha256 = ?2, \
+                     text_sha256_source_indexed_at_unix_nanos = source_indexed_at_unix_nanos \
+                 WHERE workspace_id = ?3 AND doc_id = ?4"
+            }
+        };
+        let mut transaction = self
+            .modules
+            .search
+            .database
+            .begin()
+            .await
+            .expect("begin prior revision seed");
+        for (doc_id, kind, qualified_name, title, description, provider_name, field_names) in rows {
+            let kind = match kind.as_str() {
+                "provider_tool" => crate::types::EntityKind::ProviderTool,
+                "private_tool" => crate::types::EntityKind::PrivateTool,
+                "shared_tool" => crate::types::EntityKind::SharedTool,
+                other => panic!("unexpected search entity kind {other:?}"),
+            };
+            let c0_text = crate::index_text::index_text(&crate::index_text::IndexTextSource {
+                kind,
+                qualified_name: &qualified_name,
+                title: &title,
+                description: &description,
+                provider_name: &provider_name,
+                field_names: &field_names,
+            });
+            let digest = Sha256::digest(c0_text.as_bytes()).to_vec();
+            transaction
+                .execute_sql(
+                    sql,
+                    sea_query::Values(vec![
+                        prior_revision.into(),
+                        digest.into(),
+                        self.workspace.to_string().into(),
+                        doc_id.into(),
+                    ]),
+                )
+                .await
+                .expect("update vector row to prior revision");
+        }
+        transaction
+            .commit()
+            .await
+            .expect("commit prior revision seed");
+    }
+
+    /// Reads the document id of the Workspace's newest row titled `title`.
     async fn newest_doc_id_titled(&self, title: &str) -> String {
         let rows: Vec<(String,)> = self
             .modules

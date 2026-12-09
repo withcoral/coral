@@ -29,7 +29,7 @@ pub const MANIFEST: Manifest = Manifest {
     pooling: Pooling::Cls,
     query_prefix: "Represent this sentence for searching relevant passages: ",
     document_prefix: "",
-    index_text: IndexText::PathTitleDescriptionParameterNames,
+    index_text: IndexText::BoundedProviderPathTitleDescriptionFieldNames,
     query_text: QueryText::FrozenQuery,
     merge: Merge {
         k: 60,
@@ -98,9 +98,17 @@ pub enum Pooling {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IndexText {
     /// For a Provider Tool, the Call Path, title, description and parameter
-    /// names. For a Saved Function, the Call Path, description and input
-    /// names. The bench names it `path_title_desc_params`.
+    /// names. For a Private or Shared Tool, the Call Path, description and
+    /// input names. The bench names it `path_title_desc_params`.
     PathTitleDescriptionParameterNames,
+    /// For a Provider Tool whose baseline text fits the model's token limit,
+    /// the same text as [`Self::PathTitleDescriptionParameterNames`]. When a
+    /// Provider Tool's baseline text exceeds the limit, shapes its embedded
+    /// copy with stripped description boilerplate, input and shallow 2xx
+    /// success-output field names, and a reserved token tail for those field
+    /// names. Private and Shared Tools keep their baseline text. The bench
+    /// names it `bounded_provider_path_title_desc_fields`.
+    BoundedProviderPathTitleDescriptionFieldNames,
 }
 
 /// What text of a search request the engine embeds.
@@ -266,12 +274,18 @@ impl IndexText {
     /// Every [`IndexText`] shape shipped for Coral. Keep prior variants here
     /// so [`Manifest::reusable_embedder_revisions`] retains same-model
     /// revisions across index-text upgrades.
-    pub const ALL: &[Self] = &[Self::PathTitleDescriptionParameterNames];
+    pub const ALL: &[Self] = &[
+        Self::PathTitleDescriptionParameterNames,
+        Self::BoundedProviderPathTitleDescriptionFieldNames,
+    ];
 
     /// A stable name for the Embedder revision: the bench's name.
     const fn key(self) -> &'static str {
         match self {
             Self::PathTitleDescriptionParameterNames => "path_title_desc_params",
+            Self::BoundedProviderPathTitleDescriptionFieldNames => {
+                "bounded_provider_path_title_desc_fields"
+            }
         }
     }
 }
@@ -280,10 +294,16 @@ impl IndexText {
 mod tests {
     use super::*;
 
-    /// The revision of the shipped manifest. A change here re-embeds every
-    /// Search Entity of every Workspace, so it must come from a change to
-    /// the model or index text, never from a refactor.
-    const SHIPPED_REVISION: &str = "a7566a6108994f30";
+    /// The revision of the prior shipped index-text shape
+    /// (`PathTitleDescriptionParameterNames`). Keep it pinned so upgrades
+    /// from that shape reuse vectors in place.
+    const PATH_TITLE_DESC_PARAMS_REVISION: &str = "a7566a6108994f30";
+
+    /// The revision of the shipped manifest
+    /// (`BoundedProviderPathTitleDescriptionFieldNames`). A change here
+    /// marks every Search Entity stale for the Embedder, so it must come
+    /// from a change to the model or index text, never from a refactor.
+    const SHIPPED_REVISION: &str = "bb0ac843cf241e25";
 
     /// The model revision of the shipped manifest: the 16-hex SHA-256 prefix
     /// of the seven model and inference fields, excluding `index_text`.
@@ -291,6 +311,18 @@ mod tests {
 
     #[test]
     fn shipped_manifest_has_a_pinned_revision() {
+        let prior = Manifest {
+            index_text: IndexText::PathTitleDescriptionParameterNames,
+            ..MANIFEST
+        };
+        assert_eq!(
+            prior.embedder_revision().as_str(),
+            PATH_TITLE_DESC_PARAMS_REVISION
+        );
+        assert_eq!(
+            MANIFEST.index_text,
+            IndexText::BoundedProviderPathTitleDescriptionFieldNames
+        );
         assert_eq!(MANIFEST.embedder_revision().as_str(), SHIPPED_REVISION);
         assert_eq!(MANIFEST.model_revision().as_str(), SHIPPED_MODEL_REVISION);
         assert_ne!(
@@ -299,7 +331,7 @@ mod tests {
         );
         assert_eq!(
             MANIFEST.reusable_embedder_revisions(),
-            vec![MANIFEST.embedder_revision()]
+            vec![prior.embedder_revision(), MANIFEST.embedder_revision()]
         );
     }
 
