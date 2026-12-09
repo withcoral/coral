@@ -13190,6 +13190,43 @@ pub struct ResendOrganizationMemberInvitationRequest {
     #[prost(string, tag = "2")]
     pub request_id: ::prost::alloc::string::String,
 }
+/// Issues a new one-time Credential Link for a current Organization Member.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct MakeCredentialLinkRequest {
+    /// Canonical Organization Membership name: organizationMemberships/{user}.
+    #[prost(string, tag = "1")]
+    pub name: ::prost::alloc::string::String,
+    /// Required first-party UUID so a retried request does not issue a second link.
+    #[prost(string, tag = "2")]
+    pub request_id: ::prost::alloc::string::String,
+}
+/// Newly issued one-time Credential Link. Never cache, log, or persist in Reef.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct MakeCredentialLinkResponse {
+    /// One-time Credential Link value; replaces any older live link for this User.
+    #[prost(string, tag = "1")]
+    pub credential_link: ::prost::alloc::string::String,
+}
+/// Changes a current Organization Member's email address in Built-in Sign-in.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ChangeEmailRequest {
+    /// Canonical Organization Membership name: organizationMemberships/{user}.
+    #[prost(string, tag = "1")]
+    pub name: ::prost::alloc::string::String,
+    /// Required current concurrency token.
+    #[prost(string, tag = "2")]
+    pub etag: ::prost::alloc::string::String,
+    /// Replacement email address; trimmed and compared without regard to ASCII case.
+    #[prost(string, tag = "3")]
+    pub email: ::prost::alloc::string::String,
+}
+/// Sets the authenticated User's own profile name in Built-in Sign-in.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SetCurrentUserProfileNameRequest {
+    /// Trimmed non-empty human display name, at most 256 characters, with no control characters.
+    #[prost(string, tag = "1")]
+    pub display_name: ::prost::alloc::string::String,
+}
 /// Removes Membership and current private work while preserving retained history.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct DeleteOrganizationMembershipRequest {
@@ -13511,6 +13548,96 @@ pub mod organization_membership_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
+        /// Issues a new one-time Credential Link for a current Organization Member.
+        pub async fn make_credential_link(
+            &mut self,
+            request: impl tonic::IntoRequest<super::MakeCredentialLinkRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::MakeCredentialLinkResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/coral.management.v1.OrganizationMembershipService/MakeCredentialLink",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new(
+                        "coral.management.v1.OrganizationMembershipService",
+                        "MakeCredentialLink",
+                    ),
+                );
+            self.inner.unary(req, path, codec).await
+        }
+        /// Changes a current Organization Member's email with an exact etag.
+        pub async fn change_email(
+            &mut self,
+            request: impl tonic::IntoRequest<super::ChangeEmailRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::OrganizationMembership>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/coral.management.v1.OrganizationMembershipService/ChangeEmail",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new(
+                        "coral.management.v1.OrganizationMembershipService",
+                        "ChangeEmail",
+                    ),
+                );
+            self.inner.unary(req, path, codec).await
+        }
+        /// Sets the authenticated User's own profile name in Built-in Sign-in.
+        pub async fn set_current_user_profile_name(
+            &mut self,
+            request: impl tonic::IntoRequest<super::SetCurrentUserProfileNameRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::OrganizationMembership>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/coral.management.v1.OrganizationMembershipService/SetCurrentUserProfileName",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new(
+                        "coral.management.v1.OrganizationMembershipService",
+                        "SetCurrentUserProfileName",
+                    ),
+                );
+            self.inner.unary(req, path, codec).await
+        }
         /// Changes a Membership's role with an exact etag.
         pub async fn set_organization_membership_role(
             &mut self,
@@ -13645,6 +13772,30 @@ pub(crate) mod organization_membership_service_server {
             &self,
             request: tonic::Request<super::ResendOrganizationMemberInvitationRequest>,
         ) -> std::result::Result<tonic::Response<()>, tonic::Status>;
+        /// Issues a new one-time Credential Link for a current Organization Member.
+        async fn make_credential_link(
+            &self,
+            request: tonic::Request<super::MakeCredentialLinkRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::MakeCredentialLinkResponse>,
+            tonic::Status,
+        >;
+        /// Changes a current Organization Member's email with an exact etag.
+        async fn change_email(
+            &self,
+            request: tonic::Request<super::ChangeEmailRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::OrganizationMembership>,
+            tonic::Status,
+        >;
+        /// Sets the authenticated User's own profile name in Built-in Sign-in.
+        async fn set_current_user_profile_name(
+            &self,
+            request: tonic::Request<super::SetCurrentUserProfileNameRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::OrganizationMembership>,
+            tonic::Status,
+        >;
         /// Changes a Membership's role with an exact etag.
         async fn set_organization_membership_role(
             &self,
@@ -13951,6 +14102,162 @@ pub(crate) mod organization_membership_service_server {
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = ResendOrganizationMemberInvitationSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/coral.management.v1.OrganizationMembershipService/MakeCredentialLink" => {
+                    #[allow(non_camel_case_types)]
+                    struct MakeCredentialLinkSvc<T: OrganizationMembershipService>(
+                        pub Arc<T>,
+                    );
+                    impl<
+                        T: OrganizationMembershipService,
+                    > tonic::server::UnaryService<super::MakeCredentialLinkRequest>
+                    for MakeCredentialLinkSvc<T> {
+                        type Response = super::MakeCredentialLinkResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::MakeCredentialLinkRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as OrganizationMembershipService>::make_credential_link(
+                                        &inner,
+                                        request,
+                                    )
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = MakeCredentialLinkSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/coral.management.v1.OrganizationMembershipService/ChangeEmail" => {
+                    #[allow(non_camel_case_types)]
+                    struct ChangeEmailSvc<T: OrganizationMembershipService>(pub Arc<T>);
+                    impl<
+                        T: OrganizationMembershipService,
+                    > tonic::server::UnaryService<super::ChangeEmailRequest>
+                    for ChangeEmailSvc<T> {
+                        type Response = super::OrganizationMembership;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::ChangeEmailRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as OrganizationMembershipService>::change_email(
+                                        &inner,
+                                        request,
+                                    )
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = ChangeEmailSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/coral.management.v1.OrganizationMembershipService/SetCurrentUserProfileName" => {
+                    #[allow(non_camel_case_types)]
+                    struct SetCurrentUserProfileNameSvc<
+                        T: OrganizationMembershipService,
+                    >(
+                        pub Arc<T>,
+                    );
+                    impl<
+                        T: OrganizationMembershipService,
+                    > tonic::server::UnaryService<
+                        super::SetCurrentUserProfileNameRequest,
+                    > for SetCurrentUserProfileNameSvc<T> {
+                        type Response = super::OrganizationMembership;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<
+                                super::SetCurrentUserProfileNameRequest,
+                            >,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as OrganizationMembershipService>::set_current_user_profile_name(
+                                        &inner,
+                                        request,
+                                    )
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = SetCurrentUserProfileNameSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(

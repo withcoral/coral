@@ -1,7 +1,10 @@
 use super::status::{self, invalid, safe_status};
 use super::workspaces::{auth_error, change, error, invite_mode, page, profile};
 use super::{GrpcServices, management as wire};
-use coral_workspace::{EmailAdmission, IfMatch, InviteMode, OrganizationRole, RequestId, UserId};
+use coral_auth::credential_links::CredentialLinkIssuance;
+use coral_workspace::{
+    EmailChanges, IfMatch, OrganizationRole, ProfileNameChanges, RequestId, UserId,
+};
 use tonic::{Request, Response, Status};
 
 pub(super) fn member_name(user: &UserId) -> String {
@@ -16,10 +19,25 @@ pub(super) fn member_id(name: &str) -> Result<UserId, Status> {
     UserId::parse(user).map_err(error)
 }
 
+fn credential_link_error(err: coral_auth::credential_links::CredentialLinkError) -> Status {
+    use coral_auth::credential_links::CredentialLinkError as E;
+    match err {
+        E::Organization(inner) => error(inner),
+        E::NotAllowedBySignIn => {
+            safe_status(tonic::Code::FailedPrecondition, "NOT_ALLOWED_BY_SIGN_IN")
+        }
+        E::InvalidLink => safe_status(tonic::Code::FailedPrecondition, "FAILED_PRECONDITION"),
+        E::Database(_) | E::Hashing | E::ClockOutOfRange | E::Generation | E::CorruptData => {
+            status::unavailable()
+        }
+    }
+}
+
 fn people_error(error: coral_administration::PeopleError) -> Status {
     use coral_administration::PeopleError as E;
     match error {
         E::Administration(error) => super::workspaces::administration_error(error),
+        E::CredentialLink(error) => credential_link_error(error),
         E::ResendInvitationOff => {
             safe_status(tonic::Code::FailedPrecondition, "NOT_ALLOWED_BY_SIGN_IN")
         }
@@ -135,19 +153,16 @@ impl wire::organization_membership_service_server::OrganizationMembershipService
         let actor = self.management_user(&request).await?;
         let input = request.into_inner();
         let request_id = RequestId::parse(&input.request_id).map_err(error)?;
-        // `InviteMode::CredentialLink` stays off here until Credential Link issuance is wired.
-        let admission = match self.invite_mode {
-            InviteMode::IdentityProvider => EmailAdmission::On,
-            InviteMode::None | InviteMode::CredentialLink => EmailAdmission::Off,
-        };
-        let created = self
+        let invited = self
             .organization_people
-            .invite(&change(actor), &request_id, &input.email, admission)
+            .invite(&change(actor), &request_id, &input.email, self.invite_mode)
             .await
             .map_err(people_error)?;
         Ok(Response::new(wire::InviteOrganizationMemberResponse {
-            membership: Some(listed_membership(created)),
-            credential_link: None,
+            membership: Some(listed_membership(invited.member)),
+            credential_link: invited
+                .credential_link
+                .map(|issued| issued.value.expose().to_owned()),
         }))
     }
 
@@ -165,6 +180,69 @@ impl wire::organization_membership_service_server::OrganizationMembershipService
             .await
             .map_err(people_error)?;
         Ok(Response::new(()))
+    }
+
+    #[tracing::instrument(skip_all, name = "coral.private.make_credential_link")]
+    async fn make_credential_link(
+        &self,
+        request: Request<wire::MakeCredentialLinkRequest>,
+    ) -> Result<Response<wire::MakeCredentialLinkResponse>, Status> {
+        let actor = self.management_user(&request).await?;
+        let input = request.into_inner();
+        let user = member_id(&input.name)?;
+        let request_id = RequestId::parse(&input.request_id).map_err(error)?;
+        let issuance =
+            CredentialLinkIssuance::for_sign_in(self.authentication.signs_in(), self.invite_mode);
+        let issued = self
+            .organization_people
+            .make_credential_link(&actor, &user, &request_id, issuance, actor.now())
+            .await
+            .map_err(people_error)?;
+        Ok(Response::new(wire::MakeCredentialLinkResponse {
+            credential_link: issued.value.expose().to_owned(),
+        }))
+    }
+
+    #[tracing::instrument(skip_all, name = "coral.private.change_email")]
+    async fn change_email(
+        &self,
+        request: Request<wire::ChangeEmailRequest>,
+    ) -> Result<Response<wire::OrganizationMembership>, Status> {
+        let actor = self.management_user(&request).await?;
+        let input = request.into_inner();
+        let user = member_id(&input.name)?;
+        let if_match = IfMatch::parse(&input.etag).map_err(error)?;
+        let changes = if self.invite_mode.can_change_email() {
+            EmailChanges::On
+        } else {
+            EmailChanges::Off
+        };
+        let updated = self
+            .organization
+            .change_email(&change(actor), &user, &if_match, &input.email, changes)
+            .await
+            .map_err(error)?;
+        Ok(Response::new(membership(updated)))
+    }
+
+    #[tracing::instrument(skip_all, name = "coral.private.set_current_user_profile_name")]
+    async fn set_current_user_profile_name(
+        &self,
+        request: Request<wire::SetCurrentUserProfileNameRequest>,
+    ) -> Result<Response<wire::OrganizationMembership>, Status> {
+        let actor = self.management_user(&request).await?;
+        let input = request.into_inner();
+        let changes = if self.invite_mode.can_change_own_profile_name() {
+            ProfileNameChanges::On
+        } else {
+            ProfileNameChanges::Off
+        };
+        let updated = self
+            .organization
+            .set_own_profile_name(&actor, &input.display_name, changes)
+            .await
+            .map_err(error)?;
+        Ok(Response::new(membership(updated)))
     }
 
     #[tracing::instrument(skip_all, name = "coral.private.set_organization_membership_role")]

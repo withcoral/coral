@@ -1381,6 +1381,15 @@ async fn a_change_without_its_etag_or_its_request_identity_is_an_invalid_argumen
             ),
             answer!(
                 f.organization_memberships(),
+                change_email,
+                management::ChangeEmailRequest {
+                    name: "organizationMemberships/member".into(),
+                    etag: etag(),
+                    email: "ada@example.test".into(),
+                },
+            ),
+            answer!(
+                f.organization_memberships(),
                 delete_organization_membership,
                 management::DeleteOrganizationMembershipRequest {
                     name: "organizationMemberships/member".into(),
@@ -1540,6 +1549,14 @@ async fn a_change_without_its_etag_or_its_request_identity_is_an_invalid_argumen
                 invite_organization_member,
                 management::InviteOrganizationMemberRequest {
                     email: "ada@example.test".into(),
+                    request_id: id(),
+                },
+            ),
+            answer!(
+                f.organization_memberships(),
+                make_credential_link,
+                management::MakeCredentialLinkRequest {
+                    name: "organizationMemberships/member".into(),
                     request_id: id(),
                 },
             ),

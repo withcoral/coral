@@ -9,8 +9,8 @@ use coral_outbound::{Configured, DestinationPolicy, EndpointUrl, NetworkAccess};
 use coral_test_support::{TestDatabase, provision_user};
 use coral_workspace::{
     AuthenticatedUser, AuthorityRefusal, ChangeContext, EmailAdmission, Error as WorkspaceError,
-    IfMatch, OrganizationModule, OrganizationRole, RequestId, TraceId, UserId, VerifiedUserProfile,
-    WorkspaceDisplayName, WorkspaceModule, WorkspaceRole,
+    IfMatch, InviteMode, OrganizationModule, OrganizationRole, RequestId, TraceId, UserId,
+    VerifiedUserProfile, WorkspaceDisplayName, WorkspaceModule, WorkspaceRole,
 };
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
@@ -301,11 +301,28 @@ fn directory_hook_redacts_secrets_in_debug_and_people_error_exposes_wrapped_fact
         PeopleError::DirectoryConflict,
         PeopleError::DirectoryRateLimited,
         PeopleError::DirectoryUnavailable,
+        PeopleError::from(coral_auth::credential_links::CredentialLinkError::NotAllowedBySignIn),
     ] {
         assert!(own.database_error().is_none());
         assert!(own.workspace_refusal().is_none());
         let _ = own.into_database_error().unwrap_err();
     }
+    let cl_refusal = PeopleError::from(
+        coral_auth::credential_links::CredentialLinkError::Organization(
+            coral_workspace::Error::WorkspaceArchived,
+        ),
+    );
+    assert_eq!(
+        cl_refusal.workspace_refusal(),
+        Some(AuthorityRefusal::WorkspaceArchived)
+    );
+    let cl_db = PeopleError::from(coral_auth::credential_links::CredentialLinkError::Database(
+        coral_db::Error::WriterBusy,
+    ));
+    assert!(matches!(
+        cl_db.into_database_error(),
+        Ok(coral_db::Error::WriterBusy)
+    ));
 }
 
 // Catches: `OrganizationPeopleWorkflow::remove` holding a database write lock
@@ -327,10 +344,11 @@ async fn people_workflow_holds_no_write_lock_across_http_on_sqlite_and_postgres(
             &context(&f.owner),
             &RequestId::generate(),
             "ada@example.test",
-            EmailAdmission::On,
+            InviteMode::IdentityProvider,
         )
         .await
-        .unwrap();
+        .unwrap()
+        .member;
     let invited_actor = AuthenticatedUser::organization_member(
         invited.membership.user_id().clone(),
         OrganizationRole::Member,
@@ -424,19 +442,34 @@ async fn invite_prechecks_before_http_and_rolls_back_on_directory_refusal() {
     let existing = f.invite_email("held@example.test").await;
     let before = f.snapshot().await;
 
-    for (label, actor, email, admission) in [
-        ("denied", &f.member, "ada@example.test", EmailAdmission::On),
+    for (label, actor, email, mode) in [
+        (
+            "denied",
+            &f.member,
+            "ada@example.test",
+            InviteMode::IdentityProvider,
+        ),
         (
             "admission_off",
             &f.owner,
             "ada@example.test",
-            EmailAdmission::Off,
+            InviteMode::None,
         ),
-        ("invalid", &f.owner, "not-an-email", EmailAdmission::On),
-        ("held", &f.owner, " HELD@example.test ", EmailAdmission::On),
+        (
+            "invalid",
+            &f.owner,
+            "not-an-email",
+            InviteMode::IdentityProvider,
+        ),
+        (
+            "held",
+            &f.owner,
+            " HELD@example.test ",
+            InviteMode::IdentityProvider,
+        ),
     ] {
         let err = workflow
-            .invite(&context(actor), &RequestId::generate(), email, admission)
+            .invite(&context(actor), &RequestId::generate(), email, mode)
             .await
             .unwrap_err();
         assert_invite_denial(&err, label, existing.user_id());
@@ -463,7 +496,7 @@ async fn invite_prechecks_before_http_and_rolls_back_on_directory_refusal() {
                 &context(&f.owner),
                 &req_id,
                 " Ada@Example.test ",
-                EmailAdmission::On,
+                InviteMode::IdentityProvider,
             )
             .await
             .unwrap_err();
@@ -486,10 +519,11 @@ async fn invite_prechecks_before_http_and_rolls_back_on_directory_refusal() {
             &context(&f.owner),
             &req_id,
             " Ada@Example.test ",
-            EmailAdmission::On,
+            InviteMode::IdentityProvider,
         )
         .await
-        .unwrap();
+        .unwrap()
+        .member;
     assert_single_directory_request(
         &server,
         &req_id.to_string(),
