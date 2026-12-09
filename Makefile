@@ -1,6 +1,6 @@
 .PHONY: install docker-build reef-docker-build docker-test rust-lint rust-checks
 .PHONY: postgres-start postgres-url postgres-stop postgres-clean postgres-tests load-test
-.PHONY: dependency-check advisory-check lint-migrations lint-proto protocol-level proto-compat reef-image-checks ee-boundary
+.PHONY: dependency-check advisory-check lint-migrations lint-proto protocol-level proto-compat reef-image-checks ee-boundary staging-publish-checks
 .PHONY: chart-checks
 
 # Images build and test with Docker or Podman.
@@ -66,6 +66,9 @@ docker-build:
 reef-image-checks:
 	node --test docker/reef-image.test.mjs
 
+staging-publish-checks:
+	scripts/publish-staging.test.sh
+
 reef-docker-build: reef-image-checks
 	@$(image_build) --file docker/Dockerfile.reef --tag "$(CORAL_WEB_DOCKER_IMAGE)" .
 
@@ -75,7 +78,7 @@ docker-test: docker-build reef-docker-build
 	CONTAINER_ENGINE="$(CONTAINER_ENGINE)" CORAL_IMAGE="$(DOCKER_IMAGE)" \
 	  CORAL_WEB_IMAGE="$(CORAL_WEB_DOCKER_IMAGE)" docker/image-test.sh
 
-rust-lint: lint-migrations lint-proto protocol-level proto-compat dependency-check ee-boundary
+rust-lint: lint-migrations lint-proto protocol-level proto-compat dependency-check ee-boundary staging-publish-checks
 	scripts/check-migrations.sh
 	# A plain build at the root builds only the Apache-2.0 crates; prove they
 	# stand alone without ee/ (ADR 0033).
