@@ -13,7 +13,7 @@ mod member_email;
 #[path = "organization_repository.rs"]
 mod repository;
 
-pub use member_email::{EmailAdmission, EmailChanges, InviteMode};
+pub use member_email::{EmailAdmission, EmailChanges, FirstOwnerProfile, InviteMode};
 
 pub use repository::restrict_current_members;
 
@@ -258,6 +258,17 @@ impl OrganizationModule {
         let user = enabled_user(&mut tx, user_id).await?;
         tx.commit().await?;
         Ok(user)
+    }
+
+    /// Checks whether the Organization has at least one current Owner (enabled
+    /// or disabled, never removed).
+    /// # Errors
+    /// Returns persistence failures.
+    pub async fn has_owner(&self) -> Result<bool, Error> {
+        let mut tx = self.database.begin_read_snapshot().await?;
+        let exists = repository::has_current_owner(&mut tx).await?;
+        tx.commit().await?;
+        Ok(exists)
     }
 
     /// Checks current Organization Owner authority without granting resource visibility.
