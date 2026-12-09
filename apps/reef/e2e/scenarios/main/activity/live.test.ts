@@ -313,10 +313,21 @@ test('Activity automatically streams new rows and reads a long Task in full with
     )
     await step('Add a record that arrives while the waterfall is open', async () => {
       const newLabel = 'Save a reusable tool'
+      let addedRun = ''
       expect(
-        (await latest.addCustomTool('live.added', 'New child', 'const added = () => 43;', 'added'))
-          .isError,
+        (
+          await latest.addCustomTool(
+            'live.added',
+            'New child',
+            'const added = () => 43;',
+            'added',
+            (update) => {
+              addedRun = `${workspace.name}/runs/${update.run_id}`
+            },
+          )
+        ).isError,
       ).not.toBe(true)
+      expect(addedRun).not.toBe('')
       // Later evidence reads only the Task's tail again. The strip counts the new Run as one
       // more top-level record.
       await expect.poll(counted, { timeout: 10_000 }).toBe(loadedRecords + 1)
@@ -326,12 +337,12 @@ test('Activity automatically streams new rows and reads a long Task in full with
         await trace.hover({ position: { x: 40, y: 40 } })
         await page.mouse.wheel(0, await trace.evaluate((port) => port.scrollHeight))
       }
-      const added = trace.getByRole('link', { name: newLabel, exact: true })
+      const added = trace
+        .locator(`[data-record-key="${addedRun}"]`)
+        .getByRole('link', { name: newLabel, exact: true })
       await scrollToTail()
       await expect.poll(() => added.count(), { timeout: 10_000 }).toBe(1)
-      const addedRun = (await added.evaluate((link) =>
-        link.closest('[data-record-key]')!.getAttribute('data-record-key'),
-      ))!
+      expect(await trace.getByRole('link', { name: newLabel, exact: true }).count()).toBe(1)
       const entries = await api.activity.browseRunEntries({ name: addedRun, pageSize: 25 })
       const call = entries.entries.find((entry) => entry.record.case === 'invocation')!.record
       if (call.case !== 'invocation') throw new Error('Expected the tool-saving call')
