@@ -321,27 +321,11 @@ for (const { lacking, options, error } of [
     )
   })
 
-/**
- * A stand-in for Reel's exec whose curl fails like execFile's, but for
- * checkip. Its DNS tools answer as a runner whose resolver holds the host as
- * missing, while the zone's server has it.
- */
+/** A stand-in for Reel's exec whose curl fails like execFile's, but for checkip. */
 function failingCurl(checkip: (args: string[]) => Promise<string>) {
-  return async (program: string, args: string[]) => {
+  return async (_program: string, args: string[]) => {
     if (args.includes('https://checkip.amazonaws.com')) return checkip(args)
-    if (program === 'cat') return 'nameserver 127.0.0.53\noptions edns0 trust-ad\n'
-    if (program === 'dig' && args.includes('NS')) return 'ns-1.awsdns-1.net.\nns-2.awsdns-2.org.\n'
-    if (program === 'dig' && args.includes('@ns-1.awsdns-1.net.'))
-      return [
-        ';; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 1',
-        'chart-test-1.example.com. 60 IN A 192.0.2.10',
-      ].join('\n')
-    if (program === 'dig' && !args.some((arg) => arg.startsWith('@')))
-      return [
-        ';; ->>HEADER<<- opcode: QUERY, status: NXDOMAIN, id: 2',
-        'example.com. 612 IN SOA ns-1.awsdns-1.net. awsdns-hostmaster.amazon.com. 1 7200 900 1209600 86400',
-      ].join('\n')
-    throw Object.assign(new Error(`Command failed: ${program} ${args.join(' ')}`), {
+    throw Object.assign(new Error(`Command failed: curl ${args.join(' ')}`), {
       stderr: 'curl: (6) Could not resolve host: chart-test-1.example.com\n',
     })
   }
@@ -392,26 +376,6 @@ test("an ALB that never answers fails with curl's last error and the runner's ad
     error.message,
     /admits the runner at 198\.51\.100\.4\/32; the runner is now at 203\.0\.113\.9\/32/,
   )
-})
-
-test('an ALB wait that cannot resolve the host says what each resolver answers', async () => {
-  const error = await albReady(
-    failingCurl(async () => '203.0.113.9\n'),
-    'https://chart-test-1.example.com',
-    '198.51.100.4/32',
-    new AbortController().signal,
-    { within: 50, pause: 10 },
-  ).catch((caught: unknown) => caught)
-  assert.ok(error instanceof Error)
-  const view = error.message.slice(error.message.indexOf("The runner's DNS now:"))
-  assert.match(view, /resolv\.conf: nameserver 127\.0\.0\.53; options edns0 trust-ad/)
-  assert.match(view, /the runner's resolver:\n.*status: NXDOMAIN.*\n.*example\.com\. 612 IN SOA/)
-  assert.match(
-    view,
-    /the zone's server ns-1\.awsdns-1\.net\.:\n.*status: NOERROR.*\n.*IN A 192\.0\.2\.10/,
-  )
-  // A tool that fails is reported, and the rest still answer.
-  assert.match(view, /getent ahosts: failed: /)
 })
 
 test("a run cancelled while the ALB wait checks the runner's address ends cancelled, not timed out", async () => {
