@@ -1174,7 +1174,7 @@ async fn a_relative_path_too_long_for_postgres_fails_the_publish_at_the_first_su
 }
 
 #[tokio::test]
-async fn searchable_tools_by_keys_loads_only_requested_available_tools_in_constant_statements() {
+async fn searchable_tools_by_keys_loads_only_requested_available_tools_in_one_batch() {
     let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
     let database = fixture.database();
     let input = ProviderSetupInput::from(OpenApiDocument::parse(&sized_document(12, 1)).unwrap());
