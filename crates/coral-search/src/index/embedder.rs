@@ -18,9 +18,9 @@
 //! the model runs on a batch, a row whose own vector was made from its text
 //! keeps that vector and promotes its revision and stamp in place, and a row
 //! whose text another row's vector was made from takes that vector through
-//! the same write as a model vector. A new Generation of a Provider whose
-//! Tools did not change, an index-text change on the same model for unchanged
-//! text, or a row written again with the same text so runs no model.
+//! the same write as a model vector. Unchanged Tools in a new Generation,
+//! unchanged texts after a same-model index-text change, and rows written
+//! again with the same text therefore run no model.
 //!
 //! A batch that fails is retried once after a pause. If the database failed,
 //! the drain starts no other batch, lets the running ones end, and the next
@@ -39,7 +39,7 @@ use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
 
 use coral_db::UnixNanos;
-use coral_embed::{Embed, EmbedError, EmbedderRevision, MANIFEST};
+use coral_embed::{Embed, EmbedError, MANIFEST};
 use coral_telemetry::metric::{self, EmbedBatchOutcome};
 use coral_telemetry::safe;
 use coral_workspace::WorkspaceId;
@@ -476,7 +476,7 @@ impl SearchIndex {
         let reusable_revisions = self
             .embedder_reusable_revisions
             .iter()
-            .map(EmbedderRevision::as_str)
+            .map(String::as_str)
             .collect::<Vec<_>>();
         let reusable = self
             .read_snapshot(async |transaction| {
@@ -500,14 +500,10 @@ impl SearchIndex {
             embedded,
             texts,
         } = reusable.plan(&rows, texts, &digests);
-        let model_vectors = if texts.is_empty() {
-            Vec::new()
-        } else {
-            let model_vectors = threads.embed(texts).await?;
-            match model_vectors.into_iter().collect::<Result<Vec<_>, _>>() {
-                Ok(vectors) if vectors.iter().all(|vector| finite(vector)) => vectors,
-                Ok(_) | Err(_) => return Ok(Err(BatchError::Embed)),
-            }
+        let model_vectors = threads.embed(texts).await?;
+        let model_vectors = match model_vectors.into_iter().collect::<Result<Vec<_>, _>>() {
+            Ok(vectors) if vectors.iter().all(|vector| finite(vector)) => vectors,
+            Ok(_) | Err(_) => return Ok(Err(BatchError::Embed)),
         };
         let span = tracing::Span::current();
         span.record(

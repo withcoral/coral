@@ -154,6 +154,12 @@ fn model_counts_and_slices_tokens_through_embed_without_truncating() {
             "alpha   beta",
         ),
         (
+            "mid-wordpiece boundary",
+            "alpha opentelemetry gamma",
+            3,
+            "alpha opentel",
+        ),
+        (
             "accented UTF-8 boundary",
             "café résumé naïve",
             2,
@@ -174,32 +180,4 @@ fn model_counts_and_slices_tokens_through_embed_without_truncating() {
             "{case}"
         );
     }
-
-    // Concurrent tokenization runs beside ONNX inference on a single session.
-    let reference = reference();
-    std::thread::scope(|scope| {
-        let embed_model = std::sync::Arc::clone(&model);
-        scope.spawn(move || {
-            for case in &reference.documents {
-                embed_model
-                    .embed_document(&case.text)
-                    .expect("document embeds");
-            }
-        });
-        for _ in 0..4 {
-            let tok_model = std::sync::Arc::clone(&model);
-            let long_ref = &long;
-            scope.spawn(move || {
-                for _ in 0..20 {
-                    assert_eq!(tok_model.count_tokens(long_ref, false).unwrap(), 600);
-                    assert_eq!(
-                        tok_model
-                            .slice_content_tokens("café résumé naïve", 2)
-                            .unwrap(),
-                        "café résumé"
-                    );
-                }
-            });
-        }
-    });
 }

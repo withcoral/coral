@@ -496,12 +496,12 @@ fn float32_vector(bytes: &[u8]) -> Result<Vec<f32>, IndexError> {
         .collect())
 }
 
-/// Promotes each row of `moves` in place on the row's own vector to
-/// `current_revision` and the row's stamp, when the row still holds that
-/// stamp, the vector is of a revision in `reusable_revisions`, was made from
-/// the same text with a valid digest stamp, and either its revision or stamp
-/// is still stale. Neither Postgres `halfvec` nor `SQLite` `vec0` vectors are
-/// read or rewritten. Returns the vectors updated.
+/// Promotes each row of `moves` in place on its own vector to
+/// `current_revision` and the row's stamp. Updates a row only when its
+/// Search Entity still holds that stamp, its stored vector belongs to
+/// `reusable_revisions` with a matching valid text digest, and its revision
+/// or stamp is still stale. Never reads or rewrites Postgres `halfvec` or
+/// `SQLite` `vec0` vectors. Returns the updated row count.
 pub(super) async fn move_stamps(
     transaction: &mut Transaction<'_>,
     workspace_id: &WorkspaceId,

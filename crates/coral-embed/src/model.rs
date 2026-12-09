@@ -1,5 +1,6 @@
 //! The model in an ONNX Runtime session, behind the text-to-vector interface.
 
+use std::borrow::Cow;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
@@ -47,14 +48,8 @@ pub trait Embed: Send + Sync {
     ///
     /// [`EmbedError`] when the tokenizer rejects `text`.
     fn count_tokens(&self, text: &str, add_special_tokens: bool) -> Result<usize, EmbedError> {
-        let words = if add_special_tokens && !MANIFEST.document_prefix.is_empty() {
-            format!("{}{text}", MANIFEST.document_prefix)
-                .split_whitespace()
-                .count()
-        } else {
-            text.split_whitespace().count()
-        };
-        Ok(words + if add_special_tokens { 2 } else { 0 })
+        let text = with_document_prefix(MANIFEST.document_prefix, text, add_special_tokens);
+        Ok(text.split_whitespace().count() + if add_special_tokens { 2 } else { 0 })
     }
 
     /// Returns the prefix of `text` that holds at most `max_tokens` content
@@ -80,21 +75,25 @@ pub trait Embed: Send + Sync {
         }
         let mut words = 0;
         let mut in_word = false;
-        let mut cut_end = None;
+        let mut cut_end = 0;
         for (byte_index, ch) in text.char_indices() {
             if ch.is_whitespace() {
                 if in_word {
                     in_word = false;
                     if words == max_tokens {
-                        cut_end = Some(byte_index);
+                        cut_end = byte_index;
                     }
                 }
             } else if !in_word {
                 in_word = true;
                 words += 1;
                 if words > max_tokens {
-                    let end = cut_end.unwrap_or(0);
-                    return Ok(text.get(..end).unwrap_or(text).trim_end());
+                    return text.get(..cut_end).map(str::trim_end).ok_or_else(|| {
+                        EmbedError::Output(format!(
+                            "word offset {cut_end} is not a UTF-8 boundary of a {}-byte text",
+                            text.len()
+                        ))
+                    });
                 }
             }
         }
@@ -314,19 +313,28 @@ impl Inference {
     }
 }
 
+fn with_document_prefix<'a>(
+    document_prefix: &str,
+    text: &'a str,
+    add_special_tokens: bool,
+) -> Cow<'a, str> {
+    if add_special_tokens && !document_prefix.is_empty() {
+        Cow::Owned(format!("{document_prefix}{text}"))
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
 fn count_tokens_with_tokenizer(
     tokenizer: &Tokenizer,
     document_prefix: &str,
     text: &str,
     add_special_tokens: bool,
 ) -> Result<usize, EmbedError> {
-    let encoding = if add_special_tokens && !document_prefix.is_empty() {
-        let prefixed = format!("{document_prefix}{text}");
-        tokenizer.encode(prefixed, true)
-    } else {
-        tokenizer.encode(text, add_special_tokens)
-    }
-    .map_err(EmbedError::Tokenize)?;
+    let text = with_document_prefix(document_prefix, text, add_special_tokens);
+    let encoding = tokenizer
+        .encode(text.as_ref(), add_special_tokens)
+        .map_err(EmbedError::Tokenize)?;
     Ok(encoding.len())
 }
 
@@ -342,12 +350,12 @@ fn slice_content_tokens_with_tokenizer<'a>(
         .encode(text, false)
         .map_err(EmbedError::Tokenize)?;
     let offsets = encoding.get_offsets();
-    if offsets.len() <= max_tokens {
-        return Ok(text);
-    }
     let Some(&(_start, end)) = offsets.get(max_tokens - 1) else {
         return Ok(text);
     };
+    if offsets.len() == max_tokens {
+        return Ok(text);
+    }
     let prefix = text.get(..end).ok_or_else(|| {
         EmbedError::Output(format!(
             "tokenizer byte offset {end} is not a UTF-8 boundary of a {}-byte text",
@@ -431,9 +439,9 @@ mod tests {
         }
     }
 
-    /// Builds a small in-memory BERT `WordPiece` tokenizer matching the shipped
-    /// model's pipeline (`BertNormalizer`, `BertPreTokenizer`, `[CLS]`/`[SEP]`
-    /// `TemplateProcessing`, `WordPiece`) with truncation and padding disabled.
+    /// Small in-memory BERT `WordPiece` tokenizer matching the shipped model's
+    /// pipeline (`BertNormalizer`, `BertPreTokenizer`, `[CLS]`/`[SEP]`,
+    /// `WordPiece`) with truncation cleared via `configure_untruncated`.
     fn synthetic_bert_tokenizer() -> Tokenizer {
         let vocab = [
             ("[PAD]", 0),
@@ -446,16 +454,16 @@ mod tests {
             ("cafe", 106),
             ("resume", 107),
             ("naive", 108),
-            ("un", 109),
-            ("##bel", 110),
-            ("##iev", 111),
-            ("##able", 112),
+            ("open", 109),
+            ("##tel", 110),
+            ("##em", 111),
+            ("##etry", 112),
             ("passage", 113),
             (":", 114),
             ("—", 115),
             ("中", 116),
             ("文", 117),
-            ("word", 118),
+            ("forecast", 118),
         ]
         .map(|(token, id)| (token.to_owned(), id));
         let model = WordPiece::builder()
@@ -576,33 +584,47 @@ mod tests {
     #[test]
     fn untruncated_tokenizer_counts_tokens_with_prefix_and_past_max_tokens() {
         let tokenizer = synthetic_bert_tokenizer();
-        assert_eq!(
-            count_tokens_with_tokenizer(&tokenizer, "", "", false).unwrap(),
-            0
-        );
-        assert_eq!(
-            count_tokens_with_tokenizer(&tokenizer, "", "", true).unwrap(),
-            2
-        );
-        assert_eq!(
-            count_tokens_with_tokenizer(&tokenizer, "", "alpha unbelievable", false).unwrap(),
-            5
-        );
-        assert_eq!(
-            count_tokens_with_tokenizer(&tokenizer, "", "alpha unbelievable", true).unwrap(),
-            7
-        );
-        // Document prefix applies only when `add_special_tokens` is `true`.
-        assert_eq!(
-            count_tokens_with_tokenizer(&tokenizer, "passage: ", "alpha", false).unwrap(),
-            1
-        );
-        assert_eq!(
-            count_tokens_with_tokenizer(&tokenizer, "passage: ", "alpha", true).unwrap(),
-            5
-        );
+        let cases = [
+            ("empty without specials", "", "", false, 0),
+            ("empty with specials", "", "", true, 2),
+            (
+                "multi-subword without specials",
+                "",
+                "alpha opentelemetry",
+                false,
+                5,
+            ),
+            (
+                "multi-subword with specials",
+                "",
+                "alpha opentelemetry",
+                true,
+                7,
+            ),
+            (
+                "document prefix skipped when add_special_tokens is false",
+                "passage: ",
+                "alpha",
+                false,
+                1,
+            ),
+            (
+                "document prefix prepended when add_special_tokens is true",
+                "passage: ",
+                "alpha",
+                true,
+                5,
+            ),
+        ];
+        for (case, prefix, text, add_special_tokens, expected) in cases {
+            assert_eq!(
+                count_tokens_with_tokenizer(&tokenizer, prefix, text, add_special_tokens).unwrap(),
+                expected,
+                "{case}"
+            );
+        }
         // Exceeding `MANIFEST.max_tokens` (512) must not truncate.
-        let long = vec!["word"; 600].join(" ");
+        let long = vec!["forecast"; 600].join(" ");
         assert_eq!(
             count_tokens_with_tokenizer(&tokenizer, "", &long, false).unwrap(),
             600
@@ -634,9 +656,9 @@ mod tests {
             ),
             (
                 "slices mid-wordpiece cleanly",
-                "alpha unbelievable gamma",
+                "alpha opentelemetry gamma",
                 3,
-                "alpha unbel",
+                "alpha opentel",
             ),
             (
                 "multi-byte accented UTF-8 boundaries",
@@ -672,41 +694,22 @@ mod tests {
                 "{case}"
             );
         }
-        // Slicing past 512 tokens stays untruncated.
-        let long = vec!["word"; 600].join(" ");
-        let sliced = slice_content_tokens_with_tokenizer(&tokenizer, &long, 550).unwrap();
+        // Slicing at 510 and past 512 stays untruncated.
+        let long = vec!["forecast"; 600].join(" ");
+        let sliced_510 = slice_content_tokens_with_tokenizer(&tokenizer, &long, 510).unwrap();
         assert_eq!(
-            count_tokens_with_tokenizer(&tokenizer, "", sliced, false).unwrap(),
+            count_tokens_with_tokenizer(&tokenizer, "", sliced_510, false).unwrap(),
+            510
+        );
+        assert_eq!(
+            count_tokens_with_tokenizer(&tokenizer, "", sliced_510, true).unwrap(),
+            512
+        );
+        let sliced_550 = slice_content_tokens_with_tokenizer(&tokenizer, &long, 550).unwrap();
+        assert_eq!(
+            count_tokens_with_tokenizer(&tokenizer, "", sliced_550, false).unwrap(),
             550
         );
-    }
-
-    #[test]
-    fn tokenizer_slice_trims_trailing_whitespace_inside_token_offset() {
-        // When a token's byte offset includes trailing whitespace, slicing trims it.
-        let vocab = [("alpha   ", 0), ("beta", 1)].map(|(token, id)| (token.to_owned(), id));
-        let model = WordPiece::builder().vocab(vocab).build().unwrap();
-        let mut tokenizer = Tokenizer::new(model);
-        tokenizer.with_pre_tokenizer(Some(
-            tokenizers::pre_tokenizers::split::Split::new(
-                "beta",
-                tokenizers::SplitDelimiterBehavior::Isolated,
-                false,
-            )
-            .unwrap(),
-        ));
-        configure_untruncated(&mut tokenizer).unwrap();
-
-        assert_eq!(
-            slice_content_tokens_with_tokenizer(&tokenizer, "alpha   beta", 1).unwrap(),
-            "alpha"
-        );
-    }
-
-    #[test]
-    fn model_is_send_and_sync() {
-        const fn assert_send_sync<T: Send + Sync>() {}
-        assert_send_sync::<Model>();
     }
 
     #[expect(

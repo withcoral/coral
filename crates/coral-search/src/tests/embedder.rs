@@ -16,7 +16,7 @@ use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use coral_embed::{Embed, EmbedError, MANIFEST, Manifest};
+use coral_embed::{Embed, EmbedError, MANIFEST};
 use coral_telemetry::testing::{ExportCapture, MetricCapture, SpanCapture, attribute};
 use coral_workspace::{AuthenticatedUser, IfMatch, WorkspaceId};
 use sea_query::{Alias, Expr, ExprTrait as _, Query};
@@ -305,35 +305,54 @@ async fn a_new_generation_runs_the_model_only_for_the_tools_whose_text_changed()
     }
 }
 
+/// Stand-in prior `IndexText` revision on the same model while `IndexText::ALL`
+/// holds one variant. Replace with `MANIFEST`'s real prior revision in #3781.
+const PRIOR_REUSABLE_REVISION: &str = "prior-index-text";
+const NON_REUSABLE_REVISION: &str = "other-model-revision";
+
 #[tokio::test]
-async fn a_vector_is_a_source_only_of_the_current_revision_and_with_its_digest_written_beside_it() {
+async fn a_vector_is_a_source_only_of_a_reusable_revision_and_with_its_digest_written_beside_it() {
     // Each case changes the vectors of a replaced Generation whose rows are
     // gone, and names how many of the new Generation's three Tools, with
     // the same text, run the model. A digest beside a vector of another
     // stamp has its own test: an older Coral's write.
     let cases = [
-        ("a vector of a replaced Generation", None, 0),
+        ("a vector of a replaced Generation", None, 0_usize, true),
         (
-            "a vector of another Embedder revision",
-            Some("embedder_revision = 'older'"),
-            3,
+            "a vector of a prior reusable Embedder revision",
+            Some(format!("embedder_revision = '{PRIOR_REUSABLE_REVISION}'")),
+            0_usize,
+            true,
+        ),
+        (
+            "a vector of a non-reusable Embedder revision",
+            Some(format!("embedder_revision = '{NON_REUSABLE_REVISION}'")),
+            3_usize,
+            false,
         ),
         (
             "a vector an older Coral wrote without a digest",
-            Some("text_sha256 = NULL, text_sha256_source_indexed_at_unix_nanos = NULL"),
-            3,
+            Some("text_sha256 = NULL, text_sha256_source_indexed_at_unix_nanos = NULL".to_owned()),
+            3_usize,
+            false,
         ),
     ];
-    for (case, change, embedded_again) in cases {
+    let reusable = vec![
+        PRIOR_REUSABLE_REVISION.to_owned(),
+        MANIFEST.embedder_revision().to_string(),
+    ];
+    for (case, change, embedded_again, expect_copied) in cases {
         let upstream = MockServer::start().await;
         let world = World::publish_tracer(&upstream).await;
         let ledger = world.publish_ledger().await;
-        let model = FixedVectors::default();
-        let index = world.index_with(&model);
-        let _background = Background(index.spawn_embedder());
-        world
-            .index_and_embed(&index, &[&world.tracer, &ledger])
-            .await;
+        {
+            let seed = world.index_with(&FixedVectors::default());
+            let _background = Background(seed.spawn_embedder());
+            world
+                .index_and_embed(&seed, &[&world.tracer, &ledger])
+                .await;
+        }
+        let before = world.tool_embeddings(&ledger).await;
         let replaced = world.vectors_of(&ledger).await;
         world
             .execute(&format!(
@@ -348,52 +367,61 @@ async fn a_vector_is_a_source_only_of_the_current_revision_and_with_its_digest_w
                 ))
                 .await;
         }
-        let embedded = model.documents().len();
+        // A salted model produces different vectors if it runs, proving reused
+        // peer rows copied the stored vectors rather than re-embedding.
+        let model = FixedVectors::with_salt(1);
+        let index = world
+            .index_with(&model)
+            .with_embedder_reusable_revisions(reusable.clone());
+        let _background = Background(index.spawn_embedder());
 
         world
             .publish_generation(&index, &ledger, &ledger_on_another_server(), 61)
             .await;
 
         assert_eq!(
-            model.documents().len() - embedded,
+            model.documents().len(),
             embedded_again,
             "{case}: model runs"
         );
         index.reconcile().await;
         index.embedded().await;
         world.assert_every_vector_current().await;
+        let after = world.tool_embeddings(&ledger).await;
+        assert_eq!(
+            after.keys().collect::<Vec<_>>(),
+            before.keys().collect::<Vec<_>>(),
+            "{case}"
+        );
+        for (tool, (generation, vector)) in after {
+            let (old_generation, old_vector) = before.get(&tool).expect("the Tool before");
+            assert_ne!(&generation, old_generation, "{case}: new Generation");
+            assert_eq!(
+                vector == *old_vector,
+                expect_copied,
+                "{case}: {tool} keeps the prior stored vector exactly when reused"
+            );
+        }
     }
 }
 
 #[tokio::test]
 async fn a_prior_reusable_revision_promotes_in_place_without_running_the_model() {
-    let prior_reusable = Manifest {
-        max_tokens: 256,
-        ..MANIFEST
-    }
-    .embedder_revision();
-    let non_reusable = Manifest {
-        dimension: 768,
-        ..MANIFEST
-    }
-    .embedder_revision();
-    assert_ne!(prior_reusable, MANIFEST.embedder_revision());
-    assert_ne!(non_reusable, MANIFEST.embedder_revision());
-    assert_ne!(prior_reusable, non_reusable);
-
     // Each case rewrites stored vector rows and names how many rows run the
     // model on the next drain.
     let cases = [
         (
             "prior reusable revision at the same stamp promotes in place",
-            format!("UPDATE search_entity_embeddings SET embedder_revision = '{prior_reusable}'"),
+            format!(
+                "UPDATE search_entity_embeddings SET embedder_revision = '{PRIOR_REUSABLE_REVISION}'"
+            ),
             0_usize,
             true,
         ),
         (
             "prior reusable revision with a new source stamp promotes in place",
             format!(
-                "UPDATE search_entity_embeddings SET embedder_revision = '{prior_reusable}'; \
+                "UPDATE search_entity_embeddings SET embedder_revision = '{PRIOR_REUSABLE_REVISION}'; \
                  UPDATE search_entities SET indexed_at_unix_nanos = indexed_at_unix_nanos + 1"
             ),
             0_usize,
@@ -402,7 +430,7 @@ async fn a_prior_reusable_revision_promotes_in_place_without_running_the_model()
         (
             "prior reusable revision with a stale digest re-embeds",
             format!(
-                "UPDATE search_entity_embeddings SET embedder_revision = '{prior_reusable}', \
+                "UPDATE search_entity_embeddings SET embedder_revision = '{PRIOR_REUSABLE_REVISION}', \
                  text_sha256_source_indexed_at_unix_nanos = source_indexed_at_unix_nanos - 1"
             ),
             4_usize,
@@ -410,13 +438,18 @@ async fn a_prior_reusable_revision_promotes_in_place_without_running_the_model()
         ),
         (
             "non-reusable revision re-embeds",
-            format!("UPDATE search_entity_embeddings SET embedder_revision = '{non_reusable}'"),
+            format!(
+                "UPDATE search_entity_embeddings SET embedder_revision = '{NON_REUSABLE_REVISION}'"
+            ),
             4_usize,
             false,
         ),
     ];
 
-    let reusable = vec![prior_reusable, MANIFEST.embedder_revision()];
+    let reusable = vec![
+        PRIOR_REUSABLE_REVISION.to_owned(),
+        MANIFEST.embedder_revision().to_string(),
+    ];
     for (case, setup_sql, expected_embedded, expect_in_place) in cases {
         assert_cross_revision_promotion_case(
             case,
@@ -432,7 +465,7 @@ async fn a_prior_reusable_revision_promotes_in_place_without_running_the_model()
 async fn assert_cross_revision_promotion_case(
     case: &str,
     setup_sql: &str,
-    reusable: &[coral_embed::EmbedderRevision],
+    reusable: &[String],
     expected_embedded: usize,
     expect_in_place: bool,
 ) {
@@ -449,7 +482,9 @@ async fn assert_cross_revision_promotion_case(
     let vectors_before = world.stored_vectors().await;
     world.execute(setup_sql).await;
     if expect_in_place {
-        world.refuse_vector_rewrites(true).await;
+        world
+            .refuse_vector_writes(Some(VectorWriteGuard::RewritesOnly))
+            .await;
     }
 
     let spans = SpanCapture::default();
@@ -463,7 +498,7 @@ async fn assert_cross_revision_promotion_case(
     let _background = Background(index.spawn_embedder());
     index.embedded().await;
     if expect_in_place {
-        world.refuse_vector_rewrites(false).await;
+        world.refuse_vector_writes(None).await;
     }
 
     assert_eq!(model.documents().len(), expected_embedded, "{case}");
@@ -492,90 +527,6 @@ async fn assert_cross_revision_promotion_case(
             vectors_before,
             "{case}: re-embedded rows receive new vectors from the model"
         );
-    }
-}
-
-#[tokio::test]
-async fn a_peer_row_copies_vectors_from_a_prior_reusable_revision_and_not_a_non_reusable_one() {
-    let prior_reusable = Manifest {
-        max_tokens: 256,
-        ..MANIFEST
-    }
-    .embedder_revision();
-    let non_reusable = Manifest {
-        dimension: 768,
-        ..MANIFEST
-    }
-    .embedder_revision();
-
-    let cases = [
-        (
-            "prior reusable revision copies peer vectors",
-            &prior_reusable,
-            0_usize,
-            true,
-        ),
-        (
-            "non-reusable revision re-embeds peer rows",
-            &non_reusable,
-            3_usize,
-            false,
-        ),
-    ];
-
-    for (case, stored_revision, expected_embedded, expect_copied) in cases {
-        let upstream = MockServer::start().await;
-        let world = World::publish_tracer(&upstream).await;
-        let ledger = world.publish_ledger().await;
-        {
-            let seed = world.index_with(&FixedVectors::default());
-            let _background = Background(seed.spawn_embedder());
-            world
-                .index_and_embed(&seed, &[&world.tracer, &ledger])
-                .await;
-        }
-        let before = world.tool_embeddings(&ledger).await;
-        let replaced = world.vectors_of(&ledger).await;
-        world
-            .execute(&format!(
-                "DELETE FROM search_entities WHERE provider_id = '{ledger}'; \
-                 UPDATE search_entity_embeddings SET embedder_revision = '{stored_revision}' \
-                 WHERE doc_id IN ('{}')",
-                replaced.join("', '")
-            ))
-            .await;
-
-        let model = FixedVectors::with_salt(1);
-        let index = world
-            .index_with(&model)
-            .with_embedder_reusable_revisions(vec![
-                prior_reusable.clone(),
-                MANIFEST.embedder_revision(),
-            ]);
-        let _background = Background(index.spawn_embedder());
-        world
-            .publish_generation(&index, &ledger, &ledger_on_another_server(), 61)
-            .await;
-
-        assert_eq!(model.documents().len(), expected_embedded, "{case}");
-        index.reconcile().await;
-        index.embedded().await;
-        world.assert_every_vector_current().await;
-        let after = world.tool_embeddings(&ledger).await;
-        assert_eq!(
-            after.keys().collect::<Vec<_>>(),
-            before.keys().collect::<Vec<_>>(),
-            "{case}"
-        );
-        for (tool, (generation, vector)) in after {
-            let (old_generation, old_vector) = before.get(&tool).expect("the Tool before");
-            assert_ne!(&generation, old_generation, "{case}: new Generation");
-            assert_eq!(
-                vector == *old_vector,
-                expect_copied,
-                "{case}: {tool} keeps the prior stored vector exactly when reused"
-            );
-        }
     }
 }
 
@@ -905,7 +856,9 @@ async fn a_batch_that_fails_with_the_model_or_the_database_down_skips_nothing_an
         if down == "the model" {
             model.fail_texts_with("");
         } else {
-            world.refuse_vector_writes(true).await;
+            world
+                .refuse_vector_writes(Some(VectorWriteGuard::AllWrites))
+                .await;
         }
         let index = world.index_with_cores(&model, cores);
         let _background = Background(index.spawn_embedder());
@@ -921,7 +874,7 @@ async fn a_batch_that_fails_with_the_model_or_the_database_down_skips_nothing_an
         );
 
         model.fail_texts_with_nothing();
-        world.refuse_vector_writes(false).await;
+        world.refuse_vector_writes(None).await;
         index.reconcile().await;
         index.embedded().await;
 
@@ -1502,6 +1455,16 @@ impl Drop for Background {
     }
 }
 
+/// Which vector-table writes a test trigger rejects.
+#[derive(Clone, Copy)]
+enum VectorWriteGuard {
+    /// Reject every insert and update (simulates a database write fault).
+    AllWrites,
+    /// Reject inserts and Postgres `embedding` updates while allowing in-place
+    /// revision/stamp updates.
+    RewritesOnly,
+}
+
 struct World {
     modules: TestModules,
     workspace: WorkspaceId,
@@ -1790,33 +1753,47 @@ impl World {
         self.execute(&sql).await;
     }
 
-    /// Makes each vector write fail while `refuse`, and lets them through
-    /// again when not: a database fault.
-    async fn refuse_vector_writes(&self, refuse: bool) {
-        let sql = match (self.modules.search.database.system(), refuse) {
-            (coral_db::DatabaseSystem::Postgres, true) => {
-                "CREATE FUNCTION refuse_vector_write() RETURNS trigger LANGUAGE plpgsql AS \
-                     $$ BEGIN RAISE EXCEPTION 'injected vector write fault'; END $$; \
-                 CREATE TRIGGER refuse_vector_write \
-                     BEFORE INSERT OR UPDATE ON search_entity_embeddings \
-                     FOR EACH ROW EXECUTE FUNCTION refuse_vector_write()"
+    /// Installs a trigger blocking vector writes according to `guard`, or
+    /// removes it when `guard` is `None`.
+    async fn refuse_vector_writes(&self, guard: Option<VectorWriteGuard>) {
+        let sql = match (self.modules.search.database.system(), guard) {
+            (coral_db::DatabaseSystem::Postgres, Some(guard)) => {
+                let events = match guard {
+                    VectorWriteGuard::AllWrites => "BEFORE INSERT OR UPDATE",
+                    VectorWriteGuard::RewritesOnly => "BEFORE INSERT OR UPDATE OF embedding",
+                };
+                format!(
+                    "CREATE FUNCTION refuse_vector_write() RETURNS trigger LANGUAGE plpgsql AS \
+                         $$ BEGIN RAISE EXCEPTION 'injected vector write fault'; END $$; \
+                     CREATE TRIGGER refuse_vector_write \
+                         {events} ON search_entity_embeddings \
+                         FOR EACH ROW EXECUTE FUNCTION refuse_vector_write()"
+                )
             }
-            (coral_db::DatabaseSystem::Postgres, false) => {
+            (coral_db::DatabaseSystem::Postgres, None) => {
                 "DROP TRIGGER IF EXISTS refuse_vector_write ON search_entity_embeddings; \
                  DROP FUNCTION IF EXISTS refuse_vector_write()"
+                    .to_owned()
             }
-            (coral_db::DatabaseSystem::Sqlite, true) => {
+            (coral_db::DatabaseSystem::Sqlite, Some(VectorWriteGuard::AllWrites)) => {
                 "CREATE TRIGGER refuse_vector_insert BEFORE INSERT ON search_entity_embeddings \
                      BEGIN SELECT RAISE(ABORT, 'injected vector write fault'); END; \
                  CREATE TRIGGER refuse_vector_update BEFORE UPDATE ON search_entity_embeddings \
                      BEGIN SELECT RAISE(ABORT, 'injected vector write fault'); END"
+                    .to_owned()
             }
-            (coral_db::DatabaseSystem::Sqlite, false) => {
+            (coral_db::DatabaseSystem::Sqlite, Some(VectorWriteGuard::RewritesOnly)) => {
+                "CREATE TRIGGER refuse_vector_insert BEFORE INSERT ON search_entity_embeddings \
+                     BEGIN SELECT RAISE(ABORT, 'injected vector write fault'); END"
+                    .to_owned()
+            }
+            (coral_db::DatabaseSystem::Sqlite, None) => {
                 "DROP TRIGGER IF EXISTS refuse_vector_insert; \
                  DROP TRIGGER IF EXISTS refuse_vector_update"
+                    .to_owned()
             }
         };
-        self.execute(sql).await;
+        self.execute(&sql).await;
     }
 
     async fn execute(&self, sql: &str) {
@@ -1884,32 +1861,6 @@ impl World {
             .read(sql, vec![self.workspace.to_string().into()])
             .await;
         rows.into_iter().collect()
-    }
-
-    /// Refuses vector inserts and Postgres `embedding` column updates while
-    /// `refuse` is true, allowing only in-place revision/stamp `UPDATE`s.
-    async fn refuse_vector_rewrites(&self, refuse: bool) {
-        let sql = match (self.modules.search.database.system(), refuse) {
-            (coral_db::DatabaseSystem::Postgres, true) => {
-                "CREATE FUNCTION refuse_vector_rewrite() RETURNS trigger LANGUAGE plpgsql AS \
-                     $$ BEGIN RAISE EXCEPTION 'unexpected vector rewrite'; END $$; \
-                 CREATE TRIGGER refuse_vector_rewrite \
-                     BEFORE INSERT OR UPDATE OF embedding ON search_entity_embeddings \
-                     FOR EACH ROW EXECUTE FUNCTION refuse_vector_rewrite()"
-            }
-            (coral_db::DatabaseSystem::Postgres, false) => {
-                "DROP TRIGGER IF EXISTS refuse_vector_rewrite ON search_entity_embeddings; \
-                 DROP FUNCTION IF EXISTS refuse_vector_rewrite()"
-            }
-            (coral_db::DatabaseSystem::Sqlite, true) => {
-                "CREATE TRIGGER refuse_vector_rewrite BEFORE INSERT ON search_entity_embeddings \
-                     BEGIN SELECT RAISE(ABORT, 'unexpected vector rewrite'); END"
-            }
-            (coral_db::DatabaseSystem::Sqlite, false) => {
-                "DROP TRIGGER IF EXISTS refuse_vector_rewrite"
-            }
-        };
-        self.execute(sql).await;
     }
 
     /// Whether every vector row in the Workspace has
