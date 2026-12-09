@@ -5800,7 +5800,8 @@ pub struct ActivityTask {
 /// A set of already-loaded records to refresh.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ActivityRecords {
-    /// Up to page_size resource names. Records that are gone are left out, not replaced.
+    /// Up to page_size resource names. Unavailable records and records that do not
+    /// match the query are left out, not replaced.
     #[prost(string, repeated, tag = "1")]
     pub names: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
 }
@@ -6986,16 +6987,17 @@ pub struct BrowseActivityRootsRequest {
     #[prost(message, optional, tag = "1")]
     pub scope: ::core::option::Option<ActivityScope>,
     /// Return the page before this Task or Run name. Cannot be combined with after or anchor.
+    /// The named record must be in scope and match the query, if set.
     #[prost(string, tag = "2")]
     pub before: ::prost::alloc::string::String,
-    /// Return the page after this Task or Run name.
+    /// Return the page after this Task or Run name, which must also be in scope and match the query.
     #[prost(string, tag = "3")]
     pub after: ::prost::alloc::string::String,
     /// 1 to 100; zero means 50.
     #[prost(uint32, tag = "4")]
     pub page_size: u32,
     /// Start the page at this Task or Run, followed by older ones. Cannot be combined with
-    /// before or after. The anchor must be in scope.
+    /// before or after. The anchor must be in scope and match the query, if set.
     #[prost(string, tag = "5")]
     pub anchor: ::prost::alloc::string::String,
     /// Refresh only these Tasks and Runs. Cannot be combined with before, after or anchor.
@@ -7041,7 +7043,7 @@ pub struct BrowseActivityRootsResponse {
     /// Older entries exist after this page.
     #[prost(bool, tag = "4")]
     pub has_after: bool,
-    /// The anchor, or every record in retained, is gone.
+    /// The anchor, or every record in retained, is unavailable or does not match the query.
     #[prost(bool, tag = "5")]
     pub anchor_unavailable: bool,
 }

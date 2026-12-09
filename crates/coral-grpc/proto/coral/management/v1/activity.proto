@@ -147,7 +147,8 @@ message ActivityTask {
 
 // A set of already-loaded records to refresh.
 message ActivityRecords {
-  // Up to page_size resource names. Records that are gone are left out, not replaced.
+  // Up to page_size resource names. Unavailable records and records that do not
+  // match the query are left out, not replaced.
   repeated string names = 1;
 }
 
@@ -1078,13 +1079,14 @@ message BrowseActivityRootsRequest {
   // The User's own activity, or one Agent's.
   ActivityScope scope = 1;
   // Return the page before this Task or Run name. Cannot be combined with after or anchor.
+  // The named record must be in scope and match the query, if set.
   string before = 2;
-  // Return the page after this Task or Run name.
+  // Return the page after this Task or Run name, which must also be in scope and match the query.
   string after = 3;
   // 1 to 100; zero means 50.
   uint32 page_size = 4;
   // Start the page at this Task or Run, followed by older ones. Cannot be combined with
-  // before or after. The anchor must be in scope.
+  // before or after. The anchor must be in scope and match the query, if set.
   string anchor = 5;
   // Refresh only these Tasks and Runs. Cannot be combined with before, after or anchor.
   ActivityRecords retained = 6;
@@ -1116,7 +1118,7 @@ message BrowseActivityRootsResponse {
   bool has_before = 3;
   // Older entries exist after this page.
   bool has_after = 4;
-  // The anchor, or every record in retained, is gone.
+  // The anchor, or every record in retained, is unavailable or does not match the query.
   bool anchor_unavailable = 5;
 }
 // Selects a page of one Run's children, as summaries.

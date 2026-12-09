@@ -180,7 +180,7 @@ async fn a_query_of_the_longest_length_reads_without_a_database_error() {
     // SQLite reads the pattern only when a row reaches it.
     f.goal_with("Weekly chores").await;
     // A character with four case variants, and a character that needs escaping.
-    let longest = "θ]".repeat(512);
+    let longest = "θ\\".repeat(512);
     let page = f.searched_roots(&longest, &ActivityWindow::Edge, 10).await;
     assert!(page.rows.is_empty());
 }
