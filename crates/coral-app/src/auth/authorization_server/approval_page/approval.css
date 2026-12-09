@@ -124,6 +124,10 @@ h2 {
   text-align: center;
 }
 
+.card > .intro > .brand-mark {
+  margin: 0 auto 16px;
+}
+
 .intro p,
 .account {
   color: var(--muted);
@@ -446,17 +450,57 @@ button:active {
   background: var(--secondary-active);
 }
 
-button[value="continue"] {
+button[value="continue"],
+button.primary {
   background: var(--button);
   color: var(--button-text);
 }
 
-button[value="continue"]:hover {
+button[value="continue"]:hover,
+button.primary:hover {
   background: var(--button-hover);
 }
 
-button[value="continue"]:active {
+button[value="continue"]:active,
+button.primary:active {
   background: var(--button-active);
+}
+
+.sign-in-form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.field label {
+  font-weight: 500;
+}
+
+.field input {
+  min-height: 40px;
+  padding: 9px 12px;
+  border: 1px solid var(--control-border);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+}
+
+.field input:focus-visible {
+  border-color: var(--focus);
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.recovery {
+  color: var(--muted);
+  text-align: center;
 }
 
 button:focus-visible {
@@ -500,7 +544,8 @@ button.cancel:hover {
 }
 
 @media (pointer: coarse) {
-  button {
+  button,
+  .field input {
     min-height: 44px;
   }
 

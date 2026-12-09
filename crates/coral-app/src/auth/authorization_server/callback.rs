@@ -369,7 +369,7 @@ mod tests {
 
     use super::super::AuthorizationServerHttpState;
     use super::super::test_state::{
-        authenticated, database, http_state, ticket_from_page as ticket,
+        authenticated, database, http_state, sign_in_rows, ticket_from_page as ticket,
     };
     use super::*;
     use crate::auth::id_token::tests::{
@@ -1705,26 +1705,6 @@ mod tests {
                 "{settings}"
             );
         }
-    }
-
-    /// How many rows each table that a sign-in writes holds: Users, User
-    /// Identifiers and authorization codes.
-    async fn sign_in_rows(database: &TestDatabase) -> Vec<(&'static str, i64)> {
-        let db = database.database();
-        let mut transaction = db.begin_read_snapshot().await.expect("snapshot");
-        let mut counts = Vec::new();
-        for table in ["users", "user_identifiers", "oauth_authorization_codes"] {
-            let rows: Vec<(i64,)> = transaction
-                .fetch_all_sql(
-                    &format!("SELECT COUNT(*) FROM {table}"),
-                    sea_query::Values(Vec::new()),
-                )
-                .await
-                .expect("count");
-            counts.extend(rows.into_iter().map(|(count,)| (table, count)));
-        }
-        transaction.rollback().await.expect("rollback");
-        counts
     }
 
     /// Core sends each refusal of a mode with its OAuth error and a text that
