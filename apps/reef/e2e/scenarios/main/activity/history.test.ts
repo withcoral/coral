@@ -1,6 +1,11 @@
 import type { Page } from 'playwright'
 import { expect, test } from 'vitest'
-import { authenticatedTarget, loginActor, mcpToken } from '../../../support/actors.ts'
+import {
+  authenticatedTarget,
+  loginActor,
+  mcpToken,
+  withOwnerSession,
+} from '../../../support/actors.ts'
 import { withBrowserSession } from '../../../support/browser-session.ts'
 import { managementClients } from '../../../support/management.ts'
 import {
@@ -38,7 +43,6 @@ async function openRecordedSource(page: Page, marker: string) {
 
 test('Activity keeps one hierarchy, exact retained evidence, and narrow-screen reading position', async (context) => {
   const actor = await loginActor(context, authenticatedTarget().authentication.owner)
-  const api = managementClients(actor.accessToken)
   await withBrowserSession(
     context,
     async ({ page, target, step }) => {
@@ -50,6 +54,7 @@ test('Activity keeps one hierarchy, exact retained evidence, and narrow-screen r
       const intent = `Shared activity goal ${crypto.randomUUID()}`
       const original = 'function snapshot() { return "historical-source-249"; }'
       const replacement = 'function snapshot() { return "replacement-source-249"; }'
+      const scrollFillers = 44
       await step('Land on Overview and keep workspace administration reachable', async () => {
         first = await createWorkspace(actor.accessToken, firstName)
         await page.goto('/')
@@ -109,7 +114,7 @@ test('Activity keeps one hierarchy, exact retained evidence, and narrow-screen r
           expect(rejected.isError).toBe(true)
           // Rejected submissions fill the waterfall without starting Runs. The last
           // discovery still records the replacement source at the bottom of the Task.
-          for (let index = 0; index < 44; index++) {
+          for (let index = 0; index < scrollFillers; index++) {
             const filler = await execute.callTool('exec', {
               task_id: task,
               intent: `History scroll fixture ${index + 1}`,
@@ -214,17 +219,18 @@ test('Activity keeps one hierarchy, exact retained evidence, and narrow-screen r
         await openRecordedSource(page, 'historical-source-249')
         expect(await page.content()).not.toContain('replacement-source-249')
         // The row states its exact outcome in its description; it keeps no duplicate title.
-        const rejectedRow = page
+        const rejectedRows = page
           .getByRole('row', { includeHidden: true })
           .and(page.locator('[aria-description="rejected"]'))
-          .filter({
-            has: page.getByRole('link', {
-              name: 'Call one Tool',
-              exact: true,
-              includeHidden: true,
-            }),
-          })
+        const rejectedRow = rejectedRows.filter({
+          has: page.getByRole('link', {
+            name: 'Call one Tool',
+            exact: true,
+            includeHidden: true,
+          }),
+        })
         await rejectedRow.waitFor()
+        expect(await rejectedRows.count()).toBe(scrollFillers + 1)
         expect(await rejectedRow.getAttribute('aria-description')).toBe('rejected')
         expect(await rejectedRow.getAttribute('title')).toBeNull()
         expect(
@@ -395,119 +401,137 @@ test('Activity keeps one hierarchy, exact retained evidence, and narrow-screen r
         await page.setViewportSize({ width: 390, height: 844 })
         await started.waitFor()
       })
-      await step('Inspect a real Invocation without preloading its logical arguments', async () => {
-        await page.setViewportSize({ width: 1440, height: 900 })
-        const providerPath = await addProviderFromFile(
-          page,
-          first,
-          openApiDocument(
-            'History fixture',
-            { lookup: { summary: 'Read one item' } },
-            { server: 'https://history-fixture.invalid' },
-          ),
-          'historyFixture',
-        )
-        await page.goto(providerPath)
-        await setToolPolicy(page, 'lookup', 'Block')
-        const execute = programRunner(page, target, first, {
-          accessToken: await mcpToken(page, first),
-          taskIntent: `Inspect an invocation ${crypto.randomUUID()}`,
-        })
-        const observed = await observeRun(
-          execute,
-          await execute.exec(
-            'try { await coral.providers.historyFixture.lookup({ marker: "exact-arguments-249" }); } catch (error) { return error.code; }',
-          ),
-        )
-        expect(observed.update.final_value).toEqual({
-          kind: 'value',
-          value: 'tool_disabled',
-        })
-        const tree = new URLSearchParams()
-        tree.append('expand', `workspaces/${first}/tasks/${execute.taskId()}`)
-        tree.append('expand', `workspaces/${first}/runs/${observed.update.run_id}`)
-        await page.goto(`/workspaces/${first}/activity?${tree}`)
-        expect(await page.content()).not.toContain('exact-arguments-249')
-        const toolLink = page
-          .getByRole('table', { name: 'Activity records', exact: true })
-          .getByRole('link', {
-            name: 'History fixture lookup',
-            exact: true,
-          })
-        const table = page.getByRole('table', { name: 'Activity records', exact: true })
-        // The Run returns only the failure code, so its context is that code's JSON: on the
-        // Task in the root list and its header, and the Run, and on no row of its own.
-        const added = `${JSON.stringify('tool_disabled').length} B added`
-        expect(
-          await page
-            .getByRole('table', { name: 'Tasks and runs', exact: true })
-            .getByLabel(added, { exact: true })
-            .count(),
-        ).toBe(1)
-        expect(
-          await page
-            .getByRole('region', { name: 'Task', exact: true })
-            .getByLabel(added, { exact: true })
-            .count(),
-        ).toBe(1)
-        expect(await table.getByLabel(added, { exact: true }).count()).toBe(1)
-        expect(await table.getByLabel('No net context change', { exact: true }).count()).toBe(1)
-        await toolLink.click()
-        // The one scalar argument shows under its own field, with its exact JSON spelling.
-        // The program beside it spells the same token, so read the record's own detail.
-        await page
-          .getByRole('region', { name: 'Selected record', exact: true })
-          .getByText('"exact-arguments-249"', { exact: true })
-          .waitFor()
-        await page.getByText('Coral failure: tool_disabled', { exact: true }).waitFor()
-      })
-      await step(
-        'Keep Agent list context and retained history after removing its Registration',
-        async () => {
-          await page.setViewportSize({ width: 1440, height: 900 })
-          const issued = await api.agents.createAgent({
-            parent: `workspaces/${first}`,
-            displayName: 'History worker',
-            requestId: crypto.randomUUID(),
-          })
-          const name = issued.agent!.name
-          const execute = programRunner(page, target, first, {
-            accessToken: issued.credential,
-            taskIntent: `Agent history ${crypto.randomUUID()}`,
-          })
-          const observed = await observeRun(
-            execute,
-            await execute.exec('return "retained-agent-output";'),
-          )
-          const runName = `workspaces/${first}/runs/${observed.update.run_id}`
-          const taskName = `workspaces/${first}/tasks/${execute.taskId()}`
-          await page.goto(`/${name}?expand=${encodeURIComponent(taskName)}`)
-          await page.getByRole('link', { name: 'Call one Tool', exact: true }).click()
-          await page.waitForURL((url) => url.searchParams.get('record') === runName)
-          expect(new URL(page.url()).pathname).toBe(`/${name}`)
-          await page.getByRole('button', { name: 'Close details', exact: true }).click()
-          await page.waitForURL((url) => !url.searchParams.has('record'))
-          await api.agents.deleteAgent({ name, etag: issued.agent!.etag })
-          await page.reload()
-          await page
-            .getByText('This agent cannot start new work', {
-              exact: true,
-            })
-            .waitFor()
-          await page.getByRole('link', { name: 'Call one Tool', exact: true }).click()
-          await shownPayload(page, 'retained-agent-output').waitFor()
-          expect(
-            await page
-              .getByRole('navigation', { name: 'breadcrumb', exact: true, includeHidden: true })
-              .getByRole('listitem', { includeHidden: true })
-              .allInnerTexts(),
-          ).toEqual([firstName, 'Agents', 'History worker'])
-          expect(await page.content()).not.toContain(issued.credential)
-          await page.goto(`/${runName}?tree=1`)
-          await shownPayload(page, 'retained-agent-output').waitFor()
-        },
-      )
     },
     { actor: actor.label, storageState: actor.storageState },
   )
+})
+
+test('Activity shows exact Invocation evidence and keeps the history of a removed Agent', async (context) => {
+  await withOwnerSession(context, async ({ page, target, actor, step }) => {
+    const api = managementClients(actor.accessToken)
+    const workspaceName = `Activity evidence ${crypto.randomUUID()}`
+    const workspace = await createWorkspace(actor.accessToken, workspaceName)
+    const accessToken = await mcpToken(page, workspace)
+    // Keep unrelated history in the list so the Invocation's byte totals cannot
+    // pass when Reef applies them to every Task.
+    const earlier = programRunner(page, target, workspace, {
+      accessToken,
+      taskIntent: 'Previously completed history',
+    })
+    await observeRun(earlier, await earlier.exec('return "earlier history";'))
+
+    await step('Inspect a real Invocation without preloading its logical arguments', async () => {
+      await page.setViewportSize({ width: 1440, height: 900 })
+      const providerPath = await addProviderFromFile(
+        page,
+        workspace,
+        openApiDocument(
+          'History fixture',
+          { lookup: { summary: 'Read one item' } },
+          { server: 'https://history-fixture.invalid' },
+        ),
+        'historyFixture',
+      )
+      expect((await page.goto(providerPath))?.status()).toBe(200)
+      await setToolPolicy(page, 'lookup', 'Block')
+      const execute = programRunner(page, target, workspace, {
+        accessToken,
+        taskIntent: `Inspect an invocation ${crypto.randomUUID()}`,
+      })
+      const observed = await observeRun(
+        execute,
+        await execute.exec(
+          'try { await coral.providers.historyFixture.lookup({ marker: "exact-arguments-249" }); } catch (error) { return error.code; }',
+        ),
+      )
+      expect(observed.update.final_value).toEqual({
+        kind: 'value',
+        value: 'tool_disabled',
+      })
+      const tree = new URLSearchParams()
+      tree.append('expand', `workspaces/${workspace}/tasks/${execute.taskId()}`)
+      tree.append('expand', `workspaces/${workspace}/runs/${observed.update.run_id}`)
+      expect((await page.goto(`/workspaces/${workspace}/activity?${tree}`))?.status()).toBe(200)
+      expect(await page.content()).not.toContain('exact-arguments-249')
+      const toolLink = page
+        .getByRole('table', { name: 'Activity records', exact: true })
+        .getByRole('link', {
+          name: 'History fixture lookup',
+          exact: true,
+        })
+      const table = page.getByRole('table', { name: 'Activity records', exact: true })
+      // The Run returns only the failure code, so its context is that code's JSON: on the
+      // Task in the root list and its header, and the Run, and on no row of its own.
+      const added = `${JSON.stringify('tool_disabled').length} B added`
+      expect(
+        await page
+          .getByRole('table', { name: 'Tasks and runs', exact: true })
+          .getByLabel(added, { exact: true })
+          .count(),
+      ).toBe(1)
+      expect(
+        await page
+          .getByRole('region', { name: 'Task', exact: true })
+          .getByLabel(added, { exact: true })
+          .count(),
+      ).toBe(1)
+      expect(await table.getByLabel(added, { exact: true }).count()).toBe(1)
+      expect(await table.getByLabel('No net context change', { exact: true }).count()).toBe(1)
+      await toolLink.click()
+      // The one scalar argument shows under its own field, with its exact JSON spelling.
+      // The program beside it spells the same token, so read the record's own detail.
+      await page
+        .getByRole('region', { name: 'Selected record', exact: true })
+        .getByText('"exact-arguments-249"', { exact: true })
+        .waitFor()
+      await page.getByText('Coral failure: tool_disabled', { exact: true }).waitFor()
+    })
+    await step(
+      'Keep Agent list context and retained history after removing its Registration',
+      async () => {
+        const issued = await api.agents.createAgent({
+          parent: `workspaces/${workspace}`,
+          displayName: 'History worker',
+          requestId: crypto.randomUUID(),
+        })
+        const name = issued.agent!.name
+        const execute = programRunner(page, target, workspace, {
+          accessToken: issued.credential,
+          taskIntent: `Agent history ${crypto.randomUUID()}`,
+        })
+        const observed = await observeRun(
+          execute,
+          await execute.exec('return "retained-agent-output";'),
+        )
+        const runName = `workspaces/${workspace}/runs/${observed.update.run_id}`
+        const taskName = `workspaces/${workspace}/tasks/${execute.taskId()}`
+        expect((await page.goto(`/${name}?expand=${encodeURIComponent(taskName)}`))?.status()).toBe(
+          200,
+        )
+        await page.getByRole('link', { name: 'Call one Tool', exact: true }).click()
+        await page.waitForURL((url) => url.searchParams.get('record') === runName)
+        expect(new URL(page.url()).pathname).toBe(`/${name}`)
+        await page.getByRole('button', { name: 'Close details', exact: true }).click()
+        await page.waitForURL((url) => !url.searchParams.has('record'))
+        await api.agents.deleteAgent({ name, etag: issued.agent!.etag })
+        expect((await page.reload())?.status()).toBe(200)
+        await page
+          .getByText('This agent cannot start new work', {
+            exact: true,
+          })
+          .waitFor()
+        await page.getByRole('link', { name: 'Call one Tool', exact: true }).click()
+        await shownPayload(page, 'retained-agent-output').waitFor()
+        expect(
+          await page
+            .getByRole('navigation', { name: 'breadcrumb', exact: true, includeHidden: true })
+            .getByRole('listitem', { includeHidden: true })
+            .allInnerTexts(),
+        ).toEqual([workspaceName, 'Agents', 'History worker'])
+        expect(await page.content()).not.toContain(issued.credential)
+        expect((await page.goto(`/${runName}?tree=1`))?.status()).toBe(200)
+        await shownPayload(page, 'retained-agent-output').waitFor()
+      },
+    )
+  })
 })
