@@ -539,7 +539,7 @@ impl From<SignInCredentialError> for FirstOwnerError {
 /// Transactional directory for stable Coral User identities.
 #[derive(Clone)]
 pub struct UserDirectory {
-    database: Arc<Database>,
+    pub(crate) database: Arc<Database>,
     bootstrap_owner: Option<(UserIdentifierKind, String)>,
     admission: LoginAdmission,
 }
