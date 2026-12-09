@@ -64,6 +64,18 @@ export function TaskFilter({
   useEffect(() => {
     if (unapplied) resend(unapplied.text)
   }, [unapplied])
+  const send = useEffectEvent((value: string) => {
+    const next = trimActivityFilter(value) ? value : ''
+    if (activityFilter(next) === activityFilter(sent)) return
+    setSent(next)
+    if (!next) setOwnEntry(false)
+    setEarlier((texts) => [...texts, sent])
+    apply(next, ownEntry && Boolean(sent) && Boolean(next))
+  })
+  useEffect(() => {
+    const timer = setTimeout(() => send(typed), 250)
+    return () => clearTimeout(timer)
+  }, [typed])
   const short = Boolean(trimActivityFilter(typed)) && !activityFilter(typed)
   const hintId = `${id}-hint`
   return (
@@ -78,15 +90,7 @@ export function TaskFilter({
         autoComplete="off"
         maxLength={ACTIVITY_FILTER_MAX_CHARS}
         value={typed}
-        onChange={(value) => {
-          setTyped(value)
-          const next = trimActivityFilter(value) ? value : ''
-          if (next === sent) return
-          setSent(next)
-          if (!next) setOwnEntry(false)
-          setEarlier((texts) => [...texts, sent])
-          apply(next, ownEntry && Boolean(sent) && Boolean(next))
-        }}
+        onChange={setTyped}
       />
       {short && (
         <Typography.BodySmall id={hintId} role="status">

@@ -183,7 +183,6 @@ export function Container({
     groupHeadingHeight,
   )
   const columnStyles = columnStyle(columns, layout)
-  useRemeasuredScrollbars(readingRef, layout, JSON.stringify(columnStyles))
   if (maxRows !== undefined && !(Number.isInteger(maxRows) && maxRows > 0))
     throw new RangeError('Table maxRows must be a positive integer.')
 
@@ -286,23 +285,6 @@ function useUnpinnedHeadings(
     }
   }, [table, layout, headingHeight, groupHeadingHeight])
   return unpinned
-}
-
-/**
- * The scroll area measures its scrollbars when the table resizes or scrolls. New columns
- * change only the width inside it, so without a scroll event an old scrollbar stays.
- */
-function useRemeasuredScrollbars(
-  table: RefObject<HTMLDivElement | null>,
-  layout: ContainerProps['layout'],
-  columnTemplate: string,
-) {
-  const measured = useRef(columnTemplate)
-  useLayoutEffect(() => {
-    if (layout !== 'scroll' || measured.current === columnTemplate) return
-    measured.current = columnTemplate
-    table.current?.dispatchEvent(new Event('scroll'))
-  }, [table, layout, columnTemplate])
 }
 
 /**

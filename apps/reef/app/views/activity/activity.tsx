@@ -109,8 +109,6 @@ interface RootScope {
   glimpse: boolean
   /** The drawer lies over the list, which leaves only each row's start in view. */
   covered: boolean
-  /** While the list is filtered, it shows times and names alone. */
-  filtered: boolean
 }
 /** Navigation that reads the reader's latest position when it runs, not when rows rendered. */
 interface RowActions {
@@ -193,10 +191,10 @@ function railTokens() {
 
 /**
  * Where a row of the list shows its summary: under its start while the drawer covers the rest,
- * else a Task's by its duration. A filtered list has no duration, so by its name.
+ * else a Task's by its duration.
  */
-const rootTooltipAnchor = (row: ActivityRow, covered: boolean, filtered: boolean) =>
-  `:scope > [role=cell]:nth-child(${covered ? 1 : row.kind === 'task' && !filtered ? 3 : 2})`
+const rootTooltipAnchor = (row: ActivityRow, covered: boolean) =>
+  `:scope > [role=cell]:nth-child(${covered ? 1 : row.kind === 'task' ? 3 : 2})`
 /** The cells after a top-level record's name. */
 function RootMeasures({ row }: { row: ActivityRow }) {
   return (
@@ -222,7 +220,7 @@ const RootRow = memo(function RootRow({ row, scope }: { row: ActivityRow; scope:
       selected={row.name === scope.open}
       status={rowStatus(row)}
       tooltip={<RecordTooltip row={row} />}
-      tooltipAnchor={rootTooltipAnchor(row, scope.covered, scope.filtered)}
+      tooltipAnchor={rootTooltipAnchor(row, scope.covered)}
       // Under the drawer, the summary lies over the rows you pick next.
       tooltipHoverable={!scope.covered}
       to={to}
@@ -238,7 +236,7 @@ const RootRow = memo(function RootRow({ row, scope }: { row: ActivityRow; scope:
           </Table.RowLink>
         </Table.Record>
       </Table.Cell>
-      {!scope.filtered && <RootMeasures row={row} />}
+      <RootMeasures row={row} />
     </Table.Row>
   )
 })
@@ -1306,7 +1304,6 @@ export function Activity({
   const scope = useMemo<RootScope>(
     () => ({
       open: rootName,
-      filtered,
       href: glimpse
         ? revealHref
         : (row) =>
@@ -1317,7 +1314,7 @@ export function Activity({
       glimpse,
       covered: drawerOpen,
     }),
-    [rootName, rootTemplate, taskTemplate, filtered, glimpse, drawerOpen],
+    [rootName, rootTemplate, taskTemplate, glimpse, drawerOpen],
   )
   const listed = useMemo(() => listedRows(page, roots), [page, roots])
   // Top-level records sit under the UTC day they started.
@@ -1407,18 +1404,13 @@ export function Activity({
             width: glimpse ? 'minmax(320px, 1fr)' : 'minmax(140px, 1fr)',
             label: 'RECORD',
           },
-          // While filtering, names take the room of the measures.
-          ...(filtered
-            ? []
-            : [
-                { width: glimpse ? 88 : 64, label: 'DUR' },
-                {
-                  width: glimpse ? 150 : 88,
-                  label: 'CONTEXT',
-                  ariaLabel: 'Context impact',
-                  align: 'right' as const,
-                },
-              ]),
+          { width: glimpse ? 88 : 64, label: 'DUR' },
+          {
+            width: glimpse ? 150 : 88,
+            label: 'CONTEXT',
+            ariaLabel: 'Context impact',
+            align: 'right' as const,
+          },
         ]}
       >
         <Table.Head />
@@ -1461,7 +1453,7 @@ export function Activity({
               selected
               status={rowStatus(outside)}
               tooltip={<RecordTooltip row={outside} />}
-              tooltipAnchor={rootTooltipAnchor(outside, drawerOpen, false)}
+              tooltipAnchor={rootTooltipAnchor(outside, drawerOpen)}
               tooltipHoverable={!drawerOpen}
               to={scope.href(outside)}
               preventScrollReset

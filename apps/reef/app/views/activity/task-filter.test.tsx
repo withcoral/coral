@@ -2,7 +2,7 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createMemoryRouter, RouterProvider, useLoaderData } from 'react-router'
-import { expect, it, onTestFinished, vi } from 'vitest'
+import { beforeEach, expect, it, onTestFinished, vi } from 'vitest'
 import { renderRoute } from '@/test-support/route'
 import { Activity } from './activity'
 import { TaskFilter } from './task-filter'
@@ -11,6 +11,14 @@ import type { ActivityPage } from './types'
 
 // Intent: typing in the field above the task list filters the list, and never changes
 // which task is open (issue #2760).
+
+beforeEach(() => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  onTestFinished(() => {
+    vi.useRealTimers()
+  })
+})
+const settle = () => act(() => vi.advanceTimersByTimeAsync(250))
 
 const listPath = `/${workspace}/activity`
 const support = taskRow('support', 'Audit support history')
@@ -51,6 +59,7 @@ it('keeps the open task as you type, and asks for three characters', async () =>
   expect(field()).toHaveAccessibleDescription('Type at least 3 characters.')
   expect(within(records()).getByRole('link', { name: 'Weekly chores' })).toBeVisible()
   await user.type(field(), 'voice')
+  await settle()
   expect(screen.queryByText('Type at least 3 characters.')).toBeNull()
   expect(address(router).get('q')).toBe('invoice')
   expect(address(router).get('record')).toBe(support.name)
@@ -63,16 +72,16 @@ it('opens no task as you type with none open', async () => {
   const page = activityPage({ listPath, rows: [support, chores] })
   const { router } = renderRoute(() => <Activity page={page} />, { entry: listPath })
   await user.type(field(), 'chores')
+  await settle()
   expect(address(router).get('q')).toBe('chores')
   expect(address(router).getAll('expand')).toEqual([])
   expect(address(router).get('record')).toBeNull()
 })
 
-// Catches: marking or columns that leave the names no room, and a line under a task
-// that the list was asked to leave to its tooltip.
-it('lists each matching task on one line, without marking or durations', () => {
+// Intent: the review choice keeps both measures while filtering, without marking matches.
+it('lists matching tasks with their duration and context columns', () => {
   renderRoute(() => <Activity page={filtered()} />, { entry: `${listPath}?q=invoice` })
-  expect(headings()).toEqual(['UTC', 'RECORD'])
+  expect(headings()).toEqual(['UTC', 'RECORD', 'DUR', 'Context impact'])
   const names = within(records())
     .getAllByRole('link')
     .map((link) => link.textContent)
@@ -138,6 +147,7 @@ async function type(text: string) {
     await user.type(field(), key)
     await act(async () => {})
   }
+  await settle()
 }
 
 /**
@@ -189,6 +199,35 @@ function filterRoute() {
   }
 }
 
+// Intent: the review choice reloads only after a 250 ms pause and a real filter change.
+it('waits for a changed effective filter before applying it', () => {
+  const apply = vi.fn()
+  renderRoute(<TaskFilter id="filter" apply={apply} />, { entry: '/' })
+  fireEvent.change(field(), { target: { value: 'in' } })
+  act(() => vi.advanceTimersByTime(250))
+  expect(apply).not.toHaveBeenCalled()
+  fireEvent.change(field(), { target: { value: 'invoice' } })
+  act(() => vi.advanceTimersByTime(249))
+  expect(apply).not.toHaveBeenCalled()
+  act(() => vi.advanceTimersByTime(1))
+  expect(apply).toHaveBeenCalledTimes(1)
+  expect(apply).toHaveBeenLastCalledWith('invoice', false)
+  fireEvent.change(field(), { target: { value: ' invoice ' } })
+  act(() => vi.advanceTimersByTime(250))
+  expect(apply).toHaveBeenCalledTimes(1)
+})
+
+it('cancels a pending filter when Back restores the address', async () => {
+  const route = filterRoute()
+  await type('invoice')
+  fireEvent.change(field(), { target: { value: 'different' } })
+  await act(() => vi.advanceTimersByTimeAsync(100))
+  expect(await route.back()).toBe('?record=a')
+  await act(() => vi.advanceTimersByTimeAsync(250))
+  expect(route.router.state.location.search).toBe('?record=a')
+  expect(field()).toHaveValue('')
+})
+
 // Catches: a history entry for each key, or text typed before the first read ends
 // replacing the entry from before the filter.
 it.each([
@@ -212,7 +251,7 @@ it('keeps each filter you return to or clear while the field keeps focus', async
   expect(await route.back()).toBe('?record=a')
   await type('bar')
   await user.clear(field())
-  await act(async () => {})
+  await settle()
   await type('baz')
   expect(route.router.state.location.search).toBe('?q=baz')
   expect(await route.back()).toBe('')
@@ -227,6 +266,7 @@ it('keeps the previous filter when a new search starts before clearing finishes'
   await type('invoices')
   route.hold()
   await user.clear(field())
+  await settle()
   await type('bat')
   await route.answer()
   expect(route.router.state.location.search).toBe('?q=bat')
@@ -240,9 +280,11 @@ it('keeps what you type when the page for an earlier key shows late', async () =
   // One act holds the page back, as a long render does, while the next key arrives.
   await act(async () => {
     fireEvent.change(field(), { target: { value: 'abc' } })
+    await vi.advanceTimersByTimeAsync(250)
     await vi.waitFor(() => expect(route.router.state.location.search).toBe('?q=abc'))
     route.hold()
     fireEvent.change(field(), { target: { value: 'abcd' } })
+    await vi.advanceTimersByTimeAsync(250)
   })
   expect(field()).toHaveValue('abcd')
   await route.answer()
