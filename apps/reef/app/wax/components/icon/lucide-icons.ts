@@ -37,6 +37,8 @@ import {
   User,
   UserRound,
   UserRoundKey,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react'
 
 /**
@@ -83,6 +85,8 @@ export const lucideIcons = {
   User,
   UserRound,
   UserRoundKey,
+  ZoomIn,
+  ZoomOut,
 } as const
 
 export type LucideIconName = keyof typeof lucideIcons
