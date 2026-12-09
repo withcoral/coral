@@ -71,10 +71,10 @@ Coral logs the expiry date as a warning at each startup.
 
 ## Run without a License
 
-Without a License, the Enterprise Features do not work, but Coral deletes nothing. For example, a `kv-v2` secret store shows as **Needs Enterprise**, and each read from it fails. The store, its grants and the accounts that use it stay. When you add a License and restart Coral, the store works again.
+Without a License, the Enterprise Features do not work, but Coral deletes nothing. For example, a `kv-v2` secret store shows as **Needs Enterprise**, and each read from it fails. With `mode = "saml"`, Coral starts, logs a startup warning, returns 404 on `/auth/saml/metadata`, and refuses every sign-in with `saml_needs_enterprise`. Your stores, grants, accounts and users stay. When you add a License and restart Coral, they work again.
 
 ## Build Coral from source
 
-A plain `cargo build` builds the `coral` binary under the Apache 2.0 license. That binary has no Enterprise Features. A secret store of an Enterprise kind shows as **Not in this build**.
+A plain `cargo build` builds the `coral` binary under the Apache 2.0 license. That binary has no Enterprise Features. A secret store of an Enterprise kind shows as **Not in this build**, and Coral refuses to start with `mode = "saml"`.
 
 A build from source does not accept a License that Coral sells. To run the Enterprise Edition, use a released build.

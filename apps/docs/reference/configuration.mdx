@@ -592,7 +592,9 @@ The Coral UI keeps your users signed in through a web session that Coral holds. 
 
 ### `[auth.provider]`
 
-`mode` chooses how users sign in. Without `mode`, or with `mode = "oidc"`, Coral signs users in through an OIDC issuer, with the keys in the table below. With `mode = "saml"`, Coral signs users in with SAML 2.0. See [Sign in with SAML](#sign-in-with-saml). Each mode refuses the keys of the other mode, and the error names the mode.
+`mode` chooses how users sign in. A deployment uses one sign-in mode at a time. Without `mode`, or with `mode = "oidc"`, Coral signs users in through an OIDC identity provider, with the keys in the table below. With `mode = "saml"`, Coral signs users in with SAML 2.0. See [Sign in with SAML](#sign-in-with-saml).
+
+Each mode refuses unknown keys, including keys belonging to another mode, and stops startup with an error naming the key and mode. In particular, `required_claims` and `[auth.provider.access_token]` apply to OIDC only.
 
 | Key                       | Description                                                                                                                   | Required                                                                                                                | Default                          |
 | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- | -------------------------------- |
@@ -607,7 +609,7 @@ The Coral UI keeps your users signed in through a web session that Coral holds. 
 | `email_verified_claim`    | Name of the claim from the OIDC token used to check if user email is verified                                                 | No                                                                                                                      | `email_verified`                 |
 | `bootstrap_owner_subject` | Value of the `sub` claim of the user who gets Coral's organization owner role. Coral applies it at that user's first sign-in, and creates a `General` workspace when that owner signs in before any workspace exists. | No, but without it, Coral disables organization owner admin operations. Omit the key. Do not set it to an empty string. | N/A                              |
 | `auth_params`             | Extra parameters that Coral passes in the OIDC authorization request. See the reserved names below.                           | No                                                                                                                      | `{}`                             |
-| `required_claims`         | Claim values that must be present on the OIDC ID token to allow sign-in to Coral. See the value types below.                  | No                                                                                                                      | `{}`                             |
+| `required_claims`         | OIDC only. Claim values that must be present on the OIDC ID token to allow sign-in to Coral. See the value types below.       | No                                                                                                                      | `{}`                             |
 
 Register `<listeners.auth.public_url>/auth/oidc/callback` as the redirect URI at the OIDC issuer.
 
@@ -619,7 +621,10 @@ Each `required_claims` value is a string, a boolean, a number, or an array of th
 
 <EnterpriseBadge />
 
-With `mode = "saml"`, Coral signs users in with SAML 2.0, for the Coral UI and for MCP clients. Under the Community Edition, Coral refuses each SAML sign-in with `saml_needs_enterprise`, and its metadata URL returns 404. See [Run without a License](/reference/editions#run-without-a-license).
+With `mode = "saml"`, Coral signs users in with SAML 2.0 for both the Coral UI and MCP clients. SAML sign-in requires the [Enterprise Edition](/reference/editions) with a valid License in a released Coral build.
+
+- **Without a License (Community Edition):** Coral starts, logs a startup warning, serves 404 on `/auth/saml/metadata`, and refuses every SAML sign-in with `saml_needs_enterprise`. Coral deletes nothing; once you add a License and restart Coral, SAML sign-in and `/auth/saml/metadata` work again. See [Run without a License](/reference/editions#run-without-a-license).
+- **Source builds (`cargo build`):** Builds without Enterprise Features lack the `saml` mode and refuse to start with `mode = "saml"`, listing the modes available in that build.
 
 ```toml
 [auth.provider]
@@ -634,36 +639,102 @@ certificates = ["""
 bootstrap_owner_name_id = "00u1abcd"
 ```
 
-| Key                       | Description                                                                                                                                                 | Required                                                                                                                 | Default |
-| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | ------- |
-| `mode`                    | `saml`                                                                                                                                                      | Yes                                                                                                                      | `oidc`  |
-| `idp_entity_id`           | Entity ID of your identity provider. Coral requires it as the `Issuer` of each response.                                                                   | Yes                                                                                                                      | N/A     |
-| `sign_in_url`             | Single sign-on URL of your identity provider. Coral sends the authentication request there with the HTTP-Redirect binding. Must be https.                   | Yes                                                                                                                      | N/A     |
-| `certificates`            | Array of one or two PEM certificates that sign your identity provider's responses. To rotate the certificate, list the old and the new one.                | Yes                                                                                                                      | N/A     |
-| `email_attribute`         | Name of the SAML attribute that holds the user's email                                                                                                      | No                                                                                                                       | `email` |
-| `name_attribute`          | Name of the SAML attribute that holds the user's name                                                                                                       | No                                                                                                                       | `name`  |
-| `bootstrap_owner_name_id` | `NameID` of the user who gets Coral's organization owner role. Coral applies it at that user's first sign-in.                                               | No, but without it, Coral disables organization owner admin operations. Omit the key. Do not set it to an empty string. | N/A     |
-| `admission`               | Who can sign in for the first time. `open` admits every user your identity provider signs in. `invited` admits only existing users, the user of `bootstrap_owner_name_id`, and people an organization owner invited, matched on email. Coral refuses anyone else with `not_invited`. | No | `open` |
+| Key                       | Description                                                                                                                                                                                                                                             | Required                                                                                                                 | Default |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | ------- |
+| `mode`                    | Set to `"saml"` to select SAML 2.0 sign-in instead of `"oidc"`.                                                                                                                                                                                         | Yes                                                                                                                      | `oidc`  |
+| `idp_entity_id`           | Entity ID of your identity provider. Coral requires an exact match against the `Issuer` of each assertion (and of the response, if present).                                                                                                            | Yes                                                                                                                      | N/A     |
+| `sign_in_url`             | Sign-in URL of your identity provider (often labeled Single sign-on URL). Coral redirects the browser there with an unsigned `AuthnRequest` using the HTTP-Redirect binding. Must be `https`, with no fragment and no username or password.             | Yes                                                                                                                      | N/A     |
+| `certificates`            | Array of 1 or 2 PEM-encoded X.509 certificates that sign your identity provider's responses. List 2 entries during certificate rotation.                                                                                                                | Yes                                                                                                                      | N/A     |
+| `email_attribute`         | Name of the SAML attribute holding the user's email address. Must map to an attribute the user cannot edit (see warning below).                                                                                                                         | No                                                                                                                       | `email` |
+| `name_attribute`          | Name of the SAML attribute holding the user's name.                                                                                                                                                                                                     | No                                                                                                                       | `name`  |
+| `bootstrap_owner_name_id` | Exact `NameID` of the user who gets Coral's organization owner role. Coral applies it at that user's first sign-in, and creates a `General` workspace when that owner signs in before any workspace exists.                                             | No, but without it, Coral disables organization owner admin operations. Omit the key. Do not set it to an empty string. | N/A     |
+| `admission`               | Who can sign in for the first time. `"open"` admits every user your identity provider proves. `"invited"` admits only existing users, the user of `bootstrap_owner_name_id`, and invited members matched by email. Anyone else is refused with `not_invited`. | No                                                                                                                       | `open`  |
 
-Register Coral at your identity provider with these values:
+<Warning>
+  Coral treats the email address carried in `email_attribute` as verified. Coral
+  uses it for the user's workspace profile and to join an unjoined invited
+  member on their first sign-in through your identity provider. Map
+  `email_attribute` to an attribute controlled by your identity provider that
+  the user cannot edit (for example, `user.email` in Okta). If users can edit
+  that attribute, a user could claim another person's pending invitation.
+</Warning>
 
-- **Entity ID and metadata URL:** `<listeners.auth.public_url>/auth/saml/metadata`. This URL serves Coral's SAML metadata.
-- **Assertion consumer service (ACS) URL:** `<listeners.auth.public_url>/auth/saml/acs`, with the HTTP-POST binding.
-- **Audience:** Coral's entity ID.
-- **Name ID:** a persistent identifier of the user. Coral refuses a transient `NameID`.
-- **Signing:** sign the assertion, the response, or both. Coral does not accept encrypted assertions.
+`required_claims` and `[auth.provider.access_token]` are OIDC-only settings. Under SAML, control who can reach Coral through application assignment at your identity provider (and optionally `admission = "invited"` in Coral).
 
-A certificate must hold an RSA key of 2048 to 8192 bits, or an EC key on P-256, P-384 or P-521. At startup, Coral warns when a certificate has expired or expires within 30 days. Coral allows 60 seconds of clock skew on the times in an assertion.
+##### Startup checks and signing certificates
 
-Coral identifies each user by their `NameID`. At the first sign-in of an unknown `NameID` that `admission` admits, Coral creates a user who is a member of the organization. Coral takes the user's name and email from the first value of `name_attribute` and `email_attribute`.
+Coral refuses to start and reports the offending key (without printing its value) when:
 
-When a user opens Coral from your identity provider's dashboard, Coral receives a response it did not ask for. Coral then starts a new sign-in in its place.
+- `mode = "saml"` is configured on a build that lacks SAML sign-in.
+- Any key in `[auth.provider]` is unknown to the `saml` mode (including OIDC keys such as `issuer`, `client_id`, `required_claims`, or `[auth.provider.access_token]`).
+- Any required key (`idp_entity_id`, `sign_in_url`, `certificates`) is missing, or any configured string key (`idp_entity_id`, `sign_in_url`, `email_attribute`, `name_attribute`, `bootstrap_owner_name_id`) is empty or whitespace-only.
+- `sign_in_url` is not a valid `https` URL (plain `http` is refused even on loopback), contains a fragment (`#`), or contains a username or password.
+- `admission` is set to a value other than `"open"` or `"invited"`.
+- `certificates` does not contain 1 or 2 entries, an entry is not a single valid PEM-encoded X.509 certificate (with no trailing certificate or extra bytes), or its public key is unusable.
 
-When Coral refuses a SAML response, the Coral UI shows **Sign-in failed** with a code and a time. A SAML code starts with `saml_`, such as `saml_audience` or `saml_certificate_expired`. Coral stores nothing for a refused sign-in.
+Each certificate in `certificates` must hold an **RSA key of 2048 to 8192 bits** (PKCS#1 v1.5 with SHA-256, SHA-384, or SHA-512) or an **ECDSA key on P-256, P-384, or P-521** (with SHA-256, SHA-384, or SHA-512 respectively).
+
+An expired certificate does not stop Coral from starting. At startup, Coral logs a warning for each certificate that has passed its `notAfter` date or expires within 30 days. At sign-in, Coral ignores any certificate carried in the SAML response and verifies signatures only against certificates in `certificates` whose `notBefore` and `notAfter` dates cover the current time.
+
+To rotate your identity provider's signing certificate without downtime:
+
+1. Add the new PEM certificate as the second entry in `certificates` and restart Coral. While both are present, Coral accepts responses signed by either valid, in-date certificate.
+2. Switch signing to the new certificate at your identity provider.
+3. Remove the old certificate from `certificates` and restart Coral.
+
+##### Configure your identity provider
+
+Register Coral at your identity provider with these values (derived from `listeners.auth.public_url`):
+
+- **Entity ID and metadata URL:** `<listeners.auth.public_url>/auth/saml/metadata`. Coral serves its SAML 2.0 metadata document here (`application/samlmetadata+xml`), so your identity provider administrator can import this URL directly or enter the entity ID and ACS URL manually.
+- **Assertion Consumer Service (ACS) URL:** `<listeners.auth.public_url>/auth/saml/acs`, using the **HTTP-POST** binding. Coral accepts POST bodies up to **256 KiB** and returns HTTP `413 Payload Too Large` for larger responses.
+- **Audience and Recipient:** Set the Audience URI to Coral's entity ID (`<listeners.auth.public_url>/auth/saml/metadata`). The assertion's `SubjectConfirmationData` `Recipient` (and the `Response` `Destination`, if sent) must match Coral's ACS URL exactly, with no trailing slash.
+- **Stable `NameID`:** Coral identifies each user by the exact byte-for-byte value of their `NameID` (not its `Format`, qualifiers, or the identity provider's entity ID). Map `NameID` to a stable, non-changing user identifier, never a `transient` `NameID` (which Coral refuses with `saml_name_id`). Avoid mutable values such as email addresses if they can change, because a changed `NameID` creates a separate Coral user.
+  - **Okta:** Set **Application username** to the Okta user ID before the first person signs in. If you change this mapping later for users already assigned to the app, click **Update Now** in Okta's admin console so Okta updates their assigned usernames.
+- **Profile attributes:** Map `email_attribute` (default `email`) and `name_attribute` (default `name`) in the assertion's `AttributeStatement`. Coral reads the first `AttributeValue` of the first matching `Attribute` `Name` (in any `NameFormat`), up to 320 UTF-8 bytes for email and 255 UTF-8 bytes for name, and ignores empty, whitespace-only, control-character, or nested-element values.
+- **Signing and encryption:** Coral sends unsigned `AuthnRequest` messages (`AuthnRequestsSigned="false"`). Configure your identity provider to sign the assertion, the response, or both using Exclusive XML Canonicalization (`xml-exc-c14n#`), enveloped signatures, and SHA-256, SHA-384, or SHA-512 digests and signatures. Turn off assertion encryption: Coral refuses encrypted assertions with `saml_encrypted`. Coral allows 60 seconds of clock skew on assertion timestamps.
+- **Application tiles and `RelayState`:** Users can launch Coral from your identity provider's application tile (an unsolicited SAML response with no `InResponseTo`). When `[listeners.web]` is configured, Coral ignores the unsolicited assertion without checking its signature and redirects (`303`) the browser to `<listeners.web.public_url>/login?fresh=1` to complete an ordinary Coral-initiated sign-in in that browser, ending any existing web session it replaces. Without `[listeners.web]`, Coral refuses unsolicited responses with `saml_not_requested`. Coral sends no `RelayState` and ignores any `RelayState` your identity provider sends (including Okta's **Default RelayState**).
+- **HTTPS and `SameSite=None` cookies:** Because the identity provider posts the SAML response cross-site to `/auth/saml/acs`, Coral binds each in-flight sign-in to the starting browser with a 5-minute, `SameSite=None; Secure` cookie (and clears it on completion or failure). Non-loopback SAML deployments require `https` on `listeners.auth.public_url`, and browsers must allow `SameSite=None` cookies for Coral's auth origin.
+
+At the first sign-in of an unknown `NameID`, Coral first checks whether the email from `email_attribute` matches a single unjoined invited organization member; if not, and `admission` permits creation (`"open"`, or the user matches `bootstrap_owner_name_id`), Coral creates a new user and organization membership.
+
+##### Roll out SAML sign-in
+
+- **Upgrade every Coral instance first:** Before setting `mode = "saml"`, upgrade every Coral instance in your deployment to a release that supports SAML sign-in (Coral 1.14.0 or later; 1.15.0 or later if using `admission = "invited"`). In a multi-instance deployment, give every Coral instance the same database and `[auth.session]` signing key so any instance can complete a sign-in started on another.
+- **Existing OIDC deployments:** If your deployment already has users created through OIDC, wait for SCIM provisioning before switching to SAML. Coral stores OIDC `sub` identifiers and SAML `NameID` identifiers separately, so switching an existing OIDC deployment to SAML today creates separate new users from SAML `NameID`s rather than matching existing OIDC users.
+
+##### Refusal codes
+
+When Coral refuses a SAML sign-in:
+
+- **In the Coral UI:** When a sign-in started from the Coral UI is refused after Coral matches the browser's sign-in cookie (or before leaving Coral for `saml_needs_enterprise`), the Coral UI shows **Sign-in failed** with a **Code** and a UTC **Time** (for example, `saml_audience` and `2026-12-09T12:00:00Z`) and tells the user to share both with their administrator.
+- **Direct HTTP responses:** When a refusal happens before Coral can match a sign-in cookie (`saml_malformed` on a malformed POST or XML, `saml_no_sign_in`, `saml_not_requested`, or a POST to `/auth/saml/acs` under `saml_needs_enterprise`), Coral returns HTTP `400 Bad Request` directly with JSON `{"error": "access_denied", "error_description": "<code> <time>"}`. A POST body larger than 256 KiB returns HTTP `413 Payload Too Large` directly.
+- **In Coral's logs:** Coral logs every refusal at `warn` level with `"The sign-in mode refused the sign-in"` and `error.type` set to the refusal code. Use the code and UTC time from the user to locate the matching log entry.
+
+Coral stores nothing for a refused sign-in.
+
+| Code                       | Cause                                                                                                                                                                                                                     | What to do                                                                                                                                                                             |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `saml_needs_enterprise`    | Coral is running as the Community Edition (no active License).                                                                                                                                                            | Add a valid `[license]` for the Enterprise Edition and restart Coral.                                                                                                                  |
+| `saml_no_sign_in`          | Response `InResponseTo` is not a Coral request ID, or the browser has no matching live sign-in cookie (sign-in took longer than 5 minutes, response was replayed, sign-in started in another browser, or cookie was blocked). | Start sign-in again from Coral in the same browser and finish within 5 minutes. Verify `listeners.auth.public_url` uses `https`, browsers allow `SameSite=None` cookies for that origin, and every Coral instance shares the same `[auth.session]` signing key. |
+| `saml_not_requested`       | Unsolicited response (no `InResponseTo`, such as an application tile launch) arrived on a deployment without `[listeners.web]`.                                                                                          | Configure `[listeners.web].public_url` if you run the Coral UI, or start sign-in from your client rather than the identity provider's dashboard.                                       |
+| `saml_malformed`           | POST body does not contain one base64-encoded UTF-8 `SAMLResponse`; XML is invalid, includes a DTD, exceeds 256 `xmlns` occurrences, has duplicate `ID`s, is not a SAML 2.0 `Response`, does not hold one direct-child `Assertion`, or the assertion lacks an `AuthnStatement`. | Confirm the identity provider uses SAML 2.0 HTTP-POST binding with one unencrypted assertion containing an `AuthnStatement`, and check that no proxy altered the POST body.           |
+| `saml_status`              | The SAML `Response` does not report a single `StatusCode` of `urn:oasis:names:tc:SAML:2.0:status:Success`.                                                                                                                | Check your identity provider's sign-in logs for why authentication failed or was denied (for example, app assignment or MFA policy).                                                  |
+| `saml_encrypted`           | The response contains an `EncryptedAssertion`.                                                                                                                                                                            | Turn off assertion encryption for Coral in your identity provider.                                                                                                                     |
+| `saml_signature`           | Neither the response nor the assertion is signed, a signature appears in an unsupported location or form (must be enveloped with Exclusive XML Canonicalization), no certificate in `certificates` verifies it, or its digest fails. | Ensure the identity provider signs the assertion, the response, or both with Exclusive XML Canonicalization (`xml-exc-c14n#`), and verify `certificates` matches the active signing certificate. |
+| `saml_signature_algorithm` | The signature or digest algorithm is not accepted (for example, SHA-1).                                                                                                                                                   | Configure your identity provider to sign and digest with SHA-256, SHA-384, or SHA-512 (RSA PKCS#1 v1.5 or ECDSA P-256/P-384/P-521).                                                    |
+| `saml_certificate_expired` | The signature verifies only against a certificate in `certificates` whose `notBefore` and `notAfter` validity window does not include Coral's current clock.                                                              | Rotate the signing certificate in `certificates` and at your identity provider, and check that Coral's host clock is synchronized.                                                      |
+| `saml_issuer`              | The assertion's `Issuer` (or the response's `Issuer`, if present) is missing, duplicated, uses a `Format` other than `entity`, or does not match `idp_entity_id` exactly.                                                 | Set `idp_entity_id` to match the exact `Issuer` value sent by your identity provider (including scheme and any trailing slash).                                                        |
+| `saml_recipient`           | The assertion lacks a single bearer `SubjectConfirmation` and `SubjectConfirmationData`, `Recipient` does not match `<listeners.auth.public_url>/auth/saml/acs`, or `Response` `Destination` (if present) points elsewhere. | Set the ACS URL / Recipient URL at your identity provider to `<listeners.auth.public_url>/auth/saml/acs` exactly, with no trailing slash.                                             |
+| `saml_request_id`          | `SubjectConfirmationData` `InResponseTo` is missing or does not match the sign-in request ID bound to the browser's cookie.                                                                                               | Check that the identity provider copies the `AuthnRequest` `ID` into `SubjectConfirmationData` `InResponseTo`, and retry with a fresh sign-in.                                         |
+| `saml_validity`            | Coral's clock is outside `NotBefore` or `NotOnOrAfter` on `Conditions` or `SubjectConfirmationData` (beyond 60 seconds of skew), `SubjectConfirmationData` lacks `NotOnOrAfter`, multiple `Conditions` exist, or a time is not UTC `...Z`. | Synchronize clocks (NTP) on Coral hosts and verify assertion lifetime and UTC timestamp formatting at your identity provider.                                                          |
+| `saml_audience`            | `Conditions` is missing, has no `AudienceRestriction`, has an `AudienceRestriction` that does not include `<listeners.auth.public_url>/auth/saml/metadata`, or includes an unsupported condition (`OneTimeUse`, `ProxyRestriction`, etc.). | Set the Audience URI at your identity provider to `<listeners.auth.public_url>/auth/saml/metadata` exactly, and remove extra SAML conditions such as `OneTimeUse` or `ProxyRestriction`. |
+| `saml_name_id`             | `Subject` contains an `EncryptedID` or `BaseID`, lacks a single valid `NameID` (1 to 1,024 UTF-8 bytes, non-whitespace, no control characters, non-reserved), uses `transient` format, or has a `NameQualifier` or `SPNameQualifier` that does not match `idp_entity_id` or Coral's entity ID. | Map a non-encrypted, persistent `NameID` (never `transient`). If qualifiers are sent, ensure `NameQualifier` matches `idp_entity_id` and `SPNameQualifier` matches Coral's entity ID. |
+| `not_invited`              | `admission = "invited"` is set and the user is not an existing user, the `bootstrap_owner_name_id` user, or an unjoined invited member matched by email.                                                                  | Have an organization owner invite the user by their exact email address in Coral, verify `email_attribute` sends that address, or set `admission = "open"`.                            |
 
 ### `[auth.provider.access_token]`
 
-Optional section. Use it to require certain values on the OIDC access token.
+Optional section (OIDC only; refused under `mode = "saml"`). Use it to require certain values on the OIDC access token.
 
 | Key               | Description                                                                                                                                  | Required | Default |
 | ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | -------- | ------- |
