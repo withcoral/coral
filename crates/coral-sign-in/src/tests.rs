@@ -580,6 +580,11 @@ async fn the_test_mode_renders_a_page_naming_the_client_and_retries() {
     assert!(!oauth_page.html().contains("<script>"));
     assert!(oauth_page.html().contains("value=\"value-1\""));
     assert!(oauth_page.html().contains("action=\"/auth/test/answer\""));
+    assert!(
+        oauth_page
+            .html()
+            .contains("<input type=\"text\" name=\"person\" required>")
+    );
 
     let Checked::Page(web_page) = mode
         .check(&get_page, &sign_in, &SignInClient::Web, &clock)
@@ -606,4 +611,21 @@ async fn the_test_mode_renders_a_page_naming_the_client_and_retries() {
     };
     assert!(retry_page.html().contains("Claude &lt;script&gt;"));
     assert!(retry_page.into_html().contains("Try again"));
+
+    for blank in [
+        b"sign_in=value-1&person=".as_slice(),
+        b"sign_in=value-1&person=+++",
+    ] {
+        let blank_request = ModeRequest {
+            segment: "answer",
+            method: RequestMethod::Post,
+            query: "",
+            body: blank,
+        };
+        let refusal = mode
+            .check(&blank_request, &sign_in, &oauth_client, &clock)
+            .await
+            .expect_err("blank person is refused");
+        assert_eq!(refusal.description(), "test_malformed 1970-01-01T00:00:01Z");
+    }
 }

@@ -189,6 +189,7 @@ impl SignInMode for TestMode {
         }
         values(request, "person")
             .next()
+            .filter(|person| !person.trim().is_empty())
             .map(|person| {
                 Checked::Person(
                     ProvenPerson::name_id(person.clone().into_owned())
@@ -225,7 +226,7 @@ fn render_page(sign_in: &SignInValue, client: SignInClient<'_>, message: Option<
         "<!doctype html><html><body>{client_line}{message_line}\
          <form method=\"post\" action=\"/auth/test/answer\">\
          <input type=\"hidden\" name=\"sign_in\" value=\"{}\">\
-         <input type=\"text\" name=\"person\">\
+         <input type=\"text\" name=\"person\" required>\
          <button type=\"submit\">Sign in</button>\
          </form></body></html>",
         escape_html(sign_in.as_str()),
