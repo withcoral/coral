@@ -23,7 +23,7 @@ import { installJourney } from './journey.ts'
 const { upgradeFrom } = inject('reel')
 
 test.skipIf(!upgradeFrom)(
-  'An Install upgrades under load with no failed request and no lost Run, then rolls back',
+  'An Install upgrades under load with no failed request and no lost Run, then rolls back, and works after each',
   { timeout: 60 * 60_000 },
   async (context) => {
     await installJourney(context, `Install journey on ${upgradeFrom}`)
@@ -117,13 +117,12 @@ test.skipIf(!upgradeFrom)(
           expect(update!.state, JSON.stringify(update!.failure)).toBe('succeeded')
           expect(update!.final_value).toMatchObject({ kind: 'value' })
         })
-        await step('Roll the chart back one step', async () => {
-          await changeInstall('rollback')
-        })
       },
       { actor: owner.label, label: 'Upgrade under load', purpose: 'interaction' },
     )
 
+    await installJourney(context, 'Install journey after the upgrade')
+    await changeInstall('rollback')
     await installJourney(context, 'Install journey after the rollback')
   },
 )

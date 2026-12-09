@@ -1,3 +1,4 @@
+import { SIDEBAR_MOUNTED_SELECTOR } from '@/wax/components/app-frame/constants'
 import { resetStyle } from '@/wax/css'
 
 import '@/wax/theme/font.css'
@@ -11,6 +12,12 @@ resetStyle('body', {
   lineHeight: theme.typography.body.lineHeight,
   margin: 0,
   minHeight: '100vh',
+})
+
+// Leave the root surface transparent beneath an AppFrame so a native window
+// vibrancy backdrop can shine through the expanded sidebar.
+resetStyle(`body:has(${SIDEBAR_MOUNTED_SELECTOR})`, {
+  backgroundColor: 'transparent',
 })
 
 resetStyle('::selection', {

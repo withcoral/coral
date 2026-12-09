@@ -71,6 +71,50 @@ export async function click(element: Element) {
   return true
 }
 
+/** Scrolls over an element with the browser's native wheel, without assigning offsets. */
+export async function wheel(element: Element, deltaY: number) {
+  const context = await browser()
+  if (!context) return false
+  const box = element.getBoundingClientRect()
+  await context.cdp().send('Input.dispatchMouseEvent', {
+    type: 'mouseWheel',
+    x: box.left + box.width / 2,
+    y: box.top + box.height / 2,
+    deltaX: 0,
+    deltaY,
+  })
+  return true
+}
+
+/** Drags with the real mouse, including the browser's native text-selection behavior. */
+export async function drag(from: { x: number; y: number }, to: { x: number; y: number }) {
+  const context = await browser()
+  if (!context) return false
+  const cdp = context.cdp()
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...from })
+  await cdp.send('Input.dispatchMouseEvent', {
+    type: 'mousePressed',
+    button: 'left',
+    buttons: 1,
+    clickCount: 1,
+    ...from,
+  })
+  try {
+    for (let step = 1; step <= 10; step++) {
+      await cdp.send('Input.dispatchMouseEvent', {
+        type: 'mouseMoved',
+        button: 'left',
+        buttons: 1,
+        x: from.x + ((to.x - from.x) * step) / 10,
+        y: from.y + ((to.y - from.y) * step) / 10,
+      })
+    }
+  } finally {
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', ...to })
+  }
+  return true
+}
+
 /** Moves the test browser's own mouse onto an element, so CSS `:hover` applies to it. */
 export async function hover(element: Element) {
   const context = await browser()
@@ -84,7 +128,8 @@ export async function hover(element: Element) {
 export async function unhover(element: Element) {
   const context = await browser()
   if (!context) return false
-  await context.userEvent.unhover(element)
+  // The page's corner: its middle, which a plain unhover goes to, can lie on the element.
+  await context.userEvent.hover(element.ownerDocument.body, { position: { x: 1, y: 1 } })
   await confirm('the pointer off the element', () => !element.matches(':hover'))
   return true
 }

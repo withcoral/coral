@@ -13,7 +13,9 @@ name: Release
 # newest Kubernetes it supports, an air-gap rehearsal from images.txt, and
 # an upgrade from the last stable release's chart under load, then a
 # rollback. They have no skip input; only the upgrade skips, when no earlier
-# release shipped a chart. The promote job publishes the release whole: it
+# release shipped a chart. The same install, upgrade and rollback runs on EKS
+# with RDS too, but reports without gating until it has passed on a release.
+# The promote job publishes the release whole: it
 # tags the images, pushes and signs the chart, attaches images.txt to this
 # repository's release, then publishes the draft.
 #
@@ -810,6 +812,23 @@ jobs:
       suite: helm-install
       ref: ${{ needs.validate.outputs.commit-sha }}
       release-artifact: chart
+      upgrade-from: ${{ needs.chart-upgrade-from.outputs.version }}
+
+  # The release's chart on EKS with RDS: chart-eks.yml says what a run does,
+  # and why the account's role trusts that file on a release tag.
+  #
+  # It reports and does not gate: promote neither needs nor waits for it,
+  # until it has passed on a release. A failure here still fails the run.
+  chart-eks:
+    name: Gate the chart on EKS with RDS
+    needs: [validate, chart, chart-upgrade-from]
+    permissions:
+      contents: read
+      # chart-eks.yml takes the account's role through GitHub's OIDC token.
+      id-token: write
+    uses: ./.github/workflows/chart-eks.yml
+    with:
+      ref: ${{ needs.validate.outputs.commit-sha }}
       upgrade-from: ${{ needs.chart-upgrade-from.outputs.version }}
 
   # The images keep the product's names, ghcr.io/withcoral/coral and

@@ -127,36 +127,77 @@ const NOT_FOUND: (tonic::Code, &str) = (tonic::Code::NotFound, "NOT_FOUND");
 const INVALID: (tonic::Code, &str) = (tonic::Code::InvalidArgument, "INVALID_ARGUMENT");
 const DENIED: (tonic::Code, &str) = (tonic::Code::PermissionDenied, "PERMISSION_DENIED");
 
+struct FixtureOptions {
+    enabled: bool,
+    releases: Option<coral_release::ReleaseCheck>,
+    secret_stores: coral_secret_store::SecretStores,
+    clock: Arc<dyn coral_db::Clock>,
+    edition: coral_edition::EditionInspection,
+    invite_mode: coral_workspace::InviteMode,
+    directory_hook: Option<coral_administration::DirectoryHook>,
+}
+
+impl Default for FixtureOptions {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            releases: None,
+            secret_stores: coral_secret_store::SecretStores::default(),
+            clock: Arc::new(coral_db::SystemClock),
+            edition: coral_edition::EditionInspection::default(),
+            invite_mode: coral_workspace::InviteMode::None,
+            directory_hook: None,
+        }
+    }
+}
+
 impl Fixture {
     async fn new() -> Self {
-        Self::with_session_auth(true).await
+        Self::from_options(FixtureOptions::default()).await
     }
 
     async fn with_session_auth(enabled: bool) -> Self {
-        Self::compose(enabled, None, coral_secret_store::SecretStores::default()).await
+        Self::from_options(FixtureOptions {
+            enabled,
+            ..FixtureOptions::default()
+        })
+        .await
     }
 
     /// A server with sign-in that reads `clock`, for a test that moves time.
     async fn at(clock: coral_test_support::ManualClock) -> Self {
-        Self::compose_at(
-            true,
-            None,
-            coral_secret_store::SecretStores::default(),
-            Arc::new(clock),
-            coral_edition::EditionInspection::default(),
-        )
+        Self::from_options(FixtureOptions {
+            clock: Arc::new(clock),
+            ..FixtureOptions::default()
+        })
         .await
     }
 
     /// A server with sign-in that reports `edition`.
     async fn with_edition(edition: coral_edition::EditionInspection) -> Self {
-        Self::compose_at(
-            true,
-            None,
-            coral_secret_store::SecretStores::default(),
-            Arc::new(coral_db::SystemClock),
+        Self::from_options(FixtureOptions {
             edition,
-        )
+            ..FixtureOptions::default()
+        })
+        .await
+    }
+
+    /// A server with sign-in that reports `invite_mode`.
+    async fn with_invite_mode(invite_mode: coral_workspace::InviteMode) -> Self {
+        Self::from_options(FixtureOptions {
+            invite_mode,
+            ..FixtureOptions::default()
+        })
+        .await
+    }
+
+    /// A server with sign-in and an outbound external directory hook.
+    async fn with_directory_hook(hook: coral_administration::DirectoryHook) -> Self {
+        Self::from_options(FixtureOptions {
+            invite_mode: coral_workspace::InviteMode::IdentityProvider,
+            directory_hook: Some(hook),
+            ..FixtureOptions::default()
+        })
         .await
     }
 
@@ -165,13 +206,12 @@ impl Fixture {
         releases: Option<coral_release::ReleaseCheck>,
         secret_stores: coral_secret_store::SecretStores,
     ) -> Self {
-        Self::compose_at(
+        Self::from_options(FixtureOptions {
             enabled,
             releases,
             secret_stores,
-            Arc::new(coral_db::SystemClock),
-            coral_edition::EditionInspection::default(),
-        )
+            ..FixtureOptions::default()
+        })
         .await
     }
 
@@ -179,13 +219,16 @@ impl Fixture {
         clippy::too_many_lines,
         reason = "composes the real domain graph and authenticated test principals once"
     )]
-    async fn compose_at(
-        enabled: bool,
-        releases: Option<coral_release::ReleaseCheck>,
-        secret_stores: coral_secret_store::SecretStores,
-        clock: Arc<dyn coral_db::Clock>,
-        edition: coral_edition::EditionInspection,
-    ) -> Self {
+    async fn from_options(options: FixtureOptions) -> Self {
+        let FixtureOptions {
+            enabled,
+            releases,
+            secret_stores,
+            clock,
+            edition,
+            invite_mode,
+            directory_hook,
+        } = options;
         let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
         let database = fixture.database();
         let issuer = SessionTokenIssuer::new(
@@ -293,6 +336,9 @@ impl Fixture {
         .unwrap();
         // Search notification tests drive the workflow at its owner.
         let search_index = coral_search::SearchIndex::inert(database.clone());
+        let provider_workflow =
+            coral_administration::ProviderWorkflow::new(providers.clone(), search_index.clone());
+        let accounts = accounts.with_provider_publisher(Arc::new(provider_workflow.clone()));
         let shared_tools = coral_tools::SharedToolModule::new(
             database.clone(),
             workspaces.clone(),
@@ -304,9 +350,22 @@ impl Fixture {
         let ready = Arc::new(std::sync::atomic::AtomicBool::new(true));
         let readiness = ready.clone();
         let (stop, stopping) = tokio::sync::watch::channel(false);
+        let user_directory = coral_auth::UserDirectory::new(database.clone());
+        let access_lifecycle =
+            coral_administration::AccessLifecycleModule::new(database.clone(), workspaces.clone());
+        let organization_people = coral_administration::OrganizationPeopleWorkflow::new(
+            database.clone(),
+            OrganizationModule::new(database.clone()),
+            workspaces.clone(),
+            user_directory.clone(),
+            access_lifecycle.clone(),
+            directory_hook,
+        );
         let server = TestServer::start(coral_grpc::routes(
             coral_grpc::Dependencies {
                 organization: OrganizationModule::new(database.clone()),
+                user_directory,
+                organization_people,
                 sub_agent_models: coral_administration::SubAgentModelWorkflow::new(
                     agent_models.clone(),
                     coral_administration::ProviderWorkflow::new(
@@ -322,14 +381,8 @@ impl Fixture {
                     workspaces.clone(),
                 ),
                 policies: coral_policy::ToolPolicyModule::new(database.clone(), workspaces.clone()),
-                access_lifecycle: coral_administration::AccessLifecycleModule::new(
-                    database.clone(),
-                    workspaces.clone(),
-                ),
-                provider_workflow: coral_administration::ProviderWorkflow::new(
-                    providers.clone(),
-                    search_index.clone(),
-                ),
+                access_lifecycle,
+                provider_workflow,
                 workspace_workflow: coral_administration::WorkspaceWorkflow::new(
                     database.clone(),
                     workspaces.clone(),
@@ -377,6 +430,7 @@ impl Fixture {
                 authentication,
                 clock: clock.clone(),
                 mcp_origin: mcp_origin.clone(),
+                invite_mode,
                 readiness: Arc::new(move || {
                     Box::pin(std::future::ready(
                         readiness.load(std::sync::atomic::Ordering::SeqCst),

@@ -1,4 +1,4 @@
-use super::status::{self, invalid, safe_status};
+use super::status::{self, invalid, safe_status, safe_status_with};
 use super::{GrpcServices, PrivateAudience, management as wire};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use coral_db::{PageKey, PageRequest, PageSize, UnixNanos};
@@ -94,6 +94,7 @@ impl GrpcServices {
         {
             view.organization_mcp_endpoint = format!("{origin}/mcp");
         }
+        view.invite_mode = invite_mode(self.invite_mode).into();
         view
     }
 }
@@ -128,6 +129,7 @@ fn workspace(evidence: &WorkspaceEvidence, meta: ResourceMetadata) -> wire::Work
         current_user_profile: None,
         mcp_endpoint: String::new(),
         organization_mcp_endpoint: String::new(),
+        invite_mode: wire::InviteMode::Unspecified.into(),
         etag: meta.version.to_string(),
         create_time: meta.created_at.map(timestamp),
         update_time: meta.updated_at.map(timestamp),
@@ -140,6 +142,14 @@ pub(super) fn profile(profile: coral_workspace::UserProfile) -> wire::UserProfil
         display_name: profile.name.unwrap_or_default(),
         email: profile.email.unwrap_or_default(),
         local: profile.local,
+    }
+}
+
+pub(super) const fn invite_mode(mode: coral_workspace::InviteMode) -> wire::InviteMode {
+    match mode {
+        coral_workspace::InviteMode::None => wire::InviteMode::None,
+        coral_workspace::InviteMode::CredentialLink => wire::InviteMode::CredentialLink,
+        coral_workspace::InviteMode::IdentityProvider => wire::InviteMode::IdentityProvider,
     }
 }
 
@@ -173,10 +183,6 @@ pub(super) fn mask(
     Ok(paths)
 }
 
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "consumes domain failures in Result::map_err without exporting their text"
-)]
 pub(super) fn error(error: coral_workspace::Error) -> Status {
     use coral_workspace::Error as E;
     let (code, reason) = match error {
@@ -190,7 +196,16 @@ pub(super) fn error(error: coral_workspace::Error) -> Status {
             (tonic::Code::Aborted, "ETAG_MISMATCH")
         }
         E::AmbiguousEmail => (tonic::Code::FailedPrecondition, "AMBIGUOUS_EMAIL"),
-        E::EmailHeld(_) => (tonic::Code::AlreadyExists, "EMAIL_HELD"),
+        E::EmailHeld(holder) => {
+            return safe_status_with(
+                tonic::Code::AlreadyExists,
+                "EMAIL_HELD",
+                [(
+                    "membership",
+                    super::organization_memberships::member_name(&holder),
+                )],
+            );
+        }
         E::EmailAdmissionOff | E::EmailChangesOff => {
             (tonic::Code::FailedPrecondition, "NOT_ALLOWED_BY_SIGN_IN")
         }
@@ -219,6 +234,13 @@ pub(super) fn error(error: coral_workspace::Error) -> Status {
     safe_status(code, reason)
 }
 
+pub(super) fn auth_error(error: coral_auth::Error) -> Status {
+    match error {
+        coral_auth::Error::Organization(error) => self::error(error),
+        coral_auth::Error::CorruptData(_) | coral_auth::Error::Database(_) => status::unavailable(),
+    }
+}
+
 /// The status of one coral-administration failure. An error that wraps
 /// another module's reports what that error reports alone.
 pub(super) fn administration_error(error: coral_administration::Error) -> Status {
@@ -228,13 +250,11 @@ pub(super) fn administration_error(error: coral_administration::Error) -> Status
         E::Provider(error) => super::providers::error(error),
         E::Tools(error) => super::authored_tools::error(error),
         E::Policy(error) => super::policies::error(error),
+        E::Auth(error) => self::auth_error(error),
         E::UndefinedSecretStore => {
             safe_status(tonic::Code::FailedPrecondition, "SECRET_STORE_NOT_DEFINED")
         }
-        // An auth error reaches the adapter only here, wrapped, when access
-        // removal fails to retire a Refresh Grant. The adapter has no mapper
-        // of its own for it.
-        E::Database(_) | E::Auth(_) => status::unavailable(),
+        E::Database(_) => status::unavailable(),
     }
 }
 /// The size of the page a list request asks for: zero selects the default of
@@ -527,6 +547,14 @@ mod tests {
                 Administration::Policy(coral_policy::Error::ToolNotFound),
                 crate::grpc::policies::error(coral_policy::Error::ToolNotFound),
             ),
+            (
+                Administration::Auth(coral_auth::Error::Organization(E::EmailHeld(
+                    coral_workspace::UserId::parse("held").unwrap(),
+                ))),
+                super::auth_error(coral_auth::Error::Organization(E::EmailHeld(
+                    coral_workspace::UserId::parse("held").unwrap(),
+                ))),
+            ),
         ];
         for (wrapped, alone) in cases {
             let label = format!("{wrapped:?}");
@@ -534,11 +562,25 @@ mod tests {
             assert_ne!(status.code(), Code::Unavailable, "{label}");
             assert_eq!(reported(status), reported(alone), "{label}");
         }
-        assert_eq!(
-            super::administration_error(Administration::Database(coral_db::Error::WriterBusy))
-                .code(),
-            Code::Unavailable
-        );
+        for (wrapped, alone) in [
+            (
+                Administration::Database(coral_db::Error::WriterBusy),
+                crate::grpc::status::unavailable(),
+            ),
+            (
+                Administration::Auth(coral_auth::Error::Database(coral_db::Error::WriterBusy)),
+                super::auth_error(coral_auth::Error::Database(coral_db::Error::WriterBusy)),
+            ),
+            (
+                Administration::Auth(coral_auth::Error::CorruptData("bad".into())),
+                super::auth_error(coral_auth::Error::CorruptData("bad".into())),
+            ),
+        ] {
+            let label = format!("{wrapped:?}");
+            let status = super::administration_error(wrapped);
+            assert_eq!(status.code(), Code::Unavailable, "{label}");
+            assert_eq!(reported(status), reported(alone), "{label}");
+        }
     }
 
     /// Reef names these reasons in management forms (`apps/reef/app/lib/management.server.ts`).

@@ -20,12 +20,11 @@ private work
 **Organization Membership**: The Coral-owned relationship that gives a User an `owner` or `member` role and an `enabled`
 or `disabled` state in one Organization. An eligible first sign-in makes the User an enabled Member. With Built-in
 Sign-in, an Organization Owner's invite makes the User an enabled Member before any sign-in. Later sign-ins do not
-overwrite the current role and do not re-enable a disabled Membership. Organization Owners manage roles and manual
-disablement, and Coral protects the last enabled Organization Owner from manual demotion, disablement, and removal. An
-upstream identity directory can also suspend a Membership, including the last enabled Owner's, and an operator or
-external control plane can designate an Organization Owner to recover. Workspace authority needs an enabled Membership,
-but the Membership never grants that authority. The `owner` role adds only Organization administration and Workspace
-governance.
+overwrite the current role and do not re-enable a disabled Membership. Organization Owners manage roles and end access
+by removing a Membership, and Coral protects the last enabled Organization Owner from demotion and removal. An upstream
+identity directory can suspend a Membership, including the last enabled Owner's, and an operator or external control
+plane can designate an Organization Owner to recover. Workspace authority needs an enabled Membership, but the
+Membership never grants that authority. The `owner` role adds only Organization administration and Workspace governance.
 
 Removing a Membership removes the User's Workspace Memberships, stored Provider Account credentials, and current Private
 Tools from every Workspace in the Organization, and the User's Sign-in Credential. It does not delete Administrative
@@ -35,15 +34,14 @@ Owner of every such Workspace in the same change.
 
 _Avoid_: Workspace Membership, administrator, inherited Workspace authority, role inferred from login metadata
 
-**User Disablement**: The suspension of a User's Organization Membership, either manually by an Organization Owner or
-from an upstream identity directory. A Membership is enabled only while neither holds: reactivating upstream does not
-clear a manual disablement, and enabling in Reef does not clear an upstream suspension. Disablement prevents new
+**User Disablement**: The suspension of a User's Organization Membership from an upstream identity directory;
+Organization Owners end access by removing the Membership rather than disabling it in Coral. Disablement prevents new
 authenticated requests and later upstream dispatches by that User, including those from already accepted Runs, and ends
 the User's Refresh Grants and Web Sessions. It does not delete the User's stable identity, Workspace Memberships,
 current Private Tools, or retained history. A disabled designated Owner is still the Owner on record. Disablement is
 distinct from Membership removal, and signing in again cannot undo it. It does not disable a Workspace-owned Agent
-merely because the User created the Agent or provisioned its Provider Accounts. _Avoid_: User deletion, automatic
-session-based reactivation, Agent disablement
+merely because the User created the Agent or provisioned its Provider Accounts. _Avoid_: User deletion, manual Coral
+disablement, automatic session-based reactivation, Agent disablement
 
 **Usage Report**: The anonymous JSON that a self-hosted Coral deployment sends once for each UTC day, while sharing is
 on. It holds only dates, counts and values from fixed lists. A process that an environment variable or a source build

@@ -154,6 +154,7 @@ const errors: Partial<Record<Code, [number, string]>> = {
     'This item changed. Reload the page. Review the changes before you try again.',
   ],
   [Code.InvalidArgument]: [400, 'Check the form fields.'],
+  [Code.ResourceExhausted]: [429, 'Wait a moment. Then try again.'],
   [Code.FailedPrecondition]: [
     409,
     'The current settings do not allow this change. Reload the page. Check the settings before you try again.',
@@ -197,6 +198,9 @@ export function failureReason(
       'This person does not have an enabled organization membership. Choose another person.',
     SECRET_STORE_NOT_DEFINED:
       'You cannot grant this secret store, because config.toml does not define it. Refresh this page.',
+    NOT_ALLOWED_BY_SIGN_IN: 'Your sign-in settings do not allow this action. Reload the page.',
+    DIRECTORY_RATE_LIMITED:
+      'The external directory has too many requests. Wait a moment. Then try again.',
     REQUEST_ALREADY_APPLIED:
       'Coral already applied this request. Check the current list before you start another action.',
   }

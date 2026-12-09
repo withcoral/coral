@@ -15,7 +15,6 @@ import {
   collectDataResponses,
   confirmConfiguration,
   createWorkspace,
-  nextPublication,
   observeRetainedRun,
   observeRun,
   openCustomSource,
@@ -45,8 +44,10 @@ export async function protectedDiscovery(choice: 'retain' | 'different', context
     const responses = await collectDataResponses(page)
     const safeResponses: string[] = []
     let workspace = ''
+    let setupName = ''
     let reviewedGrant = ''
     let discoveryGrant = ''
+    let callbackUrl = ''
     // Coral commits the publication, but its response never reaches the
     // browser; the recovery step replays it.
     let frozenUrl = ''
@@ -63,11 +64,7 @@ export async function protectedDiscovery(choice: 'retain' | 'different', context
         await route.abort('failed')
       })
     const setupGrant = async () =>
-      (
-        await api.setups.getProviderSetup({
-          name: `workspaces/${workspace}/providerSetups/${new URL(page.url()).searchParams.get('setup')}`,
-        })
-      ).provisionalGrantId
+      (await api.setups.getProviderSetup({ name: setupName })).provisionalGrantId
     await step('Sign in to discover the protected tools', async () => {
       workspace = await createWorkspace(accessToken, `OAuth MCP ${crypto.randomUUID()}`)
       await page.goto(`/workspaces/${workspace}/providers/new`)
@@ -88,6 +85,7 @@ export async function protectedDiscovery(choice: 'retain' | 'different', context
       upstream.knobs.discoveryBroken = false
       await page.getByRole('button', { name: 'Try again', exact: true }).click()
       await acceptTools(page)
+      setupName = `workspaces/${workspace}/providerSetups/${new URL(page.url()).searchParams.get('setup')}`
       await chooseAccount(page, 'shared')
       discoveryGrant = await setupGrant()
       expect(discoveryGrant).not.toBe('')
@@ -111,19 +109,18 @@ export async function protectedDiscovery(choice: 'retain' | 'different', context
         // control beside it.
         await chooseAccount(page, 'shared-connect')
         await signInAndShareAccount(page)
-        await page
-          .getByRole('link', {
-            name: 'Approve fixture access',
-            exact: true,
-          })
-          .waitFor()
+        const approve = page.getByRole('link', {
+          name: 'Approve fixture access',
+          exact: true,
+        })
+        await approve.waitFor()
         expect(new URL(page.url()).searchParams.get('client_id')).toBe('dcr-client')
-        // This sign-in answered the question, so its callback adds the
-        // provider by itself. Its response is lost for the next step.
-        await loseNextPublication()
-        const published = nextPublication(page)
+        callbackUrl = new URL((await approve.getAttribute('href'))!, page.url()).toString()
+        // This sign-in answered the question, so Coral adds the provider when
+        // the callback settles.
         await approveConsent()
-        reviewedGrant = (await published).get('accountGrant') ?? ''
+        await waitForPublication(page)
+        reviewedGrant = await setupGrant()
       } else {
         await page.getByRole('button', { name: 'Add provider', exact: true }).waitFor()
         reviewedGrant = await setupGrant()
@@ -135,16 +132,16 @@ export async function protectedDiscovery(choice: 'retain' | 'different', context
       expect(upstream.counts.tokens).toBe(exchanges)
       expect(upstream.counts.registrations).toBe(1)
     })
-    await step('Recover a lost publication response without creating another account', async () => {
+    await step('Recover or replay publication without creating another account', async () => {
       if (choice === 'retain') {
         await loseNextPublication()
         await page.getByRole('button', { name: 'Add provider', exact: true }).click()
+        await page.waitForURL(
+          (url) =>
+            Boolean(frozenUrl) &&
+            url.searchParams.get('requestId') === new URL(frozenUrl).searchParams.get('requestId'),
+        )
       }
-      await page.waitForURL(
-        (url) =>
-          Boolean(frozenUrl) &&
-          url.searchParams.get('requestId') === new URL(frozenUrl).searchParams.get('requestId'),
-      )
       const parent = `workspaces/${workspace}`
       const committed = addedProviders((await api.providers.listProviders({ parent })).providers)
       expect(committed).toHaveLength(1)
@@ -172,11 +169,16 @@ export async function protectedDiscovery(choice: 'retain' | 'different', context
         ).account,
       ).toBeUndefined()
       safeResponses.push(toJsonString(ProviderAccountSchema, account))
-      await page.reload()
-      expect(new URL(page.url()).searchParams.get('account')).toBe('fixed')
-      expect(new URL(page.url()).searchParams.get('accountGrant')).toBe(reviewedGrant)
-      await page.getByRole('button', { name: 'Retry', exact: true }).click()
-      await waitForPublication(page)
+      if (choice === 'retain') {
+        await page.reload()
+        expect(new URL(page.url()).searchParams.get('account')).toBe('fixed')
+        expect(new URL(page.url()).searchParams.get('accountGrant')).toBe(reviewedGrant)
+        await page.getByRole('button', { name: 'Retry', exact: true }).click()
+        await waitForPublication(page)
+      } else {
+        const replay = await page.request.get(callbackUrl, { maxRedirects: 0 })
+        expect([200, 302]).toContain(replay.status())
+      }
       await waitForProviderStatus(page, { path: new URL(page.url()).pathname }, 'Ready', {
         available: 1,
         total: 1,

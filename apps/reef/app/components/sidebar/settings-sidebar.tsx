@@ -1,3 +1,4 @@
+import classNames from 'classnames'
 import { Link, useLocation } from 'react-router'
 import {
   currentSettingsItem,
@@ -27,7 +28,7 @@ export function SettingsSidebar({
   const nav = settingsNav(reader)
   const current = currentSettingsItem(nav, location.pathname)
   return (
-    <div className={isMinimized ? styles.railDestinations : styles.settingsNav}>
+    <div className={classNames(styles.settingsNav, isMinimized && styles.settingsNavMinimized)}>
       <SidebarButton
         as={Link}
         to={back}
@@ -43,11 +44,15 @@ export function SettingsSidebar({
           refused the page they opened. */}
       {nav.length > 0 && (
         <div role="group" aria-label="Organization" className={styles.settingsGroup}>
-          {!isMinimized && (
-            <Typography.BodySmall className={styles.settingsGroupLabel}>
-              Organization
-            </Typography.BodySmall>
-          )}
+          <Typography.BodySmall
+            aria-hidden={isMinimized || undefined}
+            className={classNames(
+              styles.settingsGroupLabel,
+              isMinimized && styles.settingsGroupLabelMinimized,
+            )}
+          >
+            Organization
+          </Typography.BodySmall>
           {nav.map((item) => (
             <SidebarButton
               key={item.id}

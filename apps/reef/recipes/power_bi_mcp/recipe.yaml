@@ -21,4 +21,4 @@ authentication:
       description: Use a token for this MCP resource. Renew the token when it expires.
       documentation_url: https://learn.microsoft.com/en-us/fabric/iq/connectors/fabric-iq-mcp
 request_headers:
-  x-variants: Fabric.Routing.FabricIQ.V1
+  x-variants: Fabric.Routing.FabricIQ.V2

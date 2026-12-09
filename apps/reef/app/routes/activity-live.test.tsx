@@ -269,6 +269,10 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
+/** Whether a table shows the row of `record`: the waterfall's is in the drawer's portal. */
+const rowShown = (record: string) =>
+  Boolean(document.querySelector(`[role=table] [data-record-key="${CSS.escape(record)}"]`))
+
 /** The loader's page the view last committed. */
 let committed: ActivityPage | undefined
 /** The Activity route's view of its loader's page. */
@@ -328,8 +332,6 @@ function open(world: ReturnType<typeof coral>, task: string) {
     if (from && from !== to && !world.ended(from)) steals.push(`${from} -> ${record}`)
     records.push(record)
   })
-  const rowShown = (record: string) =>
-    Boolean(container.querySelector(`[role=table] [data-record-key="${CSS.escape(record)}"]`))
   const watched = () => world.roots.filter((read) => read === 'watched').length
   return {
     /** Each record live mode selected after it opened, in order. */

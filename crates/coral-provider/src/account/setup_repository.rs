@@ -3,10 +3,11 @@ use coral_workspace::WorkspaceId;
 
 use super::ProviderAccountId;
 use super::setup::{
-    Provisional, SealedSetupCredential, SetupAuthorizationState, StoredClient, StoredRequirement,
-    callback_state_digest,
+    Provisional, SealedSetupCredential, SetupAuthorizationState, SetupPublication, StoredClient,
+    StoredRequirement, callback_state_digest,
 };
-use crate::{Error, ProviderSetupId};
+use crate::access::{CredentialRoute, ProviderNamespace};
+use crate::{Error, ManagementRequestId, ProviderSetupId};
 use coral_catalog::ProviderCredentialContract;
 use coral_db::{Transaction, UnixNanos};
 use coral_workspace::UserId;
@@ -36,6 +37,9 @@ enum ProviderSetupCredentials {
     FailureCode,
     CallbackStateDigest,
     SecretReferences,
+    PublishRequestId,
+    PublishNamespace,
+    PublishRoute,
 }
 
 #[derive(sqlx::FromRow)]
@@ -58,6 +62,9 @@ struct ProvisionalRow {
     authorization_expires_at_unix_nanos: Option<UnixNanos>,
     callback_fingerprint: Option<String>,
     failure_code: Option<String>,
+    publish_request_id: Option<String>,
+    publish_namespace: Option<String>,
+    publish_route: Option<String>,
 }
 
 fn scope(owner: &WorkspaceId, id: &ProviderSetupId) -> sea_query::SimpleExpr {
@@ -92,6 +99,9 @@ pub(crate) async fn load(
                     ProviderSetupCredentials::AuthorizationExpiresAtUnixNanos,
                     ProviderSetupCredentials::CallbackFingerprint,
                     ProviderSetupCredentials::FailureCode,
+                    ProviderSetupCredentials::PublishRequestId,
+                    ProviderSetupCredentials::PublishNamespace,
+                    ProviderSetupCredentials::PublishRoute,
                 ])
                 .from(ProviderSetupCredentials::Table)
                 .and_where(scope(owner, id))
@@ -133,12 +143,30 @@ pub(super) async fn locate_by_callback_state(
         .transpose()
 }
 
+fn publish_values(
+    publish: Option<&SetupPublication>,
+) -> (
+    sea_query::SimpleExpr,
+    sea_query::SimpleExpr,
+    sea_query::SimpleExpr,
+) {
+    (
+        publish.map(|value| value.request_id().to_string()).into(),
+        publish
+            .map(|value| value.namespace().as_str().to_owned())
+            .into(),
+        publish.map(|value| value.route().as_storage_str()).into(),
+    )
+}
+
 pub(crate) async fn insert(
     tx: &mut Transaction<'_>,
     owner: &WorkspaceId,
     id: &ProviderSetupId,
     sealed: &SealedSetupCredential,
 ) -> Result<(), Error> {
+    let (publish_request_id, publish_namespace, publish_route) =
+        publish_values(sealed.publish.as_ref());
     tx.execute(
         Query::insert()
             .into_table(ProviderSetupCredentials::Table)
@@ -153,6 +181,9 @@ pub(crate) async fn insert(
                 ProviderSetupCredentials::SecretReferences,
                 ProviderSetupCredentials::GrantedScope,
                 ProviderSetupCredentials::ExpiresAtUnixNanos,
+                ProviderSetupCredentials::PublishRequestId,
+                ProviderSetupCredentials::PublishNamespace,
+                ProviderSetupCredentials::PublishRoute,
             ])
             .values_panic([
                 id.to_string().into(),
@@ -165,6 +196,9 @@ pub(crate) async fn insert(
                 sealed.secret_references.clone().into(),
                 sealed.granted_scope.clone().into(),
                 sealed.expires_at.into(),
+                publish_request_id,
+                publish_namespace,
+                publish_route,
             ])
             .to_owned(),
     )
@@ -252,6 +286,32 @@ impl ProvisionalRow {
             authorization_expires_at: self.authorization_expires_at_unix_nanos,
             callback_fingerprint: self.callback_fingerprint,
             failure_code: self.failure_code,
+            publish: match (
+                self.publish_request_id,
+                self.publish_namespace,
+                self.publish_route,
+            ) {
+                (None, None, None) => None,
+                (Some(request_id), Some(namespace), Some(route)) => {
+                    let request_id = ManagementRequestId::parse(&request_id).map_err(|_error| {
+                        Error::CorruptData("invalid setup publication request identifier".into())
+                    })?;
+                    let namespace = ProviderNamespace::parse(&namespace).map_err(|_error| {
+                        Error::CorruptData("invalid setup publication namespace".into())
+                    })?;
+                    let route = CredentialRoute::from_storage_str(&route)?;
+                    Some(
+                        SetupPublication::new(request_id, namespace, route).map_err(|_error| {
+                            Error::CorruptData("invalid setup publication route".into())
+                        })?,
+                    )
+                }
+                _ => {
+                    return Err(Error::CorruptData(
+                        "setup authorization has partial publication commitment".into(),
+                    ));
+                }
+            },
         })
     }
 }
@@ -267,6 +327,7 @@ pub(super) struct NewAuthorization<'a> {
     pub(super) navigation: &'a str,
     pub(super) authorization_expires_at: UnixNanos,
     pub(super) state_digest: &'a str,
+    pub(super) publish: Option<&'a SetupPublication>,
 }
 
 pub(super) async fn insert_authorization(
@@ -276,6 +337,7 @@ pub(super) async fn insert_authorization(
     new: NewAuthorization<'_>,
 ) -> Result<(), Error> {
     use ProviderSetupCredentials as Columns;
+    let (publish_request_id, publish_namespace, publish_route) = publish_values(new.publish);
     tx.execute(
         Query::insert()
             .into_table(Columns::Table)
@@ -293,6 +355,9 @@ pub(super) async fn insert_authorization(
                 Columns::AuthorizationState,
                 Columns::AuthorizationExpiresAtUnixNanos,
                 Columns::CallbackStateDigest,
+                Columns::PublishRequestId,
+                Columns::PublishNamespace,
+                Columns::PublishRoute,
             ])
             .values_panic([
                 id.to_string().into(),
@@ -310,6 +375,9 @@ pub(super) async fn insert_authorization(
                 SetupAuthorizationState::Pending.as_storage_str().into(),
                 Some(new.authorization_expires_at).into(),
                 Some(new.state_digest).into(),
+                publish_request_id,
+                publish_namespace,
+                publish_route,
             ])
             .to_owned(),
     )

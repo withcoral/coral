@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { expect } from 'vitest'
-import type { Locator, Page, Request } from 'playwright'
+import type { Locator, Page } from 'playwright'
 
 import {
   CredentialRoute_Kind,
@@ -238,22 +238,6 @@ export async function expectArrivalToast(
   await arrived
   await page.waitForURL((url) => !url.searchParams.has(flag))
   await page.getByText(title, { exact: true }).first().waitFor()
-}
-
-const postedForm = (request: Request) => new URLSearchParams(request.postData() ?? '')
-
-/**
- * The form of the next Add provider submission. A sign-in started from the
- * account question adds the provider by itself once it lands, and publication
- * consumes the setup's grant, so a scenario reads the grant from the request.
- * Start waiting before the action that submits.
- */
-export async function nextPublication(page: Page) {
-  return postedForm(
-    await page.waitForRequest(
-      (request) => request.method() === 'POST' && postedForm(request).get('intent') === 'publish',
-    ),
-  )
 }
 
 /**

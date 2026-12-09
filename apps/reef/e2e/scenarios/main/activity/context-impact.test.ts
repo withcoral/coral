@@ -85,7 +85,8 @@ test('Activity and the Overview summary reconcile discovery costs and saved tool
         const query = new URLSearchParams()
         await page.goto(`/workspaces/${workspace}/activity`)
         const table = page.getByRole('table', { name: 'Activity records', exact: true })
-        const root = table
+        const root = page
+          .getByRole('table', { name: 'Tasks and runs', exact: true })
           .getByRole('row')
           .filter({ has: page.getByRole('link', { name: intent, exact: true }) })
         const total = await root.getByRole('cell').last().innerText()
@@ -94,11 +95,26 @@ test('Activity and the Overview summary reconcile discovery costs and saved tool
         query.append('expand', run)
         await page.goto(`/workspaces/${workspace}/activity?${query}`)
         expect(await root.getByRole('cell').last().innerText()).toBe(total)
-        expect(await table.locator('[aria-label$="B saved"]').count()).toBe(4)
-        // The log and the emission; the return value is the Run's own, on its panel.
-        expect(await table.locator('[aria-label$="B added"]').count()).toBe(2)
+        // The root list keeps the Task total; the waterfall reads both Runs and each Run's
+        // one tool call, without repeating the Task as a row.
+        expect(await root.locator('[aria-label$="B saved"]').count()).toBe(1)
+        expect(
+          await page
+            .getByRole('region', { name: 'Task', exact: true })
+            .locator('[aria-label$="B saved"]')
+            .count(),
+        ).toBe(1)
+        await expect
+          .poll(() => table.locator('[aria-label$="B saved"]').count(), { timeout: 15_000 })
+          .toBe(4)
+        // The log and the emission are marks on their Run; the return value is the Run's
+        // own, on its panel.
+        // Each mark states its time and context change in its description, not a title.
+        expect(
+          await table.locator('[data-timeline-mark][aria-description$="B added"]').count(),
+        ).toBe(2)
         expect(await page.content()).not.toContain('x'.repeat(100))
-        await table.locator(`[data-record-key="${run}"]`).locator('a[href]').click()
+        await table.locator(`[data-record-key="${run}"]`).locator('[data-record-link]').click()
         await shownPayload(page, '"ok"').waitFor()
         await page
           .getByRole('region', { name: 'Agent context', exact: true })

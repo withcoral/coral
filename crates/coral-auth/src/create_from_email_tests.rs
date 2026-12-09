@@ -3,13 +3,17 @@
 use coral_db::UnixNanos;
 use coral_test_support::{TestDatabase, change, provision_user};
 use coral_workspace::{
-    AccessRemovalTarget, EmailAdmission, Error as Workspace, IfMatch, OrganizationRole, RequestId,
-    VerifiedUserProfile, WorkspaceDisplayName, WorkspaceModule, WorkspaceRole,
+    EmailAdmission, Error as Workspace, IfMatch, OrganizationRole, RequestId, VerifiedUserProfile,
+    WorkspaceDisplayName, WorkspaceModule, WorkspaceRole,
 };
-use sea_query::{Alias, Query};
+use sea_query::{Alias, Expr, ExprTrait as _, Query};
 
 use crate::sign_in_credentials::{self, PasswordCheck};
-use crate::{Error, LoginProvisioning, UserDirectory, VerifiedLogin, user_identifiers};
+use crate::tests::remove_organization_member;
+use crate::{
+    Error, LoginAdmission, LoginProvisioning, StoredUpstreamIdentifiers, UserDirectory,
+    UserIdentifier, UserIdentifierKind, VerifiedLogin, user_identifiers,
+};
 
 /// The `issuer` and `subject` of each `users` row, by User ID.
 async fn users(fixture: &TestDatabase) -> Vec<(String, Option<String>, Option<String>)> {
@@ -44,7 +48,8 @@ async fn create_from_email_makes_a_new_user_with_no_identifier_and_no_sign_in_cr
             EmailAdmission::On,
         )
         .await
-        .unwrap();
+        .unwrap()
+        .membership;
     let ada = created.user_id().clone();
     assert_eq!(
         users(&fixture).await,
@@ -58,23 +63,13 @@ async fn create_from_email_makes_a_new_user_with_no_identifier_and_no_sign_in_cr
     let check = sign_in_credentials::check(&database, &ada, "any password at all").await;
     assert_eq!(check.unwrap(), PasswordCheck::NoCredential);
 
-    let workspaces = WorkspaceModule::new(database.clone());
-    let removal = change(owner.clone(), 20, '4');
-    let mut tx = database.begin().await.unwrap();
-    let target = AccessRemovalTarget::OrganizationMember {
-        user: &ada,
-        if_match: &IfMatch::version(created.version()),
-        transfer_to: None,
-    };
-    let prepared = workspaces
-        .prepare_access_removal_in_transaction(&mut tx, &removal, target)
-        .await
-        .unwrap();
-    workspaces
-        .apply_access_removal_in_transaction(&mut tx, &removal, prepared)
-        .await
-        .unwrap();
-    tx.commit().await.unwrap();
+    remove_organization_member(
+        database.clone(),
+        &change(owner.clone(), 20, '4'),
+        &ada,
+        &IfMatch::version(created.version()),
+    )
+    .await;
 
     let returning = directory
         .create_from_email(
@@ -84,7 +79,8 @@ async fn create_from_email_makes_a_new_user_with_no_identifier_and_no_sign_in_cr
             EmailAdmission::On,
         )
         .await
-        .unwrap();
+        .unwrap()
+        .membership;
     assert_ne!(returning.user_id(), &ada);
     assert_eq!(returning.version(), created.version());
 }
@@ -127,7 +123,8 @@ async fn email_grants_match_user_created_from_email_before_and_after_same_second
             EmailAdmission::On,
         )
         .await
-        .unwrap();
+        .unwrap()
+        .membership;
     let ada = created.user_id().clone();
     assert_eq!(
         grant(15, '3', " ADA@example.test ")
@@ -137,22 +134,13 @@ async fn email_grants_match_user_created_from_email_before_and_after_same_second
         &ada
     );
 
-    let removal = change(owner.clone(), 20, '4');
-    let mut tx = database.begin().await.unwrap();
-    let target = AccessRemovalTarget::OrganizationMember {
-        user: &ada,
-        if_match: &IfMatch::version(created.version()),
-        transfer_to: None,
-    };
-    let prepared = workspaces
-        .prepare_access_removal_in_transaction(&mut tx, &removal, target)
-        .await
-        .unwrap();
-    workspaces
-        .apply_access_removal_in_transaction(&mut tx, &removal, prepared)
-        .await
-        .unwrap();
-    tx.commit().await.unwrap();
+    remove_organization_member(
+        database.clone(),
+        &change(owner.clone(), 20, '4'),
+        &ada,
+        &IfMatch::version(created.version()),
+    )
+    .await;
     assert!(matches!(
         grant(25, '5', "ada@example.test").await,
         Err(Workspace::MembershipNotFound)
@@ -166,7 +154,8 @@ async fn email_grants_match_user_created_from_email_before_and_after_same_second
             EmailAdmission::On,
         )
         .await
-        .unwrap();
+        .unwrap()
+        .membership;
     let login = VerifiedLogin::oidc(
         "https://idp.example.test",
         "sub-ada",
@@ -220,11 +209,297 @@ async fn two_creates_from_one_email_at_the_same_moment_make_one_user() {
         other => panic!("one call commits and the other is refused: {other:?}"),
     };
     assert!(
-        matches!(&refused, Error::Organization(Workspace::EmailHeld(held)) if held == made.user_id()),
+        matches!(&refused, Error::Organization(Workspace::EmailHeld(held)) if held == made.membership.user_id()),
         "{refused:?}"
     );
     assert_eq!(
         users(&fixture).await,
-        [(made.user_id().as_str().to_owned(), None, None)]
+        [(made.membership.user_id().as_str().to_owned(), None, None)]
     );
+}
+
+// Catches: `LoginAdmission::Invited` admitting an uninvited first sign-in on
+// OIDC or SAML, writing partial `users` or `user_identifiers` rows on refusal,
+// or blocking the configured bootstrap Owner.
+#[tokio::test]
+async fn invited_admission_refuses_uninvited_logins_and_admits_bootstrap_owner() {
+    let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
+    let directory = UserDirectory::new(fixture.database())
+        .with_bootstrap_owner(UserIdentifier::new(
+            UserIdentifierKind::Subject,
+            "sub-owner",
+        ))
+        .with_login_admission(LoginAdmission::Invited);
+
+    let stranger_oidc = VerifiedLogin::oidc(
+        "https://idp.example.test",
+        "sub-stranger",
+        Some("Stranger"),
+        UnixNanos::new(10),
+    )
+    .with_profile(VerifiedUserProfile::new(
+        Some("Stranger"),
+        Some("stranger@example.test"),
+        Some(true),
+        None,
+    ));
+    let stranger_saml = VerifiedLogin::name_id(
+        "name-id-stranger",
+        Some("Stranger SAML"),
+        UnixNanos::new(11),
+    )
+    .with_profile(VerifiedUserProfile::new(
+        Some("Stranger SAML"),
+        Some("stranger-saml@example.test"),
+        None,
+        None,
+    ));
+    let before = users(&fixture).await;
+    for candidate in [stranger_oidc, stranger_saml] {
+        assert_eq!(
+            directory.provision_login(candidate).await.unwrap(),
+            LoginProvisioning::NotInvited
+        );
+    }
+    assert_eq!(users(&fixture).await, before);
+
+    let provisioned = directory
+        .provision_login(VerifiedLogin::oidc(
+            "https://idp.example.test",
+            "sub-owner",
+            Some("Owner"),
+            UnixNanos::new(20),
+        ))
+        .await
+        .unwrap();
+    assert!(matches!(provisioned, LoginProvisioning::Provisioned(_)));
+}
+
+async fn invite_and_grant_workspace(
+    directory: &UserDirectory,
+    workspaces: &WorkspaceModule,
+    owner: &coral_workspace::AuthenticatedUser,
+    workspace_id: &coral_workspace::WorkspaceId,
+    at: i64,
+    ch: char,
+    email: &str,
+) -> coral_workspace::UserId {
+    let invited = directory
+        .create_from_email(
+            &change(owner.clone(), at, ch),
+            &RequestId::generate(),
+            email,
+            EmailAdmission::On,
+        )
+        .await
+        .unwrap()
+        .membership;
+    workspaces
+        .grant_membership_by_email(
+            &change(owner.clone(), at + 5, ch),
+            &RequestId::generate(),
+            workspace_id,
+            email,
+            WorkspaceRole::Member,
+        )
+        .await
+        .unwrap();
+    invited.user_id().clone()
+}
+
+// Catches: `LoginAdmission::Invited` binding an unverified OIDC email to an
+// invited member, or losing Workspace Memberships granted before first sign-in
+// when an invited OIDC or SAML member joins.
+#[tokio::test]
+async fn invited_admission_joins_verified_email_and_preserves_invited_workspace_grants() {
+    let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
+    let database = fixture.database();
+    let owner = provision_user(database.clone(), "user:owner", OrganizationRole::Owner).await;
+    let directory =
+        UserDirectory::new(database.clone()).with_login_admission(LoginAdmission::Invited);
+    let workspaces = WorkspaceModule::new(database.clone());
+    let workspace = workspaces
+        .create(
+            &change(owner.clone(), 25, '1'),
+            WorkspaceDisplayName::parse("Engineering").unwrap(),
+        )
+        .await
+        .unwrap();
+
+    let invited_oidc = invite_and_grant_workspace(
+        &directory,
+        &workspaces,
+        &owner,
+        workspace.id(),
+        30,
+        '2',
+        "ada@example.test",
+    )
+    .await;
+    let invited_saml = invite_and_grant_workspace(
+        &directory,
+        &workspaces,
+        &owner,
+        workspace.id(),
+        31,
+        '3',
+        "grace@example.test",
+    )
+    .await;
+
+    let unverified = VerifiedLogin::oidc(
+        "https://idp.example.test",
+        "sub-unverified",
+        Some("Ada"),
+        UnixNanos::new(40),
+    )
+    .with_profile(VerifiedUserProfile::new(
+        Some("Ada"),
+        Some("ada@example.test"),
+        Some(false),
+        None,
+    ));
+    let before_unverified = users(&fixture).await;
+    assert_eq!(
+        directory.provision_login(unverified).await.unwrap(),
+        LoginProvisioning::NotInvited
+    );
+    assert_eq!(users(&fixture).await, before_unverified);
+
+    let joined_oidc = VerifiedLogin::oidc(
+        "https://idp.example.test",
+        "sub-ada",
+        Some("Ada"),
+        UnixNanos::new(50),
+    )
+    .with_profile(VerifiedUserProfile::new(
+        Some("Ada"),
+        Some("ADA@example.test"),
+        Some(true),
+        None,
+    ));
+    assert_eq!(
+        directory.provision_login(joined_oidc).await.unwrap(),
+        LoginProvisioning::Provisioned(invited_oidc.clone())
+    );
+    let joined_saml =
+        VerifiedLogin::name_id("saml-grace", Some("Grace"), UnixNanos::new(51)).with_profile(
+            VerifiedUserProfile::new(Some("Grace"), Some("grace@example.test"), None, None),
+        );
+    assert_eq!(
+        directory.provision_login(joined_saml).await.unwrap(),
+        LoginProvisioning::Provisioned(invited_saml.clone())
+    );
+
+    let members: Vec<_> = workspaces
+        .list_memberships(&owner, workspace.id())
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|m| m.user_id().clone())
+        .collect();
+    assert!(members.contains(&invited_oidc) && members.contains(&invited_saml));
+    assert_eq!(
+        directory
+            .provision_login(VerifiedLogin::oidc(
+                "https://idp.example.test",
+                "sub-ada",
+                Some("Ada"),
+                UnixNanos::new(60)
+            ))
+            .await
+            .unwrap(),
+        LoginProvisioning::Provisioned(invited_oidc)
+    );
+}
+
+// Catches: `upstream_identifiers_in_transaction` omitting `idp_iss`/`idp_sub`
+// or `name_id`, returning values for an unjoined invited member, or silently
+// treating a half-populated `(issuer, subject)` row as absent instead of corrupt.
+#[tokio::test]
+async fn upstream_identifiers_reads_oidc_and_saml_identities_and_rejects_corrupt_subject_rows() {
+    let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
+    let database = fixture.database();
+    let owner = provision_user(database.clone(), "user:owner", OrganizationRole::Owner).await;
+    let directory = UserDirectory::new(database.clone());
+
+    let invited = directory
+        .create_from_email(
+            &change(owner, 10, '1'),
+            &RequestId::generate(),
+            "invited@example.test",
+            EmailAdmission::On,
+        )
+        .await
+        .unwrap()
+        .membership;
+    let LoginProvisioning::Provisioned(oidc_id) = directory
+        .provision_login(VerifiedLogin::oidc(
+            "https://idp.example.test",
+            "sub-oidc",
+            Some("Oidc"),
+            UnixNanos::new(11),
+        ))
+        .await
+        .unwrap()
+    else {
+        panic!("expected provisioned OIDC user");
+    };
+    let LoginProvisioning::Provisioned(saml_id) = directory
+        .provision_login(VerifiedLogin::name_id(
+            "saml-name@example.test",
+            Some("Saml"),
+            UnixNanos::new(12),
+        ))
+        .await
+        .unwrap()
+    else {
+        panic!("expected provisioned SAML user");
+    };
+
+    let mut snap = database.begin_read_snapshot().await.unwrap();
+    assert_eq!(
+        UserDirectory::upstream_identifiers_in_transaction(&mut snap, invited.user_id())
+            .await
+            .unwrap(),
+        StoredUpstreamIdentifiers::default()
+    );
+    assert_eq!(
+        UserDirectory::upstream_identifiers_in_transaction(&mut snap, &oidc_id)
+            .await
+            .unwrap(),
+        StoredUpstreamIdentifiers {
+            idp_iss: Some("https://idp.example.test".into()),
+            idp_sub: Some("sub-oidc".into()),
+            name_id: None,
+        }
+    );
+    assert_eq!(
+        UserDirectory::upstream_identifiers_in_transaction(&mut snap, &saml_id)
+            .await
+            .unwrap(),
+        StoredUpstreamIdentifiers {
+            idp_iss: None,
+            idp_sub: None,
+            name_id: Some("saml-name@example.test".into()),
+        }
+    );
+    drop(snap);
+
+    database
+        .execute(
+            Query::update()
+                .table(Alias::new("users"))
+                .value(Alias::new("issuer"), "https://idp.example.test")
+                .and_where(Expr::col(Alias::new("user_id")).eq(invited.user_id().as_str()))
+                .to_owned(),
+        )
+        .await
+        .unwrap();
+    let mut corrupt_snap = database.begin_read_snapshot().await.unwrap();
+    let err =
+        UserDirectory::upstream_identifiers_in_transaction(&mut corrupt_snap, invited.user_id())
+            .await
+            .unwrap_err();
+    assert!(matches!(err, Error::CorruptData(_)), "{err:?}");
 }

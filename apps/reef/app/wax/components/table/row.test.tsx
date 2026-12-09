@@ -1,6 +1,7 @@
 /** @vitest-environment happy-dom */
-import { render, screen } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { createRef } from 'react'
 import { createRoutesStub } from 'react-router'
 import { describe, expect, it, vi } from 'vitest'
 
@@ -55,6 +56,119 @@ describe('Table Row with a link', () => {
     expect(onButton).toHaveBeenCalledOnce()
     expect(screen.queryByRole('heading', { name: 'Detail' })).not.toBeInTheDocument()
   })
+})
+
+/** Every id `row` refers to for its description is in the document. */
+function references(row: HTMLElement) {
+  const ids = row.getAttribute('aria-describedby')?.split(/\s+/) ?? []
+  for (const id of ids) expect(document.getElementById(id)).not.toBeNull()
+  return ids
+}
+// A row's element mounts again when its summary comes or goes, so query it each time.
+const lookupRow = () => screen.getByRole('row', { name: 'Lookup' })
+const lookupCell = () => screen.getByRole('cell', { name: 'Lookup' })
+
+describe('Table Row tooltip refs', () => {
+  // Catches: a closed summary leaving an id that points at nothing, a hover card that
+  // describes nothing, and a status lost once the summary describes the row.
+  it('describes the row by its status while closed and by status and summary while open', async () => {
+    render(
+      <Row status={{ tone: 'warning', label: 'result unknown' }} tooltip="Loaded summary facts">
+        <Cell>Lookup</Cell>
+      </Row>,
+    )
+    // Role queries resolve Testing Library's top-level dom-accessibility-api (0.5), which
+    // ignores aria-description, so this query filters by name only. jest-dom's matchers
+    // resolve their own nested dom-accessibility-api (0.6), which reads aria-description.
+    const row = screen.getByRole('row', { name: 'Lookup' })
+    expect(row).toHaveAccessibleDescription('result unknown')
+    expect(row).toHaveAttribute('aria-description', 'result unknown')
+    expect(row).not.toHaveAttribute('aria-describedby')
+    expect(row).not.toHaveAttribute('title')
+
+    await userEvent.hover(screen.getByRole('cell', { name: 'Lookup' }))
+    await waitFor(() =>
+      expect(screen.getByRole('tooltip')).toHaveTextContent('Loaded summary facts'),
+    )
+    await waitFor(() =>
+      expect(row).toHaveAccessibleDescription('result unknown Loaded summary facts'),
+    )
+    expect(screen.getByRole('row', { name: 'Lookup' })).toBe(row)
+
+    await userEvent.unhover(screen.getByRole('cell', { name: 'Lookup' }))
+    await waitFor(() => expect(row).not.toHaveAttribute('aria-describedby'))
+    expect(row).toHaveAccessibleDescription('result unknown')
+  })
+
+  // Catches: a summary removed while open, which Base UI does not report as closed, so the
+  // row given its summary back refers to a summary that is not there.
+  it('refers to no summary after it is removed while open and given back closed', async () => {
+    const status = { tone: 'warning', label: 'result unknown' } as const
+    const view = (tooltip?: string) => (
+      <Row status={status} tooltip={tooltip}>
+        <Cell>Lookup</Cell>
+      </Row>
+    )
+    const { rerender } = render(view('Loaded summary facts'))
+
+    await userEvent.hover(lookupCell())
+    await waitFor(() =>
+      expect(lookupRow()).toHaveAccessibleDescription('result unknown Loaded summary facts'),
+    )
+    expect(references(lookupRow())).toHaveLength(2)
+
+    // The summary goes while it is open, then comes back with no hover to open it.
+    rerender(view())
+    expect(lookupRow()).not.toHaveAttribute('aria-describedby')
+    expect(lookupRow()).toHaveAccessibleDescription('result unknown')
+    rerender(view('Restored summary facts'))
+    expect(screen.queryByRole('tooltip')).not.toBeInTheDocument()
+    expect(lookupRow()).not.toHaveAttribute('aria-describedby')
+    expect(lookupRow()).toHaveAttribute('aria-description', 'result unknown')
+    expect(lookupRow()).toHaveAccessibleDescription('result unknown')
+
+    // A new hover opens the restored summary, and the row refers to it again.
+    await userEvent.unhover(lookupCell())
+    await userEvent.hover(lookupCell())
+    await waitFor(() =>
+      expect(lookupRow()).toHaveAccessibleDescription('result unknown Restored summary facts'),
+    )
+    expect(references(lookupRow())).toHaveLength(2)
+    await userEvent.unhover(lookupCell())
+    await waitFor(() => expect(lookupRow()).not.toHaveAttribute('aria-describedby'))
+  })
+
+  it.each(['callback', 'object'] as const)(
+    'preserves a %s measurement ref when adding an anchor and tooltip',
+    (kind) => {
+      const callback = vi.fn()
+      const object = createRef<HTMLDivElement>()
+      const ref = kind === 'callback' ? callback : object
+      const { rerender, unmount } = render(
+        <Row ref={ref} tooltip="Summary" tooltipAnchor="[data-anchor]" data-index={7}>
+          <Cell>
+            <span data-anchor>Measured record</span>
+          </Cell>
+        </Row>,
+      )
+      const row = screen.getByRole('row', { name: 'Measured record' })
+      const measured = () =>
+        kind === 'callback' ? callback.mock.calls.at(-1)?.[0] : object.current
+      expect(measured()).toBe(row)
+      expect(row).toHaveAttribute('data-index', '7')
+      rerender(
+        <Row ref={ref} tooltip="Updated summary" tooltipAnchor="[data-other-anchor]" data-index={8}>
+          <Cell>
+            <span data-other-anchor>Measured record</span>
+          </Cell>
+        </Row>,
+      )
+      expect(measured()).toBe(row)
+      expect(row).toHaveAttribute('data-index', '8')
+      unmount()
+      expect(measured()).toBeNull()
+    },
+  )
 })
 
 function CursorTable() {
@@ -133,7 +247,40 @@ describe('Table row cursor', () => {
     await userEvent.keyboard('{ArrowDown}')
     expect(screen.getByRole('link', { name: 'visible' })).toHaveFocus()
   })
+
+  // A page whose other controls own the arrows lets them reach the rows from its background only.
+  it('with background reach, takes ↓ from the page background but not from another control', async () => {
+    const Stub = createRoutesStub([{ path: '/', Component: BackgroundReach }])
+    render(<Stub initialEntries={['/']} />)
+    const other = screen.getByRole('button', { name: 'Other' })
+    other.focus()
+    await userEvent.keyboard('{ArrowDown}')
+    expect(other).toHaveFocus()
+    other.blur()
+    await userEvent.keyboard('{ArrowDown}')
+    expect(screen.getByRole('link', { name: 'first' })).toHaveFocus()
+    await userEvent.keyboard('{ArrowDown}')
+    expect(screen.getByRole('link', { name: 'second' })).toHaveFocus()
+  })
 })
+
+function BackgroundReach() {
+  const table = useRowCursor({ reach: 'background' })
+  return (
+    <>
+      <button type="button">Other</button>
+      <Container ref={table} columns={[{ label: 'Name' }]}>
+        {['first', 'second'].map((name) => (
+          <Row key={name} to={`/${name}`}>
+            <Cell>
+              <RowLink to={`/${name}`}>{name}</RowLink>
+            </Cell>
+          </Row>
+        ))}
+      </Container>
+    </>
+  )
+}
 
 function LinkTable({ name }: { name: string }) {
   const table = useRowCursor()

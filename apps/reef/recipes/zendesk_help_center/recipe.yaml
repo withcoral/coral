@@ -12,11 +12,12 @@ source:
   openapi:
     url: https://developer.zendesk.com/help_center/oas.yaml
 authentication:
-  default: api_token
+  default: oauth
   options:
     api_token:
       method: basic_auth
       label: API token
+      description: API tokens stop working on April 30, 2027. You cannot create new tokens.
       documentation_url: https://developer.zendesk.com/api-reference/introduction/security-and-auth/
       fields:
         username:
@@ -35,7 +36,7 @@ authentication:
     oauth:
       method: oauth_authorization_code
       label: Sign in
-      description: Create an OAuth app. Register the callback URL shown during setup.
+      description: Create a public OAuth client. Register the callback URL shown during setup.
       documentation_url: https://developer.zendesk.com/documentation/authentication/oauth-migration/
       authorization_url: https://{{input.subdomain}}.zendesk.com/oauth/authorizations/new
       token_url: https://{{input.subdomain}}.zendesk.com/oauth/tokens

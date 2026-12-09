@@ -2,13 +2,17 @@ import { useAtom } from 'jotai'
 import { atomWithStorage } from 'jotai/utils'
 import { useSyncExternalStore } from 'react'
 
-import { darkTheme } from '@/wax/theme/theme-dark.css'
-import { lightTheme } from '@/wax/theme/theme-light.css'
+import { darkTheme, darkThemeValues } from '@/wax/theme/theme-dark.css'
+import { lightTheme, lightThemeValues } from '@/wax/theme/theme-light.css'
 
 type Theme = 'dark' | 'light'
 type ThemePreference = 'dark' | 'light' | 'system'
 
 export const THEME_STORAGE_KEY = 'coral:theme'
+export const THEME_COLORS = {
+  dark: darkThemeValues.surface.mainContent,
+  light: lightThemeValues.surface.mainContent,
+} as const
 // getOnInit reads the persisted preference on the first client render so the
 // hydrated <body> class matches the pre-hydration bootstrap script instead of
 // briefly reverting to the default while the atom catches up.

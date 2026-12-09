@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, type ReactNode } from 'react'
+import { useId, type ReactNode } from 'react'
 import { Form } from 'react-router'
 import {
   attemptParams,
@@ -28,11 +28,6 @@ type PublicationProps = {
   startOverPath?: string
   /** What the submission commits, when the step states it above the actions. */
   children?: ReactNode
-  /**
-   * Sends the submission once, without a click, as soon as this holds. For an
-   * answer the person already gave; a failure stays on the page as usual.
-   */
-  submitNow?: boolean
 }
 
 /** The form action and hidden fields freeze the URL-owned choices into one submission. */
@@ -53,16 +48,8 @@ export function usePublication({
   backPath,
   startOverPath = basePath,
   children,
-  submitNow = false,
 }: PublicationProps) {
   const formId = useId()
-  const formRef = useRef<HTMLFormElement>(null)
-  const submitted = useRef(false)
-  useEffect(() => {
-    if (!submitNow || submitted.current || pending || disabled || result) return
-    submitted.current = true
-    formRef.current?.requestSubmit()
-  }, [submitNow, pending, disabled, result])
   const updating = attempt.kind === 'update'
   const retrying = attempt.state === 'frozen'
   const submission = freezeAttempt(attempt, setup, form.requestId)
@@ -98,7 +85,6 @@ export function usePublication({
     ),
     body: (
       <Form
-        ref={formRef}
         id={formId}
         method="post"
         action={attemptPath(basePath, submission)}

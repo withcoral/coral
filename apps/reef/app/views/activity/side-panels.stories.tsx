@@ -57,6 +57,9 @@ import type {
   RunState,
 } from './types'
 
+/** The panel of the drawer that holds a record's details. */
+const recordPanel = { name: /^(Activity details|Review action)$/ }
+
 /**
  * Every Activity side panel, opened on load. A story names the record kind and
  * the state Coral reports for it. `evidence` is exact retained text the open
@@ -98,7 +101,13 @@ const meta = {
     },
   ],
   play: async ({ canvasElement, parameters, args }) => {
-    const opened = await within(canvasElement.ownerDocument.body).findByRole('dialog')
+    const body = within(canvasElement.ownerDocument.body)
+    // A Task states its details in its drawer, above its waterfall, and opens no panel below.
+    const ofTask = args.page.detail?.kind === 'task'
+    const opened = ofTask
+      ? await body.findByRole('dialog', { name: 'Task activity' })
+      : await body.findByRole('region', recordPanel)
+    if (ofTask) await expect(body.queryByRole('region', recordPanel)).toBeNull()
     await waitFor(() => expect(opened).toBeVisible())
     for (const text of [parameters.evidence ?? []].flat())
       await expect(opened).toHaveTextContent(text)
@@ -193,7 +202,10 @@ function headerSays(story: Story, label: string | null): Story {
     ...story,
     play: async (context) => {
       await (story.play ?? meta.play)(context)
-      const dialog = await within(context.canvasElement.ownerDocument.body).findByRole('dialog')
+      const dialog = await within(context.canvasElement.ownerDocument.body).findByRole(
+        'region',
+        recordPanel,
+      )
       const header = dialog.querySelector('header')!
       await expect(header).not.toHaveTextContent(/coral failure|run terminated|indeterminate|_/)
       if (label) await expect(within(header).getByText(label)).toBeVisible()
@@ -272,8 +284,9 @@ function taskPage(row: ReturnType<typeof task>, feedback?: string) {
   return panelPage(row, { kind: 'task', task: row, ...(feedback !== undefined && { feedback }) })
 }
 /**
- * The Task's Context row leads its list and matches its table cell exactly: the same
- * text, meaning and colour. Savings read green and costs red, each with a sign.
+ * The Task's Context leads its facts and matches its cell in the list
+ * exactly: the same text, meaning and colour. Savings read green and costs red, each with
+ * a sign.
  */
 function contextStory(
   story: Story,
@@ -284,14 +297,17 @@ function contextStory(
     play: async (context) => {
       await meta.play(context)
       const body = within(context.canvasElement.ownerDocument.body)
-      const opened = await body.findByRole('dialog')
+      const opened = await body.findByRole('region', { name: 'Task' })
       const terms = within(opened)
         .getAllByRole('term')
         .map((term) => term.textContent)
       await expect(terms.slice(0, 2)).toEqual(['Context', 'Started'])
       const shown = within(opened).getByLabelText(expected.meaning)
       await expect(shown).toHaveTextContent(expected.label)
-      const cell = within(body.getByRole('table')).getByLabelText(expected.meaning)
+      // The Task's own row is in the list, beside its facts.
+      const cell = within(body.getByRole('table', { name: 'Tasks and runs' })).getByLabelText(
+        expected.meaning,
+      )
       const color = (element: Element) => getComputedStyle(element).color
       await expect(color(shown)).toBe(color(cell))
       const [red, green] = color(shown)
@@ -347,7 +363,10 @@ export const SearchResultsNarrow: Story = {
   ),
   play: async (context) => {
     await meta.play(context)
-    const dialog = await within(context.canvasElement.ownerDocument.body).findByRole('dialog')
+    const dialog = await within(context.canvasElement.ownerDocument.body).findByRole(
+      'region',
+      recordPanel,
+    )
     await expect(dialog.scrollWidth).toBeLessThanOrEqual(dialog.clientWidth)
     const rows = within(
       within(dialog).getByRole('list', { name: 'Results in rank order' }),
@@ -412,7 +431,10 @@ export const SearchSparseResults: Story = {
   ),
   play: async (context) => {
     await meta.play(context)
-    const dialog = await within(context.canvasElement.ownerDocument.body).findByRole('dialog')
+    const dialog = await within(context.canvasElement.ownerDocument.body).findByRole(
+      'region',
+      recordPanel,
+    )
     const [documented, bare] = within(
       within(dialog).getByRole('list', { name: 'Results in rank order' }),
     ).getAllByRole('listitem')
@@ -476,7 +498,7 @@ function describeStory(
     play: async (context) => {
       await meta.play(context)
       const body = within(context.canvasElement.ownerDocument.body)
-      const dialog = await body.findByRole('dialog')
+      const dialog = await body.findByRole('region', recordPanel)
       const opened = within(dialog)
       // What it asked and its times read as one evenly spaced list, without a Describe heading.
       await expect(opened.queryByRole('heading', { name: 'Describe' })).toBeNull()
@@ -526,7 +548,7 @@ export const DescribeTool = describeStory(
     { evidence: ['Create an issue', 'GitHub', 'Result'] },
   ),
   ['Declaration', 'API method documentation'],
-  { terms: ['Call path', 'Provider', 'Intent', 'Started', 'Completed'], carded: true },
+  { terms: ['Call path', 'Provider', 'Intent', 'Duration', 'Started', 'Completed'], carded: true },
 )
 export const DescribePrivateTool = describeStory(
   panel(
@@ -538,7 +560,7 @@ export const DescribePrivateTool = describeStory(
     { evidence: ['1 error', 'Issue', 'Label'] },
   ),
   ['Source', "Cannot find name 'coral'."],
-  { terms: ['Call path', 'Types', 'Intent', 'Started', 'Completed'], carded: true },
+  { terms: ['Call path', 'Types', 'Intent', 'Duration', 'Started', 'Completed'], carded: true },
 )
 /** Long call paths and long documentation stay inside a phone screen, open or closed. */
 export const DescribeNarrow = describeStory(
@@ -549,7 +571,7 @@ export const DescribeNarrow = describeStory(
   ),
   ['Declaration'],
   {
-    terms: ['Call path', 'Provider', 'Intent', 'Started', 'Completed'],
+    terms: ['Call path', 'Provider', 'Intent', 'Duration', 'Started', 'Completed'],
     fits: true,
     carded: true,
   },
@@ -561,7 +583,10 @@ function noticeStory(story: Story, notice: string, times: string[]): Story {
     ...story,
     play: async (context) => {
       await meta.play(context)
-      const dialog = await within(context.canvasElement.ownerDocument.body).findByRole('dialog')
+      const dialog = await within(context.canvasElement.ownerDocument.body).findByRole(
+        'region',
+        recordPanel,
+      )
       const opened = within(dialog)
       const shown = opened.getByText(notice)
       await expect(shown).toBeVisible()
@@ -606,7 +631,7 @@ export const DescribeRejected = noticeStory(
     { evidence: ['Rejected: invalid_argument', 'Unknown call path.'] },
   ),
   'Unknown call path.',
-  ['Started', 'Completed'],
+  ['Duration', 'Started', 'Completed'],
 )
 export const DescribeUnknown = noticeStory(
   panel(
@@ -621,7 +646,7 @@ export const DescribeUnknown = noticeStory(
     { evidence: 'Completion is unknown or incomplete.' },
   ),
   'Completion is unknown or incomplete. External effects may be uncertain.',
-  ['Started'],
+  ['Duration', 'Started'],
 )
 export const DescribeContextUnavailable = noticeStory(
   panel(
@@ -630,7 +655,7 @@ export const DescribeContextUnavailable = noticeStory(
     { evidence: 'The request context is unavailable.' },
   ),
   'The request context is unavailable.',
-  ['Started', 'Completed'],
+  ['Duration', 'Started', 'Completed'],
 )
 
 // Tool calls: other evidence -------------------------------------------------------
@@ -665,7 +690,10 @@ function execStory(
     ...story,
     play: async (context) => {
       await meta.play(context)
-      const dialog = await within(context.canvasElement.ownerDocument.body).findByRole('dialog')
+      const dialog = await within(context.canvasElement.ownerDocument.body).findByRole(
+        'region',
+        recordPanel,
+      )
       const opened = within(dialog)
       const lists = dialog.querySelectorAll('dl')
       await expect(lists).toHaveLength(1)
@@ -754,7 +782,10 @@ function privateToolStory(
     ...story,
     play: async (context) => {
       await meta.play(context)
-      const dialog = await within(context.canvasElement.ownerDocument.body).findByRole('dialog')
+      const dialog = await within(context.canvasElement.ownerDocument.body).findByRole(
+        'region',
+        recordPanel,
+      )
       const opened = within(dialog)
       for (const text of expected.silent ?? []) await expect(dialog).not.toHaveTextContent(text)
       // The title is the intent, so no Intent row repeats it.
@@ -821,7 +852,7 @@ const toolEvidence = {
       }),
       { evidence: 'Send invoice reminders' },
     ),
-    { times: ['Started', 'Completed'], outcome: 'succeeded' },
+    { times: ['Duration', 'Started', 'Completed'], outcome: 'succeeded' },
   ),
   private_tool: privateToolStory(
     panel(
@@ -829,7 +860,7 @@ const toolEvidence = {
       toolPage(saveCall('succeeded'), { kind: 'private_tool', reference: savedReference }),
       { evidence: 'Save the reminder batch' },
     ),
-    { times: ['Started', 'Completed'], outcome: 'succeeded' },
+    { times: ['Duration', 'Started', 'Completed'], outcome: 'succeeded' },
   ),
   rejection: execStory(
     panel(
@@ -841,7 +872,7 @@ const toolEvidence = {
       }),
       { evidence: "Cannot find name 'invoices'." },
     ),
-    { times: ['Started', 'Completed'], outcome: 'rejected', error: admissionError },
+    { times: ['Duration', 'Started', 'Completed'], outcome: 'rejected', error: admissionError },
   ),
   unknown: execStory(
     panel(
@@ -849,7 +880,7 @@ const toolEvidence = {
       toolPage(execCall('unknown', { completedAt: null }), { kind: 'unknown' }),
       { evidence: 'Send invoice reminders' },
     ),
-    { times: ['Started'], outcome: 'result unknown', unknown: true },
+    { times: ['Duration', 'Started'], outcome: 'result unknown', unknown: true },
   ),
 } satisfies Record<InteractionEvidence['kind'], Story>
 export const ExecAccepted = toolEvidence.run
@@ -867,7 +898,7 @@ export const ExecRejectedNarrow = execStory(
     { evidence: "'labels' does not exist in type 'ListForRepoInput'", narrow: true },
   ),
   {
-    times: ['Started', 'Completed'],
+    times: ['Duration', 'Started', 'Completed'],
     outcome: 'rejected',
     error: longAdmissionError,
     fits: true,
@@ -885,7 +916,7 @@ export const ExecRejectedWithoutMessage = execStory(
     { evidence: 'Rejected with no message: program_admission_failed' },
   ),
   {
-    times: ['Started', 'Completed'],
+    times: ['Duration', 'Started', 'Completed'],
     outcome: 'rejected',
     notice: 'Rejected with no message: program_admission_failed',
   },
@@ -898,7 +929,7 @@ export const ExecEvidenceUnavailable = execStory(
     { evidence: 'The submission evidence is unavailable.' },
   ),
   {
-    times: ['Started', 'Completed'],
+    times: ['Duration', 'Started', 'Completed'],
     outcome: 'succeeded',
     notice: 'The submission evidence is unavailable.',
   },
@@ -911,7 +942,7 @@ export const SavePrivateToolNarrow = privateToolStory(
     toolPage(saveCall('succeeded'), { kind: 'private_tool', reference: savedReference }),
     { evidence: 'Save the reminder batch', narrow: true },
   ),
-  { times: ['Started', 'Completed'], outcome: 'succeeded', fits: true },
+  { times: ['Duration', 'Started', 'Completed'], outcome: 'succeeded', fits: true },
 )
 /** A save that retained no intent is titled by its tool. Its private tool ID opens no page, so it
  * shows nowhere, not even as the title. */
@@ -921,7 +952,7 @@ const unnamedSave = privateToolStory(
     toolPage(saveCall('succeeded'), { kind: 'private_tool', reference: savedReference }),
     { evidence: 'Save private tool' },
   ),
-  { times: ['Started', 'Completed'], outcome: 'succeeded' },
+  { times: ['Duration', 'Started', 'Completed'], outcome: 'succeeded' },
 )
 export const SavePrivateToolWithoutIntent: Story = {
   ...unnamedSave,
@@ -942,7 +973,7 @@ export const SavePrivateToolRejected = privateToolStory(
     }),
     { evidence: 'Declaration or statement expected.' },
   ),
-  { times: ['Started', 'Completed'], outcome: 'rejected', error: saveError },
+  { times: ['Duration', 'Started', 'Completed'], outcome: 'rejected', error: saveError },
 )
 /** A long compiler report on a phone wraps inside its card and keeps its lines. */
 export const SavePrivateToolRejectedNarrow = privateToolStory(
@@ -955,7 +986,12 @@ export const SavePrivateToolRejectedNarrow = privateToolStory(
     }),
     { evidence: "'labels' does not exist in type 'ListForRepoInput'", narrow: true },
   ),
-  { times: ['Started', 'Completed'], outcome: 'rejected', error: longAdmissionError, fits: true },
+  {
+    times: ['Duration', 'Started', 'Completed'],
+    outcome: 'rejected',
+    error: longAdmissionError,
+    fits: true,
+  },
 )
 export const SavePrivateToolRejectedWithoutMessage = privateToolStory(
   panel(
@@ -968,7 +1004,7 @@ export const SavePrivateToolRejectedWithoutMessage = privateToolStory(
     { evidence: 'Save the reminder batch' },
   ),
   {
-    times: ['Started', 'Completed'],
+    times: ['Duration', 'Started', 'Completed'],
     outcome: 'rejected',
     silent: ['Rejected with no message', 'private_tool_admission_failed'],
   },
@@ -981,7 +1017,7 @@ export const SavePrivateToolCompletionUnknown = privateToolStory(
       evidence: 'Save the reminder batch',
     },
   ),
-  { times: ['Started'], outcome: 'result unknown' },
+  { times: ['Duration', 'Started'], outcome: 'result unknown' },
 )
 export const SavePrivateToolEvidenceUnavailable = privateToolStory(
   panel(
@@ -989,7 +1025,11 @@ export const SavePrivateToolEvidenceUnavailable = privateToolStory(
     toolPage(saveCall('succeeded'), { kind: 'unknown' }),
     { evidence: 'Save the reminder batch' },
   ),
-  { times: ['Started', 'Completed'], outcome: 'succeeded', silent: ['evidence is unavailable'] },
+  {
+    times: ['Duration', 'Started', 'Completed'],
+    outcome: 'succeeded',
+    silent: ['evidence is unavailable'],
+  },
 )
 export const DeletePrivateToolDeleted = privateToolStory(
   panel(
@@ -997,7 +1037,7 @@ export const DeletePrivateToolDeleted = privateToolStory(
     toolPage(deleteCall('succeeded'), { kind: 'private_tool', reference: savedReference }),
     { evidence: savedId },
   ),
-  { times: ['Started', 'Completed'], outcome: 'succeeded', changed: 'Deleted' },
+  { times: ['Duration', 'Started', 'Completed'], outcome: 'succeeded', changed: 'Deleted' },
 )
 export const DeletePrivateToolNarrow = privateToolStory(
   panel(
@@ -1005,7 +1045,12 @@ export const DeletePrivateToolNarrow = privateToolStory(
     toolPage(deleteCall('succeeded'), { kind: 'private_tool', reference: savedReference }),
     { evidence: savedId, narrow: true },
   ),
-  { times: ['Started', 'Completed'], outcome: 'succeeded', changed: 'Deleted', fits: true },
+  {
+    times: ['Duration', 'Started', 'Completed'],
+    outcome: 'succeeded',
+    changed: 'Deleted',
+    fits: true,
+  },
 )
 export const DeletePrivateToolRejected = privateToolStory(
   panel(
@@ -1017,7 +1062,7 @@ export const DeletePrivateToolRejected = privateToolStory(
     }),
     { evidence: deleteError },
   ),
-  { times: ['Started', 'Completed'], outcome: 'rejected', error: deleteError },
+  { times: ['Duration', 'Started', 'Completed'], outcome: 'rejected', error: deleteError },
 )
 export const DeletePrivateToolRejectedNarrow = privateToolStory(
   panel(
@@ -1029,7 +1074,12 @@ export const DeletePrivateToolRejectedNarrow = privateToolStory(
     }),
     { evidence: "'labels' does not exist in type 'ListForRepoInput'", narrow: true },
   ),
-  { times: ['Started', 'Completed'], outcome: 'rejected', error: longAdmissionError, fits: true },
+  {
+    times: ['Duration', 'Started', 'Completed'],
+    outcome: 'rejected',
+    error: longAdmissionError,
+    fits: true,
+  },
 )
 export const DeletePrivateToolCompletionUnknown = privateToolStory(
   panel(
@@ -1037,7 +1087,7 @@ export const DeletePrivateToolCompletionUnknown = privateToolStory(
     toolPage(deleteCall('unknown'), { kind: 'unknown' }),
     { evidence: 'Remove the old reminder batch' },
   ),
-  { times: ['Started'], outcome: 'result unknown' },
+  { times: ['Duration', 'Started'], outcome: 'result unknown' },
 )
 export const DeletePrivateToolEvidenceUnavailable = privateToolStory(
   panel(
@@ -1046,7 +1096,7 @@ export const DeletePrivateToolEvidenceUnavailable = privateToolStory(
     { evidence: 'The delete evidence is unavailable.' },
   ),
   {
-    times: ['Started', 'Completed'],
+    times: ['Duration', 'Started', 'Completed'],
     outcome: 'succeeded',
     notice: 'The delete evidence is unavailable.',
   },
@@ -1058,10 +1108,13 @@ function searchRejectedStory(story: Story, code: string, message: string, fits =
     ...story,
     play: async (context) => {
       await meta.play(context)
-      const dialog = await within(context.canvasElement.ownerDocument.body).findByRole('dialog')
+      const dialog = await within(context.canvasElement.ownerDocument.body).findByRole(
+        'region',
+        recordPanel,
+      )
       const opened = within(dialog)
       await expect(opened.getAllByText('rejected')).toHaveLength(1)
-      await expectOneEvenList(dialog, ['Started', 'Completed'])
+      await expectOneEvenList(dialog, ['Duration', 'Started', 'Completed'])
       for (const gone of ['Rejected:', code, 'Results', 'Raw response', 'Technical details'])
         await expect(dialog).not.toHaveTextContent(gone)
       await expect(dialog.querySelector('details')).toBeNull()
@@ -1120,7 +1173,10 @@ export const RunRunning: Story = {
   }),
   play: async (context) => {
     await meta.play(context)
-    const dialog = await within(context.canvasElement.ownerDocument.body).findByRole('dialog')
+    const dialog = await within(context.canvasElement.ownerDocument.body).findByRole(
+      'region',
+      recordPanel,
+    )
     const cancel = within(dialog).getByRole('button', { name: 'Cancel run' })
     // A destructive button: filled red, not a bare text control.
     const [red, green, blue] = getComputedStyle(cancel).backgroundColor.match(/\d+/g)!.map(Number)
@@ -1157,7 +1213,10 @@ function actionsStory(
     ...story,
     play: async (context) => {
       await meta.play(context)
-      const dialog = await within(context.canvasElement.ownerDocument.body).findByRole('dialog')
+      const dialog = await within(context.canvasElement.ownerDocument.body).findByRole(
+        'region',
+        recordPanel,
+      )
       const nav = within(dialog).getByRole('navigation', { name: 'Actions in this run' })
       await expect(
         within(nav).getByText(
@@ -1294,7 +1353,10 @@ export const RunWaitingOnManyActionsNarrow: Story = {
   ...manyStory,
   play: async (context) => {
     await manyStory.play!(context)
-    const dialog = await within(context.canvasElement.ownerDocument.body).findByRole('dialog')
+    const dialog = await within(context.canvasElement.ownerDocument.body).findByRole(
+      'region',
+      recordPanel,
+    )
     const nav = within(dialog).getByRole('navigation', { name: 'Actions in this run' })
     await expect(within(nav).getByText('Showing 5 of 12 actions.')).toBeVisible()
     await context.userEvent.click(within(nav).getByRole('button', { name: 'Show more actions' }))
@@ -1352,7 +1414,10 @@ export const RunWaitingOnMoreActionsThanOnePage: Story = {
   ...pagedStory,
   play: async (context) => {
     await pagedStory.play!(context)
-    const dialog = await within(context.canvasElement.ownerDocument.body).findByRole('dialog')
+    const dialog = await within(context.canvasElement.ownerDocument.body).findByRole(
+      'region',
+      recordPanel,
+    )
     const nav = within(dialog).getByRole('navigation', { name: 'Actions in this run' })
     await context.userEvent.click(within(nav).getByRole('button', { name: 'Show more actions' }))
     await expect(within(within(nav).getByRole('list')).getAllByRole('listitem')).toHaveLength(100)
@@ -1491,7 +1556,10 @@ export const FinalValue: Story = {
   name: 'Return value',
   play: async (context) => {
     await meta.play(context)
-    const dialog = await within(context.canvasElement.ownerDocument.body).findByRole('dialog')
+    const dialog = await within(context.canvasElement.ownerDocument.body).findByRole(
+      'region',
+      recordPanel,
+    )
     const header = dialog.querySelector('header')!
     await expect(
       within(header).getByRole('heading', { level: 2, name: 'Send invoice reminders' }),
@@ -1523,7 +1591,10 @@ export const RunSucceededWithoutFinalValue = lean({
   ),
   play: async (context) => {
     await meta.play(context)
-    const dialog = await within(context.canvasElement.ownerDocument.body).findByRole('dialog')
+    const dialog = await within(context.canvasElement.ownerDocument.body).findByRole(
+      'region',
+      recordPanel,
+    )
     await expect(within(dialog).queryByRole('region', { name: 'Return value' })).toBeNull()
   },
 })
@@ -1552,7 +1623,10 @@ function lean(
     ...story,
     play: async (context) => {
       await story.play?.(context)
-      const dialog = await within(context.canvasElement.ownerDocument.body).findByRole('dialog')
+      const dialog = await within(context.canvasElement.ownerDocument.body).findByRole(
+        'region',
+        recordPanel,
+      )
       const opened = within(dialog)
       for (const text of scaffolding) await expect(dialog).not.toHaveTextContent(text)
       for (const heading of ['Context', 'Call', 'Run evidence', 'Decision'])
@@ -1704,7 +1778,10 @@ export const InvocationInRunningRunNarrow: Story = {
   ),
   play: async (context) => {
     await meta.play(context)
-    const dialog = await within(context.canvasElement.ownerDocument.body).findByRole('dialog')
+    const dialog = await within(context.canvasElement.ownerDocument.body).findByRole(
+      'region',
+      recordPanel,
+    )
     await expect(dialog.scrollWidth).toBeLessThanOrEqual(dialog.clientWidth)
   },
 }
@@ -1725,7 +1802,10 @@ function answeredStory(story: Story, label: 'completed' | 'failed'): Story {
     ...story,
     play: async (context) => {
       await meta.play(context)
-      const dialog = await within(context.canvasElement.ownerDocument.body).findByRole('dialog')
+      const dialog = await within(context.canvasElement.ownerDocument.body).findByRole(
+        'region',
+        recordPanel,
+      )
       const header = dialog.querySelector('header')!
       await expect(within(header).getByText(label)).toBeVisible()
       await expect(dialog).not.toHaveTextContent(/upstream|succeeded|Provider:|providers\//)
@@ -1927,7 +2007,10 @@ function approvalStory(story: Story, label: string, comment?: string): Story {
     ...story,
     play: async (context) => {
       await meta.play(context)
-      const dialog = await within(context.canvasElement.ownerDocument.body).findByRole('dialog')
+      const dialog = await within(context.canvasElement.ownerDocument.body).findByRole(
+        'region',
+        recordPanel,
+      )
       const review = within(dialog).getByRole('region', { name: /^Review / })
       await expect(within(review.querySelector('header')!).getByText(label)).toBeVisible()
       await expect(dialog).not.toHaveTextContent('program run:')
@@ -1986,7 +2069,10 @@ export const ApprovalInlineOpenApiDocument: Story = {
   ),
   play: async (context) => {
     await meta.play(context)
-    const dialog = await within(context.canvasElement.ownerDocument.body).findByRole('dialog')
+    const dialog = await within(context.canvasElement.ownerDocument.body).findByRole(
+      'region',
+      recordPanel,
+    )
     const review = within(dialog).getByRole('region', {
       name: 'Review coral.addProvider',
     })
@@ -2048,7 +2134,10 @@ export const ApprovalAddProviderOpenApi: Story = {
   ),
   play: async (context) => {
     await meta.play(context)
-    const dialog = await within(context.canvasElement.ownerDocument.body).findByRole('dialog')
+    const dialog = await within(context.canvasElement.ownerDocument.body).findByRole(
+      'region',
+      recordPanel,
+    )
     const review = within(dialog).getByRole('region', {
       name: 'Review coral.addProvider',
     })
@@ -2176,7 +2265,10 @@ export const ApprovalWithoutNames: Story = {
   ),
   play: async (context) => {
     await meta.play(context)
-    const dialog = await within(context.canvasElement.ownerDocument.body).findByRole('dialog')
+    const dialog = await within(context.canvasElement.ownerDocument.body).findByRole(
+      'region',
+      recordPanel,
+    )
     const requested = within(dialog).getByText('Requested by', { selector: 'dt' })
     await expect(requested.nextElementSibling!.textContent).toBe('Unknown agent')
     await expect(dialog).not.toHaveTextContent(/unavailable|Provider:|agents\//)
@@ -2287,7 +2379,10 @@ function connectionStory(
     ...story,
     play: async (context) => {
       await meta.play(context)
-      const dialog = await within(context.canvasElement.ownerDocument.body).findByRole('dialog')
+      const dialog = await within(context.canvasElement.ownerDocument.body).findByRole(
+        'region',
+        recordPanel,
+      )
       const opened = within(dialog)
       const headers = dialog.querySelectorAll('header')
       await expect(headers).toHaveLength(1)
@@ -2296,12 +2391,9 @@ function connectionStory(
         state === 'pending' ? 'Connect your Linear account' : 'Connect your account',
       )
       await expect(header.getByText(state.replaceAll('_', ' '))).toBeVisible()
-      await expect(
-        opened.queryAllByRole('button', { name: 'Close details' }).length,
-      ).toBeLessThanOrEqual(1)
-      for (const close of opened.queryAllByRole('button', { name: 'Close details' }))
-        await expect(headers[0]).toContainElement(close)
-      // No Run heading: the dialog's own accessible title is its only h2.
+      // The drawer's header closes the details.
+      await expect(opened.queryByRole('button', { name: 'Close details' })).toBeNull()
+      // No Run heading: the panel's header has no h2.
       await expect(dialog.querySelectorAll('header h2')).toHaveLength(0)
       // The header is the request's; the Run shows only as context below it.
       await expect(headers[0]).not.toHaveTextContent('program run')
@@ -2416,7 +2508,10 @@ function payloadCard(story: Story, card: string, title: string): Story {
     ...story,
     play: async (context) => {
       await meta.play(context)
-      const dialog = await within(context.canvasElement.ownerDocument.body).findByRole('dialog')
+      const dialog = await within(context.canvasElement.ownerDocument.body).findByRole(
+        'region',
+        recordPanel,
+      )
       const region = within(dialog).getByRole('region', { name: card })
       await expect(region).toBeVisible()
       await expect(region.getBoundingClientRect().right).toBeLessThanOrEqual(
@@ -2425,10 +2520,9 @@ function payloadCard(story: Story, card: string, title: string): Story {
       await expect(dialog.scrollWidth).toBeLessThanOrEqual(dialog.clientWidth)
       // The title names the call and the record; the facts list keeps only the time.
       await expect(within(dialog).getByRole('heading', { level: 2, name: title })).toBeVisible()
-      // The icon and close control stay; no badge repeats what the title says.
+      // The icon stays; no badge repeats what the title says.
       const header = dialog.querySelector('header')!
       await expect(header.querySelector('svg')).toBeVisible()
-      await expect(within(header).getByRole('button', { name: 'Close details' })).toBeVisible()
       await expect(within(header).queryByText(/^(diagnostic|retained)$/)).toBeNull()
       const terms = within(dialog.querySelector('dl')!).getAllByRole('term')
       await expect(terms.map((term) => term.textContent)).toEqual(['Started'])
@@ -2667,7 +2761,7 @@ function largePayloadStory(story: Story): Story {
       await meta.play(context)
       const { userEvent } = context
       const body = within(context.canvasElement.ownerDocument.body)
-      const opened = await body.findByRole('dialog')
+      const opened = await body.findByRole('region', recordPanel)
       const response = within(opened).getByRole('region', { name: 'Provider response' })
       const tree = within(response).getByRole('group', { name: 'Structure' })
       // Opened, its list makes the card scroll.

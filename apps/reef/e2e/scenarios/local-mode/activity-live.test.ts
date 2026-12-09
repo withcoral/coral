@@ -41,11 +41,15 @@ test('Local activity streams new records without a sign-in ceremony or a load bu
       await page.waitForURL((url) => url.pathname === `/${workspace.name}/activity`)
       // The address changes first; the detail keeps its record while it exits.
       await page
-        .getByRole('dialog', { name: 'Activity details', exact: true })
+        .getByRole('region', { name: 'Activity details', exact: true })
         .waitFor({ state: 'detached' })
       expect(await page.getByRole('button', { name: 'Load new', exact: true }).count()).toBe(0)
       await page.getByRole('link', { name: 'Second local goal', exact: true }).waitFor()
-      expect(await page.content()).not.toContain('Local completion')
+      // Closing the Run leaves its Task and feedback in the persistent header.
+      await page
+        .getByRole('region', { name: 'Task', exact: true })
+        .getByText('Local completion 🪸', { exact: true })
+        .waitFor()
     })
     await step('Resolve local approvals and cancel a Run without a sign-in ceremony', async () => {
       await addProviderFromFile(
@@ -100,7 +104,7 @@ test('Local activity streams new records without a sign-in ceremony or a load bu
             .click()
           // Run owns a five-second shutdown grace before terminal publication.
           await page
-            .getByRole('dialog', { name: 'Activity details' })
+            .getByRole('region', { name: 'Activity details' })
             .locator('header')
             .getByText('canceled', { exact: true })
             .waitFor({ timeout: 10_000 })
@@ -118,18 +122,48 @@ test('Local activity streams new records without a sign-in ceremony or a load bu
         `/${workspace.name}/activity?record=${encodeURIComponent(`${workspace.name}/tasks/${first.taskId()}`)}`,
       )
       await page.getByText('Local completion 🪸', { exact: true }).waitFor()
-      // The header badge states the Task outcome above its feedback.
+      // The icon beside the Task's name, which heads the drawer, states its outcome.
       await page
-        .getByRole('dialog')
-        .locator('header')
-        .getByText('success', { exact: true })
+        .getByRole('dialog', { name: 'Task activity', exact: true })
+        .getByRole('img', { name: 'success', exact: true })
         .waitFor()
-      // The open detail leaves the list usable: another goal replaces it in place.
-      await page.getByRole('link', { name: 'Second local goal', exact: true }).click()
-      const detail = page.getByRole('dialog', { name: 'Activity details' })
-      await detail.getByRole('heading', { name: 'Second local goal', exact: true }).waitFor()
-      expect(await page.getByRole('dialog').count()).toBe(1)
-      expect(await page.locator('dt:text-is("Feedback")').count()).toBe(0)
+      // Another goal replaces the persistent header and its feedback. A Run opens its
+      // details below; closing them must leave the chosen Task visible.
+      const taskFacts = page.getByRole('region', { name: 'Task', exact: true })
+      const secondHeading = page
+        .getByRole('dialog', { name: 'Task activity' })
+        .getByRole('heading', {
+          name: 'Second local goal',
+          exact: true,
+        })
+      const detail = page.getByRole('region', { name: 'Activity details', exact: true })
+      await page
+        .getByRole('table', { name: 'Tasks and runs', exact: true })
+        .getByRole('link', { name: 'Second local goal', exact: true })
+        .click()
+      await secondHeading.waitFor()
+      expect(await detail.count()).toBe(0)
+      expect(await taskFacts.locator('dt:text-is("Feedback")').count()).toBe(0)
+      expect(await page.getByText('Local completion 🪸', { exact: true }).count()).toBe(0)
+      await page
+        .getByRole('table', { name: 'Activity records', exact: true })
+        .locator('[data-record-key*="/runs/"]')
+        .getByRole('link')
+        .first()
+        .click()
+      await detail.waitFor()
+      await page.getByRole('button', { name: 'Close details', exact: true }).click()
+      await page.waitForURL((url) => !url.searchParams.has('record'))
+      await detail.waitFor({ state: 'detached' })
+      await secondHeading.waitFor()
+      expect(await detail.count()).toBe(0)
+      expect(await taskFacts.locator('dt:text-is("Feedback")').count()).toBe(0)
+      await page
+        .getByRole('table', { name: 'Tasks and runs', exact: true })
+        .getByRole('link', { name: 'First local goal', exact: true })
+        .click()
+      await taskFacts.getByText('Local completion 🪸', { exact: true }).waitFor()
+      expect(await detail.count()).toBe(0)
     })
   })
 })

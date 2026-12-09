@@ -3,7 +3,9 @@
 
 use std::sync::Arc;
 
-use coral_auth::{EmailMemberLookup, UpstreamIdentity, UpstreamLookup, UserDirectory};
+use coral_auth::{
+    EmailMemberLookup, UnboundEmailMember, UpstreamIdentity, UpstreamLookup, UserDirectory,
+};
 use coral_db::{Database, Transaction, UnixNanos};
 use coral_workspace::{
     AccessRemovalTarget, OrganizationModule, OwnerDesignationChange, TraceId, UserId,
@@ -31,9 +33,11 @@ pub struct SyncMember<'a> {
     /// Whether the upstream directory has suspended the person.
     pub upstream_disabled: bool,
     /// Whether the person or invitation was removed upstream rather than
-    /// temporarily suspended. Joined Users are still suspended without removing
-    /// Membership (ADR 0015); unjoined email invitations with no identifier are
-    /// removed unless they are already the sole designated Owner of a Workspace.
+    /// temporarily suspended. Joined Users and Users holding a Sign-in
+    /// Credential are still suspended without removing Membership (ADR 0015);
+    /// unjoined email invitations holding neither an upstream identifier nor a
+    /// Sign-in Credential are removed unless they are already the sole
+    /// designated Owner of a Workspace.
     pub removed: bool,
 }
 
@@ -201,7 +205,7 @@ impl UpstreamLifecycleWorkflow {
         };
         let user_id = resolved.user_id;
 
-        if resolved.unjoined && input.removed {
+        if resolved.unjoined_invitation && input.removed {
             let context =
                 OrganizationModule::upstream_lifecycle_context(occurred_at, trace_id.clone());
             match self
@@ -393,7 +397,7 @@ fn validate_optional_name(name: Option<&str>) -> Result<Option<&str>, LifecycleE
 
 struct ResolvedSyncTarget {
     user_id: UserId,
-    unjoined: bool,
+    unjoined_invitation: bool,
 }
 
 async fn resolve_sync_target(
@@ -408,7 +412,7 @@ async fn resolve_sync_target(
             UpstreamLookup::Found(user_id) => {
                 return Ok(Some(ResolvedSyncTarget {
                     user_id,
-                    unjoined: false,
+                    unjoined_invitation: false,
                 }));
             }
             UpstreamLookup::IssuerMismatch => return Err(LifecycleError::IssuerMismatch),
@@ -418,13 +422,19 @@ async fn resolve_sync_target(
     let Some(email) = target.email else {
         return Ok(None);
     };
-    match UserDirectory::find_unjoined_member_by_email_in_transaction(tx, email).await? {
-        EmailMemberLookup::Found(user_id) => Ok(Some(ResolvedSyncTarget {
+    match UserDirectory::find_member_without_upstream_identity_by_email_in_transaction(tx, email)
+        .await?
+    {
+        UnboundEmailMember::UnjoinedInvitation(user_id) => Ok(Some(ResolvedSyncTarget {
             user_id,
-            unjoined: true,
+            unjoined_invitation: true,
         })),
-        EmailMemberLookup::NotFound => Ok(None),
-        EmailMemberLookup::Ambiguous => Err(LifecycleError::AmbiguousEmail),
+        UnboundEmailMember::SignInCredential(user_id) => Ok(Some(ResolvedSyncTarget {
+            user_id,
+            unjoined_invitation: false,
+        })),
+        UnboundEmailMember::NotFound => Ok(None),
+        UnboundEmailMember::Ambiguous => Err(LifecycleError::AmbiguousEmail),
     }
 }
 

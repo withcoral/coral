@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import type { ReactNode, Ref } from 'react'
 
 import type { ButtonSize, ButtonVariant } from '@/wax/components/button/button.css'
 import type { IconName } from '@/wax/components/icon'
@@ -17,6 +17,7 @@ interface CopyButtonProps {
   failureDescription?: string
   iconName?: IconName
   onCopy?: () => void
+  ref?: Ref<HTMLButtonElement>
   size?: ButtonSize
   textToCopy: string
   /** Wraps the button in a tooltip with this text. */
@@ -36,6 +37,7 @@ export function CopyButton({
   failureDescription = 'Select and copy the text manually.',
   iconName = 'Copy',
   onCopy,
+  ref,
   size = '32',
   textToCopy,
   tooltipText,
@@ -46,6 +48,7 @@ export function CopyButton({
 
   const button = (
     <Container
+      ref={ref}
       type="button"
       ariaLabel={copied ? `${ariaLabel}: copied` : ariaLabel}
       className={className}

@@ -334,12 +334,26 @@ export const activeRow = style({
   outline: '2px solid transparent',
   outlineOffset: -2,
 })
-// A table that takes focus shows it, unless a cursor row already shows where the keys act.
+// A found row keeps its tint under the pointer, when open and as a pinned heading. The tint
+// is an image over the row's own color, so a pinned heading stays opaque.
+const foundTint = `color-mix(in srgb, ${theme.content.warningBackground} 45%, transparent)`
+export const foundRow = style({
+  selectors: {
+    '&&&&, &&&&:hover': { backgroundImage: `linear-gradient(${foundTint}, ${foundTint})` },
+  },
+})
+// A table that takes focus shows it, unless a cursor or selected row already marks the target.
+const focusedRow = '[role="row"]:is([data-active], [aria-selected="true"])'
 export const focusableTable = style({
   selectors: {
     '&:focus-visible': { outline: `2px solid ${theme.stroke.focused}`, outlineOffset: -2 },
-    '&:focus-visible:has([data-active])': { outline: 'none' },
+    [`&:focus-visible:has(${focusedRow})`]: { outline: 'none' },
   },
+})
+// ScrollArea paints its ring on the wrapper, not the table viewport. Suppress that
+// duplicate too, without changing focus rings on other scroll areas or row controls.
+globalStyle(`${scrollArea}:has(> ${focusableTable}:focus-visible ${focusedRow})`, {
+  outline: 'none',
 })
 
 // The marker overlays the existing edge without moving columns or replacing selection.
@@ -364,6 +378,10 @@ export const markedRow = style({
 // `Table.Container` marks a table whose group headings are prominent. A
 // selected heading keeps its selection tint instead.
 export const prominentGroupHeadings = style({})
+
+// `Table.Container` marks a scroll table too short to pin its group headings and
+// still show a row under them. Its headings then scroll with their rows.
+export const unpinnedHeadings = style({})
 
 export const groupHeading = recipe({
   base: {
@@ -395,6 +413,9 @@ export const groupHeading = recipe({
         backgroundImage: `linear-gradient(${theme.surface.onMainContent}, ${theme.surface.onMainContent})`,
       },
       [`&${markedRow}`]: { position: 'sticky' },
+      [`${unpinnedHeadings} ${group} > &, ${unpinnedHeadings} ${group} > &${markedRow}`]: {
+        position: 'static',
+      },
     },
   },
   defaultVariants: {

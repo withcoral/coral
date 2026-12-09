@@ -7,8 +7,8 @@ use sea_query::{Alias, Expr, ExprTrait as _, Query};
 use crate::tests::at_version;
 use crate::{
     AccessRemovalTarget, AuthenticatedUser, ChangeContext, EmailAdmission, EmailChanges, Error,
-    IfMatch, OrganizationLifecycleAction as Action, OrganizationMembership, OrganizationModule,
-    OrganizationRole, RequestId, TraceId, UserId, UserProfile, WorkspaceModule,
+    IfMatch, InviteMode, OrganizationLifecycleAction as Action, OrganizationMembership,
+    OrganizationModule, OrganizationRole, RequestId, TraceId, UserId, UserProfile, WorkspaceModule,
 };
 
 type Outcome = Result<OrganizationMembership, Error>;
@@ -54,7 +54,7 @@ impl Fixture {
     ) -> Outcome {
         let database = self.database.database();
         let mut tx = database.begin().await.unwrap();
-        let created = OrganizationModule::create_member_from_email_in_transaction(
+        let (created, _profile) = OrganizationModule::create_member_from_email_in_transaction(
             &mut tx,
             actor,
             request,
@@ -399,4 +399,13 @@ async fn an_email_change_raises_the_membership_version_and_frees_the_old_email()
         .unwrap();
     assert_eq!(respelled.version(), changed.version().next().unwrap());
     fixture.create("bea", "ada@example.test").await.unwrap();
+}
+
+// Catches: `can_change_email` reporting `true` outside Built-in Sign-in or
+// `false` for `InviteMode::CredentialLink`.
+#[test]
+fn invite_mode_allows_changing_email_only_with_credential_link() {
+    assert!(!InviteMode::None.can_change_email());
+    assert!(InviteMode::CredentialLink.can_change_email());
+    assert!(!InviteMode::IdentityProvider.can_change_email());
 }

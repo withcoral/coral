@@ -1036,31 +1036,6 @@ export const StepAccountTokenSaved: Story = {
   ),
   parameters: workspaceEntry,
 }
-/** A saved credential answered the question: the step adds the provider in place of it. */
-export const StepAccountAdding: Story = {
-  render: () => (
-    <StepperPage
-      {...stepperWorkspace}
-      setup={{
-        ...setupBearer,
-        authorized: true,
-        provisionalGrantId: '33333333-3333-4333-8333-333333333333',
-      }}
-      attempt={{
-        ...stepperWorkspace.attempt,
-        account: 'fixed',
-        returnFromConnect: true,
-        accountGrant: '33333333-3333-4333-8333-333333333333',
-      }}
-    />
-  ),
-  parameters: {
-    initialEntry:
-      '/workspaces/demo/providers/new?setup=setup-1&account=fixed&returnFromConnect=1&accountGrant=33333333-3333-4333-8333-333333333333',
-    // The add stays in flight, so the status stays on the page.
-    dialogPending: true,
-  },
-}
 export const StepAccountOAuthApplication: Story = {
   render: () => <StepperPage {...stepperWorkspace} setup={setupOpenApiOAuth} />,
   parameters: workspaceEntry,
@@ -1133,8 +1108,18 @@ export const StepAccountPersonalOAuthPending: Story = {
   render: () => (
     <StepperPage
       {...stepperWorkspace}
-      setup={{ ...setupOpenApiOAuth, authorization: pendingConsent('manual-client', 'manual') }}
-      attempt={{ ...stepperWorkspace.attempt, account: 'caller', returnFromConnect: true }}
+      setup={{
+        ...setupOpenApiOAuth,
+        authorization: {
+          ...pendingConsent('manual-client', 'manual'),
+          publish: {
+            requestId: 'b0000000-0000-4000-8000-000000000001',
+            namespace: 'weather',
+            route: 'caller',
+          },
+        },
+      }}
+      attempt={{ ...stepperWorkspace.attempt, account: 'caller' }}
     />
   ),
   parameters: workspaceEntry,

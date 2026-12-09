@@ -1,0 +1,14 @@
+-- Drops `workspace_resource_metadata`, which no change and no read of a
+-- resource has used since step 0090. A Workspace, a Workspace Membership, an
+-- Agent and an Agent Registration each keep their version and their times on
+-- their own row. The step before this one took from the table the last
+-- times that a row lacked.
+--
+-- Nothing else names the table: no foreign key refers to it, and it has no
+-- index but its primary key and no view.
+--
+-- The Postgres half of this step bounds its wait for a lock and names the
+-- step that stopped using the table. Coral reads that name there for both
+-- databases. On SQLite one Coral process holds the database while the plan
+-- runs, so the drop waits for nothing.
+DROP TABLE workspace_resource_metadata;

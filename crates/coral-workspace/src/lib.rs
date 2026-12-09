@@ -109,9 +109,15 @@ mod agent_types;
 mod error;
 mod organization;
 pub use organization::{
-    EmailAdmission, EmailChanges, OrganizationLifecycleAction, OrganizationLifecycleEvent,
-    OrganizationMembership, OrganizationModule, OwnerDesignationChange, UpstreamSyncState,
+    EmailAdmission, EmailChanges, InviteMode, OrganizationLifecycleAction,
+    OrganizationLifecycleEvent, OrganizationMembership, OrganizationModule, OwnerDesignationChange,
+    UpstreamSyncState,
 };
+/// Narrow repository facet for authorized Organization Member directory reads.
+/// Only owning repositories compose SQL with this facet; domain callers receive typed records.
+pub mod organization_member_repository {
+    pub use crate::organization::restrict_current_members;
+}
 #[cfg(test)]
 mod member_email_tests;
 #[cfg(test)]

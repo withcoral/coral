@@ -3,6 +3,7 @@ use crate::{Error, TaskId, TaskIntent};
 use coral_db::UnixNanos;
 use coral_workspace::{AuthenticatedPrincipal, WorkspaceId};
 use std::fmt;
+use std::num::{NonZeroI32, NonZeroU32};
 use uuid::Uuid;
 
 /// Stable identity of one authorized attempt, generated before work.
@@ -30,6 +31,51 @@ impl fmt::Display for InteractionId {
     }
 }
 
+/// Plain-data Sub-agent and 1-based Turn provenance for an attributed command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubAgentOrigin {
+    sub_agent_id: String,
+    /// Strictly positive (`1..=i32::MAX`) so SQL `INTEGER` storage is infallible.
+    turn: NonZeroI32,
+}
+
+impl SubAgentOrigin {
+    /// Validates bare Sub-agent identifier and 1-based Turn number.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidInput`] when `sub_agent_id` is not a valid Coral
+    /// identifier or `turn` exceeds the signed 32-bit storage bound.
+    pub fn new(sub_agent_id: &str, turn: NonZeroU32) -> Result<Self, Error> {
+        coral_identifier::validate(sub_agent_id)
+            .map_err(|error| Error::InvalidInput(format!("sub-agent id is invalid: {error}")))?;
+        let turn = i32::try_from(turn.get())
+            .ok()
+            .and_then(NonZeroI32::new)
+            .ok_or_else(|| Error::InvalidInput("sub-agent turn exceeds storage limit".into()))?;
+        Ok(Self {
+            sub_agent_id: sub_agent_id.to_owned(),
+            turn,
+        })
+    }
+
+    /// Bare Sub-agent identifier, as stored and shown.
+    #[must_use]
+    pub fn sub_agent_id(&self) -> &str {
+        &self.sub_agent_id
+    }
+
+    /// 1-based chronological Turn number on that Sub-agent.
+    #[must_use]
+    pub const fn turn(&self) -> NonZeroU32 {
+        self.turn.unsigned_abs()
+    }
+
+    pub(crate) const fn turn_i32(&self) -> i32 {
+        self.turn.get()
+    }
+}
+
 /// Authenticated attribution for one command, never passed to lower domains.
 #[derive(Clone)]
 pub struct AttributedCommand {
@@ -37,6 +83,7 @@ pub struct AttributedCommand {
     pub(crate) workspace_id: WorkspaceId,
     pub(crate) task_id: TaskId,
     pub(crate) intent: TaskIntent,
+    pub(crate) sub_agent: Option<SubAgentOrigin>,
 }
 impl AttributedCommand {
     /// Supplies exact authenticated scope and separate per-call intent.
@@ -52,7 +99,15 @@ impl AttributedCommand {
             workspace_id,
             task_id,
             intent,
+            sub_agent: None,
         }
+    }
+
+    /// Attaches the Sub-agent and 1-based Turn that started this command.
+    #[must_use]
+    pub fn with_sub_agent(mut self, origin: SubAgentOrigin) -> Self {
+        self.sub_agent = Some(origin);
+        self
     }
 }
 
@@ -196,6 +251,8 @@ pub struct InteractionSummary {
     pub completed_at: Option<UnixNanos>,
     /// Accepted Run reference, without loading exact evidence.
     pub run: Option<coral_run::RunId>,
+    /// Sub-agent and 1-based Turn that submitted this attempt, if any.
+    pub sub_agent: Option<SubAgentOrigin>,
 }
 
 /// Authorized exact historical detail, never reconstructed from current definitions.

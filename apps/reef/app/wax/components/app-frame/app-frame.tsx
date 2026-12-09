@@ -5,10 +5,10 @@ import { NavigationRoot } from '@/wax/components/navigation-frame/navigation-fra
 import * as styles from './app-frame.css'
 
 /**
- * The frame of an app: its navigation beside one page. The page sits in the
- * `main` landmark, inside a fine line with round corners. On a phone the page
- * fills the window, and a `NavigationFrame` in `navigation` turns into a
- * drawer that the page's top bar opens.
+ * The frame of an app: its navigation beside one full-height page canvas,
+ * separated by a fine vertical line. On a phone the page fills the window, and
+ * a `NavigationFrame` in `navigation` turns into a drawer that the page's top
+ * bar opens.
  */
 export function AppFrame({
   navigation,

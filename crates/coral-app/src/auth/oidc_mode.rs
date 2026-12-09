@@ -15,7 +15,7 @@ use zeroize::Zeroizing;
 use super::config::{config_error, invalid_provider};
 use super::error::AuthServerError;
 use coral_outbound::{Configured, EndpointUrl};
-use coral_sign_in::{ModeName, ModeUrl};
+use coral_sign_in::{Admission, ModeName, ModeUrl};
 
 mod sign_in;
 
@@ -75,6 +75,7 @@ pub(super) struct OidcProviderSettings {
     email_claim: String,
     email_verified_claim: String,
     bootstrap_owner_subject: Option<String>,
+    admission: Admission,
     auth_params: BTreeMap<String, String>,
     required_claims: BTreeMap<String, Value>,
     access_token: Option<AccessTokenAdmission>,
@@ -237,6 +238,7 @@ impl OidcProviderSettings {
             redirect_uri: format!("{authorization_server_issuer}{}", CALLBACK.path(NAME)),
             scopes: self.scopes,
             bootstrap_owner_subject: self.bootstrap_owner_subject,
+            admission: self.admission,
             display_name_claim: self.display_name_claim,
             name_claim: self.name_claim,
             email_claim: self.email_claim,
@@ -266,6 +268,7 @@ pub(super) struct ResolvedOidcProvider {
     pub(super) redirect_uri: String,
     pub(super) scopes: Vec<String>,
     pub(super) bootstrap_owner_subject: Option<String>,
+    pub(super) admission: Admission,
     pub(super) display_name_claim: String,
     pub(super) name_claim: String,
     pub(super) email_claim: String,

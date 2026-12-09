@@ -66,6 +66,8 @@ impl Lead {
                 principal: actor.clone(),
                 workspace_id: workspace_id.clone(),
                 task_id,
+                sub_agent: coral_task::SubAgentOrigin::new(sub_agent_id, std::num::NonZeroU32::MIN)
+                    .unwrap(),
                 started_runs: Mutex::default(),
             },
         };
@@ -137,6 +139,58 @@ impl Lead {
             .mount(&self.model)
             .await;
         (heard, release)
+    }
+    /// The stored `turn_number` values of `sub_agent_id` in chronological order.
+    async fn turn_numbers(&self, sub_agent_id: &str) -> Vec<Option<i32>> {
+        let statement = Query::select()
+            .column(Alias::new("turn_number"))
+            .from(Alias::new("sub_agent_turns"))
+            .and_where(Expr::col(Alias::new("workspace_id")).eq(self.workspace_id.to_string()))
+            .and_where(Expr::col(Alias::new("sub_agent_id")).eq(sub_agent_id))
+            .order_by(Alias::new("started_at_unix_nanos"), Order::Asc)
+            .order_by(Alias::new("id"), Order::Asc)
+            .to_owned();
+        let rows: Vec<(Option<i32>,)> = self.database.fetch_all(statement).await.unwrap();
+        rows.into_iter().map(|(number,)| number).collect()
+    }
+
+    /// Sends a follow-up message that runs one `exec` tool call and returns the
+    /// completed Turn page and the child Run's ID.
+    async fn follow_up_exec(
+        &self,
+        tools: &dyn SubAgentTools,
+        task_id: &TaskId,
+        sub_agent_id: &str,
+        intent: &str,
+        program: &str,
+        answer: &str,
+    ) -> (Value, RunId) {
+        self.model.reset().await;
+        let exec = tool_call(
+            "call_exec",
+            "exec",
+            &json!({"task_id": task_id.as_str(), "intent": intent, "program": program}),
+        );
+        Mock::given(any())
+            .respond_with(tool_calls(&[exec]))
+            .up_to_n_times(1)
+            .mount(&self.model)
+            .await;
+        self.model_answers(reply(answer)).await;
+        let caller = self.caller();
+        let send = json!({"sub_agent_id": sub_agent_id, "message": intent});
+        result(call(tools, &caller, "agent", send).await);
+        let wait = json!({"sub_agent_id": sub_agent_id, "wait_ms": 30_000});
+        let page = result(call(tools, &caller, "agent", wait).await);
+        assert_eq!(field(&page, "answer"), answer, "{page}");
+        let run_id = RunId::parse(
+            field(&page, "steps")[0]
+                .get("run_id")
+                .and_then(Value::as_str)
+                .unwrap(),
+        )
+        .unwrap();
+        (page, run_id)
     }
 }
 
@@ -365,4 +419,199 @@ async fn wait_and_cancel_refuse_a_cursor_of_another_turn() {
     let unchanged = json!({"sub_agent_id": field(&first, "sub_agent_id")});
     let unchanged = result(call(&*tools, &caller, "agent", unchanged).await);
     assert_eq!(field(&unchanged, "state"), "running");
+}
+
+// Catches: Turn numbers that skip or miscount Turns with zero Runs, fail when
+// earlier Turns have NULL `turn_number` (rolling upgrade), fail to record
+// `(sub_agent_id, sub_agent_turn)` inside `exec`, or change `AgentResult` /
+// `AgentStep` fields.
+#[tokio::test]
+async fn turn_numbers_count_every_turn_and_record_provenance_on_runs() {
+    use std::num::NonZeroU32;
+
+    use coral_task::SubAgentOrigin;
+
+    let lead = Lead::new().await;
+    let (tools, task_id) = (lead.tools(), lead.task().await);
+
+    // Turn 1 runs only `search` (0 Runs) and completes.
+    let search = tool_call("call_search", "search", &json!({"query": "invoices"}));
+    Mock::given(any())
+        .respond_with(tool_calls(&[search]))
+        .up_to_n_times(1)
+        .mount(&lead.model)
+        .await;
+    Mock::given(any())
+        .respond_with(reply("Found nothing yet."))
+        .up_to_n_times(1)
+        .mount(&lead.model)
+        .await;
+    let (sub_agent_id, first_turn) = lead.turn(&*tools, &task_id).await;
+    assert_eq!(field(&first_turn, "state"), "completed", "{first_turn}");
+    assert_eq!(lead.turn_numbers(&sub_agent_id).await, [Some(1)]);
+
+    // Turn 2 starts a Run even though Turn 1 ran 0 Runs: `sub_agent_turn = 2`.
+    lead.clock.set(NOON.saturating_add(Duration::from_secs(1)));
+    let (second_turn, run_2_id) = lead
+        .follow_up_exec(
+            &*tools,
+            &task_id,
+            &sub_agent_id,
+            "Compute turn two",
+            "return 42;",
+            "Forty-two.",
+        )
+        .await;
+    assert_eq!(lead.turn_numbers(&sub_agent_id).await, [Some(1), Some(2)]);
+    let mut step_keys: Vec<&str> = field(&second_turn, "steps")[0]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    step_keys.sort_unstable();
+    assert_eq!(step_keys, ["intent", "run_id"]);
+
+    // Simulate previous-release Turn rows with NULL `turn_number`, then start Turn 3.
+    lead.clock.set(NOON.saturating_add(Duration::from_secs(2)));
+    lead.fixture
+        .execute_fixture_sql(&format!(
+            "UPDATE sub_agent_turns SET turn_number = NULL WHERE sub_agent_id = '{sub_agent_id}'"
+        ))
+        .await
+        .expect("clear turn_number to simulate previous-release rows");
+    let (_, run_3_id) = lead
+        .follow_up_exec(
+            &*tools,
+            &task_id,
+            &sub_agent_id,
+            "Compute turn three",
+            "return 99;",
+            "Ninety-nine.",
+        )
+        .await;
+    assert_eq!(
+        lead.turn_numbers(&sub_agent_id).await,
+        [None, None, Some(3)]
+    );
+
+    let tasks = &lead.modules.tasks;
+    let interactions = tasks
+        .interactions(&lead.actor, &lead.workspace_id, &task_id, None, 20)
+        .await
+        .unwrap();
+    let expected_turn_2 = SubAgentOrigin::new(&sub_agent_id, NonZeroU32::new(2).unwrap()).unwrap();
+    let expected_turn_3 = SubAgentOrigin::new(&sub_agent_id, NonZeroU32::new(3).unwrap()).unwrap();
+    let (mut saw_lead, mut saw_run_2, mut saw_run_3) = (false, false, false);
+    for entry in &interactions {
+        if entry.run.as_ref() == Some(&run_2_id) {
+            assert_eq!(entry.sub_agent.as_ref(), Some(&expected_turn_2));
+            saw_run_2 = true;
+        } else if entry.run.as_ref() == Some(&run_3_id) {
+            assert_eq!(entry.sub_agent.as_ref(), Some(&expected_turn_3));
+            saw_run_3 = true;
+        } else {
+            assert_eq!(
+                entry.sub_agent, None,
+                "direct lead Run must leave origin unset"
+            );
+            saw_lead = true;
+        }
+    }
+    assert!(saw_lead && saw_run_2 && saw_run_3);
+
+    let inspected = tasks
+        .inspect_run(
+            &lead.modules.runs,
+            &lead.actor,
+            &lead.workspace_id,
+            &run_2_id,
+            &coral_run::RunInspection::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        inspected.submission.unwrap().interaction.sub_agent.as_ref(),
+        Some(&expected_turn_2)
+    );
+}
+
+// Catches: provenance written after `first_wait` instead of in `submit`'s
+// `begin` commit before Run acceptance, which loses `(sub_agent_id,
+// sub_agent_turn)` when a Turn is canceled while `exec` waits on its Run.
+#[tokio::test]
+async fn exec_records_sub_agent_origin_before_wait_even_when_turn_is_canceled() {
+    use std::num::NonZeroU32;
+
+    use coral_task::SubAgentOrigin;
+
+    let lead = Lead::new().await;
+    let (tools, caller, task_id) = (lead.tools(), lead.caller(), lead.task().await);
+    let endless = json!({
+        "task_id": task_id.as_str(),
+        "intent": "Long child run",
+        "program": "while (true) {}",
+        "wait_ms": 30_000,
+    });
+    Mock::given(any())
+        .respond_with(tool_calls(&[tool_call("call_1", "exec", &endless)]))
+        .up_to_n_times(1)
+        .mount(&lead.model)
+        .await;
+    lead.model_answers(no_reply()).await;
+
+    let agent = json!({"task_id": task_id.as_str(), "message": MESSAGE});
+    let started = result(call(&*tools, &caller, "agent", agent).await);
+    let sub_agent_id = field(&started, "sub_agent_id").as_str().unwrap().to_owned();
+
+    let (tasks, deadline) = (
+        &lead.modules.tasks,
+        tokio::time::Instant::now() + EVENTUALLY,
+    );
+    let mut changes = lead.database.wait_for_changes(deadline);
+    let child_run = loop {
+        let read_at = tokio::time::Instant::now();
+        let attempts = tasks
+            .interactions(&lead.actor, &lead.workspace_id, &task_id, None, 10)
+            .await
+            .unwrap();
+        if let Some(child) = attempts
+            .into_iter()
+            .find(|attempt| attempt.intent.as_str() == "Long child run" && attempt.run.is_some())
+        {
+            break child;
+        }
+        assert!(changes.pause(read_at).await, "exec did not submit its Run");
+    };
+
+    let expected = SubAgentOrigin::new(&sub_agent_id, NonZeroU32::MIN).unwrap();
+    // Already committed in `begin` before Run acceptance and `first_wait`.
+    assert_eq!(child_run.sub_agent.as_ref(), Some(&expected));
+
+    let canceled = result(
+        call(
+            &*tools,
+            &caller,
+            "cancelAgent",
+            json!({"sub_agent_id": sub_agent_id}),
+        )
+        .await,
+    );
+    assert_eq!(field(&canceled, "state"), "canceled", "{canceled}");
+
+    let run_id = child_run.run.unwrap();
+    let inspected = tasks
+        .inspect_run(
+            &lead.modules.runs,
+            &lead.actor,
+            &lead.workspace_id,
+            &run_id,
+            &coral_run::RunInspection::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        inspected.submission.unwrap().interaction.sub_agent.as_ref(),
+        Some(&expected)
+    );
 }

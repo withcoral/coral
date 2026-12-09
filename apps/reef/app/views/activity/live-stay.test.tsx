@@ -14,7 +14,7 @@ import type { ActivityPage, ActivityRow, LiveLatest } from './types'
 // another, through the view's own navigation, on a fake clock. navigation.test.ts owns
 // which record it selects.
 // Catches: live mode replacing a record you had no time to read, a snapshot restarting
-// the wait, a step that lands after you closed the rail or turned live mode off, and a
+// the wait, a step that lands after you closed the details or turned live mode off, and a
 // wait that replays each record that arrived meanwhile instead of the newest.
 
 const list = '/workspaces/finance/activity'
@@ -403,7 +403,7 @@ it.each<[string, () => void, boolean]>([
   expect(view.records).not.toContain(runName('newer'))
 })
 
-/** Writes `text` as the comment of the review the rail shows. */
+/** Writes `text` as the comment of the review the details show. */
 const write = (text: string) =>
   act(async () => {
     fireEvent.change(screen.getByRole('textbox', { name: 'Comment (optional)' }), {
@@ -446,7 +446,9 @@ it.each(comments)(
     screen.getByRole('button', { name: 'Discard comment' }).click()
     await pass(300)
     await pass(MIN_LIVE_RECORD_STAY_MS)
-    expect(view.records).toEqual([runName('old'), runName('older')])
+    // Your pick opened the older Run's waterfall. Live mode's step did not replace it.
+    expect(view.records).toEqual([runName('old'), null])
+    expect(view.address().getAll('expand')).toEqual([runName('older')])
     expect(view.address().has('live')).toBe(false)
   },
 )

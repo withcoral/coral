@@ -1,3 +1,4 @@
+import * as animations from '@/wax/animations/animations.css'
 import * as Button from '@/wax/components/button'
 import { TextInput } from '@/wax/components/inputs/text/text-input'
 import { Typography } from '@/wax/components/typography'
@@ -9,18 +10,27 @@ import * as styles from './find-controls.css'
  */
 export function FindControls({
   label,
+  placeholder = 'Find',
   query,
   onQueryChange,
   status,
+  pending = false,
   count,
   onStep,
 }: {
   /** What Find searches; the field is named "Find in" it. */
   label: string
+  /** Says what the field searches, where the page does not make it plain. */
+  placeholder?: string
   query: string
   onQueryChange: (next: string) => void
   /** What Find says it found, such as "1 of 3". */
   status: string
+  /**
+   * What Find found can still change: the status pulses. Motion is all that shows it
+   * here, so the page also says in words what it waits for.
+   */
+  pending?: boolean
   /** How many matches there are to step through. */
   count: number
   onStep: (by: 1 | -1) => void
@@ -32,7 +42,7 @@ export function FindControls({
           type="search"
           icon="Search"
           ariaLabel={`Find in ${label}`}
-          placeholder="Find"
+          placeholder={placeholder}
           value={query}
           onChange={onQueryChange}
           onKeyDown={(event) => {
@@ -45,7 +55,11 @@ export function FindControls({
           }}
         />
       </div>
-      <Typography.BodySmall variant="tertiary" role="status">
+      <Typography.BodySmall
+        variant="tertiary"
+        role="status"
+        className={pending ? animations.pulseAnimation : undefined}
+      >
         {status}
       </Typography.BodySmall>
       <Button.IconButton

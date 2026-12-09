@@ -711,7 +711,7 @@ impl UserTokens {
         {
             StoredUpstreamSubject::Present(upstream) => Some(upstream),
             StoredUpstreamSubject::Absent => None,
-            StoredUpstreamSubject::Corrupt => {
+            StoredUpstreamSubject::MissingRow | StoredUpstreamSubject::Corrupt => {
                 return Err(TokenRefusal::Corrupt("corrupt_user_identity"));
             }
         };

@@ -195,7 +195,7 @@ const meta = {
               ? new Promise(() => {})
               : {
                   error: context.parameters.dialogError ?? null,
-                  credential: null,
+                  credential: context.parameters.dialogCredential ?? null,
                   refused: context.parameters.dialogRefused,
                 }
           },
@@ -1237,6 +1237,7 @@ const organizationPeople = [jordan, sam].map((profile) => ({
 }))
 const organizationMembers = {
   form,
+  inviteMode: 'none' as const,
   currentUser: jordan.user,
   nextPage: '',
   memberships: [jordan, alice].map((profile) => ({
@@ -1244,9 +1245,8 @@ const organizationMembers = {
     etag: profile.user,
     profile,
     role: profile === jordan ? ('Owner' as const) : ('Member' as const),
-    enabled: profile === jordan,
-    manuallyDisabled: profile !== jordan,
-    upstreamDisabled: false,
+    state: profile === jordan ? ('Enabled' as const) : ('Disabled' as const),
+    upstreamDisabled: profile !== jordan,
     soleOwnerOf: [] as string[],
   })),
   candidates: organizationPeople,
@@ -1284,6 +1284,98 @@ export const FilterOrganizationMembers: Story = {
 export const OrganizationMembersEmpty: Story = {
   render: () => <OrganizationMembersPage {...organizationMembers} memberships={[]} />,
 }
+export const OrganizationMemberStates: Story = {
+  parameters: { chromatic: { viewports: [390, 1280] } },
+  render: () => (
+    <OrganizationMembersPage
+      {...organizationMembers}
+      inviteMode="credential_link"
+      memberships={[
+        {
+          name: 'organizationMemberships/jordan',
+          etag: jordan.user,
+          profile: jordan,
+          role: 'Owner',
+          state: 'Enabled',
+          upstreamDisabled: false,
+          soleOwnerOf: [],
+        },
+        {
+          name: 'organizationMemberships/priya',
+          etag: 'users/priya',
+          profile: { user: 'users/priya', name: '', email: 'priya@example.com', local: false },
+          role: 'Member',
+          state: 'Invited',
+          upstreamDisabled: false,
+          soleOwnerOf: [],
+        },
+        {
+          name: 'organizationMemberships/sam',
+          etag: sam.user,
+          profile: sam,
+          role: 'Member',
+          state: 'Not joined',
+          upstreamDisabled: false,
+          soleOwnerOf: [],
+        },
+        {
+          name: 'organizationMemberships/alice',
+          etag: alice.user,
+          profile: alice,
+          role: 'Member',
+          state: 'Disabled',
+          upstreamDisabled: true,
+          soleOwnerOf: [],
+        },
+      ]}
+    />
+  ),
+}
+export const InviteOrganizationMemberDialog: Story = {
+  render: OrganizationMemberStates.render,
+  play: async ({ canvas, canvasElement }) => {
+    await userEvent.click(canvas.getByRole('button', { name: 'Invite' }))
+    await within(canvasElement.ownerDocument.body).findByRole('dialog', { name: 'Invite member' })
+  },
+}
+export const InviteOrganizationMemberLink: Story = {
+  render: OrganizationMemberStates.render,
+  parameters: {
+    dialogCredential: 'https://coral.example.com/oauth/credential?token=storybook-only-link',
+  },
+  play: async ({ canvas, canvasElement }) => {
+    await userEvent.click(canvas.getByRole('button', { name: 'Invite' }))
+    const body = within(canvasElement.ownerDocument.body)
+    const dialog = await body.findByRole('dialog', { name: 'Invite member' })
+    await userEvent.type(within(dialog).getByLabelText('Email'), 'new@example.com')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Invite' }))
+    await body.findByRole('dialog', { name: 'Save the one-time link' })
+  },
+}
+export const DisabledOrganizationMembers: Story = {
+  render: () => (
+    <OrganizationMembersPage
+      {...organizationMembers}
+      memberships={[
+        ...organizationMembers.memberships,
+        {
+          name: 'organizationMemberships/sam',
+          etag: sam.user,
+          profile: sam,
+          role: 'Member' as const,
+          state: 'Disabled' as const,
+          upstreamDisabled: false,
+          soleOwnerOf: [],
+        },
+      ]}
+    />
+  ),
+  play: async ({ canvas }) => {
+    // Only upstream-suspended rows carry the external-directory explanation.
+    await expect(canvas.getAllByRole('cell', { name: 'Disabled' })).toHaveLength(2)
+    await expect(canvas.getAllByTitle('Disabled by an external directory')).toHaveLength(1)
+  },
+}
 async function openMemberDialog(
   canvas: ReturnType<typeof within>,
   root: HTMLElement,
@@ -1291,22 +1383,60 @@ async function openMemberDialog(
     actionsName,
     menuItem,
     dialogName,
-  }: { actionsName: string; menuItem: string; dialogName: string },
+    expectedItems,
+  }: {
+    actionsName: string
+    menuItem: string
+    dialogName: string
+    expectedItems?: string[]
+  },
 ) {
   await userEvent.click(canvas.getByRole('button', { name: actionsName }))
   const body = within(root.ownerDocument.body)
+  if (expectedItems) {
+    await expect((await body.findAllByRole('menuitem')).map((item) => item.textContent)).toEqual(
+      expectedItems,
+    )
+  }
   await userEvent.click(await body.findByRole('menuitem', { name: menuItem }))
   return body.findByRole('dialog', { name: dialogName })
 }
 export const ChangeOrganizationMemberRole: Story = {
-  ...OrganizationMembers,
+  parameters: { chromatic: { viewports: [390, 1280] } },
+  render: () => (
+    <OrganizationMembersPage
+      {...organizationMembers}
+      memberships={[
+        ...organizationMembers.memberships,
+        {
+          name: 'organizationMemberships/pat',
+          etag: 'users/pat',
+          profile: { user: 'users/pat', name: 'Pat Kim', email: 'pat@example.com', local: false },
+          role: 'Unknown' as const,
+          state: 'Enabled' as const,
+          upstreamDisabled: false,
+          soleOwnerOf: [],
+        },
+      ]}
+    />
+  ),
   play: async ({ canvas, canvasElement }) => {
     const body = within(canvasElement.ownerDocument.body)
+
+    // An unknown future role hides `Change role` rather than coercing it to `member`,
+    // and no row offers manual `Disable` or `Enable`.
+    await userEvent.click(canvas.getByRole('button', { name: 'Actions for Pat Kim' }))
+    await expect((await body.findAllByRole('menuitem')).map((item) => item.textContent)).toEqual([
+      'Remove from organization',
+    ])
+    await userEvent.keyboard('{Escape}')
+
     const dialog = within(
       await openMemberDialog(canvas, canvasElement, {
         actionsName: 'Actions for Alice Chen',
         menuItem: 'Change role',
         dialogName: "Change Alice Chen's role",
+        expectedItems: ['Change role', 'Remove from organization'],
       }),
     )
     await userEvent.click(dialog.getByRole('button', { name: 'Role for Alice Chen: Member' }))
@@ -1324,6 +1454,7 @@ export const ChangeOrganizationMemberRole: Story = {
         actionsName: 'Actions for Jordan Lee',
         menuItem: 'Change role',
         dialogName: 'Change your role',
+        expectedItems: ['Change role', 'Remove from organization'],
       }),
     )
     await userEvent.click(selfDialog.getByRole('button', { name: 'Role for Jordan Lee: Owner' }))
@@ -1335,117 +1466,6 @@ export const ChangeOrganizationMemberRole: Story = {
     )
     const selfSubmit = selfDialog.getByRole('button', { name: 'Save role' }) as HTMLButtonElement
     await expect(new FormData(selfSubmit.form!).get('role')).toBe('member')
-  },
-}
-export const DisableAndEnableOrganizationMember: Story = {
-  parameters: { chromatic: { viewports: [390, 1280] } },
-  render: () => (
-    <OrganizationMembersPage
-      {...organizationMembers}
-      memberships={[
-        ...organizationMembers.memberships,
-        {
-          name: 'organizationMemberships/sam',
-          etag: sam.user,
-          profile: sam,
-          role: 'Member' as const,
-          enabled: false,
-          manuallyDisabled: true,
-          upstreamDisabled: true,
-          soleOwnerOf: [],
-        },
-        {
-          name: 'organizationMemberships/pat',
-          etag: 'users/pat',
-          profile: { user: 'users/pat', name: 'Pat Kim', email: 'pat@example.com', local: false },
-          role: 'Unknown' as const,
-          enabled: false,
-          manuallyDisabled: false,
-          upstreamDisabled: true,
-          soleOwnerOf: [],
-        },
-      ]}
-    />
-  ),
-  play: async ({ canvas, canvasElement }) => {
-    const body = within(canvasElement.ownerDocument.body)
-
-    await expect(canvas.getByTitle('Disabled by an external directory')).toBeVisible()
-    await expect(canvas.getByTitle('Disabled in Coral and by an external directory')).toBeVisible()
-
-    // Upstream suspension alone offers `Disable in Coral`, and an unknown future
-    // role hides `Change role` rather than coercing it to `member`.
-    await userEvent.click(canvas.getByRole('button', { name: 'Actions for Pat Kim' }))
-    await expect(body.queryByRole('menuitem', { name: 'Change role' })).toBeNull()
-    await userEvent.click(await body.findByRole('menuitem', { name: 'Disable in Coral' }))
-    const upstreamOnlyDialog = within(await body.findByRole('dialog', { name: 'Disable Pat Kim' }))
-    const upstreamOnlySubmit = upstreamOnlyDialog.getByRole('button', {
-      name: 'Disable',
-    }) as HTMLButtonElement
-    const upstreamOnlyFields = new FormData(upstreamOnlySubmit.form!)
-    await expect(upstreamOnlyFields.get('intent')).toBe('setOrganizationMemberEnabled')
-    await expect(upstreamOnlyFields.get('name')).toBe('organizationMemberships/pat')
-    await expect(upstreamOnlyFields.get('state')).toBe('disabled')
-    await userEvent.click(upstreamOnlyDialog.getByRole('button', { name: 'Cancel' }))
-
-    const disableDialog = within(
-      await openMemberDialog(canvas, canvasElement, {
-        actionsName: 'Actions for Jordan Lee',
-        menuItem: 'Disable',
-        dialogName: 'Disable your access',
-      }),
-    )
-    const disableSubmit = disableDialog.getByRole('button', {
-      name: 'Disable',
-    }) as HTMLButtonElement
-    const disableFields = new FormData(disableSubmit.form!)
-    await expect(disableFields.get('intent')).toBe('setOrganizationMemberEnabled')
-    await expect(disableFields.get('name')).toBe('organizationMemberships/jordan')
-    await expect(disableFields.get('state')).toBe('disabled')
-    await userEvent.click(disableDialog.getByRole('button', { name: 'Cancel' }))
-
-    // Enabling a manually disabled member without upstream suspension restores access directly.
-    const directEnableDialog = within(
-      await openMemberDialog(canvas, canvasElement, {
-        actionsName: 'Actions for Alice Chen',
-        menuItem: 'Enable',
-        dialogName: 'Enable Alice Chen',
-      }),
-    )
-    await waitFor(() =>
-      expect(
-        directEnableDialog.getByText(
-          'Enable Alice Chen to restore their organization access. They must sign in again.',
-        ),
-      ).toBeVisible(),
-    )
-    await expect(
-      directEnableDialog.queryByText(/An external directory suspends this person/),
-    ).toBeNull()
-    const directEnableSubmit = directEnableDialog.getByRole('button', {
-      name: 'Enable',
-    }) as HTMLButtonElement
-    const directEnableFields = new FormData(directEnableSubmit.form!)
-    await expect(directEnableFields.get('intent')).toBe('setOrganizationMemberEnabled')
-    await expect(directEnableFields.get('name')).toBe('organizationMemberships/alice')
-    await expect(directEnableFields.get('state')).toBe('enabled')
-    await userEvent.click(directEnableDialog.getByRole('button', { name: 'Cancel' }))
-
-    const enableDialog = within(
-      await openMemberDialog(canvas, canvasElement, {
-        actionsName: 'Actions for Sam Rivera',
-        menuItem: 'Enable',
-        dialogName: 'Enable Sam Rivera',
-      }),
-    )
-    await waitFor(() =>
-      expect(enableDialog.getByText(/An external directory suspends this person/)).toBeVisible(),
-    )
-    const enableSubmit = enableDialog.getByRole('button', { name: 'Enable' }) as HTMLButtonElement
-    const enableFields = new FormData(enableSubmit.form!)
-    await expect(enableFields.get('intent')).toBe('setOrganizationMemberEnabled')
-    await expect(enableFields.get('name')).toBe('organizationMemberships/sam')
-    await expect(enableFields.get('state')).toBe('enabled')
   },
 }
 export const RemoveOrganizationMember: Story = {

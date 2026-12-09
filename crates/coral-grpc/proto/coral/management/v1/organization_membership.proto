@@ -4,7 +4,7 @@ package coral.management.v1;
 import "coral/management/v1/workspace.proto";
 import "google/protobuf/empty.proto";
 
-// Current Organization Owner inspection, role/state administration, and atomic offboarding.
+// Current Organization Owner inspection, invitation, role/state administration, and atomic offboarding.
 service OrganizationMembershipService {
   // Own current Membership and profile; does not read the administration directory.
   rpc GetCurrentOrganizationMembership(GetCurrentOrganizationMembershipRequest) returns (OrganizationMembership) {
@@ -14,6 +14,10 @@ service OrganizationMembershipService {
   rpc ListOrganizationMemberships(ListOrganizationMembershipsRequest) returns (ListOrganizationMembershipsResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
   }
+  // Invites a person by email as an enabled Organization Member.
+  rpc InviteOrganizationMember(InviteOrganizationMemberRequest) returns (InviteOrganizationMemberResponse);
+  // Resends an invitation to an unjoined Organization Member through the configured directory.
+  rpc ResendOrganizationMemberInvitation(ResendOrganizationMemberInvitationRequest) returns (google.protobuf.Empty);
   // Changes a Membership's role with an exact etag.
   rpc SetOrganizationMembershipRole(SetOrganizationMembershipRoleRequest) returns (OrganizationMembership);
   // Manually disables or re-enables a Membership with an exact etag.
@@ -59,6 +63,10 @@ message OrganizationMembership {
   optional bool upstream_disabled = 6;
   // Whether an Organization Owner manually disabled this Membership.
   optional bool manually_disabled = 7;
+  // Whether the User holds a Sign-in Credential.
+  optional bool has_sign_in_credential = 8;
+  // Whether the User holds a User Identifier from an identity provider.
+  optional bool has_user_identifier = 9;
 }
 
 // Inspects the authenticated User's own current Membership and profile.
@@ -78,6 +86,36 @@ message ListOrganizationMembershipsResponse {
   repeated OrganizationMembership memberships = 1;
   // Empty at end.
   string next_page_token = 2;
+  // How an Organization Owner invites people in this deployment.
+  InviteMode invite_mode = 3;
+  // Whether an Organization Owner can change a Member's email.
+  bool can_change_email = 4;
+  // Whether an Organization Owner can resend an invitation to an unjoined Member.
+  bool can_resend_invitation = 5;
+}
+
+// Invites a person by email to become an enabled Organization Member.
+message InviteOrganizationMemberRequest {
+  // Email address for the invited Member; trimmed and compared without regard to ASCII case.
+  string email = 1;
+  // Required first-party UUID so a retried invite does not run twice.
+  string request_id = 2;
+}
+
+// Result of inviting a person to the Organization.
+message InviteOrganizationMemberResponse {
+  // Created Organization Membership.
+  OrganizationMembership membership = 1;
+  // One-time Credential Link when `invite_mode` is `INVITE_MODE_CREDENTIAL_LINK`.
+  optional string credential_link = 2;
+}
+
+// Resends an invitation to an unjoined Organization Member.
+message ResendOrganizationMemberInvitationRequest {
+  // Canonical Organization Membership name: organizationMemberships/{user}.
+  string name = 1;
+  // Required first-party UUID so a retried resend does not run twice.
+  string request_id = 2;
 }
 
 // Removes Membership and current private work while preserving retained history.

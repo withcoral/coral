@@ -106,17 +106,38 @@ impl AccountModule {
         id: &ProviderSetupId,
         configuration_revision: i64,
         fields: BTreeMap<String, CredentialField>,
+        publish: Option<super::setup::SetupPublication>,
     ) -> Result<super::setup::SetupAuthentication, Error> {
         let (values, references) = split_fields(fields);
         if references.is_empty() {
             let values = CredentialValues::new(values).map_err(|_invalid| Error::AccountInput)?;
             return self
-                .authorize_setup(context, owner, id, configuration_revision, values)
+                .save_setup_material(
+                    context,
+                    owner,
+                    id,
+                    configuration_revision,
+                    CredentialMaterial::Values(values),
+                    publish,
+                )
                 .await;
         }
-        let contract = self
-            .admit_setup_fields(context, owner, id, configuration_revision, &references)
-            .await?;
+        let Some(contract) = self
+            .admit_setup_fields(
+                context,
+                owner,
+                id,
+                configuration_revision,
+                &references,
+                publish.as_ref(),
+            )
+            .await?
+        else {
+            return self
+                .providers
+                .setup_authentication(context.actor(), owner, id, context.occurred_at())
+                .await;
+        };
         self.check_read_once(&contract, &values, &references)
             .await?;
         self.save_setup_material(
@@ -125,11 +146,13 @@ impl AccountModule {
             id,
             configuration_revision,
             CredentialMaterial::Fields { values, references },
+            publish,
         )
         .await
     }
 
-    /// The contract to check a Setup's references against, before any store read.
+    /// The contract to check a Setup's references against, before any store read;
+    /// returns `None` when `publish` is an exact replay of an already-committed Publication.
     async fn admit_setup_fields(
         &self,
         context: &ChangeContext,
@@ -137,7 +160,8 @@ impl AccountModule {
         id: &ProviderSetupId,
         configuration_revision: i64,
         references: &BTreeMap<String, SecretReference>,
-    ) -> Result<ProviderCredentialContract, Error> {
+        publish: Option<&super::setup::SetupPublication>,
+    ) -> Result<Option<ProviderCredentialContract>, Error> {
         let mut tx = self.providers.database.begin_read_snapshot().await?;
         let evidence = self
             .providers
@@ -150,9 +174,22 @@ impl AccountModule {
             )
             .await?;
         crate::require_owner(&evidence)?;
+        if let Some(publish) = publish {
+            if self
+                .check_setup_publication_replay(&mut tx, context.actor(), owner, id, publish)
+                .await?
+            {
+                tx.commit().await?;
+                return Ok(None);
+            }
+            if publish.route() != crate::CredentialRoute::Fixed {
+                return Err(Error::SecretReferenceNotAllowed);
+            }
+        }
         let loaded = crate::started_setup(&mut tx, context.actor(), owner, id).await?;
         if loaded.setup.state() == crate::ProviderSetupState::AwaitingAuthorization
             && loaded.setup.input_kind() == coral_catalog::ProviderSetupInputKind::Mcp
+            && publish.is_none()
         {
             return Err(Error::SecretReferenceNotAllowed);
         }
@@ -165,10 +202,14 @@ impl AccountModule {
         }
         let contract =
             crate::configuration::effective_contract(self.providers.outbound_policy, &loaded)?;
+        if let Some(publish) = publish {
+            self.validate_setup_publication(&mut tx, owner, &loaded, &contract, publish)
+                .await?;
+        }
         self.admit_setup_references(&mut tx, owner, &contract, references)
             .await?;
         tx.commit().await?;
-        Ok(contract)
+        Ok(Some(contract))
     }
 
     /// Reads each reference once and checks the values fit the method. The values

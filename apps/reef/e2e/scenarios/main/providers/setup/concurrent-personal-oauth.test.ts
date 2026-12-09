@@ -10,7 +10,6 @@ import {
   chooseFile,
   confirmConfiguration,
   createWorkspace,
-  nextPublication,
   waitForPublication,
 } from '../../../../support/providers.ts'
 
@@ -45,27 +44,24 @@ test('Concurrent personal sign-ins preserve each creation choice in the same bro
         }
       })
       await step(
-        'Each callback returns to its own personal grant review and publishes only that account',
+        'Each callback completes its own setup publication and promotes only that account',
         async () => {
           for (const [index, flow] of flows.entries()) {
             await page.goto(flow.consent)
-            const published = nextPublication(page)
             await page.getByRole('link', { name: 'Approve fixture access', exact: true }).click()
-            // The sign-in answered the account question, so its callback adds
-            // the provider from this flow's own setup.
-            const form = await published
-            expect(form.get('setup')).toBe(flow.setup.split('/').at(-1))
-            expect(form.get('account')).toBe('caller')
-            const grant = form.get('accountGrant')
             await waitForPublication(page)
             const provider = new URL(page.url()).pathname.slice(1)
+            const settled = await api.setups.getProviderSetup({ name: flow.setup })
+            expect(settled.publicationResult?.provider).toBe(provider)
             const inspect = (scope: ProviderAccountScope) =>
               api.accounts.getProviderAccount({
                 parent: `workspaces/${workspace}`,
                 provider,
                 scope,
               })
-            expect((await inspect(ProviderAccountScope.USER)).account!.id).toBe(grant)
+            expect((await inspect(ProviderAccountScope.USER)).account!.id).toBe(
+              settled.provisionalGrantId,
+            )
             expect((await inspect(ProviderAccountScope.SHARED)).account).toBeUndefined()
             expect(upstreams[index].counts.tokens).toBe(1)
           }

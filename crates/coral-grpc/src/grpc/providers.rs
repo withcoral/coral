@@ -209,7 +209,44 @@ fn authorization_view(
         expire_time: Some(timestamp(authorization.expires_at)),
         failure_code: authorization.failure_code.unwrap_or_default(),
         client_id: authorization.client_id.unwrap_or_default(),
+        publish: authorization
+            .publish
+            .map(|publish| wire::ProviderSetupPublication {
+                request_id: publish.request_id().to_string(),
+                namespace: publish.namespace().as_str().to_owned(),
+                credential_route: Some(credential_route(publish.route())),
+            }),
     }
+}
+
+fn publication_view(publication: &domain::ProviderPublication) -> wire::ProviderPublication {
+    wire::ProviderPublication {
+        name: format!(
+            "{}/providerPublications/{}",
+            parent(publication.request().workspace_id()),
+            publication.id()
+        ),
+        outcome: outcome(publication.outcome()).into(),
+        diagnostic: publication.diagnostic().map(diagnostic),
+        provider: publication
+            .published_provider()
+            .map_or_default(provider_name),
+    }
+}
+
+fn setup_publication(
+    value: Option<wire::ProviderSetupPublication>,
+) -> Result<Option<domain::SetupPublication>, Status> {
+    value
+        .map(|publish| {
+            domain::SetupPublication::new(
+                ManagementRequestId::parse(&publish.request_id).map_err(error)?,
+                ProviderNamespace::parse(&publish.namespace).map_err(error)?,
+                route(publish.credential_route)?,
+            )
+            .map_err(error)
+        })
+        .transpose()
 }
 pub(super) fn diagnostic(value: &domain::PublicationDiagnostic) -> wire::ProviderDiagnostic {
     wire::ProviderDiagnostic {
@@ -495,6 +532,7 @@ impl GrpcServices {
             // Without credential storage, nobody can connect an account.
             connect_available: readiness.is_some_and(|readiness| readiness.now),
             connect_later_available: readiness.is_some_and(|readiness| readiness.later),
+            publication_result: inspected.publication.as_ref().map(publication_view),
         }))
     }
 
@@ -651,6 +689,10 @@ impl wire::provider_setup_service_server::ProviderSetupService for GrpcServices 
                 domain::account::ProviderAccountId::parse(&req.replacement_grant).map_err(error)?,
             )
         };
+        let client = match setup_publication(req.publish)? {
+            Some(publish) => client.publishing(publish),
+            None => client,
+        };
         self.accounts()?
             .start_setup_authorization(&context, &owner, &id, req.configuration_revision, client)
             .await
@@ -725,6 +767,7 @@ impl wire::provider_setup_service_server::ProviderSetupService for GrpcServices 
         let req = request.into_inner();
         let (owner, id) = resource(&req.name, "providerSetups")?;
         let id = ProviderSetupId::parse(id).map_err(error)?;
+        let publish = setup_publication(req.publish)?;
         let authentication = self
             .accounts()?
             .authorize_setup_fields(
@@ -733,6 +776,7 @@ impl wire::provider_setup_service_server::ProviderSetupService for GrpcServices 
                 &id,
                 req.configuration_revision,
                 super::accounts::credential_fields(req.credential_values, req.secret_references)?,
+                publish,
             )
             .await
             .map_err(error)?;
@@ -866,22 +910,12 @@ impl wire::provider_service_server::ProviderService for GrpcServices {
                 domain::account::ProviderAccountId::parse(&req.account_grant).map_err(error)?,
             )
         };
-        let view = {
-            let publication = self
-                .provider_workflow
-                .publish_workspace_provider(&context, publication_request)
-                .await
-                .map_err(error)?;
-            wire::ProviderPublication {
-                name: format!("{}/providerPublications/{}", req.parent, publication.id()),
-                outcome: outcome(publication.outcome()).into(),
-                diagnostic: publication.diagnostic().map(diagnostic),
-                provider: publication
-                    .published_provider()
-                    .map_or_default(provider_name),
-            }
-        };
-        Ok(Response::new(view))
+        let publication = self
+            .provider_workflow
+            .publish_workspace_provider(&context, publication_request)
+            .await
+            .map_err(error)?;
+        Ok(Response::new(publication_view(&publication)))
     }
 
     #[tracing::instrument(skip_all, name = "coral.private.list_providers")]

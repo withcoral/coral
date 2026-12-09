@@ -105,6 +105,19 @@ An MCP provider's authorization server can identify Coral in two ways. It can fe
 
 The setting applies when Coral sets up a new OAuth client. It does not change a client ID that someone entered or a registration that Coral already holds.
 
+#### Attribution headers
+
+| Key                   | Description                                                                                                         | Required | Default |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------- | -------- | ------- |
+| `attribution_headers` | Sends `Coral-Run-Id` and `Coral-Invocation-Id` headers on same-origin HTTP and MCP provider tool calls when `true`. | No       | `false` |
+
+When you set `attribution_headers = true`, Coral attaches two non-secret headers to each outbound provider tool call:
+
+- `Coral-Run-Id`: the bare run identifier, such as `height-word-database-library`.
+- `Coral-Invocation-Id`: the bare UUID of that tool call.
+
+Coral drops both headers if an HTTP redirect crosses to another origin. Coral does not send either header during MCP provider setup discovery.
+
 ### `[runtime]`
 
 Write byte sizes as plain numbers. For example, write `134217728` for 128MiB.
@@ -175,6 +188,8 @@ Each `[[secret_stores]]` table defines a connection to a secrets system that you
 
 Organization owners can see each store's name, kind and status in **Settings**, under **Secret stores**. Open **Settings** from the account menu. There, organization owners grant a store to a workspace, or revoke that grant. An archived workspace keeps its grants, and you cannot change them until you restore it. A grant whose store you remove from this file shows as **Removed from config**.
 
+A workspace owner uses a granted store when they connect a shared account. Each credential field holds a value entered in Coral, or a reference to a secret in a granted store. What a reference holds depends on the store's kind. Coral reads the secret once to check the reference. Then Coral reads the secret again for each call, and keeps no copy.
+
 #### Read from environment variables
 
 The `env` kind reads each value from an environment variable of the Coral process. Use it when your platform injects secrets into the environment, for example from Kubernetes Secrets. Both the Community Edition and the Enterprise Edition have the `env` kind.
@@ -230,6 +245,8 @@ secret_id_env = "CORAL_PLATFORM_SECRET_ID"
 | `auth.role_id`       | The role's ID                                                                                                    | Yes      | N/A       |
 | `auth.secret_id_env` | Name of the environment variable that holds the role's secret ID                                                 | Yes      | N/A       |
 
+A reference to a `kv-v2` store names an entry by its path under `mount`, such as `apps/jira`, and one key in that entry, such as `api_token`. Coral reads the key from the latest version of the entry, and the key's value must be a string. Coral cannot read an entry whose latest version is deleted.
+
 A store's name stands for one trust boundary. To move the same store to a new host, change its `address`. To point at a different store, add a new store under a new name.
 
 Coral reads this section when it starts, and stores no credential for a store in its database.
@@ -239,8 +256,6 @@ Coral reads this section when it starts, and stores no credential for a store in
 - A store whose kind your build of Coral cannot read does not stop Coral from starting. Coral logs a warning, shows the store as **Not in this build**, and every read from it fails. Its grants and references stay.
 - Coral logs in when it first needs a token. When it next needs a value, it renews a renewable token past half of its lease. It logs in again when a tenth of the lease is left, and never later than ten seconds before its end, or when the store refuses the renewal. For example, with a one-hour lease, Coral logs in again with six minutes left. With a lease of ten seconds or less, Coral logs in again at half the lease's length. If the store does not answer a renewal, Coral keeps using the token until it nears its end, and tries the renewal again after five seconds. So a store that is idle for a whole lease costs one more login.
 - Each login uses the role's secret ID, so do not limit the role with `secret_id_num_uses`, or give the secret ID a TTL shorter than you can replace it in.
-
-A workspace owner uses a granted store when they connect a shared account. For each field, they choose **Use a secret store**, pick the store, and enter what its kind asks for. Coral reads the value once to check it. Then Coral reads the value again for each call, and keeps no copy.
 
 #### Read from AWS Secrets Manager
 
