@@ -1,8 +1,11 @@
 # yaml-language-server: $schema=../schema.json
+# Icons are the favicons from https://platform.minimax.io/docs.
 schema_version: 1
 id: minimax_chat
 display_name: MiniMax Chat
 description: Chat completions from MiniMax, including MiniMax-M4.
+icons:
+  light: logo.png
 source:
   openapi:
     url: https://platform.minimax.io/docs/api-reference/text/api/openapi-chat-openai.json
