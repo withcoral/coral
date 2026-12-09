@@ -1211,31 +1211,6 @@ pub(super) async fn current_provider(
     row.map(ProviderWithActiveGenerationRow::decode).transpose()
 }
 
-/// Reads the active Generation of one Workspace's Provider, in any state.
-/// `None` means the Workspace has no such Provider.
-pub(super) async fn provider_active_generation(
-    transaction: &mut Transaction<'_>,
-    workspace_id: &WorkspaceId,
-    provider_id: &ProviderId,
-) -> Result<Option<ProviderGenerationId>, Error> {
-    let row: Option<(String,)> = transaction
-        .fetch_optional(
-            Query::select()
-                .column(ProviderRecords::ActiveGenerationId)
-                .from(ProviderRecords::Table)
-                .and_where(exact_provider_owner(workspace_id))
-                .and_where(Expr::col(ProviderRecords::Id).eq(provider_id.to_string()))
-                .to_owned(),
-        )
-        .await?;
-    row.map(|(generation_id,)| {
-        ProviderGenerationId::parse(&generation_id).map_err(|_error| {
-            Error::CorruptData("Provider has invalid active Generation".to_string())
-        })
-    })
-    .transpose()
-}
-
 pub(super) async fn update_source_url(
     transaction: &mut Transaction<'_>,
     owner: &WorkspaceId,

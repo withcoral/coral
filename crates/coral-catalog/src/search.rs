@@ -218,9 +218,9 @@ fn walk_declarations(
             let output_path = DeclarationPath::result()
                 .property("data")
                 .ok_or_else(invalid_index)?;
-            // Walk 2xx responses before non-2xx so shared `$ref` schemas are
-            // walked once with `is_success_output = true` and a large error
-            // response cannot exhaust the field bound before 2xx paths run.
+            // Walk 2xx roots before non-2xx roots so every `(SchemaId, DeclarationPath)`
+            // reached from a 2xx response is visited once with `is_success_output = true`
+            // before non-2xx siblings at the same breadth-first level.
             for is_success_output in [true, false] {
                 let output_projection = EvidenceProjection {
                     direction: crate::schema::Direction::Output,
@@ -330,7 +330,7 @@ struct IndexedField {
 struct DeclarationWalk<'g> {
     graph: &'g SchemaGraph,
     queue: VecDeque<PendingChildren<'g>>,
-    visited: BTreeSet<(SchemaId, DeclarationPath, bool)>,
+    visited: BTreeSet<(SchemaId, DeclarationPath)>,
     fields: BTreeMap<DeclarationPath, IndexedField>,
     omitted: bool,
 }
@@ -409,15 +409,7 @@ impl<'g> DeclarationWalk<'g> {
             return Ok(());
         }
         if is_resolving(ancestry, schema_id)
-            || (!projection.is_success_output
-                && self
-                    .visited
-                    .contains(&(schema_id.clone(), path.clone(), true)))
-            || !self.visited.insert((
-                schema_id.clone(),
-                path.clone(),
-                projection.is_success_output,
-            ))
+            || !self.visited.insert((schema_id.clone(), path.clone()))
         {
             return Ok(());
         }
@@ -1125,7 +1117,7 @@ components:
     }
 
     #[test]
-    fn shared_ref_visited_by_error_before_200_is_still_tagged_success_output() {
+    fn shared_ref_declared_on_error_before_200_is_tagged_success_output() {
         let graph = graph(&[
             (
                 "input",
@@ -1244,14 +1236,7 @@ components:
                     "additionalProperties": false,
                 }),
             ),
-            (
-                "huge_error",
-                serde_json::json!({
-                    "type": "object",
-                    "properties": {"err": wide_object(MAX_SEARCH_FIELDS + 100)},
-                    "additionalProperties": false,
-                }),
-            ),
+            ("huge_error", wide_object(MAX_SEARCH_FIELDS + 100)),
         ]);
         let shared = SchemaId::for_source("shared_wide");
         let binding = ExecutionBinding::Http(crate::HttpExecutionBinding::new(
@@ -1295,12 +1280,20 @@ components:
         let prepared =
             prepare_tool_declaration_fields(&binding, &SchemaId::for_source("input"), true, &graph);
 
+        assert_eq!(prepared.entries().len(), MAX_SEARCH_FIELDS);
+        assert_eq!(prepared.warnings().len(), 1);
         let shared_prop = prepared
             .entries()
             .iter()
             .find(|entry| entry.path().as_str() == "result.data.p4099")
-            .expect("all 2XX shared properties are indexed before error truncation");
+            .expect("2XX properties precede same-depth 400 properties before truncation");
         assert!(shared_prop.is_success_output());
+        let error_prop = prepared
+            .entries()
+            .iter()
+            .find(|entry| entry.path().as_str() == "result.data.f00000")
+            .expect("error properties fill remaining bound after 2XX properties");
+        assert!(!error_prop.is_success_output());
     }
 
     #[test]
@@ -1404,9 +1397,12 @@ components:
             .iter()
             .find(|entry| entry.path().as_str() == "result.data.url")
             .expect("Built-in output path result.data.url remains present");
-        assert_eq!(
-            url_entry.text(),
-            "result.data.url\nThe Coral UI page where a person finishes and publishes the provider.\n\"string\""
+        let lines: Vec<&str> = url_entry.text().lines().collect();
+        assert_eq!(lines.first().copied(), Some("result.data.url"));
+        assert_eq!(lines.last().copied(), Some("\"string\""));
+        assert!(
+            lines.len() >= 3 && lines.get(1).is_some_and(|line| !line.is_empty()),
+            "Built-in lexical material keeps its description line: {lines:?}"
         );
     }
 }

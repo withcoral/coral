@@ -262,11 +262,17 @@ pub async fn active_generation_declaration_fields_in_transaction(
     if tool_keys.is_empty() {
         return Ok(BTreeMap::new());
     }
-    if repository::provider_active_generation(transaction, workspace_id, provider_id)
-        .await?
-        .as_ref()
-        != Some(generation_id)
-    {
+    let Some(stored) = repository::current_provider(
+        transaction,
+        workspace_id,
+        repository::ProviderKey::Id(provider_id),
+        coral_db::RowLock::None,
+    )
+    .await?
+    else {
+        return Ok(BTreeMap::new());
+    };
+    if &stored.generation_id != generation_id {
         return Ok(BTreeMap::new());
     }
     let tools = coral_catalog::searchable_tools_by_keys_in_transaction(

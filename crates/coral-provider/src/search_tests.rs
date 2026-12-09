@@ -40,14 +40,6 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/City"
-        "404":
-          description: City not found
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  errorCode: { type: string }
   /cities:
     get:
       operationId: listCities
@@ -121,8 +113,32 @@ async fn every_indexed_tool_hydrates_from_the_stored_generation() {
         CredentialRoute::None,
     )
     .await;
-    let mixed =
-        publish_mcp_provider(&providers, &context, workspace.id(), MIXED_MCP, "mixed").await;
+    let setup = providers
+        .prepare_mcp_fixture(
+            &context,
+            workspace.id(),
+            crate::McpDiscoverySnapshot::parse(MIXED_MCP).unwrap(),
+        )
+        .await
+        .unwrap();
+    let mixed = providers
+        .publish_workspace_provider(
+            &context,
+            crate::WorkspaceProviderPublicationRequest::new(
+                crate::ManagementRequestId::parse(&coral_test_support::fixture_request_id())
+                    .unwrap(),
+                workspace.id().clone(),
+                setup.id().clone(),
+                crate::ProviderNamespace::parse("mixed").unwrap(),
+                CredentialRoute::None,
+            ),
+        )
+        .await
+        .unwrap()
+        .skip_search()
+        .published_provider()
+        .expect("published MCP Provider")
+        .clone();
 
     let mut entries = Vec::new();
     for provider in [&cities, &mixed] {
@@ -524,6 +540,7 @@ async fn active_generation(
     stored.generation_id
 }
 
+#[derive(Clone, Copy)]
 struct DeclarationFieldReader<'a> {
     fixture: &'a coral_test_support::TestDatabase,
     providers: &'a ProviderModule,
@@ -566,41 +583,6 @@ impl DeclarationFieldReader<'_> {
         transaction.rollback().await.unwrap();
         result
     }
-}
-
-async fn publish_mcp_provider(
-    providers: &ProviderModule,
-    context: &coral_workspace::ChangeContext,
-    workspace_id: &WorkspaceId,
-    snapshot: &str,
-    namespace: &str,
-) -> crate::Provider {
-    let setup = providers
-        .prepare_mcp_fixture(
-            context,
-            workspace_id,
-            crate::McpDiscoverySnapshot::parse(snapshot).unwrap(),
-        )
-        .await
-        .unwrap();
-    providers
-        .publish_workspace_provider(
-            context,
-            crate::WorkspaceProviderPublicationRequest::new(
-                crate::ManagementRequestId::parse(&coral_test_support::fixture_request_id())
-                    .unwrap(),
-                workspace_id.clone(),
-                setup.id().clone(),
-                crate::ProviderNamespace::parse(namespace).unwrap(),
-                CredentialRoute::None,
-            ),
-        )
-        .await
-        .unwrap()
-        .skip_search()
-        .published_provider()
-        .expect("published MCP Provider")
-        .clone()
 }
 
 async fn regenerate_openapi_provider(
@@ -762,7 +744,7 @@ async fn active_generation_declaration_fields_returns_empty_when_superseded_dele
     let initial_gen = active_generation(&providers, workspace.id(), &provider).await;
     let forecast = ToolKey::parse("getForecast").unwrap();
 
-    // Active Generation resolves cleanly; capture its statement count as baseline.
+    // Active Generation baselines: matched key loads schema graph; missing key queries catalog only.
     let initial_reader = DeclarationFieldReader {
         fixture: &fixture,
         providers: &providers,
@@ -770,26 +752,28 @@ async fn active_generation_declaration_fields_returns_empty_when_superseded_dele
         provider_id: provider.id(),
         generation_id: &initial_gen,
     };
-    let (initial_fields, active_stmts) = initial_reader
+    let (initial_fields, _) = initial_reader
         .read_snapshot(std::slice::from_ref(&forecast))
         .await;
     assert_eq!(initial_fields.keys().collect::<Vec<_>>(), vec![&forecast]);
+    let missing = ToolKey::parse("notInGeneration").unwrap();
+    let (missing_fields, missing_key_stmts) = initial_reader
+        .read_snapshot(std::slice::from_ref(&missing))
+        .await;
+    assert_eq!(missing_fields, BTreeMap::new());
 
-    // Foreign Workspace gets a clean empty result without reading the catalog.
+    // Foreign Workspace gets a clean empty result before entering coral-catalog.
     let foreign_reader = DeclarationFieldReader {
-        fixture: &fixture,
-        providers: &providers,
         workspace_id: other_workspace.id(),
-        provider_id: provider.id(),
-        generation_id: &initial_gen,
+        ..initial_reader
     };
     let (foreign, foreign_stmts) = foreign_reader
         .read_snapshot(std::slice::from_ref(&forecast))
         .await;
     assert_eq!(foreign, BTreeMap::new());
     assert!(
-        foreign_stmts < active_stmts,
-        "foreign Workspace skips catalog reads"
+        foreign_stmts < missing_key_stmts,
+        "foreign Workspace stops before catalog reads"
     );
 
     // Regenerate Provider so `initial_gen` is superseded.
@@ -804,30 +788,27 @@ async fn active_generation_declaration_fields_returns_empty_when_superseded_dele
     let replacement_gen = active_generation(&providers, workspace.id(), &provider).await;
     assert_ne!(replacement_gen, initial_gen);
 
-    // Stale Generation returns empty without reading the catalog; active Generation resolves.
+    // Stale Generation returns empty before entering coral-catalog; active Generation resolves.
     let get_city = ToolKey::parse("getCity").unwrap();
     let (superseded, superseded_stmts) = initial_reader
         .read_snapshot(std::slice::from_ref(&forecast))
         .await;
     assert_eq!(superseded, BTreeMap::new());
     assert!(
-        superseded_stmts < active_stmts,
-        "superseded Generation skips catalog reads"
+        superseded_stmts < missing_key_stmts,
+        "superseded Generation stops before catalog reads"
     );
 
     let current_reader = DeclarationFieldReader {
-        fixture: &fixture,
-        providers: &providers,
-        workspace_id: workspace.id(),
-        provider_id: provider.id(),
         generation_id: &replacement_gen,
+        ..initial_reader
     };
     let (current, _) = current_reader
         .read_snapshot(std::slice::from_ref(&get_city))
         .await;
     assert_eq!(current.keys().collect::<Vec<_>>(), vec![&get_city]);
 
-    // Deleted Provider returns empty without reading the catalog.
+    // Deleted Provider returns empty before entering coral-catalog.
     providers
         .delete_provider(&context, workspace.id(), provider.id(), &IfMatch::any())
         .await
@@ -838,8 +819,8 @@ async fn active_generation_declaration_fields_returns_empty_when_superseded_dele
         .await;
     assert_eq!(deleted, BTreeMap::new());
     assert!(
-        deleted_stmts < active_stmts,
-        "deleted Provider skips catalog reads"
+        deleted_stmts < missing_key_stmts,
+        "deleted Provider stops before catalog reads"
     );
 }
 
