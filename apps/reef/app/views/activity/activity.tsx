@@ -209,7 +209,12 @@ const RootRow = memo(function RootRow({ row, scope }: { row: ActivityRow; scope:
         <UtcTime value={row.startedAt} showTitle={false} />
       </Table.Cell>
       <Table.Cell>
-        <Table.Record icon={recordIcon(row, providers)}>
+        <Table.Record
+          icon={row.kind === 'task' && !scope.glimpse ? undefined : recordIcon(row, providers)}
+        >
+          {row.kind === 'task' && !scope.glimpse && (
+            <span className={visuallyHidden} role="img" aria-label="task" />
+          )}
           <Table.RowLink to={to}>
             <RecordLabel row={row} showTitle={false} />
           </Table.RowLink>
@@ -1397,7 +1402,7 @@ export function Activity({
               </Table.Cell>
               <Table.Cell>
                 <Table.Record
-                  icon={recordIcon(outside, providers)}
+                  icon={outside.kind === 'task' ? undefined : recordIcon(outside, providers)}
                   metadata={
                     <>
                       <span>Outside this workspace or page:</span>
@@ -1406,6 +1411,9 @@ export function Activity({
                     </>
                   }
                 >
+                  {outside.kind === 'task' && (
+                    <span className={visuallyHidden} role="img" aria-label="task" />
+                  )}
                   <Table.RowLink to={scope.href(outside)}>
                     <RecordLabel row={outside} showTitle={false} />
                   </Table.RowLink>

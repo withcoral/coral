@@ -288,6 +288,7 @@ const RecordCells = memo(function RecordCells({
   const { open } = context
   const failed = recordFailed(row)
   const found = find && foundLabel(find, row, providers)
+  const omitPlay = row.kind === 'run' || (row.kind === 'tool' && row.tool === 'exec')
   return (
     <>
       <Table.Cell className={styles.nameCell}>
@@ -296,7 +297,7 @@ const RecordCells = memo(function RecordCells({
           depth={record.depth}
           // The table is one Tab stop; its keys reach the records.
           tabbable={false}
-          icon={recordIcon(row, providers)}
+          icon={omitPlay ? undefined : recordIcon(row, providers)}
           expanded={record.expanded}
           onToggle={
             record.expandable && row.name !== context.root
@@ -305,6 +306,7 @@ const RecordCells = memo(function RecordCells({
           }
           marker={row.kind === 'invocation' && row.requiresAction ? 'needs action' : undefined}
         >
+          {omitPlay && <span className={visuallyHidden} role="img" aria-label="exec" />}
           <Link
             to={open.href(row)}
             data-record-link
