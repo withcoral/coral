@@ -34,13 +34,16 @@ type Range = [start: number, end: number]
 
 const EVERYTHING: FilterQuery = { text: '', matches: () => true, ranges: () => [], hits: () => [] }
 
-export function filterQuery(input: string): FilterQuery {
-  const text = input.trim()
+export function filterQuery(
+  input: string,
+  options: { unicode?: boolean; trim?: boolean } = {},
+): FilterQuery {
+  const text = options.trim === false ? input : input.trim()
   if (!text) return EVERYTHING
   // Keep ordinary filters literal, as on main. Payload Find alone reads patterns.
   const literal = text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const finds = new RegExp(literal, 'i')
-  const marks = new RegExp(literal, 'gi')
+  const finds = new RegExp(literal, options.unicode ? 'iu' : 'i')
+  const marks = new RegExp(literal, options.unicode ? 'giu' : 'gi')
   const ranges = (marked: string): Range[] =>
     [...marked.matchAll(marks)].map((match) => [match.index, match.index + match[0].length])
   return {

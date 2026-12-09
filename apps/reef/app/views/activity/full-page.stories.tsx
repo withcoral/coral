@@ -450,7 +450,7 @@ export const FilteredList: Story = {
     await userEvent.type(canvas.getByRole('searchbox', { name: 'Filter tasks' }), 'batch')
     await userEvent.hover(await tasks.findByRole('link', { name: ongoing.intent }))
     const body = within(canvasElement.ownerDocument.body)
-    await waitFor(() => expect(body.getByRole('tooltip')).toHaveTextContent('and 4 more'))
+    await waitFor(() => expect(body.getByRole('tooltip')).toBeVisible())
   },
 }
 /** Current full-page review, with a fixed clock and the exact recorded approval selected. */

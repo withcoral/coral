@@ -5,6 +5,7 @@ import {
   ACTIVITY_FILTER_MAX_CHARS,
   ACTIVITY_FILTER_MIN_CHARS,
   activityFilterKey,
+  trimActivityFilter,
 } from '@/lib/activity-filter'
 import { Typography } from '@/wax/components'
 import { TextInput } from '@/wax/components/inputs/text/text-input'
@@ -63,7 +64,7 @@ export function TaskFilter({
   useEffect(() => {
     if (unapplied) resend(unapplied.text)
   }, [unapplied])
-  const short = Boolean(typed.trim()) && !activityFilter(typed)
+  const short = Boolean(trimActivityFilter(typed)) && !activityFilter(typed)
   const hintId = `${id}-hint`
   return (
     <div className={styles.taskFilter}>
@@ -79,9 +80,10 @@ export function TaskFilter({
         value={typed}
         onChange={(value) => {
           setTyped(value)
-          const next = value.trim() ? value : ''
+          const next = trimActivityFilter(value) ? value : ''
           if (next === sent) return
           setSent(next)
+          if (!next) setOwnEntry(false)
           setEarlier((texts) => [...texts, sent])
           apply(next, ownEntry && Boolean(sent) && Boolean(next))
         }}

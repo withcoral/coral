@@ -8,9 +8,13 @@ export const ACTIVITY_FILTER_MIN_CHARS = 3
 /** Most characters Coral reads, as its `INTENT_QUERY_MAX_CHARS`. */
 export const ACTIVITY_FILTER_MAX_CHARS = 1024
 
+export function trimActivityFilter(typed: string): string {
+  return typed.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '')
+}
+
 /** The filter Coral reads for the typed text: trimmed, or empty while it is too short. */
 export function activityFilter(typed: string | null): string {
-  const text = (typed ?? '').trim()
+  const text = trimActivityFilter(typed ?? '')
   return [...text].length >= ACTIVITY_FILTER_MIN_CHARS ? text : ''
 }
 
@@ -21,7 +25,7 @@ export function activityFilter(typed: string | null): string {
  */
 export function listedRows({ query }: Pick<ActivityPage, 'query'>, rows: ActivityRow[]) {
   if (!query) return rows
-  const filter = filterQuery(query)
+  const filter = filterQuery(query, { unicode: true, trim: false })
   return rows.filter(
     (row) => row.kind === 'task' && (row.intentMatches !== undefined || filter.matches(row.intent)),
   )

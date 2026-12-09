@@ -1634,7 +1634,7 @@ async function filterListsSelected(
   const row = page.selectedRow
   if (!page.query || !row) return true
   // No filter lists a standalone Run: it has no intent.
-  const task = 'task' in row ? row.task : ''
+  const task = row.kind === 'task' ? row.name : 'task' in row ? row.task : ''
   if (!task) return false
   try {
     // Coral applies the filter to the records a retained read names, too.
@@ -1954,6 +1954,9 @@ export async function loadActivity(
   const newestPage = reading && !reading.followRoot ? undefined : page.rows
   const liveLatest = await liveLatestWork(page, newestPage, seen, query, api, scope, signal)
   if (liveLatest) page.liveLatest = liveLatest
+  const liveScope = liveScopeOf(query.get('live'))
+  if (page.query && liveScope && liveScope !== 'latest')
+    page.liveExcluded = !(await filterListsSelected(page, api, scope, signal))
   // Expanded executions stay represented even outside their Task's active child viewport.
   // Their owning read supplies the authorized association and ordinal; references never pin content.
   for (const name of page.expanded.filter((value) => recordKind(value) === 'run')) {

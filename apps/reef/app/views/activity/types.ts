@@ -375,6 +375,8 @@ export interface ActivityPage {
    * only while it follows the newest activity with no Run that runs open.
    */
   liveLatest?: LiveLatest
+  /** The selected task is outside the active filter and cannot be followed. */
+  liveExcluded?: boolean
   selectedRow: ActivityRow | null
   /** The filter the list was read with. Absent while it lists all activity. */
   query?: string

@@ -758,6 +758,7 @@ describe('the task filter', () => {
   it.each<[typed: string, read: string]>([
     ['  invoices ', 'invoices'],
     ['in', ''],
+    ['\u0085ab', ''],
     ['', ''],
   ])('asks Coral to filter the list by the address text %j', async (typed, read) => {
     const { api, calls } = coral(list(), taskDetail())
@@ -2926,12 +2927,12 @@ describe("Page live's projection past the list", () => {
       run: runOf(heldOutside ? 'b' : open),
     })
   })
-  // Catches: Task live mode waiting for ever on the Task you keep open, because the
-  // filtered list does not hold it and its Runs were never read.
-  it.each<[name: string, record: string]>([
-    ['the Task', taskName('out')],
-    ['a Run of the Task', runOf('a')],
-  ])('follows an open Task the filter hides, with %s selected', async (_, record) => {
+  // The approved filter follows only listed tasks, even when an excluded task stays open.
+  it.each<[name: string, record: string, mode: 'task' | 'run']>([
+    ['the Task in task Live', taskName('out'), 'task'],
+    ['its Run in task Live', runOf('a'), 'task'],
+    ['its Run in run Live', runOf('a'), 'run'],
+  ])('holds an open Task the filter hides, with %s selected', async (_, record, mode) => {
     const roots: LiveRoot[] = [
       { kind: 'task', id: 'out', filteredOut: true, intent: 'Weekly chores', runs: [{ id: 'a' }] },
       { kind: 'task', id: 'n', runs: [] },
@@ -2946,11 +2947,17 @@ describe("Page live's projection past the list", () => {
         },
       },
     } as Handlers)
-    const query = { tree: '1', live: 'task', q: 'invoices', record, expand: taskName('out') }
+    const query = {
+      tree: '1',
+      live: mode === 'run' ? '1' : mode,
+      q: 'invoices',
+      record,
+      expand: taskName('out'),
+    }
     const page = await loadActivity(request(query), api, { scope })
     expect(page.rows.map((row) => row.name)).toEqual([taskName('n')])
     expect(page.branches[taskName('out')]?.rows.map((row) => row.name)).toEqual([runOf('a')])
-    expect(liveTarget(page, 'task')).toMatchObject({ kind: 'run', run: runOf('a') })
+    expect(liveTarget(page, mode)).toEqual({ kind: 'wait' })
   })
   it('reads past a Task whose row says a Run runs when none does', async () => {
     const roots: LiveRoot[] = [

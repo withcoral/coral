@@ -1103,7 +1103,30 @@ export function Activity({
       reviewed: reviewed?.name,
     })
   })()
-  const step = typeof follow === 'object' ? follow : null
+  // Filtering is a navigation, not new activity: keep the open record until the
+  // filtered Live target changes or the user selects another record.
+  const [filterHold, setFilterHold] = useState<{
+    query: string | undefined
+    selected: string | null
+    target: string | null
+  }>({ query: page.query, selected, target: null })
+  const targetKey = typeof follow === 'object' && follow ? follow.key : follow
+  let hold = filterHold
+  if (filterHold.query !== page.query) {
+    hold = {
+      query: page.query,
+      selected,
+      target: liveScope === 'latest' && selected ? targetKey : null,
+    }
+  } else if (filterHold.selected !== selected || liveScope !== 'latest') {
+    if (filterHold.selected !== selected || filterHold.target) {
+      hold = { query: page.query, selected, target: null }
+    }
+  } else if (filterHold.target && targetKey !== filterHold.target) {
+    hold = { ...filterHold, target: null }
+  }
+  if (hold !== filterHold) setFilterHold(hold)
+  const step = typeof follow === 'object' && follow && follow.key !== hold.target ? follow : null
   if (advancing && (follow === 'done' || follow === 'blocked')) setAdvance(null)
   // Live mode cannot expand what it follows: its toggle says why.
   const stalled = follow === 'blocked'
@@ -1409,7 +1432,7 @@ export function Activity({
                 fullSize={false}
                 iconName="Search"
                 title="No matching tasks"
-                description={`No task or run intent contains “${page.query}”.`}
+                description="Try a different filter."
               />
             </Table.Status>
           )}

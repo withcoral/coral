@@ -6,7 +6,12 @@ import {
   readingWindow,
   type ActivityViewport,
 } from '@/lib/activity-live-types'
-import { activityFilter, activityFilterKey, listedRows } from '@/lib/activity-filter'
+import {
+  activityFilter,
+  activityFilterKey,
+  listedRows,
+  trimActivityFilter,
+} from '@/lib/activity-filter'
 import {
   liveScopeOf,
   liveValue,
@@ -235,7 +240,7 @@ export function activityNavigation(
   const filterHref = (typed: string, open: string | null) => {
     const expand = context.getAll('expand')
     return href({
-      [activityFilterKey]: typed.trim() ? typed : null,
+      [activityFilterKey]: trimActivityFilter(typed) ? typed : null,
       ...(activityFilter(typed) !== (page.query ?? '') && { anchor: null }),
       ...(open && {
         tree: '1',
@@ -416,6 +421,7 @@ export function liveTarget(
   actionable = true,
 ): LiveTarget {
   if (scope === 'latest') return latestTarget(page, now, actionable)
+  if (page.liveExcluded) return { kind: 'wait' }
   const current = liveRun(page.selectedRow)
   if (current) return { kind: 'run', ...current }
   const task = rowTask(page.selectedRow)

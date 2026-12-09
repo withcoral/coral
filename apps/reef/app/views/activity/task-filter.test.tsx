@@ -88,13 +88,29 @@ it('says that no task matches, and lists none, the open one included', () => {
     { entry: `${listPath}?q=invoice&record=${support.name}` },
   )
   expect(screen.getByText('No matching tasks')).toBeVisible()
-  expect(screen.getByText('No task or run intent contains “invoice”.')).toBeVisible()
+  expect(screen.getByText('Try a different filter.')).toBeVisible()
   expect(screen.queryByText('No activity yet')).toBeNull()
   expect(within(records()).queryByRole('link')).toBeNull()
 })
 
 // Catches: a Coral one release older, which ignores the filter, leaving every record
 // listed (ADR 0046). It says on no task what matched.
+it('matches Unicode case variants in loaded task intents when an older Coral returns no match metadata', () => {
+  renderRoute(
+    () => (
+      <Activity
+        page={activityPage({
+          listPath,
+          query: 'key',
+          rows: [taskRow('audit', 'Audit the KEY inventory')],
+        })}
+      />
+    ),
+    { entry: `${listPath}?q=key` },
+  )
+  expect(within(records()).getByRole('link', { name: 'Audit the KEY inventory' })).toBeVisible()
+})
+
 it('filters the loaded tasks by their own intent when Coral says nothing matched', () => {
   renderRoute(
     () => (
@@ -203,6 +219,18 @@ it('keeps each filter you return to or clear while the field keeps focus', async
   expect(await route.back()).toBe('?q=bar')
   expect(field()).toHaveValue('bar')
   expect(await route.back()).toBe('?record=a')
+})
+
+it('keeps the previous filter when a new search starts before clearing finishes', async () => {
+  const route = filterRoute()
+  const user = userEvent.setup()
+  await type('invoices')
+  route.hold()
+  await user.clear(field())
+  await type('bat')
+  await route.answer()
+  expect(route.router.state.location.search).toBe('?q=bat')
+  expect(await route.back()).toBe('?q=invoices')
 })
 
 // Catches: a page that shows an earlier key's read after the next key, which puts that
