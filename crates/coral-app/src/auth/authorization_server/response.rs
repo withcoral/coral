@@ -132,7 +132,6 @@ pub(super) fn direct_server_error(description: &'static str) -> Response {
 pub(super) fn direct_unavailable(description: &'static str) -> Response {
     direct(StatusCode::SERVICE_UNAVAILABLE, "server_error", description)
 }
-
 /// Refuses a body longer than the sign-in mode reads at its URL. It logs
 /// nothing, since anybody can send one.
 pub(super) fn body_too_large() -> Response {

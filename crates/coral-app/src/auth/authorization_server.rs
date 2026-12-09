@@ -36,6 +36,7 @@ mod claim_page;
 mod client_authentication;
 mod client_metadata;
 mod cookies;
+pub(in crate::auth) mod credential_link_page;
 mod password_change_page;
 mod password_join_page;
 mod provider_callback;
@@ -322,6 +323,10 @@ fn auth_router(state: AuthorizationServerHttpState) -> Router {
         .route(
             password_join_page::PASSWORD_JOIN_PATH,
             post(password_join_page::oauth_join_post),
+        )
+        .route(
+            credential_link_page::CREDENTIAL_LINK_PATH,
+            get(credential_link_page::get).post(credential_link_page::post),
         );
     let router = if state.first_owner_claim.is_some() {
         router.route(
@@ -564,6 +569,8 @@ struct AuthorizationServerHttpState {
     organization: coral_workspace::OrganizationModule,
     /// Names each Workspace's Providers on that page; display only.
     providers: coral_provider::ProviderModule,
+    /// The deployment database, used for Credential Link inspection and consumption.
+    database: Arc<coral_db::Database>,
     /// The deployment's one clock. A handler reads it once and passes that
     /// instant to everything the request decides.
     clock: Arc<dyn coral_db::Clock>,
@@ -660,7 +667,7 @@ impl AuthorizationServerHttpState {
         Ok(Self {
             settings,
             jwks_json,
-            codes: AuthorizationCodes::new(database),
+            codes: AuthorizationCodes::new(database.clone()),
             tokens,
             sign_in_mode,
             sign_in_routes,
@@ -675,6 +682,7 @@ impl AuthorizationServerHttpState {
             workspaces,
             organization,
             providers,
+            database,
             clock,
         })
     }
@@ -755,6 +763,18 @@ impl AuthorizationServerHttpState {
     /// sign-in mode's `SameSite`.
     pub(super) fn sign_in_cookie_attributes(&self) -> sign_in_cookie::Attributes {
         sign_in_cookie::Attributes::new(self.secure_cookies(), self.sign_in_mode.same_site())
+    }
+
+    /// Which current Organization Members may use the Credential Link page in
+    /// this server's sign-in mode (ADR 0045).
+    pub(super) fn credential_link_eligibility(
+        &self,
+    ) -> coral_auth::credential_links::CredentialLinkEligibility {
+        if self.settings.is_built_in() {
+            coral_auth::credential_links::CredentialLinkEligibility::AnyMember
+        } else {
+            coral_auth::credential_links::CredentialLinkEligibility::UnjoinedCredentialHolder
+        }
     }
 }
 
