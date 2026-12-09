@@ -1,0 +1,36 @@
+# Single-host Gateway API HTTPRoutes (hosts.mcp == host), an optional
+# lifecycle Service, gVisor Run Executor placement, and no Envoy sidecar.
+# CI renders and validates the chart with it.
+host: acme.coral.example.com
+hosts:
+  auth: auth--acme.coral.example.com
+  mcp: acme.coral.example.com
+httpRoute:
+  enabled: true
+  parentRefs:
+    - name: cells-gateway
+      namespace: envoy-gateway-system
+config:
+  auth:
+    provider:
+      issuer: https://idp.example.com
+      client_id: coral
+  listeners:
+    lifecycle:
+      bind: 0.0.0.0:9082
+      token_env: CORAL_LIFECYCLE_TOKEN
+coral:
+  replicas: 1
+  extraEnv:
+    - name: CORAL_LIFECYCLE_TOKEN
+      valueFrom:
+        secretKeyRef:
+          name: acme-durable
+          key: CORAL_LIFECYCLE_TOKEN
+web:
+  replicas: 1
+  envoy:
+    enabled: false
+runExecutors:
+  replicas: 1
+  runtimeClassName: gvisor

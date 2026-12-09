@@ -1,4 +1,5 @@
 {{- $fullname := include "coral.fullname" . -}}
+{{- $lifecyclePort := include "coral.lifecyclePort" . -}}
 {{- include "coral.checkCABundle" (list "tls.extraCABundle" .Values.tls.extraCABundle) -}}
 {{- include "coral.checkStopTime" . -}}
 {{- include "coral.checkOtel" . -}}
@@ -68,6 +69,10 @@ spec:
               containerPort: {{ include "coral.port.auth" . }}
             - name: run-executor
               containerPort: {{ include "coral.port.runExecutor" . }}
+            {{- with $lifecyclePort }}
+            - name: lifecycle
+              containerPort: {{ int . }}
+            {{- end }}
           env:
             - name: CORAL_CONFIG
               valueFrom:
@@ -235,3 +240,22 @@ spec:
     - name: http
       port: {{ include "coral.port.mcp" . }}
       targetPort: mcp
+{{- with $lifecyclePort }}
+---
+# Inbound lifecycle sync and Owner recovery, when [listeners.lifecycle] is set.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullname }}-lifecycle
+  labels:
+    {{- include "coral.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: coral
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "coral.selectorLabels" (list $ "coral") | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ int . }}
+      targetPort: lifecycle
+{{- end }}

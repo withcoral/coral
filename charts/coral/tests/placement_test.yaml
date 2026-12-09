@@ -22,6 +22,8 @@ tests:
           path: spec.template.spec.affinity
       - notExists:
           path: spec.template.spec.priorityClassName
+      - notExists:
+          path: spec.template.spec.runtimeClassName
 
 
   # Only coral's values are set, so a template that read another
@@ -48,6 +50,7 @@ tests:
                     operator: In
                     values: [amd64]
       coral.priorityClassName: coral-priority
+      coral.runtimeClassName: coral-runtime
     asserts:
       - equal:
           path: spec.template.spec.nodeSelector
@@ -73,6 +76,9 @@ tests:
       - equal:
           path: spec.template.spec.priorityClassName
           value: coral-priority
+      - equal:
+          path: spec.template.spec.runtimeClassName
+          value: coral-runtime
 
   # Only web's values are set, so a template that read another
   # component's would place nothing and fail.
@@ -98,6 +104,7 @@ tests:
                     operator: In
                     values: [amd64]
       web.priorityClassName: web-priority
+      web.runtimeClassName: web-runtime
     asserts:
       - equal:
           path: spec.template.spec.nodeSelector
@@ -123,6 +130,9 @@ tests:
       - equal:
           path: spec.template.spec.priorityClassName
           value: web-priority
+      - equal:
+          path: spec.template.spec.runtimeClassName
+          value: web-runtime
 
   # Only runExecutors's values are set, so a template that read another
   # component's would place nothing and fail.
@@ -148,6 +158,7 @@ tests:
                     operator: In
                     values: [amd64]
       runExecutors.priorityClassName: runExecutors-priority
+      runExecutors.runtimeClassName: gvisor
     asserts:
       - equal:
           path: spec.template.spec.nodeSelector
@@ -173,3 +184,14 @@ tests:
       - equal:
           path: spec.template.spec.priorityClassName
           value: runExecutors-priority
+      - equal:
+          path: spec.template.spec.runtimeClassName
+          value: gvisor
+
+  - it: refuses a runtimeClassName that cannot name a RuntimeClass
+    template: templates/run-executor.yaml
+    set:
+      runExecutors.runtimeClassName: Gvisor_1
+    asserts:
+      - failedTemplate:
+          errorPattern: /runExecutors/runtimeClassName
