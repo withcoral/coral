@@ -66,7 +66,7 @@ export function TaskFilter({
   }, [unapplied])
   const send = useEffectEvent((value: string) => {
     const next = trimActivityFilter(value) ? value : ''
-    if (activityFilter(next) === activityFilter(sent)) return
+    if (activityFilter(next) === activityFilter(sent) && (next || !sent)) return
     setSent(next)
     if (!next) setOwnEntry(false)
     setEarlier((texts) => [...texts, sent])

@@ -78,7 +78,7 @@ it('opens no task as you type with none open', async () => {
   expect(address(router).get('record')).toBeNull()
 })
 
-// Intent: the review choice keeps both measures while filtering, without marking matches.
+// Intent: a filtered list keeps each task's duration and context without marking matches.
 it('lists matching tasks with their duration and context columns', () => {
   renderRoute(() => <Activity page={filtered()} />, { entry: `${listPath}?q=invoice` })
   expect(headings()).toEqual(['UTC', 'RECORD', 'DUR', 'Context impact'])
@@ -199,7 +199,7 @@ function filterRoute() {
   }
 }
 
-// Intent: the review choice reloads only after a 250 ms pause and a real filter change.
+// Intent: the filter applies only a changed filter after a 250 ms pause.
 it('waits for a changed effective filter before applying it', () => {
   const apply = vi.fn()
   renderRoute(<TaskFilter id="filter" apply={apply} />, { entry: '/' })
@@ -215,6 +215,19 @@ it('waits for a changed effective filter before applying it', () => {
   fireEvent.change(field(), { target: { value: ' invoice ' } })
   act(() => vi.advanceTimersByTime(250))
   expect(apply).toHaveBeenCalledTimes(1)
+})
+
+it('clears short text from the address when the field is cleared', async () => {
+  const route = filterRoute()
+  const user = userEvent.setup()
+  await type('invoice')
+  await user.clear(field())
+  await type('in')
+  expect(route.router.state.location.search).toBe('?q=in')
+  await user.clear(field())
+  await settle()
+  expect(route.router.state.location.search).toBe('')
+  expect(field()).toHaveValue('')
 })
 
 it('cancels a pending filter when Back restores the address', async () => {
