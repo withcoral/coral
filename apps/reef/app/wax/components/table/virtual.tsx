@@ -74,6 +74,14 @@ export function useVirtualRows({
   enabled?: boolean
   overscan?: number
 }): VirtualRowsHandle {
+  // On attaching, the virtualizer writes the offset it assumed while it rendered, before the
+  // table existed. A reading position inside the table may have revealed its record by then,
+  // so the layout effects around the virtualizer's own keep the table's offset.
+  const attached = useRef<Element | null>(null)
+  const portOffset = useRef(0)
+  useLayoutEffect(() => {
+    portOffset.current = scrollRef.current?.scrollTop ?? 0
+  })
   // oxlint-disable-next-line react/incompatible-library -- TanStack Virtual owns scroll measurements; the handle below is what crosses the compiler boundary.
   const virtualizer = useVirtualizer({
     count,
@@ -96,6 +104,11 @@ export function useVirtualRows({
         scrollRef.current?.hasAttribute('data-reading-position') ? () => false : undefined,
     })
   }, [scrollRef, virtualizer])
+  useLayoutEffect(() => {
+    const port = virtualizer.scrollElement
+    if (port && port !== attached.current) port.scrollTop = portOffset.current
+    attached.current = port
+  })
   const items = virtualizer.getVirtualItems()
   const first = items[0]?.index ?? 0
   const last = items[items.length - 1]?.index ?? -1
