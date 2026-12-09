@@ -5785,6 +5785,17 @@ pub struct ActivityTask {
     /// workspaces/{workspace}/agents/{agent} if an Agent started it; empty for a User.
     #[prost(string, tag = "9")]
     pub agent: ::prost::alloc::string::String,
+    /// Set when the read has a query: true if intent contains it, false if only
+    /// the intent of one of the Task's Runs does.
+    #[prost(bool, optional, tag = "12")]
+    pub intent_matches: ::core::option::Option<bool>,
+    /// How many of the Task's Run submissions have an intent that contains the
+    /// read's query. Zero without a query.
+    #[prost(uint32, tag = "13")]
+    pub matching_run_count: u32,
+    /// The intent of the earliest such submission. Empty if there is none.
+    #[prost(string, tag = "14")]
+    pub matching_run_intent: ::prost::alloc::string::String,
 }
 /// A set of already-loaded records to refresh.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -6990,6 +7001,13 @@ pub struct BrowseActivityRootsRequest {
     /// Refresh only these Tasks and Runs. Cannot be combined with before, after or anchor.
     #[prost(message, optional, tag = "6")]
     pub retained: ::core::option::Option<ActivityRecords>,
+    /// Return only the Tasks whose intent, or the intent of one of their Runs,
+    /// contains this text. Every character stands for itself, in any case under
+    /// Unicode simple case folding. Surrounding whitespace is ignored. 3 to 1024
+    /// characters; leave empty to list all activity. Runs started outside a Task
+    /// never match.
+    #[prost(string, tag = "7")]
+    pub query: ::prost::alloc::string::String,
 }
 /// One top-level entry: a Task, or a Run started outside any Task.
 #[derive(Clone, PartialEq, ::prost::Message)]
