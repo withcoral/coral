@@ -110,13 +110,7 @@ pub trait EditionSource: Send + Sync {
     /// feature. A source whose state changes under a lock overrides this to
     /// read both under one hold.
     fn report(&self, features: &[EnterpriseFeature]) -> EditionReport {
-        EditionReport {
-            edition: self.edition(),
-            features: features
-                .iter()
-                .map(|feature| (feature.clone(), self.feature_state(feature.id())))
-                .collect(),
-        }
+        EditionReport::from_features(self.edition(), features, |id| self.feature_state(id))
     }
 
     /// Takes the License the deployment configures, once at startup and
@@ -227,8 +221,8 @@ impl LicenseNotice {
     }
 }
 
-/// Why Coral must not start with the configured License. It says what is
-/// wrong and what the operator can do about it.
+/// Why Coral must not start, or stops, with the configured License or `[cloud]`
+/// source. It says what is wrong and what the operator can do about it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LicenseRefusal(String);
 
@@ -450,6 +444,25 @@ pub struct EditionReport {
     pub features: Vec<(EnterpriseFeature, FeatureState)>,
 }
 
+impl EditionReport {
+    /// Builds a report for `edition` by asking `feature_state` for each of
+    /// `features` in registration order.
+    #[must_use]
+    pub fn from_features(
+        edition: Edition,
+        features: &[EnterpriseFeature],
+        mut feature_state: impl FnMut(EnterpriseFeatureId) -> FeatureState,
+    ) -> Self {
+        Self {
+            edition,
+            features: features
+                .iter()
+                .map(|feature| (feature.clone(), feature_state(feature.id())))
+                .collect(),
+        }
+    }
+}
+
 impl Default for EditionCheck {
     fn default() -> Self {
         Self::new(Arc::new(Edition::Community))
@@ -533,13 +546,7 @@ pub mod test_fixtures {
 
         fn report(&self, features: &[EnterpriseFeature]) -> EditionReport {
             let state = self.0.read().unwrap_or_else(PoisonError::into_inner);
-            EditionReport {
-                edition: state.edition(),
-                features: features
-                    .iter()
-                    .map(|feature| (feature.clone(), state.feature_state(feature.id())))
-                    .collect(),
-            }
+            EditionReport::from_features(state.edition(), features, |id| state.feature_state(id))
         }
 
         fn configure_cloud(

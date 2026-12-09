@@ -555,7 +555,7 @@ async fn cloud_and_license_conflict_or_cloud_origin_refusal_stops_startup_before
         conflict_dir.path(),
         "[listeners.web]\npublic_url = 'http://127.0.0.1:5173'\n\
          [license]\nkey = 'v4.public.inline'\n\
-         [cloud]\nurl = 'https://api.withcoral.com/internal/v1/cell'\ntoken_env = 'CARGO_PKG_NAME'\n",
+         [cloud]\nurl = 'https://api.withcoral.com/internal/v1/cell'\n",
     );
     let Err(error) = ServerBuilder::new()
         .with_config_dir(conflict_dir.path())
@@ -578,7 +578,7 @@ async fn cloud_and_license_conflict_or_cloud_origin_refusal_stops_startup_before
     coral_test_support::write_server_config(
         origin_dir.path(),
         "[listeners.web]\npublic_url = 'http://127.0.0.1:5173'\n\
-         [cloud]\nurl = 'https://cloud.example.test/internal/v1/cell'\ntoken_env = 'CARGO_PKG_NAME'\n",
+         [cloud]\nurl = 'https://cloud.example.test/internal/v1/cell'\n",
     );
     let Err(error) = ServerBuilder::new()
         .with_config_dir(origin_dir.path())

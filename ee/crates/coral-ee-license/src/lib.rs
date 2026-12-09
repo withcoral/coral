@@ -76,8 +76,7 @@ pub fn this_build() -> Build {
     }
 }
 
-/// The Edition a License sets. Startup decides it once, and an Evaluation
-/// License ends it at its expiry.
+/// The Edition and active Enterprise Features set by a License or `[cloud]`.
 pub struct LicensedEdition {
     keys: Keys,
     build: Build,
@@ -270,8 +269,8 @@ fn is_released_cloud_origin(url: &Url) -> bool {
         )
 }
 
-/// Why Coral does not start, or stops, with the configured License. Its
-/// text says what is wrong and what the operator can do about it.
+/// Why Coral does not start, or stops, with the configured License or `[cloud]`
+/// source. Its text says what is wrong and what the operator can do about it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Refusal {
     /// The text is not a Coral License.
@@ -426,13 +425,7 @@ impl EditionSource for LicensedEdition {
 
     fn report(&self, features: &[EnterpriseFeature]) -> EditionReport {
         let grant = self.grant.read().unwrap_or_else(PoisonError::into_inner);
-        EditionReport {
-            edition: grant.edition(),
-            features: features
-                .iter()
-                .map(|feature| (feature.clone(), grant.feature_state(feature.id())))
-                .collect(),
-        }
+        EditionReport::from_features(grant.edition(), features, |id| grant.feature_state(id))
     }
 
     fn apply_license(

@@ -717,11 +717,11 @@ fn configure_edition(
     launcher: &Launcher,
     clock: &dyn coral_db::Clock,
 ) -> Result<Vec<coral_edition::LicenseNotice>, AppError> {
-    if let Some(cloud) = deployment_config.cloud(&AppEnvironment::required_env_var)? {
+    if let Some(url) = deployment_config.cloud_url() {
         launcher
             .extensions
             .edition
-            .configure_cloud(cloud.url().as_url(), None)
+            .configure_cloud(url.as_url(), None)
             .map_err(|refusal| AppError::config("cloud.url", refusal.to_string()))?;
         return Ok(Vec::new());
     }

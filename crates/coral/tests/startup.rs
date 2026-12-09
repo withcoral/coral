@@ -940,11 +940,9 @@ fn apache_coral_binary_stays_community_with_no_features_when_cloud_is_configured
     let temp = tempfile::tempdir().expect("temp dir");
     let state_root = local_state_root_with(
         &temp,
-        "[cloud]\nurl = 'https://api.withcoral.com/internal/v1/cell'\ntoken_env = 'CORAL_TEST_CLOUD_TOKEN'\n",
+        "[cloud]\nurl = 'https://api.withcoral.com/internal/v1/cell'\n",
     );
-    let mut runtime = Runtime::start_with(&state_root, true, |command| {
-        command.env("CORAL_TEST_CLOUD_TOKEN", "cell-bearer-token");
-    });
+    let mut runtime = Runtime::start(&state_root, true);
 
     let response = block_on(async {
         let mut client = EditionServiceClient::connect(runtime.grpc_endpoint.clone())

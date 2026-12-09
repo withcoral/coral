@@ -446,6 +446,17 @@ fn a_refusal_says_what_to_do() {
              Commercial License to config.toml. To run as the Community Edition, remove the \
              License from config.toml.",
         ),
+        (
+            Refusal::InvalidCloudEndpoint(
+                coral_outbound::OutboundUrlPolicyError::CredentialsNotAllowed.to_string(),
+            ),
+            "The configured [cloud] url is invalid: URL must not include credentials.",
+        ),
+        (
+            Refusal::UntrustedCloudOrigin,
+            "The configured [cloud] url must use https on api.withcoral.com or \
+             api.staging.withcoral.com in a released build.",
+        ),
     ] {
         assert_eq!(refusal.to_string(), says);
     }
@@ -566,106 +577,70 @@ fn cloud_grant_enables_only_its_features_while_licenses_enable_all() {
 }
 
 // Catches: a released `coral-ee` image pointed at a mock or non-Coral origin
-// to unlock Enterprise Features, or a development build that rejects loopback
-// test servers.
+// to unlock Enterprise Features, a development build that rejects loopback
+// test servers, or a refusal classified under the wrong variant.
 #[test]
 fn released_builds_require_coral_cloud_origins_while_development_accepts_valid_endpoints() {
-    use coral_edition::{CloudEdition, EnterpriseFeatureId, FeatureState};
+    use coral_edition::{CloudEdition, EnterpriseFeatureId, FeatureState, LicenseRefusal};
+    use coral_outbound::OutboundUrlPolicyError;
 
     let secrets = EnterpriseFeatureId::new("external-secret-stores");
-    let released = Build::Released(date("2026-11-18"));
-    let development = Build::Development(date("2026-11-18"));
+    let rel = Build::Released(date("2026-11-18"));
+    let dev = Build::Development(date("2026-11-18"));
+    let transport = Err(Refusal::InvalidCloudEndpoint(
+        OutboundUrlPolicyError::ConfiguredEndpointTransport.to_string(),
+    ));
+    let creds = Err(Refusal::InvalidCloudEndpoint(
+        OutboundUrlPolicyError::CredentialsNotAllowed.to_string(),
+    ));
+    let frag = Err(Refusal::InvalidCloudEndpoint(
+        OutboundUrlPolicyError::FragmentNotAllowed.to_string(),
+    ));
+    let untrusted = Err(Refusal::UntrustedCloudOrigin);
 
-    for (build, url, accepted) in [
-        (released, "https://api.withcoral.com/internal/v1/cell", true),
+    for (build, url, expected) in [
+        (rel, "https://api.withcoral.com/v1", Ok(())),
+        (rel, "https://api.staging.withcoral.com/v1", Ok(())),
+        (rel, "https://api.withcoral.com:443/v1", Ok(())),
+        (rel, "http://api.withcoral.com/v1", transport.clone()),
+        (rel, "https://api.withcoral.com:8443/v1", untrusted.clone()),
         (
-            released,
-            "https://api.staging.withcoral.com/internal/v1/cell",
-            true,
+            rel,
+            "https://api.withcoral.com.evil.test/v1",
+            untrusted.clone(),
         ),
-        (
-            released,
-            "https://api.withcoral.com:443/internal/v1/cell",
-            true,
-        ),
-        (released, "http://api.withcoral.com/internal/v1/cell", false),
-        (
-            released,
-            "https://api.withcoral.com:8443/internal/v1/cell",
-            false,
-        ),
-        (
-            released,
-            "https://api.withcoral.com.evil.test/internal/v1/cell",
-            false,
-        ),
-        (
-            released,
-            "https://cloud.example.test/internal/v1/cell",
-            false,
-        ),
-        (released, "http://127.0.0.1:9999/internal/v1/cell", false),
-        (released, "http://localhost:9999/internal/v1/cell", false),
-        (
-            released,
-            "https://user:pass@api.withcoral.com/internal/v1/cell",
-            false,
-        ),
-        (
-            released,
-            "https://api.withcoral.com/internal/v1/cell#frag",
-            false,
-        ),
-        (development, "http://127.0.0.1:9999/internal/v1/cell", true),
-        (development, "http://localhost:9999/internal/v1/cell", true),
-        (development, "http://[::1]:9999/internal/v1/cell", true),
-        (
-            development,
-            "https://cloud.example.test/internal/v1/cell",
-            true,
-        ),
-        (
-            development,
-            "http://cloud.example.test/internal/v1/cell",
-            false,
-        ),
-        (
-            development,
-            "http://user:pass@127.0.0.1:9999/internal/v1/cell",
-            false,
-        ),
-        (
-            development,
-            "http://127.0.0.1:9999/internal/v1/cell#frag",
-            false,
-        ),
+        (rel, "https://cloud.example.test/v1", untrusted.clone()),
+        (rel, "http://127.0.0.1:9999/v1", untrusted.clone()),
+        (rel, "http://localhost:9999/v1", untrusted),
+        (rel, "https://user:pass@api.withcoral.com/v1", creds.clone()),
+        (rel, "https://api.withcoral.com/v1#frag", frag.clone()),
+        (dev, "http://127.0.0.1:9999/v1", Ok(())),
+        (dev, "http://localhost:9999/v1", Ok(())),
+        (dev, "http://[::1]:9999/v1", Ok(())),
+        (dev, "https://cloud.example.test/v1", Ok(())),
+        (dev, "http://cloud.example.test/v1", transport),
+        (dev, "http://user:pass@127.0.0.1:9999/v1", creds),
+        (dev, "http://127.0.0.1:9999/v1#frag", frag),
     ] {
         let source = LicensedEdition::new(Keys::for_build(build), build);
         let parsed = url::Url::parse(url).expect(url);
-        let result = source.configure_cloud(
-            &parsed,
-            Some(CloudEdition::new(Edition::Enterprise, [secrets])),
+        let initial = Some(CloudEdition::new(Edition::Enterprise, [secrets]));
+        assert_eq!(
+            source.cloud(&parsed, initial.clone()),
+            expected,
+            "{build:?} {url}"
         );
-        if accepted {
-            result.unwrap_or_else(|refusal| panic!("{build:?} {url}: {refusal}"));
-            assert_eq!(source.edition(), Edition::Enterprise, "{build:?} {url}");
-            assert_eq!(
-                source.feature_state(secrets),
-                FeatureState::Enabled,
-                "{build:?} {url}"
-            );
+        assert_eq!(
+            source.configure_cloud(&parsed, initial),
+            expected.clone().map_err(LicenseRefusal::from),
+            "{build:?} {url}"
+        );
+        let (edition, state) = if expected.is_ok() {
+            (Edition::Enterprise, FeatureState::Enabled)
         } else {
-            let refusal = result.expect_err(url);
-            assert!(
-                refusal.to_string().contains("[cloud]"),
-                "{build:?} {url}: {refusal}"
-            );
-            assert_eq!(source.edition(), Edition::Community, "{build:?} {url}");
-            assert_eq!(
-                source.feature_state(secrets),
-                FeatureState::NeedsEnterprise,
-                "{build:?} {url}"
-            );
-        }
+            (Edition::Community, FeatureState::NeedsEnterprise)
+        };
+        assert_eq!(source.edition(), edition, "{build:?} {url}");
+        assert_eq!(source.feature_state(secrets), state, "{build:?} {url}");
     }
 }
