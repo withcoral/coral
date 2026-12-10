@@ -368,8 +368,8 @@ test('Activity automatically streams new rows and reads a long Task in full with
         const selected = `${run}/events/301`
         // A narrow screen shows the waterfall alone. Its mark opens the full-screen detail.
         const link = trace.getByRole('link', { name: 'emission #301', exact: true })
-        // Scroll the row by its name cell. Revealing the mark directly would also scroll
-        // its overflow-hidden track, shifting that row independently of the timeline axis.
+        // Scrolling directly to the mark can move its overflow-hidden track
+        // independently of the timeline axis.
         const runRow = trace.locator(`[data-record-key="${run}"]`)
         await runRow.getByRole('cell').first().scrollIntoViewIfNeeded()
         await trace.hover({ position: { x: 40, y: 40 } })
