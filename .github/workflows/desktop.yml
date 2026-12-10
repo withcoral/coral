@@ -126,6 +126,7 @@ jobs:
       - name: Check macOS window-control clearance
         env:
           E2E_DESKTOP_EXECUTABLE: ${{ runner.temp }}/Coral.app/Contents/MacOS/Coral
+          E2E_DISPOSABLE_MACOS: "1"
         run: npm run test:e2e:native --prefix apps/reef -- --suite desktop window-controls
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

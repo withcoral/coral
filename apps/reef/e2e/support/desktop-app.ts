@@ -96,6 +96,8 @@ export async function withDesktopApp(
           return {
             context: launched.context(),
             page,
+            // Desktop can drain its runtime and Reef sequentially during shutdown.
+            closeTimeoutMs: process.platform === 'darwin' ? 30_000 : undefined,
             // On macOS app.quit() closes the window but leaves Desktop running.
             closeContext: async () => {
               if (process.platform !== 'darwin') return launched.close()
@@ -113,7 +115,7 @@ export async function withDesktopApp(
                 // After this call returns, so the inspector can answer it.
                 setTimeout(() => quit.click(), 0)
               })
-              await bounded(exit!, 9_000, 'Desktop quit')
+              await exit!
             },
             async saveVideo(path) {
               if (!video) throw new Error('The window recorded no video')

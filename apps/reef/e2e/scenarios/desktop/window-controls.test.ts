@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { expect, test } from 'vitest'
 
-import { overlap, windowControls, type Box } from '../../support/appkit.ts'
+import { createWindowControls, overlap, type Box } from '../../support/appkit.ts'
 import { DESKTOP_DATA } from '../../support/config.ts'
 import { desktopProfile, withDesktopApp } from '../../support/desktop-app.ts'
 import { createWorkspaceViaUi, observeRun, programRunner } from '../../support/providers.ts'
@@ -13,13 +13,14 @@ test.runIf(process.platform === 'darwin')(
   'The task drawer clears the macOS window controls, docked, full screen and narrow',
   async (context) => {
     const profile = await desktopProfile(context)
+    const windowControls = await createWindowControls(profile.appData)
     await withDesktopApp(context, profile, async ({ page, app, target, step }) => {
       let workspace = ''
       await step('Open Reef in the window', async () => {
         await page
           .getByRole('button', { name: 'Open account menu for Local user', exact: true })
           .waitFor()
-        const controls = await windowControls(app, profile.appData)
+        const controls = await windowControls(app)
         expect(Object.values(controls.buttons).filter((b) => b.visible)).toHaveLength(3)
       })
       await step('Run a program, so the workspace has a task', async () => {
@@ -48,7 +49,7 @@ test.runIf(process.platform === 'darwin')(
             (full ? Math.abs(rect.left) < 1 : rect.left > 100)
           )
         }, fullWidth)
-        const controls = await windowControls(app, profile.appData)
+        const controls = await windowControls(app)
         const web = await heading.evaluate((element) => {
           // Playwright serializes this callback without its outer scope.
           // oxlint-disable-next-line unicorn/consistent-function-scoping
@@ -61,9 +62,11 @@ test.runIf(process.platform === 'darwin')(
             viewport: { width: innerWidth, height: innerHeight },
             icon: box(header.firstElementChild!),
             heading: box(element),
+            padding: getComputedStyle(element.closest('[role="dialog"]')!).paddingTop,
           }
         })
         expect(Object.values(controls.buttons).filter((button) => button.visible)).toHaveLength(3)
+        if (!fullWidth) expect(web.padding).toBe('0px')
         expect(controls.fullScreen).toBe(false)
         expect(controls.contentWidth).toBe(web.viewport.width)
         expect(controls.contentHeight).toBe(web.viewport.height)
@@ -107,13 +110,13 @@ test.runIf(process.platform === 'darwin')(
                 if (width !== 800) window.setContentSize(800, height)
               })
               await page.waitForFunction(() => innerWidth === 800, null, { timeout: 2000 })
-              return (await windowControls(app, profile.appData)).contentWidth
+              return (await windowControls(app)).contentWidth
             },
             { timeout: 20_000 },
           )
           .toBe(800)
         const hits = await covered(true)
-        expect((await windowControls(app, profile.appData)).contentWidth, 'still narrow').toBe(800)
+        expect((await windowControls(app)).contentWidth, 'still narrow').toBe(800)
         expect.soft(hits, 'narrow window').toEqual([])
       })
     })

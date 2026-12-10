@@ -94,6 +94,8 @@ it only on a disposable machine.
 On macOS, the `window-controls` Desktop scenario checks the real AppKit controls in
 an unsigned, disposable app. Run it only on a disposable Mac without an existing
 Desktop profile: macOS preferences can remain shared even with a temporary home.
+Set `E2E_DISPOSABLE_MACOS=1` and `E2E_DESKTOP_EXECUTABLE` to the disposable app,
+then run `npm run test:e2e:native --prefix apps/reef -- --suite desktop window-controls`.
 The macOS package job runs this scenario; other Desktop scenarios are not supported
 on macOS. The job runs nightly and when Desktop or workflow files change.
 

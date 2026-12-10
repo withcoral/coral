@@ -6,7 +6,7 @@
 // a temporary home, so both platforms need a disposable machine.
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { homedir, tmpdir } from 'node:os'
+import { tmpdir, userInfo } from 'node:os'
 import { join } from 'node:path'
 
 import { DESKTOP_DATA, type DesktopApp } from './config.ts'
@@ -24,9 +24,11 @@ export function checkDesktopProfiles(desktop: DesktopApp): void {
   if (!['linux', 'win32', 'darwin'].includes(process.platform))
     throw new Error('The desktop suite runs on Linux, macOS and Windows')
   if (process.platform === 'linux') return
+  if (process.platform === 'darwin' && process.env.E2E_DISPOSABLE_MACOS !== '1')
+    throw new Error('Set E2E_DISPOSABLE_MACOS=1 only on a disposable Mac')
   const data = join(
     process.platform === 'darwin'
-      ? join(homedir(), 'Library', 'Application Support')
+      ? join(userInfo().homedir, 'Library', 'Application Support')
       : windowsAppData(desktop),
     DESKTOP_DATA,
   )

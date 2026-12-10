@@ -19,7 +19,9 @@ export default defineConfig({
             ? ['e2e/probes/*.probe.ts']
             : suite === 'local-mode' && process.env.E2E_BASE_URL
               ? ['e2e/scenarios/local-mode/entry.test.ts']
-              : [`e2e/scenarios/${suite}/**/*.test.ts`],
+              : suite === 'desktop' && process.platform === 'darwin'
+                ? ['e2e/scenarios/desktop/window-controls.test.ts']
+                : [`e2e/scenarios/${suite}/**/*.test.ts`],
           globalSetup: ['e2e/global-setup.ts'],
         },
       },
