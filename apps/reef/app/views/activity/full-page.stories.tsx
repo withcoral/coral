@@ -17,11 +17,14 @@ import {
   press,
   recordAnimations,
   resizeViewport,
+  hover,
+  unhover,
 } from '@/wax/storybook/browser'
 import { workspace } from './fixtures'
 import { instant, traceCall, traceEvent, traceRun, traceTask } from './trace-fixtures'
 import { programAt } from './side-panel-fixtures'
 import { settledDrawer } from './drawer.story-support'
+import { rowPaint } from './row-paint.story-support'
 import {
   approvalStats,
   freezeApprovalStatsClock,
@@ -960,19 +963,17 @@ export const FindInTaskChecks: Story = {
     await current('support-audit-1-listComments')
     const first = row('invocations/support-audit-1-listComments')!
     await expect(first.querySelector('mark')).toHaveTextContent('Comments')
-    // The request: the current match takes a green fill in place of a ring, under the
-    // pointer too, and other matches keep their own tint.
+    // The request: the current match takes a green fill in place of a ring, with a line at
+    // its end, under the pointer too. Other matches keep their amber tint.
     const other = row('invocations/support-audit-2-listComments')!
-    const paint = (element: HTMLElement) => {
-      const { backgroundImage, boxShadow } = getComputedStyle(element)
-      return { backgroundImage, boxShadow }
+    if (await inTestBrowser()) {
+      await expect(await rowPaint(table, first)).toEqual({ fill: 'green', endLine: true })
+      await expect(await rowPaint(table, other)).toEqual({ fill: 'amber', endLine: false })
+      await expect(getComputedStyle(first).boxShadow).toBe('none')
+      await hover(first)
+      await expect(await rowPaint(table, first)).toEqual({ fill: 'green', endLine: true })
+      await unhover(first)
     }
-    await expect(paint(first).boxShadow).toBe('none')
-    await expect(paint(first).backgroundImage).not.toBe(paint(other).backgroundImage)
-    const resting = paint(first)
-    await userEvent.hover(first)
-    await expect(paint(first)).toEqual(resting)
-    await userEvent.unhover(first)
     // Marking hides no row, and typing opens nothing.
     await expect(row('invocations/support-audit-1-listIssues')).not.toHaveAttribute('data-found')
     await expect(details()).not.toBeInTheDocument()

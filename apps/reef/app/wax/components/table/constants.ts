@@ -34,6 +34,10 @@ export const SCROLL_END_ROOM_PROPERTY = '--wax-scroll-end-room'
 // and so does the virtualizer, from the table it scrolls.
 export const GROUP_HEADING_HEIGHT_PROPERTY = '--wax-table-group-heading-height'
 
+// How far a scroll table's rows reach past its visible end, which `Table.Container` keeps
+// while it highlights rows with a fill. The current row's end line moves in by it.
+export const HIDDEN_END_PROPERTY = '--wax-table-hidden-end'
+
 /** Plain group headings, or prominent ones that stand taller and are tinted by level. */
 export type TableGroupHeadings = 'plain' | 'prominent'
 

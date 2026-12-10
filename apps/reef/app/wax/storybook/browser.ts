@@ -135,10 +135,10 @@ export async function unhover(element: Element) {
 }
 
 /**
- * What the test browser paints inside each of `parts`, as RGBA bytes, from one
- * screenshot of `area`, which holds them all.
+ * What the test browser paints inside each of `parts`, an element or a box on the
+ * page, as RGBA bytes, from one screenshot of `area`, which holds them all.
  */
-export async function paintedPixels(area: Element, parts: Element[]) {
+export async function paintedPixels(area: Element, parts: (Element | DOMRectReadOnly)[]) {
   const context = await browser()
   if (!context) return null
   const base64 = await context.page.screenshot({ element: area, save: false })
@@ -151,7 +151,7 @@ export async function paintedPixels(area: Element, parts: Element[]) {
   const origin = area.getBoundingClientRect()
   const scale = width / origin.width
   return parts.map((part) => {
-    const box = part.getBoundingClientRect()
+    const box = part instanceof Element ? part.getBoundingClientRect() : part
     const left = Math.ceil((box.left - origin.left) * scale)
     const right = Math.floor((box.right - origin.left) * scale)
     const bytes: number[] = []

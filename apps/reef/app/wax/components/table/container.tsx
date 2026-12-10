@@ -24,6 +24,7 @@ import {
   CELL_HEIGHT_PX,
   GROUP_DEPTH_PROPERTY,
   GROUP_HEADING_HEIGHT_PROPERTY,
+  HIDDEN_END_PROPERTY,
   groupHeadingHeightPx,
   HEADING_HEIGHT_PX,
   ROWS_MAX_HEIGHT_PROPERTY,
@@ -61,12 +62,6 @@ interface ContainerBaseProps {
    */
   groupHeadingHeight?: number
   ref?: Ref<HTMLDivElement>
-  /**
-   * How the open row (`Table.Row selected`) and the current row (`Table.Row active`) show.
-   * `outline` rings the current row. `fill` tints both rows pale green instead, and marks
-   * the current row with a short line at its end, for a table that shows them often.
-   */
-  rowHighlight?: TableRowHighlight
   variant?: TableVariant
 }
 
@@ -79,6 +74,8 @@ interface ContainerAutoLayoutProps extends ContainerBaseProps {
   onPinnedGroupChange?: never
   /** The sideways scroll leaves no room for a vertical one. Needs `layout="fixed"`. */
   bounded?: never
+  /** The end line lies in a scroll row's padding. Needs `layout="scroll"`. */
+  rowHighlight?: never
 }
 
 interface ContainerFixedBaseProps extends ContainerBaseProps {
@@ -86,6 +83,8 @@ interface ContainerFixedBaseProps extends ContainerBaseProps {
   layout: 'fixed'
   /** The rows scroll inside `Table.Body`, or an ancestor does; the table never does. */
   onPinnedGroupChange?: never
+  /** The end line lies in a scroll row's padding. Needs `layout="scroll"`. */
+  rowHighlight?: never
 }
 
 type ContainerFixedLayoutProps = ContainerFixedBaseProps &
@@ -118,6 +117,13 @@ interface ContainerScrollLayoutProps extends ContainerBaseProps {
   maxRows?: never
   /** A scroll table always takes the height its flex parent leaves. */
   bounded?: never
+  /**
+   * How the open row (`Table.Row selected`) and the current row (`Table.Row active`) show.
+   * `outline` rings the current row. `fill` tints both rows pale green instead, and marks
+   * the current row with a short line at the table's visible end, for a table that shows
+   * them often.
+   */
+  rowHighlight?: TableRowHighlight
   /**
    * Reports the `id` of the top-level `Table.Group` whose heading sits pinned
    * under the head, or null before the first one, whenever it changes.
@@ -183,6 +189,7 @@ export function Container({
   useImperativeHandle(ref, () => readingRef.current!)
   const groupHeadingHeight = headingHeightOverride ?? groupHeadingHeightPx(density, groupHeadings)
   const onScroll = usePinnedGroup(readingRef, density, groupHeadingHeight, onPinnedGroupChange)
+  useHiddenEnd(readingRef, layout === 'scroll' && rowHighlight === 'fill')
   const unpinned = useUnpinnedHeadings(
     readingRef,
     layout,
@@ -293,6 +300,43 @@ function useUnpinnedHeadings(
     }
   }, [table, layout, headingHeight, groupHeadingHeight])
   return unpinned
+}
+
+/**
+ * Sets how far a scroll table's rows reach past its visible end, so a row can draw a mark
+ * at the end you see while the table scrolls sideways.
+ */
+function useHiddenEnd(table: RefObject<HTMLDivElement | null>, on: boolean) {
+  useLayoutEffect(() => {
+    const element = table.current
+    if (!element || !on) return
+    let hidden = -1
+    const measure = () => {
+      const now = Math.max(0, element.scrollWidth - element.clientWidth - element.scrollLeft)
+      if (now === hidden) return
+      hidden = now
+      element.style.setProperty(HIDDEN_END_PROPERTY, `${now}px`)
+    }
+    measure()
+    // The rows can widen or narrow inside a table that keeps its size, so the table's
+    // head and body are watched as well.
+    const observer = new ResizeObserver(measure)
+    const watch = () => {
+      observer.disconnect()
+      observer.observe(element)
+      for (const child of element.children) observer.observe(child)
+    }
+    watch()
+    const children = new MutationObserver(watch)
+    children.observe(element, { childList: true })
+    element.addEventListener('scroll', measure, { passive: true })
+    return () => {
+      observer.disconnect()
+      children.disconnect()
+      element.removeEventListener('scroll', measure)
+      element.style.removeProperty(HIDDEN_END_PROPERTY)
+    }
+  }, [table, on])
 }
 
 /**
