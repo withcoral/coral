@@ -5,9 +5,10 @@ export type RowFill = 'green' | 'amber' | 'neutral' | 'other'
 
 /**
  * What the test browser paints for a timeline row, in the part of it on screen: the hue of
- * its fill, and whether a mark stands out from that fill (3:1 or more) in the last 12px
- * before the table's visible end, where the current row draws its end line. Null outside
- * the test browser.
+ * its fill, and whether the current row's end line shows in the last 12px before the
+ * table's visible end: a green stroke, 3:1 or more against the fill, one 14px to 18px
+ * run down a column. A ring runs the row's whole height, and text or a bar is no such
+ * stroke. Null outside the test browser.
  */
 export async function rowPaint(table: HTMLElement, row: HTMLElement) {
   // The screenshot is taken after the boxes are read, so a table that still moves, as the
@@ -19,20 +20,45 @@ export async function rowPaint(table: HTMLElement, row: HTMLElement) {
     const right = Math.min(box.right, port.left + table.clientWidth)
     const top = box.top + 1
     const height = box.height - 2
+    // One part per CSS pixel column, each starting on a whole pixel of the table, so each
+    // holds its own column.
+    const end = Math.floor(right - port.left)
+    const columns = Array.from(
+      { length: 12 },
+      (_, index) => new DOMRect(port.left + end - 12 + index, top, 1, height),
+    )
     const pixels = await paintedPixels(table, [
       new DOMRect(left, top, right - left, height),
-      new DOMRect(right - 12, top, 12, height),
+      ...columns,
     ])
     if (!pixels) return null
     const moved = table.getBoundingClientRect()
     if (moved.left !== port.left || moved.top !== port.top) continue
-    const [whole, end] = pixels as [number[], number[]]
-    const fill = mostCommon(whole)
-    const marked = colors(end).filter((color) => contrast(color, fill) >= 3).length
-    // A 16px line, at least one pixel wide.
-    return { fill: hue(fill), endLine: marked >= 16 }
+    const [whole, ...strokes] = pixels
+    const fill = mostCommon(whole!)
+    const scale = Math.round(strokes[0]!.length / 4 / Math.round(height * devicePixelRatio)) || 1
+    const longest = Math.max(...strokes.map((column) => longestRun(column, scale, fill)))
+    return {
+      fill: hue(fill),
+      endLine: longest >= 14 * devicePixelRatio && longest <= 18 * devicePixelRatio,
+    }
   }
   throw new Error('The table kept moving while its rows were read.')
+}
+
+/** The longest run, in screen pixels, of green rows that stand out from `fill` in a column. */
+function longestRun(column: number[], width: number, fill: Rgb) {
+  const all = colors(column)
+  let longest = 0
+  let run = 0
+  for (let index = 0; index < all.length; index += width) {
+    const stroke = all
+      .slice(index, index + width)
+      .some((color) => hue(color) === 'green' && contrast(color, fill) >= 3)
+    run = stroke ? run + 1 : 0
+    longest = Math.max(longest, run)
+  }
+  return longest
 }
 
 type Rgb = [number, number, number]
