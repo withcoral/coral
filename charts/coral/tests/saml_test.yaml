@@ -52,6 +52,34 @@ tests:
             name: CORAL_OIDC_CLIENT_SECRET
           any: true
 
+  - it: renders SAML with local Run Executors when runExecutors.enabled is false
+    template: templates/configmap.yaml
+    set:
+      runExecutors.enabled: false
+      runExecutors.token.key: ""
+    asserts:
+      - matchRegex:
+          path: data["config.toml"]
+          pattern: 'mode = "saml"'
+      - matchRegex:
+          path: data["config.toml"]
+          pattern: 'local_run_executors = true'
+      - notMatchRegex:
+          path: data["config.toml"]
+          pattern: 'client_secret_env'
+      - notMatchRegex:
+          path: data["config.toml"]
+          pattern: 'CORAL_RUN_EXECUTOR_TOKEN'
+
+  - it: accepts an uppercase HTTPS scheme on sign_in_url
+    template: templates/configmap.yaml
+    set:
+      config.auth.provider.sign_in_url: HTTPS://idp.example.com/app/coral/sso/saml
+    asserts:
+      - matchRegex:
+          path: data["config.toml"]
+          pattern: 'sign_in_url = "HTTPS://idp\.example\.com/app/coral/sso/saml"'
+
   - it: fails on SAML mode without idp_entity_id
     template: templates/configmap.yaml
     set:
@@ -72,6 +100,14 @@ tests:
     template: templates/configmap.yaml
     set:
       config.auth.provider.sign_in_url: http://idp.example.com/app/coral/sso/saml
+    asserts:
+      - failedTemplate:
+          errorPattern: /config/auth/provider/sign_in_url
+
+  - it: fails on SAML mode when sign_in_url contains user credentials
+    template: templates/configmap.yaml
+    set:
+      config.auth.provider.sign_in_url: https://user:secret@idp.example.com/app/coral/sso/saml
     asserts:
       - failedTemplate:
           errorPattern: /config/auth/provider/sign_in_url

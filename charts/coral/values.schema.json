@@ -324,7 +324,7 @@
                   "sign_in_url": {
                     "type": "string",
                     "minLength": 1,
-                    "pattern": "^https://[^\\s#]+$"
+                    "pattern": "^[Hh][Tt][Tt][Pp][Ss]://[^/@?#\\s]+([/?][^#\\s]*)?$"
                   },
                   "certificates": {
                     "type": "array",
