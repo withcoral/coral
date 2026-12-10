@@ -68,17 +68,17 @@ function Page({ onShown }: { onShown: (days: number) => void }) {
 
 /** Serves the Overview at `entry` from an in-memory Coral that holds every summary read. */
 async function renderOverview(entry = path) {
-  const page = { days: 0, wake: () => {} }
+  const lastShown = { days: 0, wake: () => {} }
   const onShown = (days: number) => {
-    page.days = days
-    page.wake()
+    lastShown.days = days
+    lastShown.wake()
   }
   /** Resolves once React has run the effects of the page for `days`. The router applies a
    * navigation in a transition, which React can render after the click returns; until then,
    * the page it replaces still takes its reads' answers.
    */
   const shown = async (days: number) => {
-    while (page.days !== days) await new Promise<void>((wake) => (page.wake = wake))
+    while (lastShown.days !== days) await new Promise<void>((wake) => (lastShown.wake = wake))
   }
   const reads: Read[] = []
   const coralState = { displayName: 'Demo', pageReads: 0 }
