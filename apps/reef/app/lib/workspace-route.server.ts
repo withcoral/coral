@@ -19,7 +19,13 @@ export async function authorizedWorkspace(
   const workspace = workspaceView(raw)
   if (options.ownerOnly && workspace.effectiveRole !== 'owner')
     throw new Response('Forbidden', { status: 403, headers: privateHeaders })
-  return { api, workspace, inviteMode: inviteModeView(raw.inviteMode) }
+  // An older Coral Instance during a rolling upgrade leaves `canResendInvitation` unset (ADR 0046).
+  return {
+    api,
+    workspace,
+    inviteMode: inviteModeView(raw.inviteMode),
+    canResendInvitation: raw.canResendInvitation,
+  }
 }
 
 /** Every Workspace the caller is a member of, active or archived, in listing order.

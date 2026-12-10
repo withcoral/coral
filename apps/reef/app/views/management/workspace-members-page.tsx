@@ -22,6 +22,7 @@ import * as styles from './management.css'
 export interface WorkspaceMembersPageProps {
   workspace: WorkspaceView
   inviteMode?: InviteModeView
+  canResendInvitation?: boolean
   memberships: MembershipView[]
   owners: OwnerView[]
   ownMembership: MembershipView | null
@@ -37,6 +38,7 @@ export interface WorkspaceMembersPageProps {
 export function WorkspaceMembersPage({
   workspace: w,
   inviteMode = 'none',
+  canResendInvitation = false,
   memberships,
   owners,
   ownMembership,
@@ -110,6 +112,7 @@ export function WorkspaceMembersPage({
               disabled={!active}
               form={form}
               inviteMode={inviteMode}
+              canResendInvitation={canResendInvitation}
               labelClassName={toolbarActionLabel}
             />
           )

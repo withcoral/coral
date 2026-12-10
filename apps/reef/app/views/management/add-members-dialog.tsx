@@ -4,7 +4,12 @@ import { Button, Typography } from '@/wax/components'
 
 import { ActionDialog, RoleField } from './forms'
 import { PeopleField } from './people-field'
-import type { FormContext, InviteModeView, PersonView } from './types'
+import {
+  sendsOrganizationInvitation,
+  type FormContext,
+  type InviteModeView,
+  type PersonView,
+} from './types'
 import * as styles from './management.css'
 
 /**
@@ -18,6 +23,7 @@ export function AddMembersDialog({
   disabled,
   form,
   inviteMode = 'none',
+  canResendInvitation = false,
   labelClassName,
 }: {
   /** Organization members who are not in the workspace, or null when you cannot list them. */
@@ -26,6 +32,7 @@ export function AddMembersDialog({
   disabled: boolean
   form: FormContext
   inviteMode?: InviteModeView
+  canResendInvitation?: boolean
   /** Styles the button's label, such as a toolbar's `toolbarActionLabel`. */
   labelClassName?: string
 }) {
@@ -52,7 +59,7 @@ export function AddMembersDialog({
         finalFocus={trigger}
         size="l"
         title="Add members"
-        description={addMembersDescription(candidates, inviteMode)}
+        description={addMembersDescription(candidates, inviteMode, canResendInvitation)}
         submit={emails.length > 1 ? `Add ${emails.length} ${noun}s` : `Add ${noun}`}
         form={form}
         intent="addMember"
@@ -85,11 +92,16 @@ export function AddMembersDialog({
 // The server checks the address; this only tells an email from a search.
 const EMAIL = /^[^\s@]+@[^\s@]+$/
 
-function addMembersDescription(candidates: PersonView[] | null, inviteMode: InviteModeView) {
+function addMembersDescription(
+  candidates: PersonView[] | null,
+  inviteMode: InviteModeView,
+  canResendInvitation: boolean,
+) {
   if (inviteMode !== 'none') {
+    const action = sendsOrganizationInvitation(inviteMode, canResendInvitation) ? 'invite' : 'add'
     return candidates
-      ? 'Choose people or enter their email. If a person has not signed in yet, ask an organization owner to invite them first.'
-      : 'Enter the email of a member of your organization. If they have not signed in yet, ask an organization owner to invite them first.'
+      ? `Choose people or enter their email. If a person has not signed in yet, ask an organization owner to ${action} them first.`
+      : `Enter the email of a member of your organization. If they have not signed in yet, ask an organization owner to ${action} them first.`
   }
   return candidates
     ? 'Choose people or enter their email. A person appears here after they sign in to Coral.'

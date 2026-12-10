@@ -644,7 +644,12 @@ async fn arrange_directory_combinations(
     ]
 }
 
-async fn assert_member_workspace_invite_mode(f: &Fixture, member_token: &str, expected_mode: i32) {
+async fn assert_member_workspace_invite_capabilities(
+    f: &Fixture,
+    member_token: &str,
+    expected_mode: i32,
+    expected_can_resend: bool,
+) {
     let mut ws = f.workspace_service();
     let got = ws
         .get_workspace(request(
@@ -658,6 +663,7 @@ async fn assert_member_workspace_invite_mode(f: &Fixture, member_token: &str, ex
         .unwrap()
         .into_inner();
     assert_eq!(got.invite_mode, expected_mode);
+    assert_eq!(got.can_resend_invitation, expected_can_resend);
 
     let member_workspaces = ws
         .list_workspaces(request(
@@ -668,10 +674,9 @@ async fn assert_member_workspace_invite_mode(f: &Fixture, member_token: &str, ex
         .await
         .unwrap()
         .into_inner();
-    assert_eq!(
-        member_workspaces.workspaces.first().unwrap().invite_mode,
-        expected_mode
-    );
+    let listed = member_workspaces.workspaces.first().unwrap();
+    assert_eq!(listed.invite_mode, expected_mode);
+    assert_eq!(listed.can_resend_invitation, expected_can_resend);
 }
 
 // Catches: `invite_mode`, `can_change_email`, `has_sign_in_credential`, or
@@ -772,7 +777,7 @@ async fn people_management_capabilities_and_member_flags_project_across_invite_m
             );
         }
 
-        assert_member_workspace_invite_mode(&f, &member, expected_mode).await;
+        assert_member_workspace_invite_capabilities(&f, &member, expected_mode, false).await;
     }
 }
 
@@ -1035,9 +1040,35 @@ async fn resend_call(
 /// the gRPC adapter contract: `can_resend_invitation` projection, wire-field
 /// validation on `ResendOrganizationMemberInvitation`, and `PeopleError` status
 /// mapping without echoing untrusted response text.
+async fn assert_can_resend_invitation(
+    f: &Fixture,
+    owner_token: &str,
+    member_token: &str,
+    expected: bool,
+) {
+    let mut org = f.organization_memberships();
+    let listed = org
+        .list_organization_memberships(request(
+            management::ListOrganizationMembershipsRequest::default(),
+            owner_token,
+            "reef",
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(listed.can_resend_invitation, expected);
+    assert_member_workspace_invite_capabilities(
+        f,
+        member_token,
+        management::InviteMode::IdentityProvider as i32,
+        expected,
+    )
+    .await;
+}
+
 // Catches: `can_resend_invitation` misprojecting whether `[auth.directory]` is
-// configured, or `ResendOrganizationMemberInvitation` accepting malformed wire
-// `name` or `request_id` values.
+// configured on Organization or Workspace views, or `ResendOrganizationMemberInvitation`
+// accepting malformed wire `name` or `request_id` values.
 #[tokio::test]
 async fn resend_organization_member_invitation_validates_wire_inputs_and_projects_capability() {
     use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
@@ -1046,17 +1077,8 @@ async fn resend_organization_member_invitation_validates_wire_inputs_and_project
         Fixture::with_invite_mode(coral_workspace::InviteMode::IdentityProvider).await;
     let owner_no_hook = without_hook.token(&without_hook.owner, "reef");
     let member_no_hook = without_hook.token(&without_hook.member, "reef");
+    assert_can_resend_invitation(&without_hook, &owner_no_hook, &member_no_hook, false).await;
     let mut org_no_hook = without_hook.organization_memberships();
-    let listed_no_hook = org_no_hook
-        .list_organization_memberships(request(
-            management::ListOrganizationMembershipsRequest::default(),
-            &owner_no_hook,
-            "reef",
-        ))
-        .await
-        .unwrap()
-        .into_inner();
-    assert!(!listed_no_hook.can_resend_invitation);
     let invited_no_hook = invite_call(
         &mut org_no_hook,
         &owner_no_hook,
@@ -1090,18 +1112,9 @@ async fn resend_organization_member_invitation_validates_wire_inputs_and_project
     )))
     .await;
     let owner = f.token(&f.owner, "reef");
+    let member = f.token(&f.member, "reef");
+    assert_can_resend_invitation(&f, &owner, &member, true).await;
     let mut org = f.organization_memberships();
-    assert!(
-        org.list_organization_memberships(request(
-            management::ListOrganizationMembershipsRequest::default(),
-            &owner,
-            "reef",
-        ))
-        .await
-        .unwrap()
-        .into_inner()
-        .can_resend_invitation
-    );
 
     Mock::given(method("POST"))
         .respond_with(ResponseTemplate::new(200))
