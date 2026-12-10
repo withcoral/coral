@@ -270,7 +270,7 @@ httpRoute:
       namespace: envoy-gateway-system
 ```
 
-The Gateway needs an HTTPS listener for the three hosts, and must allow routes from Coral's namespace. On Envoy Gateway, you can set `hosts.mcp` equal to `host` to serve the UI and MCP on one host name by path while keeping `hosts.auth` separate. Envoy does not buffer responses. To let each request run, and each stream stay quiet, for up to one hour, apply a `BackendTrafficPolicy` to the routes:
+The Gateway needs an HTTPS listener for your hosts, and must allow routes from Coral's namespace. On Envoy Gateway, you can set `hosts.mcp` equal to `host` to serve the UI and MCP on one host name by path while keeping `hosts.auth` separate. Envoy does not buffer responses. To let each request run, and each stream stay quiet, for up to one hour, apply a `BackendTrafficPolicy` to the routes:
 
 ```yaml
 apiVersion: gateway.envoyproxy.io/v1alpha1

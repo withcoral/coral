@@ -119,8 +119,8 @@ collides with another listener on coral.
 {{- define "coral.lifecyclePort" -}}
 {{- $bind := dig "listeners" "lifecycle" "bind" nil .Values.config -}}
 {{- if ne $bind nil -}}
-{{- if or (not (kindIs "string" $bind)) (not (regexMatch "^(\\[[0-9A-Fa-f:]+\\]|[0-9.]+):[1-9][0-9]*$" $bind)) -}}
-{{- fail (printf "config.listeners.lifecycle.bind (%v) must be an IP socket address with a non-zero port, such as 0.0.0.0:9082" $bind) -}}
+{{- if or (not (kindIs "string" $bind)) (not (regexMatch "^(0\\.0\\.0\\.0|\\[::\\]):[1-9][0-9]*$" $bind)) -}}
+{{- fail (printf "config.listeners.lifecycle.bind (%v) must bind 0.0.0.0:<port> or [::]:<port>, with a non-zero port" $bind) -}}
 {{- end -}}
 {{- $port := int (regexReplaceAll "^.*:" $bind "") -}}
 {{- if or (lt $port 1) (gt $port 65535) -}}

@@ -195,6 +195,16 @@ tests:
       - failedTemplate:
           errorPattern: "hosts.auth must differ from host: acme.coral.example.com is used twice"
 
+  - it: fails when hosts.auth differs from the shared host only by port
+    set:
+      httpRoute.enabled: true
+      host: acme.coral.example.com:8443
+      hosts.mcp: acme.coral.example.com:8443
+      hosts.auth: acme.coral.example.com:9443
+    asserts:
+      - failedTemplate:
+          errorPattern: "hosts.auth must differ from host: acme.coral.example.com is used twice"
+
   - it: fails when host and hosts.mcp differ only by port
     set:
       httpRoute.enabled: true

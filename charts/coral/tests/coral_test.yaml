@@ -147,13 +147,21 @@ tests:
       - failedTemplate:
           errorPattern: "missing property 'token_env'"
 
+  - it: refuses a loopback lifecycle bind that the Service cannot reach
+    set:
+      config.listeners.lifecycle.bind: 127.0.0.1:9082
+      config.listeners.lifecycle.token_env: CORAL_LIFECYCLE_TOKEN
+    asserts:
+      - failedTemplate:
+          errorPattern: "must bind 0\\.0\\.0\\.0:<port> or \\[::\\]:<port>, with a non-zero port"
+
   - it: refuses a lifecycle bind on port 0
     set:
       config.listeners.lifecycle.bind: 0.0.0.0:0
       config.listeners.lifecycle.token_env: CORAL_LIFECYCLE_TOKEN
     asserts:
       - failedTemplate:
-          errorPattern: "must be an IP socket address with a non-zero port"
+          errorPattern: "must bind 0\\.0\\.0\\.0:<port> or \\[::\\]:<port>, with a non-zero port"
 
   - it: refuses a lifecycle bind with a leading-zero port
     set:
@@ -161,7 +169,7 @@ tests:
       config.listeners.lifecycle.token_env: CORAL_LIFECYCLE_TOKEN
     asserts:
       - failedTemplate:
-          errorPattern: "must be an IP socket address with a non-zero port"
+          errorPattern: "must bind 0\\.0\\.0\\.0:<port> or \\[::\\]:<port>, with a non-zero port"
 
   - it: refuses a lifecycle bind with a port above 65535
     set:
