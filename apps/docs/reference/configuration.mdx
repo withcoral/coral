@@ -594,17 +594,22 @@ The Coral UI keeps your users signed in through a web session that Coral holds. 
 
 `mode` sets how your users sign in. A deployment uses one sign-in mode at a time.
 
-- Without `mode`, or with `mode = "oidc"`, Coral signs users in through an OIDC identity provider. The table below has the keys.
+- Without `mode`, or with `mode = "oidc"`, Coral signs users in through an OIDC identity provider. See [Sign in with OIDC](#sign-in-with-oidc).
 - With `mode = "saml"`, Coral signs users in with SAML 2.0. See [Sign in with SAML](#sign-in-with-saml).
 
 Each mode accepts only its own keys. If `[auth.provider]` holds a key that the mode does not know, such as a key of another mode, Coral does not start. The error names the key and the mode. For example, `required_claims` and `[auth.provider.access_token]` apply to OIDC only.
 
+#### Sign in with OIDC
+
+These keys apply when `mode` is omitted or set to `"oidc"`.
+
 | Key                       | Description                                                                                                                   | Required                                                                                                           | Default                          |
 | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | -------------------------------- |
-| `issuer`                  | URL of the OIDC issuer. Must be https, or loopback http.                                                                      | Yes, for OIDC                                                                                                      | N/A                              |
-| `client_id`               | Client ID used to connect to the OIDC issuer.                                                                                 | Yes, for OIDC                                                                                                      | N/A                              |
-| `client_secret`           | Client secret used to connect to the OIDC issuer.                                                                             | Yes, for OIDC when `client_secret_env` is absent. Do not set both.                                                 | N/A                              |
-| `client_secret_env`       | Name of the environment variable that holds the client secret used to connect to the OIDC issuer                              | Yes, for OIDC when `client_secret` is absent. Do not set both.                                                     | N/A                              |
+| `mode`                    | Set it to `"oidc"`, or omit it, to sign users in through an OIDC identity provider.                                           | No                                                                                                                 | `oidc`                           |
+| `issuer`                  | URL of the OIDC issuer. Must be https, or loopback http.                                                                      | Yes                                                                                                                | N/A                              |
+| `client_id`               | Client ID used to connect to the OIDC issuer.                                                                                 | Yes                                                                                                                | N/A                              |
+| `client_secret`           | Client secret used to connect to the OIDC issuer.                                                                             | Yes, when `client_secret_env` is absent. Do not set both.                                                          | N/A                              |
+| `client_secret_env`       | Name of the environment variable that holds the client secret used to connect to the OIDC issuer                              | Yes, when `client_secret` is absent. Do not set both.                                                              | N/A                              |
 | `scopes`                  | Array of scopes to request from the OIDC issuer. Must include `openid`. An empty array uses the default.                      | No                                                                                                                 | `["openid", "email", "profile"]` |
 | `display_name_claim`      | Name of the claim from the OIDC token used for user display names                                                             | No                                                                                                                 | `email`                          |
 | `name_claim`              | Name of the claim from the OIDC token used for user names                                                                     | No                                                                                                                 | `name`                           |
