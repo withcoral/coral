@@ -201,6 +201,9 @@ type Story = StoryObj<typeof meta>
 
 /** A record's track: a click, or a tap, anywhere on it or its bar opens the record. */
 const barOf = (row: HTMLElement) => row.querySelector<HTMLElement>('[data-timeline-track]')!
+/** The cursor row's short line at its end, painted over the row's green fill. */
+const showsCursor = (row: HTMLElement) =>
+  expect(getComputedStyle(row).backgroundImage.match(/linear-gradient/g)).toHaveLength(2)
 
 async function surface(canvasElement: HTMLElement) {
   const canvas = within(canvasElement.ownerDocument.body)
@@ -279,7 +282,7 @@ export const FocusOrder: Story = {
     await expect(getComputedStyle(table).outlineStyle).not.toBe('none')
     await press('{ArrowDown}')
     await expect(cursor()).toBe('Task 1')
-    await expect(getComputedStyle(row('Task 1')).boxShadow).not.toBe('none')
+    await showsCursor(row('Task 1'))
     await expect(getComputedStyle(table).outlineStyle).toBe('none')
     // The table is one Tab stop: Tab leaves it, past its records and their controls.
     await press('{Tab}')
@@ -534,7 +537,7 @@ export const FocusReturnAfterScroll: Story = {
       await expect(table).toHaveFocus()
       await waitFor(() => expect(inView(), 'cursor fully visible').toBe(true))
       await expect(cursor()).toBe('Call 5')
-      await expect(getComputedStyle(target()).boxShadow).not.toBe('none')
+      await showsCursor(target())
       await expect(address()).toBe(initialAddress)
     }
     await within(document.body).findByRole('region', { name: 'Activity details' })
@@ -743,7 +746,7 @@ export const SingleFocusIndicator: Story = {
       await waitFor(() => expect(table).toHaveFocus())
       await waitFor(() => expect(table.querySelectorAll('[data-active]')).toHaveLength(1))
       await expect(row(label)).toHaveAttribute('data-active')
-      await expect(getComputedStyle(row(label)).boxShadow).not.toBe('none')
+      await showsCursor(row(label))
       await expect(getComputedStyle(table).outlineStyle).toBe('none')
       await expect(table.querySelector(':focus')).toBeNull()
     }
