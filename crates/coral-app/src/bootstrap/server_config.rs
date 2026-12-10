@@ -203,38 +203,8 @@ impl LoadedServerConfig {
                 )
             })
             .transpose()?;
-        let (mcp_http, auth_bind_addr, session_auth) = match auth {
-            None => {
-                if !is_loopback_ip(listeners.grpc.bind.ip()) {
-                    return Err(refused_without_auth(
-                        "listeners.grpc.bind",
-                        "must be loopback",
-                    ));
-                }
-                // The composition's own address, which no setting names.
-                if grpc_bind.is_some_and(|bind| !is_loopback_ip(bind.ip())) {
-                    return Err(refused_without_auth(
-                        "private gRPC bind",
-                        "must be loopback",
-                    ));
-                }
-                let auth_bind_addr = listeners.auth.bind.unwrap_or_else(|| {
-                    let port = if launcher.desktop {
-                        DESKTOP_AUTH_PORT
-                    } else {
-                        0
-                    };
-                    SocketAddr::from((Ipv4Addr::LOCALHOST, port))
-                });
-                (listeners.mcp.resolve(None)?, auth_bind_addr, None)
-            }
-            Some(settings) => {
-                let auth_bind_addr = settings.bind_addr();
-                let (mcp_http, session_auth) =
-                    SessionAuthConfig::validate(settings, &listeners.mcp)?;
-                (mcp_http, auth_bind_addr, Some(session_auth))
-            }
-        };
+        let (mcp_http, auth_bind_addr, session_auth) =
+            listeners.validate_session_surfaces(auth, grpc_bind, launcher.desktop)?;
         let run_executor = listeners.run_executor.validate()?;
         let lifecycle = listeners
             .lifecycle
@@ -1040,6 +1010,43 @@ struct ListenerSettings {
     web: Option<WebSettings>,
     run_executor: RunExecutorListenerSettings,
     lifecycle: Option<LifecycleListenerSettings>,
+}
+
+impl ListenerSettings {
+    fn validate_session_surfaces(
+        &self,
+        auth: Option<AuthSettings>,
+        grpc_bind: Option<SocketAddr>,
+        desktop: bool,
+    ) -> Result<(McpHttpServeConfig, SocketAddr, Option<SessionAuthConfig>), AppError> {
+        match auth {
+            None => {
+                if !is_loopback_ip(self.grpc.bind.ip()) {
+                    return Err(refused_without_auth(
+                        "listeners.grpc.bind",
+                        "must be loopback",
+                    ));
+                }
+                // The composition's own address, which no setting names.
+                if grpc_bind.is_some_and(|bind| !is_loopback_ip(bind.ip())) {
+                    return Err(refused_without_auth(
+                        "private gRPC bind",
+                        "must be loopback",
+                    ));
+                }
+                let auth_bind_addr = self.auth.bind.unwrap_or_else(|| {
+                    let port = if desktop { DESKTOP_AUTH_PORT } else { 0 };
+                    SocketAddr::from((Ipv4Addr::LOCALHOST, port))
+                });
+                Ok((self.mcp.resolve(None)?, auth_bind_addr, None))
+            }
+            Some(settings) => {
+                let auth_bind_addr = settings.bind_addr();
+                let (mcp_http, session_auth) = SessionAuthConfig::validate(settings, &self.mcp)?;
+                Ok((mcp_http, auth_bind_addr, Some(session_auth)))
+            }
+        }
+    }
 }
 
 /// The shortest operator token the Run Executor listener accepts.
