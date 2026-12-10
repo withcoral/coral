@@ -59,18 +59,6 @@ pub struct AuthSettings {
 #[serde(transparent)]
 pub(crate) struct AuthSection(RawAuthSettings);
 
-impl AuthSection {
-    /// Whether `[auth.provider].mode` names `built-in`, or `None` when `mode`
-    /// is not a string so full auth validation reports the config error.
-    pub(crate) fn is_built_in_mode(&self) -> Option<bool> {
-        match self.0.provider.get("mode") {
-            None => Some(false),
-            Some(toml::Value::String(mode)) => Some(mode == built_in_mode::NAME.as_str()),
-            Some(_) => None,
-        }
-    }
-}
-
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawAuthSettings {

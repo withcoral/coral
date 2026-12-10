@@ -6,14 +6,7 @@
 #[derive(Debug, clap::Args)]
 pub(crate) struct RecoverOwnerArgs {
     /// Email address of the Organization Owner to recover.
-    email: String,
-}
-
-impl RecoverOwnerArgs {
-    #[cfg(test)]
-    pub(crate) fn email(&self) -> &str {
-        &self.email
-    }
+    pub(crate) email: String,
 }
 
 /// Runs `coral recover-owner <email>` and prints the issued Credential Link

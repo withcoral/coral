@@ -126,8 +126,8 @@ pub enum RecoverOwnerError {
     /// No current Organization Owner holds the given email.
     #[error("No Organization Owner holds that email.")]
     NoOwner,
-    /// More than one current Organization Owner holds the given email.
-    #[error("More than one Organization Owner holds that email.")]
+    /// More than one current member holds the given email.
+    #[error("More than one current member holds that email.")]
     AmbiguousOwner,
     /// The matching Organization Owner is disabled.
     #[error("That Organization Owner is disabled.")]
@@ -256,10 +256,14 @@ mod tests {
     use tempfile::TempDir;
     use url::Url;
 
-    use super::{OwnerRecovery, RecoverOwnerError, RecoveredOwnerLink, recover_owner_with_env};
+    use super::{
+        OwnerRecovery, RecoverOwnerError, RecoveredOwnerLink, recover_owner_with_env,
+        resolve_database_config_with,
+    };
     use crate::auth::BuiltInAvailability;
-    use crate::bootstrap::{AppError, ServerBuilder};
-    use crate::state::{AppStateLayout, StateLock};
+    use crate::auth::test_config::test_modes;
+    use crate::bootstrap::{AppError, Extensions};
+    use crate::state::{AppStateLayout, StateLock, initialize_state};
 
     const NOW: UnixNanos = UnixNanos::new(1_800_000_000_000_000_000);
     const AUTH_PUBLIC_URL: &str = "https://auth.example.test";
@@ -406,30 +410,31 @@ mod tests {
     ) {
         match system {
             DatabaseSystem::Sqlite => {
-                coral_test_support::write_server_config(
-                    config_dir,
-                    &built_in_config(&format!("{AUTH_PUBLIC_URL}/"), ""),
-                );
-                let prepared = ServerBuilder::new()
-                    .with_config_dir(config_dir)
-                    .with_built_in_sign_in()
-                    .prepare()
-                    .await
-                    .expect("prepare sqlite server");
+                let raw = built_in_config(&format!("{AUTH_PUBLIC_URL}/"), "");
+                coral_test_support::write_server_config(config_dir, &raw);
+                let layout = AppStateLayout::discover(Some(config_dir.to_path_buf())).unwrap();
+                let (initialized, ()) = initialize_state(
+                    layout.clone(),
+                    &raw,
+                    |layout, raw| resolve_database_config_with(layout, raw, &env_reader(None)),
+                    || Ok(((), coral_search::VectorStorage::Off)),
+                    &|_| {},
+                )
+                .await
+                .expect("initialize sqlite state");
                 assert!(matches!(
-                    ServerBuilder::new()
-                        .with_config_dir(config_dir)
-                        .with_built_in_sign_in()
-                        .prepare()
-                        .await,
+                    initialize_state(
+                        layout,
+                        &raw,
+                        |layout, raw| resolve_database_config_with(layout, raw, &env_reader(None)),
+                        || Ok(((), coral_search::VectorStorage::Off)),
+                        &|_| {},
+                    )
+                    .await,
                     Err(AppError::StateLocked { .. })
                 ));
-                let db = Database::connect(DatabaseOptions::Sqlite {
-                    path: config_dir.join("coral.db"),
-                })
-                .await
-                .unwrap();
-                (Arc::new(db), None, None, Box::new(prepared))
+                let (db, lock) = initialized.into_parts();
+                (db, None, None, Box::new(lock))
             }
             DatabaseSystem::Postgres => {
                 let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
@@ -439,7 +444,7 @@ mod tests {
                     &built_in_config(&format!("{AUTH_PUBLIC_URL}/"), &db_section),
                 );
                 let layout = AppStateLayout::discover(Some(config_dir.to_path_buf())).unwrap();
-                let lock = StateLock::acquire_for_test(&layout).unwrap();
+                let lock = StateLock::acquire(&layout).unwrap();
                 let db = fixture.database();
                 (db, pg_url, Some(fixture), Box::new(lock))
             }
@@ -582,6 +587,14 @@ mod tests {
         )
         .await;
         let member = provision_user(Arc::clone(db), "user:member", OrganizationRole::Member).await;
+        let shared_owner =
+            provision_user(Arc::clone(db), "user:shared-owner", OrganizationRole::Owner).await;
+        let shared_member = provision_user(
+            Arc::clone(db),
+            "user:shared-member",
+            OrganizationRole::Member,
+        )
+        .await;
 
         for (user, email) in [
             (owner.user_id(), "owner@example.test"),
@@ -589,6 +602,8 @@ mod tests {
             (suspended_owner.user_id(), "suspended@example.test"),
             (removed_owner.user_id(), "removed@example.test"),
             (member.user_id(), "member@example.test"),
+            (shared_owner.user_id(), "ambiguous@example.test"),
+            (shared_member.user_id(), "ambiguous@example.test"),
         ] {
             seed_email(db, user, email).await;
         }
@@ -631,9 +646,9 @@ mod tests {
         let links_before = credential_link_rows(&db).await;
         let ledger_before = ledger_rows(&db).await;
 
-        for (case, config) in [
-            ("local mode (no config file)", None),
-            ("local mode (empty config)", Some(db_section.clone())),
+        for (case, config, use_test_modes) in [
+            ("local mode (no config file)", None, false),
+            ("local mode (empty config)", Some(db_section.clone()), false),
             (
                 "oidc mode",
                 Some(format!(
@@ -642,6 +657,7 @@ mod tests {
                      [auth.provider]\nissuer = 'https://idp.example.test'\n\
                      client_id = 'cid'\nclient_secret = 'csec'\n{db_section}"
                 )),
+                false,
             ),
             (
                 "registered sign-in mode",
@@ -651,19 +667,23 @@ mod tests {
                      [auth.provider]\nmode = 'test'\n\
                      sign_in_url = 'https://idp.example.test/start'\n{db_section}"
                 )),
+                true,
             ),
         ] {
             let dir = TempDir::new().unwrap();
             if let Some(raw) = config {
                 coral_test_support::write_server_config(dir.path(), &raw);
             }
-            let err = recover_owner_with_env(
-                "owner@example.test",
-                test_recovery(dir.path(), Arc::clone(&clock)),
-                &read_env,
-            )
-            .await
-            .expect_err(case);
+            let mut recovery = test_recovery(dir.path(), Arc::clone(&clock));
+            if use_test_modes {
+                recovery = recovery.with_extensions(Extensions {
+                    sign_in_modes: test_modes(),
+                    ..Extensions::default()
+                });
+            }
+            let err = recover_owner_with_env("owner@example.test", recovery, &read_env)
+                .await
+                .expect_err(case);
             assert!(
                 matches!(err, RecoverOwnerError::NotBuiltInSignIn),
                 "{case}: {err:?}"
@@ -675,28 +695,38 @@ mod tests {
             );
         }
 
-        // Default build (BuiltInAvailability::Disabled before #3608) refuses built-in config.
-        let built_in_dir = TempDir::new().unwrap();
-        coral_test_support::write_server_config(
-            built_in_dir.path(),
-            &built_in_config(AUTH_PUBLIC_URL, &db_section),
-        );
-        let disabled_build_err = recover_owner_with_env(
-            "owner@example.test",
-            OwnerRecovery::new()
-                .with_config_dir(built_in_dir.path())
-                .with_clock(Arc::clone(&clock) as Arc<dyn coral_db::Clock>),
-            &read_env,
-        )
-        .await
-        .expect_err("disabled built-in mode must be refused");
-        assert!(
-            matches!(
-                disabled_build_err,
-                RecoverOwnerError::Config(AppError::Auth(_))
+        // Disabled built-in mode (default before #3608) and unknown/misspelled modes
+        // surface auth configuration refusals rather than NotBuiltInSignIn.
+        for (case, config, enabled_build) in [
+            (
+                "disabled built-in build",
+                built_in_config(AUTH_PUBLIC_URL, &db_section),
+                false,
             ),
-            "{disabled_build_err:?}"
-        );
+            (
+                "misspelled mode",
+                built_in_config(AUTH_PUBLIC_URL, &db_section)
+                    .replace("mode = 'built-in'", "mode = 'builtin'"),
+                true,
+            ),
+        ] {
+            let dir = TempDir::new().unwrap();
+            coral_test_support::write_server_config(dir.path(), &config);
+            let recovery = if enabled_build {
+                test_recovery(dir.path(), Arc::clone(&clock))
+            } else {
+                OwnerRecovery::new()
+                    .with_config_dir(dir.path())
+                    .with_clock(Arc::clone(&clock) as Arc<dyn coral_db::Clock>)
+            };
+            let err = recover_owner_with_env("owner@example.test", recovery, &read_env)
+                .await
+                .expect_err(case);
+            assert!(
+                matches!(err, RecoverOwnerError::Config(AppError::Auth(_))),
+                "{case}: {err:?}"
+            );
+        }
         assert_eq!(credential_link_rows(&db).await, links_before);
         assert_eq!(ledger_rows(&db).await, ledger_before);
     }
@@ -759,6 +789,22 @@ mod tests {
                 "{case}"
             );
         }
+
+        let ambiguous_err = recover_owner_with_env(
+            "ambiguous@example.test",
+            test_recovery(built_in_dir.path(), Arc::clone(&clock)),
+            &read_env,
+        )
+        .await
+        .expect_err("owner + member sharing email");
+        assert!(
+            matches!(ambiguous_err, RecoverOwnerError::AmbiguousOwner),
+            "{ambiguous_err:?}"
+        );
+        assert_eq!(
+            ambiguous_err.to_string(),
+            "More than one current member holds that email."
+        );
 
         assert_eq!(credential_link_rows(&db).await, links_before);
         assert_eq!(ledger_rows(&db).await, ledger_before);

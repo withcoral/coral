@@ -28,8 +28,9 @@ pub(crate) enum SchemaCheck {
     Mismatch,
 }
 
-/// Verifies read-only that `config` already exists and holds this build's exact
-/// schema — without creating any file, table, or migration row.
+/// Verifies read-only that `config` already exists and has the current state
+/// format marker and exact migration-ledger agreement with this build's plan —
+/// without creating any file, table, or migration row.
 pub(crate) async fn check_exact_database_schema(
     config: &DatabaseOptions,
 ) -> Result<SchemaCheck, AppError> {
@@ -217,10 +218,10 @@ fn sqlite_exact_probe_error(error: &rusqlite::Error) -> Result<SchemaCheck, AppE
 }
 
 fn postgres_exact_probe_error(error: coral_db::Error) -> Result<SchemaCheck, AppError> {
-    if error.is_unanswered() {
-        Err(error.into())
-    } else {
+    if error.is_schema_shape_error() {
         Ok(SchemaCheck::Mismatch)
+    } else {
+        Err(error.into())
     }
 }
 
@@ -924,5 +925,82 @@ mod tests {
             super::SchemaCheck::Mismatch
         );
         assert_eq!(ledger_rows(&ahead).await, before_ahead);
+    }
+
+    #[derive(Debug)]
+    struct FakePgError(&'static str);
+
+    impl std::fmt::Display for FakePgError {
+        fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(formatter, "sqlstate {}", self.0)
+        }
+    }
+
+    impl std::error::Error for FakePgError {}
+
+    impl sqlx::error::DatabaseError for FakePgError {
+        fn message(&self) -> &str {
+            self.0
+        }
+
+        fn code(&self) -> Option<std::borrow::Cow<'_, str>> {
+            Some(std::borrow::Cow::Borrowed(self.0))
+        }
+
+        fn as_error(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+
+        fn as_error_mut(&mut self) -> &mut (dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+
+        fn into_error(self: Box<Self>) -> Box<dyn std::error::Error + Send + Sync + 'static> {
+            self
+        }
+
+        fn kind(&self) -> sqlx::error::ErrorKind {
+            sqlx::error::ErrorKind::Other
+        }
+    }
+
+    #[test]
+    fn postgres_exact_probe_error_preserves_permission_and_operational_errors() {
+        for code in ["42703", "42P01", "42804", "42809"] {
+            let err = coral_db::Error::Sqlx(sqlx::Error::Database(Box::new(FakePgError(code))));
+            assert_eq!(
+                super::postgres_exact_probe_error(err).expect(code),
+                super::SchemaCheck::Mismatch,
+                "{code}"
+            );
+        }
+        assert_eq!(
+            super::postgres_exact_probe_error(coral_db::Error::Sqlx(sqlx::Error::ColumnNotFound(
+                "format".to_owned()
+            )))
+            .expect("column not found"),
+            super::SchemaCheck::Mismatch
+        );
+
+        for (label, err) in [
+            (
+                "insufficient privilege (42501)",
+                coral_db::Error::Sqlx(sqlx::Error::Database(Box::new(FakePgError("42501")))),
+            ),
+            (
+                "admin shutdown (57P01)",
+                coral_db::Error::Sqlx(sqlx::Error::Database(Box::new(FakePgError("57P01")))),
+            ),
+            (
+                "pool timeout",
+                coral_db::Error::Sqlx(sqlx::Error::PoolTimedOut),
+            ),
+        ] {
+            let result = super::postgres_exact_probe_error(err);
+            assert!(
+                matches!(result, Err(AppError::Database(_))),
+                "{label}: {result:?}"
+            );
+        }
     }
 }

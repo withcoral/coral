@@ -42,15 +42,10 @@ impl StateLock {
     }
 
     /// Creates the private root and its lock file when needed, then locks it.
-    pub(super) fn acquire(layout: &AppStateLayout) -> Result<Self, AppError> {
+    pub(crate) fn acquire(layout: &AppStateLayout) -> Result<Self, AppError> {
         ensure_private_dir(layout.config_dir())?;
         let file = open_private_file(&lock_file_path(layout.config_dir()))?;
         Self::lock(file, layout)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn acquire_for_test(layout: &AppStateLayout) -> Result<Self, AppError> {
-        Self::acquire(layout)
     }
 
     fn lock(file: File, layout: &AppStateLayout) -> Result<Self, AppError> {

@@ -743,7 +743,7 @@ mod tests {
         let parsed = ProcessArgs::try_parse_from(["coral", "recover-owner", "owner@example.test"])
             .expect("parse recover-owner");
         match parsed.command {
-            Some(Command::RecoverOwner(args)) => assert_eq!(args.email(), "owner@example.test"),
+            Some(Command::RecoverOwner(args)) => assert_eq!(args.email, "owner@example.test"),
             other => panic!("expected RecoverOwner, got {other:?}"),
         }
         let _ = ProcessArgs::try_parse_from(["coral", "recover-owner"]).unwrap_err();
