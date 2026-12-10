@@ -523,6 +523,49 @@ async fn a_program_that_a_sub_agent_started_cannot_call_coral_agent() {
     assert_eq!(lead.model.received_requests().await.unwrap().len(), 2);
 }
 
+// ADR 0040 keeps the guard for Runs with only legacy provenance.
+#[tokio::test]
+async fn legacy_sub_agent_run_cannot_call_or_cancel_an_agent() {
+    let lead = Lead::new().await;
+    let task = lead.task().await;
+    let run = RunId::parse("a-run-of-the-leads").unwrap();
+    repository::insert_sub_agent_run(&lead.database, &lead.workspace_id, &task, &run)
+        .await
+        .unwrap();
+    let tools = lead.tools();
+    let caller = || SubAgentCaller {
+        actor: &lead.actor,
+        workspace_id: &lead.workspace_id,
+        run_id: &run,
+        stopped: Box::pin(std::future::pending()),
+    };
+    let agent = coral_catalog::AgentArguments::Start {
+        message: "Deeper".into(),
+        wait_ms: Some(0),
+    };
+    let cancel = coral_catalog::CancelAgentArguments {
+        sub_agent_id: "alpha-beta-gamma-delta".into(),
+    };
+    let reason = "an agent started this run, and an agent cannot call an agent";
+    assert!(
+        matches!(tools.agent(caller(), &agent).await, Err(SubAgentError::Unavailable(r)) if r == reason)
+    );
+    assert!(
+        matches!(tools.cancel(caller(), &cancel).await, Err(SubAgentError::Unavailable(r)) if r == reason)
+    );
+    let rows: Vec<(String,)> = lead
+        .database
+        .fetch_all(
+            Query::select()
+                .column(Alias::new("id"))
+                .from(Alias::new("sub_agent_records"))
+                .to_owned(),
+        )
+        .await
+        .unwrap();
+    assert!(rows.is_empty());
+}
+
 // Catches: a Turn that hides why the model gave no reply, one that completes
 // with an empty answer, and one that never stops calling the model.
 #[tokio::test]

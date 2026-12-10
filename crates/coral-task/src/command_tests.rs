@@ -2599,6 +2599,21 @@ async fn submit_persists_sub_agent_origin_and_leaves_direct_submissions_unset() 
     assert_activity_origins(&fixture, &goal, &expected).await;
     assert_run_submission_origin(&fixture, direct_run.run_id(), None).await;
     assert_run_submission_origin(&fixture, sub_agent_run.run_id(), Some(&origin)).await;
+    let other_workspace = fixture.owned_workspace("Other workspace").await;
+    for (workspace, run, expected) in [
+        (&fixture.workspace, direct_run.run_id(), false),
+        (&fixture.workspace, sub_agent_run.run_id(), true),
+        (&other_workspace, sub_agent_run.run_id(), false),
+    ] {
+        assert_eq!(
+            fixture
+                .tasks
+                .run_started_by_sub_agent(workspace, run)
+                .await
+                .unwrap(),
+            expected
+        );
+    }
     for run in [
         first_run.run_id(),
         direct_run.run_id(),

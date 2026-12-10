@@ -384,8 +384,8 @@ section, and the URL in it comes from an organization.
   between two calls leaves its Sub-agent running, for at most the rest of the Turn's 10 minutes.
 - A client reads the instructions when it connects. After an owner changes the Tool's policy, a connected lead keeps
   the text it read until it connects again. The Tool itself follows the policy at once.
-- The record that stops a Sub-agent's Program from calling `coral.agent` is written just after its Run is accepted. A
-  call that the Program makes before the write commits is not refused.
+- The guard reads the Sub-agent origin committed with Run acceptance and also accepts the legacy Sub-agent Run record.
+  An older writer can still accept a Run before it writes that legacy record.
 - A Sub-agent can call the other Built-in Tools from a Program, so it can add a Provider, change policy or save a
   Private Tool when its caller can. Nothing restricts a Sub-agent more than its lead. Such a restriction is left for
   later: one way, a Run started in a narrower mode that the Policy Enforcement Point applies, is noted in [issue
