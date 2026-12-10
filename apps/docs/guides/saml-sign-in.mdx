@@ -37,7 +37,7 @@ For the full list of `[auth.provider]` keys and defaults, see the [configuration
     - **Audience and recipient.** Set the Audience URI to Coral's entity ID. The `Recipient` in the assertion's `SubjectConfirmationData` must match the ACS URL exactly, with no trailing slash. So must the `Destination` of the `Response`, when your identity provider sends one.
     - **A stable `NameID`.** Coral identifies each user by the value of their `NameID`, byte for byte. It does not use the `Format`, the qualifiers or the entity ID of your identity provider for this. Send an identifier that never changes for a user: a changed `NameID` creates a separate user in Coral, so avoid a mutable value such as an email address. Never send a `transient` `NameID`, which Coral refuses with `saml_name_id`.
       - **Okta.** Set **Application username** to the Okta user ID before the first person signs in. If you change this mapping later for users who are already assigned to the app, click **Update Now** in the Okta admin console so Okta updates their assigned usernames.
-    - **Email and name attributes.** Send the user's email and name in the assertion's `AttributeStatement`, under the names in `email_attribute` and `name_attribute` (defaults `email` and `name`). Coral reads the first `AttributeValue` of the first `Attribute` with a matching `Name`, in any `NameFormat`. An email can hold up to 320 UTF-8 bytes, and a name up to 255. Coral ignores a value that is over its limit, is empty, holds only whitespace, holds a control character or holds a nested element.
+    - **Email and name attributes.** Send the user's email and name in the assertion's `AttributeStatement`, under the names in `email_attribute` and `name_attribute` (defaults `email` and `name`). Coral reads the first `AttributeValue` of the first `Attribute` with a matching `Name`, in any `NameFormat`.
 
     <Warning>
       Coral treats the email address in `email_attribute` as verified at every
@@ -52,7 +52,7 @@ For the full list of `[auth.provider]` keys and defaults, see the [configuration
       that is meant for another person.
     </Warning>
 
-    - **Signatures.** Coral sends an unsigned `AuthnRequest` (`AuthnRequestsSigned="false"`). Set your identity provider to sign the assertion, the response, or both. Use an enveloped signature with Exclusive XML Canonicalization (`xml-exc-c14n#`), and SHA-256, SHA-384 or SHA-512 for the digest and the signature. Each signing certificate must hold one of these keys:
+    - **Signatures.** Set your identity provider to sign the assertion, the response, or both. Use an enveloped signature with Exclusive XML Canonicalization (`xml-exc-c14n#`), and SHA-256, SHA-384 or SHA-512 for the digest and the signature. Each signing certificate must hold one of these keys:
 
     | Key in the certificate         | Signatures that Coral accepts                                       |
     | ------------------------------ | ------------------------------------------------------------------- |
@@ -78,7 +78,7 @@ For the full list of `[auth.provider]` keys and defaults, see the [configuration
     bootstrap_owner_name_id = "00u1abcd"
     ```
 
-    Coral checks every SAML setting at startup and does not start if a key is unknown or invalid (for example, an empty string, a non-`https` `sign_in_url` even on loopback, a `certificates` array without one or two single-certificate PEM entries, or an unusable key). See [`[auth.provider]`](/reference/configuration#sign-in-with-saml) for every key and default.
+    See [`[auth.provider]`](/reference/configuration#sign-in-with-saml) for every key and default.
   </Step>
   <Step title="Restart Coral and test sign-in">
     Restart Coral, check its startup logs for any certificate expiry warnings, and sign in through the Coral UI or an MCP client.
