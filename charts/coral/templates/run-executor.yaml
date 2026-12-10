@@ -1,3 +1,4 @@
+{{- if .Values.runExecutors.enabled -}}
 {{- $fullname := include "coral.fullname" . -}}
 {{- include "coral.checkExtraEnv" (list "runExecutors.extraEnv" .Values.runExecutors.extraEnv (concat (list "CORAL_RUN_EXECUTOR_TOKEN") (include "coral.otelEnvNames" . | fromYamlArray))) -}}
 {{- /*
@@ -89,3 +90,4 @@ spec:
             runAsGroup: 65532
             seccompProfile:
               type: RuntimeDefault
+{{- end -}}

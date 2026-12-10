@@ -286,18 +286,96 @@
           "properties": {
             "provider": {
               "type": "object",
-              "required": [
-                "issuer",
-                "client_id"
-              ],
               "properties": {
-                "issuer": {
+                "mode": {
                   "type": "string",
-                  "minLength": 1
+                  "enum": [
+                    "oidc",
+                    "saml"
+                  ]
+                }
+              },
+              "if": {
+                "properties": {
+                  "mode": {
+                    "const": "saml"
+                  }
                 },
-                "client_id": {
-                  "type": "string",
-                  "minLength": 1
+                "required": [
+                  "mode"
+                ]
+              },
+              "then": {
+                "additionalProperties": false,
+                "required": [
+                  "mode",
+                  "idp_entity_id",
+                  "sign_in_url",
+                  "certificates"
+                ],
+                "properties": {
+                  "mode": {
+                    "const": "saml"
+                  },
+                  "idp_entity_id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "sign_in_url": {
+                    "type": "string",
+                    "minLength": 1,
+                    "pattern": "^[Hh][Tt][Tt][Pp][Ss]://[^/@?#\\s]+([/?][^#\\s]*)?$"
+                  },
+                  "certificates": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 2,
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "email_attribute": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "name_attribute": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "bootstrap_owner_name_id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "admission": {
+                    "type": "string",
+                    "enum": [
+                      "open",
+                      "invited"
+                    ]
+                  }
+                }
+              },
+              "else": {
+                "required": [
+                  "issuer",
+                  "client_id"
+                ],
+                "properties": {
+                  "issuer": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "client_id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "idp_entity_id": false,
+                  "sign_in_url": false,
+                  "certificates": false,
+                  "email_attribute": false,
+                  "name_attribute": false,
+                  "bootstrap_owner_name_id": false
                 }
               }
             }
@@ -629,6 +707,7 @@
       "type": "object",
       "additionalProperties": false,
       "required": [
+        "enabled",
         "replicas",
         "autoscaling",
         "maxRunsHeld",
@@ -647,6 +726,9 @@
         "topologySpreadConstraints"
       ],
       "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
         "replicas": {
           "type": "integer",
           "minimum": 0

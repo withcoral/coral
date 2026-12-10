@@ -129,8 +129,10 @@ collides with another listener on coral.
 {{- $reserved := list
   (int (include "coral.port.grpc" .))
   (int (include "coral.port.mcp" .))
-  (int (include "coral.port.auth" .))
-  (int (include "coral.port.runExecutor" .)) -}}
+  (int (include "coral.port.auth" .)) -}}
+{{- if .Values.runExecutors.enabled -}}
+{{- $reserved = append $reserved (int (include "coral.port.runExecutor" .)) -}}
+{{- end -}}
 {{- if has $port $reserved -}}
 {{- fail (printf "config.listeners.lifecycle.bind (%s) uses port %d, which another coral listener already binds" $bind $port) -}}
 {{- end -}}
@@ -173,6 +175,11 @@ an empty key fails the render.
       key: {{ $key | quote }}
 {{- end -}}
 
+{{/* The sign-in mode in config.auth.provider: oidc by default. */}}
+{{- define "coral.authMode" -}}
+{{- dig "auth" "provider" "mode" "oidc" .Values.config -}}
+{{- end -}}
+
 {{/*
 The config.toml keys the chart writes. Each is chart-owned: the render fails
 when `config` sets one.
@@ -189,6 +196,7 @@ listeners:
     public_url: https://{{ include "coral.host.auth" . }}
   web:
     public_url: https://{{ .Values.host }}
+  {{- if .Values.runExecutors.enabled }}
   run_executor:
     bind: 0.0.0.0:{{ include "coral.port.runExecutor" . }}
     token_env:
@@ -196,8 +204,9 @@ listeners:
       {{- if .Values.runExecutors.previousToken.key }}
       - CORAL_RUN_EXECUTOR_PREVIOUS_TOKEN
       {{- end }}
+  {{- end }}
 runtime:
-  local_run_executors: false
+  local_run_executors: {{ not .Values.runExecutors.enabled }}
 database:
   backend: postgres
   url_env: CORAL_DATABASE_URL
@@ -206,8 +215,10 @@ credentials:
 auth:
   session:
     signing_key_env: CORAL_SESSION_SIGNING_KEY
+  {{- if eq (include "coral.authMode" .) "oidc" }}
   provider:
     client_secret_env: CORAL_OIDC_CLIENT_SECRET
+  {{- end }}
 {{- if .Values.secrets.license.enabled }}
 license:
   key_env: CORAL_LICENSE

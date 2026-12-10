@@ -67,8 +67,10 @@ spec:
               containerPort: {{ include "coral.port.mcp" . }}
             - name: auth
               containerPort: {{ include "coral.port.auth" . }}
+            {{- if .Values.runExecutors.enabled }}
             - name: run-executor
               containerPort: {{ include "coral.port.runExecutor" . }}
+            {{- end }}
             {{- with $lifecyclePort }}
             - name: lifecycle
               containerPort: {{ int . }}
@@ -82,10 +84,14 @@ spec:
             {{- include "coral.secretEnv" (list . "CORAL_DATABASE_URL" "secrets.databaseUrl" .Values.secrets.databaseUrl) | nindent 12 }}
             {{- include "coral.secretEnv" (list . "CORAL_CREDENTIALS_KEY" "secrets.credentialsKey" .Values.secrets.credentialsKey) | nindent 12 }}
             {{- include "coral.secretEnv" (list . "CORAL_SESSION_SIGNING_KEY" "secrets.sessionSigningKey" .Values.secrets.sessionSigningKey) | nindent 12 }}
+            {{- if eq (include "coral.authMode" .) "oidc" }}
             {{- include "coral.secretEnv" (list . "CORAL_OIDC_CLIENT_SECRET" "secrets.oidcClientSecret" .Values.secrets.oidcClientSecret) | nindent 12 }}
+            {{- end }}
+            {{- if .Values.runExecutors.enabled }}
             {{- include "coral.secretEnv" (list . "CORAL_RUN_EXECUTOR_TOKEN" "runExecutors.token" .Values.runExecutors.token) | nindent 12 }}
             {{- if .Values.runExecutors.previousToken.key }}
             {{- include "coral.secretEnv" (list . "CORAL_RUN_EXECUTOR_PREVIOUS_TOKEN" "runExecutors.previousToken" .Values.runExecutors.previousToken) | nindent 12 }}
+            {{- end }}
             {{- end }}
             {{- if .Values.tls.extraCABundle.key }}
             # coral's TLS loads both: the image's own bundle, and every file
@@ -180,10 +186,12 @@ spec:
       port: {{ include "coral.port.grpc" . }}
       targetPort: grpc
       appProtocol: kubernetes.io/h2c
+    {{- if .Values.runExecutors.enabled }}
     - name: run-executor
       port: {{ include "coral.port.runExecutor" . }}
       targetPort: run-executor
       appProtocol: kubernetes.io/h2c
+    {{- end }}
 {{- if .Values.web.envoy.enabled }}
 ---
 # Every ready coral pod's address, for coral-web's Envoy sidecar to spread

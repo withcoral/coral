@@ -58,6 +58,7 @@ secrets:
   sessionSigningKey:
     secretName: ""
     key: CORAL_SESSION_SIGNING_KEY
+  # Used only when config.auth.provider uses OIDC (the default).
   oidcClientSecret:
     secretName: ""
     key: CORAL_OIDC_CLIENT_SECRET
@@ -120,7 +121,8 @@ otel:
 
 # Coral's config.toml, merged on top of the settings the chart writes. The
 # render fails if this sets a key the chart owns. Set at least
-# auth.provider.issuer and auth.provider.client_id.
+# auth.provider (issuer and client_id for OIDC, or mode: saml with
+# idp_entity_id, sign_in_url and certificates for SAML).
 config: {}
 
 # A PodDisruptionBudget for each component with 2 or more replicas, so a node
@@ -311,9 +313,12 @@ web:
   priorityClassName: ""
   runtimeClassName: ""
 
-# Run Executors run programs in their own pods, from the coral image. Their
-# pods are always locked down, and no value loosens them.
+# Run Executors run programs in their own pods by default, from the coral
+# image. When enabled is true, their pods are always locked down, and no value
+# loosens them. Set enabled to false to run programs as local child processes
+# in the coral pods instead (sharing coral's secrets and network access).
 runExecutors:
+  enabled: true
   # Ignored while autoscaling is on.
   replicas: 2
   # Scales the pods on their CPU use. Off by default.
@@ -348,7 +353,7 @@ runExecutors:
     # Executors' telemetry to a Collector, allow it here: the policy blocks it
     # otherwise, and the telemetry is lost with no error.
     extraEgress: []
-  # Required. At least 32 characters. Coral and every Run Executor read it.
+  # Required when enabled is true. At least 32 characters. Coral and every Run Executor read it.
   token:
     secretName: ""
     key: CORAL_RUN_EXECUTOR_TOKEN
