@@ -320,7 +320,7 @@ fn connection_action_path(
 }
 
 /// Root-relative Reef path that opens `request` in `workspace`.
-fn action_path(
+pub(crate) fn action_path(
     workspace: &WorkspaceId,
     request: &RequiredActionRequest,
     provider: &coral_provider::ProviderId,
@@ -448,29 +448,7 @@ impl crate::RunModule {
             return Ok(Vec::new());
         }
         let now = self.now()?;
-        let rows = crate::required_actions_repository::for_users(tx, users, now).await?;
-        Ok(rows
-            .into_iter()
-            .map(|row| {
-                let invoker = match row.principal_kind {
-                    PrincipalKind::User => RequiredActionInvoker::User,
-                    PrincipalKind::Agent => RequiredActionInvoker::Agent {
-                        label: row.agent_label,
-                    },
-                };
-                let action_path = action_path(&row.workspace, &row.request, &row.provider_id);
-                UserRequiredAction {
-                    user_id: row.user_id,
-                    request: row.request,
-                    provider_label: row.provider_label,
-                    call_path: row.call_path,
-                    invoker,
-                    workspace_label: row.workspace_label,
-                    deadline: row.deadline,
-                    action_path,
-                }
-            })
-            .collect())
+        crate::required_actions_repository::for_users(tx, users, now).await
     }
 }
 

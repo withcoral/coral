@@ -2,7 +2,10 @@
 //! collapse before the page limit. Call only after authorizing in the same snapshot.
 use std::collections::HashSet;
 
-use crate::{Error, RequiredActionKind, RequiredActionRequest, RunId};
+use crate::{
+    Error, RequiredActionInvoker, RequiredActionKind, RequiredActionRequest, RunId,
+    UserRequiredAction,
+};
 use coral_db::{DatabaseSystem, Transaction, UnixNanos, col, column};
 use coral_workspace::{PrincipalKind, UserId, WorkspaceId};
 use sea_query::{Alias, Expr, ExprTrait as _, JoinType, Query, SelectStatement, UnionType};
@@ -395,20 +398,6 @@ fn queued_requests(candidates: &SelectStatement) -> SelectStatement {
         .to_owned()
 }
 
-/// Safe evidence for one Required Action visible to a specific User.
-pub(crate) struct UserActionEvidence {
-    pub user_id: UserId,
-    pub workspace: WorkspaceId,
-    pub request: RequiredActionRequest,
-    pub provider_id: coral_provider::ProviderId,
-    pub provider_label: Option<String>,
-    pub call_path: Option<String>,
-    pub principal_kind: PrincipalKind,
-    pub agent_label: Option<String>,
-    pub workspace_label: String,
-    pub deadline: UnixNanos,
-}
-
 /// Builds the single-statement multi-User Required Actions query for `users`.
 /// Caller ensures `users` is non-empty and deduplicated.
 pub(crate) fn for_users_query(
@@ -472,7 +461,7 @@ pub(crate) async fn for_users(
     tx: &mut Transaction<'_>,
     users: &[UserId],
     now: i64,
-) -> Result<Vec<UserActionEvidence>, Error> {
+) -> Result<Vec<UserRequiredAction>, Error> {
     #[derive(sqlx::FromRow)]
     struct UserActionRow {
         user_id: String,
@@ -500,19 +489,28 @@ pub(crate) async fn for_users(
     let rows: Vec<UserActionRow> = tx.fetch_all(query).await?;
     rows.into_iter()
         .map(|row| {
-            Ok(UserActionEvidence {
+            let workspace = WorkspaceId::parse(&row.workspace)?;
+            let request = RequiredActionRequest::from_parts(&row.kind, &row.request)
+                .ok_or_else(|| Error::CorruptData("invalid action request".into()))?;
+            let provider_id = coral_provider::ProviderId::parse(&row.provider_id)?;
+            let invoker = match PrincipalKind::from_storage_str(&row.principal_kind)? {
+                PrincipalKind::User => RequiredActionInvoker::User,
+                PrincipalKind::Agent => RequiredActionInvoker::Agent {
+                    label: row.agent_label,
+                },
+            };
+            let action_path =
+                crate::required_actions::action_path(&workspace, &request, &provider_id);
+            Ok(UserRequiredAction {
                 user_id: UserId::parse(&row.user_id)?,
-                workspace: WorkspaceId::parse(&row.workspace)?,
-                request: RequiredActionRequest::from_parts(&row.kind, &row.request)
-                    .ok_or_else(|| Error::CorruptData("invalid action request".into()))?,
-                provider_id: coral_provider::ProviderId::parse(&row.provider_id)?,
+                request,
                 provider_label: row.provider_label,
                 call_path: shared_call_path(&row.first_call_path, &row.last_call_path)
                     .map(str::to_owned),
-                principal_kind: PrincipalKind::from_storage_str(&row.principal_kind)?,
-                agent_label: row.agent_label,
+                invoker,
                 workspace_label: row.workspace_label,
                 deadline: row.deadline,
+                action_path,
             })
         })
         .collect()
