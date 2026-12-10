@@ -19,12 +19,19 @@
 set -eu
 
 record=target/checkout-sources
+# Older macOS versions have shasum and no sha256sum. Both print the same lines.
+if command -v sha256sum >/dev/null 2>&1; then
+    sha256='sha256sum'
+else
+    sha256='shasum -a 256'
+fi
 now=$(mktemp)
 trap 'rm -f "$now"' EXIT
 {
     printf 'cargo %s\n' "$*"
     rustc -vV
-    find . -path ./target -prune -o -type f -exec sha256sum {} +
+    # $sha256 is unquoted so that it splits into a command and its arguments.
+    find . -path ./target -prune -o -type f -exec $sha256 {} +
 } >"$now"
 LC_ALL=C sort -o "$now" "$now"
 
