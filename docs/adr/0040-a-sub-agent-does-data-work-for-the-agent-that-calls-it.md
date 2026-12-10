@@ -100,9 +100,8 @@ one Workspace on the Tools page, as for any Built-in Tool. Both are enabled by d
 | absent                           | `exec`, `wait`, `cancel`, `end_task`, and the Built-in Tools that Coral has today  |
 | present                          | the same, plus `coral.agent`, `coral.cancelAgent` and Workflow steps that delegate |
 
-A Program that a Sub-agent started cannot call either Tool. The Sub-agent records each Run that its `exec` starts, and
-both Tools refuse a Run in that record with a failure that the Program can read. The record is written just after the
-Run is accepted, so a call before that write is not refused: see what we accepted.
+A Program that a Sub-agent started cannot call either Tool. Both Tools refuse a Run whose committed submission origin
+names a Sub-agent, or whose legacy Sub-agent Run record identifies it, with a failure that the Program can read.
 
 **Rejected:**
 
@@ -385,7 +384,8 @@ section, and the URL in it comes from an organization.
 - A client reads the instructions when it connects. After an owner changes the Tool's policy, a connected lead keeps
   the text it read until it connects again. The Tool itself follows the policy at once.
 - The guard reads the Sub-agent origin committed with Run acceptance and also accepts the legacy Sub-agent Run record.
-  An older writer can still accept a Run before it writes that legacy record.
+  During a rolling upgrade, a previous-release Coral Instance still reads only the legacy record and can miss a call
+  before it is written. Coral keeps writing the legacy record for that Instance.
 - A Sub-agent can call the other Built-in Tools from a Program, so it can add a Provider, change policy or save a
   Private Tool when its caller can. Nothing restricts a Sub-agent more than its lead. Such a restriction is left for
   later: one way, a Run started in a narrower mode that the Policy Enforcement Point applies, is noted in [issue
