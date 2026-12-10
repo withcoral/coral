@@ -19,7 +19,7 @@ import { ReadingPosition } from './reading-position'
 import type { Column } from './columns'
 import { columnStyle } from './columns'
 import { ColumnsProvider } from './columns-context'
-import type { TableDensity, TableGroupHeadings, TableVariant } from './constants'
+import type { TableDensity, TableGroupHeadings, TableRowHighlight, TableVariant } from './constants'
 import {
   CELL_HEIGHT_PX,
   GROUP_DEPTH_PROPERTY,
@@ -61,6 +61,12 @@ interface ContainerBaseProps {
    */
   groupHeadingHeight?: number
   ref?: Ref<HTMLDivElement>
+  /**
+   * How the open row (`Table.Row selected`) and the current row (`Table.Row active`) show.
+   * `outline` rings the current row. `fill` tints both rows pale green instead, and marks
+   * the current row with a short line at its end, for a table that shows them often.
+   */
+  rowHighlight?: TableRowHighlight
   variant?: TableVariant
 }
 
@@ -169,6 +175,7 @@ export function Container({
   onReadingStartChange,
   revealRecord,
   onVisibleRecordsChange,
+  rowHighlight = 'outline',
   staticRows = false,
   variant = 'plain',
 }: ContainerProps) {
@@ -219,6 +226,7 @@ export function Container({
             groupHeadings === 'prominent' && styles.prominentGroupHeadings,
             staticRows && styles.staticRows,
             focusable && styles.focusableTable,
+            rowHighlight === 'fill' && styles.filledRowHighlight,
             unpinned && styles.unpinnedHeadings,
             className,
           )}

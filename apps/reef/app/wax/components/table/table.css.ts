@@ -444,6 +444,43 @@ export const groupHeading = recipe({
   },
 })
 
+// `Table.Container rowHighlight="fill"`: the open and the current row take one pale green
+// fill in place of the cursor's ring. The open row keeps its edge bar, beside a status
+// marker when the row has one, and the current row takes a short line in its end padding,
+// so the two still read apart without their colour.
+export const filledRowHighlight = style({})
+const filledTint = `color-mix(in srgb, ${theme.content.selection} 45%, transparent)`
+const filledCue = theme.content.accentContent.secondary
+// Three row classes outrank a found row's tint and a group heading's selection, under the
+// pointer too. The tint lies over the opaque heading colour, so a pinned heading stays opaque.
+const filled = (states: string) =>
+  [states, `${states}:hover`].map((state) => `${filledRowHighlight} ${row}${row}${row}${state}`)
+globalStyle(filled(`:is(${selectedRow}, ${activeRow})`).join(', '), {
+  backgroundColor: theme.surface.mainContent,
+  backgroundImage: `linear-gradient(${filledTint}, ${filledTint})`,
+  boxShadow: 'none',
+})
+globalStyle(filled(selectedRow).join(', '), {
+  boxShadow: `inset 3px 0 ${theme.content.primary}`,
+})
+// The status marker covers the first 3px, so the edge bar shows past it.
+globalStyle(filled(`${selectedRow}${markedRow}`).join(', '), {
+  boxShadow: `inset 6px 0 ${theme.content.primary}`,
+})
+globalStyle(filled(activeRow).join(', '), {
+  backgroundImage: `linear-gradient(${filledCue}, ${filledCue}), linear-gradient(${filledTint}, ${filledTint})`,
+  backgroundPosition: `right ${(scrollRowPaddingInline - 3) / 2}px center, 0 0`,
+  backgroundRepeat: 'no-repeat',
+  backgroundSize: '3px 16px, auto',
+})
+// Forced colors drop the fill, the edge bar and the line. The current row's transparent
+// outline still shows; the open row takes a dashed one, so the two read apart.
+globalStyle(filled(`${selectedRow}:not(${activeRow})`).join(', '), {
+  '@media': {
+    '(forced-colors: active)': { outline: '2px dashed CanvasText', outlineOffset: -2 },
+  },
+})
+
 export const groupHeadingFirstCell = style({
   ...groupHeadingFirstCellIndent,
 })

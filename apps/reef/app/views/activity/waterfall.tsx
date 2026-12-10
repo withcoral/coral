@@ -1050,6 +1050,7 @@ export function Waterfall({
           readingPaused={paused}
           revealRecord={revealRow}
           focusable
+          rowHighlight="fill"
           density="compact"
           layout="scroll"
           columns={[
