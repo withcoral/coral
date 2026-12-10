@@ -1126,7 +1126,7 @@ function noteEnd(seen: LoadEvidence, task: string, value: TaskRead) {
 
 /**
  * What page live mode needs past the list and its loaded windows, while it follows the
- * newest activity with no Run that runs open. It reads every top-level record in the
+ * newest activity and no listed running Run holds it. It reads top-level records in the
  * list's scope, past the loaded list too, and only the Runs it may follow: a standalone
  * Run at any age, or one of a Task that started `TAKS_MAX_AGE` ago or less.
  * - `action`: the oldest action you can take in any of those Runs. Each is timed as
@@ -1148,8 +1148,9 @@ function noteEnd(seen: LoadEvidence, task: string, value: TaskRead) {
  *   of this load that holds the end, else with one read of one child.
  * - `complete`: it read every top-level record and every Task it looked in, so
  *   `running` names every Run that runs that it may follow.
- * Under a filter it reads only the records the filter lists, and a Run that runs outside
- * them holds nothing (`heldOutside`).
+ * Under a filter it decides only among the records the filter lists. An older Coral may
+ * return other records too, which it skips; a running Run outside the list holds nothing
+ * (`heldOutside`).
  * It reads the Runs of a Task only while its row in the list says a child Run runs
  * (`contextImpactPartial`). In a top-level record of this list, Coral sets it from the
  * state of each child Run you may see, apart from its byte measurement (coral-task

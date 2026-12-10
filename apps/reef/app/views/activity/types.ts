@@ -372,10 +372,10 @@ export interface ActivityPage {
   liveAction?: LiveAction
   /**
    * What page live mode needs that the list and its loaded windows do not show. Read
-   * only while it follows the newest activity with no Run that runs open.
+   * while it follows the newest activity and no listed running Run holds it.
    */
   liveLatest?: LiveLatest
-  /** The selected task is outside the active filter and cannot be followed. */
+  /** The filter excludes the selected record's Task or standalone Run from live mode. */
   liveExcluded?: boolean
   selectedRow: ActivityRow | null
   /** The filter the list was read with. Absent while it lists all activity. */
