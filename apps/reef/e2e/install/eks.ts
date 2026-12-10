@@ -59,6 +59,11 @@ export interface EksAccount {
    * and the ACM certificate for `*.<domain>`, by this name.
    */
   domain: string
+  /**
+   * The bucket of the ALB's access logs. A run writes under its namespace,
+   * so a 502 can be traced to the pod it went to.
+   */
+  albLogs: string
 }
 
 /** The account's fixed names. */
@@ -68,6 +73,7 @@ export const K8S_INSTALL_TEST: EksAccount = {
   nodeGroup: 'coral-k8s-install-test-nodes',
   databaseServer: 'coral-k8s-install-test-postgres',
   domain: 'k8s-install.ci.withcoral.com',
+  albLogs: 'coral-k8s-install-test-alb-logs-300645427607',
 }
 
 // A run's records: an A and an AAAA alias to its ALB for each host. The
@@ -460,6 +466,7 @@ export async function startEksInstall(options: EksInstallOptions): Promise<Insta
         images,
         certificateArn,
         inbound: [runner, cluster],
+        albLogs: account.albLogs,
         published,
       })
     const from = options.upgradeFrom
@@ -1268,6 +1275,7 @@ function eksValues({
   images,
   certificateArn,
   inbound,
+  albLogs,
   published,
 }: {
   names: ReturnType<typeof eksRunNames>
@@ -1275,6 +1283,7 @@ function eksValues({
   images: EksInstallOptions['images']
   certificateArn: string
   inbound: string[]
+  albLogs: string
   published: boolean
 }) {
   return {
@@ -1293,7 +1302,13 @@ function eksValues({
         'alb.ingress.kubernetes.io/target-type': 'ip',
         'alb.ingress.kubernetes.io/listen-ports': '[{"HTTPS": 443}]',
         'alb.ingress.kubernetes.io/certificate-arn': certificateArn,
-        'alb.ingress.kubernetes.io/load-balancer-attributes': 'idle_timeout.timeout_seconds=3600',
+        'alb.ingress.kubernetes.io/load-balancer-attributes': [
+          'idle_timeout.timeout_seconds=3600',
+          // Not in the docs: the run's access logs, under its namespace.
+          'access_logs.s3.enabled=true',
+          `access_logs.s3.bucket=${albLogs}`,
+          `access_logs.s3.prefix=${names.namespace}`,
+        ].join(','),
         'alb.ingress.kubernetes.io/healthcheck-path': '/readyz',
         'alb.ingress.kubernetes.io/inbound-cidrs': inbound.join(','),
       },
