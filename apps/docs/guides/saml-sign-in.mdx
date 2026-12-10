@@ -83,9 +83,7 @@ For the full list of `[auth.provider]` keys and defaults, see the [configuration
   <Step title="Restart Coral and test sign-in">
     Restart Coral, check its startup logs for any certificate expiry warnings, and sign in through the Coral UI or an MCP client.
 
-    - **Application tile.** Your users can open Coral from its tile at your identity provider, which sends an unsolicited response with no `InResponseTo`.
-      - With `[listeners.web]`, Coral ignores that assertion without checking its signature and redirects (`303`) the browser to `<listeners.web.public_url>/login?fresh=1` to complete a normal Coral-initiated sign-in in the same browser. That sign-in ends the web session it replaces, if the browser had one.
-      - Without `[listeners.web]`, Coral refuses unsolicited responses with `saml_not_requested`.
+    - **Application tile.** To let users open Coral from its tile at your identity provider, configure `[listeners.web]`.
     - **`RelayState`.** Coral sends no `RelayState`, and ignores any `RelayState` that your identity provider sends, such as Okta's **Default RelayState**.
   </Step>
 </Steps>
