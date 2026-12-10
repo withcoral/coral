@@ -8,7 +8,7 @@ Install Coral in your Kubernetes cluster with Coral's Helm chart. The chart runs
 
 - `coral`, the server.
 - `coral-web`, the Coral UI, with an Envoy sidecar.
-- Run Executors, which run programs in their own pods.
+- Run Executors, which run programs in their own pods by default (or as local child processes inside `coral` when `runExecutors.enabled` is `false`).
 
 The chart never creates a database or a Secret. You give it both.
 
@@ -20,7 +20,7 @@ To try Coral without a Postgres server, use [Docker Compose](/getting-started/se
 
 - **Kubernetes 1.35 or later**, and Helm 3.8 or later.
 - **Postgres**, with pgvector 0.7 or later and `pg_trgm`. Create both extensions in Coral's database before you install, or give Coral's database role permission to create them. See [Postgres needs pgvector](/getting-started/self-host#postgres-needs-pgvector). If your server does not have pgvector, set `semantic_search_enabled: false` under `config.search` in your values. Coral connects with `sslmode=verify-full`: if a private CA signs your server's certificate, see [Postgres with a private CA](#postgres-with-a-private-ca).
-- **An OIDC or SAML 2.0 identity provider.** For OIDC, register `https://auth.<coral-host>/auth/oidc/callback` as the redirect URI, or `https://<hosts.auth>/auth/oidc/callback` if you set `hosts.auth`. For SAML 2.0 ([Enterprise Edition](/reference/editions)), register `https://auth.<coral-host>/auth/saml/acs` as the ACS URL and `https://auth.<coral-host>/auth/saml/metadata` as the Audience URI (SP Entity ID), or use `<hosts.auth>` if you set `hosts.auth`.
+- **An OIDC or SAML 2.0 identity provider.** For OIDC, register `https://auth.<coral-host>/auth/oidc/callback` as the redirect URI, or `https://<hosts.auth>/auth/oidc/callback` if you set `hosts.auth`. For SAML 2.0 ([Enterprise Edition](/reference/editions)), register `https://auth.<coral-host>/auth/saml/acs` as the ACS URL and `https://auth.<coral-host>/auth/saml/metadata` as the Audience URI (SP Entity ID), or `https://<hosts.auth>/auth/saml/acs` and `https://<hosts.auth>/auth/saml/metadata` if you set `hosts.auth`.
 - **Routing and TLS** for three hosts: `<coral-host>`, `auth.<coral-host>` and `mcp.<coral-host>`. For example, an ingress controller or a Gateway, with certificates from cert-manager or your load balancer. See [Routing](#routing).
 
 The `coral` image holds the model for [semantic search](/getting-started/self-host#semantic-search), so the pods need no network access to get it.
@@ -43,15 +43,15 @@ Google Kubernetes Engine and Azure Kubernetes Service should work, but Coral doe
 
 2. Create the Secret. By default, the chart reads every secret from a Secret with the same name as the Helm release. This guide names the release `coral`.
 
-   | Key                         | Value                                                                                                                       |
-   | --------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-   | `CORAL_DATABASE_URL`        | Connection URL of the Postgres database, such as `postgres://coral:PASSWORD@db.example.com:5432/coral?sslmode=verify-full` |
-   | `CORAL_CREDENTIALS_KEY`     | Encrypts provider credentials. Generate it with `openssl rand -base64 32`. Keep a copy with your database backups.         |
-   | `CORAL_SESSION_SIGNING_KEY` | Signs sign-in tokens. Generate it with the command below.                                                                   |
-   | `CORAL_OIDC_CLIENT_SECRET`  | The client secret from your OIDC provider. Omit when `config.auth.provider.mode` is `saml`.                                 |
-   | `CORAL_WEB_SESSION_SECRET`  | Signs the UI's session cookies. Generate it with `openssl rand -hex 32`.                                                    |
+   | Key                         | Value                                                                                                                                             |
+   | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+   | `CORAL_DATABASE_URL`        | Connection URL of the Postgres database, such as `postgres://coral:PASSWORD@db.example.com:5432/coral?sslmode=verify-full`                       |
+   | `CORAL_CREDENTIALS_KEY`     | Encrypts provider credentials. Generate it with `openssl rand -base64 32`. Keep a copy with your database backups.                               |
+   | `CORAL_SESSION_SIGNING_KEY` | Signs sign-in tokens. Generate it with the command below.                                                                                         |
+   | `CORAL_OIDC_CLIENT_SECRET`  | The client secret from your OIDC provider. Omit when `config.auth.provider.mode` is `saml`.                                                       |
+   | `CORAL_WEB_SESSION_SECRET`  | Signs the UI's session cookies. Generate it with `openssl rand -hex 32`.                                                                          |
    | `CORAL_RUN_EXECUTOR_TOKEN`  | Lets Run Executors connect to Coral. At least 32 characters. Generate it with `openssl rand -hex 32`. Omit when `runExecutors.enabled` is `false`. |
-   | `CORAL_LICENSE`             | Optional. Your License, for the [Enterprise Edition](/reference/editions). Also set `secrets.license.enabled: true`.        |
+   | `CORAL_LICENSE`             | Optional. Your License, for the [Enterprise Edition](/reference/editions). Also set `secrets.license.enabled: true`.                              |
 
    For example:
 
@@ -166,7 +166,7 @@ Coral serves three hosts over HTTPS. The chart can render the routing for them, 
 
 If you set `hosts.auth` or `hosts.mcp`, the routing uses those hosts instead.
 
-Never route to the `coral` Service. It serves Coral's gRPC API and the Run Executors' connection over plaintext HTTP/2. Each Run Executor request carries its token, so keep this traffic on the cluster's private network. The chart's routing never sends traffic to it.
+Never route to the `coral` Service. It serves Coral's gRPC API, and the Run Executors' connection when `runExecutors.enabled` is `true`, over plaintext HTTP/2. Each Run Executor request carries its token, so keep this traffic on the cluster's private network. The chart's routing never sends traffic to it.
 
 ### Streaming
 
@@ -299,13 +299,13 @@ spec:
 
 ### Rotate a secret
 
-The pods read their secrets when they start. After you change a Secret, restart the pods:
+The pods read their secrets when they start. After you change a Secret, restart the pods (omit `deployment/coral-run-executor` when `runExecutors.enabled` is `false`):
 
 ```shell
 kubectl -n coral rollout restart deployment/coral deployment/coral-web deployment/coral-run-executor
 ```
 
-To restart them each time a Secret changes, install a controller such as [Reloader](https://github.com/stakater/Reloader). Reloader reads its annotation on each Deployment, not on the pods, so add it with `kubectl`:
+To restart them each time a Secret changes, install a controller such as [Reloader](https://github.com/stakater/Reloader). Reloader reads its annotation on each Deployment, not on the pods, so add it with `kubectl` (omit `coral-run-executor` when `runExecutors.enabled` is `false`):
 
 ```shell
 kubectl -n coral annotate deployment coral coral-web coral-run-executor reloader.stakater.com/auto="true"
@@ -411,18 +411,18 @@ Coral sends an anonymous [usage report](/reference/configuration#usage-data) eac
 
 ## Run Executors
 
-Run Executors run your users' programs, each in its own pod, apart from Coral's secrets. Each pod holds only its token. It runs as a non-root user on a read-only file system, with no capabilities, no service account token and no volumes. No value changes this.
+By default, Run Executors run your users' programs, each in its own pod, apart from Coral's secrets. Each Run Executor pod holds only its token, and runs as a non-root user on a read-only file system, with no capabilities, no service account token and no volumes. While `runExecutors.enabled` is `true`, no value loosens these pod restrictions.
 
-- `runExecutors.enabled` runs Run Executors in their own pods (`true` by default). Set `runExecutors.enabled: false` in a small or single-user deployment to run programs as local child processes inside the `coral` pods instead; the chart then skips the Run Executor Deployment, ServiceAccount, PodDisruptionBudget, listener port and `CORAL_RUN_EXECUTOR_TOKEN`, so size `coral.resources` to hold the program and compiler heaps too.
+- `runExecutors.enabled` runs Run Executors in their own pods (`true` by default). Set `runExecutors.enabled: false` in a small or single-user deployment to run programs as local child processes inside the `coral` pods instead. Those programs then share the pod with Coral's secrets, database connection and network access, so turn this off only when you trust every user's programs. The chart skips the Run Executor Deployment, ServiceAccount, PodDisruptionBudget, listener port and `CORAL_RUN_EXECUTOR_TOKEN`, and ignores the remaining `runExecutors.*` values. Coral then starts up to `config.runtime.local_run_executor_limit` child processes (4 by default), using `execution_heap_bytes`, `compiler_heap_bytes` and `run_executor_max_runs_held` under `config.runtime`, so size `coral.resources` to hold those heaps too. During an upgrade or node drain, a stopping `coral` pod lets active local runs finish for `config.runtime.shutdown_drain_seconds` (30 seconds by default) before interrupting them.
 - `runExecutors.replicas` sets the number of pods. The default is 2.
 - To scale the pods on their CPU use, set `runExecutors.autoscaling.enabled: true`. The chart then adds a HorizontalPodAutoscaler, which keeps between `minReplicas` (default 2) and `maxReplicas` (default 8) pods, and ignores `runExecutors.replicas`. It aims for `targetCPUUtilizationPercentage` (default 70) of the CPU request, so `runExecutors.resources.requests.cpu` must be above 0. Your cluster needs a metrics server, such as `metrics-server`. When you turn it on for an install that runs, the Run Executors can drop to 1 pod until the autoscaler acts.
 - `runExecutors.terminationGracePeriodSeconds` sets the time a stopping pod has to finish its runs. The default, 960, covers the longest run, 15 minutes, with a minute to spare.
 - `runExecutors.maxRunsHeld` sets the most runs that one pod holds at once. The default is 8. If you raise it, raise the pod's memory limit too: see [Run Executor memory](#run-executor-memory).
-- Each Run Executor gives a program a 128 MiB heap, and its compiler 512 MiB. To change them, set `CORAL_RUN_EXECUTOR_EXECUTION_HEAP_BYTES` and `CORAL_RUN_EXECUTOR_COMPILER_HEAP_BYTES`, in bytes, in `runExecutors.extraEnv`. `execution_heap_bytes` and `compiler_heap_bytes` under `config.runtime` do not reach the Run Executors' pods.
+- In Run Executor pods, each Run Executor gives a program a 128 MiB heap, and its compiler 512 MiB. To change them, set `CORAL_RUN_EXECUTOR_EXECUTION_HEAP_BYTES` and `CORAL_RUN_EXECUTOR_COMPILER_HEAP_BYTES`, in bytes, in `runExecutors.extraEnv`. `execution_heap_bytes` and `compiler_heap_bytes` under `config.runtime` apply only to local child processes (`runExecutors.enabled: false`), and do not reach the Run Executors' pods.
 
 The chart sets the [Run Executor settings](/reference/configuration#run-executors) for you.
 
-A Run Executor stops when an upgrade rolls it, a node drain moves it, or the autoscaler removes it. It then takes no new runs, and finishes the runs it holds before it exits. After `terminationGracePeriodSeconds`, Kubernetes stops the pod and any runs it still holds. If you lower the grace period, a long run can end early.
+A Run Executor pod stops when an upgrade rolls it, a node drain moves it, or the autoscaler removes it. It then takes no new runs, and finishes the runs it holds before it exits. After `terminationGracePeriodSeconds`, Kubernetes stops the pod and any runs it still holds. If you lower the grace period, a long run can end early.
 
 ### Limit Run Executor egress
 
@@ -664,7 +664,7 @@ Use these signals to build your dashboards and alerts. The thresholds are starti
 | `coral.request.duration`, by `interface` and `outcome`      | Requests to `coral` over MCP, gRPC and sign-in. `outcome` is `ok`, `client_error` or `server_error`.      | `server_error` above 1% of requests for 10 minutes |
 | `coral.run.waiting.age`                                     | How long the oldest run waited for a Run Executor. Take the highest value across `coral` pods.            | Above 30 seconds for 5 minutes                     |
 | `coral.run_executor.room.free`, summed across Run Executors | How many more runs the Run Executors can take now.                                                        | 0 for 10 minutes                                   |
-| `coral.run_executor.linked`, summed across `coral` pods     | Run Executors connected to Coral.                                                                         | Below `runExecutors.replicas` for 5 minutes        |
+| `coral.run_executor.linked`, summed across `coral` pods     | Run Executors connected to Coral.                                                                         | Below `runExecutors.replicas` for 5 minutes (when `runExecutors.enabled` is `true`) |
 | `coral.run.ended`, by `run.status`                          | Runs that ended. `interrupted` means a started run was lost, such as when its Run Executor stopped.       | Any `interrupted`                                  |
 | `coral.persistence.acquisition.waiters`                     | Requests that wait for a database connection. Each `coral` pod has 11.                                    | Above 0 for 5 minutes                              |
 | `coral.persistence.transaction.failures`                    | Database transactions that failed to start or commit.                                                     | Above 0 for 5 minutes                              |

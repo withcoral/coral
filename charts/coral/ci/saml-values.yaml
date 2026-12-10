@@ -1,4 +1,4 @@
-# SAML sign-in with Enterprise License and local child-process Run Executors.
+# SAML sign-in with a License and default Run Executor pods.
 # CI renders and validates the chart with it.
 host: coral.example.com
 secrets:
@@ -19,9 +19,3 @@ config:
       name_attribute: name
       bootstrap_owner_name_id: owner@example.com
       admission: open
-coral:
-  replicas: 1
-web:
-  replicas: 1
-runExecutors:
-  enabled: false

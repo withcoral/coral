@@ -26,7 +26,19 @@ tests:
           path: data["config.toml"]
           pattern: 'client_secret_env'
 
-  - it: omits CORAL_OIDC_CLIENT_SECRET from coral even when oidcClientSecret.key is empty
+  - it: omits CORAL_OIDC_CLIENT_SECRET from coral even when oidcClientSecret.key is set
+    template: templates/coral.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CORAL_OIDC_CLIENT_SECRET
+          any: true
+
+  - it: allows oidcClientSecret.key to be empty in SAML mode
     template: templates/coral.yaml
     documentSelector:
       path: kind
@@ -39,6 +51,30 @@ tests:
           content:
             name: CORAL_OIDC_CLIENT_SECRET
           any: true
+
+  - it: fails on SAML mode without idp_entity_id
+    template: templates/configmap.yaml
+    set:
+      config.auth.provider.idp_entity_id: ""
+    asserts:
+      - failedTemplate:
+          errorPattern: /config/auth/provider/idp_entity_id
+
+  - it: fails on SAML mode without sign_in_url
+    template: templates/configmap.yaml
+    set:
+      config.auth.provider.sign_in_url: ""
+    asserts:
+      - failedTemplate:
+          errorPattern: /config/auth/provider/sign_in_url
+
+  - it: fails on SAML mode when sign_in_url is not https
+    template: templates/configmap.yaml
+    set:
+      config.auth.provider.sign_in_url: http://idp.example.com/app/coral/sso/saml
+    asserts:
+      - failedTemplate:
+          errorPattern: /config/auth/provider/sign_in_url
 
   - it: fails on SAML mode without certificates
     template: templates/configmap.yaml

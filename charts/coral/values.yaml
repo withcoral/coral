@@ -314,8 +314,9 @@ web:
   runtimeClassName: ""
 
 # Run Executors run programs in their own pods by default, from the coral
-# image. Their pods are always locked down, and no value loosens them. Turn
-# enabled off to have Coral run programs in local child processes instead.
+# image. When enabled is true, their pods are always locked down, and no value
+# loosens them. Set enabled to false to run programs as local child processes
+# in the coral pods instead (sharing coral's secrets and network access).
 runExecutors:
   enabled: true
   # Ignored while autoscaling is on.
@@ -352,7 +353,7 @@ runExecutors:
     # Executors' telemetry to a Collector, allow it here: the policy blocks it
     # otherwise, and the telemetry is lost with no error.
     extraEgress: []
-  # Required. At least 32 characters. Coral and every Run Executor read it.
+  # Required when enabled is true. At least 32 characters. Coral and every Run Executor read it.
   token:
     secretName: ""
     key: CORAL_RUN_EXECUTOR_TOKEN
