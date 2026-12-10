@@ -513,7 +513,12 @@ async fn start_inner(builder: PreparedServerBuilder) -> Result<RunningRuntime, R
         };
     let lifecycle = match lifecycle_listener {
         Some(listener) => match listener
-            .start(grpc.database(), grpc.engine().readiness().clone(), clock)
+            .start(
+                grpc.database(),
+                grpc.engine().readiness().clone(),
+                clock,
+                grpc.engine().cloud(),
+            )
             .await
         {
             Ok(server) => Some(server),

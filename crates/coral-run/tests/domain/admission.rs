@@ -1271,3 +1271,146 @@ async fn the_deadline_counts_the_time_limit_from_the_start() {
         "the start plus the 60 s time limit"
     );
 }
+
+// Catches: `[cloud]`-unset installs counting buckets, paused `[cloud]`
+// installs accepting a `Program Run` or skipping the `/organization/billing`
+// URL, rejected/rolled-back submissions incrementing buckets, or `coral.*`
+// Built-in Provider calls failing to count as 1 Execution per `Program Run`.
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "single table-style integration check across unconfigured, paused, committed, and rolled-back runs"
+)]
+async fn cloud_execution_gate_blocks_upfront_when_paused_and_counts_only_committed_program_runs() {
+    use coral_cloud::{
+        CloudBootConfig, CloudModule, CloudPlan, CloudStateSnapshot, CloudToken,
+        ExecutionsPausedReason,
+    };
+    use coral_edition::EditionCheck;
+    use coral_outbound::{Configured, EndpointUrl};
+    use coral_test_support::ManualClock;
+    use url::Url;
+    use zeroize::Zeroizing;
+
+    let fixture = TestModules::new(Arc::new(ImmediateEngine)).await;
+    let (workspace_id, principal) = fixture
+        .user_scope("user:cloud-meter", "Meter committed Runs")
+        .await;
+
+    let bucket_total = || async {
+        let mut tx = fixture.database.begin_read_snapshot().await.unwrap();
+        let rows: Vec<(i64,)> = tx
+            .fetch_all_sql(
+                "SELECT count FROM cloud_execution_buckets",
+                sea_query::Values(Vec::new()),
+            )
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        rows.into_iter().map(|(count,)| count).sum::<i64>()
+    };
+
+    // 1. `[cloud]` unset: accepted Run creates zero bucket rows.
+    fixture
+        .runs
+        .start(&principal, &workspace_id, submission("return 1;"))
+        .await
+        .expect("self-hosted Run");
+    assert_eq!(bucket_total().await, 0);
+    let runs_before = fixture.runs.count_runs().await.unwrap();
+
+    // 2. `[cloud]` configured: attach `CloudModule`.
+    let cloud = CloudModule::boot(CloudBootConfig {
+        database: fixture.database.clone(),
+        clock: Arc::new(ManualClock::starting_at(coral_db::UnixNanos::new(
+            1_800_000_000_000_000_000,
+        ))),
+        policy: DestinationPolicy::default(),
+        url: EndpointUrl::<Configured>::parse("https://api.withcoral.com/internal/v1/cell")
+            .unwrap(),
+        token: CloudToken::new(Zeroizing::new(
+            "cell_tok_0123456789abcdef0123456789abcdef".to_owned(),
+        ))
+        .unwrap(),
+        edition: EditionCheck::default(),
+        human_interface: Url::parse("https://acme.withcoral.cloud").unwrap(),
+    })
+    .await
+    .unwrap();
+    let cloud_runs = fixture.runs.clone().with_cloud(cloud.clone());
+
+    // 3. Upfront pause (`payment_required` and `spend_limit_reached`) blocks without creating a Run.
+    for reason in [
+        ExecutionsPausedReason::PaymentRequired,
+        ExecutionsPausedReason::SpendLimitReached,
+    ] {
+        cloud
+            .apply_pushed_state(
+                CloudStateSnapshot {
+                    plan: CloudPlan::Team,
+                    features: Vec::new(),
+                    executions_paused_reason: Some(reason),
+                },
+                coral_db::UnixNanos::new(1_000),
+            )
+            .await
+            .unwrap();
+        let err = cloud_runs
+            .start(&principal, &workspace_id, submission("return 1;"))
+            .await
+            .expect_err("paused execution must be blocked upfront");
+        assert!(
+            matches!(
+                &err,
+                Error::ExecutionsPaused { reason: actual, billing_url }
+                    if *actual == reason
+                        && billing_url == "https://acme.withcoral.cloud/organization/billing"
+            ),
+            "{err:?}"
+        );
+        assert!(
+            err.to_string()
+                .contains("https://acme.withcoral.cloud/organization/billing")
+        );
+        assert_eq!(fixture.runs.count_runs().await.unwrap(), runs_before);
+        assert_eq!(bucket_total().await, 0);
+    }
+
+    // 4. Unpause -> committed Runs (including `coral.listProviders`) increment once;
+    //    rolled-back `accept_in_transaction` increments zero.
+    cloud
+        .apply_pushed_state(
+            CloudStateSnapshot {
+                plan: CloudPlan::Enterprise,
+                features: vec!["external-secret-stores".to_owned()],
+                executions_paused_reason: None,
+            },
+            coral_db::UnixNanos::new(2_000),
+        )
+        .await
+        .unwrap();
+
+    cloud_runs
+        .start(
+            &principal,
+            &workspace_id,
+            submission("return await coral.listProviders({});"),
+        )
+        .await
+        .expect("accepted builtin Run");
+    assert_eq!(bucket_total().await, 1);
+
+    let prepared = cloud_runs
+        .prepare(&principal, &workspace_id, submission("return 2;"))
+        .await
+        .unwrap();
+    {
+        let mut rolled_back = fixture.database.begin().await.unwrap();
+        let _staged = cloud_runs
+            .accept_in_transaction(&mut rolled_back, prepared)
+            .await
+            .unwrap();
+        drop(rolled_back);
+    }
+    assert_eq!(bucket_total().await, 1);
+}

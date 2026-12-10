@@ -376,6 +376,13 @@ fn run_error_codes() -> Vec<(coral_run::Error, &'static str)> {
             "run_request_not_yet_recorded",
         ),
         (Error::ShuttingDown, "shutting_down"),
+        (
+            Error::ExecutionsPaused {
+                reason: coral_cloud::ExecutionsPausedReason::PaymentRequired,
+                billing_url: "https://acme.withcoral.cloud/organization/billing".into(),
+            },
+            "executions_paused",
+        ),
         (Error::ProgramHostTerminated, internal),
         (
             Error::Provider(coral_provider::Error::ConsentDestinationRejected),
@@ -738,4 +745,213 @@ fn a_failure_after_exec_accepted_its_run_names_the_run_and_the_started_task() {
             Some(message)
         );
     }
+}
+
+// Catches: paused `[cloud]` Organizations starting a `Task` or `Program Run`
+// on MCP `exec`, failing to surface the `/organization/billing` URL, or
+// blocking `tools/list`, `wait`, or `end_task` while Executions are paused.
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "exercises upfront MCP exec blocking without Task creation alongside live tools/list, wait, cancel, and end_task"
+)]
+async fn paused_cloud_executions_block_mcp_exec_upfront_while_leaving_tools_list_wait_and_end_task_live()
+ {
+    use coral_cloud::{
+        CloudModule, CloudPlan, CloudStateSnapshot, CloudToken, ExecutionsPausedReason,
+    };
+    use coral_edition::EditionCheck;
+    use coral_outbound::{Configured, EndpointUrl};
+    use rmcp::model::CallToolRequestParams;
+    use url::Url;
+    use zeroize::Zeroizing;
+
+    let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
+    let database = fixture.database();
+    let user = local_organization_owner();
+    let change = ChangeContext::new(
+        user.clone(),
+        coral_db::UnixNanos::new(1),
+        TraceId::current_or_new(),
+    );
+    OrganizationModule::new(database.clone())
+        .provision_login(&change)
+        .await
+        .unwrap();
+    let workspaces = WorkspaceModule::new(database.clone());
+    let workspace = workspaces
+        .create(&change, WorkspaceDisplayName::parse("Cloud MCP").unwrap())
+        .await
+        .unwrap();
+
+    let cloud = CloudModule::boot(coral_cloud::CloudBootConfig {
+        database: database.clone(),
+        clock: Arc::new(coral_test_support::ManualClock::starting_at(
+            coral_db::UnixNanos::new(1_800_000_000_000_000_000),
+        )),
+        policy: coral_outbound::DestinationPolicy::default(),
+        url: EndpointUrl::<Configured>::parse("https://api.withcoral.com/internal/v1/cell")
+            .unwrap(),
+        token: CloudToken::new(Zeroizing::new(
+            "cell_tok_0123456789abcdef0123456789abcdef".to_owned(),
+        ))
+        .unwrap(),
+        edition: EditionCheck::default(),
+        human_interface: Url::parse("https://acme.withcoral.cloud").unwrap(),
+    })
+    .await
+    .unwrap();
+    let runs = run_module(&database, &workspaces).with_cloud(cloud.clone());
+    let actor = AuthenticatedPrincipal::user(user);
+    let make_server = || {
+        server_on(
+            &database,
+            workspaces.clone(),
+            runs.clone(),
+            actor.clone(),
+            workspace.id().clone(),
+        )
+    };
+
+    // Start one Task + Run via MCP `exec` while unpaused so we can verify `wait` and `end_task` while paused.
+    let started_body = call(
+        &make_server(),
+        "exec",
+        &json!({
+            "goal": "Existing task",
+            "intent": "First run",
+            "program": "return 1;",
+            "wait_ms": 0
+        }),
+    )
+    .await
+    .expect("unpaused exec completes");
+    let existing_task_id = started_body
+        .get("task_id")
+        .and_then(Value::as_str)
+        .unwrap()
+        .to_owned();
+    let existing_run_id = started_body
+        .get("run_id")
+        .and_then(Value::as_str)
+        .unwrap()
+        .to_owned();
+
+    // Pause Executions (`spend_limit_reached`).
+    cloud
+        .apply_pushed_state(
+            CloudStateSnapshot {
+                plan: CloudPlan::Team,
+                features: Vec::new(),
+                executions_paused_reason: Some(ExecutionsPausedReason::SpendLimitReached),
+            },
+            coral_db::UnixNanos::new(2),
+        )
+        .await
+        .unwrap();
+
+    // `exec` with `goal` blocks upfront without creating a new Task or Run.
+    let paused_server = make_server();
+    let Err(ToolCallError::Tool(failure)) = paused_server
+        .dispatch(
+            CallToolRequestParams::new("exec").with_arguments(
+                json!({
+                    "goal": "Blocked task",
+                    "intent": "Blocked run",
+                    "program": "return 2;"
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            ),
+            None,
+        )
+        .await
+    else {
+        panic!("expected tool failure");
+    };
+    let projected = crate::projection::failure(&failure, &TraceId::current_or_new())
+        .structured_content
+        .expect("structured failure");
+    assert_eq!(projected.get("code"), Some(&json!("executions_paused")));
+    assert!(
+        projected
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap()
+            .contains("https://acme.withcoral.cloud/organization/billing")
+    );
+    assert!(
+        projected.get("task_id").is_none(),
+        "no new Task may be created when exec is blocked upfront: {projected}"
+    );
+    let visible_tasks = TaskModule::new(database.clone(), workspaces.clone())
+        .list(&actor, workspace.id())
+        .await
+        .unwrap();
+    assert_eq!(
+        visible_tasks.len(),
+        1,
+        "paused exec with goal must not persist a Task row"
+    );
+    assert_eq!(
+        call(
+            &make_server(),
+            "exec",
+            &json!({
+                "task_id": existing_task_id,
+                "intent": "Blocked continuation",
+                "program": "return 3;"
+            }),
+        )
+        .await,
+        Err("executions_paused"),
+        "paused exec continuing an existing Task also refuses upfront"
+    );
+
+    // `tools/list`, `wait`, `cancel`, and `end_task` remain live while paused.
+    assert_ne!(
+        make_server()
+            .listed_tools()
+            .await
+            .expect("tools/list")
+            .len(),
+        0
+    );
+    assert!(
+        call(
+            &make_server(),
+            "wait",
+            &json!({
+                "run_id": existing_run_id,
+                "wait_ms": 0
+            }),
+        )
+        .await
+        .is_ok(),
+        "wait stays live while paused"
+    );
+    while call(
+        &make_server(),
+        "cancel",
+        &json!({
+            "run_id": existing_run_id
+        }),
+    )
+    .await
+        == Err("run_request_not_yet_recorded")
+    {}
+    let ended_task = call(
+        &make_server(),
+        "end_task",
+        &json!({
+            "task_id": existing_task_id,
+            "outcome": "success"
+        }),
+    )
+    .await;
+    assert!(
+        ended_task.is_ok(),
+        "end_task stays live while paused: {ended_task:?}"
+    );
 }

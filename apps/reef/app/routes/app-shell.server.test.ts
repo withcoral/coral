@@ -3,7 +3,11 @@ import { Code, ConnectError } from '@connectrpc/connect'
 import { expect, it, vi } from 'vitest'
 import { authRouteTestArgs } from '@/auth/server-context.test-helper'
 import { hostedRuntimeConfig } from '@/auth/test-config'
-import { Edition, EnterpriseFeatureState } from '@/generated/coral/management/v1/edition_pb'
+import {
+  CloudExecutionsPausedReason,
+  Edition,
+  EnterpriseFeatureState,
+} from '@/generated/coral/management/v1/edition_pb'
 import { OrganizationRole } from '@/generated/coral/management/v1/organization_membership_pb'
 import { WorkspaceRole, WorkspaceState } from '@/generated/coral/management/v1/workspace_pb'
 import { fakeManagementTransport } from '@/lib/management.test-support'
@@ -45,6 +49,9 @@ let edition:
   | {
       edition: Edition
       features: readonly { id: string; displayName: string; state: EnterpriseFeatureState }[]
+      cloudManaged?: boolean
+      executionsPausedReason?: CloudExecutionsPausedReason
+      organizationName?: string
     }
   | 'unavailable' = { edition: Edition.COMMUNITY, features: [] }
 let secretStores: 'none defined' | 'off' | 'unavailable' = 'none defined'
@@ -138,6 +145,23 @@ it.each([
       features: [{ ...feature, state: EnterpriseFeatureState.ENABLED }],
     },
     { edition: 'enterprise', features: [{ ...feature, state: 'enabled' }] },
+  ],
+  [
+    'a managed Cloud organization with paused executions',
+    {
+      edition: Edition.ENTERPRISE,
+      features: [{ ...feature, state: EnterpriseFeatureState.ENABLED }],
+      cloudManaged: true,
+      executionsPausedReason: CloudExecutionsPausedReason.SPEND_LIMIT_REACHED,
+      organizationName: 'acme',
+    },
+    {
+      edition: 'enterprise',
+      features: [{ ...feature, state: 'enabled' }],
+      cloudManaged: true,
+      executionsPausedReason: 'spend_limit_reached',
+      organizationName: 'acme',
+    },
   ],
   ['Coral when it cannot answer', 'unavailable', null],
 ] as const)('gives every page the edition of %s', async (_case, answer, expected) => {

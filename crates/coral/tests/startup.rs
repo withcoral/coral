@@ -935,14 +935,21 @@ fn the_listeners_protocol_level_refusal_reaches_the_collector() {
 #[test]
 fn apache_coral_binary_stays_community_with_no_features_when_cloud_is_configured() {
     use coral_grpc::coral::management::v1::edition_service_client::EditionServiceClient;
-    use coral_grpc::coral::management::v1::{Edition, GetEditionRequest, GetEditionResponse};
+    use coral_grpc::coral::management::v1::{
+        CloudExecutionsPausedReason, Edition, GetEditionRequest, GetEditionResponse,
+    };
 
     let temp = tempfile::tempdir().expect("temp dir");
     let state_root = local_state_root_with(
         &temp,
-        "[cloud]\nurl = 'https://api.withcoral.com/internal/v1/cell'\n",
+        "[cloud]\nurl = 'https://api.withcoral.com/internal/v1/cell'\ntoken_env = 'CORAL_CONTROL_PLANE_TOKEN'\n",
     );
-    let mut runtime = Runtime::start(&state_root, true);
+    let mut runtime = Runtime::start_with(&state_root, true, |command| {
+        command.env(
+            "CORAL_CONTROL_PLANE_TOKEN",
+            "cell_tok_0123456789abcdef0123456789abcdef",
+        );
+    });
 
     let response = block_on(async {
         let mut client = EditionServiceClient::connect(runtime.grpc_endpoint.clone())
@@ -963,6 +970,9 @@ fn apache_coral_binary_stays_community_with_no_features_when_cloud_is_configured
         GetEditionResponse {
             edition: Edition::Community.into(),
             features: vec![],
+            cloud_managed: true,
+            executions_paused_reason: CloudExecutionsPausedReason::Unspecified.into(),
+            organization_name: "127".into(),
         }
     );
 

@@ -9,6 +9,8 @@
 )]
 #[path = "grpc/activity.rs"]
 mod activity;
+#[path = "grpc/cloud.rs"]
+mod cloud;
 #[path = "grpc/completion_feedback.rs"]
 mod completion_feedback;
 #[path = "grpc/health.rs"]
@@ -71,6 +73,7 @@ struct Fixture {
     private_tools: coral_tools::PrivateToolModule,
     /// The settings module the server composes, to give it a tester.
     agent_models: coral_agent_model::AgentModels,
+    cloud: Option<coral_cloud::CloudModule>,
 }
 
 fn change(user: &AuthenticatedUser) -> ChangeContext {
@@ -127,6 +130,13 @@ const NOT_FOUND: (tonic::Code, &str) = (tonic::Code::NotFound, "NOT_FOUND");
 const INVALID: (tonic::Code, &str) = (tonic::Code::InvalidArgument, "INVALID_ARGUMENT");
 const DENIED: (tonic::Code, &str) = (tonic::Code::PermissionDenied, "PERMISSION_DENIED");
 
+struct CloudFixtureBoot {
+    url: coral_outbound::EndpointUrl<coral_outbound::Configured>,
+    token: coral_cloud::CloudToken,
+    edition_check: coral_edition::EditionCheck,
+    human_interface: url::Url,
+}
+
 struct FixtureOptions {
     enabled: bool,
     releases: Option<coral_release::ReleaseCheck>,
@@ -135,6 +145,7 @@ struct FixtureOptions {
     edition: coral_edition::EditionInspection,
     invite_mode: coral_workspace::InviteMode,
     directory_hook: Option<coral_administration::DirectoryHook>,
+    cloud_boot: Option<CloudFixtureBoot>,
 }
 
 impl Default for FixtureOptions {
@@ -147,6 +158,7 @@ impl Default for FixtureOptions {
             edition: coral_edition::EditionInspection::default(),
             invite_mode: coral_workspace::InviteMode::None,
             directory_hook: None,
+            cloud_boot: None,
         }
     }
 }
@@ -201,6 +213,27 @@ impl Fixture {
         .await
     }
 
+    /// A server with `[cloud]` configured against `cloud_url`.
+    async fn with_cloud(
+        cloud_url: coral_outbound::EndpointUrl<coral_outbound::Configured>,
+        token: coral_cloud::CloudToken,
+        edition_check: coral_edition::EditionCheck,
+        edition_inspection: coral_edition::EditionInspection,
+        human_interface: url::Url,
+    ) -> Self {
+        Self::from_options(FixtureOptions {
+            edition: edition_inspection,
+            cloud_boot: Some(CloudFixtureBoot {
+                url: cloud_url,
+                token,
+                edition_check,
+                human_interface,
+            }),
+            ..FixtureOptions::default()
+        })
+        .await
+    }
+
     async fn compose(
         enabled: bool,
         releases: Option<coral_release::ReleaseCheck>,
@@ -228,9 +261,27 @@ impl Fixture {
             edition,
             invite_mode,
             directory_hook,
+            cloud_boot,
         } = options;
         let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
         let database = fixture.database();
+        let cloud = match cloud_boot {
+            Some(boot) => Some(
+                coral_cloud::CloudModule::boot(coral_cloud::CloudBootConfig {
+                    database: database.clone(),
+                    clock: clock.clone(),
+                    policy: DestinationPolicy::default()
+                        .with_loopback(coral_outbound::NetworkAccess::HttpAndHttps),
+                    url: boot.url,
+                    token: boot.token,
+                    edition: boot.edition_check,
+                    human_interface: boot.human_interface,
+                })
+                .await
+                .unwrap(),
+            ),
+            None => None,
+        };
         let issuer = SessionTokenIssuer::new(
             Some("https://auth.example.test"),
             coral_test_support::p256_pkcs8(),
@@ -425,6 +476,7 @@ impl Fixture {
                     workspaces.clone(),
                     secret_stores,
                 ),
+                cloud: cloud.clone(),
             },
             coral_grpc::TransportContext {
                 authentication,
@@ -460,6 +512,7 @@ impl Fixture {
             tasks,
             private_tools,
             agent_models,
+            cloud,
         }
     }
 
@@ -562,6 +615,10 @@ impl Fixture {
 
     fn providers(&self) -> management::provider_service_client::ProviderServiceClient<Channel> {
         management::provider_service_client::ProviderServiceClient::new(self.channel.clone())
+    }
+
+    fn cloud_service(&self) -> management::cloud_service_client::CloudServiceClient<Channel> {
+        management::cloud_service_client::CloudServiceClient::new(self.channel.clone())
     }
 
     fn accounts(
@@ -1473,6 +1530,9 @@ async fn edition_inspection_projects_the_edition_and_its_features() {
         management::GetEditionResponse {
             edition: management::Edition::Community.into(),
             features: vec![],
+            cloud_managed: false,
+            executions_paused_reason: management::CloudExecutionsPausedReason::Unspecified.into(),
+            organization_name: String::new(),
         }
     );
 
@@ -1526,6 +1586,10 @@ async fn edition_inspection_projects_the_edition_and_its_features() {
                     feature("example-feature", "Example feature", first),
                     feature("other-feature", "Other feature", second),
                 ],
+                cloud_managed: false,
+                executions_paused_reason: management::CloudExecutionsPausedReason::Unspecified
+                    .into(),
+                organization_name: String::new(),
             }
         );
     }

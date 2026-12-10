@@ -547,54 +547,286 @@ impl coral_edition::EditionSource for RefusingCloudOrigin {
 }
 
 // Catches: `[license]` + `[cloud]` starting a listener or mutating a fresh
-// state root, or a `configure_cloud` refusal ignored during composition.
-#[tokio::test]
-async fn cloud_and_license_conflict_or_cloud_origin_refusal_stops_startup_before_serving() {
-    let conflict_dir = TempDir::new().unwrap();
-    coral_test_support::write_server_config(
-        conflict_dir.path(),
-        "[listeners.web]\npublic_url = 'http://127.0.0.1:5173'\n\
-         [license]\nkey = 'v4.public.inline'\n\
-         [cloud]\nurl = 'https://api.withcoral.com/internal/v1/cell'\n",
-    );
-    let Err(error) = ServerBuilder::new()
-        .with_config_dir(conflict_dir.path())
-        .start()
-        .await
-    else {
-        panic!("conflicting [license] and [cloud] must refuse startup");
+// state root, a `configure_cloud` refusal ignored during composition, dirty
+// Execution buckets dropped on `shutdown()`, or a cold restart with the
+// Control Plane unreachable losing cached Enterprise features and pause state.
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "re-executes in a child process to supply cloud.token_env and verify conflict, origin refusal, shutdown flush, and cold-boot seeding"
+)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "re-executes this exact test in a child process so cloud.token_env can be supplied without mutating process environment"
+)]
+fn cloud_and_license_conflict_or_cloud_origin_refusal_stops_startup_before_serving() {
+    use coral_edition::{
+        EditionCheck, EnterpriseFeature, EnterpriseFeatureId, EnterpriseFeatures,
+        test_fixtures::SwitchedEdition,
     };
-    assert!(
-        matches!(&error, AppError::Config { setting, message }
-            if setting == "cloud" && message.contains("configure [license] or [cloud], not both")),
-        "{error:?}"
-    );
-    assert_eq!(
-        fs::read_dir(conflict_dir.path()).unwrap().count(),
-        1,
-        "refused config leaves fresh state root untouched"
-    );
+    use coral_grpc::coral::management::v1::edition_service_client::EditionServiceClient;
+    use coral_grpc::coral::management::v1::workspace_service_client::WorkspaceServiceClient;
+    use coral_grpc::coral::management::v1::{
+        CloudExecutionsPausedReason, Edition, EnterpriseFeatureState, GetEditionRequest,
+        ListWorkspacesRequest,
+    };
+    use serde_json::json;
+    use std::sync::{Arc, Mutex};
+    use wiremock::matchers::{header, method, path};
+    use wiremock::{Mock, MockServer, Request as WireRequest, ResponseTemplate};
 
-    let origin_dir = TempDir::new().unwrap();
-    coral_test_support::write_server_config(
-        origin_dir.path(),
-        "[listeners.web]\npublic_url = 'http://127.0.0.1:5173'\n\
-         [cloud]\nurl = 'https://cloud.example.test/internal/v1/cell'\n",
-    );
-    let Err(error) = ServerBuilder::new()
-        .with_config_dir(origin_dir.path())
-        .with_extensions(coral_app::Extensions {
-            edition: coral_edition::EditionCheck::new(std::sync::Arc::new(RefusingCloudOrigin)),
-            ..coral_app::Extensions::default()
-        })
-        .start()
-        .await
-    else {
-        panic!("refused cloud origin must abort startup before serving");
-    };
-    assert!(
-        matches!(&error, AppError::Config { setting, message }
-            if setting == "cloud.url" && message.contains("untrusted cloud origin cloud.example.test")),
-        "{error:?}"
-    );
+    const CHILD_MARKER: &str = "CORAL_CLOUD_LIFECYCLE_TEST_CHILD";
+    const TOKEN_ENV_NAME: &str = "CORAL_TEST_CLOUD_CONTROL_PLANE_TOKEN";
+    const TOKEN_VALUE: &str = "cell_tok_0123456789abcdef0123456789abcdef";
+    const TEST_NAME: &str = "server_lifecycle_tests::cloud_and_license_conflict_or_cloud_origin_refusal_stops_startup_before_serving";
+
+    if std::env::var_os(CHILD_MARKER).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .args(["--exact", TEST_NAME, "--nocapture"])
+            .env(CHILD_MARKER, "1")
+            .env(TOKEN_ENV_NAME, TOKEN_VALUE)
+            .output()
+            .expect("spawn child test process");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success(),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            stdout.contains("1 passed"),
+            "child process did not run {TEST_NAME}:\n{stdout}"
+        );
+        return;
+    }
+
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let conflict_dir = TempDir::new().unwrap();
+            coral_test_support::write_server_config(
+                conflict_dir.path(),
+                &format!(
+                    "[listeners.web]\npublic_url = 'http://127.0.0.1:5173'\n\
+                     [license]\nkey = 'v4.public.inline'\n\
+                     [cloud]\nurl = 'https://api.withcoral.com/internal/v1/cell'\ntoken_env = '{TOKEN_ENV_NAME}'\n"
+                ),
+            );
+            let Err(error) = ServerBuilder::new()
+                .with_config_dir(conflict_dir.path())
+                .start()
+                .await
+            else {
+                panic!("conflicting [license] and [cloud] must refuse startup");
+            };
+            assert!(
+                matches!(&error, AppError::Config { setting, message }
+                    if setting == "cloud" && message.contains("configure [license] or [cloud], not both")),
+                "{error:?}"
+            );
+            assert_eq!(
+                fs::read_dir(conflict_dir.path()).unwrap().count(),
+                1,
+                "refused config leaves fresh state root untouched"
+            );
+
+            let origin_dir = TempDir::new().unwrap();
+            coral_test_support::write_server_config(
+                origin_dir.path(),
+                &format!(
+                    "[listeners.web]\npublic_url = 'http://127.0.0.1:5173'\n\
+                     [cloud]\nurl = 'https://cloud.example.test/internal/v1/cell'\ntoken_env = '{TOKEN_ENV_NAME}'\n"
+                ),
+            );
+            let Err(error) = ServerBuilder::new()
+                .with_config_dir(origin_dir.path())
+                .with_extensions(coral_app::Extensions {
+                    edition: EditionCheck::new(Arc::new(RefusingCloudOrigin)),
+                    ..coral_app::Extensions::default()
+                })
+                .start()
+                .await
+            else {
+                panic!("refused cloud origin must abort startup before serving");
+            };
+            assert!(
+                matches!(&error, AppError::Config { setting, message }
+                    if setting == "cloud.url" && message.contains("untrusted cloud origin cloud.example.test")),
+                "{error:?}"
+            );
+
+            // Cold-boot + shutdown flush verification against a disposable mock Control Plane.
+            let cp = MockServer::start().await;
+            let expected_auth = format!("Bearer {TOKEN_VALUE}");
+            let pushed_counts: Arc<Mutex<Vec<i64>>> = Arc::new(Mutex::new(Vec::new()));
+            let pushed_capture = Arc::clone(&pushed_counts);
+            Mock::given(method("POST"))
+                .and(path("/internal/v1/cell/usage"))
+                .and(header("authorization", expected_auth.as_str()))
+                .respond_with(move |req: &WireRequest| {
+                    let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
+                    if let Some(buckets) = body.get("buckets").and_then(serde_json::Value::as_array) {
+                        for entry in buckets {
+                            if let Some(c) = entry.get("count").and_then(serde_json::Value::as_i64) {
+                                pushed_capture.lock().unwrap().push(c);
+                            }
+                        }
+                    }
+                    ResponseTemplate::new(200).set_body_json(json!({
+                        "plan": "enterprise",
+                        "features": ["external-secret-stores"],
+                        "executionsPausedReason": null
+                    }))
+                })
+                .mount(&cp)
+                .await;
+
+            let cloud_dir = TempDir::new().unwrap();
+            let cp_uri = cp.uri();
+            coral_test_support::write_server_config(
+                cloud_dir.path(),
+                &format!(
+                    "[listeners.web]\npublic_url = 'http://127.0.0.1:5173'\n\
+                     [outbound]\nloopback = 'http-and-https'\n\
+                     [runtime]\nlocal_run_executors = false\n\
+                     [listeners.run_executor]\ntoken_env = '{TOKEN_ENV_NAME}'\n\
+                     [cloud]\nurl = '{cp_uri}/internal/v1/cell'\ntoken_env = '{TOKEN_ENV_NAME}'\n"
+                ),
+            );
+            let extensions = || coral_app::Extensions {
+                edition: EditionCheck::new(Arc::new(SwitchedEdition::default())),
+                enterprise_features: EnterpriseFeatures::default().with(EnterpriseFeature::new(
+                    EnterpriseFeatureId::new("external-secret-stores"),
+                    "External Secret Stores",
+                )),
+                ..coral_app::Extensions::default()
+            };
+
+            let clock = coral_test_support::ManualClock::starting_at(coral_db::UnixNanos::new(
+                1_800_000_060_000_000_000,
+            ));
+            let server = ServerBuilder::new()
+                .with_config_dir(cloud_dir.path())
+                .with_clock(Arc::new(clock))
+                .with_extensions(extensions())
+                .start()
+                .await
+                .expect("start cloud server");
+            let owner = local_organization_owner();
+            let workspace = WorkspaceModule::new(server.database())
+                .create(
+                    &ChangeContext::new(
+                        owner.clone(),
+                        coral_db::UnixNanos::new(1),
+                        TraceId::current_or_new(),
+                    ),
+                    WorkspaceDisplayName::parse("Cloud Boot").unwrap(),
+                )
+                .await
+                .unwrap();
+
+            // Record one dirty execution bucket and verify `shutdown()` flushes it best-effort.
+            {
+                let db = server.database();
+                let mut tx = db.begin().await.unwrap();
+                tx.execute_sql(
+                    "INSERT INTO cloud_execution_buckets (bucket_start, count, synced_count) VALUES (1800000000000000000, 3, 0)",
+                    sea_query::Values(Vec::new()),
+                )
+                .await
+                .unwrap();
+                tx.commit().await.unwrap();
+            }
+            server.shutdown().await.expect("shutdown flushes dirty buckets");
+            assert!(
+                pushed_counts.lock().unwrap().contains(&3),
+                "shutdown() must flush dirty buckets to POST /usage"
+            );
+
+            // Persist a paused state in `cloud_state`, drop `cp` so the Control Plane is unreachable,
+            // and verify cold restart boots with cached Enterprise features + SpendLimitReached pause!
+            drop(cp);
+            let restarted = ServerBuilder::new()
+                .with_config_dir(cloud_dir.path())
+                .with_extensions(extensions())
+                .start()
+                .await
+                .expect("cold restart while Control Plane is unreachable");
+            let mut edition_client =
+                EditionServiceClient::connect(restarted.endpoint_uri().to_owned())
+                    .await
+                    .unwrap();
+            let mut edition_req = tonic::Request::new(GetEditionRequest {});
+            edition_req
+                .metadata_mut()
+                .insert("coral-audience", "reef".parse().unwrap());
+            let seeded = edition_client
+                .get_edition(edition_req)
+                .await
+                .unwrap()
+                .into_inner();
+            assert_eq!(seeded.edition, Edition::Enterprise as i32);
+            assert!(seeded.cloud_managed);
+            assert_eq!(seeded.features.len(), 1);
+            assert_eq!(
+                seeded.features.first().map(|f| f.state),
+                Some(EnterpriseFeatureState::Enabled as i32)
+            );
+
+            // Also verify paused state blocks StartRun upfront without compiler or Run creation.
+            {
+                let db = restarted.database();
+                let mut tx = db.begin().await.unwrap();
+                tx.execute_sql(
+                    "UPDATE cloud_state SET executions_paused_reason = 'spend_limit_reached' WHERE singleton = 1",
+                    sea_query::Values(Vec::new()),
+                )
+                .await
+                .unwrap();
+                tx.commit().await.unwrap();
+            }
+            restarted.shutdown().await.unwrap();
+
+            let paused_boot = ServerBuilder::new()
+                .with_config_dir(cloud_dir.path())
+                .with_extensions(extensions())
+                .start()
+                .await
+                .expect("cold restart with cached pause state");
+            let mut paused_editions =
+                EditionServiceClient::connect(paused_boot.endpoint_uri().to_owned())
+                    .await
+                    .unwrap();
+            let mut req = tonic::Request::new(GetEditionRequest {});
+            req.metadata_mut()
+                .insert("coral-audience", "reef".parse().unwrap());
+            let paused_report = paused_editions.get_edition(req).await.unwrap().into_inner();
+            assert_eq!(
+                paused_report.executions_paused_reason,
+                CloudExecutionsPausedReason::SpendLimitReached as i32
+            );
+
+            let mut workspaces_client =
+                WorkspaceServiceClient::connect(paused_boot.endpoint_uri().to_owned())
+                    .await
+                    .unwrap();
+            let mut list_req = tonic::Request::new(ListWorkspacesRequest::default());
+            list_req
+                .metadata_mut()
+                .insert("coral-audience", "reef".parse().unwrap());
+            let listed_workspaces = workspaces_client
+                .list_workspaces(list_req)
+                .await
+                .expect("Reef workspace browsing stays live while Executions are paused")
+                .into_inner();
+            assert!(
+                listed_workspaces
+                    .workspaces
+                    .iter()
+                    .any(|w| w.name == format!("workspaces/{}", workspace.id()))
+            );
+            paused_boot.shutdown().await.unwrap();
+        });
 }

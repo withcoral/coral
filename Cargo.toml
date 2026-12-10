@@ -174,6 +174,7 @@ coral-app = { path = "crates/coral-app" }
 coral-auth = { path = "crates/coral-auth" }
 coral-aws = { path = "crates/coral-aws" }
 coral-catalog = { path = "crates/coral-catalog" }
+coral-cloud = { path = "crates/coral-cloud" }
 coral-credentials = { path = "crates/coral-credentials" }
 coral-db = { path = "crates/coral-db" }
 coral-edition = { path = "crates/coral-edition" }

@@ -20,6 +20,7 @@ import { ActionSignalContext, useActionSignal } from '@/lib/use-action-signal'
 import { memberWorkspaces } from '@/lib/workspace-route.server'
 import { WorkspaceState } from '@/generated/coral/management/v1/workspace_pb'
 import { ShellFormContext } from '@/views/management/forms'
+import { PausedExecutionsBanner } from '@/views/cloud/paused-executions-banner'
 import { ToastContainer } from '@/wax/components/toast'
 import { BreadcrumbRoot } from '@/wax/components/breadcrumbs/breadcrumbs'
 import { AppFrame } from '@/wax/components/app-frame'
@@ -125,6 +126,7 @@ export default function AppShell({ loaderData }: Route.ComponentProps) {
                 area={inSettings ? 'settings' : 'work'}
                 organizationOwner={loaderData.organizationOwner}
                 secretStoresEnabled={loaderData.secretStoresEnabled}
+                cloudManaged={Boolean(loaderData.edition?.cloudManaged)}
                 consoleUrl={loaderData.consoleUrl}
                 newerRelease={loaderData.newerRelease}
                 userName={loaderData.userName}
@@ -136,6 +138,13 @@ export default function AppShell({ loaderData }: Route.ComponentProps) {
             }
           >
             <ToastContainer />
+            {loaderData.edition?.cloudManaged && loaderData.edition.executionsPausedReason && (
+              <PausedExecutionsBanner
+                reason={loaderData.edition.executionsPausedReason}
+                organizationOwner={loaderData.organizationOwner}
+                form={loaderData.form}
+              />
+            )}
             {/* Every page in a workspace names it first in its breadcrumb. */}
             <BreadcrumbRoot
               value={
