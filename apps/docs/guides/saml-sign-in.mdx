@@ -16,14 +16,10 @@ For the full list of `[auth.provider]` keys and defaults, see the [configuration
 
 ## Before you start
 
-- **A valid Coral License.** Upgrade every Coral process in your deployment to Coral 1.14.0 or later before you set `mode = "saml"`. To use `admission = "invited"`, upgrade to Coral 1.15.0 or later.
+- **A valid Coral License.** Upgrade every Coral process in your deployment to Coral 1.14.0 or later before you set `mode = "saml"`.
 - **Shared state across processes.** If you run more than one Coral process, give every process the same database and the same `[auth.session]` signing key. Then each process can finish a sign-in that another one started.
 - **HTTPS on your auth endpoint.** A non-loopback SAML deployment requires `https` in `listeners.auth.public_url`.
-- **Not already using OIDC with existing users.** Coral stores OIDC `sub` and SAML `NameID` values as separate identifiers, so a SAML sign-in does not find a user that OIDC created. If you switch an existing OIDC deployment to SAML:
-  - With `admission = "open"`, Coral creates a new, separate user for each `NameID`.
-  - With `admission = "invited"`, Coral refuses each existing user with `not_invited`, except the user of `bootstrap_owner_name_id`.
-
-  Coral does not link existing OIDC users to SAML `NameID`s, so do not switch a deployment that already has OIDC users to SAML.
+- **Not already using OIDC with existing users.** Coral stores OIDC `sub` and SAML `NameID` values as separate identifiers, so a SAML sign-in does not find or link a user that OIDC created. Do not switch a deployment that already has OIDC users to SAML.
 
 ## Set up SAML sign-in
 
@@ -64,7 +60,7 @@ For the full list of `[auth.provider]` keys and defaults, see the [configuration
     | ECDSA on P-256, P-384 or P-521 | ECDSA with SHA-256 on P-256, SHA-384 on P-384, and SHA-512 on P-521 |
 
     - **Encryption.** Turn off assertion encryption. Coral refuses an encrypted assertion with `saml_encrypted`.
-    - **User access.** `required_claims` applies to OIDC only. Under SAML, assign the Coral application at your identity provider to the people who may sign in, and optionally set `admission = "invited"` in Coral.
+    - **User access.** `required_claims` applies to OIDC only. Under SAML, assign the Coral application at your identity provider to the people who may sign in.
   </Step>
   <Step title="Configure Coral">
     Set `mode = "saml"` in `[auth.provider]` in `config.toml` and remove any OIDC-only keys such as `issuer`, `client_id`, `required_claims` or `[auth.provider.access_token]`:
@@ -83,12 +79,6 @@ For the full list of `[auth.provider]` keys and defaults, see the [configuration
     ```
 
     Coral checks every SAML setting at startup and does not start if a key is unknown or invalid (for example, an empty string, a non-`https` `sign_in_url` even on loopback, a `certificates` array without one or two single-certificate PEM entries, or an unusable key). See [`[auth.provider]`](/reference/configuration#sign-in-with-saml) for every key and default.
-
-    When a `NameID` signs in for the first time, Coral takes the first of these steps that applies:
-
-    1. If the email from `email_attribute` matches exactly one invited member who has not joined yet, the person joins as that member.
-    2. If `admission` is `"open"`, or the `NameID` is `bootstrap_owner_name_id`, Coral creates a user and an organization membership. When `bootstrap_owner_name_id` signs in before any workspace exists, Coral also creates a `General` workspace.
-    3. Otherwise, Coral refuses the sign-in with `not_invited`.
   </Step>
   <Step title="Restart Coral and test sign-in">
     Restart Coral, check its startup logs for any certificate expiry warnings, and sign in through the Coral UI or an MCP client.
@@ -153,4 +143,3 @@ When Coral refuses a SAML sign-in, it reports a code and a UTC time. Coral store
 | `saml_validity`            | Coral's clock is outside the `NotBefore` or `NotOnOrAfter` time of `Conditions` or of `SubjectConfirmationData`, by more than 60 seconds. Or `SubjectConfirmationData` has no `NotOnOrAfter`. Or the assertion holds more than one `Conditions`. Or a time is not in UTC, in the form `...Z`.                                                                       | Synchronize the clocks of Coral's hosts, for example with NTP. At your identity provider, check the lifetime of the assertion, and that it writes times in UTC.                                                                                                                                    |
 | `saml_audience`            | `Conditions` is missing, or has no `AudienceRestriction`. Or an `AudienceRestriction` does not include `<listeners.auth.public_url>/auth/saml/metadata`. Or `Conditions` holds a condition that Coral does not support, such as `OneTimeUse` or `ProxyRestriction`.                                                                                                 | At your identity provider, set the Audience URI to exactly `<listeners.auth.public_url>/auth/saml/metadata`. Remove other SAML conditions, such as `OneTimeUse` or `ProxyRestriction`.                                                                                                             |
 | `saml_name_id`             | The `Subject` holds an `EncryptedID` or a `BaseID`, or does not hold a single valid `NameID`. A valid `NameID` has 1 to 1,024 UTF-8 bytes, is not only whitespace and holds no control character. Or the `NameID` has the `transient` format. Or its `NameQualifier` does not match `idp_entity_id`, or its `SPNameQualifier` does not match Coral's entity ID. | Send a persistent `NameID` that is not encrypted, and never a `transient` one. If your identity provider sends qualifiers, the `NameQualifier` must match `idp_entity_id`, and the `SPNameQualifier` must match Coral's entity ID.                                                                 |
-| `not_invited`              | `admission` is `"invited"`, and the person is not an existing user, the user of `bootstrap_owner_name_id`, or an invited member who has not joined yet and whose email matches.                                                                                                                                                                                     | Ask an organization owner to invite the person in Coral, by their exact email address. Check that `email_attribute` sends that address. Or set `admission = "open"`.                                                                                                                               |
