@@ -142,14 +142,25 @@ export async function sourceLocations(context: TestContext) {
       document: { case: 'privateTool', value: privateTool },
       ...at(snapshot, line, name),
     })
-    /** Opens `record` and waits until its own stored line shows highlighted in its document. */
-    const highlights = (kind: string, record: Shown) =>
+    /**
+     * Opens `record` and waits until its own stored line shows highlighted in its document.
+     * A log or an emission opens from its mark on the timeline, which always shows.
+     */
+    const highlights = (kind: string, record: Shown, via: 'address' | 'mark' = 'address') =>
       step(`Highlight the ${kind} at its stored line`, async () => {
         const query = new URLSearchParams()
         query.append('expand', task)
         query.append('expand', run)
-        query.set('record', record.name)
+        if (via === 'address') query.set('record', record.name)
         await page.goto(`/workspaces/${workspace}/activity?${query}`)
+        if (via === 'mark') {
+          const opens = new URLSearchParams({ record: record.name }).toString()
+          await page
+            .getByRole('table', { name: 'Activity records', exact: true })
+            .locator(`a[data-timeline-mark][href*="${opens}"]`)
+            .click()
+          await expect.poll(() => new URL(page.url()).searchParams.get('record')).toBe(record.name)
+        }
         await expect
           .poll(async () => {
             const { text: _, ...shown } = await shownSource(page)
@@ -207,8 +218,8 @@ export async function sourceLocations(context: TestContext) {
     // One call site in a loop: both records keep the line they ran.
     await highlights('first loop call', { name: tools[1]!.name, label: PROGRAM, line: 3 })
     await highlights('second loop call', { name: tools[2]!.name, label: PROGRAM, line: 3 })
-    await highlights('log', { name: event(0), label: PROGRAM, line: 5 })
-    await highlights('emission', { name: event(1), label: PROGRAM, line: 6 })
+    await highlights('log', { name: event(0), label: PROGRAM, line: 5 }, 'mark')
+    await highlights('emission', { name: event(1), label: PROGRAM, line: 6 }, 'mark')
 
     await step('Change the Private Tool; the Run keeps the snapshot it accepted', async () => {
       expect(
