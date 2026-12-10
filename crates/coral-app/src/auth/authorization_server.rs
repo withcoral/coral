@@ -1009,7 +1009,7 @@ pub(in crate::auth) mod test_state {
     }
 
     /// Extracts the sealed `ticket` hidden input from an approval or picker page.
-    pub(super) fn ticket_from_page(page: &str) -> String {
+    pub(in crate::auth) fn ticket_from_page(page: &str) -> String {
         page.split("name=\"ticket\" value=\"")
             .nth(1)
             .and_then(|tail| tail.split('"').next())

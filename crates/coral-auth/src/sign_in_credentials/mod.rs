@@ -293,6 +293,25 @@ pub async fn check_sign_in(
     commit_sign_in_outcome(database, email, user_id, &checked, verified, now).await
 }
 
+impl crate::UserDirectory {
+    /// Checks `email` and `presented` at `now` against this directory's
+    /// Sign-in Credentials.
+    ///
+    /// See [`check_sign_in`] for timing, failure counting, and wait rules.
+    ///
+    /// # Errors
+    ///
+    /// Returns any failure from [`check_sign_in`].
+    pub async fn check_sign_in(
+        &self,
+        email: &str,
+        presented: &str,
+        now: UnixNanos,
+    ) -> Result<SignInCheck, SignInCredentialError> {
+        check_sign_in(&self.database, email, presented, now).await
+    }
+}
+
 async fn commit_sign_in_outcome(
     database: &Database,
     email: &str,

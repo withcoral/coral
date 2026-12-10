@@ -1093,6 +1093,23 @@ impl UserDirectory {
         repository::has_subject(&mut *tx, user_id).await
     }
 
+    /// Whether any User in the deployment holds an upstream identity-provider
+    /// identifier — either in `user_identifiers` or on an unlinked legacy
+    /// `users` row written by an earlier release during a rolling upgrade.
+    ///
+    /// Opens a read snapshot so `SQLite` does not take a write lock.
+    ///
+    /// # Errors
+    ///
+    /// Returns a database failure.
+    pub async fn has_any_upstream_identity(database: &Database) -> Result<bool, coral_db::Error> {
+        let mut transaction = database.begin_read_snapshot().await?;
+        let exists = user_identifiers::any_exists(&mut transaction).await?
+            || repository::any_subject_exists(&mut transaction).await?;
+        transaction.commit().await?;
+        Ok(exists)
+    }
+
     /// Reads the upstream identity-provider identifiers recorded for `user_id`
     /// inside `tx`.
     ///

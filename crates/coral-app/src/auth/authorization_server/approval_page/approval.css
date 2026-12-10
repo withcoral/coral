@@ -23,6 +23,9 @@
   --control-border: rgb(0 0 0 / 14%);
   --focus: #398125;
   --selection: rgb(38 208 0 / 21.18%);
+  --error-text: rgb(196 0 6 / 82.75%);
+  --error-bg: rgb(243 0 13 / 7.84%);
+  --error-border: rgb(248 0 4 / 25.88%);
   font-family: "Encode Sans Semi Expanded", ui-sans-serif, system-ui, -apple-system,
     BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
@@ -46,6 +49,9 @@
     --control-border: rgb(255 255 255 / 18%);
     --focus: #88cc78;
     --selection: rgb(62 250 13 / 16.47%);
+    --error-text: #ff9592;
+    --error-bg: rgb(255 23 63 / 17.65%);
+    --error-border: rgb(255 62 86 / 25.88%);
   }
 }
 
@@ -496,6 +502,20 @@ button.primary:active {
   border-color: var(--focus);
   outline: 2px solid var(--focus);
   outline-offset: 1px;
+}
+
+.notice {
+  padding: 10px 14px;
+  border: 1px solid var(--control-border);
+  border-radius: 10px;
+  background: var(--inset);
+  color: var(--text);
+}
+
+.notice.error {
+  border-color: var(--error-border);
+  background: var(--error-bg);
+  color: var(--error-text);
 }
 
 .recovery {
