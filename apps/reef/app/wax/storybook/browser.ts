@@ -115,6 +115,32 @@ export async function drag(from: { x: number; y: number }, to: { x: number; y: n
   return true
 }
 
+/**
+ * Clicks a point with the test browser's own mouse. Unlike `click`, it neither scrolls
+ * nor waits for an element to take the pointer there, so the click goes to whatever
+ * takes it at that point, as a person's would.
+ */
+export async function clickAt(point: { x: number; y: number }) {
+  const context = await browser()
+  if (!context) return false
+  const cdp = context.cdp()
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point })
+  await cdp.send('Input.dispatchMouseEvent', {
+    type: 'mousePressed',
+    button: 'left',
+    buttons: 1,
+    clickCount: 1,
+    ...point,
+  })
+  await cdp.send('Input.dispatchMouseEvent', {
+    type: 'mouseReleased',
+    button: 'left',
+    clickCount: 1,
+    ...point,
+  })
+  return true
+}
+
 /** Moves the test browser's own mouse onto an element, so CSS `:hover` applies to it. */
 export async function hover(element: Element) {
   const context = await browser()

@@ -1,4 +1,5 @@
 import { Component, createContext, createElement, type ReactNode, type RefObject } from 'react'
+import { scrollPaddingBottom } from '@/wax/utils/scroll-padding'
 
 /** The concrete sparse-section protocol shared with Table.Window. */
 interface ReadingWindow {
@@ -272,11 +273,14 @@ export class ReadingPosition extends Component<ReadingPositionProps> {
     if (followStart && port.scrollTop > 1) onStartChange?.(false)
     this.capture()
   }
-  /** Scrolls the least that shows `row` in full, under the headings pinned above it. */
+  /**
+   * Scrolls the least that shows `row` in full, under the headings pinned above it and
+   * above the scroll padding at the port's foot.
+   */
   private bringIntoView(row: HTMLElement) {
     const port = this.props.element.current!
     const box = this.anchorBox(row)
-    const bottom = port.getBoundingClientRect().top + port.clientHeight
+    const bottom = port.getBoundingClientRect().top + port.clientHeight - scrollPaddingBottom(port)
     const top = this.revealTop(row)
     if (box.top < top || box.height > bottom - top) port.scrollTop += box.top - top
     else if (box.bottom > bottom) port.scrollTop += box.bottom - bottom
@@ -294,7 +298,10 @@ export class ReadingPosition extends Component<ReadingPositionProps> {
     const box = this.anchorBox(row)
     // A port that shrank may have just left the record below it, so judge by the height
     // it had too.
-    const bottom = port.getBoundingClientRect().top + Math.max(port.clientHeight, previousHeight)
+    const bottom =
+      port.getBoundingClientRect().top +
+      Math.max(port.clientHeight, previousHeight) -
+      scrollPaddingBottom(port)
     if (box.bottom <= this.headingBottom() || box.top >= bottom) return
     this.bringIntoView(row)
     this.capture()

@@ -7,7 +7,7 @@ import { darkTheme } from '@/wax/theme/theme-dark.css'
 import { lightTheme } from '@/wax/theme/theme-light.css'
 import { theme } from '@/wax/theme/theme.css'
 
-import { hover, paintedPixels, press, unhover } from '@/wax/storybook/browser'
+import { clickAt, hover, paintedPixels, press, unhover } from '@/wax/storybook/browser'
 import { AddRow } from './add-row'
 import { Body } from './body'
 import { Cell } from './cell'
@@ -1460,6 +1460,169 @@ export const RevealedSurvivesResize: Story = {
     await resize()
     await waitFor(() => expect(port.clientHeight).toBe(small))
     await expect(port.scrollTop).toBe(0)
+  },
+}
+
+const SIDEWAYS_RECORDS = Array.from({ length: 60 }, (_, index) => ({
+  index,
+  name: `Record ${index + 1}`,
+  started: `09:${String(index).padStart(2, '0')}`,
+}))
+
+// Too narrow for its columns, so it scrolls sideways and shows a horizontal scrollbar.
+function SidewaysRecordsExample() {
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const [cursor, setCursor] = useState(0)
+  const [selected, setSelected] = useState<string>()
+  const [opened, setOpened] = useState('Nothing')
+  const virtual = useVirtualRows({
+    count: SIDEWAYS_RECORDS.length,
+    density: 'compact',
+    estimateSize: () => CELL_HEIGHT_PX.compact,
+    scrollRef,
+  })
+  const { revealIndex } = virtual
+  useEffect(() => revealIndex(cursor), [cursor, revealIndex])
+  return (
+    <div
+      onKeyDown={(event) => {
+        if (event.key !== 'ArrowDown') return
+        event.preventDefault()
+        setCursor((value) => Math.min(value + 1, SIDEWAYS_RECORDS.length - 1))
+      }}
+    >
+      <Button.TextButton onClick={() => setSelected('Record 20')}>
+        Select Record 20
+      </Button.TextButton>
+      <output aria-label="Opened record">{opened}</output>
+      <div style={{ display: 'flex', height: 300, width: 360 }}>
+        <Container
+          ariaLabel="Sideways records"
+          columns={[
+            { label: 'Record', width: 240 },
+            { label: 'Started', width: 240 },
+          ]}
+          density="compact"
+          focusable
+          layout="scroll"
+          readingKey="sideways"
+          ref={scrollRef}
+          revealRecord={selected}
+        >
+          <Head />
+          <Body>
+            <VirtualRows rows={SIDEWAYS_RECORDS} virtual={virtual}>
+              {({ index, name, started }) => (
+                <Row
+                  key={name}
+                  active={index === cursor}
+                  data-index={index}
+                  onClick={() => setOpened(name)}
+                  recordKey={name}
+                  ref={virtual.measureRow}
+                  selected={name === selected}
+                >
+                  <Cell>{name}</Cell>
+                  <Cell mono>{started}</Cell>
+                </Row>
+              )}
+            </VirtualRows>
+          </Body>
+        </Container>
+      </div>
+    </div>
+  )
+}
+
+/**
+ * A table that scrolls sideways has a horizontal scrollbar, which takes the pointer
+ * across the table's foot while the pointer is over the table. A row that the keyboard
+ * cursor or a selection reveals stops above that foot, so a click on it opens it. Rows
+ * scroll under the foot, so none shows where a click would reach the scrollbar.
+ */
+export const SidewaysTableFootKeepsRowClicks: Story = {
+  render: () => <SidewaysRecordsExample />,
+  // Catches: a reveal that leaves a row's name where the scrollbar takes its click, which
+  // then scrolls the table sideways; or rows that show where the scrollbar takes the click.
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    const table = canvas.getByRole('table', { name: 'Sideways records' })
+    await waitFor(() => expect(table.scrollWidth).toBeGreaterThan(table.clientWidth))
+    const area = table.parentElement!
+    const scrollbar = () => area.querySelector<HTMLElement>('[data-orientation="horizontal"]')
+    // The pointer rests over the table, as a person's does, so its scrollbars take it.
+    const pointAtTable = async () => {
+      if (!(await hover(table))) return false
+      await waitFor(() => expect(scrollbar()).toHaveAttribute('data-hovering'))
+      return true
+    }
+    const clickName = async (name: string) => {
+      const box = within(table).getByText(name).getBoundingClientRect()
+      await clickAt({ x: box.left + box.width / 2, y: box.top + box.height / 2 })
+      await waitFor(() => expect(canvas.getByLabelText('Opened record')).toHaveTextContent(name))
+      await expect(table.scrollLeft).toBe(0)
+    }
+
+    // The Down key moves the cursor to Record 13, below the rows on screen.
+    table.focus()
+    for (let step = 0; step < 12; step++) if (!(await press('{ArrowDown}'))) return
+    const cursorRow = canvas.getByRole('row', { name: /Record 13/ })
+    await waitFor(() => expect(cursorRow).toHaveAttribute('data-active', 'true'))
+    await waitFor(() =>
+      expect(cursorRow.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+        area.getBoundingClientRect().bottom,
+      ),
+    )
+    if (!(await pointAtTable())) return
+    await clickName('Record 13')
+
+    // A selection reveals Record 20, below the rows on screen.
+    await userEvent.click(canvas.getByRole('button', { name: 'Select Record 20' }))
+    const selectedRow = canvas.getByRole('row', { name: /Record 20/ })
+    await waitFor(() =>
+      expect(selectedRow.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+        area.getBoundingClientRect().bottom,
+      ),
+    )
+    await pointAtTable()
+    await clickName('Record 20')
+
+    // Where the scrollbar takes the pointer: up from the foot, across the table's middle.
+    const foot = area.getBoundingClientRect()
+    const middle = foot.left + foot.width / 2
+    let top = foot.bottom
+    while (scrollbar()!.contains(document.elementFromPoint(middle, top - 1))) top--
+    // The probe below reads at least one line of pixels above the table's border.
+    await expect(foot.bottom - top).toBeGreaterThan(1)
+    // Clear of the vertical scrollbar, which shows while the rows scroll.
+    const probe = document.createElement('div')
+    Object.assign(probe.style, {
+      position: 'fixed',
+      left: `${foot.left + 16}px`,
+      top: `${top}px`,
+      width: `${foot.width - 48}px`,
+      height: `${foot.bottom - 1 - top}px`,
+      pointerEvents: 'none',
+    })
+    document.body.append(probe)
+    // The scrollbars fade as the pointer leaves and as the rows scroll.
+    const paint = async () => {
+      await Promise.all(area.getAnimations({ subtree: true }).map(({ finished }) => finished))
+      return paintedPixels(area, [probe])
+    }
+    try {
+      await unhover(table)
+      await waitFor(() => expect(scrollbar()).not.toHaveAttribute('data-hovering'))
+      const before = await paint()
+      // Rows scroll by less than one row's height, so other text lies under the probe.
+      const from = table.scrollTop
+      table.scrollTop += 13
+      await waitFor(() => expect(table.scrollTop).toBeGreaterThan(from))
+      const after = await paint()
+      await expect(after).toEqual(before)
+    } finally {
+      probe.remove()
+    }
   },
 }
 

@@ -1,6 +1,7 @@
 import { useVirtualizer } from '@tanstack/react-virtual'
 import type { ReactNode, Ref, RefObject } from 'react'
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
+import { scrollPaddingBottom } from '@/wax/utils/scroll-padding'
 
 import { Cell } from './cell'
 import {
@@ -27,10 +28,14 @@ export interface VirtualRowsHandle {
   scrollToIndex: (index: number, options?: { depth?: number; keepVisible?: boolean }) => void
   /**
    * Scrolls the least distance that shows the whole row at `index` below the
-   * head and its `depth` pinned group headings. A row already in view stays put.
+   * head and its `depth` pinned group headings, and above the scroll padding at
+   * the port's foot. A row already in view stays put.
    */
   revealIndex: (index: number, options?: { depth?: number }) => void
-  /** Whether any of the row is visible below the table head and its pinned group headings. */
+  /**
+   * Whether any of the row is visible below the table head and its pinned group headings,
+   * and above the scroll padding at the port's foot.
+   */
   isIndexVisible: (index: number, options?: { depth?: number }) => boolean
   /** The height, in pixels, that the rows from `first` to `last` inclusive take. */
   extent: (first: number, last: number) => number
@@ -116,6 +121,8 @@ export function useVirtualRows({
     // The head sits above the first row in the scroll port, so a row's estimated
     // offset there is the head's height plus its start in the list.
     const inPort = (offset: number) => HEADING_HEIGHT_PX[density] + offset
+    // Rows show above the lane that a horizontal scrollbar keeps at the port's foot.
+    const shownHeight = (port: HTMLElement) => port.clientHeight - scrollPaddingBottom(port)
     // Where the row at `index` lies in the port, from the DOM. Estimates for
     // rows that never mounted and the head above the rows put the virtualizer's
     // offsets off by many pixels, so a mounted row is the truth.
@@ -141,7 +148,7 @@ export function useVirtualRows({
       Boolean(
         mounted &&
         mounted.paintedBottom > pinnedHeight(depth) &&
-        mounted.paintedTop < mounted.port.clientHeight,
+        mounted.paintedTop < shownHeight(mounted.port),
       )
     return {
       range,
@@ -178,19 +185,20 @@ export function useVirtualRows({
         const pinned = pinnedHeight(depth)
         const row = laidOut(index)
         if (row) {
+          const shown = shownHeight(row.port)
           if (row.top < pinned) row.port.scrollTop += row.top - pinned
-          else if (row.bottom > row.port.clientHeight)
-            row.port.scrollTop += row.bottom - row.port.clientHeight
+          else if (row.bottom > shown) row.port.scrollTop += row.bottom - shown
           return
         }
         const item = virtualizer.measurementsCache[index]
         const port = scrollRef.current
         if (!item || !port) return
         const top = port.scrollTop
+        const shown = shownHeight(port)
         if (inPort(item.start) - pinned < top)
           virtualizer.scrollToOffset(Math.max(0, inPort(item.start) - pinned), { align: 'start' })
-        else if (inPort(item.end) > top + port.clientHeight)
-          virtualizer.scrollToOffset(inPort(item.end) - port.clientHeight, { align: 'start' })
+        else if (inPort(item.end) > top + shown)
+          virtualizer.scrollToOffset(inPort(item.end) - shown, { align: 'start' })
       },
       extent: (from, to) => {
         const cache = virtualizer.measurementsCache
