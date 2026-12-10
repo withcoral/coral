@@ -379,7 +379,7 @@ fn queued_requests(candidates: &SelectStatement) -> SelectStatement {
                     .and(col("other", "run").lt(col("chosen", "run")))),
         )
         .to_owned();
-    let chosen = Query::select()
+    Query::select()
         .from_subquery(per_run, Alias::new("chosen"))
         .column(sea_query::Asterisk)
         .expr_as(
@@ -391,10 +391,6 @@ fn queued_requests(candidates: &SelectStatement) -> SelectStatement {
             Alias::new("deadline"),
         )
         .and_where(Expr::exists(earlier).not())
-        .to_owned();
-    Query::select()
-        .from_subquery(chosen, Alias::new("queue"))
-        .column(sea_query::Asterisk)
         .to_owned()
 }
 
@@ -441,7 +437,7 @@ pub(crate) fn for_users_query(
         system,
         users,
         "observer",
-        &coral_workspace::history_repository::ActionColumns {
+        &coral_workspace::history_repository::HistoryColumns {
             workspace: column("queue", "workspace"),
             principal: column("queue", "principal_id"),
             kind: column("queue", "principal_kind"),
@@ -538,7 +534,13 @@ pub(crate) async fn queue(
         run_deadline: i64,
         request_deadline: i64,
     }
-    let mut window = queued_requests(&authorized_candidates(authority, now));
+    let mut window = Query::select();
+    window
+        .from_subquery(
+            queued_requests(&authorized_candidates(authority, now)),
+            Alias::new("queue"),
+        )
+        .column(sea_query::Asterisk);
     if let Some(kind) = kind {
         window.and_where(col("queue", "kind").eq(kind_label(kind)));
     }

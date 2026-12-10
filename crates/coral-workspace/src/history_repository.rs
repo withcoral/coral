@@ -195,10 +195,10 @@ fn enabled_organization_member(alias: &'static str, user: SimpleExpr) -> SimpleE
     )
 }
 
-/// Owning-repository column references identifying a row's Workspace and
-/// invoking Principal.
+/// Owning-repository column references identifying a history row's Workspace
+/// and invoking Principal.
 #[derive(Clone, Debug)]
-pub struct ActionColumns {
+pub struct HistoryColumns {
     /// Workspace identifier column.
     pub workspace: sea_query::ColumnRef,
     /// Invoking Principal identifier column.
@@ -210,7 +210,7 @@ pub struct ActionColumns {
 /// The one audience rule for Required Actions: an enabled Organization Member
 /// sees their own Runs in Workspaces they belong to, and Agent Runs in
 /// Workspaces they own.
-fn action_audience(observer: SimpleExpr, columns: &ActionColumns) -> SimpleExpr {
+fn action_audience(observer: SimpleExpr, columns: &HistoryColumns) -> SimpleExpr {
     use coral_db::col;
     let membership = |owner_only: bool| {
         let mut select = Query::select();
@@ -247,41 +247,27 @@ fn action_audience(observer: SimpleExpr, columns: &ActionColumns) -> SimpleExpr 
 pub fn restrict(
     query: &mut SelectStatement,
     authority: &HistoryAuthority,
-    workspace: sea_query::ColumnRef,
-    principal: sea_query::ColumnRef,
-    kind: sea_query::ColumnRef,
+    columns: &HistoryColumns,
 ) {
-    query.and_where(authorizes(authority, workspace, principal, kind));
+    query.and_where(authorizes(authority, columns));
 }
 
 /// Whether `authority` sees the row, as [`restrict`] decides. Test it on a row
 /// already found by its key, so the row's own index serves the lookup.
 #[must_use]
-pub fn authorizes(
-    authority: &HistoryAuthority,
-    workspace: sea_query::ColumnRef,
-    principal: sea_query::ColumnRef,
-    kind: sea_query::ColumnRef,
-) -> SimpleExpr {
+pub fn authorizes(authority: &HistoryAuthority, columns: &HistoryColumns) -> SimpleExpr {
     if authority.include_owned_agents {
-        let audience = action_audience(
-            Expr::val(authority.user.as_str()),
-            &ActionColumns {
-                workspace: workspace.clone(),
-                principal,
-                kind,
-            },
-        );
+        let audience = action_audience(Expr::val(authority.user.as_str()), columns);
         if let Some(id) = &authority.workspace {
-            audience.and(Expr::col(workspace).eq(id.to_string()))
+            audience.and(Expr::col(columns.workspace.clone()).eq(id.to_string()))
         } else {
             audience
         }
     } else {
-        let own = Expr::col(principal)
+        let own = Expr::col(columns.principal.clone())
             .eq(authority.principal.id().as_str())
-            .and(Expr::col(kind).eq(authority.principal.kind().as_storage_str()));
-        own.and(accessible_workspaces(authority, workspace))
+            .and(Expr::col(columns.kind.clone()).eq(authority.principal.kind().as_storage_str()));
+        own.and(accessible_workspaces(authority, columns.workspace.clone()))
     }
 }
 
@@ -297,7 +283,7 @@ pub fn join_action_observers(
     system: coral_db::DatabaseSystem,
     users: &[&crate::UserId],
     observer_alias: &'static str,
-    columns: &ActionColumns,
+    columns: &HistoryColumns,
 ) {
     use coral_db::col;
     let user_ids_json = serde_json::Value::Array(

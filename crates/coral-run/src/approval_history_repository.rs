@@ -97,9 +97,11 @@ pub(crate) async fn page(
     coral_workspace::history_repository::restrict(
         &mut select,
         authority,
-        column("a", "workspace_id"),
-        column("r", "principal_id"),
-        column("r", "principal_kind"),
+        &coral_workspace::history_repository::HistoryColumns {
+            workspace: column("a", "workspace_id"),
+            principal: column("r", "principal_id"),
+            kind: column("r", "principal_kind"),
+        },
     );
     if let Some(after) = after {
         let at = after.settled_at_unix_nanos;

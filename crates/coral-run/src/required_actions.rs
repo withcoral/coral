@@ -55,7 +55,7 @@ impl RequiredActionRequest {
         }
     }
 
-    /// Inverse of [`Self::kind`] and [`Self::id`]. `None` for an unknown kind or identity.
+    /// Inverse of [`Self::storage_kind`] and [`Self::id`]. `None` for an unknown kind or identity.
     pub(crate) fn from_parts(kind: &str, id: &str) -> Option<Self> {
         match kind {
             Self::APPROVAL => approval::ApprovalId::parse(id)
