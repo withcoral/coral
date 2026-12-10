@@ -33,7 +33,7 @@ function dropFirstTesterSocket() {
 // because its page waited on a failed socket attempt, not on the reconnect that opened
 // (https://github.com/vitest-dev/vitest/issues/10166).
 test('a page whose first socket fails runs its file once the reconnect opens', async (t) => {
-  const drop = dropFirstTesterSocket()
+  const { drops, plugin: dropFirstSocket } = dropFirstTesterSocket()
   const vitest = await createVitest(
     {
       browser: {
@@ -47,13 +47,13 @@ test('a page whose first socket fails runs its file once the reconnect opens', a
       root: import.meta.dirname,
       watch: false,
     },
-    { plugins: [vitestBrowserReconnect(), drop.plugin] },
+    { plugins: [vitestBrowserReconnect(), dropFirstSocket] },
   )
   t.after(() => vitest.close())
 
   const { testModules, unhandledErrors } = await vitest.start()
 
-  assert.equal(drop.drops.count, 1)
+  assert.equal(drops.count, 1)
   assert.deepEqual(unhandledErrors, [])
   assert.deepEqual(
     testModules.map((module) => module.state()),
