@@ -111,7 +111,8 @@ fn the_server_image_checks_the_archive_of_each_architecture() {
         "docker/Dockerfile and the table name other archives"
     );
     assert!(
-        dockerfile.contains(r#"RUSTY_V8_ARCHIVE_SHA256="$v8_sha" cargo build"#),
+        dockerfile
+            .contains(r#"RUSTY_V8_ARCHIVE_SHA256="$v8_sha" docker/cargo-from-checkout.sh build"#),
         "docker/Dockerfile builds without RUSTY_V8_ARCHIVE_SHA256"
     );
 }
