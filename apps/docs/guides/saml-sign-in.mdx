@@ -138,6 +138,5 @@ When Coral refuses a SAML sign-in, it reports a code and a UTC time. Coral store
 
 ### Common issues
 
-- **Sign-in fails with `saml_no_sign_in` because of cookies.** Because your identity provider posts the SAML response to `/auth/saml/acs` from another site, Coral binds each sign-in to the browser that started it with a `SameSite=None; Secure` cookie that lasts 5 minutes and is cleared once the sign-in finishes (whether it succeeds or fails). If users hit `saml_no_sign_in`, check that `listeners.auth.public_url` uses `https` (outside loopback), that cookies are not blocked for that origin, that the sign-in finishes in the same browser within 5 minutes, and that every Coral process shares the same `[auth.session]` signing key.
 - **HTTP `413 Payload Too Large` at `/auth/saml/acs`.** Coral rejects POST bodies larger than 256 KiB. Trim large attributes (such as oversized group lists) that your identity provider sends in the SAML assertion.
 - **Sign-in fails with `saml_validity` because of clock drift.** Coral allows up to 60 seconds of clock skew on the `NotBefore` and `NotOnOrAfter` times in an assertion. If sign-ins fail with `saml_validity`, synchronize the clocks on Coral's hosts with NTP.
