@@ -193,7 +193,9 @@ describe('Table virtual rows', () => {
 
   // Catches: a revealed row landing at the scroll port's top edge, under the
   // pinned head and group heading, where the reader cannot see it; or one
-  // head lower, so the heading above it keeps the pinned slot.
+  // head lower, so the heading above it keeps the pinned slot; or a row
+  // revealed from below that ends under the lane at a sideways-scrolling
+  // table's foot, where the horizontal scrollbar takes a click on it.
   it('scrolls a row to sit under the headings pinned above it', async () => {
     let handle: ReturnType<typeof useVirtualRows> | null = null
     render(
@@ -220,5 +222,9 @@ describe('Table virtual rows', () => {
     // A row below the port scrolls only until its bottom edge shows.
     await act(async () => handle!.revealIndex(6, { depth: 1 }))
     expect(scrolls.at(-1)).toBe(top(7) - VIEWPORT)
+    // The scroll padding that a lane sets at the port's foot: the row stops above it.
+    table.style.scrollPaddingBottom = '20px'
+    await act(async () => handle!.revealIndex(6, { depth: 1 }))
+    expect(scrolls.at(-1)).toBe(top(7) - (VIEWPORT - 20))
   })
 })

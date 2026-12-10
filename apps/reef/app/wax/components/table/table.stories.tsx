@@ -587,6 +587,22 @@ const PINNED_HEADING_STATES = {
   selected: { selected: true },
 } as const
 
+/** What `area` paints inside `parts` once its transitions, such as a scrollbar's fade, end. */
+async function settledPixels(area: Element, parts: Element[]) {
+  await Promise.all(area.getAnimations({ subtree: true }).map(({ finished }) => finished))
+  return paintedPixels(area, parts)
+}
+
+/**
+ * Scrolls `port`'s rows by 13 px, less than the shortest row's height, so other text
+ * lies where a row's text was.
+ */
+async function scrollPartOfARow(port: HTMLElement) {
+  const from = port.scrollTop
+  port.scrollTop += 13
+  await waitFor(() => expect(port.scrollTop).toBeGreaterThan(from))
+}
+
 /**
  * Pinned record headings in one state and one theme. Rows scroll under a pinned
  * heading, so it paints the same whatever row lies under it, under the pointer
@@ -621,10 +637,7 @@ function pinnedHeadingsHideTheirRows(
       // The headings' cells, not their rows: the scroll area's own scrollbar shows
       // over a row's end under the pointer, and moves as the rows scroll.
       const cells = (label: string) => within(heading(label)).getAllByRole('cell')
-      const paint = async () => {
-        await Promise.all(table.getAnimations({ subtree: true }).map(({ finished }) => finished))
-        return paintedPixels(table, labels.flatMap(cells))
-      }
+      const paint = () => settledPixels(table, labels.flatMap(cells))
       // Every case, so a failure names all the pointers that show rows through.
       const changes = []
       for (const pointer of pointers) {
@@ -637,10 +650,7 @@ function pinnedHeadingsHideTheirRows(
         )
         if (pointer && !(await hover(heading(pointer)))) return
         const before = await paint()
-        // Rows scroll by less than one row's height, so other text lies under it.
-        const from = table.scrollTop
-        table.scrollTop += 13
-        await waitFor(() => expect(table.scrollTop).toBeGreaterThan(from))
+        await scrollPartOfARow(table)
         if (pointer) await expect(heading(pointer).matches(':hover')).toBe(true)
         const after = await paint()
         if (pointer) await unhover(heading(pointer))
@@ -1389,7 +1399,8 @@ export const PinnedReadingAnchor: Story = {
   },
 }
 
-function ResizedPortExample() {
+// `sideways` makes the table too narrow for its column, so it scrolls sideways.
+function ResizedPortExample({ sideways = false }: { sideways?: boolean }) {
   const [height, setHeight] = useState(300)
   const [reveal, setReveal] = useState<string>()
   return (
@@ -1398,10 +1409,10 @@ function ResizedPortExample() {
       <Button.TextButton onClick={() => setHeight((value) => (value === 300 ? 140 : 300))}>
         Resize
       </Button.TextButton>
-      <div style={{ height, display: 'flex' }}>
+      <div style={{ height, display: 'flex', width: sideways ? 300 : undefined }}>
         <Container
           ariaLabel="Resized reading"
-          columns={[{ label: 'Record', width: 'fill' }]}
+          columns={[{ label: 'Record', width: sideways ? 400 : 'fill' }]}
           density="compact"
           layout="scroll"
           readingKey="resized"
@@ -1463,6 +1474,37 @@ export const RevealedSurvivesResize: Story = {
   },
 }
 
+/**
+ * In a table that scrolls sideways, a lane at the foot hides the rows under it. A
+ * revealed record that the reader left under the lane is off screen, so a resize
+ * leaves it there.
+ */
+export const RevealedUnderTheLaneStaysAway: Story = {
+  render: () => <ResizedPortExample sideways />,
+  // Catches: a resize that scrolls back to a revealed record that the lane hid.
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    const port = canvas.getByRole('table', { name: 'Resized reading' })
+    await waitFor(() => expect(port.scrollWidth).toBeGreaterThan(port.clientWidth))
+    const record = () => within(port).getByText('Record 30').closest('[role=row]')!
+    const foot = () => port.getBoundingClientRect().top + port.clientTop + port.clientHeight
+    await userEvent.click(canvas.getByRole('button', { name: 'Reveal Record 30' }))
+    await waitFor(() =>
+      expect(record().getBoundingClientRect().bottom).toBeLessThanOrEqual(foot() - 19),
+    )
+    // The reader scrolls until the record's top lies under the lane, 10 px above the foot.
+    port.scrollTop += record().getBoundingClientRect().top - (foot() - 10)
+    port.dispatchEvent(new Event('scroll'))
+    const scrolled = port.scrollTop
+    await userEvent.click(canvas.getByRole('button', { name: 'Resize' }))
+    await waitFor(() => expect(port.clientHeight).toBeLessThan(200))
+    // The port's resize observer runs in a frame after the new layout.
+    for (let frame = 0; frame < 2; frame++)
+      await new Promise((resolve) => requestAnimationFrame(resolve))
+    await expect(port.scrollTop).toBe(scrolled)
+  },
+}
+
 const SIDEWAYS_RECORDS = Array.from({ length: 60 }, (_, index) => ({
   index,
   name: `Record ${index + 1}`,
@@ -1481,7 +1523,7 @@ function SidewaysRecordsExample() {
     estimateSize: () => CELL_HEIGHT_PX.compact,
     scrollRef,
   })
-  const { revealIndex } = virtual
+  const { revealIndex, scrollToIndex } = virtual
   useEffect(() => revealIndex(cursor), [cursor, revealIndex])
   return (
     <div
@@ -1493,6 +1535,10 @@ function SidewaysRecordsExample() {
     >
       <Button.TextButton onClick={() => setSelected('Record 20')}>
         Select Record 20
+      </Button.TextButton>
+      {/* As Activity's minimap shows a record. */}
+      <Button.TextButton onClick={() => scrollToIndex(20, { keepVisible: true })}>
+        Show Record 21
       </Button.TextButton>
       <output aria-label="Opened record">{opened}</output>
       <div style={{ display: 'flex', height: 300, width: 360 }}>
@@ -1538,7 +1584,8 @@ function SidewaysRecordsExample() {
  * A table that scrolls sideways has a horizontal scrollbar, which takes the pointer
  * across the table's foot while the pointer is over the table. A row that the keyboard
  * cursor or a selection reveals stops above that foot, so a click on it opens it. Rows
- * scroll under the foot, so none shows where a click would reach the scrollbar.
+ * scroll under the foot, so none shows where a click would reach the scrollbar, and a
+ * row there counts as off screen.
  */
 export const SidewaysTableFootKeepsRowClicks: Story = {
   render: () => <SidewaysRecordsExample />,
@@ -1559,7 +1606,9 @@ export const SidewaysTableFootKeepsRowClicks: Story = {
     const clickName = async (name: string) => {
       const box = within(table).getByText(name).getBoundingClientRect()
       await clickAt({ x: box.left + box.width / 2, y: box.top + box.height / 2 })
-      await waitFor(() => expect(canvas.getByLabelText('Opened record')).toHaveTextContent(name))
+      await waitFor(() =>
+        expect(canvas.getByRole('status', { name: 'Opened record' })).toHaveTextContent(name),
+      )
       await expect(table.scrollLeft).toBe(0)
     }
 
@@ -1587,39 +1636,41 @@ export const SidewaysTableFootKeepsRowClicks: Story = {
     await pointAtTable()
     await clickName('Record 20')
 
+    // Record 21 lies under the foot, 10 px above it. It does not show, so showing it
+    // scrolls it into view.
+    const portFoot = table.getBoundingClientRect().top + table.clientTop + table.clientHeight
+    table.scrollTop +=
+      canvas.getByRole('row', { name: /Record 21/ }).getBoundingClientRect().top - (portFoot - 10)
+    await userEvent.click(canvas.getByRole('button', { name: 'Show Record 21' }))
+    await pointAtTable()
+    await clickName('Record 21')
+
     // Where the scrollbar takes the pointer: up from the foot, across the table's middle.
-    const foot = area.getBoundingClientRect()
-    const middle = foot.left + foot.width / 2
-    let top = foot.bottom
+    const box = area.getBoundingClientRect()
+    const middle = box.left + box.width / 2
+    let top = box.bottom
     while (scrollbar()!.contains(document.elementFromPoint(middle, top - 1))) top--
     // The probe below reads at least one line of pixels above the table's border.
-    await expect(foot.bottom - top).toBeGreaterThan(1)
-    // Clear of the vertical scrollbar, which shows while the rows scroll.
+    await expect(box.bottom - top).toBeGreaterThan(1)
+    // Inside the table's rounded corners, and clear of the vertical scrollbar, which
+    // shows while the rows scroll.
     const probe = document.createElement('div')
     Object.assign(probe.style, {
       position: 'fixed',
-      left: `${foot.left + 16}px`,
+      left: `${box.left + 16}px`,
       top: `${top}px`,
-      width: `${foot.width - 48}px`,
-      height: `${foot.bottom - 1 - top}px`,
+      width: `${box.width - 48}px`,
+      height: `${box.bottom - 1 - top}px`,
       pointerEvents: 'none',
     })
     document.body.append(probe)
-    // The scrollbars fade as the pointer leaves and as the rows scroll.
-    const paint = async () => {
-      await Promise.all(area.getAnimations({ subtree: true }).map(({ finished }) => finished))
-      return paintedPixels(area, [probe])
-    }
     try {
       await unhover(table)
       await waitFor(() => expect(scrollbar()).not.toHaveAttribute('data-hovering'))
-      const before = await paint()
-      // Rows scroll by less than one row's height, so other text lies under the probe.
-      const from = table.scrollTop
-      table.scrollTop += 13
-      await waitFor(() => expect(table.scrollTop).toBeGreaterThan(from))
-      const after = await paint()
-      await expect(after).toEqual(before)
+      // The scrollbars fade as the pointer leaves and as the rows scroll.
+      const before = await settledPixels(area, [probe])
+      await scrollPartOfARow(table)
+      await expect(await settledPixels(area, [probe])).toEqual(before)
     } finally {
       probe.remove()
     }

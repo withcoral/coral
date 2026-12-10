@@ -121,7 +121,8 @@ export function useVirtualRows({
     // The head sits above the first row in the scroll port, so a row's estimated
     // offset there is the head's height plus its start in the list.
     const inPort = (offset: number) => HEADING_HEIGHT_PX[density] + offset
-    // Rows show above the lane that a horizontal scrollbar keeps at the port's foot.
+    // Rows show above the scroll padding at the port's foot, such as a table's
+    // lane under its horizontal scrollbar.
     const shownHeight = (port: HTMLElement) => port.clientHeight - scrollPaddingBottom(port)
     // Where the row at `index` lies in the port, from the DOM. Estimates for
     // rows that never mounted and the head above the rows put the virtualizer's

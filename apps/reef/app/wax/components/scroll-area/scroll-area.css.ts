@@ -4,10 +4,7 @@ import { theme } from '@/wax/theme/theme.css'
 
 const FADE_SIZE_PX = 40
 
-/**
- * How far across its bar a scrollbar takes the pointer: a band this wide over a
- * vertical bar's side of the area, and this tall over a horizontal bar's foot.
- */
+/** How wide, across its bar, the band is in which a scrollbar takes the pointer. */
 export const SCROLLBAR_HIT_AREA_PX = 20
 
 export const root = style({
@@ -122,6 +119,8 @@ export const scrollbar = style({
       margin: '8px',
     },
     '&[data-orientation="horizontal"]::before': {
+      // From the area's foot, past the bar's margin, so a scroll table's lane at its
+      // foot covers the whole band.
       bottom: '-8px',
       height: SCROLLBAR_HIT_AREA_PX,
       left: 0,
