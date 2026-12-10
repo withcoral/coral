@@ -591,6 +591,38 @@ labeled as an Agent. No hosted account, invitation, or live WorkOS credentials a
 required. Arrange additional prerequisites through real APIs, never database
 seeding or test-only production routes.
 
+## Web Push test supports
+
+Three supports let scenarios test Required Action Notifications over Web Push
+without reaching a vendor push service:
+
+- **Fake push service (`support/push-service.ts`).** `startPushService` serves
+  HTTPS on loopback by default (with an ephemeral self-signed certificate), or
+  binds the container's trusted TLS fixtures (`trustedTlsFixtures` from
+  `support/tls-fixture.ts`) when passed. Coral reaches it as an operator-added
+  push host following `[outbound]`. `createSubscription()` issues a subscription
+  endpoint and P-256/`auth` key material held by the service. Each received push
+  is recorded with its headers (`TTL`, `Urgency`, VAPID `Authorization`), its
+  `aes128gcm` body decrypted with the subscription's keys, and the HTTP status
+  answered. `queueResponse` and `setDefaultResponse` script statuses per push or
+  per subscription. `encryptWebPushPayload` and `decryptWebPushPayload` expose
+  the RFC 8291 / RFC 8188 codec for self-tests.
+- **Supplied browser push subscription (`support/push-subscription.ts`).** The
+  browser's push subscription is a test boundary, as the system browser is in
+  the `desktop` suite. Reel's headless Chromium cannot reach a vendor push
+  service and hardcodes notification permission to `denied`. Call
+  `supplyPushSubscription(page.context(), subscription)` before navigating so
+  `PushManager.prototype` returns the supplied subscription (backed by the fake
+  push service) and `Notification.permission` / `Notification.requestPermission`
+  follow the scenario's setting. Real HTTPS and `ServiceWorkerRegistration` stay
+  unchanged.
+- **`https:` Reef (`support/https-proxy.ts`, `startStack({ httpsWeb: true })`).**
+  Coral offers Web Push only when `listeners.web.public_url` is `https:`.
+  Passing `httpsWeb: true` to `startStack` puts a TLS terminator in front of
+  Reef's shipped `server.mjs`, using the same TLS fixtures SAML uses (`sidecar`
+  with `E2E_TLS_DIRECTORY` in the container, or an ephemeral loopback
+  certificate with `SSL_CERT_FILE` and `Target.spkiPins` natively).
+
 ## Writing a scenario
 
 Keep all scenarios together, separated first by suite:
@@ -603,6 +635,7 @@ scenarios/
     agents/
     approvals/
     identity/
+    notifications/
     organization/
     providers/
     shell/
@@ -620,6 +653,7 @@ Group `scenarios/main/` by the product behavior being proved:
 
 - `shell/`: navigation, breadcrumbs, scrolling, and browser-shell behavior.
 - `identity/`: sign-in, stable identity, and independent sessions.
+- `notifications/`: Web Push supports and Required Action Notification journeys.
 - `organization/`: Organization Membership administration and removal.
 - `workspaces/`: Workspace lifecycle, authority, and Membership management.
 - `agents/`: Agent and Registration lifecycle.

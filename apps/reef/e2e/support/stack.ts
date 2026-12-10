@@ -15,9 +15,11 @@ import {
   type PortReservation,
   type SessionLifetimes,
 } from './authenticated-target.ts'
+import { startHttpsProxy, type HttpsProxy } from './https-proxy.ts'
 import { startInstanceControl } from './instance-control.ts'
 import { envSecretStore, startSecretStoreFixture } from './secret-store-fixture.ts'
 import { startRoundRobinProxy, type Backend } from './round-robin-proxy.ts'
+import { httpsRequestWithCa, trustedTlsFixtures } from './tls-fixture.ts'
 
 export async function bounded<T>(work: Promise<T>, ms: number, label: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -198,6 +200,22 @@ export async function ready(origin: string) {
   throw new Error(`Readiness failed: ${origin}/readyz`)
 }
 
+async function readyHttps(origin: string, caPem: string) {
+  const deadline = Date.now() + 30_000
+  let lastCause = 'no response'
+  while (Date.now() < deadline) {
+    try {
+      const response = await httpsRequestWithCa(`${origin}/readyz`, caPem, { timeoutMs: 2500 })
+      if (response.status >= 200 && response.status < 300) return
+      lastCause = `HTTP ${response.status}`
+    } catch (error) {
+      lastCause = error instanceof Error ? error.message : String(error)
+    }
+    await delay(100)
+  }
+  throw new Error(`Readiness failed: ${origin}/readyz (${lastCause})`)
+}
+
 /** Waits until the Run Executor whose health service is at `url` has linked to its Coral. */
 async function linked(url: string, runExecutor: StartedProcess) {
   // Imported here: the harness's own Node tests import this module, and Node's
@@ -236,6 +254,8 @@ interface StackOptions {
   sessionLifetimes?: SessionLifetimes
   /** Configures SAML 2.0 sign-in instead of OIDC on a scenario's own stack. */
   saml?: boolean
+  /** Serves Reef behind an HTTPS TLS terminator using Reel's TLS fixtures (or an ephemeral loopback cert natively). */
+  httpsWeb?: boolean
 }
 
 const STARTUP_ATTEMPTS = 3
@@ -256,6 +276,9 @@ export async function startStack(options: StackOptions) {
   }
   if (options.multiInstance && !options.postgresURL) {
     throw new Error('Several Coral Instances share one Postgres database')
+  }
+  if (options.httpsWeb && !options.authenticated) {
+    throw new Error('HTTPS Reef requires an authenticated stack')
   }
   const attempts = options.postgresURL ? 1 : STARTUP_ATTEMPTS
   for (let attempt = 1; ; attempt++) {
@@ -285,6 +308,7 @@ async function startStackOnce(options: StackOptions, attempt: number) {
   let secretStore: Awaited<ReturnType<typeof startSecretStoreFixture>> | undefined
   let localWeb: PortReservation | undefined
   let proxy: Awaited<ReturnType<typeof startRoundRobinProxy>> | undefined
+  let httpsProxy: HttpsProxy | undefined
   let control: Awaited<ReturnType<typeof startInstanceControl>> | undefined
   let stopping: Promise<void> | undefined
   const stop = () => {
@@ -299,6 +323,7 @@ async function startStackOnce(options: StackOptions, attempt: number) {
       }
       try {
         await control?.stop()
+        await httpsProxy?.stop()
         await proxy?.stop()
         await authentication?.close()
         await secretStore?.close()
@@ -320,33 +345,32 @@ async function startStackOnce(options: StackOptions, attempt: number) {
     const homeDir = join(rootDir, 'home')
     await Promise.all([...stateDirs, homeDir].map((directory) => mkdir(directory)))
     const childEnv = { ...options.childEnv, HOME: homeDir, XDG_CONFIG_HOME: homeDir }
-    if (options.fixtures?.tls) {
-      await mkdir(join(rootDir, 'certificates'))
-      Object.assign(childEnv, {
-        SSL_CERT_FILE: options.fixtures.tls.caFile,
-        SSL_CERT_DIR: join(rootDir, 'certificates'),
-        NODE_EXTRA_CA_CERTS: options.fixtures.tls.caFile,
-      })
-    }
     // The proxy listens first, so every instance advertises its origins.
     if (options.multiInstance) proxy = await startRoundRobinProxy()
+    const tlsFixtures = trustedTlsFixtures(options.tlsDirectory, options.fixtures)
+    if (options.httpsWeb) {
+      httpsProxy = await startHttpsProxy({ tlsFixtures })
+    }
+    let caFile = options.fixtures?.tls?.caFile ?? httpsProxy?.caFile
+    if (!caFile && httpsProxy) {
+      caFile = join(rootDir, 'https-web-ca.pem')
+      await writeFile(caFile, httpsProxy.caPem, { mode: 0o600 })
+    }
+    if (caFile) {
+      await mkdir(join(rootDir, 'certificates'))
+      Object.assign(childEnv, {
+        SSL_CERT_FILE: caFile,
+        SSL_CERT_DIR: join(rootDir, 'certificates'),
+        NODE_EXTRA_CA_CERTS: caFile,
+      })
+    }
     if (options.authenticated) {
-      const samlTlsFixtures =
-        options.saml && options.tlsDirectory && options.fixtures
-          ? {
-              ...options.fixtures,
-              tls: {
-                certFile: join(options.tlsDirectory, 'trusted.pem'),
-                keyFile: join(options.tlsDirectory, 'trusted.key'),
-                caFile: join(options.tlsDirectory, 'trusted-ca.pem'),
-              },
-            }
-          : undefined
       authentication = await prepareAuthenticatedTarget(
         stateDirs,
         proxy,
         options.sessionLifetimes,
-        options.saml ? { tlsFixtures: samlTlsFixtures } : undefined,
+        options.saml ? { tlsFixtures } : undefined,
+        httpsProxy?.origin,
       )
     } else localWeb = await reservePort()
     // The address provider fixtures use, so `[outbound]` treats the store as it treats them.
@@ -510,11 +534,21 @@ bind = '127.0.0.1:0'
     )
     processes.push(reef)
     const port = await reef.match(/Coral web listening on .*:(\d+)/)
-    const baseURL = `http://127.0.0.1:${port}`
-    const expectedWebURL = authentication?.webEnv.CORAL_WEB_PUBLIC_URL ?? localWeb?.url
-    if (baseURL !== expectedWebURL)
+    const internalWebURL = `http://127.0.0.1:${port}`
+    const expectedInternalWebURL = authentication?.webPort.url ?? localWeb?.url
+    if (internalWebURL !== expectedInternalWebURL)
       throw new Error('Reef did not bind its configured handoff origin')
-    await ready(baseURL)
+    await ready(internalWebURL)
+    let baseURL = internalWebURL
+    if (httpsProxy) {
+      httpsProxy.serve(internalWebURL)
+      baseURL = httpsProxy.origin
+      await readyHttps(baseURL, httpsProxy.caPem)
+    }
+    const spkiPins = [
+      ...(httpsProxy?.spkiPinBase64 ? [httpsProxy.spkiPinBase64] : []),
+      ...(authentication?.saml?.spkiPinBase64 ? [authentication.saml.spkiPinBase64] : []),
+    ]
     const target: Target = {
       name: options.probes
         ? 'harness'
@@ -537,6 +571,7 @@ bind = '127.0.0.1:0'
       ],
       ...(authentication ? { authentication: authentication.authentication } : {}),
       ...(control ? { instances: { controlURL: control.url } } : {}),
+      ...(spkiPins.length ? { spkiPins } : {}),
       coralPids,
     }
     return {

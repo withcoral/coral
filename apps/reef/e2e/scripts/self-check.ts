@@ -25,6 +25,8 @@ const support = spawnSync(
     'e2e/support/data-responses.test.ts',
     'e2e/support/update-bytes.test.ts',
     'e2e/support/round-robin-proxy.test.ts',
+    'e2e/support/push-service.test.ts',
+    'e2e/support/https-proxy.test.ts',
   ],
   {
     cwd: reefRoot,
