@@ -68,18 +68,21 @@ EOF
 # checkout made before the last build of another one is.
 age() { find "$1" -exec touch -t 202001010000 {} +; }
 
-# build DIR: replaces the build folder's files with the checkout's, keeping
-# their times as COPY does, builds it and prints what the app prints.
-build() {
+# copy_in DIR: replaces the build folder's files with the checkout's, keeping
+# their times, as COPY does.
+copy_in() {
   mkdir -p "$work/src"
   find "$work/src" -mindepth 1 -maxdepth 1 ! -name target -exec rm -rf {} +
   cp -Rp "$1/." "$work/src/"
-  (cd "$work/src" && "$script" build --locked --offline --quiet)
-  "$work/src/target/debug/app"
 }
 
+# expect NAME WANT DIR: builds the checkout through the script and checks what
+# the app prints.
 expect() {
-  local name="$1" want="$2" got="$3"
+  local name="$1" want="$2" got
+  copy_in "$3"
+  (cd "$work/src" && "$script" build --locked --offline --quiet)
+  got="$("$work/src/target/debug/app")"
   if [[ "$got" != "$want" ]]; then
     echo "FAIL: $name: printed '$got', want '$want'" >&2
     exit 1
@@ -93,8 +96,8 @@ checkout "$work/older" "older" 1 ""
 age "$work/older"
 checkout "$work/newer" "newer" 2 ""
 rm -rf "$work/src"
-expect "builds the newer checkout" "newer 2" "$(build "$work/newer")"
-expect "builds the older checkout after the newer one" "older 1" "$(build "$work/older")"
+expect "builds the newer checkout" "newer 2" "$work/newer"
+expect "builds the older checkout after the newer one" "older 1" "$work/older"
 
 # A checkout whose files match the last build, but whose `app` asks for other
 # `words` features than it did: the build of those features is older than
@@ -105,6 +108,17 @@ checkout "$work/loud" "second" 1 '"loud"'
 checkout "$work/quiet-second" "second" 1 ""
 age "$work/quiet-second"
 rm -rf "$work/src"
-expect "builds the quiet checkout" "first 1" "$(build "$work/quiet")"
-expect "builds the loud checkout" "SECOND 1" "$(build "$work/loud")"
-expect "builds the quiet features from the last build's files" "second 1" "$(build "$work/quiet-second")"
+expect "builds the quiet checkout" "first 1" "$work/quiet"
+expect "builds the loud checkout" "SECOND 1" "$work/loud"
+expect "builds the quiet features from the last build's files" "second 1" "$work/quiet-second"
+
+# A build that skips the script, as one from a checkout that predates it does,
+# compiles crates that the record does not describe.
+checkout "$work/kept" "kept" 1 ""
+age "$work/kept"
+rm -rf "$work/src"
+expect "builds a checkout" "kept 1" "$work/kept"
+checkout "$work/skipping" "skipping" 1 ""
+copy_in "$work/skipping"
+(cd "$work/src" && cargo build --locked --offline --quiet)
+expect "builds it again after a build that skipped the script" "kept 1" "$work/kept"

@@ -71,7 +71,7 @@ COPY . .
 # values repeat [workspace.metadata.v8-archive] in Cargo.toml. A test keeps
 # them equal: xtask/tests/v8_archive.rs.
 #
-# Every checkout on a computer builds into the one coral-cargo-target cache.
+# Every checkout that a builder builds shares its coral-cargo-target cache.
 # docker/cargo-from-checkout.sh makes Cargo compile this checkout's files, not
 # another checkout's build of them.
 RUN --mount=type=cache,id=coral-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
