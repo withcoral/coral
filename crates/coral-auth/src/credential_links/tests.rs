@@ -1030,7 +1030,7 @@ async fn recover_owner_issues_a_consumable_link_replaces_older_and_refusals_writ
     }
     assert!(matches!(
         super::recover_owner(&db, "dup@example.test", fixture.clock.now()).await,
-        Err(super::OwnerRecoveryError::AmbiguousOwner)
+        Err(super::OwnerRecoveryError::AmbiguousEmail)
     ));
     assert!(matches!(
         super::recover_owner(&db, "owner@example.test", UnixNanos::new(i64::MAX)).await,

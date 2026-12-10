@@ -128,7 +128,7 @@ pub enum RecoverOwnerError {
     NoOwner,
     /// More than one current member holds the given email.
     #[error("More than one current member holds that email.")]
-    AmbiguousOwner,
+    AmbiguousEmail,
     /// The matching Organization Owner is disabled.
     #[error("That Organization Owner is disabled.")]
     OwnerDisabled,
@@ -159,8 +159,9 @@ pub enum RecoverOwnerError {
 ///
 /// Refuses when the configured sign-in mode is not `built-in`, when the
 /// database schema does not match this build's migration plan, when no current
-/// Organization Owner holds `email`, when that Owner is disabled, or when
-/// configuration or database access fails.
+/// Organization Owner holds `email`, when more than one current member holds
+/// `email`, when that Owner is disabled, or when configuration or database
+/// access fails.
 pub async fn recover_owner(
     email: &str,
     recovery: OwnerRecovery,
@@ -216,7 +217,7 @@ fn map_recovery_error(error: OwnerRecoveryError) -> RecoverOwnerError {
             RecoverOwnerError::Database(db_error)
         }
         Err(OwnerRecoveryError::NoOwner) => RecoverOwnerError::NoOwner,
-        Err(OwnerRecoveryError::AmbiguousOwner) => RecoverOwnerError::AmbiguousOwner,
+        Err(OwnerRecoveryError::AmbiguousEmail) => RecoverOwnerError::AmbiguousEmail,
         Err(OwnerRecoveryError::OwnerDisabled) => RecoverOwnerError::OwnerDisabled,
         Err(OwnerRecoveryError::ClockOutOfRange) => RecoverOwnerError::ClockOutOfRange,
         Err(OwnerRecoveryError::Generation) => RecoverOwnerError::Generation,
@@ -263,7 +264,7 @@ mod tests {
     use crate::auth::BuiltInAvailability;
     use crate::auth::test_config::test_modes;
     use crate::bootstrap::{AppError, Extensions};
-    use crate::state::{AppStateLayout, StateLock, initialize_state};
+    use crate::state::{AppStateLayout, initialize_state};
 
     const NOW: UnixNanos = UnixNanos::new(1_800_000_000_000_000_000);
     const AUTH_PUBLIC_URL: &str = "https://auth.example.test";
@@ -408,47 +409,40 @@ mod tests {
         Option<TestDatabase>,
         Box<dyn std::any::Any>,
     ) {
-        match system {
-            DatabaseSystem::Sqlite => {
-                let raw = built_in_config(&format!("{AUTH_PUBLIC_URL}/"), "");
-                coral_test_support::write_server_config(config_dir, &raw);
-                let layout = AppStateLayout::discover(Some(config_dir.to_path_buf())).unwrap();
-                let (initialized, ()) = initialize_state(
-                    layout.clone(),
-                    &raw,
-                    |layout, raw| resolve_database_config_with(layout, raw, &env_reader(None)),
-                    || Ok(((), coral_search::VectorStorage::Off)),
-                    &|_| {},
-                )
-                .await
-                .expect("initialize sqlite state");
-                assert!(matches!(
-                    initialize_state(
-                        layout,
-                        &raw,
-                        |layout, raw| resolve_database_config_with(layout, raw, &env_reader(None)),
-                        || Ok(((), coral_search::VectorStorage::Off)),
-                        &|_| {},
-                    )
-                    .await,
-                    Err(AppError::StateLocked { .. })
-                ));
-                let (db, lock) = initialized.into_parts();
-                (db, None, None, Box::new(lock))
-            }
+        let (pg_fixture, db_section, pg_url) = match system {
+            DatabaseSystem::Sqlite => (None, String::new(), None),
             DatabaseSystem::Postgres => {
                 let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
                 let (db_section, pg_url) = db_section_for(fixture.options());
-                coral_test_support::write_server_config(
-                    config_dir,
-                    &built_in_config(&format!("{AUTH_PUBLIC_URL}/"), &db_section),
-                );
-                let layout = AppStateLayout::discover(Some(config_dir.to_path_buf())).unwrap();
-                let lock = StateLock::acquire(&layout).unwrap();
-                let db = fixture.database();
-                (db, pg_url, Some(fixture), Box::new(lock))
+                (Some(fixture), db_section, pg_url)
             }
-        }
+        };
+        let raw = built_in_config(&format!("{AUTH_PUBLIC_URL}/"), &db_section);
+        coral_test_support::write_server_config(config_dir, &raw);
+        let layout = AppStateLayout::discover(Some(config_dir.to_path_buf())).unwrap();
+        let read_env = env_reader(pg_url.clone());
+        let (initialized, ()) = initialize_state(
+            layout.clone(),
+            &raw,
+            |layout, raw| resolve_database_config_with(layout, raw, &read_env),
+            || Ok(((), coral_search::VectorStorage::Off)),
+            &|_| {},
+        )
+        .await
+        .expect("initialize state");
+        assert!(matches!(
+            initialize_state(
+                layout,
+                &raw,
+                |layout, raw| resolve_database_config_with(layout, raw, &read_env),
+                || Ok(((), coral_search::VectorStorage::Off)),
+                &|_| {},
+            )
+            .await,
+            Err(AppError::StateLocked { .. })
+        ));
+        let (db, lock) = initialized.into_parts();
+        (db, pg_url, pg_fixture, Box::new(lock))
     }
 
     #[tokio::test]
@@ -798,7 +792,7 @@ mod tests {
         .await
         .expect_err("owner + member sharing email");
         assert!(
-            matches!(ambiguous_err, RecoverOwnerError::AmbiguousOwner),
+            matches!(ambiguous_err, RecoverOwnerError::AmbiguousEmail),
             "{ambiguous_err:?}"
         );
         assert_eq!(

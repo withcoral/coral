@@ -150,7 +150,7 @@ pub enum OwnerRecoveryError {
     NoOwner,
     /// More than one current member holds the given email.
     #[error("More than one current member holds that email.")]
-    AmbiguousOwner,
+    AmbiguousEmail,
     /// The matching Organization Owner is disabled.
     #[error("That Organization Owner is disabled.")]
     OwnerDisabled,
@@ -176,7 +176,7 @@ impl OwnerRecoveryError {
             Self::Database(error) => Some(error),
             Self::Organization(error) => error.database_error(),
             Self::NoOwner
-            | Self::AmbiguousOwner
+            | Self::AmbiguousEmail
             | Self::OwnerDisabled
             | Self::ClockOutOfRange
             | Self::Generation => None,
@@ -194,7 +194,7 @@ impl OwnerRecoveryError {
             Self::Database(error) => Ok(error),
             Self::Organization(error) => error.into_database_error().map_err(Self::Organization),
             Self::NoOwner
-            | Self::AmbiguousOwner
+            | Self::AmbiguousEmail
             | Self::OwnerDisabled
             | Self::ClockOutOfRange
             | Self::Generation => Err(self),
@@ -207,7 +207,7 @@ impl OwnerRecoveryError {
         match self {
             Self::Organization(error) => error.refusal(),
             Self::NoOwner
-            | Self::AmbiguousOwner
+            | Self::AmbiguousEmail
             | Self::OwnerDisabled
             | Self::ClockOutOfRange
             | Self::Generation
@@ -392,9 +392,10 @@ pub async fn invite(
 /// # Errors
 ///
 /// Refuses with [`OwnerRecoveryError::NoOwner`] when no current Organization
-/// Owner holds `email`, [`OwnerRecoveryError::AmbiguousOwner`] when more than
-/// one does, [`OwnerRecoveryError::OwnerDisabled`] when that Owner is disabled,
-/// or clock, randomness, organization, or database errors.
+/// Owner holds `email`, [`OwnerRecoveryError::AmbiguousEmail`] when more than
+/// one current member holds `email`, [`OwnerRecoveryError::OwnerDisabled`] when
+/// that Owner is disabled, or clock, randomness, organization, or database
+/// errors.
 pub async fn recover_owner(
     database: &Database,
     email: &str,
@@ -411,7 +412,7 @@ pub async fn recover_owner(
             return Err(OwnerRecoveryError::NoOwner);
         }
         Err(coral_workspace::Error::AmbiguousEmail) => {
-            return Err(OwnerRecoveryError::AmbiguousOwner);
+            return Err(OwnerRecoveryError::AmbiguousEmail);
         }
         Err(error) => return Err(OwnerRecoveryError::Organization(error)),
     };
