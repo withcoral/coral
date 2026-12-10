@@ -150,6 +150,30 @@ pub(super) async fn current_member_holders(
     .await
 }
 
+/// Whether some current Organization Member holds a Sign-in Credential and no
+/// User Identifier (neither in `user_identifiers` nor on `users.subject`).
+pub(super) async fn has_unjoined_current_member(
+    tx: &mut Transaction<'_>,
+) -> Result<bool, coral_db::Error> {
+    use sea_query::IntoColumnRef as _;
+
+    let mut query = Query::select();
+    query
+        .expr(Expr::val(1_i64))
+        .from(SignInCredentials::Table)
+        .limit(1);
+    crate::repository::restrict_without_upstream_identity(
+        &mut query,
+        (SignInCredentials::Table, SignInCredentials::UserId).into_column_ref(),
+    );
+    coral_workspace::organization_member_repository::restrict_current_members(
+        &mut query,
+        ColumnRef::Column(SignInCredentials::UserId.into()),
+    );
+    let row: Option<(i64,)> = tx.fetch_optional(query).await?;
+    Ok(row.is_some())
+}
+
 /// Whether `user` holds a Sign-in Credential.
 pub(super) async fn exists(
     executor: impl QueryExecutor,

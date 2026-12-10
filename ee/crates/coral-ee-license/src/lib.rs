@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-Coral-Enterprise
 
-//! Sets the Edition from a License (ADR 0038).
+//! Sets the Edition and active Enterprise Features from a License (ADR 0038)
+//! or `[cloud]`.
 //!
 //! A License is one line: a PASETO `v4.public` token signed under the
 //! implicit assertion `coral-license`, whose footer names the signing key by
@@ -10,18 +11,28 @@
 //! warning that it expires soon. An Evaluation License also needs the clock
 //! on or before `exp_date`: Coral refuses to start after that, and a running
 //! Coral stops when the periodic recheck finds it passed.
+//!
+//! A managed cloud deployment uses `[cloud]` instead of a License, enabling
+//! strictly the Enterprise Features granted by the control plane. A released
+//! build requires `https` on `api.withcoral.com` or
+//! `api.staging.withcoral.com`.
 
 use std::fmt;
 use std::sync::{PoisonError, RwLock};
 
 use chrono::NaiveDate;
 use coral_credentials::Secret;
-use coral_edition::{Edition, EditionSource, LicenseNotice, LicenseRefusal};
+use coral_edition::{
+    CloudEdition, Edition, EditionReport, EditionSource, EnterpriseFeature, EnterpriseFeatureId,
+    FeatureState, LicenseNotice, LicenseRefusal,
+};
+use coral_outbound::{Configured, EndpointUrl};
 use pasetors::keys::AsymmetricPublicKey;
 use pasetors::paserk::{FormatAsPaserk, Id};
 use pasetors::token::UntrustedToken;
 use pasetors::version4::{PublicToken, V4};
 use serde::Deserialize;
+use url::Url;
 
 /// The implicit assertion every License is signed under, so that no other
 /// token signed with the same signing key passes as one.
@@ -65,15 +76,14 @@ pub fn this_build() -> Build {
     }
 }
 
-/// The Edition a License sets. Startup decides it once, and an Evaluation
-/// License ends it at its expiry.
+/// The Edition and active Enterprise Features set by a License or `[cloud]`.
 pub struct LicensedEdition {
     keys: Keys,
     build: Build,
     grant: RwLock<Grant>,
 }
 
-/// What the applied License grants.
+/// What the applied License or `[cloud]` source grants.
 enum Grant {
     /// No License, or one that does not set Enterprise on this build.
     Community,
@@ -83,6 +93,27 @@ enum Grant {
     /// `expiry`. Until Coral stops, the Edition stays Enterprise, so no
     /// Enterprise Feature breaks while Coral still serves.
     Evaluation { customer: String, expiry: NaiveDate },
+    /// A managed cloud deployment whose Edition and active features come from
+    /// the control plane over `[cloud]`.
+    Cloud(CloudEdition),
+}
+
+impl Grant {
+    const fn edition(&self) -> Edition {
+        match self {
+            Self::Community => Edition::Community,
+            Self::Commercial | Self::Evaluation { .. } => Edition::Enterprise,
+            Self::Cloud(state) => state.edition(),
+        }
+    }
+
+    fn feature_state(&self, feature: EnterpriseFeatureId) -> FeatureState {
+        match self {
+            Self::Community => FeatureState::NeedsEnterprise,
+            Self::Commercial | Self::Evaluation { .. } => FeatureState::Enabled,
+            Self::Cloud(state) => state.feature_state(feature),
+        }
+    }
 }
 
 impl LicensedEdition {
@@ -208,13 +239,38 @@ impl LicensedEdition {
                     expiry: *expiry,
                 })
             }
-            Grant::Community | Grant::Commercial | Grant::Evaluation { .. } => Ok(()),
+            Grant::Community | Grant::Commercial | Grant::Evaluation { .. } | Grant::Cloud(_) => {
+                Ok(())
+            }
         }
+    }
+
+    /// Validates `url` for `[cloud]` against `self.build` and installs `initial`
+    /// (or empty [`Edition::Community`] state when `None`).
+    fn cloud(&self, url: &Url, initial: Option<CloudEdition>) -> Result<(), Refusal> {
+        EndpointUrl::<Configured>::from_parsed(url.clone())
+            .map_err(|error| Refusal::InvalidCloudEndpoint(error.to_string()))?;
+        if matches!(self.build, Build::Released(_)) && !is_released_cloud_origin(url) {
+            return Err(Refusal::UntrustedCloudOrigin);
+        }
+        *self.grant.write().unwrap_or_else(PoisonError::into_inner) =
+            Grant::Cloud(initial.unwrap_or_default());
+        Ok(())
     }
 }
 
-/// Why Coral does not start, or stops, with the configured License. Its
-/// text says what is wrong and what the operator can do about it.
+/// Whether `url` uses HTTPS on an official Coral cloud control-plane origin.
+fn is_released_cloud_origin(url: &Url) -> bool {
+    url.scheme() == "https"
+        && url.port().is_none()
+        && matches!(
+            url.host_str(),
+            Some("api.withcoral.com" | "api.staging.withcoral.com")
+        )
+}
+
+/// Why Coral does not start, or stops, with the configured License or `[cloud]`
+/// source. Its text says what is wrong and what the operator can do about it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Refusal {
     /// The text is not a Coral License.
@@ -246,6 +302,10 @@ enum Refusal {
     },
     /// An Evaluation License that ended while Coral ran.
     EvaluationStopped { customer: String, expiry: NaiveDate },
+    /// The `[cloud]` endpoint URL is not a valid configured endpoint.
+    InvalidCloudEndpoint(String),
+    /// A released build was pointed at a `[cloud]` origin outside Coral Cloud.
+    UntrustedCloudOrigin,
 }
 
 /// What makes a text not a Coral License.
@@ -331,6 +391,13 @@ impl fmt::Display for Refusal {
                 "The Evaluation License for {customer} ended on {expiry}, so Coral stops. Add a \
                  Commercial License to config.toml. {remove}"
             ),
+            Self::InvalidCloudEndpoint(problem) => {
+                write!(f, "The configured [cloud] url is invalid: {problem}.")
+            }
+            Self::UntrustedCloudOrigin => f.write_str(
+                "The configured [cloud] url must use https on api.withcoral.com or \
+                 api.staging.withcoral.com in a released build.",
+            ),
         }
     }
 }
@@ -343,10 +410,22 @@ impl From<Refusal> for LicenseRefusal {
 
 impl EditionSource for LicensedEdition {
     fn edition(&self) -> Edition {
-        match &*self.grant.read().unwrap_or_else(PoisonError::into_inner) {
-            Grant::Community => Edition::Community,
-            Grant::Commercial | Grant::Evaluation { .. } => Edition::Enterprise,
-        }
+        self.grant
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .edition()
+    }
+
+    fn feature_state(&self, feature: EnterpriseFeatureId) -> FeatureState {
+        self.grant
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .feature_state(feature)
+    }
+
+    fn report(&self, features: &[EnterpriseFeature]) -> EditionReport {
+        let grant = self.grant.read().unwrap_or_else(PoisonError::into_inner);
+        EditionReport::from_features(grant.edition(), features, |id| grant.feature_state(id))
     }
 
     fn apply_license(
@@ -359,6 +438,22 @@ impl EditionSource for LicensedEdition {
 
     fn recheck_license(&self, today: NaiveDate) -> Result<(), LicenseRefusal> {
         Ok(self.recheck(today)?)
+    }
+
+    fn configure_cloud(
+        &self,
+        url: &Url,
+        initial: Option<CloudEdition>,
+    ) -> Result<(), LicenseRefusal> {
+        Ok(self.cloud(url, initial)?)
+    }
+
+    fn set_cloud_edition(&self, state: CloudEdition) {
+        if let Grant::Cloud(current) =
+            &mut *self.grant.write().unwrap_or_else(PoisonError::into_inner)
+        {
+            *current = state;
+        }
     }
 }
 

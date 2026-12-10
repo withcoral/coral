@@ -11,7 +11,7 @@ use coral_db::{QueryExecutor, RowLock, Transaction};
 use sea_query::{ColumnRef, Expr, ExprTrait as _, Iden, Query, UnionType};
 
 use crate::user_identifiers::repository::UserIdentifiers;
-use crate::{Error, UserId, VerifiedLogin};
+use crate::{Error, UpstreamLogin, UserId};
 
 #[derive(sqlx::FromRow)]
 struct UserIdRow {
@@ -72,19 +72,7 @@ pub(super) async fn find_unlinked_subject(
                 .column(Users::UserId)
                 .from(Users::Table)
                 .and_where(Expr::col(Users::Subject).eq(subject))
-                .and_where(
-                    Expr::exists(
-                        Query::select()
-                            .expr(Expr::val(1))
-                            .from(UserIdentifiers::Table)
-                            .and_where(
-                                Expr::col((UserIdentifiers::Table, UserIdentifiers::UserId))
-                                    .equals((Users::Table, Users::UserId)),
-                            )
-                            .to_owned(),
-                    )
-                    .not(),
-                )
+                .and_where(no_stored_identifier((Users::Table, Users::UserId)))
                 .to_owned(),
         )
         .await?;
@@ -103,7 +91,8 @@ pub(super) async fn find_unlinked_subject(
 pub(super) async fn insert_user(
     transaction: &mut Transaction<'_>,
     user_id: &UserId,
-    login: &VerifiedLogin<'_>,
+    login: &UpstreamLogin<'_>,
+    occurred_at: coral_db::UnixNanos,
 ) -> Result<(), Error> {
     let (issuer, subject) = login.kept_columns().unzip();
     insert_user_columns(
@@ -112,7 +101,7 @@ pub(super) async fn insert_user(
         issuer,
         subject,
         login.display_name,
-        login.occurred_at,
+        occurred_at,
     )
     .await?;
     Ok(())
@@ -203,6 +192,38 @@ pub(crate) async fn fetch_user_id_set(
         .collect()
 }
 
+fn no_stored_identifier(user: impl sea_query::IntoColumnRef) -> Expr {
+    Expr::exists(
+        Query::select()
+            .expr(Expr::val(1_i64))
+            .from(UserIdentifiers::Table)
+            .and_where(Expr::col((UserIdentifiers::Table, UserIdentifiers::UserId)).equals(user))
+            .to_owned(),
+    )
+    .not()
+}
+
+/// Restricts `query` to rows whose `user` holds neither a User Identifier in
+/// `user_identifiers` nor a legacy Subject on `users.subject`.
+pub(crate) fn restrict_without_upstream_identity(
+    query: &mut sea_query::SelectStatement,
+    user: ColumnRef,
+) {
+    query
+        .and_where(no_stored_identifier(user.clone()))
+        .and_where(
+            Expr::exists(
+                Query::select()
+                    .expr(Expr::val(1_i64))
+                    .from(Users::Table)
+                    .and_where(Expr::col((Users::Table, Users::UserId)).equals(user))
+                    .and_where(Expr::col((Users::Table, Users::Subject)).is_not_null())
+                    .to_owned(),
+            )
+            .not(),
+        );
+}
+
 /// Every current Organization Member holding a User Identifier in the store or
 /// a Subject from before the store on `users.subject`, read in one statement.
 pub(super) async fn current_member_identifier_holders(
@@ -251,6 +272,27 @@ pub(super) async fn has_subject(
         )
         .await?;
     Ok(row.is_some_and(|(subject,)| subject.is_some()))
+}
+
+/// Whether any row in `users` holds an upstream `subject` or `issuer`.
+pub(super) async fn any_subject_exists(
+    executor: impl QueryExecutor,
+) -> Result<bool, coral_db::Error> {
+    let row: Option<(i64,)> = executor
+        .fetch_optional(
+            Query::select()
+                .expr(Expr::val(1_i64))
+                .from(Users::Table)
+                .and_where(
+                    Expr::col(Users::Subject)
+                        .is_not_null()
+                        .or(Expr::col(Users::Issuer).is_not_null()),
+                )
+                .limit(1)
+                .to_owned(),
+        )
+        .await?;
+    Ok(row.is_some())
 }
 
 /// The issuer that the User's row keeps, or `None` when it keeps none. The row
@@ -320,7 +362,8 @@ pub(crate) async fn upstream_subject(
 pub(super) async fn record_login(
     transaction: &mut Transaction<'_>,
     user_id: &UserId,
-    login: &VerifiedLogin<'_>,
+    login: &UpstreamLogin<'_>,
+    occurred_at: coral_db::UnixNanos,
 ) -> Result<(), Error> {
     transaction
         .execute(
@@ -331,10 +374,46 @@ pub(super) async fn record_login(
                         Users::DisplayName,
                         Expr::val(login.display_name.map(ToString::to_string)),
                     ),
-                    (Users::LastLoginAtUnixNanos, Expr::val(login.occurred_at)),
+                    (Users::LastLoginAtUnixNanos, Expr::val(occurred_at)),
                 ])
                 .and_where(Expr::col(Users::UserId).eq(user_id.as_str()))
-                .and_where(Expr::col(Users::LastLoginAtUnixNanos).lt(login.occurred_at))
+                .and_where(Expr::col(Users::LastLoginAtUnixNanos).lt(occurred_at))
+                .to_owned(),
+        )
+        .await?;
+    Ok(())
+}
+
+/// Holds `user_id`'s row in `users` exclusively and records a sign-in at
+/// `occurred_at` without changing `display_name`, `issuer`, or `subject`.
+pub(super) async fn record_existing_user_login(
+    transaction: &mut Transaction<'_>,
+    user_id: &UserId,
+    occurred_at: coral_db::UnixNanos,
+) -> Result<(), Error> {
+    let row: Option<UserIdRow> = transaction
+        .fetch_optional_locked(
+            Query::select()
+                .column(Users::UserId)
+                .from(Users::Table)
+                .and_where(Expr::col(Users::UserId).eq(user_id.as_str()))
+                .to_owned(),
+            RowLock::Exclusive,
+        )
+        .await?;
+    if row.is_none() {
+        return Err(Error::CorruptData(
+            "an Organization Membership names a User that the authentication directory lacks"
+                .to_string(),
+        ));
+    }
+    transaction
+        .execute(
+            Query::update()
+                .table(Users::Table)
+                .value(Users::LastLoginAtUnixNanos, Expr::val(occurred_at))
+                .and_where(Expr::col(Users::UserId).eq(user_id.as_str()))
+                .and_where(Expr::col(Users::LastLoginAtUnixNanos).lt(occurred_at))
                 .to_owned(),
         )
         .await?;

@@ -84,6 +84,136 @@ tests:
           path: metadata.name
           value: prod-mcp
 
+  - it: splits MCP and web by path when hosts.mcp equals host
+    set:
+      httpRoute.enabled: true
+      host: acme.coral.example.com
+      hosts.mcp: acme.coral.example.com
+      hosts.auth: auth--acme.coral.example.com
+    asserts:
+      - hasDocuments:
+          count: 3
+      - equal:
+          path: spec.hostnames
+          value:
+            - acme.coral.example.com
+        documentSelector:
+          path: metadata.name
+          value: prod-mcp
+      - equal:
+          path: spec.rules
+          value:
+            - matches:
+                - path:
+                    type: PathPrefix
+                    value: /mcp
+                - path:
+                    type: PathPrefix
+                    value: /.well-known/oauth-protected-resource
+                - path:
+                    type: RegularExpression
+                    value: ^/workspaces/[^/]+/mcp(/.*)?$
+              backendRefs:
+                - name: prod-mcp
+                  port: 14556
+        documentSelector:
+          path: metadata.name
+          value: prod-mcp
+      - equal:
+          path: spec.hostnames
+          value:
+            - acme.coral.example.com
+        documentSelector:
+          path: metadata.name
+          value: prod-web
+      - equal:
+          path: spec.rules
+          value:
+            - matches:
+                - path:
+                    type: PathPrefix
+                    value: /
+              backendRefs:
+                - name: prod-web
+                  port: 3000
+        documentSelector:
+          path: metadata.name
+          value: prod-web
+      - equal:
+          path: spec.hostnames
+          value:
+            - auth--acme.coral.example.com
+        documentSelector:
+          path: metadata.name
+          value: prod-auth
+      - equal:
+          path: spec.rules
+          value:
+            - backendRefs:
+                - name: prod-auth
+                  port: 8779
+        documentSelector:
+          path: metadata.name
+          value: prod-auth
+
+  - it: strips a shared port from hostnames when hosts.mcp equals host
+    set:
+      httpRoute.enabled: true
+      host: acme.coral.example.com:8443
+      hosts.mcp: acme.coral.example.com:8443
+      hosts.auth: auth--acme.coral.example.com:8443
+    asserts:
+      - equal:
+          path: spec.hostnames
+          value:
+            - acme.coral.example.com
+        documentSelector:
+          path: metadata.name
+          value: prod-mcp
+      - equal:
+          path: spec.hostnames
+          value:
+            - acme.coral.example.com
+        documentSelector:
+          path: metadata.name
+          value: prod-web
+      - equal:
+          path: spec.hostnames
+          value:
+            - auth--acme.coral.example.com
+        documentSelector:
+          path: metadata.name
+          value: prod-auth
+
+  - it: fails when hosts.auth matches the shared host
+    set:
+      httpRoute.enabled: true
+      host: acme.coral.example.com
+      hosts.mcp: acme.coral.example.com
+      hosts.auth: acme.coral.example.com
+    asserts:
+      - failedTemplate:
+          errorPattern: "hosts.auth must differ from host: acme.coral.example.com is used twice"
+
+  - it: fails when hosts.auth differs from the shared host only by port
+    set:
+      httpRoute.enabled: true
+      host: acme.coral.example.com:8443
+      hosts.mcp: acme.coral.example.com:8443
+      hosts.auth: acme.coral.example.com:9443
+    asserts:
+      - failedTemplate:
+          errorPattern: "hosts.auth must differ from host: acme.coral.example.com is used twice"
+
+  - it: fails when host and hosts.mcp differ only by port
+    set:
+      httpRoute.enabled: true
+      host: acme.coral.example.com
+      hosts.mcp: acme.coral.example.com:8443
+    asserts:
+      - failedTemplate:
+          errorPattern: "host, hosts.auth and hosts.mcp must differ: acme.coral.example.com is used twice"
+
   - it: names each route after the release and its host
     set:
       httpRoute.enabled: true

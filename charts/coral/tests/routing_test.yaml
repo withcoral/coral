@@ -12,33 +12,51 @@ templates:
   - templates/ingress.yaml
   - templates/httproute.yaml
 tests:
-  # coral's own Service serves gRPC and the Run Executor link, on ports
-  # 14555 and 14557.
-  - it: never routes an Ingress to coral's gRPC
+  # coral's own Services serve gRPC, the Run Executor link and optional
+  # lifecycle sync on ports 14555, 14557 and 9082.
+  - it: never routes an Ingress to coral's internal Services
     template: templates/ingress.yaml
+    set:
+      config.listeners.lifecycle.bind: 0.0.0.0:9082
+      config.listeners.lifecycle.token_env: CORAL_LIFECYCLE_TOKEN
     asserts:
       - notEqual:
           path: spec.rules[*].http.paths[*].backend.service.name
           value: prod
       - notEqual:
+          path: spec.rules[*].http.paths[*].backend.service.name
+          value: prod-lifecycle
+      - notEqual:
           path: spec.rules[*].http.paths[*].backend.service.port.number
           value: 14555
       - notEqual:
           path: spec.rules[*].http.paths[*].backend.service.port.number
           value: 14557
+      - notEqual:
+          path: spec.rules[*].http.paths[*].backend.service.port.number
+          value: 9082
 
-  - it: never routes an HTTPRoute to coral's gRPC
+  - it: never routes an HTTPRoute to coral's internal Services
     template: templates/httproute.yaml
+    set:
+      config.listeners.lifecycle.bind: 0.0.0.0:9082
+      config.listeners.lifecycle.token_env: CORAL_LIFECYCLE_TOKEN
     asserts:
       - notEqual:
           path: spec.rules[*].backendRefs[*].name
           value: prod
       - notEqual:
+          path: spec.rules[*].backendRefs[*].name
+          value: prod-lifecycle
+      - notEqual:
           path: spec.rules[*].backendRefs[*].port
           value: 14555
       - notEqual:
           path: spec.rules[*].backendRefs[*].port
           value: 14557
+      - notEqual:
+          path: spec.rules[*].backendRefs[*].port
+          value: 9082
 
   # Two routes for / on one host would hide one of the three Services.
   - it: fails when two hosts are the same
@@ -55,6 +73,16 @@ tests:
     template: templates/ingress.yaml
     set:
       hosts.mcp: coral.example.com:8443
+    asserts:
+      - failedTemplate:
+          errorPattern: "host, hosts.auth and hosts.mcp must differ: coral.example.com is used twice"
+
+  # Ingress has no portable regex path match for /workspaces/<id>/mcp, so
+  # single-host MCP/web routing requires Gateway API HTTPRoutes.
+  - it: fails on an Ingress when hosts.mcp equals host
+    template: templates/ingress.yaml
+    set:
+      hosts.mcp: coral.example.com
     asserts:
       - failedTemplate:
           errorPattern: "host, hosts.auth and hosts.mcp must differ: coral.example.com is used twice"

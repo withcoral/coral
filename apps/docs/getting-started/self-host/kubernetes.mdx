@@ -1,7 +1,7 @@
 ---
 title: "Deploying Coral with Kubernetes"
 sidebarTitle: "Kubernetes"
-description: "Deploy Coral in your Kubernetes cluster, with SQLite or Postgres as its database, behind an ingress controller and cert-manager."
+description: "Deploy Coral in your Kubernetes cluster, with Postgres as its database, behind an ingress controller and cert-manager."
 ---
 
 Install Coral in your Kubernetes cluster with Coral's Helm chart. The chart runs three components:
@@ -182,7 +182,7 @@ Without these settings, users see responses arrive late or stop part of the way 
 The chart can render one of two kinds of routing. Both are off by default.
 
 - **An Ingress**, with `ingress.enabled: true`. It works with any ingress controller.
-- **Gateway API HTTPRoutes**, with `httpRoute.enabled: true`. The chart renders one HTTPRoute for each host and attaches each one to the Gateways that you name in `httpRoute.parentRefs`.
+- **Gateway API HTTPRoutes**, with `httpRoute.enabled: true`. The chart renders one HTTPRoute for each Service (`coral-web`, `coral-auth` and `coral-mcp`) and attaches each one to the Gateways that you name in `httpRoute.parentRefs`.
 
 The chart adds no settings for a specific controller. Put your controller's settings in `ingress.annotations` or `httpRoute.annotations`, and set your IngressClass in `ingress.className`.
 
@@ -270,7 +270,7 @@ httpRoute:
       namespace: envoy-gateway-system
 ```
 
-The Gateway needs an HTTPS listener for the three hosts, and must allow routes from Coral's namespace. Envoy does not buffer responses. To let each request run, and each stream stay quiet, for up to one hour, apply a `BackendTrafficPolicy` to the routes:
+The Gateway needs an HTTPS listener for your hosts, and must allow routes from Coral's namespace. On Envoy Gateway, you can set `hosts.mcp` equal to `host` to serve the UI and MCP on one host name by path while keeping `hosts.auth` separate. Envoy does not buffer responses. To let each request run, and each stream stay quiet, for up to one hour, apply a `BackendTrafficPolicy` to the routes:
 
 ```yaml
 apiVersion: gateway.envoyproxy.io/v1alpha1
@@ -561,7 +561,7 @@ V8 adds 64 MiB to each heap when Coral stops it. The last 512 MiB is for the pro
 
 - A PodDisruptionBudget lets a node drain take one pod at a time from each component with 2 or more replicas. To turn them off, set `podDisruptionBudget.enabled: false`.
 - Each component spreads its pods across nodes and zones when it can. To change the spread, replace `topologySpreadConstraints` for the component. To turn it off, set it to `[]`.
-- To choose the nodes a component runs on, set its `nodeSelector`, `tolerations`, `affinity` or `priorityClassName`.
+- To choose the nodes or RuntimeClass a component runs on, set its `nodeSelector`, `tolerations`, `affinity`, `priorityClassName` or `runtimeClassName`.
 
 ## The Envoy sidecar
 

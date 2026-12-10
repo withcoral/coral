@@ -63,6 +63,7 @@ impl LoginWorkflow {
             TransactionLogin::Provisioned {
                 actor,
                 bootstrap_owner: true,
+                ..
             } if actor.organization_role() == Some(OrganizationRole::Owner) => {
                 let display_name = WorkspaceDisplayName::parse(INITIAL_WORKSPACE_NAME)?;
                 let context = ChangeContext::new(actor.clone(), occurred_at, trace_id);

@@ -365,12 +365,18 @@ hd = "example.com"
 ID token. The older `display_name_claim` remains private authentication metadata
 and is not assumed to be a person's name. Profile refresh preserves the stable
 Coral User, roles, and disabled state; out-of-order logins cannot restore an older
-profile. Names and emails are mutable and non-unique, never identity or linking keys.
+profile. Names and emails are mutable and non-unique under OIDC, never merging two
+Users who already hold User Identifiers. An unjoined current Member holding neither
+a User Identifier nor a Sign-in Credential joins on first OIDC sign-in when the
+login email uniquely matches their stored email and is verified, or when
+`email_verified` is omitted and `auth.provider.trust_emails = true` (off by
+default; an explicit `false` never counts).
 
 Coral adds no email-verification ceremony. Google Workspace admission uses the
-signed `hd` claim above, and email lookup uses the signed `email_verified` evidence.
-Other providers' missing/false verification evidence prevents lookup, not otherwise
-eligible login or existing access. Explicit operator-required admission claims
+signed `hd` claim above, and Workspace email grants use the signed `email_verified`
+evidence (or an Owner-written email before first sign-in). Other providers'
+missing/false verification evidence prevents Workspace email lookup, not otherwise
+eligible open login or existing access. Explicit operator-required admission claims
 remain independent of this lookup policy.
 
 Workspace Owners can see names and emails in People and retained Agent

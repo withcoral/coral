@@ -86,8 +86,8 @@ nothing the licence does not already govern.
   with the source can change the check. The License terms and the contract cover that.
 - Setting the server's clock back extends an Evaluation License. We accept that: a trial is short and unpaid, and its
   terms cover the misuse. An Evaluation License still covers no build released after its expiry.
-- The Edition does not change while Coral runs. An Evaluation License that expires stops Coral, within a minute of
-  midnight UTC at the end of its expiry date, in every Coral Instance at once. An orchestrator that restarts it then
+- A License never changes the Edition while Coral runs. An Evaluation License that expires stops Coral, within a minute
+  of midnight UTC at the end of its expiry date, in every Coral Instance at once. An orchestrator that restarts it then
   sees it refuse to start.
 - The EULA must grant continued use of Enterprise Features on covered builds after the term ends, and state that
   backported fixes keep their release line's Release Date.

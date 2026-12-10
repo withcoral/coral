@@ -90,6 +90,20 @@ pub(super) async fn find(
     .transpose()
 }
 
+/// Whether any User holds a User Identifier in the store.
+pub(super) async fn any_exists(executor: impl QueryExecutor) -> Result<bool, coral_db::Error> {
+    let row: Option<(i64,)> = executor
+        .fetch_optional(
+            Query::select()
+                .expr(Expr::val(1_i64))
+                .from(UserIdentifiers::Table)
+                .limit(1)
+                .to_owned(),
+        )
+        .await?;
+    Ok(row.is_some())
+}
+
 /// Whether `user_id` holds any identifier in the store.
 pub(super) async fn has_any(executor: impl QueryExecutor, user_id: &UserId) -> Result<bool, Error> {
     let row: Option<(i64,)> = executor

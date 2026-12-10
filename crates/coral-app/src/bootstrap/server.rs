@@ -267,6 +267,15 @@ impl ServerBuilder {
         self
     }
 
+    /// Enables `mode = "built-in"` in test launches before #3608 opens it in
+    /// every build.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn with_built_in_sign_in(mut self) -> Self {
+        self.launcher.built_in_sign_in = crate::auth::BuiltInAvailability::Enabled;
+        self
+    }
+
     /// Passes the complete persistent state through its one initialization
     /// Module before any caller can read companion configuration or start a
     /// listener.
@@ -294,6 +303,16 @@ impl ServerBuilder {
             report_migration.as_deref().unwrap_or(&|_| {}),
         )
         .await?;
+        if deployment_config.is_built_in_sign_in()
+            && coral_auth::UserDirectory::has_any_upstream_identity(state.database()).await?
+        {
+            return Err(AppError::config(
+                "auth.provider.mode",
+                "auth.provider.mode cannot be set to `built-in`: this deployment already has a \
+                 User with an identifier from an Identity Provider and cannot go back to Built-in \
+                 Sign-in; set `mode` in `[auth.provider]` to your Identity Provider's mode again",
+            ));
+        }
         Ok(PreparedServerBuilder {
             builder: self,
             state,
@@ -393,7 +412,7 @@ impl PreparedServerBuilder {
         } = self;
         let launcher = builder.launcher;
         let clock = launcher.clock();
-        let license_notices = apply_license(&deployment_config, &launcher, clock.as_ref())?;
+        let license_notices = configure_edition(&deployment_config, &launcher, clock.as_ref())?;
         let policy = deployment_config.outbound_policy(builder.outbound_defaults);
         let vault = open_credential_vault(
             deployment_config.credential_key_env(),
@@ -706,17 +725,25 @@ fn build_authorization_server(
     ))
 }
 
-/// Hands the configured License to the launching binary's Edition source,
-/// once, and returns what to log about it once telemetry starts. A License
-/// Coral must not start with refuses the start.
+/// Configures the launching binary's Edition source from `[cloud]` or
+/// `[license]`, once, and returns what to log about a License once telemetry
+/// starts. A source Coral must not start with refuses the start.
 ///
 /// The clock is read once. Only an Evaluation License is decided with it
 /// (ADR 0038).
-fn apply_license(
+fn configure_edition(
     deployment_config: &DeploymentConfig,
     launcher: &Launcher,
     clock: &dyn coral_db::Clock,
 ) -> Result<Vec<coral_edition::LicenseNotice>, AppError> {
+    if let Some(url) = deployment_config.cloud_url() {
+        launcher
+            .extensions
+            .edition
+            .configure_cloud(url.as_url(), None)
+            .map_err(|refusal| AppError::config("cloud.url", refusal.to_string()))?;
+        return Ok(Vec::new());
+    }
     let license = deployment_config.license(&AppEnvironment::required_env_var)?;
     launcher
         .extensions

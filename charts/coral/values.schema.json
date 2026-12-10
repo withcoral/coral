@@ -302,6 +302,42 @@
               }
             }
           }
+        },
+        "listeners": {
+          "type": "object",
+          "properties": {
+            "lifecycle": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "bind",
+                "token_env"
+              ],
+              "properties": {
+                "bind": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "token_env": {
+                  "oneOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    {
+                      "type": "array",
+                      "minItems": 1,
+                      "maxItems": 2,
+                      "items": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
         }
       }
     },
@@ -337,6 +373,7 @@
         "tolerations",
         "affinity",
         "priorityClassName",
+        "runtimeClassName",
         "topologySpreadConstraints"
       ],
       "properties": {
@@ -429,6 +466,9 @@
         "priorityClassName": {
           "type": "string"
         },
+        "runtimeClassName": {
+          "$ref": "#/definitions/runtimeClassName"
+        },
         "topologySpreadConstraints": {
           "$ref": "#/definitions/topologySpreadConstraints"
         }
@@ -454,6 +494,7 @@
         "tolerations",
         "affinity",
         "priorityClassName",
+        "runtimeClassName",
         "topologySpreadConstraints",
         "envoy"
       ],
@@ -576,6 +617,9 @@
         "priorityClassName": {
           "type": "string"
         },
+        "runtimeClassName": {
+          "$ref": "#/definitions/runtimeClassName"
+        },
         "topologySpreadConstraints": {
           "$ref": "#/definitions/topologySpreadConstraints"
         }
@@ -599,6 +643,7 @@
         "tolerations",
         "affinity",
         "priorityClassName",
+        "runtimeClassName",
         "topologySpreadConstraints"
       ],
       "properties": {
@@ -739,6 +784,9 @@
         },
         "priorityClassName": {
           "type": "string"
+        },
+        "runtimeClassName": {
+          "$ref": "#/definitions/runtimeClassName"
         },
         "topologySpreadConstraints": {
           "$ref": "#/definitions/topologySpreadConstraints"
@@ -958,6 +1006,11 @@
     },
     "affinity": {
       "type": "object"
+    },
+    "runtimeClassName": {
+      "type": "string",
+      "maxLength": 253,
+      "pattern": "^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$"
     },
     "topologySpreadConstraints": {
       "type": "array",

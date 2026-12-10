@@ -30,6 +30,8 @@ struct Runtime {
         expect(dead_code, reason = "only the unix dialed tests read it")
     )]
     run_executor_address: String,
+    /// Operator lines printed to stdout up to the MCP listener line.
+    startup_lines: Vec<String>,
 }
 
 impl Runtime {
@@ -71,6 +73,7 @@ impl Runtime {
             grpc_endpoint: String::new(),
             mcp_origin: String::new(),
             run_executor_address: String::new(),
+            startup_lines: Vec::new(),
         };
         let deadline = Instant::now() + STARTUP_TIMEOUT;
         runtime.mcp_origin = loop {
@@ -78,6 +81,7 @@ impl Runtime {
             let line = lines_rx
                 .recv_timeout(remaining)
                 .expect("runtime reports its MCP listener");
+            runtime.startup_lines.push(line.clone());
             if let Some(endpoint) = line.strip_prefix("Coral gRPC server listening on ") {
                 endpoint.clone_into(&mut runtime.grpc_endpoint);
             }
@@ -183,6 +187,85 @@ fn process_reports_its_version_without_starting_the_runtime() {
             env!("CARGO_PKG_VERSION"),
             env!("CORAL_GIT_SHA")
         ));
+}
+
+#[test]
+fn runtime_prints_one_stdout_line_naming_the_sign_in_mode_at_start() {
+    for (case, provider_toml, expected_line) in [
+        ("local mode without [auth]", None, None),
+        (
+            "OIDC with omitted mode",
+            Some(
+                "issuer = 'https://accounts.example.test'\n\
+                 client_id = 'upstream-client'\nclient_secret = 'test-secret'\n",
+            ),
+            Some("Coral sign-in mode: oidc"),
+        ),
+        (
+            "OIDC with explicit mode",
+            Some(
+                "mode = 'oidc'\nissuer = 'https://accounts.example.test'\n\
+                 client_id = 'upstream-client'\nclient_secret = 'test-secret'\n",
+            ),
+            Some("Coral sign-in mode: oidc"),
+        ),
+    ] {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let (state_root, is_authenticated) = match provider_toml {
+            Some(provider) => {
+                let state_root = temp.path().join("coral-state");
+                std::fs::create_dir(&state_root).expect("create state root");
+                std::fs::write(
+                    state_root.join("session.key"),
+                    coral_test_support::p256_pkcs8(),
+                )
+                .expect("write session key");
+                coral_test_support::write_server_config(
+                    &state_root,
+                    &format!(
+                        "[listeners.grpc]\nbind = '127.0.0.1:0'\n\
+                         [listeners.mcp]\nbind = '127.0.0.1:0'\n\
+                         public_url = 'https://mcp.example.test'\n\
+                         [listeners.auth]\nbind = '127.0.0.1:0'\n\
+                         public_url = 'https://auth.example.test'\n\
+                         [listeners.web]\npublic_url = 'https://reef.example.test'\n\
+                         [auth]\n[auth.session]\nsigning_key_file = 'session.key'\n\
+                         [auth.provider]\n{provider}"
+                    ),
+                );
+                (state_root, true)
+            }
+            None => (local_state_root(&temp), false),
+        };
+        let mut runtime = Runtime::start_with(&state_root, true, |command| {
+            if is_authenticated {
+                command.env_remove("CORAL_LOCAL_WEB_URL");
+            }
+        });
+        let mode_lines: Vec<&str> = runtime
+            .startup_lines
+            .iter()
+            .map(String::as_str)
+            .filter(|line| line.starts_with("Coral sign-in mode:"))
+            .collect();
+        match expected_line {
+            Some(expected) => assert_eq!(
+                mode_lines,
+                [expected],
+                "{case}: startup stdout: {:?}",
+                runtime.startup_lines
+            ),
+            None => assert!(
+                mode_lines.is_empty(),
+                "{case}: unexpected sign-in mode line: {mode_lines:?}"
+            ),
+        }
+        runtime.close_stdin();
+        let status = runtime
+            .exit_within(EXIT_TIMEOUT)
+            .expect("runtime stops after stdin closes");
+        assert_eq!(status.code(), Some(0), "{case}: {status}");
+    }
 }
 
 #[test]
@@ -928,4 +1011,47 @@ fn the_listeners_protocol_level_refusal_reaches_the_collector() {
             .filter_map(|record| record.body.as_ref()?.value.as_ref())
             .any(|body| matches!(body, Value::StringValue(body) if body.contains("protocol level")))
     });
+}
+
+/// ADR 0033 & #3814: the Apache-2.0 `coral` binary stays `Edition::Community`
+/// with zero Enterprise Features even when `[cloud]` is configured.
+#[test]
+fn apache_coral_binary_stays_community_with_no_features_when_cloud_is_configured() {
+    use coral_grpc::coral::management::v1::edition_service_client::EditionServiceClient;
+    use coral_grpc::coral::management::v1::{Edition, GetEditionRequest, GetEditionResponse};
+
+    let temp = tempfile::tempdir().expect("temp dir");
+    let state_root = local_state_root_with(
+        &temp,
+        "[cloud]\nurl = 'https://api.withcoral.com/internal/v1/cell'\n",
+    );
+    let mut runtime = Runtime::start(&state_root, true);
+
+    let response = block_on(async {
+        let mut client = EditionServiceClient::connect(runtime.grpc_endpoint.clone())
+            .await
+            .expect("connect gRPC");
+        let mut request = tonic::Request::new(GetEditionRequest {});
+        request
+            .metadata_mut()
+            .insert("coral-audience", "reef".parse().expect("metadata"));
+        client
+            .get_edition(request)
+            .await
+            .expect("get edition")
+            .into_inner()
+    });
+    assert_eq!(
+        response,
+        GetEditionResponse {
+            edition: Edition::Community.into(),
+            features: vec![],
+        }
+    );
+
+    runtime.close_stdin();
+    let status = runtime
+        .exit_within(EXIT_TIMEOUT)
+        .expect("runtime stops after stdin closes");
+    assert_eq!(status.code(), Some(0), "{status}");
 }

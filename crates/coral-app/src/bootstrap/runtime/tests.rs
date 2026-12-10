@@ -34,6 +34,16 @@ fn auth_bind_refused(error: &RuntimeError, address: std::net::SocketAddr) -> boo
 
 /// Writes an `[auth]` deployment, with its session signing key, into `dir`.
 fn write_authenticated_config(dir: &std::path::Path) {
+    write_auth_config_with_provider(
+        dir,
+        "issuer = 'https://accounts.example.test'\n\
+         client_id = 'upstream-client'\nclient_secret = 'test-secret'\n",
+    );
+}
+
+/// Writes an `[auth]` deployment using `provider_toml` under `[auth.provider]`
+/// and its session signing key into `dir`.
+fn write_auth_config_with_provider(dir: &std::path::Path, provider_toml: &str) {
     std::fs::write(dir.join("session.key"), coral_test_support::p256_pkcs8()).unwrap();
     coral_test_support::write_server_config(
         dir,
@@ -41,8 +51,7 @@ fn write_authenticated_config(dir: &std::path::Path) {
             "[listeners.mcp]\npublic_url = 'https://mcp.example.test'\n{WEB}\
              [auth]\n[listeners.auth]\npublic_url = 'https://auth.example.test'\n\
              [auth.session]\nsigning_key_file = 'session.key'\n\
-             [auth.provider]\nissuer = 'https://accounts.example.test'\n\
-             client_id = 'upstream-client'\nclient_secret = 'test-secret'\n"
+             [auth.provider]\n{provider_toml}"
         ),
     );
 }
@@ -1175,4 +1184,213 @@ async fn lifecycle_http_bearer_authentication_rotation_and_status_mapping() {
     assert_eq!(conflict.status(), 409);
 
     listener.shutdown().await.unwrap();
+}
+
+async fn user_identifier_rows(dir: &std::path::Path) -> Vec<(String, String, String)> {
+    sqlx::query_as("SELECT kind, value, user_id FROM user_identifiers ORDER BY kind, value")
+        .fetch_all(&mut state_database(dir).await)
+        .await
+        .unwrap()
+}
+
+/// Every sign-in mode (`oidc`, `built-in`, and a registered mode) reports its
+/// own mode name on the running runtime, and local mode reports none.
+#[tokio::test]
+async fn runtime_reports_the_configured_sign_in_mode_in_every_mode() {
+    let cases = [
+        ("local mode without [auth]", None, false, false, None),
+        (
+            "OIDC with omitted mode",
+            Some(
+                "issuer = 'https://accounts.example.test'\n\
+                 client_id = 'upstream-client'\nclient_secret = 'test-secret'\n",
+            ),
+            false,
+            false,
+            Some("oidc"),
+        ),
+        (
+            "OIDC with explicit mode",
+            Some(
+                "mode = 'oidc'\nissuer = 'https://accounts.example.test'\n\
+                 client_id = 'upstream-client'\nclient_secret = 'test-secret'\n",
+            ),
+            false,
+            false,
+            Some("oidc"),
+        ),
+        (
+            "registered sign-in mode",
+            Some("mode = 'test'\nsign_in_url = 'https://idp.example.test/start'\n"),
+            true,
+            false,
+            Some("test"),
+        ),
+        (
+            "Built-in Sign-in",
+            Some("mode = 'built-in'\n"),
+            false,
+            true,
+            Some("built-in"),
+        ),
+    ];
+
+    for (case, provider, register_test_mode, enable_built_in, expected_mode) in cases {
+        let temp = TempDir::new().unwrap();
+        match provider {
+            Some(provider_toml) => write_auth_config_with_provider(temp.path(), provider_toml),
+            None => coral_test_support::write_server_config(temp.path(), WEB),
+        }
+        let mut builder = ServerBuilder::new().with_config_dir(temp.path());
+        if register_test_mode {
+            builder = builder.with_extensions(super::Extensions {
+                sign_in_modes: crate::auth::test_config::test_modes(),
+                ..super::Extensions::default()
+            });
+        }
+        if enable_built_in {
+            builder = builder.with_built_in_sign_in();
+        }
+        let server = start(builder)
+            .await
+            .unwrap_or_else(|error| panic!("{case}: {error}"));
+        assert_eq!(server.sign_in_mode(), expected_mode, "{case}");
+        server.shutdown().await.unwrap();
+    }
+}
+
+/// Built-in Sign-in starts cleanly on an empty database and keeps starting
+/// once Built-in Users (with or without a Sign-in Credential) exist.
+#[tokio::test]
+async fn built_in_sign_in_starts_when_no_user_holds_a_user_identifier() {
+    use coral_auth::UserDirectory;
+    use coral_db::UnixNanos;
+    use coral_workspace::{AuthenticatedUser, EmailAdmission};
+
+    let now = UnixNanos::new(1_800_000_000_000_000_000);
+    let temp = TempDir::new().unwrap();
+    write_auth_config_with_provider(temp.path(), "mode = 'built-in'\n");
+    let server = start(
+        ServerBuilder::new()
+            .with_built_in_sign_in()
+            .with_config_dir(temp.path()),
+    )
+    .await
+    .expect("fresh database starts with built-in");
+    assert_eq!(server.sign_in_mode(), Some("built-in"));
+    let directory = UserDirectory::new(server.grpc.database());
+    let owner = directory
+        .create_first_owner(
+            "owner@example.test",
+            "Owner",
+            "correct horse battery",
+            now,
+            TraceId::parse("44444444444444444444444444444444").unwrap(),
+        )
+        .await
+        .unwrap();
+    let owner_actor = AuthenticatedUser::organization_member(owner.user_id().clone(), owner.role());
+    directory
+        .create_from_email(
+            &ChangeContext::new(
+                owner_actor,
+                UnixNanos::new(now.get() + 1),
+                TraceId::parse("55555555555555555555555555555555").unwrap(),
+            ),
+            &RequestId::generate(),
+            "member@example.test",
+            EmailAdmission::On,
+        )
+        .await
+        .unwrap();
+    server.shutdown().await.unwrap();
+
+    let restarted = start(
+        ServerBuilder::new()
+            .with_built_in_sign_in()
+            .with_config_dir(temp.path()),
+    )
+    .await
+    .expect("Built-in Users without User Identifiers still start with built-in");
+    assert_eq!(restarted.sign_in_mode(), Some("built-in"));
+    restarted.shutdown().await.unwrap();
+}
+
+/// Built-in Sign-in refuses to start once any User holds an OIDC Subject or
+/// `NameID`, stating why and telling the operator to set the Identity
+/// Provider's mode again without changing state.
+#[tokio::test]
+async fn built_in_sign_in_refuses_to_start_while_a_user_holds_a_user_identifier() {
+    use coral_auth::{LoginProvisioning, UserDirectory, VerifiedLogin};
+    use coral_db::UnixNanos;
+
+    let now = UnixNanos::new(1_800_000_000_000_000_000);
+    for (case, login) in [
+        (
+            "OIDC Subject",
+            VerifiedLogin::oidc("https://accounts.example.test", "ana-sub", None, now),
+        ),
+        ("NameID", VerifiedLogin::name_id("ana-nameid", None, now)),
+    ] {
+        let temp = TempDir::new().unwrap();
+        write_authenticated_config(temp.path());
+        let idp_server = start(ServerBuilder::new().with_config_dir(temp.path()))
+            .await
+            .unwrap();
+        let LoginProvisioning::Provisioned(user_id) =
+            UserDirectory::new(idp_server.grpc.database())
+                .provision_login(login)
+                .await
+                .unwrap()
+        else {
+            panic!("{case}: login must provision a User");
+        };
+        idp_server.shutdown().await.unwrap();
+
+        let identifiers_before = user_identifier_rows(temp.path()).await;
+        let [(_, _, recorded_user_id)] = identifiers_before.as_slice() else {
+            panic!("{case}: expected one User Identifier row, got {identifiers_before:?}");
+        };
+        assert_eq!(recorded_user_id, user_id.as_str(), "{case}");
+
+        write_auth_config_with_provider(temp.path(), "mode = 'built-in'\n");
+        let Err(error) = start(
+            ServerBuilder::new()
+                .with_built_in_sign_in()
+                .with_config_dir(temp.path()),
+        )
+        .await
+        else {
+            panic!("{case}: built-in must refuse to start while a User holds a User Identifier");
+        };
+        assert!(
+            matches!(
+                &error,
+                RuntimeError::Prepare(super::AppError::Config { setting, .. })
+                if setting == "auth.provider.mode"
+            ),
+            "{case}: unexpected error variant: {error:?}"
+        );
+        let message = error.to_string();
+        assert!(
+            message.contains("Identity Provider") && message.contains("Built-in Sign-in"),
+            "{case}: refusal must explain why: {message}"
+        );
+        assert!(
+            message.contains("[auth.provider]") && message.contains("mode"),
+            "{case}: refusal must tell the operator to set the Identity Provider's mode again: {message}"
+        );
+
+        let identifiers_after = user_identifier_rows(temp.path()).await;
+        assert_eq!(identifiers_after, identifiers_before, "{case}");
+
+        // The refused start released its state lock, so restoring the Identity
+        // Provider configuration starts cleanly.
+        write_authenticated_config(temp.path());
+        let recovered = start(ServerBuilder::new().with_config_dir(temp.path()))
+            .await
+            .unwrap_or_else(|err| panic!("{case}: restoring OIDC must start cleanly: {err}"));
+        assert_eq!(recovered.sign_in_mode(), Some("oidc"), "{case}");
+        recovered.shutdown().await.unwrap();
+    }
 }
