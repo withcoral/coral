@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+
 import type { Plugin } from 'vite'
 
 // `@vitest/browser` 5.1.2 gives each socket attempt its own wait, and
@@ -5,7 +8,7 @@ import type { Plugin } from 'vite'
 // waiting while an attempt fails keeps the failed attempt's wait, which can only
 // time out, even though the reconnect two seconds later opens. On CI this fails
 // a story file with "Cannot connect to the server in 60 seconds"
-// (https://github.com/vitest-dev/vitest/issues/10166, open upstream).
+// (https://github.com/vitest-dev/vitest/issues/10166).
 const perAttemptWait = `	let openPromise;
 	function reconnect(reset = false) {
 		if (reset) {
@@ -47,9 +50,9 @@ const perAttemptWait = `	let openPromise;
 
 // One wait lasts from a disconnect until any later attempt opens. It keeps the
 // 60-second limit, counted from the start of the wait.
-const sharedWait = `	let connection;
-	function awaitOpen() {
-		if (connection && !connection.settled) {
+const sharedWait = `	let openWait;
+	function ensureOpenWait() {
+		if (openWait && !openWait.settled) {
 			return;
 		}
 		const wait = { settled: false };
@@ -64,12 +67,12 @@ const sharedWait = `	let connection;
 				resolve();
 			};
 		});
-		connection = wait;
+		openWait = wait;
 	}
 	function opened() {
 		tries = reconnectTries;
-		awaitOpen();
-		connection.open();
+		ensureOpenWait();
+		openWait.open();
 	}
 	function reconnect(reset = false) {
 		if (reset) {
@@ -79,7 +82,7 @@ const sharedWait = `	let connection;
 		registerWS();
 	}
 	function registerWS() {
-		awaitOpen();
+		ensureOpenWait();
 		if (ctx.ws.OPEN === ctx.ws.readyState) {
 			opened();
 		}
@@ -88,7 +91,7 @@ const sharedWait = `	let connection;
 			onMessage(v.data);
 		});
 		ctx.ws.addEventListener("close", () => {
-			awaitOpen();
+			ensureOpenWait();
 			tries -= 1;
 			if (tries > 0) {
 				setTimeout(reconnect, reconnectInterval);
@@ -97,9 +100,11 @@ const sharedWait = `	let connection;
 	}
 	registerWS();
 	function waitForConnection() {
-		return connection.promise;
+		return openWait.promise;
 	}
 `
+
+const client = createRequire(import.meta.url).resolve('@vitest/browser/client')
 
 /**
  * Makes every page of a browser-mode run wait for the socket attempt that opens,
@@ -108,18 +113,20 @@ const sharedWait = `	let connection;
 export function vitestBrowserReconnect(): Plugin {
   return {
     name: 'reef:vitest-browser-reconnect',
-    transform: {
-      filter: { id: /\/node_modules\/@vitest\/browser\/dist\/client\.js(?:\?|$)/ },
-      handler(code) {
-        // Skipping the patch would bring the failure back unnoticed, so a client
-        // that no longer holds this code stops the run instead.
-        if (!code.includes(perAttemptWait)) {
-          throw new Error(
-            'The @vitest/browser client changed. If vitest-dev/vitest#10166 is fixed, remove vitest-browser-reconnect.ts and its test; otherwise update it to the new client.',
-          )
-        }
-        return code.replace(perAttemptWait, sharedWait)
-      },
+    // Skipping the patch would bring the failure back unnoticed, so a client that
+    // no longer holds this code stops the run before it starts.
+    configResolved() {
+      if (!readFileSync(client, 'utf8').includes(perAttemptWait)) {
+        throw new Error(
+          `The @vitest/browser client changed. If vitest-dev/vitest#10166 is fixed, delete the vitest-browser-reconnect files and their entries in vitest.stories.config.ts and the test:server script. Otherwise, update vitest-browser-reconnect.ts to ${client}.`,
+        )
+      }
+    },
+    transform(code, id) {
+      if (id.split('?', 1)[0] !== client) {
+        return null
+      }
+      return code.replace(perAttemptWait, sharedWait)
     },
   }
 }
