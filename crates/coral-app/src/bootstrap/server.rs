@@ -304,7 +304,7 @@ impl ServerBuilder {
         )
         .await?;
         if deployment_config.is_built_in_sign_in()
-            && coral_auth::user_identifiers::any_exists(state.database()).await?
+            && coral_auth::UserDirectory::has_any_upstream_identity(state.database()).await?
         {
             return Err(AppError::config(
                 "auth.provider.mode",

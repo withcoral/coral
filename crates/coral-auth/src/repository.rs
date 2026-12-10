@@ -254,6 +254,27 @@ pub(super) async fn has_subject(
     Ok(row.is_some_and(|(subject,)| subject.is_some()))
 }
 
+/// Whether any row in `users` holds an upstream `subject` or `issuer`.
+pub(super) async fn any_subject_exists(
+    executor: impl QueryExecutor,
+) -> Result<bool, coral_db::Error> {
+    let row: Option<(i64,)> = executor
+        .fetch_optional(
+            Query::select()
+                .expr(Expr::val(1_i64))
+                .from(Users::Table)
+                .and_where(
+                    Expr::col(Users::Subject)
+                        .is_not_null()
+                        .or(Expr::col(Users::Issuer).is_not_null()),
+                )
+                .limit(1)
+                .to_owned(),
+        )
+        .await?;
+    Ok(row.is_some())
+}
+
 /// The issuer that the User's row keeps, or `None` when it keeps none. The row
 /// is held exclusively: the login goes on to write it.
 pub(super) async fn issuer(

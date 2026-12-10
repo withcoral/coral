@@ -345,23 +345,22 @@ impl ResolvedAuthSettings {
         policy: coral_outbound::DestinationPolicy,
         user_directory: coral_auth::UserDirectory,
     ) -> Result<(ModeName, Arc<dyn SignInMode>), AuthServerError> {
-        let provider = match &self.sign_in {
-            SignIn::Oidc(provider) => provider,
+        let name = self.sign_in.mode_name();
+        let mode: Arc<dyn SignInMode> = match &self.sign_in {
+            SignIn::Oidc(provider) => Arc::new(
+                OidcMode::new(
+                    (**provider).clone(),
+                    Arc::clone(&self.handshake_keys),
+                    policy,
+                )
+                .map_err(|error| AuthServerError::ProviderClient(error.to_string()))?,
+            ),
             SignIn::BuiltIn(sign_in_url) => {
-                return Ok((
-                    built_in_mode::NAME,
-                    Arc::new(BuiltInMode::new(sign_in_url.clone(), user_directory)),
-                ));
+                Arc::new(BuiltInMode::new(sign_in_url.clone(), user_directory))
             }
-            SignIn::Mode(name, mode) => return Ok((*name, Arc::clone(mode))),
+            SignIn::Mode(_, mode) => Arc::clone(mode),
         };
-        let mode = OidcMode::new(
-            (**provider).clone(),
-            Arc::clone(&self.handshake_keys),
-            policy,
-        )
-        .map_err(|error| AuthServerError::ProviderClient(error.to_string()))?;
-        Ok((oidc_mode::NAME, Arc::new(mode)))
+        Ok((name, mode))
     }
 
     pub(super) fn handshake_keys(&self) -> &Arc<HandshakeKeys> {
