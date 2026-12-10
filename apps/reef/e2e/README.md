@@ -231,7 +231,10 @@ that the host mounts read-only, and its Install runs in the cluster, not in the
 container. cloud-provider-kind, which the host also starts, mounts the Docker
 socket to run the Gateway's load balancer.
 
-Cargo registry/git/target and npm build caches survive image rebuilds. Reef builds
+Cargo registry/git/target and npm build caches survive image rebuilds. Every checkout
+on a computer shares the target cache, so the image build touches every checkout file
+before Cargo runs: Cargo then recompiles each workspace crate from this checkout, and
+incremental compilation reuses what is unchanged. Reef builds
 inside each run. The cost is a Linux build even on macOS; native builds cannot be reused. Linux
 container evidence proves the Linux Electron app, not native macOS, Windows or
 installer behavior.

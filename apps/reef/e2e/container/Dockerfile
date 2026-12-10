@@ -35,10 +35,18 @@ COPY . .
 ARG TARGETARCH
 ARG CORAL_GIT_SHA
 ENV CORAL_GIT_SHA=$CORAL_GIT_SHA
+# Every checkout on a computer builds into this one target cache, and COPY
+# keeps each file's time from its checkout. Cargo reuses a crate whose files
+# are older than its last build, which may have compiled another checkout's
+# code. Touching every file first makes Cargo recompile each workspace crate
+# from this checkout. Incremental compilation reuses what is unchanged by
+# content, so this takes seconds, not a full build. node_modules came from
+# npm ci above, not from the checkout, and Cargo reads none of it.
 RUN --mount=type=cache,id=reel-registry,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=reel-git,target=/usr/local/cargo/git,sharing=locked \
     --mount=type=cache,id=reel-target-${TARGETARCH},target=/workspace/target,sharing=locked \
-    cargo build --locked -p coral-ee --bin coral-ee \
+    find . -path ./target -prune -o -name node_modules -prune -o -exec touch {} + \
+ && cargo build --locked -p coral-ee --bin coral-ee \
  && install -D target/debug/coral-ee /opt/reel/coral \
  && cargo test --locked -p coral-outbound --features transport --test container_network --no-run --message-format=json > /tmp/network-build.json \
  && node -e "const fs = require('node:fs'); const built = fs.readFileSync('/tmp/network-build.json', 'utf8').trim().split('\n').map(JSON.parse).find(x => x.reason === 'compiler-artifact' && x.target.name === 'container_network' && x.executable); if (!built) throw Error('Missing network acceptance binary'); fs.copyFileSync(built.executable, '/opt/reel/network-tests'); fs.chmodSync('/opt/reel/network-tests', 0o755)" \
