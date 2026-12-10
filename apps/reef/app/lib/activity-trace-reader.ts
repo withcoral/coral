@@ -69,6 +69,26 @@ const samePage = (a: Held['page'], b: Held['page']) =>
   a.rows === b.rows && a.branches === b.branches && a.selectedRow === b.selectedRow
 
 /**
+ * The trace for `root` that shows with the list's `page`, from the trace `held`. A trace it
+ * starts takes the number `opens`. It returns `held` when nothing changes, so applying it
+ * again changes nothing.
+ */
+function follow(
+  held: Held | null,
+  root: string | null,
+  page: ActivityPage,
+  opens: number,
+): Held | null {
+  // Whatever hid the page can have ended your access: what the trace held goes, and the
+  // page that shows again reads its root from the start.
+  if (!root || page.listUnavailable) return null
+  // Whatever the list itself holds of the root joins at once, without a read.
+  if (held?.store.root !== root)
+    return { epoch: opens, store: absorbPage(openTrace(root), page), page }
+  return samePage(held.page, page) ? held : { ...held, store: absorbPage(held.store, page), page }
+}
+
+/**
  * Reads everything under the top-level record `root` in the background, through the
  * Activity loader `page` came from, and keeps it current. `evidence` changes whenever
  * Coral reports a change, such as a live snapshot: the trace then reads again only what
@@ -85,17 +105,18 @@ export function useActivityTrace(
   const { state: fetchState, data: fetchData, load } = useFetcher({ key: 'activity-trace' })
   const [held, setHeld] = useState<Held | null>(null)
   const [started, setStarted] = useState(0)
-  let current = held
-  // Whatever hid the page can have ended your access: what the trace held goes, and the
-  // page that shows again reads its root from the start.
-  if (!root || concealed) current = null
-  // Whatever the list itself holds of the root joins at once, without a read.
-  else if (held?.store.root !== root) {
-    current = { epoch: started + 1, store: absorbPage(openTrace(root), page), page }
-    setStarted(started + 1)
-  } else if (!samePage(held.page, page))
-    current = { ...held, store: absorbPage(held.store, page), page }
-  if (current !== held) setHeld(current)
+  const current = follow(held, root, page, started + 1)
+  // The trace this render shows is kept by an update in React's queue, not one made while
+  // rendering. React drops a render's own update when the render skipped an earlier one,
+  // such as a mark that changed nothing: the next update then applies to the trace from
+  // before, and a second trace opens for the same root, dropping the answer in flight.
+  // Queued after the skipped one, this update applies again in order, and so does every
+  // answer and mark that follows it.
+  useEffect(() => {
+    if (current === held) return
+    if (current && current.epoch > started) setStarted(current.epoch)
+    setHeld((value) => follow(value, root, page, started + 1))
+  })
   const store = current?.store ?? null
   const [restoring, setRestoring] = useState(false)
   const settled = store && (traceProgress(store).complete || store.failed || store.unavailable)

@@ -1,7 +1,7 @@
 /** @vitest-environment happy-dom */
 import { act, render, screen, waitFor } from '@testing-library/react'
 import { createMemoryRouter, RouterProvider, useLoaderData } from 'react-router'
-import { useEffect, useMemo, useState } from 'react'
+import { startTransition, useEffect, useMemo, useState } from 'react'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import type { ActivityPage } from '@/views/activity/types'
 import { loadActivityPage } from './activity-page-fetch'
@@ -123,6 +123,8 @@ function mount(
     repage: () => act(async () => repage()),
     /** You open another top-level record. */
     open: (root: string) => act(async () => open(root)),
+    /** You open another top-level record through a navigation, which is a transition. */
+    navigate: (root: string) => act(async () => startTransition(() => open(root))),
     /** The page is concealed, as after observation lost its authority, or shows again. */
     conceal: (hidden: boolean) => act(async () => conceal(hidden)),
     /**
@@ -302,6 +304,49 @@ it('shows and reads nothing while the page is concealed', async () => {
   await view.shows('none')
   await act(async () => {})
   expect(view.requests).toEqual([])
+})
+
+// Catches: a second trace for the root you just opened, which drops the answer in flight
+// and reads the root again. Evidence after the root ended marks nothing, and that mark
+// waits in React's queue; the navigation's render skips it, and the trace it opened in
+// that render was lost when React later applied the mark.
+it.each([
+  ['after evidence that changed nothing', true],
+  ['with no evidence before it', false],
+])('reads the root you open once %s', async (_name, evidence) => {
+  const other: Row<'task'> = { ...task, name: `${task.name}-other`, intent: 'Other goal' }
+  const a = runRow('a')
+  const b = { ...runRow('b'), task: other.name }
+  const source = coral(
+    {
+      [task.name]: [a],
+      [a.name]: [call(a, 0)],
+      [other.name]: [b],
+      [b.name]: [{ ...call(b, 0), task: other.name }],
+    },
+    [task, other],
+  )
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'], shouldAdvanceTime: true })
+  onTestFinished(() => vi.useRealTimers())
+  const view = mount(source)
+  await view.shows('2/2 complete')
+  if (evidence) {
+    // The first mark goes at once; the next waits for the refresh interval and fires
+    // from its timer.
+    await view.report()
+    await view.report()
+    // Renders that come from the router, not from the reader's own state, as in the app.
+    await act(async () => view.router.revalidate())
+    await act(async () => view.router.revalidate())
+    await vi.advanceTimersByTimeAsync(TRACE_REFRESH_INTERVAL_MS)
+  }
+  const before = view.requests.length
+  await view.navigate(other.name)
+  await view.shows('2/2 complete')
+  expect(view.reader().store.root).toBe(other.name)
+  // The root alone, then the root with its Run: once each.
+  const reads = view.requests.slice(before).map((query) => query.getAll('expand').join(','))
+  expect(reads).toEqual([other.name, `${other.name},${b.name}`])
 })
 
 // Catches: records from before the page was hidden shown again when it returns, with no
