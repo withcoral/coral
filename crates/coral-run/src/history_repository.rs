@@ -47,9 +47,11 @@ pub fn context_measurement(
     let authorized = col("r", "workspace_id").eq(workspace).and(
         coral_workspace::history_repository::authorizes(
             authority,
-            column("workspace_id"),
-            column("principal_id"),
-            column("principal_kind"),
+            &coral_workspace::history_repository::HistoryColumns {
+                workspace: column("workspace_id"),
+                principal: column("principal_id"),
+                kind: column("principal_kind"),
+            },
         ),
     );
     let key = col("r", "id").eq(run);
@@ -75,9 +77,11 @@ pub(crate) fn restrict(select: &mut SelectStatement, authority: &HistoryAuthorit
     coral_workspace::history_repository::restrict(
         select,
         authority,
-        (Alias::new("r"), Alias::new("workspace_id")).into_column_ref(),
-        (Alias::new("r"), Alias::new("principal_id")).into_column_ref(),
-        (Alias::new("r"), Alias::new("principal_kind")).into_column_ref(),
+        &coral_workspace::history_repository::HistoryColumns {
+            workspace: (Alias::new("r"), Alias::new("workspace_id")).into_column_ref(),
+            principal: (Alias::new("r"), Alias::new("principal_id")).into_column_ref(),
+            kind: (Alias::new("r"), Alias::new("principal_kind")).into_column_ref(),
+        },
     );
 }
 fn current_approval() -> SimpleExpr {

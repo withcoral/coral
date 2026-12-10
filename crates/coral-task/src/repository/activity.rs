@@ -16,9 +16,11 @@ pub(crate) async fn task_in_scope(
     coral_workspace::history_repository::restrict(
         &mut query,
         authority,
-        T::WorkspaceId.into_column_ref(),
-        T::PrincipalId.into_column_ref(),
-        T::PrincipalKind.into_column_ref(),
+        &coral_workspace::history_repository::HistoryColumns {
+            workspace: T::WorkspaceId.into_column_ref(),
+            principal: T::PrincipalId.into_column_ref(),
+            kind: T::PrincipalKind.into_column_ref(),
+        },
     );
     query
         .and_where(Expr::col(T::WorkspaceId).eq(identity.workspace.to_string()))
@@ -119,9 +121,11 @@ pub(crate) async fn discovery_context(
     coral_workspace::history_repository::restrict(
         &mut select,
         authority,
-        column("i", "workspace_id"),
-        column("i", "principal_id"),
-        column("i", "principal_kind"),
+        &coral_workspace::history_repository::HistoryColumns {
+            workspace: column("i", "workspace_id"),
+            principal: column("i", "principal_id"),
+            kind: column("i", "principal_kind"),
+        },
     );
     let rows: Vec<(String, String, String, Option<String>, i64)> = tx.fetch_all(select).await?;
     rows.into_iter()
@@ -175,9 +179,11 @@ pub(crate) async fn roots(
     coral_workspace::history_repository::restrict(
         &mut tasks,
         authority,
-        T::WorkspaceId.into_column_ref(),
-        T::PrincipalId.into_column_ref(),
-        T::PrincipalKind.into_column_ref(),
+        &coral_workspace::history_repository::HistoryColumns {
+            workspace: T::WorkspaceId.into_column_ref(),
+            principal: T::PrincipalId.into_column_ref(),
+            kind: T::PrincipalKind.into_column_ref(),
+        },
     );
     let mut runs = Query::select();
     runs.from_subquery(

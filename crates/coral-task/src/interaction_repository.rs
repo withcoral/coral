@@ -42,9 +42,11 @@ pub(super) async fn action_run_submissions(
     coral_workspace::history_repository::restrict(
         &mut query,
         authority,
-        TaskInteractions::WorkspaceId.into_column_ref(),
-        TaskInteractions::PrincipalId.into_column_ref(),
-        TaskInteractions::PrincipalKind.into_column_ref(),
+        &coral_workspace::history_repository::HistoryColumns {
+            workspace: TaskInteractions::WorkspaceId.into_column_ref(),
+            principal: TaskInteractions::PrincipalId.into_column_ref(),
+            kind: TaskInteractions::PrincipalKind.into_column_ref(),
+        },
     );
     let rows: Vec<(String, String, String, String)> = tx.fetch_all(query).await?;
     rows.into_iter()
