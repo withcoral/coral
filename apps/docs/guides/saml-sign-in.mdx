@@ -42,14 +42,14 @@ For the full list of `[auth.provider]` keys and defaults, see the [configuration
     <Warning>
       Coral treats the email address in `email_attribute` as verified at every
       sign-in. That address becomes the email in the user's profile. Coral uses
-      it to join an invited member who has not joined yet, at their first
-      sign-in through your identity provider, and to find users when a workspace
-      owner adds a member to a workspace by email.
+      it to match a member added by email before their first sign-in through
+      your identity provider, and to find users when a workspace owner adds a
+      member to a workspace by email.
 
       Map `email_attribute` to an attribute that your identity provider controls
       and that the user cannot edit, such as `user.email` in Okta. If your users
-      can edit the attribute, one user can claim an invite or workspace access
-      that is meant for another person.
+      can edit the attribute, one user can claim a pre-added membership or
+      workspace access that is meant for another person.
     </Warning>
 
     - **Signatures.** Set your identity provider to sign the assertion, the response, or both. Use an enveloped signature with Exclusive XML Canonicalization (`xml-exc-c14n#`), and SHA-256, SHA-384 or SHA-512 for the digest and the signature. Each signing certificate must hold one of these keys:
