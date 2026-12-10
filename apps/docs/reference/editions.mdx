@@ -21,7 +21,7 @@ The Enterprise Edition is for a [shared server](/getting-started/self-host) that
 | Search, including [semantic search](/reference/configuration#search)                                                                                 | Yes       | Yes        |
 | [Secret store of environment variables](/reference/configuration#read-from-environment-variables) (`env`)                                            | Yes       | Yes        |
 | [External secret stores](/reference/configuration#secret_stores): HashiCorp Vault, OpenBao (`kv-v2`) and AWS Secrets Manager (`aws-secrets-manager`) | No        | Yes        |
-| [SAML sign-in](/reference/configuration#sign-in-with-saml)                                                                                         | No        | Yes        |
+| [SAML sign-in](/reference/configuration#sign-in-with-saml)                                                                                           | No        | Yes        |
 
 To buy a License or ask for a trial, [contact us](https://withcoral.com/contact).
 
@@ -71,10 +71,13 @@ Coral logs the expiry date as a warning at each startup.
 
 ## Run without a License
 
-Without a License, the Enterprise Features do not work, but Coral deletes nothing. For example, a `kv-v2` secret store shows as **Needs Enterprise**, and each read from it fails. With `mode = "saml"`, Coral starts, logs a startup warning, returns 404 on `/auth/saml/metadata`, and refuses every sign-in with `saml_needs_enterprise`. Your stores, grants, accounts and users stay. When you add a License and restart Coral, they work again.
+Without a License, the Enterprise Features do not work, but Coral deletes nothing. When you add a License and restart Coral, they work again. For example:
+
+- **Secret stores.** A `kv-v2` secret store shows as **Needs Enterprise**, and each read from it fails. The store, its grants and the accounts that use it stay.
+- **SAML sign-in.** With `mode = "saml"`, Coral starts, and logs a warning. It answers `/auth/saml/metadata` with a 404, and refuses every sign-in with the code `saml_needs_enterprise`. Your users stay.
 
 ## Build Coral from source
 
-A plain `cargo build` builds the `coral` binary under the Apache 2.0 license. That binary has no Enterprise Features. A secret store of an Enterprise kind shows as **Not in this build**, and Coral refuses to start with `mode = "saml"`.
+A plain `cargo build` builds the `coral` binary under the Apache 2.0 license. That binary has no Enterprise Features. A secret store of an Enterprise kind shows as **Not in this build**. With `mode = "saml"`, Coral does not start.
 
 A build from source does not accept a License that Coral sells. To run the Enterprise Edition, use a released build.
