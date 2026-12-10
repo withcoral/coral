@@ -12,9 +12,10 @@ test('provisioning owns container startup and readiness without Make on PATH', a
   const fixture = await postgresFixture(context, { readinessFailures: 1 })
   const lease = await new LocalPostgres(fixture.env).provision()
   const state = await fixture.state()
-  assert.deepEqual(state.containers['coral-test-pgvector'], {
+  assert.deepEqual(state.containers['coral-test-pgvector-18'], {
     running: true,
-    image: 'docker.io/pgvector/pgvector:0.8.2-pg17-trixie',
+    image:
+      'docker.io/pgvector/pgvector:0.8.7-pg18-trixie@sha256:ab49524d18df7200b74ac9a475e1db6297fc1eb57da4c214c63d10ecc4b754fa',
     publish: '127.0.0.1::5432',
     port: '55432',
     shm: '1g',
@@ -38,7 +39,7 @@ test('a disposable database is closed once after a failed consumer without remov
   const state = await fixture.state()
   assert.deepEqual(state.databases, [])
   assert.deepEqual(state.dropped, [new URL(lease.url).pathname.slice(1)])
-  assert.equal(state.containers['coral-test-pgvector'].running, true)
+  assert.equal(state.containers['coral-test-pgvector-18'].running, true)
   assert.equal(fixture.env.CORAL_TEST_POSTGRES_URL, undefined)
 })
 
@@ -101,7 +102,7 @@ test('Make shortcuts share container defaults, overrides, reuse and cleanup with
         '--no-print-directory',
         target,
         'LOCAL_POSTGRES_CONTAINER=chosen-postgres',
-        'LOCAL_POSTGRES_IMAGE=fixture:17',
+        'LOCAL_POSTGRES_IMAGE=fixture:18',
         'LOCAL_POSTGRES_PORT=55440',
       ],
       { cwd: resolve(import.meta.dirname, '..'), env: fixture.env, timeout: 15_000 },
@@ -120,7 +121,7 @@ test('Make shortcuts share container defaults, overrides, reuse and cleanup with
   const state = await fixture.state()
   assert.deepEqual(state.containers['chosen-postgres'], {
     running: true,
-    image: 'fixture:17',
+    image: 'fixture:18',
     publish: '127.0.0.1:55440:5432',
     port: '55440',
     shm: '1g',

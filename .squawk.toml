@@ -1,7 +1,7 @@
 # Squawk settings for `make lint-migrations`.
 
 # The Postgres version CI and scripts/postgres.ts run.
-pg_version = "17.0"
+pg_version = "18.0"
 
 # SQLx runs each migration in its own transaction.
 assume_in_transaction = true
