@@ -157,7 +157,16 @@ export const ShortTask: Story = {
   play: async ({ canvasElement }) => {
     await resizeViewport(1440, 900)
     const canvas = within(canvasElement.ownerDocument.body)
-    await records(canvasElement)
+    const table = await records(canvasElement)
+    // The marks always show: with nothing selected, the log and the emission are on the
+    // track, and no control of the axis hides them.
+    await expect(within(table).getByRole('link', { name: 'log #2' })).toBeVisible()
+    await expect(within(table).getByRole('link', { name: 'emission #3' })).toBeVisible()
+    await expect(
+      within(canvas.getByRole('group', { name: 'Timeline controls' })).queryByRole('button', {
+        name: 'Marks',
+      }),
+    ).toBeNull()
     // The range label states the range the axis shows.
     await expect(range(canvasElement)).toHaveTextContent('14:00:00.000 – 14:01:00.000 UTC')
     // The breakdown groups the whole root, including search outside a Run.

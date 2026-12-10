@@ -259,7 +259,6 @@ export const FocusOrder: Story = {
         'button',
       ),
       canvas.getByRole('radio', { name: 'Call time' }),
-      canvas.getByRole('button', { name: 'Marks' }),
       canvas.getByRole('button', { name: 'Zoom out' }),
       canvas.getByRole('button', { name: 'Zoom in' }),
       canvas.getByRole('button', { name: 'Fit the whole timeline' }),

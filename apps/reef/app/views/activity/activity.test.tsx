@@ -589,8 +589,8 @@ it('↑ and ↓ reach marks in row order, and Enter opens the focused mark', asy
   expect(records()).toHaveFocus()
 })
 
-// Catches: a click on a mark opening its Run, or a hidden mark still taking clicks.
-it('opens a mark you click, and hides every mark when you turn marks off', async () => {
+// Catches: a click on a mark opening its Run.
+it('opens a mark you click', async () => {
   const user = userEvent.setup()
   const log: ActivityRow = {
     kind: 'output',
@@ -609,20 +609,6 @@ it('opens a mark you click, and hides every mark when you turn marks off', async
   )
   await user.click(within(records()).getByRole('link', { name: 'log #2' }))
   expect(new URLSearchParams(router.state.location.search).get('record')).toBe(log.name)
-  const toggle = screen.getByRole('button', { name: 'Marks' })
-  expect(toggle).toHaveAttribute('aria-pressed', 'true')
-  // Its icon has one shape for on and another for off: the pressed fill is not the only cue.
-  const shape = () => toggle.querySelector('svg')!.innerHTML
-  const on = shape()
-  await user.click(toggle)
-  expect(toggle).toHaveAttribute('aria-pressed', 'false')
-  expect(toggle).toHaveAccessibleName('Marks')
-  expect(shape()).not.toBe(on)
-  expect(within(records()).queryByRole('link', { name: 'log #2' })).toBeNull()
-  await user.click(toggle)
-  expect(toggle).toHaveAttribute('aria-pressed', 'true')
-  expect(shape()).toBe(on)
-  expect(within(records()).getByRole('link', { name: 'log #2' })).toBeVisible()
 })
 
 const foreignCall = { ...invocation, task: `${workspace}/tasks/of-an-agent` }
