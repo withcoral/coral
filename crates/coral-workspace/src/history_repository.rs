@@ -195,15 +195,22 @@ fn enabled_organization_member(alias: &'static str, user: SimpleExpr) -> SimpleE
     )
 }
 
+/// Owning-repository column references identifying a row's Workspace and
+/// invoking Principal.
+#[derive(Clone, Debug)]
+pub struct ActionColumns {
+    /// Workspace identifier column.
+    pub workspace: sea_query::ColumnRef,
+    /// Invoking Principal identifier column.
+    pub principal: sea_query::ColumnRef,
+    /// Invoking Principal kind column (`"user"` or `"agent"`).
+    pub kind: sea_query::ColumnRef,
+}
+
 /// The one audience rule for Required Actions: an enabled Organization Member
 /// sees their own Runs in Workspaces they belong to, and Agent Runs in
 /// Workspaces they own.
-fn action_audience(
-    observer: SimpleExpr,
-    workspace: &sea_query::ColumnRef,
-    principal: sea_query::ColumnRef,
-    kind: sea_query::ColumnRef,
-) -> SimpleExpr {
+fn action_audience(observer: SimpleExpr, columns: &ActionColumns) -> SimpleExpr {
     use coral_db::col;
     let membership = |owner_only: bool| {
         let mut select = Query::select();
@@ -213,7 +220,9 @@ fn action_audience(
                 Alias::new("workspace_memberships"),
                 Alias::new("audience_membership"),
             )
-            .and_where(col("audience_membership", "workspace_id").eq(Expr::col(workspace.clone())))
+            .and_where(
+                col("audience_membership", "workspace_id").eq(Expr::col(columns.workspace.clone())),
+            )
             .and_where(col("audience_membership", "user_id").eq(observer.clone()));
         if owner_only {
             select.and_where(
@@ -222,11 +231,11 @@ fn action_audience(
         }
         Expr::exists(select)
     };
-    let own = Expr::col(kind.clone())
+    let own = Expr::col(columns.kind.clone())
         .eq(crate::PrincipalKind::User.as_storage_str())
-        .and(Expr::col(principal).eq(observer.clone()))
+        .and(Expr::col(columns.principal.clone()).eq(observer.clone()))
         .and(membership(false));
-    let owned_agent = Expr::col(kind)
+    let owned_agent = Expr::col(columns.kind.clone())
         .eq(crate::PrincipalKind::Agent.as_storage_str())
         .and(membership(true));
     enabled_organization_member("audience_observer", observer).and(own.or(owned_agent))
@@ -257,9 +266,11 @@ pub fn authorizes(
     if authority.include_owned_agents {
         let audience = action_audience(
             Expr::val(authority.user.as_str()),
-            &workspace,
-            principal,
-            kind,
+            &ActionColumns {
+                workspace: workspace.clone(),
+                principal,
+                kind,
+            },
         );
         if let Some(id) = &authority.workspace {
             audience.and(Expr::col(workspace).eq(id.to_string()))
@@ -286,9 +297,7 @@ pub fn join_action_observers(
     system: coral_db::DatabaseSystem,
     users: &[&crate::UserId],
     observer_alias: &'static str,
-    workspace: sea_query::ColumnRef,
-    principal: sea_query::ColumnRef,
-    kind: sea_query::ColumnRef,
+    columns: &ActionColumns,
 ) {
     use coral_db::col;
     let user_ids_json = serde_json::Value::Array(
@@ -310,13 +319,13 @@ pub fn join_action_observers(
             [user_ids_json],
         ),
     };
-    let audience = action_audience(col(observer_alias, "user_id"), &workspace, principal, kind);
+    let audience = action_audience(col(observer_alias, "user_id"), columns);
     query.join_as(
         sea_query::JoinType::InnerJoin,
         Alias::new("workspace_memberships"),
         Alias::new(observer_alias),
         col(observer_alias, "workspace_id")
-            .eq(Expr::col(workspace))
+            .eq(Expr::col(columns.workspace.clone()))
             .and(listed_user)
             .and(audience),
     );

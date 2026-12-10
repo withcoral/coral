@@ -3,6 +3,54 @@ use crate::approval::ApprovalDecision;
 
 const WAIT_FOR_ACCOUNT: &str = "await coral.providers.weather.getForecast({});";
 
+/// Starts a Run as `actor`, waits for its single Required Action as `observer`,
+/// and returns both the Run identity and that action.
+async fn start_waiting_action(
+    runs: &RunModule,
+    actor: &AuthenticatedPrincipal,
+    observer: &AuthenticatedPrincipal,
+    workspace: &coral_workspace::WorkspaceId,
+    submission: RunSubmission,
+) -> (crate::RunId, crate::RequiredAction) {
+    let run = runs
+        .start(actor, workspace, submission)
+        .await
+        .unwrap()
+        .run_id()
+        .clone();
+    let waiting = wait_for_actions(runs, observer, workspace, &run, 1, 1).await;
+    let [action] = waiting.required_actions() else {
+        panic!("one required action: {waiting:?}");
+    };
+    (run, action.clone())
+}
+
+/// Waits until `run`'s single Required Action spans distinct Tools and collapses
+/// its `call_path` to `None`.
+async fn wait_for_collapsed_call_path(
+    runs: &RunModule,
+    actor: &AuthenticatedPrincipal,
+    workspace: &coral_workspace::WorkspaceId,
+    run: &crate::RunId,
+) -> crate::RequiredAction {
+    tokio::time::timeout(EVENTUALLY, async {
+        loop {
+            let update = runs
+                .observe(actor, workspace, run, &immediate(None, 1))
+                .await
+                .unwrap();
+            if let [action] = update.required_actions()
+                && action.call_path.is_none()
+            {
+                return action.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the shared request names no Tool once both calls wait on it")
+}
+
 /// A Run that waited on its User's Account connection request.
 struct RetainedConnection {
     fixture: TestModules,
@@ -966,22 +1014,7 @@ async fn a_connection_request_shared_by_different_tools_names_no_tool() {
         .unwrap();
     wait_for_actions(&runs, user, scope, accepted.run_id(), 1, 2).await;
     // The second call joins the request after it starts, so read until both wait on it.
-    let action = tokio::time::timeout(EVENTUALLY, async {
-        loop {
-            let update = runs
-                .observe(user, scope, accepted.run_id(), &immediate(None, 1))
-                .await
-                .unwrap();
-            if let [action] = update.required_actions()
-                && action.call_path.is_none()
-            {
-                return action.clone();
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("the shared request names no Tool once both calls wait on it");
+    let action = wait_for_collapsed_call_path(&runs, user, scope, accepted.run_id()).await;
     assert!(matches!(
         action.request,
         crate::RequiredActionRequest::AccountConnection(_)
@@ -2176,67 +2209,31 @@ async fn required_actions_for_users_matches_action_queue_audience() {
     .unwrap();
 
     // Start three waiting Runs: Owner A, Member, and Agent.
-    let owner_a_run = fixture
-        .runs
-        .start(&owner_a, &tool.workspace_id, submission(INVOKE_WEATHER))
-        .await
-        .unwrap();
-    let owner_a_waiting = wait_for_actions(
+    let (_, owner_a_action) = start_waiting_action(
         &fixture.runs,
         &owner_a,
+        &owner_a,
         &tool.workspace_id,
-        owner_a_run.run_id(),
-        1,
-        1,
+        submission(INVOKE_WEATHER),
     )
     .await;
-    let [owner_a_action] = owner_a_waiting.required_actions() else {
-        panic!("one Owner A action: {owner_a_waiting:?}");
-    };
-    let owner_a_action = owner_a_action.clone();
-
     let member_principal = AuthenticatedPrincipal::user(member.clone());
-    let member_run = fixture
-        .runs
-        .start(
-            &member_principal,
-            &tool.workspace_id,
-            submission(INVOKE_WEATHER),
-        )
-        .await
-        .unwrap();
-    let member_waiting = wait_for_actions(
+    let (_, member_action) = start_waiting_action(
         &fixture.runs,
         &member_principal,
+        &member_principal,
         &tool.workspace_id,
-        member_run.run_id(),
-        1,
-        1,
+        submission(INVOKE_WEATHER),
     )
     .await;
-    let [member_action] = member_waiting.required_actions() else {
-        panic!("one Member action: {member_waiting:?}");
-    };
-    let member_action = member_action.clone();
-
-    let agent_run = fixture
-        .runs
-        .start(&agent, &tool.workspace_id, submission(INVOKE_WEATHER))
-        .await
-        .unwrap();
-    let agent_waiting = wait_for_actions(
+    let (_, agent_action) = start_waiting_action(
         &fixture.runs,
+        &agent,
         &owner_a,
         &tool.workspace_id,
-        agent_run.run_id(),
-        1,
-        1,
+        submission(INVOKE_WEATHER),
     )
     .await;
-    let [agent_action] = agent_waiting.required_actions() else {
-        panic!("one Agent action: {agent_waiting:?}");
-    };
-    let agent_action = agent_action.clone();
 
     // Empty input returns empty without error.
     assert_eq!(
@@ -2336,9 +2333,11 @@ async fn required_actions_for_users_matches_action_queue_audience() {
                 case.name
             );
         } else {
-            assert!(
-                browse.is_err(),
-                "{}: BrowseRequiredActions denies revoked Org Membership",
+            let error = browse.expect_err("BrowseRequiredActions denies revoked Org Membership");
+            assert_eq!(
+                error.workspace_refusal(),
+                Some(coral_workspace::AuthorityRefusal::PermissionDenied),
+                "{}: unexpected error: {error:?}",
                 case.name
             );
         }
@@ -2478,35 +2477,28 @@ async fn required_actions_for_users_deduplicates_shared_connection_requests() {
 
     // Two Runs wait on the same Account Connection Request for the same Tool,
     // with distinct Run timeouts so the earliest Run deadline wins.
-    let short_run = runs
-        .start(
-            user,
-            scope,
-            RunSubmission::new(
-                ProgramSource::parse(WAIT_FOR_ACCOUNT).unwrap(),
-                RunTimeout::from_millis(60_000).unwrap(),
-            ),
-        )
-        .await
-        .unwrap();
-    let short_waiting = wait_for_actions(&runs, user, scope, short_run.run_id(), 1, 1).await;
-    let [snapshot_action] = short_waiting.required_actions() else {
-        panic!("one connection action: {short_waiting:?}");
-    };
-    let snapshot_action = snapshot_action.clone();
-
-    let long_run = runs
-        .start(
-            user,
-            scope,
-            RunSubmission::new(
-                ProgramSource::parse(WAIT_FOR_ACCOUNT).unwrap(),
-                RunTimeout::from_millis(120_000).unwrap(),
-            ),
-        )
-        .await
-        .unwrap();
-    wait_for_actions(&runs, user, scope, long_run.run_id(), 1, 1).await;
+    let (short_run, snapshot_action) = start_waiting_action(
+        &runs,
+        user,
+        user,
+        scope,
+        RunSubmission::new(
+            ProgramSource::parse(WAIT_FOR_ACCOUNT).unwrap(),
+            RunTimeout::from_millis(60_000).unwrap(),
+        ),
+    )
+    .await;
+    let (long_run, _) = start_waiting_action(
+        &runs,
+        user,
+        user,
+        scope,
+        RunSubmission::new(
+            ProgramSource::parse(WAIT_FOR_ACCOUNT).unwrap(),
+            RunTimeout::from_millis(120_000).unwrap(),
+        ),
+    )
+    .await;
 
     let users = vec![tool.user.user_id().clone(), other.user_id().clone()];
     let actions = runs.required_actions_for_users(&users).await.unwrap();
@@ -2555,26 +2547,11 @@ async fn required_actions_for_users_deduplicates_shared_connection_requests() {
         .await
         .unwrap();
     wait_for_actions(&runs, user, scope, mixed_run.run_id(), 1, 2).await;
-    tokio::time::timeout(EVENTUALLY, async {
-        loop {
-            let update = runs
-                .observe(user, scope, mixed_run.run_id(), &immediate(None, 1))
-                .await
-                .unwrap();
-            if let [a] = update.required_actions()
-                && a.call_path.is_none()
-            {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("both calls join the shared connection request");
-    runs.cancel(user, scope, short_run.run_id(), &immediate(None, 1))
+    wait_for_collapsed_call_path(&runs, user, scope, mixed_run.run_id()).await;
+    runs.cancel(user, scope, &short_run, &immediate(None, 1))
         .await
         .unwrap();
-    runs.cancel(user, scope, long_run.run_id(), &immediate(None, 1))
+    runs.cancel(user, scope, &long_run, &immediate(None, 1))
         .await
         .unwrap();
 
@@ -2632,6 +2609,7 @@ async fn required_actions_for_users_sends_constant_statements() {
         .unwrap();
     let agent_2 = registered_agent(&fixture.workspaces, &ws2.principal, &ws2.workspace_id).await;
 
+    let runs = &fixture.runs;
     for (actor, scope, observer) in [
         (&ws1.principal, &ws1.workspace_id, &ws1.principal),
         (&agent_1, &ws1.workspace_id, &ws1.principal),
@@ -2639,12 +2617,7 @@ async fn required_actions_for_users_sends_constant_statements() {
         (&ws2.principal, &ws2.workspace_id, &ws2.principal),
         (&agent_2, &ws2.workspace_id, &ws2.principal),
     ] {
-        let accepted = fixture
-            .runs
-            .start(actor, scope, submission(INVOKE_WEATHER))
-            .await
-            .unwrap();
-        wait_for_actions(&fixture.runs, observer, scope, accepted.run_id(), 1, 1).await;
+        start_waiting_action(runs, actor, observer, scope, submission(INVOKE_WEATHER)).await;
     }
 
     // Use a peer database handle so waiting Run loops do not pollute `statements_sent`.

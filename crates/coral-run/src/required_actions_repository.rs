@@ -23,14 +23,16 @@ pub(crate) struct ActionEvidence {
     pub run_deadline: i64,
 }
 
+/// The waiting Tool path, absent when empty or when a shared connection spans
+/// Invocations of different Tools.
+fn shared_call_path<'a>(first: &'a str, last: &'a str) -> Option<&'a str> {
+    (first == last && !first.is_empty()).then_some(first)
+}
+
 impl ActionEvidence {
     /// The waiting Tool path, empty when a shared connection spans several.
     pub(crate) fn shared_call_path(&self) -> &str {
-        if self.first_call_path == self.last_call_path {
-            &self.first_call_path
-        } else {
-            ""
-        }
+        shared_call_path(&self.first_call_path, &self.last_call_path).unwrap_or("")
     }
 }
 
@@ -400,20 +402,11 @@ pub(crate) struct UserActionEvidence {
     pub request: RequiredActionRequest,
     pub provider_id: coral_provider::ProviderId,
     pub provider_label: Option<String>,
-    pub first_call_path: String,
-    pub last_call_path: String,
+    pub call_path: Option<String>,
     pub principal_kind: PrincipalKind,
     pub agent_label: Option<String>,
     pub workspace_label: String,
     pub deadline: UnixNanos,
-}
-
-impl UserActionEvidence {
-    /// The waiting Tool path, absent when a shared connection spans several.
-    pub(crate) fn shared_call_path(&self) -> Option<String> {
-        (self.first_call_path == self.last_call_path && !self.first_call_path.is_empty())
-            .then(|| self.first_call_path.clone())
-    }
 }
 
 /// Builds the single-statement multi-User Required Actions query for `users`.
@@ -459,9 +452,11 @@ pub(crate) fn for_users_query(
         system,
         users,
         "observer",
-        column("queue", "workspace"),
-        column("queue", "principal_id"),
-        column("queue", "principal_kind"),
+        &coral_workspace::history_repository::ActionColumns {
+            workspace: column("queue", "workspace"),
+            principal: column("queue", "principal_id"),
+            kind: column("queue", "principal_kind"),
+        },
     );
     query
         .order_by(column("observer", "user_id"), sea_query::Order::Asc)
@@ -512,8 +507,8 @@ pub(crate) async fn for_users(
                     .ok_or_else(|| Error::CorruptData("invalid action request".into()))?,
                 provider_id: coral_provider::ProviderId::parse(&row.provider_id)?,
                 provider_label: row.provider_label,
-                first_call_path: row.first_call_path,
-                last_call_path: row.last_call_path,
+                call_path: shared_call_path(&row.first_call_path, &row.last_call_path)
+                    .map(str::to_owned),
                 principal_kind: PrincipalKind::from_storage_str(&row.principal_kind)?,
                 agent_label: row.agent_label,
                 workspace_label: row.workspace_label,

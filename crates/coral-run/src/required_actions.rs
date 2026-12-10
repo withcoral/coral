@@ -452,7 +452,6 @@ impl crate::RunModule {
         Ok(rows
             .into_iter()
             .map(|row| {
-                let call_path = row.shared_call_path();
                 let invoker = match row.principal_kind {
                     PrincipalKind::User => RequiredActionInvoker::User,
                     PrincipalKind::Agent => RequiredActionInvoker::Agent {
@@ -464,7 +463,7 @@ impl crate::RunModule {
                     user_id: row.user_id,
                     request: row.request,
                     provider_label: row.provider_label,
-                    call_path,
+                    call_path: row.call_path,
                     invoker,
                     workspace_label: row.workspace_label,
                     deadline: row.deadline,
