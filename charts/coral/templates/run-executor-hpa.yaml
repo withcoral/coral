@@ -1,5 +1,5 @@
 {{- with .Values.runExecutors.autoscaling }}
-{{- if .enabled }}
+{{- if and $.Values.runExecutors.enabled .enabled }}
 {{- if gt (int .minReplicas) (int .maxReplicas) }}
 {{- fail "runExecutors.autoscaling.minReplicas must not be above maxReplicas" }}
 {{- end }}

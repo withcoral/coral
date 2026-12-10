@@ -1,0 +1,57 @@
+suite: saml
+release:
+  name: prod
+values:
+  - ../ci/saml-values.yaml
+templates:
+  - templates/configmap.yaml
+  - templates/coral.yaml
+tests:
+  - it: renders SAML auth.provider without client_secret_env
+    template: templates/configmap.yaml
+    asserts:
+      - matchRegex:
+          path: data["config.toml"]
+          pattern: 'mode = "saml"'
+      - matchRegex:
+          path: data["config.toml"]
+          pattern: 'idp_entity_id = "http://www\.okta\.com/exk1234567890abcdef"'
+      - matchRegex:
+          path: data["config.toml"]
+          pattern: 'sign_in_url = "https://idp\.example\.com/app/coral/sso/saml"'
+      - matchRegex:
+          path: data["config.toml"]
+          pattern: 'bootstrap_owner_name_id = "owner@example\.com"'
+      - notMatchRegex:
+          path: data["config.toml"]
+          pattern: 'client_secret_env'
+
+  - it: omits CORAL_OIDC_CLIENT_SECRET from coral even when oidcClientSecret.key is empty
+    template: templates/coral.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      secrets.oidcClientSecret.key: ""
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CORAL_OIDC_CLIENT_SECRET
+          any: true
+
+  - it: fails on SAML mode without certificates
+    template: templates/configmap.yaml
+    set:
+      config.auth.provider.certificates: []
+    asserts:
+      - failedTemplate:
+          errorPattern: /config/auth/provider/certificates
+
+  - it: fails when SAML mode sets an OIDC field
+    template: templates/configmap.yaml
+    set:
+      config.auth.provider.issuer: https://idp.example.com
+    asserts:
+      - failedTemplate:
+          errorPattern: additional properties 'issuer' not allowed

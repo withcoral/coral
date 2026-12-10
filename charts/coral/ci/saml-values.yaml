@@ -1,0 +1,27 @@
+# SAML sign-in with Enterprise License and local child-process Run Executors.
+# CI renders and validates the chart with it.
+host: coral.example.com
+secrets:
+  license:
+    enabled: true
+config:
+  auth:
+    provider:
+      mode: saml
+      idp_entity_id: http://www.okta.com/exk1234567890abcdef
+      sign_in_url: https://idp.example.com/app/coral/sso/saml
+      certificates:
+        - |
+          -----BEGIN CERTIFICATE-----
+          MIIBszCCAVqgAwIBAgIUExampleCertificateOnlyForChartCheck0000=
+          -----END CERTIFICATE-----
+      email_attribute: email
+      name_attribute: name
+      bootstrap_owner_name_id: owner@example.com
+      admission: open
+coral:
+  replicas: 1
+web:
+  replicas: 1
+runExecutors:
+  enabled: false

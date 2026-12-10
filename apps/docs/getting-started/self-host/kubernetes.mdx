@@ -20,7 +20,7 @@ To try Coral without a Postgres server, use [Docker Compose](/getting-started/se
 
 - **Kubernetes 1.35 or later**, and Helm 3.8 or later.
 - **Postgres**, with pgvector 0.7 or later and `pg_trgm`. Create both extensions in Coral's database before you install, or give Coral's database role permission to create them. See [Postgres needs pgvector](/getting-started/self-host#postgres-needs-pgvector). If your server does not have pgvector, set `semantic_search_enabled: false` under `config.search` in your values. Coral connects with `sslmode=verify-full`: if a private CA signs your server's certificate, see [Postgres with a private CA](#postgres-with-a-private-ca).
-- **An OIDC provider.** Register `https://auth.<coral-host>/auth/oidc/callback` as the redirect URI. If you set `hosts.auth`, register `https://<hosts.auth>/auth/oidc/callback` instead.
+- **An OIDC or SAML 2.0 identity provider.** For OIDC, register `https://auth.<coral-host>/auth/oidc/callback` as the redirect URI, or `https://<hosts.auth>/auth/oidc/callback` if you set `hosts.auth`. For SAML 2.0 ([Enterprise Edition](/reference/editions)), register `https://auth.<coral-host>/auth/saml/acs` as the ACS URL and `https://auth.<coral-host>/auth/saml/metadata` as the Audience URI (SP Entity ID), or use `<hosts.auth>` if you set `hosts.auth`.
 - **Routing and TLS** for three hosts: `<coral-host>`, `auth.<coral-host>` and `mcp.<coral-host>`. For example, an ingress controller or a Gateway, with certificates from cert-manager or your load balancer. See [Routing](#routing).
 
 The `coral` image holds the model for [semantic search](/getting-started/self-host#semantic-search), so the pods need no network access to get it.
@@ -48,9 +48,9 @@ Google Kubernetes Engine and Azure Kubernetes Service should work, but Coral doe
    | `CORAL_DATABASE_URL`        | Connection URL of the Postgres database, such as `postgres://coral:PASSWORD@db.example.com:5432/coral?sslmode=verify-full` |
    | `CORAL_CREDENTIALS_KEY`     | Encrypts provider credentials. Generate it with `openssl rand -base64 32`. Keep a copy with your database backups.         |
    | `CORAL_SESSION_SIGNING_KEY` | Signs sign-in tokens. Generate it with the command below.                                                                   |
-   | `CORAL_OIDC_CLIENT_SECRET`  | The client secret from your OIDC provider                                                                                   |
+   | `CORAL_OIDC_CLIENT_SECRET`  | The client secret from your OIDC provider. Omit when `config.auth.provider.mode` is `saml`.                                 |
    | `CORAL_WEB_SESSION_SECRET`  | Signs the UI's session cookies. Generate it with `openssl rand -hex 32`.                                                    |
-   | `CORAL_RUN_EXECUTOR_TOKEN`  | Lets Run Executors connect to Coral. At least 32 characters. Generate it with `openssl rand -hex 32`.                      |
+   | `CORAL_RUN_EXECUTOR_TOKEN`  | Lets Run Executors connect to Coral. At least 32 characters. Generate it with `openssl rand -hex 32`. Omit when `runExecutors.enabled` is `false`. |
    | `CORAL_LICENSE`             | Optional. Your License, for the [Enterprise Edition](/reference/editions). Also set `secrets.license.enabled: true`.        |
 
    For example:
@@ -81,7 +81,7 @@ Google Kubernetes Engine and Azure Kubernetes Service should work, but Coral doe
          bootstrap_owner_subject: "..."
    ```
 
-   The chart writes the listeners, the database, the secrets and the Run Executor settings of `config.toml`. Set any other [Coral setting](/reference/configuration) under `config`. The install fails if `config` sets a key that the chart writes, or if your values have a key that the chart does not know. The chart's [`values.yaml`](https://github.com/withcoral/coral/blob/main/charts/coral/values.yaml) lists every value.
+   The chart writes the listeners, the database, the secrets and the Run Executor settings of `config.toml`. Set any other [Coral setting](/reference/configuration) under `config`. For SAML 2.0 sign-in ([Enterprise Edition](/reference/editions)), set `mode: saml`, `idp_entity_id`, `sign_in_url` and `certificates` under `config.auth.provider`, add `CORAL_LICENSE` to your Secret, and set `secrets.license.enabled: true`. The install fails if `config` sets a key that the chart writes, or if your values have a key that the chart does not know. The chart's [`values.yaml`](https://github.com/withcoral/coral/blob/main/charts/coral/values.yaml) lists every value.
 
    By default, sign-in uses `auth.<coral-host>` and MCP uses `mcp.<coral-host>`. To use other hosts, set `hosts.auth` and `hosts.mcp`.
 
@@ -413,6 +413,7 @@ Coral sends an anonymous [usage report](/reference/configuration#usage-data) eac
 
 Run Executors run your users' programs, each in its own pod, apart from Coral's secrets. Each pod holds only its token. It runs as a non-root user on a read-only file system, with no capabilities, no service account token and no volumes. No value changes this.
 
+- `runExecutors.enabled` runs Run Executors in their own pods (`true` by default). Set `runExecutors.enabled: false` in a small or single-user deployment to run programs as local child processes inside the `coral` pods instead; the chart then skips the Run Executor Deployment, ServiceAccount, PodDisruptionBudget, listener port and `CORAL_RUN_EXECUTOR_TOKEN`, so size `coral.resources` to hold the program and compiler heaps too.
 - `runExecutors.replicas` sets the number of pods. The default is 2.
 - To scale the pods on their CPU use, set `runExecutors.autoscaling.enabled: true`. The chart then adds a HorizontalPodAutoscaler, which keeps between `minReplicas` (default 2) and `maxReplicas` (default 8) pods, and ignores `runExecutors.replicas`. It aims for `targetCPUUtilizationPercentage` (default 70) of the CPU request, so `runExecutors.resources.requests.cpu` must be above 0. Your cluster needs a metrics server, such as `metrics-server`. When you turn it on for an install that runs, the Run Executors can drop to 1 pod until the autoscaler acts.
 - `runExecutors.terminationGracePeriodSeconds` sets the time a stopping pod has to finish its runs. The default, 960, covers the longest run, 15 minutes, with a minute to spare.
