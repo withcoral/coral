@@ -3,7 +3,7 @@ import { Form } from 'react-router'
 import { CatalogToolbar } from '@/components/catalog'
 import { DocumentSubmitButton } from '@/components/document-submit-button'
 import type { FormContext } from '@/views/management/types'
-import { Banner, Button, Card, Dialog, Inputs, Typography } from '@/wax/components'
+import { Banner, Button, Dialog, Inputs, Typography } from '@/wax/components'
 import { PageLayout } from '@/wax/components/page-layout'
 import { SettingsRemoval } from '@/wax/components/settings-layout'
 import * as styles from './cloud.css'
@@ -16,7 +16,7 @@ export interface OrganizationGeneralPageProps {
 
 /**
  * Managed Cloud Organization General settings (`/organization/general`).
- * Displays the Organization Name and the confirmation-gated Delete organization control.
+ * Displays the confirmation-gated Delete organization control.
  */
 export function OrganizationGeneralPage({
   organizationName,
@@ -32,11 +32,6 @@ export function OrganizationGeneralPage({
     <PageLayout breadcrumbs={[{ id: 'current', type: 'text', text: 'General' }]} titled compact>
       <CatalogToolbar title="General" />
       {error && <Banner variant="error">{error}</Banner>}
-
-      <Card.Card
-        title="Organization"
-        description={`Your organization address identifier is ${organizationName}.`}
-      />
 
       <SettingsRemoval
         title="Delete organization"
