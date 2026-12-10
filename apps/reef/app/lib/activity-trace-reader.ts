@@ -70,21 +70,20 @@ const samePage = (a: Held['page'], b: Held['page']) =>
 
 /**
  * The trace for `root` that shows with the list's `page`, from the trace `held`. A trace it
- * starts takes the number `opens`. It returns `held` when nothing changes, so applying it
+ * starts takes the number `epoch`. It returns `held` when nothing changes, so applying it
  * again changes nothing.
  */
 function follow(
   held: Held | null,
   root: string | null,
   page: ActivityPage,
-  opens: number,
+  epoch: number,
 ): Held | null {
   // Whatever hid the page can have ended your access: what the trace held goes, and the
   // page that shows again reads its root from the start.
   if (!root || page.listUnavailable) return null
   // Whatever the list itself holds of the root joins at once, without a read.
-  if (held?.store.root !== root)
-    return { epoch: opens, store: absorbPage(openTrace(root), page), page }
+  if (held?.store.root !== root) return { epoch, store: absorbPage(openTrace(root), page), page }
   return samePage(held.page, page) ? held : { ...held, store: absorbPage(held.store, page), page }
 }
 
