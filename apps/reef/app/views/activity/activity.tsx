@@ -44,6 +44,8 @@ import { TaskFacts, TaskTitle } from './task-header'
 import { ExecutionSourceSplit } from './execution-source-split'
 import { TaskDrawer, useNarrowDrawer } from './task-drawer'
 import * as drawerStyles from './task-drawer.css'
+import { TaskFilter } from './task-filter'
+import { listedRows } from '@/lib/activity-filter'
 import { PanelClose } from './panel'
 import {
   ActivityConnectedContext,
@@ -118,6 +120,7 @@ interface RowActions {
   toggle: (name: string, keyboard?: boolean) => void
   /** Collapses, or expands, every group of the open waterfall at once. */
   foldAll: (collapse: boolean) => void
+  filter: (typed: string, replace: boolean) => void
   /**
    * Moves the open details, or while none are open the cursor, to a record of the waterfall,
    * and brings it into view. It adds no history entry.
@@ -186,9 +189,27 @@ function railTokens() {
   }
 }
 
-/** Where a row of the list shows its summary: under its start while the drawer covers the rest. */
+/**
+ * Where a row of the list shows its summary: under its start while the drawer covers the rest,
+ * else a Task's by its duration.
+ */
 const rootTooltipAnchor = (row: ActivityRow, covered: boolean) =>
   `:scope > [role=cell]:nth-child(${covered ? 1 : row.kind === 'task' ? 3 : 2})`
+/** The cells after a top-level record's name. */
+function RootMeasures({ row }: { row: ActivityRow }) {
+  return (
+    <>
+      <Table.Cell mono>{rowDuration(row)}</Table.Cell>
+      <Table.Cell>
+        <ContextImpact
+          bytes={row.contextImpactBytes}
+          partial={row.kind === 'task' && row.contextImpactPartial}
+          showTitle={false}
+        />
+      </Table.Cell>
+    </>
+  )
+}
 /** One top-level record of the list: a Task or a standalone Run. The whole row opens it. */
 const RootRow = memo(function RootRow({ row, scope }: { row: ActivityRow; scope: RootScope }) {
   const providers = useContext(ProviderMarksContext)
@@ -215,14 +236,7 @@ const RootRow = memo(function RootRow({ row, scope }: { row: ActivityRow; scope:
           </Table.RowLink>
         </Table.Record>
       </Table.Cell>
-      <Table.Cell mono>{rowDuration(row)}</Table.Cell>
-      <Table.Cell>
-        <ContextImpact
-          bytes={row.contextImpactBytes}
-          partial={row.kind === 'task' && row.contextImpactPartial}
-          showTitle={false}
-        />
-      </Table.Cell>
+      <RootMeasures row={row} />
     </Table.Row>
   )
 })
@@ -469,8 +483,10 @@ export function Activity({
   // ↑, ↓ and Enter reach the list's records, as in every table whose rows open a page.
   // The waterfall, the details and every other control keep their own arrows. While the
   // drawer is open, the arrows in the list also move it to the record they reach.
+  const filterId = useId()
   const rootsRef = Table.useRowCursor({
     reach: 'background',
+    filterId,
     onStep: (link) => {
       const name = link.closest('[data-record-key]')?.getAttribute('data-record-key')
       if (name) actions.showRoot(name)
@@ -850,6 +866,15 @@ export function Activity({
         void current.navigate(current.nav.liveHref(null), { preventScrollReset: true })
     },
     moveTo,
+    filter: (typed, replace) => {
+      const current = latest.current
+      void current.navigate(current.nav.filterHref(typed, current.rootName), {
+        replace,
+        preventScrollReset: true,
+        // As a pick: it goes before a step live mode waits to take.
+        state: tokens.next(),
+      })
+    },
     goTo: ({ row, parents }, follow) => {
       const current = latest.current
       const target = { name: row.name, parents }
@@ -1076,7 +1101,30 @@ export function Activity({
       reviewed: reviewed?.name,
     })
   })()
-  const step = typeof follow === 'object' ? follow : null
+  // Filtering is a navigation, not new activity: keep the open record until the
+  // filtered Live target changes or the user selects another record.
+  const [filterHold, setFilterHold] = useState<{
+    query: string | undefined
+    selected: string | null
+    target: string | null
+  }>({ query: page.query, selected, target: null })
+  const targetKey = typeof follow === 'object' && follow ? follow.key : follow
+  let hold = filterHold
+  if (filterHold.query !== page.query) {
+    hold = {
+      query: page.query,
+      selected,
+      target: liveScope === 'latest' && selected ? targetKey : null,
+    }
+  } else if (filterHold.selected !== selected || liveScope !== 'latest') {
+    if (filterHold.selected !== selected || filterHold.target) {
+      hold = { query: page.query, selected, target: null }
+    }
+  } else if (filterHold.target && targetKey !== filterHold.target) {
+    hold = { ...filterHold, target: null }
+  }
+  if (hold !== filterHold) setFilterHold(hold)
+  const step = typeof follow === 'object' && follow && follow.key !== hold.target ? follow : null
   if (advancing && (follow === 'done' || follow === 'blocked')) setAdvance(null)
   // Live mode cannot expand what it follows: its toggle says why.
   const stalled = follow === 'blocked'
@@ -1252,6 +1300,7 @@ export function Activity({
   const rootTemplate = nav.rootHref(ROOT_PLACEHOLDER)
   // A Task's row also selects the Task, so its header shows above its waterfall.
   const taskTemplate = nav.rootHref(ROOT_PLACEHOLDER, true)
+  const filtered = !glimpse && Boolean(page.query)
   const scope = useMemo<RootScope>(
     () => ({
       open: rootName,
@@ -1267,8 +1316,9 @@ export function Activity({
     }),
     [rootName, rootTemplate, taskTemplate, glimpse, drawerOpen],
   )
+  const listed = useMemo(() => listedRows(page, roots), [page, roots])
   // Top-level records sit under the UTC day they started.
-  const tableRows = activityDays(roots).map(({ day, key, rows: dayRows }) => {
+  const tableRows = activityDays(listed).map(({ day, key, rows: dayRows }) => {
     const label = dayLabel(day)
     return (
       <Table.Group
@@ -1287,10 +1337,15 @@ export function Activity({
       </Table.Group>
     )
   })
+  const shownCount = filtered ? listed.length : loadable?.count
   const providers = useContext(ProviderMarksContext)
   // The open root, when the loaded list does not hold it.
+  // A filtered list holds only what matches, so it adds no row for the open record.
   const outside =
-    !outsideScope && store?.rootRow && !roots.some((row) => row.name === store.rootRow?.name)
+    !filtered &&
+    !outsideScope &&
+    store?.rootRow &&
+    !roots.some((row) => row.name === store.rootRow?.name)
       ? store.rootRow
       : null
   // A record's address differs from this one only in the selection. Without it, the
@@ -1329,6 +1384,7 @@ export function Activity({
     })
   const tasksPane = (
     <div className={styles.list}>
+      {!glimpse && <TaskFilter id={filterId} apply={actions.filter} />}
       <Table.Container
         readingKey={windowKey}
         readingPaused={live && !live.connected}
@@ -1353,7 +1409,7 @@ export function Activity({
             width: glimpse ? 150 : 88,
             label: 'CONTEXT',
             ariaLabel: 'Context impact',
-            align: 'right',
+            align: 'right' as const,
           },
         ]}
       >
@@ -1362,7 +1418,17 @@ export function Activity({
           {loadable?.newer && <LoadRecords control={loadable.newer} direction="newer" />}
           {tableRows}
           {loadable?.older && <LoadRecords control={loadable.older} direction="older" />}
-          {!page.rows.length && !page.listUnavailable && !page.anchorUnavailable && (
+          {filtered && !listed.length && !page.listUnavailable && !page.anchorUnavailable && (
+            <Table.Status>
+              <EmptyPage
+                fullSize={false}
+                iconName="Search"
+                title="No matching tasks"
+                description="Try a different filter."
+              />
+            </Table.Status>
+          )}
+          {!filtered && !page.rows.length && !page.listUnavailable && !page.anchorUnavailable && (
             <Table.Status>
               <EmptyPage
                 fullSize={false}
@@ -1411,14 +1477,7 @@ export function Activity({
                   </Table.RowLink>
                 </Table.Record>
               </Table.Cell>
-              <Table.Cell mono>{rowDuration(outside)}</Table.Cell>
-              <Table.Cell>
-                <ContextImpact
-                  bytes={outside.contextImpactBytes}
-                  partial={outside.kind === 'task' && outside.contextImpactPartial}
-                  showTitle={false}
-                />
-              </Table.Cell>
+              <RootMeasures row={outside} />
             </Table.Row>
           )}
         </Table.Body>
@@ -1545,9 +1604,9 @@ export function Activity({
             )}
             {loadable && (
               <Typography.BodySmall aria-live="polite" className={visuallyHidden}>
-                {loadable.count === 1
+                {shownCount === 1
                   ? 'The list shows 1 record.'
-                  : `The list shows ${loadable.count} records.`}
+                  : `The list shows ${shownCount} records.`}
               </Typography.BodySmall>
             )}
             {windowKey && lostPosition === windowKey && (
