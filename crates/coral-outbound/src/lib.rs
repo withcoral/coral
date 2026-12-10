@@ -14,6 +14,9 @@
 //! - [`ClientMetadata`] — a CIMD URL. Public HTTPS follows the same hardened
 //!   rule, while an exact operator-derived loopback URL is admitted only when
 //!   the configured authorization-server issuer also uses loopback HTTP.
+//! - [`PushEndpoint`] — a Web Push endpoint from any User's browser. HTTPS to
+//!   an allowed push host only: a built-in vendor host or a [`PushHost`] the
+//!   operator added.
 //! - [`ResourceIdentifier`] — an RFC 8707 `resource`, compared and recorded.
 //! - [`BrowserRedirect`] — an OAuth redirect target, handed to a browser. Also
 //!   admits a native app's reverse-domain URI scheme.
@@ -22,8 +25,9 @@
 //! only for operator-authored [`Configured`] endpoints. Untrusted source URLs
 //! must use the guarded `Client` with the bootstrap-selected destination
 //! policy, and a [`ClientMetadata`] URL must use `MetadataClient`, which
-//! resolves public addresses only. URL validation alone cannot enforce DNS
-//! destination checks at connection time.
+//! resolves public addresses only. A [`PushEndpoint`] must use `PushClient`,
+//! which reaches a built-in vendor host at public addresses only. URL
+//! validation alone cannot enforce DNS destination checks at connection time.
 //!
 //! [`ResourceIdentifier`] and [`BrowserRedirect`] describe URLs Coral never
 //! fetches. A wrapper exposes its underlying [`Url`], so callers still own the
@@ -38,8 +42,9 @@ pub use destination::{
 #[cfg(feature = "transport")]
 mod transport;
 #[cfg(feature = "transport")]
-pub use transport::{Client, FetchError, MetadataClient};
+pub use transport::{Client, FetchError, MetadataClient, PushClient, PushError, PushResponse};
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::fmt;
 use std::marker::PhantomData;
@@ -158,7 +163,8 @@ impl EndpointUrl<Configured> {
     /// Starts a `GET` to this operator-authored endpoint.
     ///
     /// Untrusted profiles cannot use a raw HTTP client: an `EndpointUrl` under
-    /// [`Discovered`], [`PublicMetadata`] or [`ClientMetadata`] has no `get`.
+    /// [`Discovered`], [`PublicMetadata`], [`ClientMetadata`] or [`PushEndpoint`]
+    /// has no `get`.
     /// The cases in `tests/compile_fail` prove that a call to it does not
     /// compile.
     pub fn get(&self, http: &reqwest::Client) -> reqwest::RequestBuilder {
@@ -168,7 +174,8 @@ impl EndpointUrl<Configured> {
     /// Starts a `POST` to this operator-authored endpoint.
     ///
     /// Untrusted profiles cannot use a raw HTTP client: an `EndpointUrl` under
-    /// [`Discovered`], [`PublicMetadata`] or [`ClientMetadata`] has no `post`.
+    /// [`Discovered`], [`PublicMetadata`], [`ClientMetadata`] or [`PushEndpoint`]
+    /// has no `post`.
     /// The cases in `tests/compile_fail` prove that a call to it does not
     /// compile.
     pub fn post(&self, http: &reqwest::Client) -> reqwest::RequestBuilder {
@@ -401,6 +408,125 @@ impl EndpointUrl<ClientMetadata> {
     }
 }
 
+/// A Web Push endpoint, which any User's browser supplies.
+///
+/// It is `https:`, and its host matches an allowed push host: a built-in
+/// vendor host, or a [`PushHost`] the operator added (ADR 0048). Any other
+/// host is refused, so no User can make Coral `POST` to a site of their
+/// choice.
+///
+/// Send to one with `PushClient`, which reaches a built-in host only at
+/// public addresses. Parse the endpoint again before each send, so that a
+/// host the operator has since removed is refused.
+pub struct PushEndpoint;
+
+impl UrlPolicy for PushEndpoint {
+    const NAME: &'static str = "EndpointUrl<PushEndpoint>";
+
+    fn transport_error() -> OutboundUrlPolicyError {
+        OutboundUrlPolicyError::PushEndpointTransport
+    }
+}
+
+impl EndpointUrl<PushEndpoint> {
+    /// Parses a push endpoint against the built-in push hosts and the ones
+    /// the operator added.
+    /// # Errors
+    /// Rejects a URL that is not `https:` or names a host outside the allow list.
+    pub fn parse(value: &str, operator_hosts: &[PushHost]) -> Result<Self, OutboundUrlPolicyError> {
+        let url = Url::parse(value).map_err(OutboundUrlPolicyError::InvalidUrl)?;
+        check_shape(&url)?;
+        if url.scheme() != "https" {
+            return Err(PushEndpoint::transport_error());
+        }
+        let host = url.host_str().ok_or(OutboundUrlPolicyError::MissingHost)?;
+        if !is_built_in_push_host(host)
+            && !operator_hosts.iter().any(|pattern| pattern.matches(host))
+        {
+            return Err(OutboundUrlPolicyError::PushHostNotAllowed);
+        }
+        Ok(Self(url, PhantomData))
+    }
+
+    /// Reports whether this endpoint names a built-in vendor push host.
+    #[cfg(feature = "transport")]
+    pub(crate) fn names_built_in_push_host(&self) -> bool {
+        self.0.host_str().is_some_and(is_built_in_push_host)
+    }
+}
+
+/// The vendor push hosts every Coral allows.
+///
+/// A send to one reaches only public addresses, whatever `[outbound]` says,
+/// and an operator who lists one again does not change that.
+const BUILT_IN_PUSH_HOSTS: [PushHost; 4] = [
+    PushHost(HostPattern::Exact(Cow::Borrowed("fcm.googleapis.com"))),
+    PushHost(HostPattern::Exact(Cow::Borrowed(
+        "updates.push.services.mozilla.com",
+    ))),
+    PushHost(HostPattern::Under(Cow::Borrowed("push.apple.com"))),
+    PushHost(HostPattern::Under(Cow::Borrowed("notify.windows.com"))),
+];
+
+fn is_built_in_push_host(host: &str) -> bool {
+    BUILT_IN_PUSH_HOSTS
+        .iter()
+        .any(|pattern| pattern.matches(host))
+}
+
+/// A push host the operator allows, besides the built-in vendor hosts.
+///
+/// It is one host name, one IP address, or `*.` and a domain, which matches
+/// every name under that domain but not the domain itself. It names no port:
+/// it allows the host on every port. A send to it follows `[outbound]`,
+/// because the operator wrote it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PushHost(HostPattern);
+
+/// A host as [`Url::host_str`] spells it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum HostPattern {
+    /// This host and no other.
+    Exact(Cow<'static, str>),
+    /// Every name under this domain, but not the domain itself.
+    Under(Cow<'static, str>),
+}
+
+impl PushHost {
+    /// Parses a push host as the operator wrote it.
+    /// # Errors
+    /// Rejects a value that is not a host name, an IP address, or `*.` and a domain.
+    pub fn parse(value: &str) -> Result<Self, OutboundUrlPolicyError> {
+        let (host, under) = match value.strip_prefix("*.") {
+            Some(domain) => (domain, true),
+            None => (value, false),
+        };
+        let host = Host::parse(host).map_err(|_error| OutboundUrlPolicyError::InvalidPushHost)?;
+        let pattern = match host {
+            // The URL parser accepts `*` in a name, but only the leading `*.` is a wildcard.
+            Host::Domain(name) if name.contains('*') => {
+                return Err(OutboundUrlPolicyError::InvalidPushHost);
+            }
+            Host::Domain(domain) if under => HostPattern::Under(domain.into()),
+            _ if under => return Err(OutboundUrlPolicyError::InvalidPushHost),
+            host => HostPattern::Exact(host.to_string().into()),
+        };
+        Ok(Self(pattern))
+    }
+
+    /// Matches whole labels: `*.push.example.test` does not match
+    /// `evilpush.example.test`.
+    fn matches(&self, host: &str) -> bool {
+        match &self.0 {
+            HostPattern::Exact(name) => host == name,
+            HostPattern::Under(domain) => host
+                .strip_suffix(&**domain)
+                .and_then(|labels| labels.strip_suffix('.'))
+                .is_some_and(|labels| labels.split('.').all(|label| !label.is_empty())),
+        }
+    }
+}
+
 /// A resource identifier Coral compares and records but never requests.
 ///
 /// # Trust
@@ -548,6 +674,12 @@ pub enum OutboundUrlPolicyError {
     ResourceIdentifierTransport,
     /// A redirect target used a scheme a browser must not be sent to.
     BrowserRedirectTransport,
+    /// A push endpoint did not use HTTPS.
+    PushEndpointTransport,
+    /// A push endpoint named a host that is not an allowed push host.
+    PushHostNotAllowed,
+    /// An operator's push host is not a host name, an IP address, or `*.` and a domain.
+    InvalidPushHost,
     /// Public metadata did not identify a document path.
     MetadataPathRequired,
     /// User information was embedded in a URL.
@@ -792,8 +924,112 @@ mod tests {
 
     use super::{
         BrowserRedirect, ClientMetadata, Configured, Discovered, EndpointUrl,
-        OutboundUrlPolicyError, PublicMetadata, ResourceIdentifier, read_bounded_body,
+        OutboundUrlPolicyError, PublicMetadata, PushEndpoint, PushHost, ResourceIdentifier,
+        read_bounded_body,
     };
+
+    /// A push endpoint is `https:` and names an allowed push host: one of the
+    /// four built-in vendor hosts, or one the operator added.
+    #[test]
+    fn push_endpoints_name_an_allowed_push_host_over_https() {
+        let operator_hosts = [
+            "push.example.test",
+            "*.push.corp.test",
+            "127.0.0.1",
+            "[::1]",
+        ]
+        .map(|host| PushHost::parse(host).expect(host));
+        for endpoint in [
+            "https://fcm.googleapis.com/fcm/send/token",
+            "https://updates.push.services.mozilla.com/wpush/v2/token",
+            "https://web.push.apple.com/token",
+            "https://wns2-par02p.notify.windows.com/w/?token=token",
+            "https://FCM.googleapis.com/fcm/send/token",
+            "https://push.example.test:8443/token",
+            "https://eu.push.corp.test/token",
+            "https://a.b.push.corp.test/token",
+            "https://127.0.0.1:8443/token",
+            "https://[::1]:8443/token",
+        ] {
+            EndpointUrl::<PushEndpoint>::parse(endpoint, &operator_hosts).expect(endpoint);
+        }
+
+        for (endpoint, expected) in [
+            (
+                "http://fcm.googleapis.com/fcm/send/token",
+                "PushEndpointTransport",
+            ),
+            ("http://push.example.test/token", "PushEndpointTransport"),
+            ("wss://web.push.apple.com/token", "PushEndpointTransport"),
+            // A wildcard names the hosts under a domain, not the domain itself.
+            ("https://push.apple.com/token", "PushHostNotAllowed"),
+            ("https://notify.windows.com/token", "PushHostNotAllowed"),
+            ("https://push.corp.test/token", "PushHostNotAllowed"),
+            // A match is on whole labels.
+            ("https://evilpush.apple.com/token", "PushHostNotAllowed"),
+            (
+                "https://fcm.googleapis.com.evil.test/token",
+                "PushHostNotAllowed",
+            ),
+            ("https://googleapis.com/token", "PushHostNotAllowed"),
+            ("https://sub.push.example.test/token", "PushHostNotAllowed"),
+            ("https://localhost/token", "PushHostNotAllowed"),
+            ("https://127.0.0.2/token", "PushHostNotAllowed"),
+            ("https://169.254.169.254/token", "PushHostNotAllowed"),
+            (
+                "https://user@fcm.googleapis.com/token",
+                "CredentialsNotAllowed",
+            ),
+            (
+                "https://fcm.googleapis.com/token#fragment",
+                "FragmentNotAllowed",
+            ),
+        ] {
+            let error =
+                EndpointUrl::<PushEndpoint>::parse(endpoint, &operator_hosts).expect_err(endpoint);
+            assert_eq!(format!("{error:?}"), expected, "{endpoint}");
+        }
+
+        // With no operator hosts, only the built-in vendor hosts are allowed.
+        assert!(matches!(
+            EndpointUrl::<PushEndpoint>::parse("https://push.example.test/token", &[]),
+            Err(OutboundUrlPolicyError::PushHostNotAllowed)
+        ));
+    }
+
+    /// An operator writes a push host as a name, an IP address, or `*.` and a
+    /// domain. A port, a path or a wildcard on an address is refused.
+    #[test]
+    fn push_hosts_are_a_name_an_address_or_every_name_under_a_domain() {
+        for host in [
+            "push.example.test",
+            "*.push.example.test",
+            "10.0.0.8",
+            "[fd00::1]",
+        ] {
+            PushHost::parse(host).expect(host);
+        }
+        for host in [
+            "",
+            "*",
+            "*.",
+            "*.10.0.0.8",
+            "*.*.push.example.test",
+            "push.*.example.test",
+            "push.example.test:8443",
+            "push.example.test/path",
+            "https://push.example.test",
+            "fd00::1",
+        ] {
+            assert!(
+                matches!(
+                    PushHost::parse(host),
+                    Err(OutboundUrlPolicyError::InvalidPushHost)
+                ),
+                "{host}"
+            );
+        }
+    }
 
     #[test]
     fn configured_endpoints_allow_https_and_explicit_loopback_http() {
@@ -984,8 +1220,18 @@ mod tests {
             "https://client.example.test/oauth/client.json?token=hidden",
         )
         .expect("metadata URL");
+        // A push endpoint's path is the secret that lets anyone push to it.
+        let push = EndpointUrl::<PushEndpoint>::parse(
+            "https://fcm.googleapis.com/fcm/send/secret?token=hidden",
+            &[],
+        )
+        .expect("push endpoint");
 
-        for rendered in [format!("{configured:?}"), format!("{metadata:?}")] {
+        for rendered in [
+            format!("{configured:?}"),
+            format!("{metadata:?}"),
+            format!("{push:?}"),
+        ] {
             assert!(rendered.contains("/<redacted>"));
             assert!(!rendered.contains("secret"));
             assert!(!rendered.contains("hidden"));
@@ -996,6 +1242,7 @@ mod tests {
         // thing distinguishing them in a log.
         assert!(format!("{configured:?}").starts_with("EndpointUrl<Configured>"));
         assert!(format!("{metadata:?}").starts_with("EndpointUrl<PublicMetadata>"));
+        assert!(format!("{push:?}").starts_with("EndpointUrl<PushEndpoint>"));
     }
 
     #[test]
@@ -1315,6 +1562,9 @@ impl fmt::Display for OutboundUrlPolicyError {
             Self::ClientMetadataTransport => f.write_str("OAuth client metadata URL must use public HTTPS or an authorized explicit-loopback HTTP endpoint"),
             Self::ResourceIdentifierTransport => f.write_str("resource identifier must use HTTPS or explicit loopback HTTP"),
             Self::BrowserRedirectTransport => f.write_str("redirect URI must use HTTPS, explicit loopback HTTP, or a reverse-domain app scheme"),
+            Self::PushEndpointTransport => f.write_str("push endpoint must use HTTPS"),
+            Self::PushHostNotAllowed => f.write_str("push endpoint host is not an allowed push host"),
+            Self::InvalidPushHost => f.write_str("push host must be a host name, an IP address, or `*.` followed by a domain"),
             Self::MetadataPathRequired => f.write_str("public metadata URL must include a non-root path"),
             Self::CredentialsNotAllowed => f.write_str("URL must not include credentials"),
             Self::FragmentNotAllowed => f.write_str("URL must not include a fragment"),

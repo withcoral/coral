@@ -1582,8 +1582,11 @@ dependencies = [
 name = "coral-outbound"
 version = "1.15.5"
 dependencies = [
+ "httpdate",
+ "rcgen",
  "reqwest",
  "tokio",
+ "tokio-rustls",
  "trybuild",
  "url",
  "wiremock",
