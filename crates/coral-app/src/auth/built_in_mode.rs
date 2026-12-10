@@ -96,9 +96,9 @@ impl SignInMode for BuiltInMode {
                 )),
                 Ok(Some(_)) | Err(()) => Named::Refused(malformed()),
             },
-            RequestMethod::Post => match parse_post_sign_in(request.body) {
-                Ok(Some(value)) if !value.is_empty() => Named::SignIn(SignInValue::new(value)),
-                Ok(_) | Err(()) => Named::Refused(malformed()),
+            RequestMethod::Post => match parse_sign_in_form(request.body) {
+                Ok(form) => Named::SignIn(form.sign_in),
+                Err(()) => Named::Refused(malformed()),
             },
         }
     }
@@ -290,11 +290,6 @@ fn parse_sign_in(raw: &str) -> Result<Option<String>, ()> {
     Ok(sign_in)
 }
 
-fn parse_post_sign_in(body: &[u8]) -> Result<Option<String>, ()> {
-    let raw = std::str::from_utf8(body).map_err(|_error| ())?;
-    parse_sign_in(raw)
-}
-
 /// Parses a URL-encoded sign-in form body within [`query`]'s parameter bounds.
 fn parse_sign_in_form(body: &[u8]) -> Result<SignInForm, ()> {
     let raw = std::str::from_utf8(body).map_err(|_error| ())?;
@@ -368,12 +363,12 @@ mod tests {
 
     use super::{
         BuiltInMode, SIGN_IN_INVALID, SIGN_IN_MALFORMED, SIGN_IN_REQUIRED, SIGN_IN_UNAVAILABLE,
-        parse_post_sign_in, parse_sign_in, parse_sign_in_form, sign_in_url, wait_message,
+        parse_sign_in, parse_sign_in_form, sign_in_url, wait_message,
     };
     use crate::auth::authorization_server::approval_page::APPROVAL_PAGE_STYLES;
     use crate::auth::authorization_server::test_state::{
         assert_approval_page_headers, browser, cookie_pair, database, serve_built_in_mode,
-        sign_in_rows,
+        sign_in_rows, ticket_from_page,
     };
     use crate::auth::query;
     use crate::auth::test_config::AUTH_ISSUER;
@@ -460,6 +455,8 @@ mod tests {
             post_req(b"email=a%40b.test&password=pw"),
             post_req(b"sign_in=&email=a%40b.test&password=pw"),
             post_req(b"sign_in=token-1&%73ign_in=2&email=a&password=b"),
+            post_req(b"sign_in=token-1&password=pw"),
+            post_req(b"sign_in=token-1&email=ada%40example.test"),
             post_req(&[0xff, 0xfe]),
         ] {
             let Named::Refused(refusal) = mode.names(&bad_names, clock.now()) else {
@@ -706,10 +703,6 @@ mod tests {
         for raw in query::rejected_queries() {
             assert!(parse_sign_in(&raw).is_err(), "accepted malformed query");
             assert!(
-                parse_post_sign_in(raw.as_bytes()).is_err(),
-                "accepted malformed POST sign_in"
-            );
-            assert!(
                 parse_sign_in_form(raw.as_bytes()).is_err(),
                 "accepted malformed POST form"
             );
@@ -843,28 +836,79 @@ mod tests {
         client_id: &str,
         redirect_uri: &str,
         resource: &str,
+        coral_audience: Option<&str>,
         code: &str,
     ) -> Value {
-        let body = form_urlencoded::Serializer::new(String::new())
-            .append_pair("grant_type", "authorization_code")
+        let mut form = form_urlencoded::Serializer::new(String::new());
+        form.append_pair("grant_type", "authorization_code")
             .append_pair("code", code)
             .append_pair("redirect_uri", redirect_uri)
             .append_pair("code_verifier", PKCE_VERIFIER)
             .append_pair("client_id", client_id)
-            .append_pair("resource", resource)
-            .finish();
+            .append_pair("resource", resource);
+        if let Some(audience) = coral_audience {
+            form.append_pair("coral_audience", audience);
+        }
         let response = http
             .post(format!("{endpoint}/oauth/token"))
             .header(
                 reqwest::header::CONTENT_TYPE,
                 "application/x-www-form-urlencoded",
             )
-            .body(body)
+            .body(form.finish())
             .send()
             .await
             .expect("POST /oauth/token");
         assert_eq!(response.status(), StatusCode::OK, "token exchange");
         response.json().await.expect("token JSON")
+    }
+
+    async fn start_reef_web_session(
+        http: &reqwest::Client,
+        endpoint: &str,
+        client_id: &str,
+        refresh_token: &str,
+    ) {
+        let start_body = form_urlencoded::Serializer::new(String::new())
+            .append_pair("refresh_token", refresh_token)
+            .append_pair("client_id", client_id)
+            .append_pair("max_age", "3600")
+            .finish();
+        let started = http
+            .post(format!("{endpoint}/oauth/session"))
+            .header(
+                reqwest::header::CONTENT_TYPE,
+                "application/x-www-form-urlencoded",
+            )
+            .body(start_body)
+            .send()
+            .await
+            .expect("POST /oauth/session");
+        assert_eq!(started.status(), StatusCode::CREATED, "start web session");
+        let started_json: Value = started.json().await.expect("session JSON");
+        let session = started_json
+            .get("session")
+            .and_then(Value::as_str)
+            .filter(|handle| !handle.is_empty())
+            .expect("session handle");
+
+        let token_body = form_urlencoded::Serializer::new(String::new())
+            .append_pair("session", session)
+            .append_pair("client_id", client_id)
+            .finish();
+        let minted = http
+            .post(format!("{endpoint}/oauth/session/token"))
+            .header(
+                reqwest::header::CONTENT_TYPE,
+                "application/x-www-form-urlencoded",
+            )
+            .body(token_body)
+            .send()
+            .await
+            .expect("POST /oauth/session/token");
+        assert_eq!(minted.status(), StatusCode::OK, "mint session token");
+        let minted_json: Value = minted.json().await.expect("session token JSON");
+        assert!(has_non_empty_field(&minted_json, "access_token"));
     }
 
     fn has_non_empty_field(json: &Value, field: &str) -> bool {
@@ -873,12 +917,8 @@ mod tests {
             .is_some_and(|value| !value.is_empty())
     }
 
-    async fn seed_owner_and_workspace(
-        fixture: &TestDatabase,
-        now: UnixNanos,
-    ) -> coral_workspace::WorkspaceId {
-        let directory = UserDirectory::new(fixture.database());
-        let owner = directory
+    async fn claim_owner(fixture: &TestDatabase, now: UnixNanos) -> ChangeContext {
+        let owner = UserDirectory::new(fixture.database())
             .create_first_owner(
                 "ada@example.test",
                 "Ada",
@@ -888,15 +928,22 @@ mod tests {
             )
             .await
             .expect("claim first owner");
-        let context = ChangeContext::new(
+        ChangeContext::new(
             AuthenticatedUser::organization_member(
                 owner.user_id().clone(),
                 OrganizationRole::Owner,
             ),
             now,
             TraceId::current_or_new(),
-        );
-        directory
+        )
+    }
+
+    async fn seed_owner_and_workspace(
+        fixture: &TestDatabase,
+        now: UnixNanos,
+    ) -> coral_workspace::WorkspaceId {
+        let context = claim_owner(fixture, now).await;
+        UserDirectory::new(fixture.database())
             .create_from_email(
                 &context,
                 &RequestId::parse("00000000-0000-4000-8000-000000000010").expect("request id"),
@@ -936,6 +983,22 @@ mod tests {
                 .expect("GET HTML")
                 .contains("This deployment is not claimed yet.")
         );
+
+        // A malformed POST omitting `password` is refused directly without clearing the cookie.
+        let malformed_post = http
+            .post(format!("{endpoint}/auth/built-in/sign-in"))
+            .header(COOKIE, &cookie)
+            .header(
+                reqwest::header::CONTENT_TYPE,
+                "application/x-www-form-urlencoded",
+            )
+            .body(format!("sign_in={sign_in}&email=ada%40example.test"))
+            .send()
+            .await
+            .expect("malformed POST");
+        assert_eq!(malformed_post.status(), StatusCode::BAD_REQUEST);
+        assert!(!malformed_post.headers().contains_key(LOCATION));
+        assert!(!clears_sign_in_cookie(&malformed_post));
 
         for (case, email, password) in [
             ("wrong password", "ada@example.test", "wrong-password"),
@@ -978,9 +1041,23 @@ mod tests {
             .clone();
         assert!(query.contains(&("state".into(), "client-state".into())));
         assert!(query.contains(&("iss".into(), AUTH_ISSUER.into())));
-        let tokens = exchange_code(http, endpoint, &reef_client, &reef_callback, WEB, &code).await;
+        let tokens = exchange_code(
+            http,
+            endpoint,
+            &reef_client,
+            &reef_callback,
+            WEB,
+            Some("reef"),
+            &code,
+        )
+        .await;
         assert!(has_non_empty_field(&tokens, "access_token"));
-        assert!(has_non_empty_field(&tokens, "refresh_token"));
+        let refresh_token = tokens
+            .get("refresh_token")
+            .and_then(Value::as_str)
+            .filter(|token| !token.is_empty())
+            .expect("Reef refresh token");
+        start_reef_web_session(http, endpoint, &reef_client, refresh_token).await;
     }
 
     async fn complete_mcp_sign_in_with_workspace_picker(
@@ -1015,14 +1092,10 @@ mod tests {
         assert!(html.contains("Choose a workspace"));
         assert!(html.contains("Signed in as <bdi>ada@example.test</bdi>"));
         assert!(html.contains("<bdi>Engineering</bdi>"));
-        let ticket = html
-            .split("name=\"ticket\" value=\"")
-            .nth(1)
-            .and_then(|tail| tail.split('"').next())
-            .expect("approval ticket");
+        let ticket = ticket_from_page(&html);
 
         let choice_body = form_urlencoded::Serializer::new(String::new())
-            .append_pair("ticket", ticket)
+            .append_pair("ticket", &ticket)
             .append_pair("decision", "continue")
             .append_pair("workspace", &workspace_id.to_string())
             .finish();
@@ -1050,6 +1123,7 @@ mod tests {
             &mcp_client,
             CALLBACK,
             ORGANIZATION_MCP,
+            None,
             &code,
         )
         .await;
@@ -1080,26 +1154,8 @@ mod tests {
     }
 
     async fn seed_owner_and_disabled_member(fixture: &TestDatabase, now: UnixNanos) {
-        let directory = UserDirectory::new(fixture.database());
-        let owner = directory
-            .create_first_owner(
-                "ada@example.test",
-                "Ada",
-                "correct horse battery staple",
-                now,
-                TraceId::current_or_new(),
-            )
-            .await
-            .expect("claim first owner");
-        let context = ChangeContext::new(
-            AuthenticatedUser::organization_member(
-                owner.user_id().clone(),
-                OrganizationRole::Owner,
-            ),
-            now,
-            TraceId::current_or_new(),
-        );
-        let disabled = directory
+        let context = claim_owner(fixture, now).await;
+        let disabled = UserDirectory::new(fixture.database())
             .create_from_email(
                 &context,
                 &RequestId::parse("00000000-0000-4000-8000-000000000020").expect("request id"),
@@ -1296,8 +1352,30 @@ mod tests {
 
     impl<S> tracing_subscriber::Layer<S> for AllLevelCapturedLogs
     where
-        S: tracing::Subscriber,
+        S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
     {
+        fn on_new_span(
+            &self,
+            attrs: &tracing::span::Attributes<'_>,
+            _id: &tracing::span::Id,
+            _context: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            let mut captured = self.0.lock().expect("captured logs");
+            attrs.record(&mut AllFieldRecorder(&mut captured));
+            captured.push('\n');
+        }
+
+        fn on_record(
+            &self,
+            _id: &tracing::span::Id,
+            values: &tracing::span::Record<'_>,
+            _context: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            let mut captured = self.0.lock().expect("captured logs");
+            values.record(&mut AllFieldRecorder(&mut captured));
+            captured.push('\n');
+        }
+
         fn on_event(
             &self,
             event: &tracing::Event<'_>,
@@ -1419,6 +1497,18 @@ mod tests {
             .await
             .expect("right password");
 
+        // Exercise both error-logging paths: corrupt Sign-in Credential hash (`check_sign_in`)
+        // and unmigrated DB (`has_organization_owner`).
+        fixture
+            .execute_fixture_sql("UPDATE sign_in_credentials SET password_hash = 'not-a-phc-hash'")
+            .await
+            .expect("corrupt stored hash");
+        let corrupt_refusal = mode
+            .check(&right_req, &sign_in, &SignInClient::Web, clock.as_ref())
+            .await
+            .expect_err("corrupt hash refused");
+        assert_eq!(corrupt_refusal.code(), SIGN_IN_UNAVAILABLE);
+
         let unmigrated = TestDatabase::new(&coral_db::MigrationPlan::shared(&[]))
             .await
             .expect("unmigrated db");
@@ -1434,10 +1524,15 @@ mod tests {
 
         let captured = logs.captured();
         assert!(
-            captured.contains(" error.type="),
-            "expected safe error.type on DB failure: {captured}"
+            captured.contains(" error.type=\"corrupt_data\""),
+            "expected safe corrupt_data error.type on check_sign_in failure: {captured}"
         );
-        let debug_dump = format!("{right_req:?} {sign_in:?} {proved:?} {broken_refusal:?}");
+        assert!(
+            captured.matches(" error.type=").count() >= 2,
+            "expected safe error.type on both error paths: {captured}"
+        );
+        let debug_dump =
+            format!("{right_req:?} {sign_in:?} {proved:?} {corrupt_refusal:?} {broken_refusal:?}");
         for canary in [
             CANARY_EMAIL,
             CANARY_UNKNOWN,
