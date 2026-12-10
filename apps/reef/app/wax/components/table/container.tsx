@@ -24,7 +24,6 @@ import {
   CELL_HEIGHT_PX,
   GROUP_DEPTH_PROPERTY,
   GROUP_HEADING_HEIGHT_PROPERTY,
-  HIDDEN_END_PROPERTY,
   groupHeadingHeightPx,
   HEADING_HEIGHT_PX,
   ROWS_MAX_HEIGHT_PROPERTY,
@@ -189,7 +188,6 @@ export function Container({
   useImperativeHandle(ref, () => readingRef.current!)
   const groupHeadingHeight = headingHeightOverride ?? groupHeadingHeightPx(density, groupHeadings)
   const onScroll = usePinnedGroup(readingRef, density, groupHeadingHeight, onPinnedGroupChange)
-  useHiddenEnd(readingRef, layout === 'scroll' && rowHighlight === 'fill')
   const unpinned = useUnpinnedHeadings(
     readingRef,
     layout,
@@ -300,43 +298,6 @@ function useUnpinnedHeadings(
     }
   }, [table, layout, headingHeight, groupHeadingHeight])
   return unpinned
-}
-
-/**
- * Sets how far a scroll table's rows reach past its visible end, so a row can draw a mark
- * at the end you see while the table scrolls sideways.
- */
-function useHiddenEnd(table: RefObject<HTMLDivElement | null>, on: boolean) {
-  useLayoutEffect(() => {
-    const element = table.current
-    if (!element || !on) return
-    let hidden = -1
-    const measure = () => {
-      const now = Math.max(0, element.scrollWidth - element.clientWidth - element.scrollLeft)
-      if (now === hidden) return
-      hidden = now
-      element.style.setProperty(HIDDEN_END_PROPERTY, `${now}px`)
-    }
-    measure()
-    // The rows can widen or narrow inside a table that keeps its size, so the table's
-    // head and body are watched as well.
-    const observer = new ResizeObserver(measure)
-    const watch = () => {
-      observer.disconnect()
-      observer.observe(element)
-      for (const child of element.children) observer.observe(child)
-    }
-    watch()
-    const children = new MutationObserver(watch)
-    children.observe(element, { childList: true })
-    element.addEventListener('scroll', measure, { passive: true })
-    return () => {
-      observer.disconnect()
-      children.disconnect()
-      element.removeEventListener('scroll', measure)
-      element.style.removeProperty(HIDDEN_END_PROPERTY)
-    }
-  }, [table, on])
 }
 
 /**

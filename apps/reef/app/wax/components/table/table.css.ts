@@ -16,7 +16,6 @@ import {
   MAX_ALIGNED_COLUMNS,
   ROW_CONTROLS,
   ROWS_MAX_HEIGHT_PROPERTY,
-  HIDDEN_END_PROPERTY,
   SCROLL_END_ROOM_PROPERTY,
 } from './constants'
 
@@ -447,18 +446,22 @@ export const groupHeading = recipe({
 
 // `Table.Container rowHighlight="fill"`: the open and the current row take one pale green
 // fill in place of the cursor's ring. The open row keeps its edge bar, beside a status
-// marker when the row has one, and the current row takes a short line in its end padding,
-// so the two still read apart without their colour.
-export const filledRowHighlight = style({})
+// marker when the row has one, and the current row takes a short line at the table's
+// visible end, so the two still read apart without their colour.
 const filledTint = `color-mix(in srgb, ${theme.content.selection} 45%, transparent)`
 const filledCue = theme.content.accentContent.secondary
-// The line keeps clear of the overlay scrollbar, which takes the last 8px, and stays at
-// the end you see while the rows scroll sideways.
-const filledCueEnd = `calc(8px + var(${HIDDEN_END_PROPERTY}, 0px))`
+// Base UI measures how far the rows reach past the scroll area's visible end, on the
+// table, its viewport. The alias inherits, so a row can read it.
+const hiddenEnd = createVar()
+export const filledRowHighlight = style({
+  vars: { [hiddenEnd]: 'var(--scroll-area-overflow-x-end, 0px)' },
+})
 // Three row classes outrank a found row's tint and a group heading's selection, under the
 // pointer too. The tint lies over the opaque heading colour, so a pinned heading stays opaque.
-const filled = (states: string) =>
-  [states, `${states}:hover`].map((state) => `${filledRowHighlight} ${row}${row}${row}${state}`)
+const filled = (states: string, part = '') =>
+  [states, `${states}:hover`].map(
+    (state) => `${filledRowHighlight} ${row}${row}${row}${state}${part}`,
+  )
 globalStyle(filled(`:is(${selectedRow}, ${activeRow})`).join(', '), {
   backgroundColor: theme.surface.mainContent,
   backgroundImage: `linear-gradient(${filledTint}, ${filledTint})`,
@@ -479,12 +482,61 @@ globalStyle(filled(selectedRow).join(', '), {
 globalStyle(filled(`${selectedRow}${markedRow}`).join(', '), {
   boxShadow: `inset 6px 0 ${theme.content.primary}`,
 })
-// Forced colors drop the line with the fill; the current row's transparent outline shows.
-globalStyle(filled(activeRow).join(', '), {
+// The line is drawn over the cells, as the visible end can fall on a timeline bar, and
+// the row's own fill around it keeps it apart from the bar. The row holds it: a pinned
+// heading by its sticky place, every other row by a relative one. The row isolates it,
+// so it never shows through a pinned heading above the row.
+globalStyle(filled(activeRow).join(', '), { isolation: 'isolate' })
+globalStyle(
+  [
+    ...filled(`${activeRow}:not([data-pinned-heading])`),
+    ...filled(activeRow).map((selector) =>
+      selector.replace(filledRowHighlight, `${filledRowHighlight}${unpinnedHeadings}`),
+    ),
+  ].join(', '),
+  { position: 'relative' },
+)
+globalStyle(filled(activeRow, '::after').join(', '), {
+  content: '""',
+  position: 'absolute',
+  // In a row's 12px end padding: the line clear of the overlay scrollbar, which takes the
+  // last 8px, and the fill around it clear of the last cell.
+  insetInlineEnd: `calc(7px + ${hiddenEnd})`,
+  insetBlockStart: 'calc(50% - 8px)',
+  width: 3,
+  height: 16,
+  paddingInline: 1,
+  zIndex: 1,
+  pointerEvents: 'none',
+  backgroundColor: theme.surface.mainContent,
   backgroundImage: `linear-gradient(${filledCue}, ${filledCue}), linear-gradient(${filledTint}, ${filledTint})`,
-  backgroundPosition: `right ${filledCueEnd} center, 0 0`,
-  backgroundRepeat: 'no-repeat',
-  backgroundSize: '3px 16px, auto',
+  backgroundClip: 'content-box, padding-box',
+  backgroundOrigin: 'content-box, padding-box',
+  // Forced colors drop it with the fill; the current row's transparent outline shows.
+  '@media': { '(forced-colors: active)': { display: 'none' } },
+})
+// In forced colors an open row that is also current marks its edge inside the outline, so
+// the two read apart, in place of the border the outline would cover.
+globalStyle(filled(`${selectedRow}${activeRow}`).join(', '), {
+  '@media': {
+    '(forced-colors: active)': {
+      borderInlineStart: 'none',
+      paddingInlineStart: scrollRowPaddingInline,
+    },
+  },
+})
+globalStyle(filled(`${selectedRow}${activeRow}`, '::before').join(', '), {
+  '@media': {
+    '(forced-colors: active)': {
+      content: '""',
+      position: 'absolute',
+      insetBlock: 5,
+      insetInlineStart: 5,
+      width: 3,
+      forcedColorAdjust: 'none',
+      backgroundColor: 'CanvasText',
+    },
+  },
 })
 
 export const groupHeadingFirstCell = style({
