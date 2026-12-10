@@ -967,11 +967,23 @@ export const FindInTaskChecks: Story = {
     // its end, under the pointer too. Other matches keep their amber tint.
     const other = row('invocations/support-audit-2-listComments')!
     if (await inTestBrowser()) {
-      await expect(await rowPaint(table, first)).toEqual({ fill: 'green', endLine: true })
-      await expect(await rowPaint(table, other)).toEqual({ fill: 'amber', endLine: false })
+      await expect(await rowPaint(table, first)).toEqual({
+        fill: 'green',
+        endLine: true,
+        ring: false,
+      })
+      await expect(await rowPaint(table, other)).toEqual({
+        fill: 'amber',
+        endLine: false,
+        ring: false,
+      })
       await expect(getComputedStyle(first).boxShadow).toBe('none')
       await hover(first)
-      await expect(await rowPaint(table, first)).toEqual({ fill: 'green', endLine: true })
+      await expect(await rowPaint(table, first)).toEqual({
+        fill: 'green',
+        endLine: true,
+        ring: false,
+      })
       await unhover(first)
     }
     // Marking hides no row, and typing opens nothing.

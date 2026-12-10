@@ -204,7 +204,7 @@ type Story = StoryObj<typeof meta>
 const barOf = (row: HTMLElement) => row.querySelector<HTMLElement>('[data-timeline-track]')!
 /** The cursor row shows on screen: a green fill, and a line at the table's visible end. */
 const showsCursor = async (table: HTMLElement, row: HTMLElement) =>
-  expect(await rowPaint(table, row)).toEqual({ fill: 'green', endLine: true })
+  expect(await rowPaint(table, row)).toEqual({ fill: 'green', endLine: true, ring: false })
 /** Neither the table nor the scroll area around it rings the table, beside a cursor row. */
 const showsNoTableRing = async (table: HTMLElement) => {
   await expect(getComputedStyle(table).outlineStyle).toBe('none')
@@ -767,12 +767,20 @@ export const FindStepWhileLoading: Story = {
     await expect(row('Task 1')).not.toHaveAttribute('data-active')
     if (!(await inTestBrowser())) return
     await showsCursor(table, row('Task 3'))
-    await expect(await rowPaint(table, row('Task 1'))).toEqual({ fill: 'green', endLine: false })
+    await expect(await rowPaint(table, row('Task 1'))).toEqual({
+      fill: 'green',
+      endLine: false,
+      ring: false,
+    })
     loads.open()
     await heading(rail()!, 'Task 3')
     await expect(row('Task 3')).toHaveAttribute('aria-selected', 'true')
     await showsCursor(table, row('Task 3'))
-    await expect(await rowPaint(table, row('Task 1'))).toEqual({ fill: 'neutral', endLine: false })
+    await expect(await rowPaint(table, row('Task 1'))).toEqual({
+      fill: 'neutral',
+      endLine: false,
+      ring: false,
+    })
   },
 }
 

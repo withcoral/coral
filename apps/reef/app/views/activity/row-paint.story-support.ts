@@ -8,7 +8,10 @@ export type RowFill = 'green' | 'amber' | 'neutral' | 'other'
  * its fill, and whether the current row's end line shows in the last 12px before the
  * table's visible end: a green stroke, 3:1 or more against the fill, one 14px to 18px
  * run down a column. A ring runs the row's whole height, and text or a bar is no such
- * stroke. Null outside the test browser.
+ * stroke. And whether a ring shows: the row's second pixel row, left of the end strip, in
+ * another colour than its fill, past the blend of a row placed between two pixels. A group
+ * heading's 1px top border lies above it. Null
+ * outside the test browser.
  */
 export async function rowPaint(table: HTMLElement, row: HTMLElement) {
   // The screenshot is taken after the boxes are read, so a table that still moves, as the
@@ -29,18 +32,20 @@ export async function rowPaint(table: HTMLElement, row: HTMLElement) {
     )
     const pixels = await paintedPixels(table, [
       new DOMRect(left, top, right - left, height),
+      new DOMRect(left, top, right - left - 12, 1),
       ...columns,
     ])
     if (!pixels) return null
     const moved = table.getBoundingClientRect()
     if (moved.left !== port.left || moved.top !== port.top) continue
-    const [whole, ...strokes] = pixels
+    const [whole, edge, ...strokes] = pixels
     const fill = mostCommon(whole!)
     const scale = Math.round(strokes[0]!.length / 4 / Math.round(height * devicePixelRatio)) || 1
     const longest = Math.max(...strokes.map((column) => longestRun(column, scale, fill)))
     return {
       fill: hue(fill),
       endLine: longest >= 14 * devicePixelRatio && longest <= 18 * devicePixelRatio,
+      ring: distance(mostCommon(edge!), fill) > 8,
     }
   }
   throw new Error('The table kept moving while its rows were read.')
@@ -85,6 +90,10 @@ function hue([red, green, blue]: Rgb): RowFill {
   if (green > red && green > blue) return 'green'
   if (red >= green && green > blue) return 'amber'
   return 'other'
+}
+
+function distance(a: Rgb, b: Rgb) {
+  return Math.max(...a.map((value, index) => Math.abs(value - b[index]!)))
 }
 
 // WCAG 2.2's relative luminance and contrast ratio.
