@@ -5785,11 +5785,23 @@ pub struct ActivityTask {
     /// workspaces/{workspace}/agents/{agent} if an Agent started it; empty for a User.
     #[prost(string, tag = "9")]
     pub agent: ::prost::alloc::string::String,
+    /// Set when the read has a query: true if intent contains it, false if only
+    /// the intent of one of the Task's Runs does.
+    #[prost(bool, optional, tag = "12")]
+    pub intent_matches: ::core::option::Option<bool>,
+    /// How many of the Task's Run submissions have an intent that contains the
+    /// read's query. Zero without a query.
+    #[prost(uint32, tag = "13")]
+    pub matching_run_count: u32,
+    /// The intent of the earliest such submission. Empty if there is none.
+    #[prost(string, tag = "14")]
+    pub matching_run_intent: ::prost::alloc::string::String,
 }
 /// A set of already-loaded records to refresh.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ActivityRecords {
-    /// Up to page_size resource names. Records that are gone are left out, not replaced.
+    /// Up to page_size resource names. Unavailable records and records that do not
+    /// match the query are left out, not replaced.
     #[prost(string, repeated, tag = "1")]
     pub names: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
 }
@@ -6975,21 +6987,29 @@ pub struct BrowseActivityRootsRequest {
     #[prost(message, optional, tag = "1")]
     pub scope: ::core::option::Option<ActivityScope>,
     /// Return the page before this Task or Run name. Cannot be combined with after or anchor.
+    /// The named record must be in scope and match the query, if set.
     #[prost(string, tag = "2")]
     pub before: ::prost::alloc::string::String,
-    /// Return the page after this Task or Run name.
+    /// Return the page after this Task or Run name, which must also be in scope and match the query.
     #[prost(string, tag = "3")]
     pub after: ::prost::alloc::string::String,
     /// 1 to 100; zero means 50.
     #[prost(uint32, tag = "4")]
     pub page_size: u32,
     /// Start the page at this Task or Run, followed by older ones. Cannot be combined with
-    /// before or after. The anchor must be in scope.
+    /// before or after. The anchor must be in scope and match the query, if set.
     #[prost(string, tag = "5")]
     pub anchor: ::prost::alloc::string::String,
     /// Refresh only these Tasks and Runs. Cannot be combined with before, after or anchor.
     #[prost(message, optional, tag = "6")]
     pub retained: ::core::option::Option<ActivityRecords>,
+    /// Return only the Tasks whose intent, or the intent of one of their Runs,
+    /// contains this text. Every character stands for itself, in any case under
+    /// Unicode simple case folding. Surrounding whitespace is ignored. 3 to 1024
+    /// characters; leave empty to list all activity. Runs started outside a Task
+    /// never match.
+    #[prost(string, tag = "7")]
+    pub query: ::prost::alloc::string::String,
 }
 /// One top-level entry: a Task, or a Run started outside any Task.
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -7023,7 +7043,7 @@ pub struct BrowseActivityRootsResponse {
     /// Older entries exist after this page.
     #[prost(bool, tag = "4")]
     pub has_after: bool,
-    /// The anchor, or every record in retained, is gone.
+    /// The anchor, or every record in retained, is unavailable or does not match the query.
     #[prost(bool, tag = "5")]
     pub anchor_unavailable: bool,
 }

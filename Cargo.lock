@@ -1839,6 +1839,7 @@ dependencies = [
  "coral-test-support",
  "coral-tools",
  "coral-workspace",
+ "regex-syntax",
  "sea-query",
  "serde",
  "serde_json",
