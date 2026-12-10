@@ -114,9 +114,10 @@ export function useActivityTrace(
   // answer and mark that follows it.
   useEffect(() => {
     if (current === held) return
+    // oxlint-disable-next-line react/set-state-in-effect -- An update made while rendering is what React drops; see above.
     if (current && current.epoch > started) setStarted(current.epoch)
     setHeld((value) => follow(value, root, page, started + 1))
-  })
+  }, [current, held, started, root, page])
   const store = current?.store ?? null
   const [restoring, setRestoring] = useState(false)
   const settled = store && (traceProgress(store).complete || store.failed || store.unavailable)

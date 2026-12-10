@@ -327,7 +327,9 @@ it.each([
     [task, other],
   )
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'], shouldAdvanceTime: true })
-  onTestFinished(() => vi.useRealTimers())
+  onTestFinished(() => {
+    vi.useRealTimers()
+  })
   const view = mount(source)
   await view.shows('2/2 complete')
   if (evidence) {
