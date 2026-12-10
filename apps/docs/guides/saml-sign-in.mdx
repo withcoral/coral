@@ -90,12 +90,6 @@ For the full list of `[auth.provider]` keys and defaults, see the [configuration
   </Step>
 </Steps>
 
-## Sign-in cookies, response size and clocks
-
-- **HTTPS and sign-in cookies.** Your identity provider posts the SAML response to `/auth/saml/acs` from another site. Coral binds each sign-in to the browser that started it with a `SameSite=None; Secure` cookie that lasts 5 minutes. Once Coral matches the cookie, it clears the cookie when the sign-in finishes, whether it succeeds or fails. Non-loopback deployments need `https` in `listeners.auth.public_url`.
-- **Size of the response.** Coral accepts a POST body of up to 256 KiB at `/auth/saml/acs`. For a larger one, Coral returns HTTP `413 Payload Too Large`.
-- **Clock skew.** Coral allows 60 seconds of clock skew on the `NotBefore` and `NotOnOrAfter` times in an assertion.
-
 ## Rotate signing certificates
 
 An expired certificate does not stop Coral from starting. When Coral starts, it logs a warning for each certificate in `certificates` that is past its `notAfter` date, or that expires within 30 days.
@@ -143,3 +137,9 @@ When Coral refuses a SAML sign-in, it reports a code and a UTC time. Coral store
 | `saml_validity`            | Coral's clock is outside the `NotBefore` or `NotOnOrAfter` time of `Conditions` or of `SubjectConfirmationData`, by more than 60 seconds. Or `SubjectConfirmationData` has no `NotOnOrAfter`. Or the assertion holds more than one `Conditions`. Or a time is not in UTC, in the form `...Z`.                                                                       | Synchronize the clocks of Coral's hosts, for example with NTP. At your identity provider, check the lifetime of the assertion, and that it writes times in UTC.                                                                                                                                    |
 | `saml_audience`            | `Conditions` is missing, or has no `AudienceRestriction`. Or an `AudienceRestriction` does not include `<listeners.auth.public_url>/auth/saml/metadata`. Or `Conditions` holds a condition that Coral does not support, such as `OneTimeUse` or `ProxyRestriction`.                                                                                                 | At your identity provider, set the Audience URI to exactly `<listeners.auth.public_url>/auth/saml/metadata`. Remove other SAML conditions, such as `OneTimeUse` or `ProxyRestriction`.                                                                                                             |
 | `saml_name_id`             | The `Subject` holds an `EncryptedID` or a `BaseID`, or does not hold a single valid `NameID`. A valid `NameID` has 1 to 1,024 UTF-8 bytes, is not only whitespace and holds no control character. Or the `NameID` has the `transient` format. Or its `NameQualifier` does not match `idp_entity_id`, or its `SPNameQualifier` does not match Coral's entity ID. | Send a persistent `NameID` that is not encrypted, and never a `transient` one. If your identity provider sends qualifiers, the `NameQualifier` must match `idp_entity_id`, and the `SPNameQualifier` must match Coral's entity ID.                                                                 |
+
+### Common issues
+
+- **Sign-in fails with `saml_no_sign_in` because of cookies.** Because your identity provider posts the SAML response to `/auth/saml/acs` from another site, Coral binds each sign-in to the browser that started it with a `SameSite=None; Secure` cookie that lasts 5 minutes and is cleared once the sign-in finishes (whether it succeeds or fails). If users hit `saml_no_sign_in`, check that `listeners.auth.public_url` uses `https` (outside loopback), that cookies are not blocked for that origin, that the sign-in finishes in the same browser within 5 minutes, and that every Coral process shares the same `[auth.session]` signing key.
+- **HTTP `413 Payload Too Large` at `/auth/saml/acs`.** Coral rejects POST bodies larger than 256 KiB. Trim large attributes (such as oversized group lists) that your identity provider sends in the SAML assertion.
+- **Sign-in fails with `saml_validity` because of clock drift.** Coral allows up to 60 seconds of clock skew on the `NotBefore` and `NotOnOrAfter` times in an assertion. If sign-ins fail with `saml_validity`, synchronize the clocks on Coral's hosts with NTP.
