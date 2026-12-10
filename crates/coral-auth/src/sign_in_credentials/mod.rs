@@ -447,6 +447,12 @@ pub(crate) async fn current_member_holders(
     repository::current_member_holders(tx).await
 }
 
+pub(crate) async fn has_unjoined_current_member(
+    tx: &mut Transaction<'_>,
+) -> Result<bool, coral_db::Error> {
+    repository::has_unjoined_current_member(tx).await
+}
+
 /// Deletes the Sign-in Credential of the User whose Organization Membership
 /// the removal ends, in the removal's transaction. A removal of a Workspace
 /// Membership or of an Agent deletes nothing.

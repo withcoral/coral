@@ -919,14 +919,14 @@ export function Waterfall({
           </Tooltip>
           <span className={styles.zoom} role="group" aria-label="Zoom">
             <Button.IconButton
-              name="Minus"
+              name="ZoomOut"
               size="22"
               variant="bare"
               tooltipText="Zoom out"
               onClick={() => controller.zoom(1.5)}
             />
             <Button.IconButton
-              name="Plus"
+              name="ZoomIn"
               size="22"
               variant="bare"
               tooltipText="Zoom in"

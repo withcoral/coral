@@ -117,3 +117,97 @@ fn two_models_load_in_one_process() {
         assert_matches("query", &vector, &text.vector);
     }
 }
+
+#[test]
+#[ignore = "loads the model; set CORAL_EMBED_MODEL_DIR"]
+fn model_counts_and_slices_tokens_through_embed_without_truncating() {
+    let model: std::sync::Arc<dyn coral_embed::Embed> =
+        std::sync::Arc::new(Model::load(&model_dir(), NonZeroUsize::MIN).expect("the model loads"));
+    assert_eq!(
+        model.count_tokens("", false).expect("empty text tokenizes"),
+        0
+    );
+    assert_eq!(
+        model.count_tokens("", true).expect("empty text tokenizes"),
+        2
+    );
+
+    let long = vec!["forecast"; 600].join(" ");
+    assert_eq!(
+        model
+            .count_tokens(&long, false)
+            .expect("long text tokenizes"),
+        600
+    );
+    assert_eq!(
+        model
+            .count_tokens(&long, true)
+            .expect("long text tokenizes"),
+        602
+    );
+    let sliced = model
+        .slice_content_tokens(&long, 510)
+        .expect("long text slices");
+    assert_eq!(
+        model
+            .count_tokens(sliced, false)
+            .expect("sliced text tokenizes"),
+        510
+    );
+    assert_eq!(
+        model
+            .count_tokens(sliced, true)
+            .expect("sliced text tokenizes"),
+        512
+    );
+
+    let slice_cases = [
+        ("zero budget returns empty", "café résumé naïve", 0, ""),
+        (
+            "under budget returns original text",
+            "café résumé",
+            5,
+            "café résumé",
+        ),
+        (
+            "exact token count returns original text",
+            "café résumé   ",
+            2,
+            "café résumé   ",
+        ),
+        (
+            "over budget trims trailing whitespace at cut",
+            "alpha   beta   gamma",
+            2,
+            "alpha   beta",
+        ),
+        (
+            "mid-wordpiece boundary",
+            "alpha opentelemetry gamma",
+            3,
+            "alpha opentel",
+        ),
+        (
+            "accented UTF-8 boundary",
+            "café résumé naïve",
+            2,
+            "café résumé",
+        ),
+        (
+            "em-dash and emoji UTF-8 boundary",
+            "alpha — 🚀 beta",
+            3,
+            "alpha — 🚀",
+        ),
+        ("CJK UTF-8 boundary", "alpha 中文 beta", 3, "alpha 中文"),
+    ];
+    for (case, text, max_tokens, expected) in slice_cases {
+        assert_eq!(
+            model
+                .slice_content_tokens(text, max_tokens)
+                .expect("case text slices"),
+            expected,
+            "{case}"
+        );
+    }
+}

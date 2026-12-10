@@ -603,6 +603,7 @@ The Coral UI keeps your users signed in through a web session that Coral holds. 
 | `name_claim`              | Name of the claim from the OIDC token used for user names                                                                     | No                                                                                                                      | `name`                           |
 | `email_claim`             | Name of the claim from the OIDC token used for user emails                                                                    | No                                                                                                                      | `email`                          |
 | `email_verified_claim`    | Name of the claim from the OIDC token used to check if user email is verified                                                 | No                                                                                                                      | `email_verified`                 |
+| `trust_emails`            | `true` treats an email as verified when the ID token has no `email_verified_claim` claim, or a null one. Coral uses it only to link a first sign-in to an invited member. See [Invitations](#invitations). | No                                                                                                                      | `false`                          |
 | `bootstrap_owner_subject` | Value of the `sub` claim of the user who gets Coral's organization owner role. Coral applies it at that user's first sign-in, and creates a `General` workspace when that owner signs in before any workspace exists. | No, but without it, Coral disables organization owner admin operations. Omit the key. Do not set it to an empty string. | N/A                              |
 | `auth_params`             | Extra parameters that Coral passes in the OIDC authorization request. See the reserved names below.                           | No                                                                                                                      | `{}`                             |
 | `required_claims`         | Claim values that must be present on the OIDC ID token to allow sign-in to Coral. See the value types below.                  | No                                                                                                                      | `{}`                             |
@@ -618,12 +619,9 @@ Each `required_claims` value is a string, a boolean, a number, or an array of th
 
 With `admission = "invited"`, or with an [`[auth.directory]`](#auth-directory) section, organization owners invite people by email. An invited person is an organization member before their first sign-in, so workspace owners can add them to workspaces right away.
 
-With `admission = "invited"`, Coral refuses a first sign-in with the code `not_invited`, unless one of these holds:
+At a person's first sign-in, Coral looks for an invitation that nobody accepted yet with the same email. When exactly one matches and the email counts as verified, Coral links the sign-in to that member. The member keeps the workspace memberships they got before signing in. An email counts as verified when the `email_verified_claim` claim is `true`, or when the claim is absent or null and `trust_emails = true`. Any other value, such as `false` or the string `"false"`, never counts.
 
-- The person is the bootstrap owner.
-- The verified email of the person matches an invitation that nobody accepted yet. Coral then links the sign-in to that member, who keeps the workspace memberships they got before signing in.
-
-People who already signed in to Coral keep their access.
+With `admission = "invited"`, Coral refuses any other first sign-in with the code `not_invited`, unless the person is the bootstrap owner. People who already signed in to Coral keep their access.
 
 ### `[auth.provider.access_token]`
 

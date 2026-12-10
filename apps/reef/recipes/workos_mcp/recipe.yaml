@@ -1,10 +1,14 @@
 # yaml-language-server: $schema=../schema.json
+# Official brand asset: https://workos.com/brand-guidelines
 schema_version: 1
 id: workos_mcp
 # The catalog offers this beside the OpenAPI Recipe, on the one workos card.
 service: workos
 display_name: WorkOS
 description: WorkOS's hosted MCP server.
+icons:
+  light: logo.svg
+  dark: logo-dark.svg
 
 source:
   mcp:

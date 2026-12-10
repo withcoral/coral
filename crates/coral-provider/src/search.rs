@@ -5,6 +5,7 @@
 //! stored and ranked. The entries are secret-free and carry no visibility:
 //! Universal Search asks the owners about visibility at query time.
 
+use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 
 use coral_catalog::{
@@ -233,6 +234,65 @@ pub async fn prepare_active_generation_entries_in_transaction(
         tools,
         fields: Box::new(Mutex::new(StoredDeclarationFields::new(graph))),
     }))
+}
+
+/// Prepares declaration fields for the requested structurally available Tools
+/// of `generation_id` when `(workspace_id, provider_id)` owns it as its
+/// active Generation.
+///
+/// Reads the Generation's schema graph once from the database without touching
+/// [`coral_catalog::SchemaGraphCache`], walks only the requested `tool_keys`,
+/// and drops the graph before returning. Disabled Providers are included,
+/// matching [`prepare_active_generation_entries_in_transaction`]. Returns an
+/// empty map when `tool_keys` is empty, when the Generation was replaced or
+/// deleted, when the Provider belongs to another Workspace, or when none of
+/// the requested keys are structurally available.
+///
+/// # Errors
+///
+/// Returns a shared persistence failure, or corrupt data when the stored
+/// package can no longer be read.
+pub async fn active_generation_declaration_fields_in_transaction(
+    transaction: &mut Transaction<'_>,
+    workspace_id: &WorkspaceId,
+    provider_id: &ProviderId,
+    generation_id: &ProviderGenerationId,
+    tool_keys: &[ToolKey],
+) -> Result<BTreeMap<ToolKey, PreparedDeclarationFields>, Error> {
+    if tool_keys.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let Some(stored) = repository::current_provider(
+        transaction,
+        workspace_id,
+        repository::ProviderKey::Id(provider_id),
+        coral_db::RowLock::None,
+    )
+    .await?
+    else {
+        return Ok(BTreeMap::new());
+    };
+    if &stored.generation_id != generation_id {
+        return Ok(BTreeMap::new());
+    }
+    let tools = coral_catalog::searchable_tools_by_keys_in_transaction(
+        transaction,
+        generation_id,
+        tool_keys,
+    )
+    .await?;
+    if tools.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    // Read from the database, not through the cache that Tool calls resolve
+    // from: background embedding must not evict the graphs in use.
+    let graph = coral_catalog::schema_graph_in_transaction(transaction, generation_id).await?;
+    let stored = StoredDeclarationFields::new(graph);
+    let mut prepared = BTreeMap::new();
+    for tool in &tools {
+        prepared.insert(tool.key().clone(), stored.searchable_tool(tool)?);
+    }
+    Ok(prepared)
 }
 
 /// One Active Provider of a Workspace with its active Generation.

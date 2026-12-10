@@ -1,5 +1,5 @@
 # yaml-language-server: $schema=../schema.json
-# Microsoft Entra tenant provisioning and delegated permissions are required.
+# Register an app for each client in your Microsoft Entra tenant, with admin consent.
 # Coral currently rejects the organizations issuer metadata (IssuerMismatch).
 # Paste a resource-specific delegated bearer token until discovery supports it.
 # Application-only tokens are not interchangeable with delegated user tokens.
@@ -11,12 +11,12 @@ icons:
   light: logo.svg
 source:
   mcp:
-    url: https://mcp.svc.cloud.microsoft/enterprise
+    url: https://mcp.svc.cloud.microsoft/admin
 authentication:
   default: access_token
   options:
     access_token:
       method: bearer
       label: Paste a delegated OAuth access token
-      description: Use a token for this MCP resource. Renew the token when it expires.
+      description: 'Renew the token when it expires. Request these scopes: https://mcp.svc.cloud.microsoft/admin/MCP.Server.Access https://mcp.svc.cloud.microsoft/admin/User.Read https://mcp.svc.cloud.microsoft/admin/EntitlementMgmt-SubjectAccess.ReadWrite'
       documentation_url: https://learn.microsoft.com/en-us/graph/mcp-server/get-started

@@ -13,8 +13,8 @@ use super::secret_store_config::SecretStoreDefinitions;
 use super::sub_agent::SubAgentToolsFactory;
 use super::{AppError, is_loopback_ip};
 use crate::auth::{
-    AuthListenerSettings, AuthSection, AuthServerError, AuthSettings, CoralAuthorizationServer,
-    ResolvedAuthSettings, WebSettings,
+    AuthListenerSettings, AuthSection, AuthServerError, AuthSettings, BuiltInAvailability,
+    CoralAuthorizationServer, ResolvedAuthSettings, WebSettings,
 };
 use crate::config_toml::Document;
 use crate::oauth_resource::CanonicalOauthUrl;
@@ -57,12 +57,14 @@ impl ServerConfigFile {
     fn auth_settings(
         &mut self,
         modes: &coral_sign_in::SignInModes,
+        built_in: BuiltInAvailability,
     ) -> Result<Option<AuthSettings>, AppError> {
         AuthSettings::from_sections(
             self.auth.take(),
             &self.listeners.auth,
             self.listeners.web.as_ref(),
             modes,
+            built_in,
         )
         .map_err(AppError::Auth)
     }
@@ -104,6 +106,9 @@ pub(crate) struct Launcher {
     pub(crate) migration_report: Option<super::runtime::MigrationReport>,
     /// The clock a test drives. Without one, the host's clock.
     pub(crate) clock: Option<std::sync::Arc<dyn coral_db::Clock>>,
+    /// Enables `mode = "built-in"` in test configurations before #3608 opens
+    /// it in every build.
+    pub(crate) built_in_sign_in: BuiltInAvailability,
 }
 
 impl Launcher {
@@ -170,7 +175,10 @@ impl LoadedServerConfig {
     ) -> Result<DeploymentConfig, AppError> {
         let document = Document::parse(&self.raw).map_err(AppError::ConfigDecode)?;
         let mut file = ServerConfigFile::decode(document)?;
-        let auth = file.auth_settings(&launcher.extensions.sign_in_modes)?;
+        let auth = file.auth_settings(
+            &launcher.extensions.sign_in_modes,
+            launcher.built_in_sign_in,
+        )?;
         let ServerConfigFile {
             listeners,
             runtime,
@@ -1541,7 +1549,7 @@ pub(super) mod tests {
     use super::{
         DeploymentConfig, Launcher, LoadedServerConfig, McpHttpServeConfig, ServeSettings,
     };
-    use crate::auth::AuthServerError;
+    use crate::auth::{AuthServerError, BuiltInAvailability};
     use crate::bootstrap::AppError;
     use crate::state::AppStateLayout;
 
@@ -1605,15 +1613,34 @@ pub(super) mod tests {
         auth_settings_with(raw, &coral_sign_in::SignInModes::default())
     }
 
+    /// [`auth_settings`] in a test configuration that enables `built-in`.
+    pub(crate) fn auth_settings_with_built_in(
+        raw: &str,
+    ) -> Result<Option<crate::auth::AuthSettings>, String> {
+        decode_auth_settings(
+            raw,
+            &coral_sign_in::SignInModes::default(),
+            BuiltInAvailability::Enabled,
+        )
+    }
+
     /// [`auth_settings`] in a build whose binary adds `modes`.
     pub(crate) fn auth_settings_with(
         raw: &str,
         modes: &coral_sign_in::SignInModes,
     ) -> Result<Option<crate::auth::AuthSettings>, String> {
+        decode_auth_settings(raw, modes, BuiltInAvailability::Disabled)
+    }
+
+    fn decode_auth_settings(
+        raw: &str,
+        modes: &coral_sign_in::SignInModes,
+        built_in: BuiltInAvailability,
+    ) -> Result<Option<crate::auth::AuthSettings>, String> {
         super::Document::parse(raw)
             .map_err(AppError::ConfigDecode)
             .and_then(super::ServerConfigFile::decode)
-            .and_then(|mut file| file.auth_settings(modes))
+            .and_then(|mut file| file.auth_settings(modes, built_in))
             .map_err(|error| match error {
                 AppError::Auth(error) => error.to_string(),
                 AppError::ConfigDecode(error) => {
@@ -1656,6 +1683,26 @@ pub(super) mod tests {
                 && error.to_string().contains("auth.provider.mode: "),
             "{error}"
         );
+
+        let built_in_raw = raw.replace(
+            "mode = 'test'\nsign_in_url = 'https://idp.example.test/start'\n",
+            "mode = 'built-in'\n",
+        );
+        let Err(error) = validated(&built_in_raw) else {
+            panic!("a production launch refuses `mode = 'built-in'`");
+        };
+        assert!(
+            matches!(&error, AppError::Auth(_))
+                && error.to_string().contains("auth.provider.mode: "),
+            "{error}"
+        );
+        let built_in_launcher = Launcher {
+            built_in_sign_in: BuiltInAvailability::Enabled,
+            ..Launcher::default()
+        };
+        if let Err(error) = validated_launched(&built_in_raw, &built_in_launcher) {
+            panic!("a test launch with `built-in` enabled starts with it: {error}");
+        }
     }
 
     /// The `[otel]` settings startup reads from `raw`, beside the web origin

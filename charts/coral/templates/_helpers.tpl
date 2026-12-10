@@ -380,7 +380,10 @@ static_resources:
                       "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
     # For the kubelet's startup probe only. Any pod in the cluster can reach
     # it, so it has its own limit and drops idle connections: connections held
-    # open here can't use up the cap above.
+    # open here can't use up the cap above. It speaks HTTP/1.1 alone, as the
+    # probe does: over HTTP/2 one connection could hold any number of
+    # unfinished requests, each with its headers, past Envoy's memory limit.
+    # A request must arrive whole, small and soon.
     - name: health
       address:
         socket_address:
@@ -397,6 +400,10 @@ static_resources:
               typed_config:
                 "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
                 stat_prefix: health
+                codec_type: HTTP1
+                max_request_headers_kb: 8
+                request_headers_timeout: 5s
+                request_timeout: 5s
                 common_http_protocol_options:
                   idle_timeout: 10s
                 route_config:
@@ -505,6 +512,18 @@ it with Runs still held.
 {{- $grace := int .Values.coral.terminationGracePeriodSeconds -}}
 {{- if lt $grace $needed -}}
 {{- fail (printf "coral.terminationGracePeriodSeconds (%d) must be at least %d: coral.stopDelaySeconds (%d), the Shutdown Drain (config.runtime.shutdown_drain_seconds, %d) and its 6 s commit grace" $grace $needed (int .Values.coral.stopDelaySeconds) $drain) -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Fails when a stopping coral-web pod's grace period ends with its stop delay:
+Kubernetes would kill it before it finished the requests it holds.
+*/}}
+{{- define "coral.checkWebStopTime" -}}
+{{- $delay := int .Values.web.stopDelaySeconds -}}
+{{- $grace := int .Values.web.terminationGracePeriodSeconds -}}
+{{- if le $grace $delay -}}
+{{- fail (printf "web.terminationGracePeriodSeconds (%d) must be more than web.stopDelaySeconds (%d), so that a stopping pod can finish its requests" $grace $delay) -}}
 {{- end -}}
 {{- end -}}
 

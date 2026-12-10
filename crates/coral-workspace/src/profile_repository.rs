@@ -203,6 +203,40 @@ pub(super) async fn members_by_email(
         .collect()
 }
 
+/// Inserts the initial profile of the first Organization Owner, whose email no
+/// one verified. `observed_at` is zero so a later upstream sign-in refreshes it.
+pub(super) async fn insert_owner_profile(
+    tx: &mut Transaction<'_>,
+    user: &UserId,
+    name: &str,
+    email: &str,
+    key: &str,
+) -> Result<(), Error> {
+    tx.execute(
+        Query::insert()
+            .into_table(UserProfiles::Table)
+            .columns([
+                UserProfiles::UserId,
+                UserProfiles::Name,
+                UserProfiles::Email,
+                UserProfiles::EmailKey,
+                UserProfiles::EmailVerified,
+                UserProfiles::ObservedAt,
+            ])
+            .values_panic([
+                user.as_str().into(),
+                name.into(),
+                email.into(),
+                key.into(),
+                Option::<i64>::None.into(),
+                UnixNanos::new(0).into(),
+            ])
+            .to_owned(),
+    )
+    .await?;
+    Ok(())
+}
+
 /// Writes an email that no one verified, keeping the name. `observed_at` is
 /// zero because no upstream identity-provider token observation has occurred:
 /// the first upstream sign-in (`iat > 0`, even in the same second or under
@@ -239,6 +273,33 @@ pub(super) async fn write_owner_email(
                         UserProfiles::EmailVerified,
                         UserProfiles::ObservedAt,
                     ])
+                    .to_owned(),
+            )
+            .to_owned(),
+    )
+    .await?;
+    Ok(())
+}
+
+/// Writes the User's name, keeping any stored email, verification state, and
+/// `observed_at`. Inserts with `observed_at = 0` when no profile row exists yet.
+pub(super) async fn write_name(
+    tx: &mut Transaction<'_>,
+    user: &UserId,
+    name: &str,
+) -> Result<(), Error> {
+    tx.execute(
+        Query::insert()
+            .into_table(UserProfiles::Table)
+            .columns([
+                UserProfiles::UserId,
+                UserProfiles::Name,
+                UserProfiles::ObservedAt,
+            ])
+            .values_panic([user.as_str().into(), name.into(), UnixNanos::new(0).into()])
+            .on_conflict(
+                OnConflict::column(UserProfiles::UserId)
+                    .update_columns([UserProfiles::Name])
                     .to_owned(),
             )
             .to_owned(),
