@@ -34,7 +34,10 @@ to Reef. An
 approval's page shows the exact Tool arguments. Reef is the standing place: the Approvals Page holds every Approval
 Request, the person's account pages their Account Connection Requests, and the Run Status Page every Required Action
 of its Run, from the moment it exists, and the first answer counts wherever it comes from. Coral sends no MCP
-elicitation and no notification apart from the waiting call's progress message, and it offers the assistant no tool,
+elicitation, and it sends an MCP client nothing apart from the waiting call's progress message. A Required Action
+Notification ([ADR 0048](0048-coral-notifies-a-user-of-a-required-action-outside-mcp-and-the-notification-only-opens-reef.md))
+goes to the person's own browser or Coral Desktop, never through MCP, and it only opens the same Reef page. Coral
+offers the assistant no tool,
 argument or path by which to decide: the assistant can only pass the request on. Nothing
 in the request (protocol revision, declared capabilities, client name) chooses anything, so Coral keeps no list of
 known clients, and a client it has never seen is served the same way. The map that decided this is
@@ -124,9 +127,11 @@ summary. Codex wrote the link as text before its first wait. Making the link the
   ([no setting](https://github.com/withcoral/coral/issues/2742#issuecomment-6521367372)).
 - **The accepted cost.** A Required Action nobody reads waits to the Run Deadline, the Run ends `TimedOut`, and the
   person reruns. An assistant running unattended with a person's credential gets no other way in: the person changes the
-  Tool's policy in Reef beforehand ([no notification](https://github.com/withcoral/coral/issues/2740#issuecomment-6521160022)).
+  Tool's policy in Reef beforehand, or turns notifications on, so that a Required Action Notification reaches them
+  away from the AI app (ADR 0048).
 - **Agent-invoked Runs are unchanged.** Their Required Actions name the Workspace Owner, who acts in Reef; the Agent
   sees that its Run waits on an Owner, cannot inspect or decide the request, and has no person to pass the link to.
+  A Required Action Notification tells each Workspace Owner who turned notifications on (ADR 0048).
 - **A Provider's own question to the User** (#2447) becomes a third kind of Required Action with the same shape: one
   exact person, one request with a deadline, the same link and the same first-wins rule.
 
@@ -169,9 +174,9 @@ lists its Required Actions.
   final reply is the one thing every client shows, so the link reached the person, but the Run then went on without
   its assistant until the person wrote back, and the person had to. It returns only for a client that shows no
   progress message and whose model writes nothing between tool calls.
-- **A notification** from Reef, Desktop, email or a chat app. The person is at the AI app they invoked the Run
-  from, and a deadline measured in minutes leaves a notification little to do. It returns as a fresh effort if the
-  timeout case hurts in use.
+- **A notification as the way a Required Action reaches its User.** The assistant's link stays the one way inside
+  the AI app. A Required Action Notification is beside it, for the person who is not at the AI app and for a
+  Workspace Owner whom no assistant can tell (ADR 0048).
 - **Pausing the Run Deadline while a person decides.** It would keep the isolate, the owner task and the lease alive
   for as long as a person is away and make the recorded deadline move.
 - **Looking ahead at a Program to announce the approvals and connections it will need.** Coral asks only when an

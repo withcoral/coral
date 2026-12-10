@@ -20,3 +20,8 @@ Reef's dependencies by hand. Each was a request path or packaging step that no o
 - **Links open in the system browser.** Run Status Page links are built on Reef's own URL, and Desktop keeps Reef's
   port across launches so they stay valid. Do not reintroduce a bridge that pulls links into the window.
 - **Provider consent leaves the window** for the system browser, because Chromium applies `form-action` to redirects.
+- **Desktop shows the notifications that Reef hands it.** The main process reads its own Required Action Notifications
+  from a loopback Reef route, shows each one, counts them for its badge, and opens the path that one carries. It
+  decides nothing about them: who is told, when and with what words is Coral's rule
+  ([ADR 0048](0048-coral-notifies-a-user-of-a-required-action-outside-mcp-and-the-notification-only-opens-reef.md)).
+  The on/off switch is Desktop's own, so Reef still has no Desktop marker.
