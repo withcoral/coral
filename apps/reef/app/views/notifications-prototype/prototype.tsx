@@ -305,12 +305,12 @@ export function usePrototypeVariant() {
   return use(Context)?.variant
 }
 
-/** One bar at the top of every page. It shows while a request needs you and you have not answered it. */
+/** One bar at the top of every page. It shows from the first sign-in until you answer it. */
 export function SoftAsk() {
   const p = use(Context)
   if (!p || p.variant !== 'D') return null
   if (p.browser !== 'ask' && p.browser !== 'allowed') return null
-  if (!p.decidedFirst || p.offerAnswered || p.on) return null
+  if (p.offerAnswered || p.on) return null
   return (
     <div style={{ padding: '12px 16px 0' }}>
       <Banner
