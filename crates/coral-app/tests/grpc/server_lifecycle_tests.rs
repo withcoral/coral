@@ -569,8 +569,9 @@ async fn cloud_and_license_conflict_or_cloud_origin_refusal_stops_startup_before
             if setting == "cloud" && message.contains("configure [license] or [cloud], not both")),
         "{error:?}"
     );
-    assert!(
-        !conflict_dir.path().join("coral.db").exists(),
+    assert_eq!(
+        fs::read_dir(conflict_dir.path()).unwrap().count(),
+        1,
         "refused config leaves fresh state root untouched"
     );
 

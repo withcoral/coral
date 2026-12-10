@@ -404,21 +404,33 @@ async fn a_store_reads_only_while_external_secret_stores_is_enabled() {
     assert_eq!(store.status(), StoreStatus::Available);
     assert_eq!(store.read(&reference).await.unwrap().expose(), "v");
 
+    let sent = aws.received_requests().await.unwrap().len();
     check.set_cloud_edition(CloudEdition::new(Edition::Enterprise, ["saml-sign-in"]));
     assert_eq!(store.status(), StoreStatus::NeedsEnterprise);
     assert_eq!(
         store.read(&reference).await.unwrap_err(),
         Error::NeedsEnterprise
     );
+    assert_eq!(
+        aws.received_requests().await.unwrap().len() - sent,
+        0,
+        "a refused read after revocation sends nothing"
+    );
 
     switch.set(Edition::Enterprise);
     assert_eq!(store.status(), StoreStatus::Available);
     assert_eq!(store.read(&reference).await.unwrap().expose(), "v");
 
+    let sent = aws.received_requests().await.unwrap().len();
     switch.set(Edition::Community);
     assert_eq!(
         store.read(&reference).await.unwrap_err(),
         Error::NeedsEnterprise
+    );
+    assert_eq!(
+        aws.received_requests().await.unwrap().len() - sent,
+        0,
+        "a refused read after downgrade sends nothing"
     );
 }
 
