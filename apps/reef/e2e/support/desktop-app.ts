@@ -96,7 +96,25 @@ export async function withDesktopApp(
           return {
             context: launched.context(),
             page,
-            closeContext: () => launched.close(),
+            // On macOS app.quit() closes the window but leaves Desktop running.
+            closeContext: async () => {
+              if (process.platform !== 'darwin') return launched.close()
+              await launched.evaluate(({ Menu }) => {
+                type Item = { label: string; submenu: { items: Item[] } | null; click(): void }
+                const find = (items: Item[]): Item | undefined => {
+                  for (const item of items) {
+                    if (item.label === 'Quit Completely') return item
+                    const inner = item.submenu && find(item.submenu.items)
+                    if (inner) return inner
+                  }
+                }
+                const quit = find(Menu.getApplicationMenu()?.items ?? [])
+                if (!quit) throw new Error('No Quit Completely menu item')
+                // After this call returns, so the inspector can answer it.
+                setTimeout(() => quit.click(), 0)
+              })
+              await bounded(exit!, 9_000, 'Desktop quit')
+            },
             async saveVideo(path) {
               if (!video) throw new Error('The window recorded no video')
               // The app and Playwright's connection to it are gone by now,
@@ -218,7 +236,7 @@ const runExecutor = (row: { args: string }) => /\srun-executor(\s|$)/.test(row.a
 export async function desktopProcesses(app: ElectronApplication): Promise<DesktopProcesses> {
   const owned = await descendantProcesses(app.process().pid!)
   // coral.exe on Windows.
-  const coral = owned.filter((row) => /[/\\]resources[/\\]coral[/\\]coral\b/.test(row.args))
+  const coral = owned.filter((row) => /[/\\]resources[/\\]coral[/\\]coral\b/i.test(row.args))
   return {
     runtime: coral.filter((row) => !runExecutor(row)).map((row) => row.pid),
     runExecutors: coral.filter(runExecutor).map((row) => row.pid),
