@@ -171,7 +171,7 @@ impl CoralAuthorizationServer {
                 "local auth-support bind must be loopback".to_owned(),
             ));
         }
-        start_listener(bind, health_routes(Router::new(), Some(readiness))).await
+        start_listener(bind, health_routes(Router::new(), Some(readiness)), None).await
     }
 
     /// Starts local auth support with the Provider domain's upstream callback,
@@ -198,6 +198,7 @@ impl CoralAuthorizationServer {
                 ),
                 Some(readiness),
             ),
+            None,
         )
         .await
     }
@@ -278,7 +279,7 @@ impl CoralAuthorizationServer {
             self.clock,
         )?;
         state.sign_in_mode.started(state.clock.now());
-        let mut running = start_listener(
+        start_listener(
             bind_addr,
             health_routes(
                 coral_telemetry::trace_http_routes(
@@ -287,10 +288,9 @@ impl CoralAuthorizationServer {
                 ),
                 self.readiness,
             ),
+            first_owner_claim,
         )
-        .await?;
-        running.first_owner_claim = first_owner_claim;
-        Ok(running)
+        .await
     }
 }
 
@@ -394,6 +394,7 @@ fn health_routes(router: Router, readiness: Option<crate::ListenerReadiness>) ->
 async fn start_listener(
     bind_addr: SocketAddr,
     router: Router,
+    first_owner_claim: Option<claim_page::FirstOwnerClaim>,
 ) -> Result<RunningCoralAuthorizationServer, AuthServerError> {
     let listener = TcpListener::bind(bind_addr)
         .await
@@ -421,7 +422,7 @@ async fn start_listener(
     Ok(RunningCoralAuthorizationServer {
         local_addr,
         endpoint_uri,
-        first_owner_claim: None,
+        first_owner_claim,
         shutdown_tx: Some(shutdown_tx),
         task: Some(task),
     })
@@ -455,8 +456,10 @@ impl RunningCoralAuthorizationServer {
     }
 
     /// The claim URL for the first Organization Owner, generated in memory
-    /// when Built-in Sign-in starts with no Owner yet. `None` once an Owner
-    /// exists, after the claim retires, or under any other sign-in mode.
+    /// when Built-in Sign-in starts with no Owner yet. Returns `None` if
+    /// startup found an Owner, after this instance's claim retires (on
+    /// completion or when a claim request observes an existing Owner), or
+    /// under any other sign-in mode.
     #[must_use]
     pub fn first_owner_claim_url(&self) -> Option<String> {
         self.first_owner_claim
@@ -914,9 +917,7 @@ pub(in crate::auth) mod test_state {
             state.clients = clients;
         }
         state.workspace_resource_family = workspace_family.map(Arc::new);
-        let mut running = serve(state).await;
-        running.first_owner_claim = first_owner_claim;
-        running
+        serve(state).await
     }
 
     struct ConfiguredWebClient(String);
@@ -943,13 +944,15 @@ pub(in crate::auth) mod test_state {
         }
     }
 
-    /// How many rows each table that a sign-in writes holds: Users, User
-    /// Identifiers and authorization codes.
-    pub(in crate::auth) async fn sign_in_rows(database: &TestDatabase) -> Vec<(&'static str, i64)> {
+    /// Row counts for each table in `tables`, read in one snapshot.
+    pub(super) async fn table_row_counts(
+        database: &TestDatabase,
+        tables: &[&'static str],
+    ) -> Vec<(&'static str, i64)> {
         let db = database.database();
         let mut transaction = db.begin_read_snapshot().await.expect("snapshot");
         let mut counts = Vec::new();
-        for table in ["users", "user_identifiers", "oauth_authorization_codes"] {
+        for &table in tables {
             let rows: Vec<(i64,)> = transaction
                 .fetch_all_sql(
                     &format!("SELECT COUNT(*) FROM {table}"),
@@ -961,6 +964,32 @@ pub(in crate::auth) mod test_state {
         }
         transaction.rollback().await.expect("rollback");
         counts
+    }
+
+    /// How many rows each table that a sign-in writes holds: Users, User
+    /// Identifiers and authorization codes.
+    pub(in crate::auth) async fn sign_in_rows(database: &TestDatabase) -> Vec<(&'static str, i64)> {
+        table_row_counts(
+            database,
+            &["users", "user_identifiers", "oauth_authorization_codes"],
+        )
+        .await
+    }
+
+    /// How many rows each table touched by a first-owner claim holds.
+    pub(super) async fn claim_rows(database: &TestDatabase) -> Vec<(&'static str, i64)> {
+        table_row_counts(
+            database,
+            &[
+                "users",
+                "user_profiles",
+                "organization_authority_records",
+                "sign_in_credentials",
+                "organization_lifecycle_events",
+                "oauth_authorization_codes",
+            ],
+        )
+        .await
     }
 
     /// A browser that follows no redirect.
@@ -975,9 +1004,14 @@ pub(in crate::auth) mod test_state {
     pub(super) async fn serve(
         state: AuthorizationServerHttpState,
     ) -> super::RunningCoralAuthorizationServer {
-        super::start_listener(state.settings.bind_addr(), super::auth_router(state))
-            .await
-            .expect("the listener starts")
+        let first_owner_claim = state.first_owner_claim.clone();
+        super::start_listener(
+            state.settings.bind_addr(),
+            super::auth_router(state),
+            first_owner_claim,
+        )
+        .await
+        .expect("the listener starts")
     }
 
     fn state_over(

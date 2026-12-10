@@ -352,8 +352,8 @@ impl RunningRuntime {
     }
 
     /// The claim URL for the first Organization Owner when Built-in Sign-in
-    /// started with no Owner yet. `None` once an Owner exists, after the claim
-    /// retires, or under any other sign-in mode.
+    /// started with no Owner yet. Returns `None` if startup found an Owner,
+    /// after this instance's claim retires, or under any other sign-in mode.
     #[must_use]
     pub fn first_owner_claim_url(&self) -> Option<String> {
         self.auth_support

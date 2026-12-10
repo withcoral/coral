@@ -16,13 +16,10 @@ use std::sync::{Arc, Mutex};
 use axum::extract::{RawQuery, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use coral_auth::FirstOwnerError;
 use coral_auth::sign_in_credentials::{MAX_PASSWORD_CHARS, MIN_PASSWORD_CHARS, PasswordRefusal};
 use coral_telemetry::safe;
 use coral_workspace::{FirstOwnerProfile, MAX_PROFILE_NAME_CHARS, OrganizationModule, TraceId};
-use ring::rand::{SecureRandom as _, SystemRandom};
 use subtle::ConstantTimeEq as _;
 use url::{Url, form_urlencoded};
 use zeroize::Zeroizing;
@@ -33,6 +30,7 @@ use super::super::query;
 use super::super::sealed_handshake::PendingFirstOwnerClaim;
 use super::AuthorizationServerHttpState;
 use super::approval_page::{self, BrowserBinding, escape_html, render_template};
+use super::callback;
 
 /// Route where Built-in Sign-in serves the first Organization Owner claim.
 pub(super) const CLAIM_PATH: &str = "/claim";
@@ -132,11 +130,9 @@ impl FirstOwnerClaim {
 }
 
 fn generate_claim_value() -> Result<Zeroizing<String>, AuthServerError> {
-    let mut bytes = Zeroizing::new([0_u8; 32]);
-    SystemRandom::new()
-        .fill(&mut *bytes)
-        .map_err(|_error| AuthServerError::ClaimValue)?;
-    Ok(Zeroizing::new(URL_SAFE_NO_PAD.encode(bytes.as_slice())))
+    callback::random_token()
+        .map(Zeroizing::new)
+        .map_err(|()| AuthServerError::ClaimValue)
 }
 
 /// Renders the first-owner claim form when `value` matches this Coral
@@ -494,7 +490,7 @@ mod tests {
     use coral_auth::UserDirectory;
     use coral_auth::sign_in_credentials::{self, SignInCheck};
     use coral_db::UnixNanos;
-    use coral_test_support::{ManualClock, TestDatabase, trace};
+    use coral_test_support::{ManualClock, trace};
     use coral_workspace::{OrganizationModule, OrganizationRole};
     use reqwest::StatusCode;
     use reqwest::header::{CONTENT_TYPE, COOKIE, ORIGIN, SET_COOKIE};
@@ -504,8 +500,8 @@ mod tests {
     use super::{FirstOwnerClaim, parse_claim_value};
     use crate::auth::authorization_server::approval_page::APPROVAL_MAX_AGE_SECONDS;
     use crate::auth::authorization_server::test_state::{
-        assert_approval_page_headers, assert_script_free_styled_html, browser, cookie_pair,
-        database, http_state, serve, serve_built_in_mode, ticket_from_page,
+        assert_approval_page_headers, assert_script_free_styled_html, browser, claim_rows,
+        cookie_pair, database, http_state, serve, serve_built_in_mode, ticket_from_page,
     };
     use crate::auth::query;
     use crate::auth::sealed_handshake::{ClientRequest, PendingApproval};
@@ -514,6 +510,8 @@ mod tests {
     const NOW: UnixNanos = UnixNanos::new(1_800_000_000 * 1_000_000_000);
     const WEB: &str = "https://reef.example.test";
     const PASSWORD: &str = "correct horse battery";
+    const CLAIM_LINK_REFUSED: &str = "This claim link is not valid";
+    const SUBMISSION_INVALID: &str = "This form is invalid or expired";
 
     fn claim_value_from_url(claim_url: &str) -> String {
         let parsed = Url::parse(claim_url).expect("claim URL");
@@ -550,11 +548,34 @@ mod tests {
         let html = get.text().await.expect("form HTML");
         assert_script_free_styled_html(&html, "claim form");
         assert!(
+            !html.contains("minlength=") && !html.contains("maxlength="),
+            "password bounds must be enforced server-side on NFC scalar values, not UTF-16 code units"
+        );
+        assert!(
             !html.contains(value),
             "raw claim secret stays sealed inside the ticket"
         );
         let ticket = ticket_from_page(&html);
         (cookie, ticket, html)
+    }
+
+    async fn assert_refusal_page(response: reqwest::Response, expected_heading: &str, case: &str) {
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{case}");
+        assert_approval_page_headers(response.headers(), case);
+        let html = response.text().await.expect("refused HTML");
+        assert_script_free_styled_html(&html, case);
+        assert!(!html.contains("<form"), "{case}: {html}");
+        assert!(html.contains(expected_heading), "{case}: {html}");
+    }
+
+    fn expected_claim_delta(before: &[(&'static str, i64)]) -> Vec<(&'static str, i64)> {
+        before
+            .iter()
+            .map(|&(table, count)| {
+                let delta = i64::from(table != "oauth_authorization_codes");
+                (table, count + delta)
+            })
+            .collect()
     }
 
     async fn submit_claim(
@@ -581,15 +602,38 @@ mod tests {
             .expect("POST /claim")
     }
 
-    async fn user_row_count(fixture: &TestDatabase) -> i64 {
-        let db = fixture.database();
-        let mut tx = db.begin_read_snapshot().await.expect("snapshot");
-        let rows: Vec<(i64,)> = tx
-            .fetch_all_sql("SELECT COUNT(*) FROM users", sea_query::Values(Vec::new()))
+    async fn assert_owner_record(
+        database: &Arc<coral_db::Database>,
+        lookup_email: &str,
+        expected_email: &str,
+        expected_name: &str,
+        password: &str,
+    ) -> (
+        coral_workspace::UserId,
+        coral_workspace::OrganizationMembership,
+        coral_workspace::UserProfile,
+    ) {
+        let organization = OrganizationModule::new(Arc::clone(database));
+        assert!(organization.has_owner().await.expect("has_owner"));
+        let SignInCheck::Matched(user_id) =
+            sign_in_credentials::check_sign_in(database, lookup_email, password, NOW)
+                .await
+                .expect("check_sign_in")
+        else {
+            panic!("expected Sign-in Credential to match");
+        };
+        let actor = organization
+            .resolve_user_authority(&user_id)
             .await
-            .expect("count users");
-        tx.rollback().await.expect("rollback");
-        rows.first().expect("count row").0
+            .expect("resolve authority");
+        assert_eq!(actor.organization_role(), Some(OrganizationRole::Owner));
+        let (membership, profile) = organization
+            .inspect_current_membership(&actor)
+            .await
+            .expect("inspect membership");
+        assert_eq!(profile.name.as_deref(), Some(expected_name));
+        assert_eq!(profile.email.as_deref(), Some(expected_email));
+        (user_id, membership, profile)
     }
 
     /// Catches: claim URL omitted when no Owner exists, claim form leaking
@@ -600,6 +644,7 @@ mod tests {
     #[tokio::test]
     async fn claim_creates_first_owner_and_refuses_second_claim() {
         let fixture = database().await;
+        let before = claim_rows(&fixture).await;
         let clock = Arc::new(ManualClock::starting_at(NOW));
         let server = serve_built_in_mode(
             &fixture,
@@ -617,6 +662,7 @@ mod tests {
         let http = browser();
 
         let (cookie, ticket, _form_html) = open_claim_form(&http, &endpoint, &value).await;
+        assert_eq!(claim_rows(&fixture).await, before);
 
         let post = submit_claim(
             &http,
@@ -646,30 +692,16 @@ mod tests {
             done_html.contains(&format!("href=\"{WEB}/login?fresh=1\"")),
             "{done_html}"
         );
-
-        let organization = OrganizationModule::new(fixture.database());
-        assert!(organization.has_owner().await.expect("has_owner"));
-        let SignInCheck::Matched(user_id) = sign_in_credentials::check_sign_in(
+        let after_owner = claim_rows(&fixture).await;
+        assert_eq!(after_owner, expected_claim_delta(&before));
+        let owner_record = assert_owner_record(
             &fixture.database(),
             "ada@example.test",
+            "Ada@Example.test",
+            "Ada Lovelace",
             PASSWORD,
-            NOW,
         )
-        .await
-        .expect("check_sign_in") else {
-            panic!("expected Sign-in Credential to match");
-        };
-        let actor = organization
-            .resolve_user_authority(&user_id)
-            .await
-            .expect("resolve authority");
-        assert_eq!(actor.organization_role(), Some(OrganizationRole::Owner));
-        let (_membership, profile) = organization
-            .inspect_current_membership(&actor)
-            .await
-            .expect("inspect membership");
-        assert_eq!(profile.name.as_deref(), Some("Ada Lovelace"));
-        assert_eq!(profile.email.as_deref(), Some("Ada@Example.test"));
+        .await;
 
         // Second claim attempt (same value, wrong value, and replayed POST) is refused.
         for candidate in [value.as_str(), "wrong-claim-value", ""] {
@@ -678,11 +710,7 @@ mod tests {
                 .send()
                 .await
                 .expect("second GET /claim");
-            assert_eq!(second_get.status(), StatusCode::BAD_REQUEST, "{candidate}");
-            assert_approval_page_headers(second_get.headers(), "second GET /claim");
-            let refused_html = second_get.text().await.expect("refused HTML");
-            assert_script_free_styled_html(&refused_html, "second GET refused");
-            assert!(!refused_html.contains("<form"), "{refused_html}");
+            assert_refusal_page(second_get, CLAIM_LINK_REFUSED, "second GET /claim").await;
         }
         let second_post = submit_claim(
             &http,
@@ -694,18 +722,30 @@ mod tests {
             "another valid password",
         )
         .await;
-        assert_eq!(second_post.status(), StatusCode::BAD_REQUEST);
-        assert_approval_page_headers(second_post.headers(), "second POST /claim");
-        assert_eq!(user_row_count(&fixture).await, 1);
+        assert_refusal_page(second_post, CLAIM_LINK_REFUSED, "second POST /claim").await;
+        assert_eq!(claim_rows(&fixture).await, after_owner);
+        assert_eq!(
+            assert_owner_record(
+                &fixture.database(),
+                "ada@example.test",
+                "Ada@Example.test",
+                "Ada Lovelace",
+                PASSWORD,
+            )
+            .await,
+            owner_record
+        );
 
         server.shutdown().await.expect("shutdown");
     }
 
     /// Catches: success page breaking or rendering a dead link when
-    /// `[listeners.web]` is not configured.
+    /// `[listeners.web]` is not configured, or non-BMP Unicode passwords
+    /// (512 UTF-16 code units, 256 NFC scalar values) being rejected.
     #[tokio::test]
-    async fn claim_without_web_listener_omits_sign_in_link() {
+    async fn claim_without_web_listener_omits_sign_in_link_and_accepts_256_unicode_scalars() {
         let fixture = database().await;
+        let before = claim_rows(&fixture).await;
         let clock = Arc::new(ManualClock::starting_at(NOW));
         let server = serve_built_in_mode(&fixture, clock, "", &[], None).await;
         let value = claim_value_from_url(
@@ -716,6 +756,7 @@ mod tests {
         let endpoint = server.endpoint_uri().to_owned();
         let http = browser();
 
+        let unicode_password = "🔑".repeat(256);
         let (cookie, ticket, _) = open_claim_form(&http, &endpoint, &value).await;
         let post = submit_claim(
             &http,
@@ -724,7 +765,7 @@ mod tests {
             &ticket,
             "ada@example.test",
             "Ada",
-            PASSWORD,
+            &unicode_password,
         )
         .await;
         assert_eq!(post.status(), StatusCode::OK);
@@ -732,6 +773,18 @@ mod tests {
         assert_script_free_styled_html(&done_html, "done page without web");
         assert!(done_html.contains("Your password is set"), "{done_html}");
         assert!(!done_html.contains("<a "), "{done_html}");
+        assert_eq!(claim_rows(&fixture).await, expected_claim_delta(&before));
+        assert!(matches!(
+            sign_in_credentials::check_sign_in(
+                &fixture.database(),
+                "ada@example.test",
+                &unicode_password,
+                NOW
+            )
+            .await
+            .expect("check unicode password"),
+            SignInCheck::Matched(_)
+        ));
 
         server.shutdown().await.expect("shutdown");
     }
@@ -741,6 +794,7 @@ mod tests {
     #[tokio::test]
     async fn restart_replaces_claim_value_and_refuses_previous_instances_value_and_ticket() {
         let fixture = database().await;
+        let before = claim_rows(&fixture).await;
         let clock = Arc::new(ManualClock::starting_at(NOW));
         let http = browser();
 
@@ -765,14 +819,13 @@ mod tests {
         assert_ne!(old_value, new_value);
         let endpoint = second.endpoint_uri().to_owned();
 
-        // Both the old query value and the old sealed ticket are refused.
+        // Both the old query value and the old sealed ticket are refused without mutating state.
         let old_get = http
             .get(format!("{endpoint}/claim?value={old_value}"))
             .send()
             .await
             .expect("GET with old value");
-        assert_eq!(old_get.status(), StatusCode::BAD_REQUEST);
-        assert!(!old_get.text().await.expect("body").contains("<form"));
+        assert_refusal_page(old_get, CLAIM_LINK_REFUSED, "GET with pre-restart value").await;
 
         let old_post = submit_claim(
             &http,
@@ -784,8 +837,8 @@ mod tests {
             PASSWORD,
         )
         .await;
-        assert_eq!(old_post.status(), StatusCode::BAD_REQUEST);
-        assert_eq!(user_row_count(&fixture).await, 0);
+        assert_refusal_page(old_post, CLAIM_LINK_REFUSED, "POST with pre-restart ticket").await;
+        assert_eq!(claim_rows(&fixture).await, before);
 
         // The new instance's value still succeeds.
         let (cookie, ticket, _) = open_claim_form(&http, &endpoint, &new_value).await;
@@ -806,7 +859,7 @@ mod tests {
                 .expect("done")
                 .contains("Your password is set")
         );
-        assert_eq!(user_row_count(&fixture).await, 1);
+        assert_eq!(claim_rows(&fixture).await, expected_claim_delta(&before));
 
         second.shutdown().await.expect("shutdown second");
     }
@@ -816,6 +869,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn concurrent_claim_submissions_create_one_owner_and_refuse_the_other() {
         let fixture = database().await;
+        let before = claim_rows(&fixture).await;
         let clock = Arc::new(ManualClock::starting_at(NOW));
         let server = serve_built_in_mode(&fixture, clock, "", &[], None).await;
         let value = claim_value_from_url(
@@ -862,11 +916,9 @@ mod tests {
                 .expect("winner HTML")
                 .contains("Your password is set")
         );
-        let loser_html = loser.text().await.expect("loser HTML");
-        assert_script_free_styled_html(&loser_html, "concurrent loser");
-        assert!(!loser_html.contains("<form"), "{loser_html}");
+        assert_refusal_page(loser, CLAIM_LINK_REFUSED, "concurrent loser").await;
         assert_eq!(server.first_owner_claim_url(), None);
-        assert_eq!(user_row_count(&fixture).await, 1);
+        assert_eq!(claim_rows(&fixture).await, expected_claim_delta(&before));
 
         server.shutdown().await.expect("shutdown");
     }
@@ -889,10 +941,11 @@ mod tests {
         let (cookie, ticket, _) = open_claim_form(&http, &endpoint, &value).await;
 
         // Another Coral Instance claims the deployment first.
-        UserDirectory::new(fixture.database())
+        let external = UserDirectory::new(fixture.database())
             .create_first_owner("first@example.test", "First", PASSWORD, NOW, trace('f'))
             .await
             .expect("external first owner");
+        let after_external = claim_rows(&fixture).await;
 
         let post = submit_claim(
             &http,
@@ -904,15 +957,26 @@ mod tests {
             PASSWORD,
         )
         .await;
-        assert_eq!(post.status(), StatusCode::BAD_REQUEST);
+        assert_refusal_page(post, CLAIM_LINK_REFUSED, "POST after external claim").await;
         assert_eq!(server.first_owner_claim_url(), None);
         let get = http
             .get(format!("{endpoint}/claim?value={value}"))
             .send()
             .await
             .expect("GET after external claim");
-        assert_eq!(get.status(), StatusCode::BAD_REQUEST);
-        assert_eq!(user_row_count(&fixture).await, 1);
+        assert_refusal_page(get, CLAIM_LINK_REFUSED, "GET after external claim").await;
+        assert_eq!(claim_rows(&fixture).await, after_external);
+        assert_eq!(
+            sign_in_credentials::check_sign_in(
+                &fixture.database(),
+                "first@example.test",
+                PASSWORD,
+                NOW
+            )
+            .await
+            .expect("external owner credential intact"),
+            SignInCheck::Matched(external.user_id().clone())
+        );
 
         server.shutdown().await.expect("shutdown");
     }
@@ -923,6 +987,7 @@ mod tests {
     #[tokio::test]
     async fn validation_errors_rerender_escaped_form_without_burning_claim_value() {
         let fixture = database().await;
+        let before = claim_rows(&fixture).await;
         let clock = Arc::new(ManualClock::starting_at(NOW));
         let server = serve_built_in_mode(&fixture, clock, "", &[], None).await;
         let value = claim_value_from_url(
@@ -990,7 +1055,7 @@ mod tests {
                 "{case}: raw claim value must stay hidden"
             );
             ticket = ticket_from_page(&html);
-            assert_eq!(user_row_count(&fixture).await, 0, "{case}");
+            assert_eq!(claim_rows(&fixture).await, before, "{case}");
         }
 
         // Subsequent valid submission using the re-rendered ticket succeeds.
@@ -1011,7 +1076,7 @@ mod tests {
                 .expect("done")
                 .contains("Your password is set")
         );
-        assert_eq!(user_row_count(&fixture).await, 1);
+        assert_eq!(claim_rows(&fixture).await, expected_claim_delta(&before));
 
         server.shutdown().await.expect("shutdown");
     }
@@ -1134,6 +1199,7 @@ mod tests {
     #[tokio::test]
     async fn csrf_and_malformed_requests_refuse_without_burning_claim_value() {
         let fixture = database().await;
+        let before = claim_rows(&fixture).await;
         let clock = Arc::new(ManualClock::starting_at(NOW));
         let server = serve_built_in_mode(&fixture, clock.clone(), "", &[], None).await;
         let value = claim_value_from_url(
@@ -1157,9 +1223,8 @@ mod tests {
                 req = req.header(COOKIE, cookie_hdr);
             }
             let response = req.send().await.expect("POST /claim");
-            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{}", case.name);
-            assert_approval_page_headers(response.headers(), case.name);
-            assert_eq!(user_row_count(&fixture).await, 0, "{}", case.name);
+            assert_refusal_page(response, SUBMISSION_INVALID, case.name).await;
+            assert_eq!(claim_rows(&fixture).await, before, "{}", case.name);
         }
 
         // Expired ticket (past 5-minute TTL) is refused without burning the claim value.
@@ -1174,8 +1239,8 @@ mod tests {
             PASSWORD,
         )
         .await;
-        assert_eq!(expired.status(), StatusCode::BAD_REQUEST);
-        assert_eq!(user_row_count(&fixture).await, 0);
+        assert_refusal_page(expired, SUBMISSION_INVALID, "expired ticket").await;
+        assert_eq!(claim_rows(&fixture).await, before);
 
         // Reopening the claim link after all refusals still succeeds.
         let (fresh_cookie, fresh_ticket, _) = open_claim_form(&http, &endpoint, &value).await;
@@ -1190,7 +1255,7 @@ mod tests {
         )
         .await;
         assert_eq!(ok.status(), StatusCode::OK);
-        assert_eq!(user_row_count(&fixture).await, 1);
+        assert_eq!(claim_rows(&fixture).await, expected_claim_delta(&before));
 
         server.shutdown().await.expect("shutdown");
     }
@@ -1200,6 +1265,7 @@ mod tests {
     #[tokio::test]
     async fn startup_mints_no_claim_when_owner_exists_or_mode_is_not_built_in() {
         let fixture = database().await;
+        let before = claim_rows(&fixture).await;
         let clock = Arc::new(ManualClock::starting_at(NOW));
         let http = browser();
 
@@ -1218,6 +1284,7 @@ mod tests {
             .await
             .expect("POST /claim on OIDC");
         assert_eq!(oidc_post.status(), StatusCode::NOT_FOUND);
+        assert_eq!(claim_rows(&fixture).await, before);
         oidc.shutdown().await.expect("shutdown OIDC");
 
         // Built-in mode when an Owner already exists mints no claim URL and refuses /claim.
@@ -1225,6 +1292,7 @@ mod tests {
             .create_first_owner("ada@example.test", "Ada", PASSWORD, NOW, trace('1'))
             .await
             .expect("seed owner");
+        let after_seed = claim_rows(&fixture).await;
         let owned = serve_built_in_mode(&fixture, clock, "", &[], None).await;
         assert_eq!(owned.first_owner_claim_url(), None);
         let owned_get = http
@@ -1232,8 +1300,19 @@ mod tests {
             .send()
             .await
             .expect("GET /claim when owned");
-        assert_eq!(owned_get.status(), StatusCode::BAD_REQUEST);
-        assert_approval_page_headers(owned_get.headers(), "owned GET /claim");
+        assert_refusal_page(owned_get, CLAIM_LINK_REFUSED, "owned GET /claim").await;
+        let owned_post = http
+            .post(format!("{}/claim", owned.endpoint_uri()))
+            .header(ORIGIN, AUTH_ISSUER)
+            .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(
+                "ticket=anything&email=bea%40example.test&name=Bea&password=correct+horse+battery",
+            )
+            .send()
+            .await
+            .expect("POST /claim when owned");
+        assert_refusal_page(owned_post, SUBMISSION_INVALID, "owned POST /claim").await;
+        assert_eq!(claim_rows(&fixture).await, after_seed);
         owned.shutdown().await.expect("shutdown owned");
     }
 
