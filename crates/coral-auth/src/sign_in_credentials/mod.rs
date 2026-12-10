@@ -310,18 +310,6 @@ impl crate::UserDirectory {
     ) -> Result<SignInCheck, SignInCredentialError> {
         check_sign_in(&self.database, email, presented, now).await
     }
-
-    /// Whether the Organization has at least one current Owner (enabled or
-    /// disabled, never removed).
-    ///
-    /// # Errors
-    ///
-    /// Returns persistence failures.
-    pub async fn has_organization_owner(&self) -> Result<bool, coral_workspace::Error> {
-        OrganizationModule::new(self.database.clone())
-            .has_owner()
-            .await
-    }
 }
 
 async fn commit_sign_in_outcome(

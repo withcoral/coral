@@ -123,12 +123,7 @@ impl SignInMode for BuiltInMode {
                 if parsed.as_deref() != Some(sign_in.as_str()) {
                     return Err(malformed());
                 }
-                let notice = if self.has_organization_owner().await? {
-                    PageNotice::None
-                } else {
-                    PageNotice::Unclaimed
-                };
-                self.page(sign_in, *client, notice)
+                self.page(sign_in, *client, PageNotice::None)
             }
             RequestMethod::Post => self.check_post(request.body, sign_in, *client, clock).await,
         }
@@ -150,9 +145,6 @@ impl BuiltInMode {
         let form = parse_sign_in_form(body).map_err(|()| malformed())?;
         if form.sign_in.as_str() != sign_in.as_str() {
             return Err(malformed());
-        }
-        if !self.has_organization_owner().await? {
-            return self.page(sign_in, client, PageNotice::Unclaimed);
         }
         let now = clock.now();
         match self
@@ -194,22 +186,6 @@ impl BuiltInMode {
             .map(Checked::Page)
             .ok_or_else(|| Refusal::failed(SIGN_IN_UNAVAILABLE))
     }
-
-    async fn has_organization_owner(&self) -> Result<bool, Refusal> {
-        self.user_directory
-            .has_organization_owner()
-            .await
-            .map_err(|error| {
-                let code = error
-                    .database_error()
-                    .map_or("organization", coral_db::Error::code);
-                tracing::warn!(
-                    error.type = safe::kind(code),
-                    "Built-in sign-in could not check whether the Organization has an Owner"
-                );
-                Refusal::failed(SIGN_IN_UNAVAILABLE)
-            })
-    }
 }
 
 fn sign_in_credential_error_code(error: &SignInCredentialError) -> &'static str {
@@ -233,7 +209,6 @@ struct SignInForm {
 #[derive(Clone, Copy)]
 enum PageNotice {
     None,
-    Unclaimed,
     InvalidCredentials,
     Wait(Duration),
 }
@@ -242,9 +217,6 @@ impl PageNotice {
     fn render(self) -> String {
         match self {
             Self::None => String::new(),
-            Self::Unclaimed => "\n      <p class=\"notice\" role=\"status\">\
-                 This deployment is not claimed yet.</p>"
-                .to_owned(),
             Self::InvalidCredentials => "\n      <p class=\"notice error\" role=\"alert\">\
                  The email or the password is not correct.</p>"
                 .to_owned(),
@@ -424,6 +396,7 @@ mod tests {
         let unasked = mode.names(&req("sign-in", RequestMethod::Get, ""), clock.now());
         assert!(matches!(unasked, Named::NoSignIn(r) if r.code() == SIGN_IN_REQUIRED));
 
+        let statements_before = fixture.statements_sent();
         let Checked::Page(page) = mode
             .check(
                 &get_ok,
@@ -436,6 +409,11 @@ mod tests {
         else {
             panic!("expected Checked::Page");
         };
+        assert_eq!(
+            fixture.statements_sent(),
+            statements_before,
+            "GET sign-in page must not query the database"
+        );
         assert_sign_in_page_html(page.html(), "token-1", "direct check");
         assert!(page.html().contains("<bdi>MCP</bdi>"));
         assert_malformed_requests_refused(&mode, &sign_in, &clock).await;
@@ -637,8 +615,8 @@ mod tests {
             let html = page.text().await.expect("page HTML");
             assert_sign_in_page_html(&html, &sign_in, case);
             assert!(
-                html.contains("This deployment is not claimed yet."),
-                "{case}: unclaimed GET must state deployment is not claimed yet"
+                !html.contains("class=\"notice"),
+                "{case}: GET sign-in page must not render a notice"
             );
             if let Some(expected) = expected_client {
                 assert!(html.contains(expected), "{case}: {html}");
@@ -647,9 +625,9 @@ mod tests {
                 assert!(!html.contains(forbidden), "{case}: {html}");
             }
 
-            // While unclaimed, a POST with a valid cookie also shows the unclaimed notice
-            // and keeps the sign-in cookie open.
-            let unclaimed_post = post_sign_in(
+            // On an empty/unclaimed deployment, POST runs the constant-work invalid path
+            // without exposing whether the deployment is claimed, keeping the cookie open.
+            let invalid_post = post_sign_in(
                 &http,
                 &endpoint,
                 Some(&cookie),
@@ -658,15 +636,15 @@ mod tests {
                 "any-password",
             )
             .await;
-            assert_eq!(unclaimed_post.status(), StatusCode::OK, "{case} POST");
-            assert!(!unclaimed_post.headers().contains_key(LOCATION), "{case}");
-            assert!(!unclaimed_post.headers().contains_key(SET_COOKIE), "{case}");
-            assert_approval_page_headers(unclaimed_post.headers(), case);
-            let post_html = unclaimed_post.text().await.expect("unclaimed POST HTML");
+            assert_eq!(invalid_post.status(), StatusCode::OK, "{case} POST");
+            assert!(!invalid_post.headers().contains_key(LOCATION), "{case}");
+            assert!(!invalid_post.headers().contains_key(SET_COOKIE), "{case}");
+            assert_approval_page_headers(invalid_post.headers(), case);
+            let post_html = invalid_post.text().await.expect("invalid POST HTML");
             assert_sign_in_page_html(&post_html, &sign_in, case);
             assert!(
-                post_html.contains("This deployment is not claimed yet."),
-                "{case}: unclaimed POST notice missing"
+                post_html.contains("The email or the password is not correct."),
+                "{case}: POST on unclaimed deployment must render generic invalid notice"
             );
         }
 
@@ -981,7 +959,7 @@ mod tests {
             !get.text()
                 .await
                 .expect("GET HTML")
-                .contains("This deployment is not claimed yet.")
+                .contains("class=\"notice")
         );
 
         // A malformed POST omitting `password` is refused directly without clearing the cookie.
@@ -1497,8 +1475,7 @@ mod tests {
             .await
             .expect("right password");
 
-        // Exercise both error-logging paths: corrupt Sign-in Credential hash (`check_sign_in`)
-        // and unmigrated DB (`has_organization_owner`).
+        // Exercise check_sign_in error-logging paths: corrupt stored hash and unmigrated DB.
         fixture
             .execute_fixture_sql("UPDATE sign_in_credentials SET password_hash = 'not-a-phc-hash'")
             .await
