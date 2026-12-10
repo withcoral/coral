@@ -10,16 +10,13 @@ import { EnterpriseBadge } from "/snippets/enterprise-badge.jsx";
 
 With SAML sign-in (`mode = "saml"`), your users sign in to Coral with SAML 2.0 instead of OIDC, both in the Coral UI and in MCP clients. A deployment uses one sign-in mode at a time.
 
-SAML sign-in needs the [Enterprise Edition](/reference/editions): a released build of Coral with a valid License.
-
-- **Without a License.** Coral runs as the Community Edition. It starts and logs a warning, returns 404 on `/auth/saml/metadata`, and refuses every sign-in with `saml_needs_enterprise`. Coral deletes nothing. When you add a License and restart Coral, SAML sign-in works again. See [Run without a License](/reference/editions#run-without-a-license).
-- **In a build from source.** A plain `cargo build` has no `saml` mode and does not start with `mode = "saml"`. The error lists the modes that the build has.
+SAML sign-in needs the [Enterprise Edition](/reference/editions) with a valid License. Without a License, Coral runs as the Community Edition: it starts and logs a warning, returns 404 on `/auth/saml/metadata`, and refuses every sign-in with `saml_needs_enterprise`. Coral deletes nothing; once you add a License and restart Coral, SAML sign-in works again. See [Run without a License](/reference/editions#run-without-a-license).
 
 For the full list of `[auth.provider]` keys and defaults, see the [configuration reference](/reference/configuration#sign-in-with-saml).
 
 ## Before you start
 
-- **A released Coral build with a License.** Upgrade every Coral process in your deployment to Coral 1.14.0 or later before you set `mode = "saml"`. To use `admission = "invited"`, upgrade to Coral 1.15.0 or later.
+- **Coral 1.14.0 or later with a License.** Upgrade every Coral process in your deployment to Coral 1.14.0 or later before you set `mode = "saml"`. To use `admission = "invited"`, upgrade to Coral 1.15.0 or later.
 - **Shared state across processes.** If you run more than one Coral process, give every process the same database and the same `[auth.session]` signing key. Then each process can finish a sign-in that another one started.
 - **HTTPS on your auth endpoint.** A non-loopback SAML deployment requires `https` in `listeners.auth.public_url`, and your users' browsers must allow `SameSite=None` cookies for that origin.
 - **Not already using OIDC with existing users.** Coral stores OIDC `sub` and SAML `NameID` values as separate identifiers, so a SAML sign-in does not find a user that OIDC created. If you switch an existing OIDC deployment to SAML:
