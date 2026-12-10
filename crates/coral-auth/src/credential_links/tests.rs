@@ -974,7 +974,7 @@ async fn recover_owner_issues_a_consumable_link_replaces_older_and_refusals_writ
     let db = fixture.database.database();
     seed_owner_recovery_people(&fixture).await;
 
-    // Seed an existing password and an older link for the enabled Owner.
+    // Seed an existing password for the enabled Owner.
     let first = super::recover_owner(&db, "  owner@EXAMPLE.test  ", fixture.clock.now())
         .await
         .unwrap();

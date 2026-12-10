@@ -359,36 +359,41 @@ impl OrganizationModule {
     }
 
     /// Holds the Organization administration guard and the current Organization
-    /// Membership of the one Organization Owner whose normalized profile email
-    /// matches `email`, returning that held Membership (enabled or disabled).
+    /// Membership of the sole current member whose normalized profile email
+    /// matches `email`, when that member is an Organization Owner, returning
+    /// that held Membership (enabled or disabled).
     ///
     /// Used by host-side Owner recovery (`coral recover-owner`) so the caller
     /// issues a Credential Link in the same transaction while the Owner's
-    /// Membership is held.
+    /// Membership is held. Refuses when an Owner shares `email` with any other
+    /// current member, matching Built-in Sign-in's unique-email check.
     ///
     /// # Errors
     ///
     /// Returns [`Error::OrganizationMembershipNotFound`] when no current
-    /// Organization Owner holds `email`, [`Error::AmbiguousEmail`] when more
-    /// than one current Organization Owner holds `email`, or a persistence or
-    /// corrupt-data failure; never commits independently.
+    /// Organization Owner holds `email`, [`Error::AmbiguousEmail`] when an
+    /// Organization Owner shares `email` with another current member, or a
+    /// persistence or corrupt-data failure; never commits independently.
     pub async fn hold_owner_by_email_in_transaction(
         tx: &mut Transaction<'_>,
         email: &str,
     ) -> Result<OrganizationMembership, Error> {
         repository::hold_administration(tx).await?;
         let candidates = Self::current_members_by_email_in_transaction(tx, email).await?;
-        let mut owners = Vec::new();
+        let mut memberships = Vec::new();
         for (user_id, _email_verified) in candidates {
-            if let Some(membership) = repository::hold_membership(tx, &user_id).await?
-                && membership.role() == OrganizationRole::Owner
-            {
-                owners.push(membership);
+            if let Some(membership) = repository::hold_membership(tx, &user_id).await? {
+                memberships.push(membership);
             }
         }
-        match owners.len() {
-            0 => Err(Error::OrganizationMembershipNotFound),
-            1 => Ok(owners.remove(0)),
+        let has_owner = memberships
+            .iter()
+            .any(|membership| membership.role() == OrganizationRole::Owner);
+        if !has_owner {
+            return Err(Error::OrganizationMembershipNotFound);
+        }
+        match memberships.len() {
+            1 => Ok(memberships.remove(0)),
             _ => Err(Error::AmbiguousEmail),
         }
     }

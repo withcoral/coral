@@ -148,8 +148,8 @@ pub enum OwnerRecoveryError {
     /// No current Organization Owner holds the given email.
     #[error("No Organization Owner holds that email.")]
     NoOwner,
-    /// More than one current Organization Owner holds the given email.
-    #[error("More than one Organization Owner holds that email.")]
+    /// More than one current member holds the given email.
+    #[error("More than one current member holds that email.")]
     AmbiguousOwner,
     /// The matching Organization Owner is disabled.
     #[error("That Organization Owner is disabled.")]

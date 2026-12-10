@@ -156,9 +156,11 @@ impl LoadedServerConfig {
         &self.raw
     }
 
-    /// Validates that `config.toml` configures Built-in Sign-in (`mode = "built-in"`)
-    /// and returns `listeners.auth.public_url`, or `Ok(None)` when the deployment
-    /// uses local mode, `oidc`, or another registered sign-in mode.
+    /// Validates the `[auth]` and `[listeners.auth]` sections of `config.toml`
+    /// just as the server does, returning `listeners.auth.public_url` when
+    /// Built-in Sign-in (`mode = "built-in"`) is configured, or `Ok(None)` when
+    /// the deployment uses local mode, `oidc`, or another registered sign-in
+    /// mode.
     pub(crate) fn built_in_auth_public_url(
         &self,
         modes: &coral_sign_in::SignInModes,
@@ -166,12 +168,6 @@ impl LoadedServerConfig {
     ) -> Result<Option<url::Url>, AppError> {
         let document = Document::parse(&self.raw).map_err(AppError::ConfigDecode)?;
         let mut file = ServerConfigFile::decode(document)?;
-        let Some(auth) = file.auth.as_ref() else {
-            return Ok(None);
-        };
-        if auth.is_built_in_mode() == Some(false) {
-            return Ok(None);
-        }
         Ok(file
             .auth_settings(modes, built_in)?
             .and_then(|settings| settings.built_in_issuer_url()))
