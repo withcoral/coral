@@ -1393,6 +1393,7 @@ version = "1.15.5"
 dependencies = [
  "chrono",
  "coral-credentials",
+ "url",
 ]
 
 [[package]]
@@ -1416,9 +1417,11 @@ dependencies = [
  "chrono",
  "coral-credentials",
  "coral-edition",
+ "coral-outbound",
  "pasetors",
  "serde",
  "serde_json",
+ "url",
 ]
 
 [[package]]

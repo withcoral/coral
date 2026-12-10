@@ -384,53 +384,99 @@ async fn begin_sends_an_unsigned_request_by_redirect() {
     }
 }
 
-/// While the Edition is Community, each sign-in ends before the browser
-/// leaves Coral with `saml_needs_enterprise`, each response is refused with
-/// it before Coral reads it, and the mode serves no static asset. The mode
-/// asks at each use, so a License makes it work, and its loss stops it
-/// again.
+/// While [`crate::SAML_SIGN_IN`] is not enabled (whether the Edition is
+/// Community, or Enterprise with only other features enabled), each sign-in
+/// ends before the browser leaves Coral with `saml_needs_enterprise`, each
+/// response is refused with it before Coral reads it, and the mode serves no
+/// static asset. The mode asks at each use, so enabling `saml-sign-in` makes it
+/// work, and removing it stops it again.
 #[tokio::test]
-async fn refuses_each_sign_in_while_community() {
+async fn refuses_each_sign_in_while_saml_sign_in_is_not_enabled() {
+    use coral_edition::CloudEdition;
+
     let clock = ManualClock::starting_at(instant());
     let source = Arc::new(SwitchedEdition::default());
+    let check = EditionCheck::new(source.clone());
     let mode = build(
         &settings_toml(&[certificate_ending(2030, 1, 1)], ""),
-        EditionCheck::new(source.clone()),
+        check.clone(),
     )
-    .expect("the mode starts while the Edition is Community");
+    .expect("the mode starts while SAML Sign-in is not enabled");
     let sign_in = SignInValue::new(SIGN_IN.to_owned());
     let good = form(response());
     let malformed = form("not XML");
-    for (edition, refused) in [
-        (Edition::Community, true),
-        (Edition::Enterprise, false),
-        (Edition::Community, true),
+    for (case, apply, refused) in [
+        (
+            "community",
+            Box::new(|s: &SwitchedEdition, _c: &EditionCheck| s.set(Edition::Community))
+                as Box<dyn Fn(&SwitchedEdition, &EditionCheck)>,
+            true,
+        ),
+        (
+            "enterprise without saml-sign-in",
+            Box::new(|_s, c| {
+                c.set_cloud_edition(CloudEdition::new(
+                    Edition::Enterprise,
+                    ["external-secret-stores"],
+                ));
+            }),
+            true,
+        ),
+        (
+            "enterprise with saml-sign-in",
+            Box::new(|_s, c| {
+                c.set_cloud_edition(CloudEdition::new(
+                    Edition::Enterprise,
+                    [crate::SAML_SIGN_IN.id()],
+                ));
+            }),
+            false,
+        ),
+        (
+            "enterprise after saml-sign-in removed",
+            Box::new(|_s, c| {
+                c.set_cloud_edition(CloudEdition::new(
+                    Edition::Enterprise,
+                    ["external-secret-stores"],
+                ));
+            }),
+            true,
+        ),
+        (
+            "licensed enterprise",
+            Box::new(|s, _c| s.set(Edition::Enterprise)),
+            false,
+        ),
+        (
+            "community again",
+            Box::new(|s, _c| s.set(Edition::Community)),
+            true,
+        ),
     ] {
-        source.set(edition);
-        assert_eq!(mode.serves_static_assets(), !refused, "{edition:?}");
+        apply(&source, &check);
+        assert_eq!(mode.serves_static_assets(), !refused, "{case}");
         let begun = mode.begin(&sign_in, clock.now()).await;
         let named = mode.names(&request(&malformed), clock.now());
         let Err(checked) = mode
             .check(&request(&good), &sign_in, &SignInClient::Web, &clock)
             .await
         else {
-            panic!("{edition:?}: the mode proves a person");
+            panic!("{case}: the mode proves a person");
         };
         let Named::Refused(named) = named else {
-            panic!("{edition:?}: the mode names no sign-in: {named:?}");
+            panic!("{case}: the mode names no sign-in: {named:?}");
         };
-        let case = format!("{edition:?}");
         match begun {
             Err(refusal) => {
                 assert!(refused, "{case}");
-                assert_refused(&refusal, "saml_needs_enterprise", &case);
-                assert_refused(&named, "saml_needs_enterprise", &case);
-                assert_refused(&checked, "saml_needs_enterprise", &case);
+                assert_refused(&refusal, "saml_needs_enterprise", case);
+                assert_refused(&named, "saml_needs_enterprise", case);
+                assert_refused(&checked, "saml_needs_enterprise", case);
             }
             Ok(url) => {
                 assert!(!refused, "{case}: {url}");
-                assert_refused(&named, "saml_malformed", &case);
-                assert_refused(&checked, "saml_signature", &case);
+                assert_refused(&named, "saml_malformed", case);
+                assert_refused(&checked, "saml_signature", case);
             }
         }
     }
@@ -2688,21 +2734,35 @@ fn warns_at_start_by_last_day() {
     }
 }
 
-/// While the Edition is Community, the mode warns once at startup that each
-/// sign-in is refused; with a License it does not.
+/// While [`crate::SAML_SIGN_IN`] is not enabled, the mode warns once at startup
+/// that each sign-in is refused; when `saml-sign-in` is enabled it does not.
 #[test]
-fn warns_at_start_while_community() {
+fn warns_at_start_while_saml_sign_in_is_not_enabled() {
+    use coral_edition::CloudEdition;
+
     const NEEDS_ENTERPRISE: &str =
         "SAML sign-in needs the Enterprise Edition, so each sign-in is refused";
-    for (edition, warnings) in [
-        (Edition::Community, vec![NEEDS_ENTERPRISE]),
-        (Edition::Enterprise, vec![]),
+    let subset_without_saml = EditionCheck::new(Arc::new(SwitchedEdition::default()));
+    subset_without_saml.set_cloud_edition(CloudEdition::new(
+        Edition::Enterprise,
+        ["external-secret-stores"],
+    ));
+    let subset_with_saml = EditionCheck::new(Arc::new(SwitchedEdition::default()));
+    subset_with_saml.set_cloud_edition(CloudEdition::new(
+        Edition::Enterprise,
+        [crate::SAML_SIGN_IN.id()],
+    ));
+    for (check, warnings) in [
+        (
+            EditionCheck::new(Arc::new(Edition::Community)),
+            vec![NEEDS_ENTERPRISE],
+        ),
+        (subset_without_saml, vec![NEEDS_ENTERPRISE]),
+        (subset_with_saml, vec![]),
+        (EditionCheck::new(Arc::new(Edition::Enterprise)), vec![]),
     ] {
-        let mode = build(
-            &settings_toml(&[certificate_ending(2030, 1, 1)], ""),
-            EditionCheck::new(Arc::new(edition)),
-        )
-        .expect("the mode");
+        let mode =
+            build(&settings_toml(&[certificate_ending(2030, 1, 1)], ""), check).expect("the mode");
         assert_warns(mode.as_ref(), instant(), &warnings);
     }
 }

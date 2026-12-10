@@ -929,3 +929,46 @@ fn the_listeners_protocol_level_refusal_reaches_the_collector() {
             .any(|body| matches!(body, Value::StringValue(body) if body.contains("protocol level")))
     });
 }
+
+/// ADR 0033 & #3814: the Apache-2.0 `coral` binary stays `Edition::Community`
+/// with zero Enterprise Features even when `[cloud]` is configured.
+#[test]
+fn apache_coral_binary_stays_community_with_no_features_when_cloud_is_configured() {
+    use coral_grpc::coral::management::v1::edition_service_client::EditionServiceClient;
+    use coral_grpc::coral::management::v1::{Edition, GetEditionRequest, GetEditionResponse};
+
+    let temp = tempfile::tempdir().expect("temp dir");
+    let state_root = local_state_root_with(
+        &temp,
+        "[cloud]\nurl = 'https://api.withcoral.com/internal/v1/cell'\n",
+    );
+    let mut runtime = Runtime::start(&state_root, true);
+
+    let response = block_on(async {
+        let mut client = EditionServiceClient::connect(runtime.grpc_endpoint.clone())
+            .await
+            .expect("connect gRPC");
+        let mut request = tonic::Request::new(GetEditionRequest {});
+        request
+            .metadata_mut()
+            .insert("coral-audience", "reef".parse().expect("metadata"));
+        client
+            .get_edition(request)
+            .await
+            .expect("get edition")
+            .into_inner()
+    });
+    assert_eq!(
+        response,
+        GetEditionResponse {
+            edition: Edition::Community.into(),
+            features: vec![],
+        }
+    );
+
+    runtime.close_stdin();
+    let status = runtime
+        .exit_within(EXIT_TIMEOUT)
+        .expect("runtime stops after stdin closes");
+    assert_eq!(status.code(), Some(0), "{status}");
+}

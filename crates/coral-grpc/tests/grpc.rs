@@ -1459,10 +1459,12 @@ async fn edition_inspection_projects_the_edition_and_its_features() {
         let mut client = fixture.editions();
         async move { client.get_edition(request).await.unwrap().into_inner() }
     };
-    let feature = |state: management::EnterpriseFeatureState| management::EnterpriseFeature {
-        id: "example-feature".into(),
-        display_name: "Example feature".into(),
-        state: state.into(),
+    let feature = |id: &str, display_name: &str, state: management::EnterpriseFeatureState| {
+        management::EnterpriseFeature {
+            id: id.into(),
+            display_name: display_name.into(),
+            state: state.into(),
+        }
     };
 
     let source = Fixture::new().await;
@@ -1475,32 +1477,55 @@ async fn edition_inspection_projects_the_edition_and_its_features() {
     );
 
     let switch = Arc::new(coral_edition::test_fixtures::SwitchedEdition::default());
+    let check = coral_edition::EditionCheck::new(switch.clone());
     let licensed = Fixture::with_edition(coral_edition::EditionInspection::new(
-        coral_edition::EditionCheck::new(switch.clone()),
-        coral_edition::EnterpriseFeatures::default().with(coral_edition::EnterpriseFeature::new(
-            coral_edition::EnterpriseFeatureId::new("example-feature"),
-            "Example feature",
-        )),
+        check.clone(),
+        coral_edition::EnterpriseFeatures::default()
+            .with(coral_edition::EnterpriseFeature::new(
+                coral_edition::EnterpriseFeatureId::new("example-feature"),
+                "Example feature",
+            ))
+            .with(coral_edition::EnterpriseFeature::new(
+                coral_edition::EnterpriseFeatureId::new("other-feature"),
+                "Other feature",
+            )),
     ))
     .await;
-    for (source, edition, state) in [
+    for (source, edition, first, second) in [
         (
-            coral_edition::Edition::Community,
+            None,
             management::Edition::Community,
+            management::EnterpriseFeatureState::NeedsEnterprise,
             management::EnterpriseFeatureState::NeedsEnterprise,
         ),
         (
-            coral_edition::Edition::Enterprise,
+            Some(vec!["example-feature"]),
             management::Edition::Enterprise,
+            management::EnterpriseFeatureState::Enabled,
+            management::EnterpriseFeatureState::NeedsEnterprise,
+        ),
+        (
+            Some(vec!["example-feature", "other-feature"]),
+            management::Edition::Enterprise,
+            management::EnterpriseFeatureState::Enabled,
             management::EnterpriseFeatureState::Enabled,
         ),
     ] {
-        switch.set(source);
+        match source {
+            None => switch.set(coral_edition::Edition::Community),
+            Some(enabled) => check.set_cloud_edition(coral_edition::CloudEdition::new(
+                coral_edition::Edition::Enterprise,
+                enabled,
+            )),
+        }
         assert_eq!(
             ask(&licensed).await,
             management::GetEditionResponse {
                 edition: edition.into(),
-                features: vec![feature(state)],
+                features: vec![
+                    feature("example-feature", "Example feature", first),
+                    feature("other-feature", "Other feature", second),
+                ],
             }
         );
     }

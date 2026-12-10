@@ -526,3 +526,75 @@ async fn a_license_that_ends_while_coral_runs_stops_the_server() {
     );
     server.shutdown().await.expect("shutdown server");
 }
+
+struct RefusingCloudOrigin;
+
+impl coral_edition::EditionSource for RefusingCloudOrigin {
+    fn edition(&self) -> coral_edition::Edition {
+        coral_edition::Edition::Community
+    }
+
+    fn configure_cloud(
+        &self,
+        url: &url::Url,
+        _initial: Option<coral_edition::CloudEdition>,
+    ) -> Result<(), coral_edition::LicenseRefusal> {
+        Err(coral_edition::LicenseRefusal::new(format!(
+            "untrusted cloud origin {}",
+            url.host_str().unwrap_or_default()
+        )))
+    }
+}
+
+// Catches: `[license]` + `[cloud]` starting a listener or mutating a fresh
+// state root, or a `configure_cloud` refusal ignored during composition.
+#[tokio::test]
+async fn cloud_and_license_conflict_or_cloud_origin_refusal_stops_startup_before_serving() {
+    let conflict_dir = TempDir::new().unwrap();
+    coral_test_support::write_server_config(
+        conflict_dir.path(),
+        "[listeners.web]\npublic_url = 'http://127.0.0.1:5173'\n\
+         [license]\nkey = 'v4.public.inline'\n\
+         [cloud]\nurl = 'https://api.withcoral.com/internal/v1/cell'\n",
+    );
+    let Err(error) = ServerBuilder::new()
+        .with_config_dir(conflict_dir.path())
+        .start()
+        .await
+    else {
+        panic!("conflicting [license] and [cloud] must refuse startup");
+    };
+    assert!(
+        matches!(&error, AppError::Config { setting, message }
+            if setting == "cloud" && message.contains("configure [license] or [cloud], not both")),
+        "{error:?}"
+    );
+    assert_eq!(
+        fs::read_dir(conflict_dir.path()).unwrap().count(),
+        1,
+        "refused config leaves fresh state root untouched"
+    );
+
+    let origin_dir = TempDir::new().unwrap();
+    coral_test_support::write_server_config(
+        origin_dir.path(),
+        "[listeners.web]\npublic_url = 'http://127.0.0.1:5173'\n\
+         [cloud]\nurl = 'https://cloud.example.test/internal/v1/cell'\n",
+    );
+    let Err(error) = ServerBuilder::new()
+        .with_config_dir(origin_dir.path())
+        .with_extensions(coral_app::Extensions {
+            edition: coral_edition::EditionCheck::new(std::sync::Arc::new(RefusingCloudOrigin)),
+            ..coral_app::Extensions::default()
+        })
+        .start()
+        .await
+    else {
+        panic!("refused cloud origin must abort startup before serving");
+    };
+    assert!(
+        matches!(&error, AppError::Config { setting, message }
+            if setting == "cloud.url" && message.contains("untrusted cloud origin cloud.example.test")),
+        "{error:?}"
+    );
+}

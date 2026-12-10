@@ -14,9 +14,9 @@ Enterprise Feature needs something new from core, core gains a general extension
 
 We release one binary built from `ee/`. It always starts its `ee/` code and registers its Enterprise Features with
 core; core keeps no list of them, so a source build does not know they exist. Whether an Enterprise Feature works is
-decided at runtime by the Edition, not by a compile-time feature: the Edition can change while Coral runs, so each
-Enterprise Feature checks it every time it is used, and one used while the Edition is Community fails closed without
-deleting anything.
+decided at runtime, not by a compile-time feature: active Enterprise Features can change while Coral runs, so each
+Enterprise Feature checks whether it is enabled every time it is used, and one used while not enabled fails closed
+without deleting anything.
 
 `ee/` never adds a migration. The schema an Enterprise Feature needs is general and lives in core's one migration
 chain, so a deployment can move between the released binary and a source build without meeting migrations it does not
