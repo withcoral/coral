@@ -14,6 +14,12 @@ import type { ActionCount } from '@/lib/activity-live-types'
 import { settingsNav } from '@/components/settings/settings-nav'
 import { useReturnTo } from '@/components/settings/use-return-to'
 import { SettingsSidebar } from './settings-sidebar'
+import {
+  AccountMenuNotifications,
+  NOTIFICATION_SETTINGS_PATH,
+  SidebarBell,
+  usePrototypeVariant,
+} from '@/views/notifications-prototype/prototype'
 import * as styles from './sidebar.css'
 import { useSidebarState } from './use-sidebar-state'
 
@@ -232,7 +238,8 @@ function SidebarContents({
   const inSettings = area === 'settings'
   const reader = { organizationOwner, people, secretStoresEnabled }
   // The section Settings opens: the first one this reader has.
-  const firstSection = settingsNav(reader)[0]
+  const settingsForAll = usePrototypeVariant() === 'D'
+  const firstSection = settingsForAll ? { to: NOTIFICATION_SETTINGS_PATH } : settingsNav(reader)[0]
   const switchOrganizationUrl = people && consoleUrl ? `${consoleUrl}/organizations` : undefined
   const logout = useRef<HTMLFormElement>(null)
   // You open a Workspace only as its member, so every entry here is one of yours.
@@ -319,6 +326,7 @@ function SidebarContents({
       </div>
       <div className={styles.footer}>
         {release}
+        <SidebarBell isMinimized={isMinimized} />
         <Menu.Container>
           <Menu.Trigger
             render={
@@ -354,6 +362,7 @@ function SidebarContents({
             {accountLabel}
           </Menu.Trigger>
           <Menu.Content align={isMinimized ? 'end' : 'start'} side={isMinimized ? 'right' : 'top'}>
+            <AccountMenuNotifications />
             <AppearanceMenu />
             <Menu.Separator />
             {(firstSection || switchOrganizationUrl) && (

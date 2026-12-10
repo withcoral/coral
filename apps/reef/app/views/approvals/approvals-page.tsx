@@ -35,6 +35,7 @@ import type {
 import { trail } from '../management/layout'
 import { ManagementErrorBoundary } from '../management/management-error'
 import * as styles from './approvals.css'
+import { ApprovalsNotificationRow, FirstRequestOffer } from '../notifications-prototype/prototype'
 import { CallTool, ProviderMarksContext, type ProviderMark } from '../activity/call-tool'
 
 const RETRY_MS = 10_000
@@ -180,6 +181,8 @@ export function ApprovalsPage({
           <ActivityConnectedContext value={live}>
             <div className={styles.page}>
               <div className={styles.list} ref={list}>
+                <ApprovalsNotificationRow />
+                <FirstRequestOffer />
                 {!live && (
                   <Typography.BodySmall role="status">
                     Approvals are unavailable.

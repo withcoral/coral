@@ -40,6 +40,8 @@ export default [
         route('organization/secret-stores', 'routes/organization-secret-stores.tsx'),
         route('organization/sub-agent', 'routes/organization-sub-agent.tsx'),
         route('usage-data', 'routes/usage-data.tsx'),
+        // PROTOTYPE
+        route('settings/notifications', 'routes/notifications-prototype.tsx'),
       ]),
       route('workspaces/:workspace', 'routes/workspace.tsx'),
       route('workspaces/:workspace/agents', 'routes/agents.tsx'),

@@ -8,6 +8,10 @@ import {
 import { Typography } from '@/wax/components'
 import { SidebarButton } from '@/wax/components/sidebar-button/sidebar-button'
 import * as styles from './sidebar.css'
+import {
+  NOTIFICATION_SETTINGS_PATH,
+  SettingsNavPersonal,
+} from '@/views/notifications-prototype/prototype'
 
 /**
  * The sidebar while you are in the organization's settings. It takes the place
@@ -40,6 +44,10 @@ export function SettingsSidebar({
       >
         Back to workspace
       </SidebarButton>
+      <SettingsNavPersonal
+        isMinimized={isMinimized}
+        current={location.pathname === NOTIFICATION_SETTINGS_PATH}
+      />
       {/* Someone who is not an organization owner has no section: Coral
           refused the page they opened. */}
       {nav.length > 0 && (

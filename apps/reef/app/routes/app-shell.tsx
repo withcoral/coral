@@ -28,6 +28,7 @@ import { sidebarWorkspaceView } from '@/lib/management-views.server'
 import { toolGroupAddress } from '@/views/tools/addresses'
 import type { SidebarWorkspace } from '@/components/sidebar/sidebar'
 import type { handle as settingsHandle } from './settings'
+import { NotificationPrototype, SoftAsk } from '@/views/notifications-prototype/prototype'
 
 export async function loader({ request, context }: Route.LoaderArgs) {
   try {
@@ -117,43 +118,46 @@ export default function AppShell({ loaderData }: Route.ComponentProps) {
     <LocalDeploymentContext value={loaderData.auth.mode === 'disabled'}>
       <EditionContext value={loaderData.edition}>
         <ShellFormContext value={loaderData.form}>
-          <AppFrame
-            navigation={
-              <Sidebar
-                actionCounts={actionSignal.counts}
-                auth={loaderData.auth}
-                area={inSettings ? 'settings' : 'work'}
-                organizationOwner={loaderData.organizationOwner}
-                secretStoresEnabled={loaderData.secretStoresEnabled}
-                consoleUrl={loaderData.consoleUrl}
-                newerRelease={loaderData.newerRelease}
-                userName={loaderData.userName}
-                initialIsMinimized={rootData?.sidebarIsMinimized ?? false}
-                workspaces={loaderData.workspaces}
-                workspace={workspace}
-                form={loaderData.form}
-              />
-            }
-          >
-            <ToastContainer />
-            {/* Every page in a workspace names it first in its breadcrumb. */}
-            <BreadcrumbRoot
-              value={
-                workspace
-                  ? {
-                      id: 'workspace',
-                      type: 'link',
-                      text: workspace.displayName,
-                      to: workspace.path,
-                    }
-                  : null
+          <NotificationPrototype>
+            <AppFrame
+              navigation={
+                <Sidebar
+                  actionCounts={actionSignal.counts}
+                  auth={loaderData.auth}
+                  area={inSettings ? 'settings' : 'work'}
+                  organizationOwner={loaderData.organizationOwner}
+                  secretStoresEnabled={loaderData.secretStoresEnabled}
+                  consoleUrl={loaderData.consoleUrl}
+                  newerRelease={loaderData.newerRelease}
+                  userName={loaderData.userName}
+                  initialIsMinimized={rootData?.sidebarIsMinimized ?? false}
+                  workspaces={loaderData.workspaces}
+                  workspace={workspace}
+                  form={loaderData.form}
+                />
               }
             >
-              <ActionSignalContext value={actionSignal}>
-                <Outlet />
-              </ActionSignalContext>
-            </BreadcrumbRoot>
-          </AppFrame>
+              <ToastContainer />
+              <SoftAsk />
+              {/* Every page in a workspace names it first in its breadcrumb. */}
+              <BreadcrumbRoot
+                value={
+                  workspace
+                    ? {
+                        id: 'workspace',
+                        type: 'link',
+                        text: workspace.displayName,
+                        to: workspace.path,
+                      }
+                    : null
+                }
+              >
+                <ActionSignalContext value={actionSignal}>
+                  <Outlet />
+                </ActionSignalContext>
+              </BreadcrumbRoot>
+            </AppFrame>
+          </NotificationPrototype>
         </ShellFormContext>
       </EditionContext>
     </LocalDeploymentContext>
