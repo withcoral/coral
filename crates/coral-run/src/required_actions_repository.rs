@@ -1,9 +1,10 @@
 //! Summary-only request evidence. Pages are bounded; shared connection waiters
 //! collapse before the page limit. Call only after authorizing in the same snapshot.
+use std::collections::HashSet;
+
 use crate::{Error, RequiredActionKind, RequiredActionRequest, RunId};
-use coral_db::Transaction;
-use coral_db::{col, column};
-use coral_workspace::WorkspaceId;
+use coral_db::{DatabaseSystem, Transaction, UnixNanos, col, column};
+use coral_workspace::{PrincipalKind, UserId, WorkspaceId};
 use sea_query::{Alias, Expr, ExprTrait as _, JoinType, Query, SelectStatement, UnionType};
 
 /// One queued request with the waiting Run it is shown with.
@@ -52,6 +53,8 @@ fn candidates(now: i64) -> SelectStatement {
         )
         .expr_as(col("r", "workspace_id"), Alias::new("workspace"))
         .expr_as(col("r", "id"), Alias::new("run"))
+        .expr_as(col("r", "principal_id"), Alias::new("principal_id"))
+        .expr_as(col("r", "principal_kind"), Alias::new("principal_kind"))
         .expr_as(
             coral_workspace::history_repository::invoker_deadline(
                 column("r", "workspace_id"),
@@ -61,6 +64,7 @@ fn candidates(now: i64) -> SelectStatement {
             Alias::new("authority_deadline"),
         )
         .expr_as(col("i", "call_path"), Alias::new("call_path"))
+        .expr_as(col("i", "provider_id"), Alias::new("provider_id"))
         .expr_as(
             coral_provider::history_repository::display_label(
                 column("i", "workspace_id"),
@@ -103,9 +107,15 @@ fn requests(candidates: &SelectStatement) -> SelectStatement {
             .from_subquery(candidates.clone(), Alias::new("candidate"))
             .expr_as(col("candidate", "workspace"), Alias::new("workspace"))
             .expr_as(col("candidate", "run"), Alias::new("run"))
+            .expr_as(col("candidate", "principal_id"), Alias::new("principal_id"))
+            .expr_as(
+                col("candidate", "principal_kind"),
+                Alias::new("principal_kind"),
+            )
             .expr_as(Expr::val(kind), Alias::new("kind"))
             .expr_as(col("candidate", kind), Alias::new("request"))
             .expr_as(col("candidate", "call_path"), Alias::new("call_path"))
+            .expr_as(col("candidate", "provider_id"), Alias::new("provider_id"))
             .expr_as(
                 col("candidate", "provider_label"),
                 Alias::new("provider_label"),
@@ -281,7 +291,7 @@ pub(crate) async fn page(
         .from_subquery(query, Alias::new("actions"))
         .column(sea_query::Asterisk);
     if let Some(after) = after {
-        let (kind, id) = (after.0.kind(), after.0.id());
+        let (kind, id) = (after.0.storage_kind(), after.0.id());
         window.and_where(
             col("actions", "kind").gt(kind).or(col("actions", "kind")
                 .eq(kind)
@@ -324,21 +334,21 @@ struct ActionRow {
 
 /// Each current request once, with the waiting Run whose deadline comes first.
 /// A shared connection keeps one row however many Runs wait on it.
-fn queued_requests(authority: &coral_workspace::HistoryAuthority, now: i64) -> SelectStatement {
+fn queued_requests(candidates: &SelectStatement) -> SelectStatement {
     let fields = [
         "workspace",
         "kind",
         "request",
         "run",
+        "principal_id",
+        "principal_kind",
+        "provider_id",
         "provider_label",
         "run_deadline",
         "request_deadline",
     ];
     let per_run = Query::select()
-        .from_subquery(
-            requests(&authorized_candidates(authority, now)),
-            Alias::new("requests"),
-        )
+        .from_subquery(requests(candidates), Alias::new("requests"))
         .columns(fields.map(Alias::new))
         .expr_as(
             Expr::col(Alias::new("call_path")).min(),
@@ -353,6 +363,7 @@ fn queued_requests(authority: &coral_workspace::HistoryAuthority, now: i64) -> S
     let earlier = Query::select()
         .expr(Expr::val(1))
         .from_subquery(per_run.clone(), Alias::new("other"))
+        .and_where(col("other", "workspace").eq(col("chosen", "workspace")))
         .and_where(col("other", "kind").eq(col("chosen", "kind")))
         .and_where(col("other", "request").eq(col("chosen", "request")))
         .and_where(
@@ -382,6 +393,136 @@ fn queued_requests(authority: &coral_workspace::HistoryAuthority, now: i64) -> S
         .to_owned()
 }
 
+/// Safe evidence for one Required Action visible to a specific User.
+pub(crate) struct UserActionEvidence {
+    pub user_id: UserId,
+    pub workspace: WorkspaceId,
+    pub request: RequiredActionRequest,
+    pub provider_id: coral_provider::ProviderId,
+    pub provider_label: Option<String>,
+    pub first_call_path: String,
+    pub last_call_path: String,
+    pub principal_kind: PrincipalKind,
+    pub agent_label: Option<String>,
+    pub workspace_label: String,
+    pub deadline: UnixNanos,
+}
+
+impl UserActionEvidence {
+    /// The waiting Tool path, absent when a shared connection spans several.
+    pub(crate) fn shared_call_path(&self) -> Option<String> {
+        (self.first_call_path == self.last_call_path && !self.first_call_path.is_empty())
+            .then(|| self.first_call_path.clone())
+    }
+}
+
+/// Builds the single-statement multi-User Required Actions query for `users`.
+/// Caller ensures `users` is non-empty and deduplicated.
+pub(crate) fn for_users_query(
+    system: DatabaseSystem,
+    users: &[&UserId],
+    now: i64,
+) -> SelectStatement {
+    let mut query = Query::select();
+    query
+        .from_subquery(queued_requests(&candidates(now)), Alias::new("queue"))
+        .expr_as(col("observer", "user_id"), Alias::new("user_id"))
+        .expr_as(col("queue", "workspace"), Alias::new("workspace"))
+        .expr_as(col("queue", "kind"), Alias::new("kind"))
+        .expr_as(col("queue", "request"), Alias::new("request"))
+        .expr_as(col("queue", "provider_id"), Alias::new("provider_id"))
+        .expr_as(col("queue", "provider_label"), Alias::new("provider_label"))
+        .expr_as(
+            col("queue", "first_call_path"),
+            Alias::new("first_call_path"),
+        )
+        .expr_as(col("queue", "last_call_path"), Alias::new("last_call_path"))
+        .expr_as(col("queue", "principal_kind"), Alias::new("principal_kind"))
+        .expr_as(
+            Expr::case(
+                col("queue", "principal_kind").eq(PrincipalKind::Agent.as_storage_str()),
+                coral_workspace::history_repository::agent_label(
+                    column("queue", "workspace"),
+                    column("queue", "principal_id"),
+                ),
+            )
+            .finally(Expr::val(Option::<String>::None)),
+            Alias::new("agent_label"),
+        )
+        .expr_as(
+            coral_workspace::history_repository::workspace_label(column("queue", "workspace")),
+            Alias::new("workspace_label"),
+        )
+        .expr_as(col("queue", "deadline"), Alias::new("deadline"));
+    coral_workspace::history_repository::join_action_observers(
+        &mut query,
+        system,
+        users,
+        "observer",
+        column("queue", "workspace"),
+        column("queue", "principal_id"),
+        column("queue", "principal_kind"),
+    );
+    query
+        .order_by(column("observer", "user_id"), sea_query::Order::Asc)
+        .order_by(column("queue", "deadline"), sea_query::Order::Asc)
+        .order_by(column("queue", "kind"), sea_query::Order::Asc)
+        .order_by(column("queue", "request"), sea_query::Order::Asc);
+    query
+}
+
+/// Reads every current Required Action visible to any User in `users` in one
+/// statement, applying the same audience and deduplication rules as [`queue`].
+pub(crate) async fn for_users(
+    tx: &mut Transaction<'_>,
+    users: &[UserId],
+    now: i64,
+) -> Result<Vec<UserActionEvidence>, Error> {
+    #[derive(sqlx::FromRow)]
+    struct UserActionRow {
+        user_id: String,
+        workspace: String,
+        kind: String,
+        request: String,
+        provider_id: String,
+        provider_label: Option<String>,
+        first_call_path: String,
+        last_call_path: String,
+        principal_kind: String,
+        agent_label: Option<String>,
+        workspace_label: String,
+        deadline: UnixNanos,
+    }
+    let mut seen = HashSet::with_capacity(users.len());
+    let unique: Vec<&UserId> = users
+        .iter()
+        .filter(|user| seen.insert(user.as_str()))
+        .collect();
+    if unique.is_empty() {
+        return Ok(Vec::new());
+    }
+    let query = for_users_query(tx.system(), &unique, now);
+    let rows: Vec<UserActionRow> = tx.fetch_all(query).await?;
+    rows.into_iter()
+        .map(|row| {
+            Ok(UserActionEvidence {
+                user_id: UserId::parse(&row.user_id)?,
+                workspace: WorkspaceId::parse(&row.workspace)?,
+                request: RequiredActionRequest::from_parts(&row.kind, &row.request)
+                    .ok_or_else(|| Error::CorruptData("invalid action request".into()))?,
+                provider_id: coral_provider::ProviderId::parse(&row.provider_id)?,
+                provider_label: row.provider_label,
+                first_call_path: row.first_call_path,
+                last_call_path: row.last_call_path,
+                principal_kind: PrincipalKind::from_storage_str(&row.principal_kind)?,
+                agent_label: row.agent_label,
+                workspace_label: row.workspace_label,
+                deadline: row.deadline,
+            })
+        })
+        .collect()
+}
+
 /// A page of the queue, most urgent first, after `after` = (deadline, request).
 /// A `kind` keeps that kind alone.
 pub(crate) async fn queue(
@@ -404,13 +545,13 @@ pub(crate) async fn queue(
         run_deadline: i64,
         request_deadline: i64,
     }
-    let mut window = queued_requests(authority, now);
+    let mut window = queued_requests(&authorized_candidates(authority, now));
     if let Some(kind) = kind {
         window.and_where(col("queue", "kind").eq(kind_label(kind)));
     }
     // Seek past the position, not the live row: resolving it cannot move the page.
     if let Some((deadline, request)) = after {
-        let (kind, id) = (request.kind(), request.id());
+        let (kind, id) = (request.storage_kind(), request.id());
         window.and_where(
             col("queue", "deadline")
                 .gt(deadline)

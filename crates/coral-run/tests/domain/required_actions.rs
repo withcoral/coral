@@ -2069,3 +2069,676 @@ async fn a_long_page_sends_the_statements_of_a_short_one() {
     }
     tx.commit().await.unwrap();
 }
+
+/// Table test for reading the Required Actions of many Users in one query:
+/// covers own approvals, Agent approvals for Workspace Owners, non-Owner
+/// Members, outsiders, role demotion, disabled/upstream-disabled/removed
+/// Organization Memberships, duplicate/empty user lists, and exact parity
+/// with `BrowseRequiredActions`.
+#[tokio::test(flavor = "multi_thread")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one table test exercises every audience row and parity with BrowseRequiredActions"
+)]
+async fn required_actions_for_users_matches_action_queue_audience() {
+    struct Case<'a> {
+        name: &'a str,
+        user: &'a AuthenticatedUser,
+        enabled_org_member: bool,
+        expected: Vec<crate::RequiredActionRequest>,
+    }
+
+    let mut fixture = TestModules::new(v8_engine()).await;
+    fixture.serve().await;
+    let tool = fixture
+        .user_tool("user:many-owner-a", "Shared Workspace")
+        .await;
+    fixture.require_approval(&tool).await;
+    let owner_a = tool.principal.clone();
+    let owner_b = fixture
+        .workspace_user(
+            &tool.workspace_id,
+            &tool.user,
+            "user:many-owner-b",
+            WorkspaceRole::Owner,
+        )
+        .await;
+    let member = fixture
+        .workspace_user(
+            &tool.workspace_id,
+            &tool.user,
+            "user:many-member",
+            WorkspaceRole::Member,
+        )
+        .await;
+    let outsider = organization_user(
+        fixture.database.clone(),
+        "user:many-outsider",
+        OrganizationRole::Member,
+    )
+    .await;
+    let disabled_owner = fixture
+        .workspace_user(
+            &tool.workspace_id,
+            &tool.user,
+            "user:many-disabled-owner",
+            WorkspaceRole::Owner,
+        )
+        .await;
+    let upstream_disabled_owner = fixture
+        .workspace_user(
+            &tool.workspace_id,
+            &tool.user,
+            "user:many-upstream-disabled-owner",
+            WorkspaceRole::Owner,
+        )
+        .await;
+    let removed_owner = fixture
+        .workspace_user(
+            &tool.workspace_id,
+            &tool.user,
+            "user:many-removed-owner",
+            WorkspaceRole::Owner,
+        )
+        .await;
+    let agent = registered_agent(&fixture.workspaces, &owner_a, &tool.workspace_id).await;
+
+    // Disable, upstream-disable, and remove the three Org-revoked Owners while
+    // leaving disabled/upstream-disabled Owners' Workspace Owner rows intact.
+    let admin = organization_admin(&fixture).await;
+    let organization = coral_workspace::OrganizationModule::new(fixture.database.clone());
+    organization
+        .set_enabled(&admin, disabled_owner.user_id(), &IfMatch::any(), false)
+        .await
+        .unwrap();
+    {
+        let mut tx = fixture.database.begin().await.unwrap();
+        coral_workspace::OrganizationModule::hold_profile_updates_in_transaction(&mut tx)
+            .await
+            .unwrap();
+        coral_workspace::OrganizationModule::set_upstream_disabled_in_transaction(
+            &mut tx,
+            upstream_disabled_owner.user_id(),
+            true,
+            coral_db::UnixNanos::new(45),
+            &TraceId::parse(&"7".repeat(32)).unwrap(),
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+    coral_administration::AccessLifecycleModule::new(
+        fixture.database.clone(),
+        fixture.workspaces.clone(),
+    )
+    .remove_organization_member(&admin, removed_owner.user_id(), &IfMatch::any(), None)
+    .await
+    .unwrap();
+
+    // Start three waiting Runs: Owner A, Member, and Agent.
+    let owner_a_run = fixture
+        .runs
+        .start(&owner_a, &tool.workspace_id, submission(INVOKE_WEATHER))
+        .await
+        .unwrap();
+    let owner_a_waiting = wait_for_actions(
+        &fixture.runs,
+        &owner_a,
+        &tool.workspace_id,
+        owner_a_run.run_id(),
+        1,
+        1,
+    )
+    .await;
+    let [owner_a_action] = owner_a_waiting.required_actions() else {
+        panic!("one Owner A action: {owner_a_waiting:?}");
+    };
+    let owner_a_action = owner_a_action.clone();
+
+    let member_principal = AuthenticatedPrincipal::user(member.clone());
+    let member_run = fixture
+        .runs
+        .start(
+            &member_principal,
+            &tool.workspace_id,
+            submission(INVOKE_WEATHER),
+        )
+        .await
+        .unwrap();
+    let member_waiting = wait_for_actions(
+        &fixture.runs,
+        &member_principal,
+        &tool.workspace_id,
+        member_run.run_id(),
+        1,
+        1,
+    )
+    .await;
+    let [member_action] = member_waiting.required_actions() else {
+        panic!("one Member action: {member_waiting:?}");
+    };
+    let member_action = member_action.clone();
+
+    let agent_run = fixture
+        .runs
+        .start(&agent, &tool.workspace_id, submission(INVOKE_WEATHER))
+        .await
+        .unwrap();
+    let agent_waiting = wait_for_actions(
+        &fixture.runs,
+        &owner_a,
+        &tool.workspace_id,
+        agent_run.run_id(),
+        1,
+        1,
+    )
+    .await;
+    let [agent_action] = agent_waiting.required_actions() else {
+        panic!("one Agent action: {agent_waiting:?}");
+    };
+    let agent_action = agent_action.clone();
+
+    // Empty input returns empty without error.
+    assert_eq!(
+        fixture.runs.required_actions_for_users(&[]).await.unwrap(),
+        Vec::new()
+    );
+
+    // Include Owner A twice to verify duplicate input UserIds never duplicate rows.
+    let all_users = vec![
+        tool.user.user_id().clone(),
+        tool.user.user_id().clone(),
+        owner_b.user_id().clone(),
+        member.user_id().clone(),
+        outsider.user_id().clone(),
+        disabled_owner.user_id().clone(),
+        upstream_disabled_owner.user_id().clone(),
+        removed_owner.user_id().clone(),
+    ];
+    let actions = fixture
+        .runs
+        .required_actions_for_users(&all_users)
+        .await
+        .unwrap();
+
+    let cases = [
+        Case {
+            name: "Owner A sees own approval and Agent approval, never Member's",
+            user: &tool.user,
+            enabled_org_member: true,
+            expected: vec![owner_a_action.request.clone(), agent_action.request.clone()],
+        },
+        Case {
+            name: "Owner B sees Agent approval, never Owner A's or Member's",
+            user: &owner_b,
+            enabled_org_member: true,
+            expected: vec![agent_action.request.clone()],
+        },
+        Case {
+            name: "Member sees only own approval, never Agent's or Owner A's",
+            user: &member,
+            enabled_org_member: true,
+            expected: vec![member_action.request.clone()],
+        },
+        Case {
+            name: "Outsider with no Workspace Membership sees nothing",
+            user: &outsider,
+            enabled_org_member: true,
+            expected: vec![],
+        },
+        Case {
+            name: "Disabled Org Member keeps Owner row yet receives nothing",
+            user: &disabled_owner,
+            enabled_org_member: false,
+            expected: vec![],
+        },
+        Case {
+            name: "Upstream-disabled Org Member keeps Owner row yet receives nothing",
+            user: &upstream_disabled_owner,
+            enabled_org_member: false,
+            expected: vec![],
+        },
+        Case {
+            name: "Removed Org Member receives nothing",
+            user: &removed_owner,
+            enabled_org_member: false,
+            expected: vec![],
+        },
+    ];
+
+    for case in &cases {
+        let mut actual: Vec<crate::RequiredActionRequest> = actions
+            .iter()
+            .filter(|a| &a.user_id == case.user.user_id())
+            .map(|a| a.request.clone())
+            .collect();
+        actual.sort_by_key(ToString::to_string);
+        let mut expected = case.expected.clone();
+        expected.sort_by_key(ToString::to_string);
+        assert_eq!(actual, expected, "{}", case.name);
+
+        let principal = AuthenticatedPrincipal::user(case.user.clone());
+        let browse = fixture
+            .runs
+            .required_actions(&principal, None, None, 100)
+            .await;
+        if case.enabled_org_member {
+            let mut browse_requests: Vec<crate::RequiredActionRequest> = browse
+                .unwrap()
+                .actions
+                .into_iter()
+                .map(|queued| queued.action.request)
+                .collect();
+            browse_requests.sort_by_key(ToString::to_string);
+            assert_eq!(
+                actual, browse_requests,
+                "{}: parity with BrowseRequiredActions",
+                case.name
+            );
+        } else {
+            assert!(
+                browse.is_err(),
+                "{}: BrowseRequiredActions denies revoked Org Membership",
+                case.name
+            );
+        }
+    }
+
+    // Verify every safe field on Owner A's own approval and Owner B's Agent approval.
+    let owner_a_browse = fixture
+        .runs
+        .required_actions(&owner_a, None, None, 100)
+        .await
+        .unwrap();
+    let own_browse = owner_a_browse
+        .actions
+        .iter()
+        .find(|q| q.action.request == owner_a_action.request)
+        .unwrap();
+    let own = actions
+        .iter()
+        .find(|a| &a.user_id == tool.user.user_id() && a.request == owner_a_action.request)
+        .unwrap();
+    assert_eq!(own.request.kind(), crate::RequiredActionKind::Approval);
+    assert_eq!(own.provider_label.as_deref(), Some("Weather"));
+    assert_eq!(
+        own.call_path.as_deref(),
+        Some("coral.providers.weather.getForecast")
+    );
+    assert_eq!(own.invoker, crate::RequiredActionInvoker::User);
+    assert_eq!(own.workspace_label, "Shared Workspace");
+    assert_eq!(own.deadline.get(), own_browse.action.deadline_at_unix_nanos);
+    assert_eq!(own.action_path, owner_a_action.action_path);
+
+    let agent_browse = owner_a_browse
+        .actions
+        .iter()
+        .find(|q| q.action.request == agent_action.request)
+        .unwrap();
+    let for_owner_b = actions
+        .iter()
+        .find(|a| &a.user_id == owner_b.user_id() && a.request == agent_action.request)
+        .unwrap();
+    assert_eq!(
+        for_owner_b.request.kind(),
+        crate::RequiredActionKind::Approval
+    );
+    assert_eq!(for_owner_b.provider_label.as_deref(), Some("Weather"));
+    assert_eq!(
+        for_owner_b.call_path.as_deref(),
+        Some("coral.providers.weather.getForecast")
+    );
+    assert_eq!(
+        for_owner_b.invoker,
+        crate::RequiredActionInvoker::Agent {
+            label: Some("Worker".to_owned()),
+        }
+    );
+    assert_eq!(for_owner_b.workspace_label, "Shared Workspace");
+    assert_eq!(
+        for_owner_b.deadline.get(),
+        agent_browse.action.deadline_at_unix_nanos
+    );
+    assert_eq!(for_owner_b.action_path, agent_action.action_path);
+
+    // Demoting Owner B to Member removes the Agent's Approval Request from Owner B.
+    fixture
+        .workspaces
+        .set_membership(
+            &change(tool.user.clone(), 60, '6'),
+            &tool.workspace_id,
+            &owner_b,
+            WorkspaceRole::Member,
+        )
+        .await
+        .unwrap();
+    let after_demotion = fixture
+        .runs
+        .required_actions_for_users(&all_users)
+        .await
+        .unwrap();
+    assert!(
+        after_demotion
+            .iter()
+            .all(|a| &a.user_id != owner_b.user_id()),
+        "Agent requests disappear once Owner B loses the Workspace Owner role: {after_demotion:?}"
+    );
+    assert_eq!(
+        fixture
+            .runs
+            .required_actions(
+                &AuthenticatedPrincipal::user(owner_b.clone()),
+                None,
+                None,
+                100
+            )
+            .await
+            .unwrap()
+            .action_count,
+        0,
+        "BrowseRequiredActions agrees after demotion"
+    );
+}
+
+/// An Account Connection Request shared across several Runs appears once for
+/// its User with the earliest-run deadline and collapses `call_path` when it
+/// spans distinct Tools, matching `BrowseRequiredActions` and `snapshot`.
+#[tokio::test(flavor = "multi_thread")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "verifies multi-Run deduplication, earliest deadline, and collapsed call_path on one shared connection"
+)]
+async fn required_actions_for_users_deduplicates_shared_connection_requests() {
+    let fixture = TestModules::new(v8_engine()).await;
+    let tool = fixture
+        .user_tool("user:many-conn-owner", "Account Workspace")
+        .await;
+    let other = fixture
+        .workspace_user(
+            &tool.workspace_id,
+            &tool.user,
+            "user:many-conn-other",
+            WorkspaceRole::Owner,
+        )
+        .await;
+    let (_directory, accounts) = configure_user_caller_paths(
+        &fixture,
+        &tool,
+        "https://upstream.example",
+        serde_json::json!({
+            "/forecast": {"get": {"operationId": "getForecast", "responses": {"200": {"description": "Forecast"}}}},
+            "/alerts": {"get": {"operationId": "getAlerts", "responses": {"200": {"description": "Alerts"}}}}
+        }),
+    )
+    .await;
+    let runs = fixture
+        .served(fixture.runs.clone().with_accounts(accounts))
+        .await;
+    let (user, scope) = (&tool.principal, &tool.workspace_id);
+
+    // Two Runs wait on the same Account Connection Request for the same Tool,
+    // with distinct Run timeouts so the earliest Run deadline wins.
+    let short_run = runs
+        .start(
+            user,
+            scope,
+            RunSubmission::new(
+                ProgramSource::parse(WAIT_FOR_ACCOUNT).unwrap(),
+                RunTimeout::from_millis(60_000).unwrap(),
+            ),
+        )
+        .await
+        .unwrap();
+    let short_waiting = wait_for_actions(&runs, user, scope, short_run.run_id(), 1, 1).await;
+    let [snapshot_action] = short_waiting.required_actions() else {
+        panic!("one connection action: {short_waiting:?}");
+    };
+    let snapshot_action = snapshot_action.clone();
+
+    let long_run = runs
+        .start(
+            user,
+            scope,
+            RunSubmission::new(
+                ProgramSource::parse(WAIT_FOR_ACCOUNT).unwrap(),
+                RunTimeout::from_millis(120_000).unwrap(),
+            ),
+        )
+        .await
+        .unwrap();
+    wait_for_actions(&runs, user, scope, long_run.run_id(), 1, 1).await;
+
+    let users = vec![tool.user.user_id().clone(), other.user_id().clone()];
+    let actions = runs.required_actions_for_users(&users).await.unwrap();
+    let [action] = actions.as_slice() else {
+        panic!("shared connection request appears once for its User: {actions:?}");
+    };
+    let browse = runs.required_actions(user, None, None, 10).await.unwrap();
+    let [browse_action] = browse.actions.as_slice() else {
+        panic!("one browsed action: {browse:?}");
+    };
+
+    assert_eq!(&action.user_id, tool.user.user_id());
+    assert_eq!(action.request, snapshot_action.request);
+    assert_eq!(
+        action.request.kind(),
+        crate::RequiredActionKind::AccountConnection
+    );
+    assert_eq!(action.provider_label.as_deref(), Some("Private weather"));
+    assert_eq!(
+        action.call_path.as_deref(),
+        Some("coral.providers.weather.getForecast")
+    );
+    assert_eq!(action.invoker, crate::RequiredActionInvoker::User);
+    assert_eq!(action.workspace_label, "Account Workspace");
+    assert_eq!(
+        action.deadline.get(),
+        browse_action.action.deadline_at_unix_nanos,
+        "earliest waiting Run sets the effective deadline, matching BrowseRequiredActions"
+    );
+    assert_eq!(action.action_path, snapshot_action.action_path);
+    assert_eq!(
+        action.action_path,
+        format!("/workspaces/{scope}/accounts/{}", tool.provider_id)
+    );
+
+    // Start a Run that waits on the same connection request through two
+    // distinct Tools, detach the first two Runs, and confirm `call_path` collapses.
+    let mixed_run = runs
+        .start(
+            user,
+            scope,
+            submission(
+                "await Promise.all([coral.providers.weather.getForecast({}), coral.providers.weather.getAlerts({})]);",
+            ),
+        )
+        .await
+        .unwrap();
+    wait_for_actions(&runs, user, scope, mixed_run.run_id(), 1, 2).await;
+    tokio::time::timeout(EVENTUALLY, async {
+        loop {
+            let update = runs
+                .observe(user, scope, mixed_run.run_id(), &immediate(None, 1))
+                .await
+                .unwrap();
+            if let [a] = update.required_actions()
+                && a.call_path.is_none()
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("both calls join the shared connection request");
+    runs.cancel(user, scope, short_run.run_id(), &immediate(None, 1))
+        .await
+        .unwrap();
+    runs.cancel(user, scope, long_run.run_id(), &immediate(None, 1))
+        .await
+        .unwrap();
+
+    let collapsed = runs.required_actions_for_users(&users).await.unwrap();
+    let [collapsed] = collapsed.as_slice() else {
+        panic!("one collapsed action: {collapsed:?}");
+    };
+    assert_eq!(collapsed.request, snapshot_action.request);
+    assert_eq!(collapsed.call_path, None);
+    assert_eq!(collapsed.provider_label.as_deref(), Some("Private weather"));
+    assert_eq!(collapsed.action_path, snapshot_action.action_path);
+}
+
+/// Catches: a multi-User Required Actions read whose statement count grows
+/// with the number of Users, Workspaces, or waiting Runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn required_actions_for_users_sends_constant_statements() {
+    let mut fixture = TestModules::new(v8_engine()).await;
+    fixture.serve().await;
+    let ws1 = fixture
+        .user_tool("user:const-owner-1", "Workspace One")
+        .await;
+    fixture.require_approval(&ws1).await;
+    let owner_2 = fixture
+        .workspace_user(
+            &ws1.workspace_id,
+            &ws1.user,
+            "user:const-owner-2",
+            WorkspaceRole::Owner,
+        )
+        .await;
+    let owner_3 = fixture
+        .workspace_user(
+            &ws1.workspace_id,
+            &ws1.user,
+            "user:const-owner-3",
+            WorkspaceRole::Owner,
+        )
+        .await;
+    let agent_1 = registered_agent(&fixture.workspaces, &ws1.principal, &ws1.workspace_id).await;
+
+    let ws2 = fixture
+        .user_tool("user:const-owner-4", "Workspace Two")
+        .await;
+    fixture.require_approval(&ws2).await;
+    fixture
+        .workspaces
+        .set_membership(
+            &change(ws2.user.clone(), 50, '5'),
+            &ws2.workspace_id,
+            &owner_2,
+            WorkspaceRole::Owner,
+        )
+        .await
+        .unwrap();
+    let agent_2 = registered_agent(&fixture.workspaces, &ws2.principal, &ws2.workspace_id).await;
+
+    for (actor, scope, observer) in [
+        (&ws1.principal, &ws1.workspace_id, &ws1.principal),
+        (&agent_1, &ws1.workspace_id, &ws1.principal),
+        (&agent_1, &ws1.workspace_id, &ws1.principal),
+        (&ws2.principal, &ws2.workspace_id, &ws2.principal),
+        (&agent_2, &ws2.workspace_id, &ws2.principal),
+    ] {
+        let accepted = fixture
+            .runs
+            .start(actor, scope, submission(INVOKE_WEATHER))
+            .await
+            .unwrap();
+        wait_for_actions(&fixture.runs, observer, scope, accepted.run_id(), 1, 1).await;
+    }
+
+    // Use a peer database handle so waiting Run loops do not pollute `statements_sent`.
+    let reads = fixture.test_database.connect_peer().await.unwrap();
+    let mut tx = reads.begin_read_snapshot().await.unwrap();
+
+    let count = |before| reads.statements_sent() - before;
+    let before = reads.statements_sent();
+    let empty = fixture
+        .runs
+        .required_actions_for_users_in_transaction(&mut tx, &[])
+        .await
+        .unwrap();
+    assert_eq!(empty, Vec::new());
+    assert_eq!(count(before), 0, "empty user list sends no SQL statement");
+
+    let small_users = [ws1.user.user_id().clone()];
+    let before = reads.statements_sent();
+    let small = fixture
+        .runs
+        .required_actions_for_users_in_transaction(&mut tx, &small_users)
+        .await
+        .unwrap();
+    let small_sent = count(before);
+
+    let large_users = [
+        ws1.user.user_id().clone(),
+        owner_2.user_id().clone(),
+        owner_3.user_id().clone(),
+        ws2.user.user_id().clone(),
+    ];
+    let before = reads.statements_sent();
+    let large = fixture
+        .runs
+        .required_actions_for_users_in_transaction(&mut tx, &large_users)
+        .await
+        .unwrap();
+    let large_sent = count(before);
+
+    assert!(
+        small.len() < large.len(),
+        "{} vs {}",
+        small.len(),
+        large.len()
+    );
+    assert_eq!(small_sent, 1, "one statement reads the small fixture");
+    assert_eq!(
+        small_sent,
+        large_sent,
+        "{} rows vs {} rows",
+        large.len(),
+        small.len()
+    );
+    tx.commit().await.unwrap();
+}
+
+/// On `SQLite`, the multi-User Required Actions query starts from pending
+/// Invocations via `idx_tool_invocations_pending` and keeps the state out of
+/// its binds.
+#[tokio::test(flavor = "multi_thread")]
+async fn required_actions_for_users_reads_only_pending_invocations_on_sqlite() {
+    let fixture = TestModules::new(v8_engine()).await;
+    if fixture.database.system() != coral_db::DatabaseSystem::Sqlite {
+        return;
+    }
+    let tool = fixture
+        .user_tool("user:sqlite-plan-owner", "Plan Workspace")
+        .await;
+    let user_refs = [tool.user.user_id()];
+    let (sql, values) = crate::required_actions_repository::for_users_query(
+        coral_db::DatabaseSystem::Sqlite,
+        &user_refs,
+        0,
+    )
+    .build(sea_query::SqliteQueryBuilder);
+    assert!(!sql.contains(r#""i"."state" = ?"#), "{sql}");
+    let mut tx = fixture.database.begin_read_snapshot().await.unwrap();
+    let plan: Vec<(i64, i64, i64, String)> = tx
+        .fetch_all_sql(&format!("EXPLAIN QUERY PLAN {sql}"), values)
+        .await
+        .unwrap();
+    let invocations: Vec<&str> = plan
+        .iter()
+        .map(|(.., detail)| detail.as_str())
+        .filter(|detail| detail.contains(" i "))
+        .collect();
+    assert!(
+        !invocations.is_empty(),
+        "query plan reads tool_invocations aliased i: {plan:?}"
+    );
+    assert!(
+        invocations
+            .iter()
+            .all(|detail| detail.contains("idx_tool_invocations_pending")),
+        "every scan of tool_invocations uses idx_tool_invocations_pending: {plan:?}"
+    );
+}

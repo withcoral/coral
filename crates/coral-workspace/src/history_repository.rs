@@ -109,20 +109,8 @@ pub fn invoker_active(
             .and_where(col("invoker_membership", "user_id").eq(Expr::col(principal.clone())))
             .to_owned(),
     );
-    let user = Expr::exists(
-        Query::select()
-            .expr(Expr::val(1_i64))
-            .from_as(
-                Alias::new("organization_authority_records"),
-                Alias::new("invoker_user"),
-            )
-            .and_where(col("invoker_user", "user_id").eq(Expr::col(principal.clone())))
-            .and_where(col("invoker_user", "enabled").eq(1_i64))
-            .and_where(col("invoker_user", "upstream_disabled").eq(0_i64))
-            .and_where(col("invoker_user", "removed").eq(0_i64))
-            .and_where(membership)
-            .to_owned(),
-    );
+    let user =
+        enabled_organization_member("invoker_user", Expr::col(principal.clone())).and(membership);
     let registration = Expr::exists(
         Query::select()
             .expr(Expr::val(1_i64))
@@ -189,6 +177,61 @@ pub fn invoker_is_owner(
         ))
 }
 
+/// Whether `user` holds an enabled, non-removed Organization Membership.
+fn enabled_organization_member(alias: &'static str, user: SimpleExpr) -> SimpleExpr {
+    use coral_db::col;
+    Expr::exists(
+        Query::select()
+            .expr(Expr::val(1_i64))
+            .from_as(
+                Alias::new("organization_authority_records"),
+                Alias::new(alias),
+            )
+            .and_where(col(alias, "user_id").eq(user))
+            .and_where(col(alias, "enabled").eq(1_i64))
+            .and_where(col(alias, "upstream_disabled").eq(0_i64))
+            .and_where(col(alias, "removed").eq(0_i64))
+            .to_owned(),
+    )
+}
+
+/// The one audience rule for Required Actions: an enabled Organization Member
+/// sees their own Runs in Workspaces they belong to, and Agent Runs in
+/// Workspaces they own.
+fn action_audience(
+    observer: SimpleExpr,
+    workspace: &sea_query::ColumnRef,
+    principal: sea_query::ColumnRef,
+    kind: sea_query::ColumnRef,
+) -> SimpleExpr {
+    use coral_db::col;
+    let membership = |owner_only: bool| {
+        let mut select = Query::select();
+        select
+            .expr(Expr::val(1_i64))
+            .from_as(
+                Alias::new("workspace_memberships"),
+                Alias::new("audience_membership"),
+            )
+            .and_where(col("audience_membership", "workspace_id").eq(Expr::col(workspace.clone())))
+            .and_where(col("audience_membership", "user_id").eq(observer.clone()));
+        if owner_only {
+            select.and_where(
+                col("audience_membership", "role").eq(crate::WorkspaceRole::Owner.as_storage_str()),
+            );
+        }
+        Expr::exists(select)
+    };
+    let own = Expr::col(kind.clone())
+        .eq(crate::PrincipalKind::User.as_storage_str())
+        .and(Expr::col(principal).eq(observer.clone()))
+        .and(membership(false));
+    let owned_agent = Expr::col(kind)
+        .eq(crate::PrincipalKind::Agent.as_storage_str())
+        .and(membership(true));
+    enabled_organization_member("audience_observer", observer).and(own.or(owned_agent))
+}
+
 /// Restricts an owning repository's selection to the exact Principal and currently
 /// authorized Workspaces. Call in the same snapshot that resolved `authority`.
 /// Column names are supplied by the owning repository; Workspace storage stays here.
@@ -211,23 +254,72 @@ pub fn authorizes(
     principal: sea_query::ColumnRef,
     kind: sea_query::ColumnRef,
 ) -> SimpleExpr {
-    let own = Expr::col(principal)
-        .eq(authority.principal.id().as_str())
-        .and(Expr::col(kind.clone()).eq(authority.principal.kind().as_storage_str()));
-    let principal = if authority.include_owned_agents {
-        let owned = Query::select()
-            .column(Alias::new("workspace_id"))
-            .from(Alias::new("workspace_memberships"))
-            .and_where(Expr::col(Alias::new("user_id")).eq(authority.user.as_str()))
-            .and_where(Expr::col(Alias::new("role")).eq("owner"))
-            .to_owned();
-        own.or(Expr::col(kind)
-            .eq("agent")
-            .and(Expr::col(workspace.clone()).in_subquery(owned)))
+    if authority.include_owned_agents {
+        let audience = action_audience(
+            Expr::val(authority.user.as_str()),
+            &workspace,
+            principal,
+            kind,
+        );
+        if let Some(id) = &authority.workspace {
+            audience.and(Expr::col(workspace).eq(id.to_string()))
+        } else {
+            audience
+        }
     } else {
-        own
+        let own = Expr::col(principal)
+            .eq(authority.principal.id().as_str())
+            .and(Expr::col(kind).eq(authority.principal.kind().as_storage_str()));
+        own.and(accessible_workspaces(authority, workspace))
+    }
+}
+
+/// Joins every User in `users` who can see the row's Required Action under
+/// the same audience rule that [`authorizes`] applies when
+/// `action_history_authority_in_transaction` authorizes one User.
+///
+/// The joined User's identity is available as `(observer_alias, "user_id")`.
+/// Callers with an empty `users` slice should short-circuit before running the
+/// query.
+pub fn join_action_observers(
+    query: &mut SelectStatement,
+    system: coral_db::DatabaseSystem,
+    users: &[&crate::UserId],
+    observer_alias: &'static str,
+    workspace: sea_query::ColumnRef,
+    principal: sea_query::ColumnRef,
+    kind: sea_query::ColumnRef,
+) {
+    use coral_db::col;
+    let user_ids_json = serde_json::Value::Array(
+        users
+            .iter()
+            .map(|user| serde_json::Value::String(user.as_str().to_owned()))
+            .collect(),
+    )
+    .to_string();
+    let listed_user = match system {
+        coral_db::DatabaseSystem::Sqlite => Expr::cust_with_values(
+            format!(r#""{observer_alias}"."user_id" IN (SELECT value FROM json_each(?))"#),
+            [user_ids_json],
+        ),
+        coral_db::DatabaseSystem::Postgres => Expr::cust_with_values(
+            format!(
+                r#""{observer_alias}"."user_id" IN (SELECT jsonb_array_elements_text(CAST($1 AS jsonb)))"#
+            ),
+            [user_ids_json],
+        ),
     };
-    principal.and(accessible_workspaces(authority, workspace))
+    let audience = action_audience(col(observer_alias, "user_id"), &workspace, principal, kind);
+    query.join_as(
+        sea_query::JoinType::InnerJoin,
+        Alias::new("workspace_memberships"),
+        Alias::new(observer_alias),
+        col(observer_alias, "workspace_id")
+            .eq(Expr::col(workspace))
+            .and(listed_user)
+            .and(audience),
+    );
 }
 
 /// As [`restrict`], for rows only a User can own, such as private Account connections.

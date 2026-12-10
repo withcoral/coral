@@ -3,8 +3,8 @@
 //! Revisions are content-addressed, not authority or a history of human actions.
 
 use crate::lifecycle::RunRecord;
-use coral_db::Transaction;
-use coral_workspace::{Principal, PrincipalKind, WorkspaceId};
+use coral_db::{Transaction, UnixNanos};
+use coral_workspace::{Principal, PrincipalKind, UserId, WorkspaceId};
 use sha2::{Digest as _, Sha256};
 
 use crate::{Error, approval};
@@ -31,8 +31,17 @@ impl RequiredActionRequest {
     pub(crate) const APPROVAL: &str = "approval";
     pub(crate) const CONNECTION: &str = "connection";
 
+    /// The kind of request this identity addresses.
+    #[must_use]
+    pub const fn kind(&self) -> RequiredActionKind {
+        match self {
+            Self::InvocationApproval(_) => RequiredActionKind::Approval,
+            Self::AccountConnection(_) => RequiredActionKind::AccountConnection,
+        }
+    }
+
     /// Stable kind label shared by cursors and repository rows.
-    pub(crate) const fn kind(&self) -> &'static str {
+    pub(crate) const fn storage_kind(&self) -> &'static str {
         match self {
             Self::InvocationApproval(_) => Self::APPROVAL,
             Self::AccountConnection(_) => Self::CONNECTION,
@@ -72,7 +81,7 @@ impl RequiredActionRequest {
 
 impl std::fmt::Display for RequiredActionRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}/{}", self.kind(), self.id())
+        write!(f, "{}/{}", self.storage_kind(), self.id())
     }
 }
 
@@ -117,7 +126,7 @@ impl RequiredActionCounts {
         let tally = |kind: &str| {
             let mut digest = Sha256::new();
             let mut count = 0;
-            for (workspace, request) in requests.iter().filter(|(_, r)| r.kind() == kind) {
+            for (workspace, request) in requests.iter().filter(|(_, r)| r.storage_kind() == kind) {
                 digest.update(format!("{workspace}/{request}\n"));
                 count += 1;
             }
@@ -260,6 +269,68 @@ pub struct RequiredActions<R = crate::RunSummary> {
     pub next: Option<QueueCursor>,
 }
 
+/// Who started the Run waiting on a Required Action.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RequiredActionInvoker {
+    /// The recipient User themselves started the Run.
+    User,
+    /// A Workspace Agent started the Run.
+    Agent {
+        /// Retained safe Agent display label.
+        label: Option<String>,
+    },
+}
+
+/// One current Required Action visible to a specific User, carrying only safe
+/// labels and the Reef path that opens it. Never holds arguments, comments,
+/// source, Account details, the Run's intent, or text that a Provider or a
+/// Program wrote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserRequiredAction {
+    /// Recipient User who can see this Required Action in Reef.
+    pub user_id: UserId,
+    /// Request kind and non-authorizing stable identity.
+    pub request: RequiredActionRequest,
+    /// Current Provider display label, absent once the Provider is removed.
+    pub provider_label: Option<String>,
+    /// Waiting Tool's Call Path; absent when one shared connection request
+    /// spans Invocations of different Tools.
+    pub call_path: Option<String>,
+    /// Who started the waiting Run.
+    pub invoker: RequiredActionInvoker,
+    /// Current Workspace display label.
+    pub workspace_label: String,
+    /// Effective deadline of this Required Action.
+    pub deadline: UnixNanos,
+    /// Stable, non-secret root-relative Reef path that opens this request.
+    pub action_path: String,
+}
+
+/// Root-relative Reef path for one Approval Request.
+fn approval_action_path(workspace: &WorkspaceId, approval: &approval::ApprovalId) -> String {
+    format!("/workspaces/{workspace}/approvals/{approval}")
+}
+
+/// Root-relative Reef path for one Account Connection Request's Provider.
+fn connection_action_path(
+    workspace: &WorkspaceId,
+    provider: &coral_provider::ProviderId,
+) -> String {
+    format!("/workspaces/{workspace}/accounts/{provider}")
+}
+
+/// Root-relative Reef path that opens `request` in `workspace`.
+fn action_path(
+    workspace: &WorkspaceId,
+    request: &RequiredActionRequest,
+    provider: &coral_provider::ProviderId,
+) -> String {
+    match request {
+        RequiredActionRequest::InvocationApproval(id) => approval_action_path(workspace, id),
+        RequiredActionRequest::AccountConnection(_) => connection_action_path(workspace, provider),
+    }
+}
+
 impl crate::RunModule {
     /// Counts distinct requests by kind, with each kind's revision, without
     /// loading Runs or exact evidence.
@@ -340,6 +411,68 @@ impl crate::RunModule {
             next,
         })
     }
+
+    /// Reads the current Required Actions of `users` in one read snapshot,
+    /// using the same audience and deduplication rules as
+    /// [`Self::required_actions_in_transaction`]. Users without an enabled
+    /// Organization Membership receive no actions. No arguments, comments,
+    /// source, Account details, intent, or Provider/Program output are loaded.
+    /// # Errors
+    /// Returns clock or persistence failures.
+    pub async fn required_actions_for_users(
+        &self,
+        users: &[UserId],
+    ) -> Result<Vec<UserRequiredAction>, Error> {
+        if users.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut tx = self.database.begin_read_snapshot().await?;
+        let actions = self
+            .required_actions_for_users_in_transaction(&mut tx, users)
+            .await?;
+        tx.commit().await?;
+        Ok(actions)
+    }
+
+    /// Reads the current Required Actions of `users` inside the caller's read
+    /// snapshot, in one statement, using the same audience and deduplication
+    /// rules as [`Self::required_actions_in_transaction`].
+    /// # Errors
+    /// Returns clock or persistence failures; never writes or commits.
+    pub async fn required_actions_for_users_in_transaction(
+        &self,
+        tx: &mut Transaction<'_>,
+        users: &[UserId],
+    ) -> Result<Vec<UserRequiredAction>, Error> {
+        if users.is_empty() {
+            return Ok(Vec::new());
+        }
+        let now = self.now()?;
+        let rows = crate::required_actions_repository::for_users(tx, users, now).await?;
+        Ok(rows
+            .into_iter()
+            .map(|row| {
+                let call_path = row.shared_call_path();
+                let invoker = match row.principal_kind {
+                    PrincipalKind::User => RequiredActionInvoker::User,
+                    PrincipalKind::Agent => RequiredActionInvoker::Agent {
+                        label: row.agent_label,
+                    },
+                };
+                let action_path = action_path(&row.workspace, &row.request, &row.provider_id);
+                UserRequiredAction {
+                    user_id: row.user_id,
+                    request: row.request,
+                    provider_label: row.provider_label,
+                    call_path,
+                    invoker,
+                    workspace_label: row.workspace_label,
+                    deadline: row.deadline,
+                    action_path,
+                }
+            })
+            .collect())
+    }
 }
 
 fn summary(row: crate::required_actions_repository::ActionEvidence) -> ActionSummary {
@@ -402,7 +535,7 @@ pub(crate) async fn snapshot(
     };
     let mut actions = Vec::new();
     for (id, deadline) in approval::pending_for_run(tx, run).await? {
-        let action_path = format!("/workspaces/{}/approvals/{id}", run.workspace_id);
+        let action_path = approval_action_path(&run.workspace_id, &id);
         actions.push(RequiredAction {
             request: RequiredActionRequest::InvocationApproval(id),
             required_actor,
@@ -423,10 +556,7 @@ pub(crate) async fn snapshot(
             .await?
             {
                 // The User connects on their own account page for the Provider.
-                let action_path = format!(
-                    "/workspaces/{}/accounts/{}",
-                    run.workspace_id, pending.provider_id
-                );
+                let action_path = connection_action_path(&run.workspace_id, &pending.provider_id);
                 actions.push(RequiredAction {
                     request: RequiredActionRequest::AccountConnection(id),
                     required_actor: RequiredActor::InvokingUser,
