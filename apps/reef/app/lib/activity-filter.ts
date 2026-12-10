@@ -9,7 +9,8 @@ export const ACTIVITY_FILTER_MIN_CHARS = 3
 export const ACTIVITY_FILTER_MAX_CHARS = 1024
 
 export function trimActivityFilter(typed: string): string {
-  return typed.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '')
+  // Start the trailing match once per whitespace run, not at every character in it.
+  return typed.replace(/^\p{White_Space}+|(?<!\p{White_Space})\p{White_Space}+$/gu, '')
 }
 
 /** The filter Coral reads for the typed text: trimmed, or empty while it is too short. */

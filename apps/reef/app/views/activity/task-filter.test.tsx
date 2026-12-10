@@ -217,6 +217,13 @@ it('waits for a changed effective filter before applying it', () => {
   expect(apply).toHaveBeenCalledTimes(1)
 })
 
+it('does not navigate on opening a whitespace-only filter address', async () => {
+  const apply = vi.fn()
+  renderRoute(<TaskFilter id="filter" apply={apply} />, { entry: '/?q=%20%20' })
+  await settle()
+  expect(apply).not.toHaveBeenCalled()
+})
+
 it('clears short text from the address when the field is cleared', async () => {
   const route = filterRoute()
   const user = userEvent.setup()
