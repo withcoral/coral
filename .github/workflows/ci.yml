@@ -31,20 +31,22 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
-      code: ${{ steps.filter.outputs.code }}
-      rust: ${{ steps.filter.outputs.rust }}
+      # A push to main runs every CI gate as before; only `images` filters on
+      # push as well so non-image main merges (such as docs-only) skip `publish-staging`.
+      code: ${{ github.event_name == 'pull_request' && steps.filter.outputs.code || '' }}
+      rust: ${{ github.event_name == 'pull_request' && steps.filter.outputs.rust || '' }}
       images: ${{ steps.filter.outputs.images }}
-      desktop-app: ${{ steps.filter.outputs.desktop-app }}
-      helm-install: ${{ steps.filter.outputs.helm-install }}
+      desktop-app: ${{ github.event_name == 'pull_request' && steps.filter.outputs.desktop-app || '' }}
+      helm-install: ${{ github.event_name == 'pull_request' && steps.filter.outputs.helm-install || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # A push diff compares against github.event.before locally so the
+          # checkout needs no stored credentials; pull requests read the API.
+          fetch-depth: ${{ github.event_name == 'pull_request' && 1 || 0 }}
           persist-credentials: false
 
-      # A push to main runs every gate. The filter would have to fetch the
-      # commit before the push, and this checkout keeps no credentials to do so.
       - id: filter
-        if: ${{ github.event_name == 'pull_request' }}
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         with:
           # A file selects a filter when it matches every pattern in it. The
@@ -393,3 +395,52 @@ jobs:
     steps:
       - if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
         run: exit 1
+
+  # Publishes and keylessly signs immutable Staging images after every green
+  # image-affecting push to main, then dispatches withcoral/coral-cloud's Staging
+  # rollout when CORAL_CLOUD_DISPATCH_APP_ID is configured. Required does not
+  # depend on this job, so pull-request checks remain unchanged.
+  publish-staging:
+    name: Images / Publish Staging
+    needs: [changes, required]
+    if: >-
+      ${{ github.repository == 'withcoral/coral'
+      && github.event_name == 'push'
+      && github.ref == 'refs/heads/main'
+      && needs.required.result == 'success'
+      && needs.changes.outputs.images != 'false' }}
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: useblacksmith/setup-docker-builder@9657a6e02ca6445e6d6ce5ffaf370f4828dea50d # v2.4.0
+        with:
+          cache-key: images
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Create GitHub App token for Coral Cloud Staging dispatch
+        if: ${{ vars.CORAL_CLOUD_DISPATCH_APP_ID != '' }}
+        id: dispatch-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.CORAL_CLOUD_DISPATCH_APP_ID }}
+          private-key: ${{ secrets.CORAL_CLOUD_DISPATCH_APP_PRIVATE_KEY }}
+          owner: withcoral
+          repositories: coral-cloud
+          permission-actions: write
+      - name: Build, push, sign and dispatch Staging images
+        env:
+          COMMIT_SHA: ${{ github.sha }}
+          CORAL_CLOUD_DISPATCH_APP_ID: ${{ vars.CORAL_CLOUD_DISPATCH_APP_ID }}
+          GH_TOKEN: ${{ steps.dispatch-token.outputs.token }}
+        run: scripts/publish-staging.sh "$COMMIT_SHA"
