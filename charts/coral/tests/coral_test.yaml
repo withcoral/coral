@@ -210,9 +210,7 @@ tests:
               port: 14555
               targetPort: grpc
               appProtocol: kubernetes.io/h2c
-        documentSelector:
-          path: metadata.name
-          value: prod
+        documentIndex: 1
 
   - it: allows lifecycle to bind port 14557 when runExecutors.enabled is false
     set:
