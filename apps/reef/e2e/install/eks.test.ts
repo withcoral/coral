@@ -12,6 +12,7 @@ const ACCOUNT: EksAccount = {
   nodeGroup: 'test-nodes',
   databaseServer: 'test-charts',
   domain: 'k8s-install.example.com',
+  albLogs: 'test-alb-logs',
 }
 
 // What the stand-in AWS CLI finds by the account's domain.
@@ -256,7 +257,8 @@ test("a setup routes the docs' ALB to the run's hosts, for the runner and the cl
     'alb.ingress.kubernetes.io/target-type': 'ip',
     'alb.ingress.kubernetes.io/listen-ports': '[{"HTTPS": 443}]',
     'alb.ingress.kubernetes.io/certificate-arn': FOUND.certificateArn,
-    'alb.ingress.kubernetes.io/load-balancer-attributes': 'idle_timeout.timeout_seconds=3600',
+    'alb.ingress.kubernetes.io/load-balancer-attributes':
+      'idle_timeout.timeout_seconds=3600,access_logs.s3.enabled=true,access_logs.s3.bucket=test-alb-logs,access_logs.s3.prefix=chart-test-1',
     'alb.ingress.kubernetes.io/healthcheck-path': '/readyz',
     // The runner's address, then the one the cluster's pods leave by.
     'alb.ingress.kubernetes.io/inbound-cidrs': '198.51.100.4/32,203.0.113.7/32',

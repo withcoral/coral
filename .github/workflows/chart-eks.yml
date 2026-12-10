@@ -210,14 +210,22 @@ jobs:
       - uses: useblacksmith/setup-docker-builder@9657a6e02ca6445e6d6ce5ffaf370f4828dea50d # v2.4.0
         with:
           cache-key: reel
+      # Reel keeps what the run made, and the cleanup below removes it, so
+      # that a failed run's ALB lives until its access logs are delivered.
       - name: Record the suite on EKS
         env:
           REEL_SELF_CHECK: "0"
           E2E_FILM: "0"
+          REEL_KEEP_INSTALL: "1"
         run: npm run test:e2e --prefix apps/reef -- --suite helm-install
-      # Reel removes what the run made when it ends. A cancelled job can stop
-      # it first, so this runs whatever happened, with a fresh session, since
-      # the run may have used up the first.
+      # An ALB delivers its access logs every 5 minutes, and may not deliver
+      # the last interval once it is deleted. The logs name the pod each
+      # request went to, so a failure such as a 502 can be traced.
+      - name: Let the ALB deliver its last access logs
+        if: ${{ failure() }}
+        run: sleep 360
+      # This runs whatever happened, with a fresh session, since the run may
+      # have used up the first.
       - if: ${{ always() }}
         uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
