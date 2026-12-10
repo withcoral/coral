@@ -15,7 +15,7 @@ You can deploy Coral with [Docker Compose](/getting-started/self-host/docker-com
 
 ## Before you start
 
-- **An OIDC identity provider.** Self-hosted Coral uses your own identity provider (IdP) to authenticate users. Any OIDC-compatible IdP works, such as Okta, Google Workspace or WorkOS. Configure an application for Coral at your IdP.
+- **An identity provider.** Self-hosted Coral uses your own identity provider to authenticate users. Any OIDC-compatible identity provider works, such as Okta, Google Workspace or WorkOS. With the [Enterprise Edition](/reference/editions), you can use [SAML sign-in](/guides/saml-sign-in) instead of OIDC. Configure an application for Coral at your identity provider.
 - **A database.** Coral supports SQLite and Postgres. SQLite is the default. With Docker Compose, choose either one. With Kubernetes, use Postgres. Postgres needs the pgvector extension for [semantic search](/getting-started/self-host#semantic-search).
 - **TLS termination.** Coral requires TLS for user-facing connections, but Coral does not provide TLS itself. Use your preferred reverse proxy, such as nginx or Envoy. If you have none, use Caddy.
 - **Public endpoints.** Coral uses three endpoints that your users' systems must be able to reach. `<coral-host>` is the placeholder for the root domain of your Coral deployment:
