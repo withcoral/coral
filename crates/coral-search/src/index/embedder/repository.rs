@@ -149,17 +149,6 @@ pub(super) async fn stale_entities(
         .collect()
 }
 
-/// The kind whose stable name a search row stores as `kind`.
-fn entity_kind(kind: &str) -> Option<EntityKind> {
-    [
-        EntityKind::ProviderTool,
-        EntityKind::PrivateTool,
-        EntityKind::SharedTool,
-    ]
-    .into_iter()
-    .find(|candidate| candidate.as_str() == kind)
-}
-
 /// The text columns of the Workspace's rows among `doc_ids` whose field
 /// names are of the row's fingerprint, as they stand now.
 pub(super) async fn entity_texts(
@@ -180,7 +169,8 @@ pub(super) async fn entity_texts(
     let rows: Vec<EntityTextRow> = transaction.fetch_all_sql(&sql, Values(values)).await?;
     rows.into_iter()
         .map(|row| {
-            let kind = entity_kind(&row.kind).ok_or(IndexError::Corrupt("search entity kind"))?;
+            let kind = EntityKind::from_storage_name(&row.kind)
+                .ok_or(IndexError::Corrupt("search entity kind"))?;
             let provider_tool = match kind {
                 EntityKind::ProviderTool => Some(ProviderToolIdentity {
                     provider_id: row

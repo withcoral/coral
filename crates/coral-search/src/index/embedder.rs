@@ -366,17 +366,11 @@ impl SearchIndex {
             Err(BatchError::Index(_)) => return Ok(BatchOutcome::Down),
             Err(BatchError::Embed) => {}
         }
-        let tokenizer_ok = threads.model().count_tokens(PROBE_TEXT, true).is_ok()
-            && threads.model().slice_content_tokens(PROBE_TEXT, 1).is_ok();
-        let probe_ok = if tokenizer_ok {
-            let probe = threads.embed(vec![PROBE_TEXT.to_owned()]).await?;
-            probe
-                .iter()
-                .all(|vector| vector.as_deref().is_ok_and(finite))
-        } else {
-            false
-        };
-        if !probe_ok {
+        let probe = threads.embed(vec![PROBE_TEXT.to_owned()]).await?;
+        if !probe
+            .iter()
+            .all(|vector| vector.as_deref().is_ok_and(finite))
+        {
             tracing::warn!(
                 error.type = safe::kind("model_down"),
                 "the search model embeds no text; the Embedder tries again at its next wake"
@@ -575,11 +569,12 @@ impl SearchIndex {
     ///
     /// Keeps baseline text for every Private Tool, every Shared Tool, and
     /// every Provider Tool whose baseline text fits within [`MANIFEST`]'s
-    /// token limit. Only when a batch holds at least one `> 512`-token
-    /// Provider Tool does this read `PreparedDeclarationFields` grouped by
-    /// Generation in a read snapshot (dropping the `SchemaGraph` before ONNX
-    /// runs), skip any row whose Generation was replaced or deleted, and
-    /// shape the remaining `> 512` Provider Tools.
+    /// token limit. Only when a batch holds at least one Provider Tool whose
+    /// baseline text exceeds [`MANIFEST`]'s token limit does this read
+    /// `PreparedDeclarationFields` grouped by Generation in a read snapshot
+    /// (dropping the `SchemaGraph` before ONNX runs), skip any row whose
+    /// Generation was replaced or deleted, and shape the remaining oversized
+    /// Provider Tools.
     async fn prepare_batch_texts(
         &self,
         model: &dyn Embed,

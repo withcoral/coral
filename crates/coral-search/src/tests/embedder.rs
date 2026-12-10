@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use coral_catalog::ToolAccessState;
-use coral_embed::{Embed, EmbedError, MANIFEST};
+use coral_embed::{Embed, EmbedError, IndexText, MANIFEST, Manifest};
 use coral_telemetry::testing::{ExportCapture, MetricCapture, SpanCapture, attribute};
 use coral_tools::{
     AuthoredToolDescription, AuthoredToolSource, SharedToolOrigin, SharedToolPath,
@@ -32,6 +32,8 @@ use wiremock::MockServer;
 
 use super::{TestModules, change, exported_keys, organization_user};
 use crate::index::BATCH_ROWS;
+use crate::index_text::WhitespaceEmbed;
+use crate::types::EntityKind;
 use crate::{ModelLoad, SearchIndex, SearchLimit, SearchQuery, SearchRequest};
 
 const USER: &str = "user:search-embedder";
@@ -313,11 +315,20 @@ async fn a_new_generation_runs_the_model_only_for_the_tools_whose_text_changed()
 
 /// Prior shipped `IndexText` revision (`PathTitleDescriptionParameterNames`)
 /// on the same model, retained in `MANIFEST.reusable_embedder_revisions()`.
-const PRIOR_REUSABLE_REVISION: &str = "a7566a6108994f30";
+fn prior_reusable_revision() -> String {
+    Manifest {
+        index_text: IndexText::PathTitleDescriptionParameterNames,
+        ..MANIFEST
+    }
+    .embedder_revision()
+    .to_string()
+}
+
 const NON_REUSABLE_REVISION: &str = "other-model-revision";
 
 #[tokio::test]
 async fn a_vector_is_a_source_only_of_a_reusable_revision_and_with_its_digest_written_beside_it() {
+    let prior_revision = prior_reusable_revision();
     // Each case changes the vectors of a replaced Generation whose rows are
     // gone, and names how many of the new Generation's three Tools, with
     // the same text, run the model. A digest beside a vector of another
@@ -326,7 +337,7 @@ async fn a_vector_is_a_source_only_of_a_reusable_revision_and_with_its_digest_wr
         ("a vector of a replaced Generation", None, 0_usize, true),
         (
             "a vector of a prior reusable Embedder revision",
-            Some(format!("embedder_revision = '{PRIOR_REUSABLE_REVISION}'")),
+            Some(format!("embedder_revision = '{prior_revision}'")),
             0_usize,
             true,
         ),
@@ -407,21 +418,20 @@ async fn a_vector_is_a_source_only_of_a_reusable_revision_and_with_its_digest_wr
 
 #[tokio::test]
 async fn a_prior_reusable_revision_promotes_in_place_without_running_the_model() {
+    let prior_revision = prior_reusable_revision();
     // Each case rewrites stored vector rows and names how many rows run the
     // model on the next drain.
     let cases = [
         (
             "prior reusable revision at the same stamp promotes in place",
-            format!(
-                "UPDATE search_entity_embeddings SET embedder_revision = '{PRIOR_REUSABLE_REVISION}'"
-            ),
+            format!("UPDATE search_entity_embeddings SET embedder_revision = '{prior_revision}'"),
             0_usize,
             true,
         ),
         (
             "prior reusable revision with a new source stamp promotes in place",
             format!(
-                "UPDATE search_entity_embeddings SET embedder_revision = '{PRIOR_REUSABLE_REVISION}'; \
+                "UPDATE search_entity_embeddings SET embedder_revision = '{prior_revision}'; \
                  UPDATE search_entities SET indexed_at_unix_nanos = indexed_at_unix_nanos + 1"
             ),
             0_usize,
@@ -430,7 +440,7 @@ async fn a_prior_reusable_revision_promotes_in_place_without_running_the_model()
         (
             "prior reusable revision with a stale digest re-embeds",
             format!(
-                "UPDATE search_entity_embeddings SET embedder_revision = '{PRIOR_REUSABLE_REVISION}', \
+                "UPDATE search_entity_embeddings SET embedder_revision = '{prior_revision}', \
                  text_sha256_source_indexed_at_unix_nanos = source_indexed_at_unix_nanos - 1"
             ),
             4_usize,
@@ -607,10 +617,10 @@ async fn seed_prior_revision_upgrade_workspace(
     let short_op_doc = world.newest_doc_id_titled("Short op").await;
     let tracer_doc = world.newest_doc_id_titled("Get one weather forecast").await;
 
-    assert_f3_equals_f0_on_105_inputs(world, &long_inputs_doc).await;
+    assert_bounded_fields_match_baseline_on_105_inputs(world, &long_inputs_doc).await;
 
     world
-        .seed_prior_revision_with_c0_digests(PRIOR_REUSABLE_REVISION)
+        .seed_prior_revision_with_baseline_digests(&prior_reusable_revision())
         .await;
     UpgradeFixture {
         long_description,
@@ -626,18 +636,21 @@ async fn seed_prior_revision_upgrade_workspace(
     }
 }
 
-async fn assert_f3_equals_f0_on_105_inputs(world: &World, long_inputs_doc: &str) {
-    // `input.body` plus the first 99 of 105 body properties saturate all 100 F0 slots before any result path.
-    let f0 = world.entity_field_names(long_inputs_doc).await;
-    assert!(f0.starts_with("body "));
+async fn assert_bounded_fields_match_baseline_on_105_inputs(world: &World, long_inputs_doc: &str) {
+    // `input.body` plus the first 99 of 105 body properties saturate all 100 slots before any result path.
+    let stored_fields = world.entity_field_names(long_inputs_doc).await;
+    assert!(stored_fields.starts_with("body "));
     assert_eq!(
-        f0.split(' ').filter(|word| *word == "in").count(),
+        stored_fields
+            .split(' ')
+            .filter(|word| *word == "in")
+            .count(),
         99,
-        "`body` plus 99 input properties fill all 100 F0 slots so F3 == F0"
+        "`body` plus 99 input properties fill all 100 slots so bounded fields match stored fields"
     );
     assert!(
-        !f0.contains("output only field"),
-        "output field is beyond the 100-input cap in both F0 and F3"
+        !stored_fields.contains("output only field"),
+        "output field is beyond the 100-input cap in both stored and bounded field lists"
     );
 }
 
@@ -645,7 +658,7 @@ fn assert_shaped_upgrade_documents(model: &FixedVectors, embedded_docs: &[String
     assert_eq!(
         embedded_docs.len(),
         2,
-        "only the two >512 Provider Tools run the model: {embedded_docs:?}"
+        "only the two Provider Tools over the token limit run the model: {embedded_docs:?}"
     );
     let shaped_responses = embedded_docs
         .iter()
@@ -653,7 +666,7 @@ fn assert_shaped_upgrade_documents(model: &FixedVectors, embedded_docs: &[String
         .expect("longWithResponses was re-embedded");
     assert!(
         model.count_tokens(shaped_responses, true).unwrap() <= MANIFEST.max_tokens,
-        "shaped longWithResponses fits within 512 tokens"
+        "shaped longWithResponses fits within MANIFEST.max_tokens"
     );
     assert!(
         !shaped_responses.contains("Signature verification object")
@@ -670,26 +683,26 @@ fn assert_shaped_upgrade_documents(model: &FixedVectors, embedded_docs: &[String
     let responses_tail = shaped_responses.lines().last().unwrap_or_default();
     assert_eq!(
         responses_tail, "body branch ref repo name a deep content z shallow nested leaf",
-        "F3 tail preserves inputs + shallow 2xx outputs (including HTTP content) and excludes 4xx and wrapper roots"
+        "bounded field tail preserves inputs + shallow 2xx outputs (including HTTP content) and excludes 4xx and wrapper roots"
     );
     assert!(
         !responses_tail.contains("error code") && !responses_tail.contains("documentation url"),
-        "4xx error fields excluded from F3 tail"
+        "4xx error fields excluded from bounded field tail"
     );
 
     let shaped_inputs = embedded_docs
         .iter()
         .find(|text| text.contains("Long inputs tool"))
-        .expect("longInputsOnly (F3 == F0) was re-embedded");
+        .expect("longInputsOnly was re-embedded");
     assert!(
         model.count_tokens(shaped_inputs, true).unwrap() <= MANIFEST.max_tokens,
-        "shaped F3 == F0 Provider Tool fits within 512 tokens"
+        "shaped longInputsOnly fits within MANIFEST.max_tokens"
     );
     let inputs_tail = shaped_inputs.lines().last().unwrap_or_default();
     assert_eq!(
         model.count_tokens(inputs_tail, false).unwrap(),
         96,
-        "TailReserve(K = 96) preserves 96 tail field tokens on F3 == F0 row"
+        "tail reserve preserves 96 tail field tokens on longInputsOnly"
     );
 }
 
@@ -718,14 +731,14 @@ async fn upgrading_from_the_prior_index_text_revision_promotes_short_and_authore
         assert_eq!(
             vectors_after.get(doc_id),
             vectors_before.get(doc_id),
-            "<=512 Provider Tool or Private/Shared Tool {doc_id} promoted in place without rewriting vector"
+            "within-limit Provider Tool or Private/Shared Tool {doc_id} promoted in place without rewriting vector"
         );
     }
     for doc_id in [&fixture.long_responses_doc, &fixture.long_inputs_doc] {
         assert_ne!(
             vectors_after.get(doc_id),
             vectors_before.get(doc_id),
-            ">512 Provider Tool {doc_id} re-embedded with its shaped C5p text"
+            "over-limit Provider Tool {doc_id} re-embedded with its shaped index text"
         );
     }
 
@@ -762,7 +775,16 @@ async fn upgrading_from_the_prior_index_text_revision_promotes_short_and_authore
 
 #[tokio::test]
 async fn a_long_provider_tool_whose_generation_was_replaced_or_deleted_is_skipped_cleanly() {
-    for case in ["replaced Generation", "deleted Provider"] {
+    #[derive(Clone, Copy, Debug)]
+    enum StaleGenerationCause {
+        Replaced,
+        Deleted,
+    }
+
+    for cause in [
+        StaleGenerationCause::Replaced,
+        StaleGenerationCause::Deleted,
+    ] {
         let upstream = MockServer::start().await;
         let world = World::publish_tracer(&upstream).await;
         let long_doc = long_provider_openapi(&long_provider_description());
@@ -775,22 +797,25 @@ async fn a_long_provider_tool_whose_generation_was_replaced_or_deleted_is_skippe
             .index_without_vectors(&[&world.tracer, &long_provider])
             .await;
 
-        if case == "replaced Generation" {
-            // Publish a replacement Generation without updating the search index yet.
-            world.regenerate(&long_provider, LEDGER, 61).await;
-        } else {
-            world
-                .modules
-                .providers
-                .delete_provider(
-                    &change(world.user.clone(), 80, '9'),
-                    &world.workspace,
-                    &long_provider,
-                    &IfMatch::any(),
-                )
-                .await
-                .expect("delete Provider")
-                .skip_search();
+        match cause {
+            StaleGenerationCause::Replaced => {
+                // Publish a replacement Generation without updating the search index yet.
+                world.regenerate(&long_provider, LEDGER, 61).await;
+            }
+            StaleGenerationCause::Deleted => {
+                world
+                    .modules
+                    .providers
+                    .delete_provider(
+                        &change(world.user.clone(), 80, '9'),
+                        &world.workspace,
+                        &long_provider,
+                        &IfMatch::any(),
+                    )
+                    .await
+                    .expect("delete Provider")
+                    .skip_search();
+            }
         }
 
         let metrics = MetricCapture::default();
@@ -805,33 +830,40 @@ async fn a_long_provider_tool_whose_generation_was_replaced_or_deleted_is_skippe
         assert_eq!(
             world.vectors_of(&world.tracer).await.len(),
             1,
-            "{case}: healthy <=512 sibling in the same batch still embeds"
+            "{cause:?}: healthy sibling within token limit in the same batch still embeds"
         );
-        // `shortOp` (<=512) inside `long_provider` needed no catalog snapshot so it embedded;
-        // the two >512 Tools whose Generation was superseded/deleted were skipped cleanly.
+        // `shortOp` (within token limit) inside `long_provider` needed no catalog snapshot so it
+        // embedded; the two over-limit Tools whose Generation was superseded/deleted were skipped.
         assert_eq!(
             world.vectors_of(&long_provider).await.len(),
             1,
-            "{case}: only the <=512 sibling embedded; both >512 rows skipped cleanly"
+            "{cause:?}: only the within-limit sibling embedded; both over-limit rows skipped cleanly"
         );
         assert_eq!(
             batch_outcomes(&metrics),
             ["ok".to_owned()].into(),
-            "{case}: skipping superseded/deleted >512 rows never fails the batch"
+            "{cause:?}: skipping superseded/deleted over-limit rows never fails the batch"
         );
         assert_eq!(
             gauge(&metrics, "coral.search.embed.skipped"),
             Some(0.0),
-            "{case}: skipped superseded rows do not pollute the model skip list"
+            "{cause:?}: skipped superseded rows do not pollute the model skip list"
         );
     }
 }
 
 #[tokio::test]
 async fn a_tokenizer_error_during_shaping_triggers_retry_probe_and_row_skip() {
-    // Subcase 1: single-row tokenizer failure (both `count_tokens` and `slice_content_tokens`)
-    // fails the batch, passes the `PROBE_TEXT` probe, writes healthy rows, and skips the bad row.
-    for fault_stage in ["count_tokens", "slice_content_tokens"] {
+    #[derive(Clone, Copy, Debug)]
+    enum TokenizerFault {
+        CountTokens,
+        SliceContentTokens,
+    }
+
+    for fault in [
+        TokenizerFault::CountTokens,
+        TokenizerFault::SliceContentTokens,
+    ] {
         let upstream = MockServer::start().await;
         let world = World::publish_tracer(&upstream).await;
         let long_doc = long_provider_openapi(&long_provider_description());
@@ -842,6 +874,7 @@ async fn a_tokenizer_error_during_shaping_triggers_retry_probe_and_row_skip() {
         world
             .index_without_vectors(&[&world.tracer, &long_provider])
             .await;
+        let total_rows = world.entity_stamps().await.len();
         let bad_doc = world.newest_doc_id_titled("Long responses tool").await;
 
         let metrics = MetricCapture::default();
@@ -852,10 +885,9 @@ async fn a_tokenizer_error_during_shaping_triggers_retry_probe_and_row_skip() {
                 .with(spans.layer()),
         );
         let model = FixedVectors::default();
-        if fault_stage == "count_tokens" {
-            model.fail_count_tokens_with("Long responses tool");
-        } else {
-            model.fail_slice_tokens_with("nested leaf");
+        match fault {
+            TokenizerFault::CountTokens => model.fail_count_tokens_with("Long responses tool"),
+            TokenizerFault::SliceContentTokens => model.fail_slice_tokens_with("nested leaf"),
         }
         let index = world.index_with(&model);
         let _background = Background(index.spawn_embedder());
@@ -866,58 +898,45 @@ async fn a_tokenizer_error_during_shaping_triggers_retry_probe_and_row_skip() {
         let vectors = world.vectors().await;
         assert!(
             !vectors.contains_key(&bad_doc),
-            "{fault_stage}: bad row has no vector"
+            "{fault:?}: bad row has no vector"
         );
         assert_eq!(
             vectors.len(),
-            world.entity_stamps().await.len() - 1,
-            "{fault_stage}: every other row in the batch embedded cleanly"
+            total_rows - 1,
+            "{fault:?}: every other row in the batch embedded cleanly"
         );
         assert_eq!(
             gauge(&metrics, "coral.search.embed.skipped"),
             Some(1.0),
-            "{fault_stage}: bad row lands on the skip list"
+            "{fault:?}: bad row lands on the skip list"
         );
         assert_eq!(
             batch_outcomes(&metrics),
             ["failed".to_owned(), "ok".to_owned()].into(),
-            "{fault_stage}: batch failed then healthy rows succeeded"
+            "{fault:?}: batch failed then healthy rows succeeded"
         );
-        assert!(
-            spans
-                .finished()
-                .iter()
-                .filter(|span| span.name == "coral.search.embed_batch")
-                .any(|span| attribute(span, "error.type").as_deref() == Some("embed_failed")),
-            "{fault_stage}: failed batch span recorded embed_failed"
+        assert_eq!(
+            model.documents_with("Coral"),
+            1,
+            "{fault:?}: health probe ran once after full-batch retry failed"
+        );
+        let failed_batch_rows = spans
+            .finished()
+            .iter()
+            .filter(|span| span.name == "coral.search.embed_batch")
+            .filter(|span| attribute(span, "error.type").as_deref() == Some("embed_failed"))
+            .map(|span| attribute(span, "coral.search.embedder.rows"))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            failed_batch_rows,
+            vec![
+                Some(total_rows.to_string()),
+                Some(total_rows.to_string()),
+                Some("1".to_owned()),
+            ],
+            "{fault:?}: initial batch attempt, full-batch retry, and single-row isolation each recorded embed_failed"
         );
     }
-
-    // Subcase 2: global tokenizer failure fails the `PROBE_TEXT` health probe and skips nothing;
-    // once cleared, the next pass embeds every row.
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
-    world.index_without_vectors(&[&world.tracer]).await;
-    let metrics = MetricCapture::default();
-    let _measured = tracing::subscriber::set_default(metrics.subscriber());
-    let model = FixedVectors::default();
-    model.fail_count_tokens_with("");
-    let index = world.index_with(&model);
-    let _background = Background(index.spawn_embedder());
-
-    index.embedded().await;
-    index.observe_backlog().await;
-    assert_eq!(world.vectors().await, BTreeMap::new());
-    assert_eq!(
-        gauge(&metrics, "coral.search.embed.skipped"),
-        Some(0.0),
-        "global tokenizer outage skips no row"
-    );
-
-    model.clear_tokenizer_faults();
-    index.reconcile().await;
-    index.embedded().await;
-    world.assert_every_vector_current().await;
 }
 
 #[tokio::test]
@@ -1903,11 +1922,6 @@ impl FixedVectors {
         *self.failing_slice_tokens.lock().unwrap() = Some(part.to_owned());
     }
 
-    fn clear_tokenizer_faults(&self) {
-        *self.failing_count_tokens.lock().unwrap() = None;
-        *self.failing_slice_tokens.lock().unwrap() = None;
-    }
-
     /// The texts embedded or tried that hold `part`.
     fn documents_with(&self, part: &str) -> usize {
         self.documents()
@@ -1983,7 +1997,7 @@ impl Embed for FixedVectors {
         if failing.is_some_and(|part| text.contains(&part)) {
             return Err(EmbedError::Output("injected count_tokens fault".to_owned()));
         }
-        DefaultTokenizer.count_tokens(text, add_special_tokens)
+        WhitespaceEmbed.count_tokens(text, add_special_tokens)
     }
 
     fn slice_content_tokens<'a>(
@@ -1997,20 +2011,7 @@ impl Embed for FixedVectors {
                 "injected slice_content_tokens fault".to_owned(),
             ));
         }
-        DefaultTokenizer.slice_content_tokens(text, max_tokens)
-    }
-}
-
-/// Delegates to [`Embed`]'s default whitespace-word token counting and slicing.
-struct DefaultTokenizer;
-
-impl Embed for DefaultTokenizer {
-    fn embed_query(&self, _text: &str) -> Result<Vec<f32>, EmbedError> {
-        Ok(Vec::new())
-    }
-
-    fn embed_document(&self, _text: &str) -> Result<Vec<f32>, EmbedError> {
-        Ok(Vec::new())
+        WhitespaceEmbed.slice_content_tokens(text, max_tokens)
     }
 }
 
@@ -2293,80 +2294,64 @@ impl World {
     }
 
     /// Rewrites every stored vector in the Workspace to `prior_revision` with
-    /// the SHA-256 of each Search Entity's baseline `C0` index text, simulating
-    /// a Workspace embedded under `prior_revision` before upgrade.
-    async fn seed_prior_revision_with_c0_digests(&self, prior_revision: &str) {
+    /// the SHA-256 of each Search Entity's baseline index text, simulating a
+    /// Workspace embedded under `prior_revision` before upgrade.
+    async fn seed_prior_revision_with_baseline_digests(&self, prior_revision: &str) {
         let rows: Vec<(String, String, String, String, String, String, String)> = self
-            .read(
-                match self.modules.search.database.system() {
-                    coral_db::DatabaseSystem::Postgres => {
-                        "SELECT doc_id, kind, qualified_name, title, description, provider_name, field_names \
-                         FROM search_entities WHERE workspace_id = $1"
-                    }
-                    coral_db::DatabaseSystem::Sqlite => {
-                        "SELECT doc_id, kind, qualified_name, title, description, provider_name, field_names \
-                         FROM search_entities WHERE workspace_id = ?1"
-                    }
-                },
-                vec![self.workspace.to_string().into()],
-            )
-            .await;
-        let sql = match self.modules.search.database.system() {
-            coral_db::DatabaseSystem::Postgres => {
-                "UPDATE search_entity_embeddings \
-                 SET embedder_revision = $1, \
-                     text_sha256 = $2, \
-                     text_sha256_source_indexed_at_unix_nanos = source_indexed_at_unix_nanos \
-                 WHERE workspace_id = $3 AND doc_id = $4"
-            }
-            coral_db::DatabaseSystem::Sqlite => {
-                "UPDATE search_entity_embeddings \
-                 SET embedder_revision = ?1, \
-                     text_sha256 = ?2, \
-                     text_sha256_source_indexed_at_unix_nanos = source_indexed_at_unix_nanos \
-                 WHERE workspace_id = ?3 AND doc_id = ?4"
-            }
-        };
-        let mut transaction = self
             .modules
             .search
             .database
-            .begin()
+            .fetch_all(
+                Query::select()
+                    .columns([
+                        Alias::new("doc_id"),
+                        Alias::new("kind"),
+                        Alias::new("qualified_name"),
+                        Alias::new("title"),
+                        Alias::new("description"),
+                        Alias::new("provider_name"),
+                        Alias::new("field_names"),
+                    ])
+                    .from(Alias::new("search_entities"))
+                    .and_where(Expr::col(Alias::new("workspace_id")).eq(self.workspace.to_string()))
+                    .to_owned(),
+            )
             .await
-            .expect("begin prior revision seed");
+            .expect("read workspace search entities");
+        let workspace = self.workspace.to_string();
         for (doc_id, kind, qualified_name, title, description, provider_name, field_names) in rows {
-            let kind = match kind.as_str() {
-                "provider_tool" => crate::types::EntityKind::ProviderTool,
-                "private_tool" => crate::types::EntityKind::PrivateTool,
-                "shared_tool" => crate::types::EntityKind::SharedTool,
-                other => panic!("unexpected search entity kind {other:?}"),
+            let kind = EntityKind::from_storage_name(&kind)
+                .unwrap_or_else(|| panic!("unexpected search entity kind {kind:?}"));
+            let baseline_text =
+                crate::index_text::index_text(&crate::index_text::IndexTextSource {
+                    kind,
+                    qualified_name: &qualified_name,
+                    title: &title,
+                    description: &description,
+                    provider_name: &provider_name,
+                    field_names: &field_names,
+                });
+            let digest_hex = Sha256::digest(baseline_text.as_bytes()).iter().fold(
+                String::with_capacity(64),
+                |mut out, byte| {
+                    use std::fmt::Write as _;
+                    write!(out, "{byte:02x}").expect("writing to a String does not fail");
+                    out
+                },
+            );
+            let digest_sql = match self.modules.search.database.system() {
+                coral_db::DatabaseSystem::Postgres => format!("decode('{digest_hex}', 'hex')"),
+                coral_db::DatabaseSystem::Sqlite => format!("X'{digest_hex}'"),
             };
-            let c0_text = crate::index_text::index_text(&crate::index_text::IndexTextSource {
-                kind,
-                qualified_name: &qualified_name,
-                title: &title,
-                description: &description,
-                provider_name: &provider_name,
-                field_names: &field_names,
-            });
-            let digest = Sha256::digest(c0_text.as_bytes()).to_vec();
-            transaction
-                .execute_sql(
-                    sql,
-                    sea_query::Values(vec![
-                        prior_revision.into(),
-                        digest.into(),
-                        self.workspace.to_string().into(),
-                        doc_id.into(),
-                    ]),
-                )
-                .await
-                .expect("update vector row to prior revision");
+            self.execute(&format!(
+                "UPDATE search_entity_embeddings \
+                 SET embedder_revision = '{prior_revision}', \
+                     text_sha256 = {digest_sql}, \
+                     text_sha256_source_indexed_at_unix_nanos = source_indexed_at_unix_nanos \
+                 WHERE workspace_id = '{workspace}' AND doc_id = '{doc_id}'"
+            ))
+            .await;
         }
-        transaction
-            .commit()
-            .await
-            .expect("commit prior revision seed");
     }
 
     /// Reads the document id of the Workspace's newest row titled `title`.

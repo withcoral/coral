@@ -14,19 +14,20 @@ use crate::types::EntityKind;
 /// The most field names one Search Entity's text holds, as in the harness.
 const FIELD_NAMES_CAP: usize = 100;
 
-/// The most distinct 2xx success-output leaf names appended after inputs for
-/// `> 512`-token Provider Tools (`F3` in coral-benchmarks).
+/// The most distinct 2xx success-output leaf names appended after input names
+/// for Provider Tools whose baseline text exceeds [`MANIFEST`]'s token limit.
 const SUCCESS_OUTPUT_FIELD_CAP: usize = 16;
 
 /// Content tokens available inside the model's token window after reserving
 /// the two special tokens (`[CLS]` and `[SEP]`).
 const CONTENT_TOKEN_LIMIT: usize = MANIFEST.max_tokens.saturating_sub(2);
 
-/// Content tokens reserved at the tail of a `> 512`-token Provider Tool's
-/// shaped index text for its bounded field names (`TailReserve(K = 96)`).
+/// Content tokens reserved at the tail of a shaped Provider Tool's index text
+/// for its bounded field names.
 const TAIL_FIELD_TOKEN_RESERVE: usize = 96;
 
-/// Whether the shipped [`MANIFEST`] shapes `> 512`-token Provider Tools.
+/// Whether the shipped [`MANIFEST`] shapes Provider Tools whose baseline text
+/// exceeds its token limit.
 pub(crate) const fn shapes_long_provider_tools() -> bool {
     match MANIFEST.index_text {
         IndexText::PathTitleDescriptionParameterNames => false,
@@ -52,9 +53,9 @@ pub(crate) fn field_names<'a>(paths: impl IntoIterator<Item = &'a str>) -> Strin
     names.join(" ")
 }
 
-/// Formats bounded field names for a `> 512`-token Provider Tool (`F3`) from
-/// its prepared declaration fields: all distinct segmented `input.*` (`input.`
-/// / `input[`) leaf names in [`coral_catalog::DeclarationPath`] order up to
+/// Formats bounded field names for a Provider Tool whose baseline text exceeds
+/// [`MANIFEST`]'s token limit: all distinct segmented `input.*` (`input.` /
+/// `input[`) leaf names in [`coral_catalog::DeclarationPath`] order up to
 /// [`FIELD_NAMES_CAP`], followed by up to [`SUCCESS_OUTPUT_FIELD_CAP`] new
 /// distinct segmented `result.*` leaf names (within [`FIELD_NAMES_CAP`] total)
 /// where [`DeclarationIndexEntry::is_success_output`] holds, excluding
@@ -130,12 +131,11 @@ fn is_synthetic_result_root(path: &str) -> bool {
     matches!(stripped, "result.data" | "result.data.structuredContent")
 }
 
-/// Applies `S_struct+app` deterministic cleaning to a `> 512`-token Provider
-/// Tool's description copy before embedding: strips closed-list bold
-/// documentation appendix sections, fenced code blocks, Markdown pipe tables,
-/// Markdown link URLs (keeping anchor text), and bare `http(s)://` URLs.
-/// When any pass changes the text, collapses three or more consecutive
-/// newlines to two and trims outer whitespace.
+/// Removes documentation boilerplate from a Provider Tool's description copy
+/// before embedding: strips closed-list bold appendix sections, fenced code
+/// blocks, Markdown pipe tables, Markdown link URLs (keeping anchor text), and
+/// bare `http(s)://` URLs. When any pass changes the text, collapses three or
+/// more consecutive newlines to two and trims outer whitespace.
 pub(crate) fn clean_provider_description(description: &str) -> String {
     let mut current = std::borrow::Cow::Borrowed(description);
     let mut changed = false;
@@ -160,11 +160,39 @@ pub(crate) fn clean_provider_description(description: &str) -> String {
 }
 
 #[derive(Clone, Copy)]
+struct ByteSpan {
+    start: usize,
+    end: usize,
+}
+
+impl ByteSpan {
+    const fn len(self) -> usize {
+        self.end - self.start
+    }
+}
+
+#[derive(Clone, Copy)]
 struct LineSpan {
     start: usize,
     end: usize,
     next: usize,
     has_newline: bool,
+}
+
+impl LineSpan {
+    fn content(self, text: &str) -> &str {
+        text.get(self.start..self.end).unwrap_or_default()
+    }
+
+    fn with_newline(self, text: &str) -> &str {
+        text.get(self.start..self.next).unwrap_or_default()
+    }
+}
+
+fn finish_rewritten(output: Option<String>, text: &str, copied_until: usize) -> Option<String> {
+    let mut out = output?;
+    out.push_str(text.get(copied_until..).unwrap_or_default());
+    Some(out)
 }
 
 fn split_lines(text: &str) -> Vec<LineSpan> {
@@ -267,10 +295,10 @@ fn strip_bold_appendices(text: &str) -> Option<String> {
     let mut i = 0;
 
     while let Some(&line) = lines.get(i) {
-        let content = text.get(line.start..line.end).unwrap_or_default();
+        let content = line.content(text);
         let Some(rel_end) = match_appendix_heading(content) else {
             if let Some(out) = output.as_mut() {
-                out.push_str(text.get(line.start..line.next).unwrap_or_default());
+                out.push_str(line.with_newline(text));
             }
             i += 1;
             continue;
@@ -290,8 +318,7 @@ fn strip_bold_appendices(text: &str) -> Option<String> {
             if api_stop.is_some_and(|api_pos| candidate.start > api_pos) {
                 break;
             }
-            let candidate_text = text.get(candidate.start..candidate.end).unwrap_or_default();
-            if is_stop_heading_line(candidate_text) {
+            if is_stop_heading_line(candidate.content(text)) {
                 heading_stop = Some((j, candidate.start));
                 break;
             }
@@ -331,13 +358,13 @@ fn closing_fence_info(line: &str) -> Option<(u8, usize)> {
 
 struct ClosingFenceCursor {
     cursor: usize,
-    lines: Vec<(usize, usize)>,
+    lines: Vec<ByteSpan>,
 }
 
 struct FenceIndex {
     closing_backticks: BTreeMap<usize, ClosingFenceCursor>,
     closing_tildes: BTreeMap<usize, ClosingFenceCursor>,
-    backtick_runs: Vec<(usize, usize)>,
+    backtick_runs: Vec<ByteSpan>,
 }
 
 impl FenceIndex {
@@ -348,8 +375,7 @@ impl FenceIndex {
         let mut closing_backticks: BTreeMap<usize, ClosingFenceCursor> = BTreeMap::new();
         let mut closing_tildes: BTreeMap<usize, ClosingFenceCursor> = BTreeMap::new();
         for &line in &lines {
-            let content = text.get(line.start..line.end).unwrap_or_default();
-            if let Some((fence_byte, len)) = closing_fence_info(content) {
+            if let Some((fence_byte, len)) = closing_fence_info(line.content(text)) {
                 let target = if fence_byte == b'`' {
                     &mut closing_backticks
                 } else {
@@ -362,11 +388,14 @@ impl FenceIndex {
                         lines: Vec::new(),
                     })
                     .lines
-                    .push((line.start, line.end));
+                    .push(ByteSpan {
+                        start: line.start,
+                        end: line.end,
+                    });
             }
         }
 
-        let mut backtick_runs: Vec<(usize, usize)> = Vec::new();
+        let mut backtick_runs: Vec<ByteSpan> = Vec::new();
         let mut scan = 0;
         while scan < bytes.len() {
             let tail = bytes.get(scan..).unwrap_or_default();
@@ -381,7 +410,10 @@ impl FenceIndex {
                 .take_while(|&&byte| byte == b'`')
                 .count();
             let run_end = run_start + run_len;
-            backtick_runs.push((run_start, run_end));
+            backtick_runs.push(ByteSpan {
+                start: run_start,
+                end: run_end,
+            });
             scan = run_end;
         }
 
@@ -422,12 +454,12 @@ impl FenceIndex {
             while entry
                 .lines
                 .get(entry.cursor)
-                .is_some_and(|&(start, _)| start <= open_nl + 1)
+                .is_some_and(|span| span.start <= open_nl + 1)
             {
                 entry.cursor += 1;
             }
-            if let Some(&(_, close_end)) = entry.lines.get(entry.cursor) {
-                return Some(close_end);
+            if let Some(span) = entry.lines.get(entry.cursor) {
+                return Some(span.end);
             }
             map.remove(&close_len);
         }
@@ -444,21 +476,21 @@ impl FenceIndex {
         while self
             .backtick_runs
             .get(*bt_cursor)
-            .is_some_and(|&(run_start, _)| run_start < ws_end)
+            .is_some_and(|span| span.start < ws_end)
         {
             *bt_cursor += 1;
         }
         if self
             .backtick_runs
             .get(*bt_cursor)
-            .is_none_or(|&(run_start, _)| run_start != ws_end)
+            .is_none_or(|span| span.start != ws_end)
         {
             return None;
         }
-        if let Some(&(next_start, next_end)) = self.backtick_runs.get(*bt_cursor + 1)
-            && next_end - next_start >= 3
+        if let Some(next_span) = self.backtick_runs.get(*bt_cursor + 1)
+            && next_span.len() >= 3
         {
-            return Some(next_end);
+            return Some(next_span.end);
         }
         (fence_len >= 6).then_some(run_end)
     }
@@ -536,12 +568,7 @@ fn strip_fenced_code_blocks(text: &str) -> Option<String> {
         }
     }
 
-    if let Some(mut out) = output {
-        out.push_str(text.get(copied_until..).unwrap_or_default());
-        Some(out)
-    } else {
-        None
-    }
+    finish_rewritten(output, text, copied_until)
 }
 
 fn is_pipe_row(line: &str) -> bool {
@@ -568,14 +595,13 @@ fn strip_markdown_pipe_tables(text: &str) -> Option<String> {
 
     while let Some(&header) = lines.get(i) {
         let is_table = header.has_newline
-            && is_pipe_row(text.get(header.start..header.end).unwrap_or_default())
-            && lines.get(i + 1).is_some_and(|sep| {
-                sep.has_newline
-                    && is_pipe_separator(text.get(sep.start..sep.end).unwrap_or_default())
-            })
+            && is_pipe_row(header.content(text))
+            && lines
+                .get(i + 1)
+                .is_some_and(|sep| sep.has_newline && is_pipe_separator(sep.content(text)))
             && lines
                 .get(i + 2)
-                .is_some_and(|row| is_pipe_row(text.get(row.start..row.end).unwrap_or_default()));
+                .is_some_and(|row| is_pipe_row(row.content(text)));
 
         if is_table {
             output.get_or_insert_with(|| {
@@ -586,14 +612,14 @@ fn strip_markdown_pipe_tables(text: &str) -> Option<String> {
             let mut end_idx = i + 3;
             while lines
                 .get(end_idx)
-                .is_some_and(|row| is_pipe_row(text.get(row.start..row.end).unwrap_or_default()))
+                .is_some_and(|row| is_pipe_row(row.content(text)))
             {
                 end_idx += 1;
             }
             i = end_idx;
         } else {
             if let Some(out) = output.as_mut() {
-                out.push_str(text.get(header.start..header.next).unwrap_or_default());
+                out.push_str(header.with_newline(text));
             }
             i += 1;
         }
@@ -642,12 +668,7 @@ fn unwrap_markdown_links(text: &str) -> Option<String> {
         pos = close + 1;
     }
 
-    if let Some(mut out) = output {
-        out.push_str(text.get(copied_until..).unwrap_or_default());
-        Some(out)
-    } else {
-        None
-    }
+    finish_rewritten(output, text, copied_until)
 }
 
 fn link_url_prefix_len(text: &str) -> Option<usize> {
@@ -696,12 +717,7 @@ fn strip_bare_urls(text: &str) -> Option<String> {
         }
     }
 
-    if let Some(mut out) = output {
-        out.push_str(text.get(copied_until..).unwrap_or_default());
-        Some(out)
-    } else {
-        None
-    }
+    finish_rewritten(output, text, copied_until)
 }
 
 fn collapse_blank_lines_and_trim(text: &str) -> String {
@@ -758,10 +774,12 @@ pub(crate) fn index_text(source: &IndexTextSource<'_>) -> String {
     }
 }
 
-/// Shapes a `> 512`-token Provider Tool's index text (`C5p`): strips
-/// boilerplate from `source.description` via `S_struct+app` and applies
-/// `TailReserve(K = 96)` under [`CONTENT_TOKEN_LIMIT`] (`MANIFEST.max_tokens - 2`,
-/// `add_special_tokens = false`) using `f3_field_names`.
+/// Shapes a Provider Tool's index text when its baseline text exceeds
+/// [`MANIFEST`]'s token limit: removes documentation boilerplate from
+/// `source.description`, reserves up to [`TAIL_FIELD_TOKEN_RESERVE`] content
+/// tokens for `bounded_fields`, and truncates the cleaned description to fit
+/// the remaining [`CONTENT_TOKEN_LIMIT`] content tokens
+/// (`add_special_tokens = false`).
 ///
 /// # Errors
 ///
@@ -890,12 +908,29 @@ fn word_end(characters: &[char], start: usize, first: char) -> Option<usize> {
 }
 
 #[cfg(test)]
+/// Test double delegating to [`Embed`]'s default whitespace-word token
+/// counting and slicing.
+pub(crate) struct WhitespaceEmbed;
+
+#[cfg(test)]
+impl Embed for WhitespaceEmbed {
+    fn embed_query(&self, _text: &str) -> Result<Vec<f32>, EmbedError> {
+        Ok(vec![0.0; MANIFEST.dimension])
+    }
+
+    fn embed_document(&self, _text: &str) -> Result<Vec<f32>, EmbedError> {
+        Ok(vec![0.0; MANIFEST.dimension])
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use coral_embed::{Embed, EmbedError, MANIFEST};
 
     use super::{
-        IndexTextSource, bounded_field_names_from_paths, bounded_provider_index_text,
-        clean_provider_description, field_names, index_text, segment_words,
+        IndexTextSource, WhitespaceEmbed, bounded_field_names_from_paths,
+        bounded_provider_index_text, clean_provider_description, field_names, index_text,
+        segment_words,
     };
     use crate::types::EntityKind;
 
@@ -958,10 +993,10 @@ mod tests {
     }
 
     #[test]
-    fn f3_excludes_non_success_and_wrapper_roots_and_sorts_shallow_first() {
-        // Mirrors `test_compute_f0_f1_f3_excludes_4xx_errors_and_wrapper_roots_and_sorts_shallow_first`
-        // in `coral-benchmarks` `test_matrix_713.py`, plus HTTP `result.data.content` and MCP
-        // `result.data.structuredContent` handling.
+    fn bounded_provider_field_names_excludes_non_success_and_wrapper_roots_and_sorts_shallow_first()
+    {
+        // Verifies shallow-first 2xx output-field ordering, non-success exclusion,
+        // and HTTP `result.data.content` vs MCP `result.data.structuredContent` rules.
         let entries = [
             ("input", false),
             ("input.repoName", false),
@@ -985,7 +1020,7 @@ mod tests {
     }
 
     #[test]
-    fn f3_caps_inputs_at_100_and_new_success_outputs_at_16() {
+    fn bounded_provider_field_names_caps_inputs_at_100_and_new_success_outputs_at_16() {
         // Deduplicating against an input name must not consume one of the 16 output slots.
         let mut entries: Vec<(String, bool)> = vec![("input.sharedId".to_owned(), false)];
         entries.push(("result.data.sharedId".to_owned(), true));
@@ -1089,8 +1124,8 @@ mod tests {
     );
 
     #[test]
-    fn clean_provider_description_matches_matrix_713_s_struct_app_fixtures() {
-        // Known-good outputs from `coral-benchmarks` `matrix_713.py::clean_description(..., mode="s_struct_app")`.
+    fn clean_provider_description_matches_reference_fixtures() {
+        // Expected outputs for each boilerplate-cleaning rule.
         let cases = [
             (
                 "github.repos.listCommits",
@@ -1098,7 +1133,7 @@ mod tests {
                 "API method documentation",
             ),
             (
-                "test_matrix_713 mixed prose, fence, table, appendix, heading",
+                "mixed prose, fence, table, appendix, heading",
                 MIXED_CLEAN_FIXTURE,
                 "List commits on a repository. Read the commit guide or \n\n#### Monitor Types\nSupports metric, composite, and SLO alerts.\nAPI method documentation",
             ),
@@ -1170,23 +1205,11 @@ mod tests {
         }
     }
 
-    struct WhitespaceEmbed;
-
-    impl Embed for WhitespaceEmbed {
-        fn embed_query(&self, _text: &str) -> Result<Vec<f32>, EmbedError> {
-            Ok(vec![0.0; MANIFEST.dimension])
-        }
-
-        fn embed_document(&self, _text: &str) -> Result<Vec<f32>, EmbedError> {
-            Ok(vec![0.0; MANIFEST.dimension])
-        }
-    }
-
     #[test]
-    fn tail_reserve_bounds_long_provider_tool_and_preserves_f3_tail() {
+    fn bounded_provider_index_text_bounds_long_provider_tool_and_preserves_field_tail() {
         let model = WhitespaceEmbed;
 
-        // Mirrors `test_matrix_713.py::longOp`: 600-word description + 4-word F3.
+        // 600-word description + 4-word bounded field list.
         let long_words = (0..600)
             .map(|i| format!("w{i:03}"))
             .collect::<Vec<_>>()
@@ -1199,8 +1222,8 @@ mod tests {
             provider_name: "coral.providers.svc Svc",
             field_names: "alpha beta data out1 out2",
         };
-        let c0 = index_text(&source);
-        assert!(model.count_tokens(&c0, true).unwrap() > MANIFEST.max_tokens);
+        let baseline = index_text(&source);
+        assert!(model.count_tokens(&baseline, true).unwrap() > MANIFEST.max_tokens);
 
         let shaped = bounded_provider_index_text(&source, "alpha beta out1 out2", &model).unwrap();
         assert_eq!(model.count_tokens(&shaped, true).unwrap(), 512);
@@ -1208,12 +1231,12 @@ mod tests {
         assert_eq!(lines.first().copied(), Some("Svc long op"));
         assert_eq!(lines.get(1).copied(), Some("Long op"));
         assert_eq!(lines.get(3).copied(), Some("alpha beta out1 out2"));
-        // Header is 5 words ("Svc", "long", "op", "Long", "op"), F3 is 4 words -> 501 desc words (w000..=w500).
+        // Header is 5 words ("Svc", "long", "op", "Long", "op"), fields are 4 words -> 501 desc words (w000..=w500).
         let desc_line = lines.get(2).copied().unwrap();
         assert!(desc_line.starts_with("w000 "));
         assert!(desc_line.ends_with(" w500"));
 
-        // F3 longer than K = 96 tokens is sliced to 96 tokens, leaving 510 - 5 - 96 = 409 desc tokens.
+        // Bounded fields longer than the 96-token tail reserve slice to 96 tokens, leaving 510 - 5 - 96 = 409 desc tokens.
         let many_fields = (0..120)
             .map(|i| format!("f{i:03}"))
             .collect::<Vec<_>>()
@@ -1228,7 +1251,7 @@ mod tests {
         assert_eq!(model.count_tokens(d_line, false).unwrap(), 409);
         assert!(d_line.starts_with("w000 ") && d_line.ends_with(" w408"));
 
-        // `github.repos.listCommits`: appendix collapses to "API method documentation" and keeps F3.
+        // `github.repos.listCommits`: appendix collapses to "API method documentation" and keeps bounded fields.
         let list_commits = IndexTextSource {
             kind: EntityKind::ProviderTool,
             qualified_name: "repos.listCommits",
@@ -1250,7 +1273,7 @@ mod tests {
     }
 
     #[test]
-    fn tail_reserve_propagates_tokenizer_errors() {
+    fn bounded_provider_index_text_propagates_tokenizer_errors() {
         struct FailingTokenizer;
 
         impl Embed for FailingTokenizer {
@@ -1290,7 +1313,7 @@ mod tests {
     )]
     #[test]
     #[ignore = "loads the model; set CORAL_EMBED_MODEL_DIR"]
-    fn real_bge_tokenizer_matches_matrix_713_on_list_commits_and_long_descriptions() {
+    fn real_bge_tokenizer_matches_reference_on_list_commits_and_long_descriptions() {
         use sha2::{Digest as _, Sha256};
         use std::num::NonZeroUsize;
         use std::path::PathBuf;
@@ -1330,20 +1353,21 @@ mod tests {
             "| `valid` | None of the above errors applied, so the signature is considered to be verified. |\n",
             "API method documentation",
         );
-        let list_commits_f0 = "author committer owner page path per page repo sha since until data detail documentation url errors code field index message resource value schemas scim type status url avatar url email events url followers url following url gists url gravatar id html url id login name node id organizations url received events url repos url site admin starred at starred url subscriptions url type user view type comments url commit date comment count tree verification payload reason signature verified verified at files additions blob url changes contents url deletions filename patch previous filename raw url status parents stats total";
-        let list_commits_f3 = "author committer owner page path per page repo sha since until comments url commit files html url node id parents stats url avatar url email events url followers url following url gists url gravatar id id";
+        let list_commits_baseline_fields = "author committer owner page path per page repo sha since until data detail documentation url errors code field index message resource value schemas scim type status url avatar url email events url followers url following url gists url gravatar id html url id login name node id organizations url received events url repos url site admin starred at starred url subscriptions url type user view type comments url commit date comment count tree verification payload reason signature verified verified at files additions blob url changes contents url deletions filename patch previous filename raw url status parents stats total";
+        let list_commits_bounded_fields = "author committer owner page path per page repo sha since until comments url commit files html url node id parents stats url avatar url email events url followers url following url gists url gravatar id id";
         let source = IndexTextSource {
             kind: EntityKind::ProviderTool,
             qualified_name: "repos.listCommits",
             title: "List commits",
             description: list_commits_desc,
             provider_name: "github GitHub",
-            field_names: list_commits_f0,
+            field_names: list_commits_baseline_fields,
         };
-        let c0 = index_text(&source);
-        assert!(model.count_tokens(&c0, true).unwrap() > MANIFEST.max_tokens);
+        let baseline = index_text(&source);
+        assert!(model.count_tokens(&baseline, true).unwrap() > MANIFEST.max_tokens);
 
-        let shaped = bounded_provider_index_text(&source, list_commits_f3, &model).unwrap();
+        let shaped =
+            bounded_provider_index_text(&source, list_commits_bounded_fields, &model).unwrap();
         assert!(model.count_tokens(&shaped, true).unwrap() <= MANIFEST.max_tokens);
         let sha = Sha256::digest(shaped.as_bytes()).iter().fold(
             String::with_capacity(64),
@@ -1353,13 +1377,13 @@ mod tests {
                 hex
             },
         );
-        // Pinned from `coral-benchmarks` `matrix_713.py` (`onnx_changed_vectors.npz`).
+        // Pinned SHA-256 of the shaped index text for `github.repos.listCommits` under BAAI/bge-small-en-v1.5.
         assert_eq!(
             sha,
             "414c454e213c492293a64de325d91e86cdaabce3f4142caf9d8b342532b84150"
         );
 
-        // A multi-paragraph >512-token prose description truncates to <= 512 tokens while keeping F3.
+        // Multi-paragraph prose exceeding `MANIFEST.max_tokens` truncates within budget while keeping bounded fields.
         let long_prose = "Retrieve commit metadata for a repository branch. ".repeat(120);
         let long_source = IndexTextSource {
             kind: EntityKind::ProviderTool,
@@ -1367,12 +1391,12 @@ mod tests {
             title: "List commits",
             description: &long_prose,
             provider_name: "github GitHub",
-            field_names: list_commits_f0,
+            field_names: list_commits_baseline_fields,
         };
         assert!(model.count_tokens(&index_text(&long_source), true).unwrap() > MANIFEST.max_tokens);
         let shaped_long =
-            bounded_provider_index_text(&long_source, list_commits_f3, &model).unwrap();
+            bounded_provider_index_text(&long_source, list_commits_bounded_fields, &model).unwrap();
         assert!(model.count_tokens(&shaped_long, true).unwrap() <= MANIFEST.max_tokens);
-        assert!(shaped_long.ends_with(&format!("\n{list_commits_f3}")));
+        assert!(shaped_long.ends_with(&format!("\n{list_commits_bounded_fields}")));
     }
 }

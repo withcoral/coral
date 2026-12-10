@@ -68,14 +68,23 @@ merge constants; [#3050](https://github.com/withcoral/coral/issues/3050) has the
   model's token limit, the Embedder keeps only input field names and shallow success-output field names, strips
   documentation appendices, code blocks, Markdown tables and link URLs from the description copy it embeds, and reserves
   the tail of the model's token window for those field names before cutting the cleaned description to the room left
-  ([#3654](https://github.com/withcoral/coral/issues/3654); measurements and rejected corpus-wide and inputs-only
-  variants on [coral-benchmarks#709](https://github.com/withcoral/coral-benchmarks/issues/709)). The stored description
-  stays raw for the Search Hit Description Snippet and lexical search. A Private or Shared Tool: the words of its Call
-  Path, its description and its input field names, with no token-limit shaping. Field names win on Set B; the signature
-  line costs twice as much to embed for no gain there.
+  ([#3654](https://github.com/withcoral/coral/issues/3654)). On the expanded Set B corpus (27,101 Provider Tools), this
+  changes only the 203 over-limit Tools (0.75%), removes all 128 cases where truncation dropped every field name, lifts
+  over-limit hit@10 across every measured surface (+1.11 points on expanded Set B Postgres, p = 0.047; +0.86 points on
+  expanded Set A Postgres; +0.62 points on expanded Set A SQLite; lifting Replicate from 90.91% to 94.32%, above its
+  93.18% lexical floor), and reuses 99.25% of stored vectors unchanged. The stored description stays raw for the Search
+  Hit Description Snippet and lexical search. A Private or Shared Tool: the words of its Call Path, its description and
+  its input field names, with no token-limit shaping; none of the 90 measured production Authored Tools exceed the token
+  limit, and on synthetic long single-line runbooks shaping loses 4.17 points by cutting runbook prose. Field names win
+  on Set B; the signature line costs twice as much to embed for no gain there.
 
 Rejected: weight 1:2 for the vector list (up to 1.4 points lower, and Notion falls below lexical); a strong count tied to
-the limit; a merge in the engine across kinds, which would change ADR 0011's fusion for no measured gain.
+the limit; a merge in the engine across kinds, which would change ADR 0011's fusion for no measured gain; applying
+bounded output field names corpus-wide to within-limit Provider Tools (gains +0.40 points on within-limit expanded Set B
+Postgres at p = 0.103, missing the +1.0 point / p < 0.01 bar while forcing 94.38% of rows to re-embed on CPU and losing
+2.53 points on Set C sentence and alternate-word queries); dropping success-output field names on over-limit Provider
+Tools (inputs-only yields +0.00 points hit@10 and -0.99 points hit@1 across 812 over-limit expanded Set B Postgres
+cases).
 
 ## Search Hits lose their evidence
 
