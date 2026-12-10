@@ -663,7 +663,7 @@ async fn assert_member_workspace_invite_capabilities(
         .unwrap()
         .into_inner();
     assert_eq!(got.invite_mode, expected_mode);
-    assert_eq!(got.can_resend_invitation, expected_can_resend);
+    assert_eq!(got.can_resend_invitation, Some(expected_can_resend));
 
     let member_workspaces = ws
         .list_workspaces(request(
@@ -676,7 +676,7 @@ async fn assert_member_workspace_invite_capabilities(
         .into_inner();
     let listed = member_workspaces.workspaces.first().unwrap();
     assert_eq!(listed.invite_mode, expected_mode);
-    assert_eq!(listed.can_resend_invitation, expected_can_resend);
+    assert_eq!(listed.can_resend_invitation, Some(expected_can_resend));
 }
 
 // Catches: `invite_mode`, `can_change_email`, `has_sign_in_credential`, or

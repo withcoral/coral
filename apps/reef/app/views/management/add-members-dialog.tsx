@@ -23,7 +23,7 @@ export function AddMembersDialog({
   disabled,
   form,
   inviteMode = 'none',
-  canResendInvitation = false,
+  canResendInvitation,
   labelClassName,
 }: {
   /** Organization members who are not in the workspace, or null when you cannot list them. */
@@ -95,13 +95,18 @@ const EMAIL = /^[^\s@]+@[^\s@]+$/
 function addMembersDescription(
   candidates: PersonView[] | null,
   inviteMode: InviteModeView,
-  canResendInvitation: boolean,
+  canResendInvitation: boolean | undefined,
 ) {
   if (inviteMode !== 'none') {
-    const action = sendsOrganizationInvitation(inviteMode, canResendInvitation) ? 'invite' : 'add'
-    return candidates
-      ? `Choose people or enter their email. If a person has not signed in yet, ask an organization owner to ${action} them first.`
-      : `Enter the email of a member of your organization. If they have not signed in yet, ask an organization owner to ${action} them first.`
+    // An older Coral Instance leaves `canResendInvitation` unset (`undefined`), keeping
+    // the previous release's invite wording during a rolling upgrade (ADR 0046).
+    const action = sendsOrganizationInvitation(inviteMode, canResendInvitation ?? true)
+      ? 'invite'
+      : 'add'
+    const prefix = candidates
+      ? 'Choose people or enter their email.'
+      : 'Enter the email of a member of your organization.'
+    return `${prefix} If a person is not in your organization yet, ask an organization owner to ${action} them first.`
   }
   return candidates
     ? 'Choose people or enter their email. A person appears here after they sign in to Coral.'

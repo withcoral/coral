@@ -25,14 +25,14 @@ const person = (id: string, email: string, enabled = true) => ({
 let added: { email: string; requestId: string }[]
 let refuse: Set<string>
 let inviteMode: InviteMode
-let canResendInvitation: boolean
+let canResendInvitation: boolean | undefined
 let listOrganization: () => { memberships: ReturnType<typeof person>[] }
 
 beforeEach(() => {
   added = []
   refuse = new Set()
   inviteMode = InviteMode.UNSPECIFIED
-  canResendInvitation = false
+  canResendInvitation = undefined
   listOrganization = () => ({
     memberships: [
       person('ada', 'ada@example.com'),
@@ -154,10 +154,16 @@ it('offers enabled organization members with an email who are not members yet', 
 })
 
 // Catches: a workspace owner who cannot list the organization losing the page,
-// or losing invite_mode / can_resend_invitation needed for the Add members dialog hint.
+// or losing invite_mode / optional can_resend_invitation needed for the Add members dialog hint.
 it.each([
-  ['none (unspecified)', InviteMode.UNSPECIFIED, false, 'none'],
+  ['none (unspecified)', InviteMode.UNSPECIFIED, undefined, 'none'],
   ['credential_link', InviteMode.CREDENTIAL_LINK, false, 'credential_link'],
+  [
+    'identity_provider (older Coral, field unset)',
+    InviteMode.IDENTITY_PROVIDER,
+    undefined,
+    'identity_provider',
+  ],
   [
     'identity_provider (without directory hook)',
     InviteMode.IDENTITY_PROVIDER,

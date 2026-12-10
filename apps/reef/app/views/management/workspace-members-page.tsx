@@ -38,7 +38,7 @@ export interface WorkspaceMembersPageProps {
 export function WorkspaceMembersPage({
   workspace: w,
   inviteMode = 'none',
-  canResendInvitation = false,
+  canResendInvitation,
   memberships,
   owners,
   ownMembership,

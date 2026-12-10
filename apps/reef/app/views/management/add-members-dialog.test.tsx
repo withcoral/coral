@@ -148,9 +148,10 @@ it('names the role button with the chosen role', async () => {
 })
 
 // Catches: telling a workspace owner to wait for a sign-in when an organization owner
-// must add or invite an unjoined person first, claiming Coral invites people under plain
-// identity-provider admission, or showing the invite/add hint when invite_mode is none.
-it.each<[InviteModeView, boolean, PersonView[] | null, string]>([
+// must add or invite a person who is not in the organization yet, claiming Coral invites
+// people under plain identity-provider admission, dropping rolling-upgrade invite copy
+// when `canResendInvitation` is unset, or showing the hint when invite_mode is none.
+it.each<[InviteModeView, boolean | undefined, PersonView[] | null, string]>([
   [
     'none',
     false,
@@ -167,37 +168,43 @@ it.each<[InviteModeView, boolean, PersonView[] | null, string]>([
     'credential_link',
     false,
     [],
-    'Choose people or enter their email. If a person has not signed in yet, ask an organization owner to invite them first.',
+    'Choose people or enter their email. If a person is not in your organization yet, ask an organization owner to invite them first.',
   ],
   [
     'credential_link',
     false,
     null,
-    'Enter the email of a member of your organization. If they have not signed in yet, ask an organization owner to invite them first.',
+    'Enter the email of a member of your organization. If a person is not in your organization yet, ask an organization owner to invite them first.',
   ],
   [
     'identity_provider',
     false,
     [],
-    'Choose people or enter their email. If a person has not signed in yet, ask an organization owner to add them first.',
+    'Choose people or enter their email. If a person is not in your organization yet, ask an organization owner to add them first.',
   ],
   [
     'identity_provider',
     false,
     null,
-    'Enter the email of a member of your organization. If they have not signed in yet, ask an organization owner to add them first.',
+    'Enter the email of a member of your organization. If a person is not in your organization yet, ask an organization owner to add them first.',
   ],
   [
     'identity_provider',
     true,
     [],
-    'Choose people or enter their email. If a person has not signed in yet, ask an organization owner to invite them first.',
+    'Choose people or enter their email. If a person is not in your organization yet, ask an organization owner to invite them first.',
   ],
   [
     'identity_provider',
     true,
     null,
-    'Enter the email of a member of your organization. If they have not signed in yet, ask an organization owner to invite them first.',
+    'Enter the email of a member of your organization. If a person is not in your organization yet, ask an organization owner to invite them first.',
+  ],
+  [
+    'identity_provider',
+    undefined,
+    null,
+    'Enter the email of a member of your organization. If a person is not in your organization yet, ask an organization owner to invite them first.',
   ],
 ])(
   'shows the %s hint (canResendInvitation=%s) when candidates is %j',

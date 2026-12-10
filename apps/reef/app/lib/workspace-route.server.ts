@@ -19,7 +19,8 @@ export async function authorizedWorkspace(
   const workspace = workspaceView(raw)
   if (options.ownerOnly && workspace.effectiveRole !== 'owner')
     throw new Response('Forbidden', { status: 403, headers: privateHeaders })
-  // An older Coral Instance during a rolling upgrade leaves `canResendInvitation` unset (ADR 0046).
+  // An older Coral Instance during a rolling upgrade leaves `canResendInvitation` unset
+  // (`undefined`), which `AddMembersDialog` treats as the previous release's invite hint (ADR 0046).
   return {
     api,
     workspace,
