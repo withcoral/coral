@@ -467,14 +467,16 @@ async fn require_eligible(
     user_id: &UserId,
     eligibility: CredentialLinkEligibility,
 ) -> Result<(), CredentialLinkError> {
-    if !eligibility.needs_profile_guard() {
-        return Ok(());
+    match eligibility {
+        CredentialLinkEligibility::AnyMember => Ok(()),
+        CredentialLinkEligibility::UnjoinedCredentialHolder => {
+            let has_sign_in_credential = sign_in_credentials::exists(&mut *tx, user_id).await?;
+            if !is_eligible(tx, user_id, eligibility, has_sign_in_credential).await? {
+                return Err(CredentialLinkError::InvalidLink);
+            }
+            Ok(())
+        }
     }
-    let has_sign_in_credential = sign_in_credentials::exists(&mut *tx, user_id).await?;
-    if !is_eligible(tx, user_id, eligibility, has_sign_in_credential).await? {
-        return Err(CredentialLinkError::InvalidLink);
-    }
-    Ok(())
 }
 
 async fn is_eligible(

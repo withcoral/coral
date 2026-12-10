@@ -109,11 +109,12 @@ pub(super) fn browser_binding_for_page(
 /// Link).
 pub(super) struct BrowserBoundForm {
     pub(super) browser_binding: BrowserBinding,
-    pub(super) body: axum::body::Bytes,
+    pub(super) body: Zeroizing<Vec<u8>>,
 }
 
 /// Checks exact `Origin`, the browser-binding cookie, and
-/// `application/x-www-form-urlencoded`, and reads at most `MAX_FORM_BYTES`.
+/// `application/x-www-form-urlencoded`, and reads at most `MAX_FORM_BYTES`
+/// into a zeroizing buffer.
 pub(super) async fn read_browser_bound_form(
     request: Request,
     expected_origin: &str,
@@ -136,7 +137,7 @@ pub(super) async fn read_browser_bound_form(
     let body = to_bytes(body, MAX_FORM_BYTES).await.map_err(|_error| ())?;
     Ok(BrowserBoundForm {
         browser_binding,
-        body,
+        body: Zeroizing::new(Vec::from(body)),
     })
 }
 

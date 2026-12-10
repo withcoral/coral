@@ -22,7 +22,8 @@ mod workspace_mcp_urls;
 
 pub use auth::{
     AuthServerError, AuthSettings, CREDENTIAL_LINK_PATH, CoralAuthorizationServer,
-    RunningCoralAuthorizationServer, WorkspaceAuthentication, credential_link_url,
+    CredentialLinkUrl, RunningCoralAuthorizationServer, WorkspaceAuthentication,
+    credential_link_url,
 };
 pub use bootstrap::{
     AppError, Extensions, LOCAL_OUTBOUND_DEFAULTS, Launch, LifecycleServerError, ListenerReadiness,

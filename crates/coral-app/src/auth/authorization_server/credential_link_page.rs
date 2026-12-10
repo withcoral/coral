@@ -7,7 +7,7 @@
 //! consumes the link atomically, and renders the completion page.
 
 use std::borrow::Cow;
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
 
 use axum::extract::{RawQuery, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
@@ -33,15 +33,32 @@ pub const CREDENTIAL_LINK_PATH: &str = "/credential-link";
 
 const PAGE_TEMPLATE: &str = include_str!("credential_link_page/page.html");
 
+/// The full URL behind a Credential Link, carrying its secret value once.
+pub struct CredentialLinkUrl(Zeroizing<String>);
+
+impl CredentialLinkUrl {
+    /// Exposes the complete URL string (`<auth_public_url>/credential-link?value=<value>`).
+    #[must_use]
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for CredentialLinkUrl {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("CredentialLinkUrl(<redacted>)")
+    }
+}
+
 /// Builds the full URL behind a Credential Link for an authorization server at
 /// `auth_public_url` (`<auth_public_url>/credential-link?value=<value>`).
 #[must_use]
-pub fn credential_link_url(auth_public_url: &Url, value: &str) -> Url {
+pub fn credential_link_url(auth_public_url: &Url, value: &str) -> CredentialLinkUrl {
     let mut url = auth_public_url.clone();
     url.set_path(CREDENTIAL_LINK_PATH);
     url.set_fragment(None);
     url.query_pairs_mut().clear().append_pair("value", value);
-    url
+    CredentialLinkUrl(Zeroizing::new(url.into()))
 }
 
 /// Inspects a Credential Link without consuming it and renders the form when usable.
@@ -54,8 +71,7 @@ pub(super) async fn get(
         return invalid_link_response();
     };
     let now = state.clock.now();
-    let eligibility = state.credential_link_eligibility();
-    let inspected = match inspect_for_page(&state, &link_value, eligibility, now).await {
+    let inspected = match inspect_for_page(&state, &link_value, now).await {
         Ok(inspected) => inspected,
         Err(response) => return response,
     };
@@ -64,16 +80,12 @@ pub(super) async fn get(
     else {
         return direct_server_error("credential link could not be loaded");
     };
-    let prefilled_name = inspected.name.as_deref().unwrap_or("");
     render_form_response(
         &state,
-        StatusCode::OK,
-        eligibility,
         &PendingCredentialLink::new(link_value),
         &browser_binding,
         &inspected,
-        prefilled_name,
-        None,
+        FormView::Initial,
         now,
     )
     .unwrap_or_else(|| direct_server_error("credential link could not be loaded"))
@@ -98,29 +110,28 @@ pub(super) async fn post(
     ) else {
         return submission_error();
     };
-    let eligibility = state.credential_link_eligibility();
     let (name, password) = match validate_inputs(&submission.name, &submission.password) {
         Ok(validated) => validated,
-        Err(validation_message) => {
-            let inspected =
-                match inspect_for_page(&state, pending.link_value(), eligibility, now).await {
-                    Ok(inspected) => inspected,
-                    Err(response) => return response,
-                };
+        Err(message) => {
+            let inspected = match inspect_for_page(&state, pending.link_value(), now).await {
+                Ok(inspected) => inspected,
+                Err(response) => return response,
+            };
             return render_form_response(
                 &state,
-                StatusCode::BAD_REQUEST,
-                eligibility,
                 &pending,
                 &submission.browser_binding,
                 &inspected,
-                &submission.name,
-                Some(validation_message),
+                FormView::ValidationError {
+                    submitted_name: &submission.name,
+                    message,
+                },
                 now,
             )
             .unwrap_or_else(|| direct_server_error("credential link could not be loaded"));
         }
     };
+    let eligibility = state.credential_link_eligibility();
     match credential_links::consume_with_eligibility(
         &state.database,
         pending.link_value(),
@@ -137,7 +148,10 @@ pub(super) async fn post(
         ),
         Err(CredentialLinkError::InvalidLink) => invalid_link_response(),
         Err(error) => {
-            log_store_error("Credential Link consumption failed", &error);
+            tracing::warn!(
+                error.type = safe::kind(store_error_code(&error)),
+                "Credential Link consumption failed"
+            );
             direct_server_error("password could not be set")
         }
     }
@@ -146,18 +160,34 @@ pub(super) async fn post(
 async fn inspect_for_page(
     state: &AuthorizationServerHttpState,
     link_value: &str,
-    eligibility: CredentialLinkEligibility,
     now: UnixNanos,
 ) -> Result<InspectedCredentialLink, Response> {
-    credential_links::inspect(&state.database, link_value, eligibility, now)
-        .await
-        .map_err(|error| match error {
-            CredentialLinkError::InvalidLink => invalid_link_response(),
-            other => {
-                log_store_error("Credential Link inspection failed", &other);
-                direct_server_error("credential link could not be loaded")
-            }
-        })
+    credential_links::inspect(
+        &state.database,
+        link_value,
+        state.credential_link_eligibility(),
+        now,
+    )
+    .await
+    .map_err(|error| match error {
+        CredentialLinkError::InvalidLink => invalid_link_response(),
+        other => {
+            tracing::warn!(
+                error.type = safe::kind(store_error_code(&other)),
+                "Credential Link inspection failed"
+            );
+            direct_server_error("credential link could not be loaded")
+        }
+    })
+}
+
+#[derive(Clone, Copy)]
+enum FormView<'a> {
+    Initial,
+    ValidationError {
+        submitted_name: &'a str,
+        message: &'static str,
+    },
 }
 
 struct Submission {
@@ -221,21 +251,25 @@ const fn password_validation_message(refusal: PasswordRefusal) -> &'static str {
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "each argument is one rendered slot or seal input of the form page"
-)]
 fn render_form_response(
     state: &AuthorizationServerHttpState,
-    status: StatusCode,
-    eligibility: CredentialLinkEligibility,
     pending: &PendingCredentialLink,
     browser_binding: &BrowserBinding,
     inspected: &InspectedCredentialLink,
-    name_value: &str,
-    error_message: Option<&'static str>,
+    view: FormView<'_>,
     now: UnixNanos,
 ) -> Option<Response> {
+    let (status, name_value, error_message) = match view {
+        FormView::Initial => (
+            StatusCode::OK,
+            inspected.name.as_deref().unwrap_or(""),
+            None,
+        ),
+        FormView::ValidationError {
+            submitted_name,
+            message,
+        } => (StatusCode::BAD_REQUEST, submitted_name, Some(message)),
+    };
     let expires_at = now.whole_seconds() + approval_page::APPROVAL_MAX_AGE_SECONDS;
     let ticket = pending
         .seal(
@@ -252,7 +286,7 @@ fn render_form_response(
     let mut intro = String::new();
     if let Some(email) = inspected.email.as_deref() {
         let escaped = escape_html(email);
-        let _infallible = match eligibility {
+        let _infallible = match state.credential_link_eligibility() {
             CredentialLinkEligibility::AnyMember => {
                 write!(
                     intro,
@@ -261,7 +295,7 @@ fn render_form_response(
             }
             CredentialLinkEligibility::UnjoinedCredentialHolder => write!(
                 intro,
-                "\n        <p>Use <bdi>{escaped}</bdi> and your new password to join your account after signing in.</p>"
+                "\n        <p>Your email is <bdi>{escaped}</bdi>. Use it with this password to join after you sign in.</p>"
             ),
         };
     }
@@ -278,15 +312,18 @@ fn render_form_response(
     if let Some(message) = error_message {
         let _infallible = write!(form, "\n        <p role=\"alert\">{message}</p>");
     }
+    // Omit HTML `minlength`/`maxlength` so browsers do not count UTF-16 code
+    // units or silently truncate pasted Unicode passwords; server validation
+    // enforces NFC Unicode scalar-value bounds.
     let _infallible = write!(
         form,
         "\n        <div class=\"field\">\
          \n          <label for=\"name\">Name</label>\
-         \n          <input id=\"name\" name=\"name\" type=\"text\" value=\"{}\" autocomplete=\"name\" maxlength=\"256\" required>\
+         \n          <input id=\"name\" name=\"name\" type=\"text\" value=\"{}\" autocomplete=\"name\" required>\
          \n        </div>\
          \n        <div class=\"field\">\
          \n          <label for=\"password\">Password</label>\
-         \n          <input id=\"password\" name=\"password\" type=\"password\" autocomplete=\"new-password\" minlength=\"8\" maxlength=\"256\" required>\
+         \n          <input id=\"password\" name=\"password\" type=\"password\" autocomplete=\"new-password\" required>\
          \n        </div>\
          \n        <button class=\"primary\" type=\"submit\">Set password</button>\
          \n      </form>",
@@ -313,7 +350,7 @@ fn completed_response(
             "\n        <p>Sign in from your client with your email and new password.</p>"
         }
         (CredentialLinkEligibility::UnjoinedCredentialHolder, _) => {
-            "\n        <p>Sign in with your identity provider, then enter your email and new password to join your account.</p>"
+            "\n        <p>Sign in with your identity provider. Then enter your email and new password to join.</p>"
         }
     };
     let body = fresh_sign_in_url.map_or_else(String::new, |url| {
@@ -377,10 +414,6 @@ fn store_error_code(error: &CredentialLinkError) -> &'static str {
         CredentialLinkError::Generation => "generation",
         CredentialLinkError::CorruptData => "corrupt_data",
     }
-}
-
-fn log_store_error(action: &'static str, error: &CredentialLinkError) {
-    tracing::warn!(error.type = safe::kind(store_error_code(error)), "{action}");
 }
 
 #[cfg(test)]
@@ -674,13 +707,17 @@ mod tests {
     }
 
     #[test]
-    fn credential_link_url_uses_canonical_path_and_query_parameter() {
+    fn credential_link_url_uses_canonical_path_and_query_parameter_and_redacts_debug() {
         let base = Url::parse("https://auth.example.test/").unwrap();
-        let url = credential_link_url(&base, "coral_cl_abc+1/2=");
+        let secret = "coral_cl_abc+1/2=";
+        let url = credential_link_url(&base, secret);
         assert_eq!(
-            url.as_str(),
+            url.expose(),
             "https://auth.example.test/credential-link?value=coral_cl_abc%2B1%2F2%3D"
         );
+        let debug = format!("{url:?}");
+        assert!(!debug.contains(secret));
+        assert!(!debug.contains("coral_cl_"));
     }
 
     #[test]
@@ -729,6 +766,10 @@ mod tests {
         assert!(html.contains("name=\"name\""));
         assert!(html.contains("name=\"password\""));
         assert!(html.contains("autocomplete=\"new-password\""));
+        assert!(
+            !html.contains("maxlength=") && !html.contains("minlength="),
+            "HTML length attributes count UTF-16 code units and must not truncate Unicode inputs"
+        );
 
         let ticket = ticket_from_page(&html);
         let post = h
@@ -1212,7 +1253,7 @@ mod tests {
             .open_form(oidc.endpoint_uri(), unjoined_link.value.expose())
             .await;
         assert!(ok_html.contains("Every connected client signs in again"));
-        assert!(ok_html.contains("join your account after signing in"));
+        assert!(ok_html.contains("Use it with this password to join after you sign in."));
         let post_ok = h
             .post_form(
                 oidc.endpoint_uri(),
@@ -1228,7 +1269,9 @@ mod tests {
         assert_eq!(post_ok.status(), StatusCode::OK);
         let done_html = post_ok.text().await.unwrap();
         assert!(done_html.contains("Your password is set"));
-        assert!(done_html.contains("Sign in with your identity provider"));
+        assert!(done_html.contains(
+            "Sign in with your identity provider. Then enter your email and new password to join."
+        ));
         assert_eq!(
             h.check_pw(&unjoined, SECOND_PW).await,
             PasswordCheck::Matches
