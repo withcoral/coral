@@ -9,7 +9,9 @@ host: ""
 hosts:
   # Defaults to auth.<host>.
   auth: ""
-  # Defaults to mcp.<host>.
+  # Defaults to mcp.<host>. With httpRoute on a Gateway that ranks
+  # RegularExpression matches ahead of PathPrefix (such as Envoy Gateway), may
+  # equal host to serve the UI and MCP on one host name.
   mcp: ""
 
 # Routing to the three hosts, for your own ingress controller or Gateway. Both
@@ -27,8 +29,8 @@ ingress:
     # at your load balancer.
     secretName: ""
 
-# A Gateway API HTTPRoute for each host. Your Gateway's listeners hold the TLS
-# certificates.
+# Gateway API HTTPRoutes for the UI, sign-in and MCP. Your Gateway's listeners
+# hold the TLS certificates.
 httpRoute:
   enabled: false
   annotations: {}
@@ -206,6 +208,7 @@ coral:
   tolerations: []
   affinity: {}
   priorityClassName: ""
+  runtimeClassName: ""
 
 web:
   image:
@@ -306,6 +309,7 @@ web:
   tolerations: []
   affinity: {}
   priorityClassName: ""
+  runtimeClassName: ""
 
 # Run Executors run programs in their own pods, from the coral image. Their
 # pods are always locked down, and no value loosens them.
@@ -399,3 +403,4 @@ runExecutors:
   tolerations: []
   affinity: {}
   priorityClassName: ""
+  runtimeClassName: ""

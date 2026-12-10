@@ -59,6 +59,47 @@ port behind it. coral's gRPC Service is never among them.
 {{- end -}}
 {{- end -}}
 
+{{/*
+What Gateway API HTTPRoutes send to each Service. When hosts.mcp equals host,
+MCP and the UI share that host name by path while sign-in keeps hosts.auth.
+*/}}
+{{- define "coral.httpRoutes" -}}
+{{- $mcp := include "coral.host.mcp" . -}}
+{{- if ne $mcp .Values.host -}}
+{{- include "coral.routes" . -}}
+{{- else -}}
+{{- $fullname := include "coral.fullname" . -}}
+{{- $webHost := regexReplaceAll ":[0-9]+$" .Values.host "" -}}
+{{- $authHost := regexReplaceAll ":[0-9]+$" (include "coral.host.auth" .) "" -}}
+{{- if eq $authHost $webHost -}}
+{{- fail (printf "hosts.auth must differ from host: %s is used twice" $authHost) -}}
+{{- end -}}
+- host: {{ $webHost | quote }}
+  service: {{ printf "%s-web" $fullname | quote }}
+  port: {{ include "coral.port.web" . }}
+  matches:
+    - path:
+        type: PathPrefix
+        value: /
+- host: {{ $authHost | quote }}
+  service: {{ printf "%s-auth" $fullname | quote }}
+  port: {{ include "coral.port.auth" . }}
+- host: {{ $webHost | quote }}
+  service: {{ printf "%s-mcp" $fullname | quote }}
+  port: {{ include "coral.port.mcp" . }}
+  matches:
+    - path:
+        type: PathPrefix
+        value: /mcp
+    - path:
+        type: PathPrefix
+        value: /.well-known/oauth-protected-resource
+    - path:
+        type: RegularExpression
+        value: "^/workspaces/[^/]+/mcp(/.*)?$"
+{{- end -}}
+{{- end -}}
+
 {{/* Ports. Coral's listeners bind them; the Services expose them. */}}
 {{- define "coral.port.grpc" -}}14555{{- end -}}
 {{- define "coral.port.mcp" -}}14556{{- end -}}
@@ -69,6 +110,33 @@ port behind it. coral's gRPC Service is never among them.
 {{/* coral-web's Envoy sidecar: gRPC on loopback, and its health check. */}}
 {{- define "coral.port.envoy" -}}14559{{- end -}}
 {{- define "coral.port.envoyHealth" -}}14560{{- end -}}
+
+{{/*
+The port of config.listeners.lifecycle.bind, or empty when no lifecycle
+listener is configured. Fails on a bind without a valid port, or one that
+collides with another listener on coral.
+*/}}
+{{- define "coral.lifecyclePort" -}}
+{{- $bind := dig "listeners" "lifecycle" "bind" nil .Values.config -}}
+{{- if ne $bind nil -}}
+{{- if or (not (kindIs "string" $bind)) (not (regexMatch "^(0\\.0\\.0\\.0|\\[::\\]):[1-9][0-9]*$" $bind)) -}}
+{{- fail (printf "config.listeners.lifecycle.bind (%v) must bind 0.0.0.0:<port> or [::]:<port>, with a non-zero port" $bind) -}}
+{{- end -}}
+{{- $port := int (regexReplaceAll "^.*:" $bind "") -}}
+{{- if or (lt $port 1) (gt $port 65535) -}}
+{{- fail (printf "config.listeners.lifecycle.bind (%s) must name a port from 1 to 65535" $bind) -}}
+{{- end -}}
+{{- $reserved := list
+  (int (include "coral.port.grpc" .))
+  (int (include "coral.port.mcp" .))
+  (int (include "coral.port.auth" .))
+  (int (include "coral.port.runExecutor" .)) -}}
+{{- if has $port $reserved -}}
+{{- fail (printf "config.listeners.lifecycle.bind (%s) uses port %d, which another coral listener already binds" $bind $port) -}}
+{{- end -}}
+{{- $port -}}
+{{- end -}}
+{{- end -}}
 
 {{/*
 An image reference. Call with (list $ .Values.coral.image).
@@ -498,6 +566,9 @@ affinity:
 {{- end }}
 {{- with $values.priorityClassName }}
 priorityClassName: {{ . | quote }}
+{{- end }}
+{{- with $values.runtimeClassName }}
+runtimeClassName: {{ . | quote }}
 {{- end }}
 {{- end -}}
 

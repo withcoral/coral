@@ -76,3 +76,113 @@ tests:
       - equal:
           path: spec.template.spec.containers[0].readinessProbe.grpc.service
           value: coral.readiness
+
+  - it: exposes no lifecycle port or Service by default
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].ports
+          value:
+            - name: grpc
+              containerPort: 14555
+            - name: mcp
+              containerPort: 14556
+            - name: auth
+              containerPort: 8779
+            - name: run-executor
+              containerPort: 14557
+        documentSelector:
+          path: kind
+          value: Deployment
+      - containsDocument:
+          kind: Service
+          apiVersion: v1
+          name: prod-lifecycle
+        not: true
+
+  - it: exposes the lifecycle port and Service when config.listeners.lifecycle.bind is set
+    set:
+      config.listeners.lifecycle.bind: 0.0.0.0:9082
+      config.listeners.lifecycle.token_env: CORAL_LIFECYCLE_TOKEN
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].ports
+          content:
+            name: lifecycle
+            containerPort: 9082
+        documentSelector:
+          path: kind
+          value: Deployment
+      - equal:
+          path: spec
+          value:
+            type: ClusterIP
+            selector:
+              app.kubernetes.io/name: coral
+              app.kubernetes.io/instance: prod
+              app.kubernetes.io/component: coral
+            ports:
+              - name: http
+                port: 9082
+                targetPort: lifecycle
+        documentSelector:
+          path: metadata.name
+          value: prod-lifecycle
+
+  - it: parses an IPv6 lifecycle bind address
+    set:
+      config.listeners.lifecycle.bind: "[::]:9083"
+      config.listeners.lifecycle.token_env: CORAL_LIFECYCLE_TOKEN
+    asserts:
+      - equal:
+          path: spec.ports[0].port
+          value: 9083
+        documentSelector:
+          path: metadata.name
+          value: prod-lifecycle
+
+  - it: refuses a lifecycle listener without token_env
+    set:
+      config.listeners.lifecycle.bind: 0.0.0.0:9082
+    asserts:
+      - failedTemplate:
+          errorPattern: "missing property 'token_env'"
+
+  - it: refuses a loopback lifecycle bind that the Service cannot reach
+    set:
+      config.listeners.lifecycle.bind: 127.0.0.1:9082
+      config.listeners.lifecycle.token_env: CORAL_LIFECYCLE_TOKEN
+    asserts:
+      - failedTemplate:
+          errorPattern: "must bind 0\\.0\\.0\\.0:<port> or \\[::\\]:<port>, with a non-zero port"
+
+  - it: refuses a lifecycle bind on port 0
+    set:
+      config.listeners.lifecycle.bind: 0.0.0.0:0
+      config.listeners.lifecycle.token_env: CORAL_LIFECYCLE_TOKEN
+    asserts:
+      - failedTemplate:
+          errorPattern: "must bind 0\\.0\\.0\\.0:<port> or \\[::\\]:<port>, with a non-zero port"
+
+  - it: refuses a lifecycle bind with a leading-zero port
+    set:
+      config.listeners.lifecycle.bind: 0.0.0.0:0777
+      config.listeners.lifecycle.token_env: CORAL_LIFECYCLE_TOKEN
+    asserts:
+      - failedTemplate:
+          errorPattern: "must bind 0\\.0\\.0\\.0:<port> or \\[::\\]:<port>, with a non-zero port"
+
+  - it: refuses a lifecycle bind with a port above 65535
+    set:
+      config.listeners.lifecycle.bind: 0.0.0.0:70000
+      config.listeners.lifecycle.token_env: CORAL_LIFECYCLE_TOKEN
+    asserts:
+      - failedTemplate:
+          errorPattern: "must name a port from 1 to 65535"
+
+  - it: refuses a lifecycle bind on a port another coral listener binds
+    set:
+      config.listeners.lifecycle.bind: 0.0.0.0:14556
+      config.listeners.lifecycle.token_env: CORAL_LIFECYCLE_TOKEN
+    asserts:
+      - failedTemplate:
+          errorPattern: "uses port 14556, which another coral listener already binds"
