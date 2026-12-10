@@ -86,19 +86,16 @@ export async function wheel(element: Element, deltaY: number) {
   return true
 }
 
+/** A single press of the left mouse button. */
+const LEFT_PRESS = { type: 'mousePressed', button: 'left', buttons: 1, clickCount: 1 } as const
+
 /** Drags with the real mouse, including the browser's native text-selection behavior. */
 export async function drag(from: { x: number; y: number }, to: { x: number; y: number }) {
   const context = await browser()
   if (!context) return false
   const cdp = context.cdp()
   await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...from })
-  await cdp.send('Input.dispatchMouseEvent', {
-    type: 'mousePressed',
-    button: 'left',
-    buttons: 1,
-    clickCount: 1,
-    ...from,
-  })
+  await cdp.send('Input.dispatchMouseEvent', { ...LEFT_PRESS, ...from })
   try {
     for (let step = 1; step <= 10; step++) {
       await cdp.send('Input.dispatchMouseEvent', {
@@ -125,13 +122,7 @@ export async function clickAt(point: { x: number; y: number }) {
   if (!context) return false
   const cdp = context.cdp()
   await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point })
-  await cdp.send('Input.dispatchMouseEvent', {
-    type: 'mousePressed',
-    button: 'left',
-    buttons: 1,
-    clickCount: 1,
-    ...point,
-  })
+  await cdp.send('Input.dispatchMouseEvent', { ...LEFT_PRESS, ...point })
   await cdp.send('Input.dispatchMouseEvent', {
     type: 'mouseReleased',
     button: 'left',

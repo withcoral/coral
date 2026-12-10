@@ -222,9 +222,11 @@ describe('Table virtual rows', () => {
     // A row below the port scrolls only until its bottom edge shows.
     await act(async () => handle!.revealIndex(6, { depth: 1 }))
     expect(scrolls.at(-1)).toBe(top(7) - VIEWPORT)
-    // The scroll padding that a lane sets at the port's foot: the row stops above it.
-    table.style.scrollPaddingBottom = '20px'
+    // With scroll padding at the port's foot, as a sideways-scrolling table's lane
+    // sets, the row stops above the padding.
+    const padding = 20
+    table.style.scrollPaddingBottom = `${padding}px`
     await act(async () => handle!.revealIndex(6, { depth: 1 }))
-    expect(scrolls.at(-1)).toBe(top(7) - (VIEWPORT - 20))
+    expect(scrolls.at(-1)).toBe(top(7) - (VIEWPORT - padding))
   })
 })

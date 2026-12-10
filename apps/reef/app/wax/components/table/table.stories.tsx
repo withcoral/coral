@@ -1524,7 +1524,10 @@ function SidewaysRecordsExample() {
     scrollRef,
   })
   const { revealIndex, scrollToIndex } = virtual
-  useEffect(() => revealIndex(cursor), [cursor, revealIndex])
+  useEffect(() => {
+    revealIndex(cursor)
+    // oxlint-disable-next-line react-hooks/exhaustive-deps, react/exhaustive-effect-dependencies -- A cursor move, not a new range of mounted rows, reveals the cursor row.
+  }, [cursor])
   return (
     <div
       onKeyDown={(event) => {
