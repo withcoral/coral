@@ -3,6 +3,7 @@ mod accounts;
 mod activity;
 mod agents;
 mod authored_tools;
+mod cloud;
 mod editions;
 mod memberships;
 mod organization_memberships;
@@ -76,6 +77,8 @@ pub struct Dependencies {
     pub secret_stores: coral_administration::SecretStoreAdministration,
     /// The model that the Organization's Sub-agents use.
     pub sub_agent_models: coral_administration::SubAgentModelWorkflow,
+    /// Managed Cloud Control Plane client and state; absent when `[cloud]` is unset.
+    pub cloud: Option<coral_cloud::CloudModule>,
 }
 
 /// Resolved transport context supplied by application composition.
@@ -107,6 +110,7 @@ pub struct TransportContext {
 #[must_use]
 pub fn routes(dependencies: Dependencies, context: TransportContext) -> tonic::service::Routes {
     let readiness = Arc::clone(&context.readiness);
+    let has_cloud = dependencies.cloud.is_some();
     let services = GrpcServices::new(dependencies, context);
     let mut routes = tonic::service::Routes::default()
         .add_service(
@@ -185,7 +189,14 @@ pub fn routes(dependencies: Dependencies, context: TransportContext) -> tonic::s
         .add_service(management::task_service_server::TaskServiceServer::new(
             services.clone(),
         ))
-        .add_service(internal::task_service_server::TaskServiceServer::new(services));
+        .add_service(internal::task_service_server::TaskServiceServer::new(
+            services.clone(),
+        ));
+    if has_cloud {
+        routes = routes.add_service(management::cloud_service_server::CloudServiceServer::new(
+            services,
+        ));
+    }
     let dispatch = routes.axum_router_mut();
     *dispatch = coral_telemetry::trace_grpc_routes(dispatch.clone());
     // Health probes are added after tracing, so they open no span.
@@ -223,6 +234,7 @@ struct GrpcServices {
     usage: Option<coral_usage::UsageData>,
     secret_stores: coral_administration::SecretStoreAdministration,
     sub_agent_models: coral_administration::SubAgentModelWorkflow,
+    cloud: Option<coral_cloud::CloudModule>,
 }
 
 impl GrpcServices {
@@ -255,6 +267,7 @@ impl GrpcServices {
             usage: dependencies.usage,
             secret_stores: dependencies.secret_stores,
             sub_agent_models: dependencies.sub_agent_models,
+            cloud: dependencies.cloud,
         }
     }
 

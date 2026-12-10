@@ -824,6 +824,7 @@ fn run_failure(error: coral_run::Error) -> ToolCallError {
         | coral_run::Error::CompilerUnavailable
         | coral_run::Error::PackageTooLarge { .. }
         | coral_run::Error::ShuttingDown
+        | coral_run::Error::ExecutionsPaused { .. }
         // `safe_rejection` has no answer for the rest.
         | coral_run::Error::ProgramRuntimeUnavailable(_)
         | coral_run::Error::ProgramWorkerStopped

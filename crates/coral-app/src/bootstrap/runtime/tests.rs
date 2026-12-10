@@ -905,7 +905,7 @@ async fn lifecycle_http_bearer_authentication_rotation_and_status_mapping() {
     ])
     .unwrap();
     let listener = LifecycleListener::new(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)), credentials)
-        .start(database, readiness, clock)
+        .start(database, readiness, clock, None)
         .await
         .unwrap();
     let base = format!("http://{}", listener.local_addr());
@@ -1182,6 +1182,122 @@ async fn lifecycle_http_bearer_authentication_rotation_and_status_mapping() {
         .await
         .unwrap();
     assert_eq!(conflict.status(), 409);
+
+    // Without `[cloud]`, `/lifecycle/v1/cloud/state` is unregistered and returns 404.
+    let cloud_unregistered = client
+        .post(format!("{base}/lifecycle/v1/cloud/state"))
+        .bearer_auth(token_primary)
+        .json(&serde_json::json!({
+            "plan": "enterprise",
+            "features": [],
+            "executionsPausedReason": null
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cloud_unregistered.status(), 404);
+
+    listener.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn lifecycle_cloud_state_push_authenticates_validates_and_updates_live_edition_and_pause() {
+    use crate::bootstrap::health::EngineReadiness;
+    use crate::bootstrap::lifecycle::{LifecycleCredentials, LifecycleListener};
+    use coral_cloud::{CloudModule, CloudToken, ExecutionsPausedReason};
+    use coral_edition::{
+        Edition, EditionCheck, EnterpriseFeatureId, test_fixtures::SwitchedEdition,
+    };
+    use coral_outbound::{Configured, DestinationPolicy, EndpointUrl};
+    use std::net::{Ipv4Addr, SocketAddr};
+    use std::sync::Arc;
+    use url::Url;
+    use zeroize::Zeroizing;
+
+    let db = coral_test_support::TestDatabase::new(coral_db::migration_plan())
+        .await
+        .unwrap();
+    let database = db.database();
+    let readiness = EngineReadiness::from_database(Arc::clone(&database));
+    let clock: Arc<dyn coral_db::Clock> = Arc::new(coral_test_support::ManualClock::starting_at(
+        coral_db::UnixNanos::new(1_800_000_000_000_000_000),
+    ));
+    let edition = EditionCheck::new(Arc::new(SwitchedEdition::default()));
+    let cloud = CloudModule::boot(coral_cloud::CloudBootConfig {
+        database: Arc::clone(&database),
+        clock: Arc::clone(&clock),
+        policy: DestinationPolicy::default(),
+        url: EndpointUrl::<Configured>::parse("https://api.withcoral.com/internal/v1/cell")
+            .unwrap(),
+        token: CloudToken::new(Zeroizing::new(
+            "cell_tok_0123456789abcdef0123456789abcdef".to_owned(),
+        ))
+        .unwrap(),
+        edition: edition.clone(),
+        human_interface: Url::parse("https://acme.withcoral.cloud").unwrap(),
+    })
+    .await
+    .unwrap();
+
+    let token = "primary-lifecycle-bearer-token-0123456789";
+    let credentials =
+        LifecycleCredentials::from_tokens([Zeroizing::new(token.to_owned())]).unwrap();
+    let listener = LifecycleListener::new(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)), credentials)
+        .start(database, readiness, clock, Some(cloud.clone()))
+        .await
+        .unwrap();
+    let endpoint = format!("http://{}/lifecycle/v1/cloud/state", listener.local_addr());
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+    // Missing or wrong bearer token -> 401.
+    let unauth = client
+        .post(&endpoint)
+        .json(&serde_json::json!({
+            "plan": "enterprise",
+            "features": ["external-secret-stores"],
+            "executionsPausedReason": null
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth.status(), 401);
+
+    // Invalid schema / unknown fields -> 400.
+    let bad = client
+        .post(&endpoint)
+        .bearer_auth(token)
+        .json(&serde_json::json!({
+            "plan": "enterprise",
+            "features": [],
+            "unexpected": true
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad.status(), 400);
+
+    // Valid push updates EditionCheck, enabled features, and cached pause reason immediately.
+    let updated = client
+        .post(&endpoint)
+        .bearer_auth(token)
+        .json(&serde_json::json!({
+            "plan": "enterprise",
+            "features": ["external-secret-stores"],
+            "executionsPausedReason": "payment_required"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(updated.status(), 200);
+    let body: serde_json::Value = updated.json().await.unwrap();
+    assert_eq!(body, serde_json::json!({ "outcome": "updated" }));
+    assert_eq!(edition.current(), Edition::Enterprise);
+    assert!(edition.is_enabled(EnterpriseFeatureId::new("external-secret-stores")));
+    assert!(!edition.is_enabled(EnterpriseFeatureId::new("saml-sign-in")));
+    assert_eq!(
+        cloud.paused_reason(),
+        Some(ExecutionsPausedReason::PaymentRequired)
+    );
 
     listener.shutdown().await.unwrap();
 }

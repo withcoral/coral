@@ -1227,6 +1227,7 @@ dependencies = [
  "coral-auth",
  "coral-aws",
  "coral-catalog",
+ "coral-cloud",
  "coral-credentials",
  "coral-db",
  "coral-edition",
@@ -1357,6 +1358,28 @@ dependencies = [
  "unicode-id-start",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "coral-cloud"
+version = "1.16.0"
+dependencies = [
+ "chrono",
+ "coral-db",
+ "coral-edition",
+ "coral-outbound",
+ "coral-test-support",
+ "coral-workspace",
+ "reqwest",
+ "sea-query",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "thiserror",
+ "tokio",
+ "url",
+ "wiremock",
+ "zeroize",
 ]
 
 [[package]]
@@ -1496,6 +1519,7 @@ dependencies = [
  "coral-agent-model",
  "coral-auth",
  "coral-catalog",
+ "coral-cloud",
  "coral-credentials",
  "coral-db",
  "coral-edition",
@@ -1550,7 +1574,9 @@ dependencies = [
  "chrono",
  "coral-auth",
  "coral-catalog",
+ "coral-cloud",
  "coral-db",
+ "coral-edition",
  "coral-identifier",
  "coral-outbound",
  "coral-policy",
@@ -1576,6 +1602,8 @@ dependencies = [
  "tower",
  "tracing",
  "tracing-subscriber",
+ "url",
+ "zeroize",
 ]
 
 [[package]]
@@ -1675,8 +1703,10 @@ dependencies = [
  "base64 0.23.1",
  "coral-administration",
  "coral-catalog",
+ "coral-cloud",
  "coral-credentials",
  "coral-db",
+ "coral-edition",
  "coral-embed",
  "coral-identifier",
  "coral-outbound",
@@ -1708,6 +1738,7 @@ dependencies = [
  "url",
  "uuid",
  "wiremock",
+ "zeroize",
 ]
 
 [[package]]

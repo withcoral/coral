@@ -17,6 +17,7 @@ import { ProviderAccountService } from '@/generated/coral/management/v1/account_
 import { ActivityService } from '@/generated/coral/management/v1/activity_pb'
 import { ToolPolicyService } from '@/generated/coral/management/v1/policy_pb'
 import { PrivateToolService } from '@/generated/coral/management/v1/private_tool_pb'
+import { CloudService } from '@/generated/coral/management/v1/cloud_pb'
 import { EditionService } from '@/generated/coral/management/v1/edition_pb'
 import { ReleaseService } from '@/generated/coral/management/v1/release_pb'
 import { SharedToolService } from '@/generated/coral/management/v1/shared_tool_pb'
@@ -24,6 +25,7 @@ import { UsageDataService } from '@/generated/coral/management/v1/usage_data_pb'
 import { SecretStoreService } from '@/generated/coral/management/v1/secret_store_pb'
 import { SubAgentModelService } from '@/generated/coral/management/v1/sub_agent_model_pb'
 import { managementTransportForRequest } from './coral-request.server'
+import { refusalMetadata } from './error-info.server'
 import { runtimeConfigContext } from './runtime-config.server'
 
 export const privateHeaders = { 'Cache-Control': 'private, no-store', Pragma: 'no-cache' }
@@ -48,6 +50,7 @@ export function management(context: Readonly<RouterContextProvider>) {
     policies: createClient(ToolPolicyService, transport),
     privateTools: createClient(PrivateToolService, transport),
     sharedTools: createClient(SharedToolService, transport),
+    cloud: createClient(CloudService, transport),
     editions: createClient(EditionService, transport),
     releases: createClient(ReleaseService, transport),
     usageData: createClient(UsageDataService, transport),
@@ -184,6 +187,16 @@ export function failureReason(
     error instanceof ConnectError
       ? (errors[error.code] ?? [503, 'Coral is not available.'])
       : [503, 'Coral is not available.']
+  if (error instanceof ConnectError && error.rawMessage === 'EXECUTIONS_PAUSED') {
+    const { reason, billing_url: billingUrl } = refusalMetadata(error)
+    const destination = billingUrl || '/organization/billing'
+    return [
+      409,
+      reason === 'payment_required'
+        ? `Ask an organization owner to update payment details at ${destination} to resume program executions.`
+        : `Ask an organization owner to increase or remove the monthly spend limit at ${destination} to resume program executions.`,
+    ]
+  }
   const reasons: Record<string, string> = {
     AMBIGUOUS_EMAIL: 'More than one person matches this email. Coral granted no access.',
     WORKSPACE_ARCHIVED: 'This workspace is archived. Restore it before you make changes.',
@@ -203,6 +216,8 @@ export function failureReason(
       'The external directory has too many requests. Wait a moment. Then try again.',
     REQUEST_ALREADY_APPLIED:
       'Coral already applied this request. Check the current list before you start another action.',
+    CLOUD_BILLING_CONFLICT: 'Reload the page to get the latest billing settings.',
+    CLOUD_RATE_LIMITED: 'Wait a moment before you send another billing request.',
   }
   return [
     status,

@@ -19,6 +19,7 @@ coral-outbound = { workspace = true, features = ["transport"] }
 async-trait.workspace = true
 base64.workspace = true
 coral-db.workspace = true
+coral-cloud.workspace = true
 coral-catalog.workspace = true
 coral-tools.workspace = true
 coral-identifier.workspace = true
@@ -44,6 +45,7 @@ uuid.workspace = true
 
 [dev-dependencies]
 coral-embed.workspace = true
+coral-edition.workspace = true
 coral-tools = { workspace = true, features = ["test-fixtures"] }
 tracing-subscriber.workspace = true
 coral-credentials.workspace = true
@@ -61,3 +63,4 @@ opentelemetry_sdk.workspace = true
 tracing-opentelemetry.workspace = true
 url.workspace = true
 wiremock.workspace = true
+zeroize.workspace = true
