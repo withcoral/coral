@@ -1,5 +1,31 @@
 # Changelog
 
+## [1.16.0](https://github.com/withcoral/coral/compare/v1.15.5...v1.16.0) (2026-12-10)
+
+
+### Features
+
+* **auth:** print sign-in mode at start and refuse reverting to built-in ([#3828](https://github.com/withcoral/coral/issues/3828)) ([15dcc79](https://github.com/withcoral/coral/commit/15dcc79fc6b008deded1a05ef021067d81b85078))
+* **chart:** add runtimeClassName, single-host HTTPRoutes, and lifecycle Service ([#3833](https://github.com/withcoral/coral/issues/3833)) ([1cc431a](https://github.com/withcoral/coral/commit/1cc431a97906e735d9fb8db06cb67d055d4b42ee))
+* **enterprise:** gate Enterprise Features individually and configure [cloud] ([#3821](https://github.com/withcoral/coral/issues/3821)) ([e975085](https://github.com/withcoral/coral/commit/e9750856e18b9fdb274a4764c953a595676099a5))
+
+
+### Bug Fixes
+
+* **chart:** keep a stopping web pod serving while the load balancer moves off it ([#3799](https://github.com/withcoral/coral/issues/3799)) ([baa3f9a](https://github.com/withcoral/coral/commit/baa3f9a2f6af297dd7f59de3b1de7f8e7540f4e2))
+* **docs:** say the Kubernetes deployment needs Postgres in the self-host overview ([#3851](https://github.com/withcoral/coral/issues/3851)) ([e19e84c](https://github.com/withcoral/coral/commit/e19e84c1c56cf2b73a426e682c90204d6949a589))
+* **docs:** say the Kubernetes guide needs Postgres ([#3849](https://github.com/withcoral/coral/issues/3849)) ([2cffdc7](https://github.com/withcoral/coral/commit/2cffdc7f2af663667ef2eb1a5eafe9db48682614))
+* **providers:** read the Oura OpenAPI document at version 1.43 ([#3772](https://github.com/withcoral/coral/issues/3772)) ([7dcfada](https://github.com/withcoral/coral/commit/7dcfada6a6723491306ca1246a9b18e2ec4c6f5e))
+* **providers:** sign US organizations in to Fullstory through the global URL ([#3771](https://github.com/withcoral/coral/issues/3771)) ([487979e](https://github.com/withcoral/coral/commit/487979e61b4507e270672c2295f3603b9d36bc04))
+* **recipes:** add the WorkOS logo ([#3800](https://github.com/withcoral/coral/issues/3800)) ([d848d63](https://github.com/withcoral/coral/commit/d848d6306d69780ebd9e092365f0df917bae4b34))
+* **recipes:** connect LaunchDarkly to its current MCP URL ([#3775](https://github.com/withcoral/coral/issues/3775)) ([d9d9a97](https://github.com/withcoral/coral/commit/d9d9a975a47ffb4b4843e21de7000a45be8061d0)), closes [#3725](https://github.com/withcoral/coral/issues/3725)
+* **recipes:** make sign-in the default for Zendesk ([#3774](https://github.com/withcoral/coral/issues/3774)) ([17a0ef2](https://github.com/withcoral/coral/commit/17a0ef2d2ca48fc9fbd3d778d9648cc1a0eaa681)), closes [#3710](https://github.com/withcoral/coral/issues/3710)
+* **recipes:** move Microsoft Entra to the IT Admins MCP endpoint ([#3777](https://github.com/withcoral/coral/issues/3777)) ([eed9667](https://github.com/withcoral/coral/commit/eed9667230065dafd9de8642d760f16eb75f39e9)), closes [#3712](https://github.com/withcoral/coral/issues/3712)
+* **recipes:** request the Fabric IQ V2 toolset for Power BI ([#3776](https://github.com/withcoral/coral/issues/3776)) ([18b69ea](https://github.com/withcoral/coral/commit/18b69ea08bc2774710e8ef76a738000a3b47ec79)), closes [#3741](https://github.com/withcoral/coral/issues/3741)
+* **recipes:** send Buildkite API tokens to its /direct endpoint ([#3778](https://github.com/withcoral/coral/issues/3778)) ([d19b399](https://github.com/withcoral/coral/commit/d19b399a91032a6839fb37790f6a7c8dc638cae2)), closes [#3734](https://github.com/withcoral/coral/issues/3734)
+* **ui:** guide onboarding agents through exec ([54e32c1](https://github.com/withcoral/coral/commit/54e32c1a12be8ecd32174d886389fb3bd653aae8))
+* **ui:** use magnifier icons for Activity zoom ([b88abcb](https://github.com/withcoral/coral/commit/b88abcb9a0b31a0115da691f80e36df5548b7ce8))
+
 ## [1.15.5](https://github.com/withcoral/coral/compare/v1.15.4...v1.15.5) (2026-12-08)
 
 
