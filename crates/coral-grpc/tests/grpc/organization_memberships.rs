@@ -1428,24 +1428,49 @@ async fn invite_and_make_credential_link_stamp_seven_day_links_from_server_clock
     .await;
     let owner = f.token(&f.owner, "reef");
     let mut org = f.organization_memberships();
+    let db = f.database.database();
+    let name = coral_workspace::ProfileName::parse("Ada Lovelace").unwrap();
+    let pw = NewPassword::parse("correct horse battery").unwrap();
+    let invite_at_current_clock = async |email: &str, token: &str| {
+        let res = f
+            .organization_memberships()
+            .invite_organization_member(request(
+                management::InviteOrganizationMemberRequest {
+                    email: email.into(),
+                    request_id: uuid::Uuid::new_v4().to_string(),
+                },
+                token,
+                "reef",
+            ))
+            .await
+            .unwrap()
+            .into_inner();
+        (res.membership.unwrap().name, res.credential_link.unwrap())
+    };
 
-    let invited = org
-        .invite_organization_member(request(
-            management::InviteOrganizationMemberRequest {
-                email: "clock@example.test".into(),
-                request_id: uuid::Uuid::new_v4().to_string(),
-            },
-            &owner,
-            "reef",
-        ))
-        .await
-        .unwrap()
-        .into_inner();
-    let member_name = invited.membership.unwrap().name;
+    let (invite_member, invite_link) =
+        invite_at_current_clock("invite-clock@example.test", &owner).await;
+    let invite_user_id = invite_member
+        .strip_prefix("organizationMemberships/")
+        .unwrap();
+    let invite_expires = start.checked_add(CREDENTIAL_LINK_LIFETIME).unwrap();
+    assert!(matches!(
+        consume(&db, &invite_link, &name, &pw, invite_expires).await,
+        Err(CredentialLinkError::InvalidLink)
+    ));
+    let invite_last_valid = coral_db::UnixNanos::new(invite_expires.get() - 1);
+    assert_eq!(
+        consume(&db, &invite_link, &name, &pw, invite_last_valid)
+            .await
+            .unwrap()
+            .as_str(),
+        invite_user_id
+    );
+
+    let (member_name, first_link) = invite_at_current_clock("reissued@example.test", &owner).await;
     let user_id = member_name
         .strip_prefix("organizationMemberships/")
         .unwrap();
-    let first_link = invited.credential_link.unwrap();
 
     clock.advance(std::time::Duration::from_hours(24));
     let owner = f.token(&f.owner, "reef");
@@ -1459,9 +1484,6 @@ async fn invite_and_make_credential_link_stamp_seven_day_links_from_server_clock
     .await
     .unwrap();
 
-    let db = f.database.database();
-    let name = coral_workspace::ProfileName::parse("Ada Lovelace").unwrap();
-    let pw = NewPassword::parse("correct horse battery").unwrap();
     assert!(matches!(
         consume(&db, &first_link, &name, &pw, reissued_at).await,
         Err(CredentialLinkError::InvalidLink)

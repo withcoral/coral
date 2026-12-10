@@ -875,6 +875,7 @@ async fn issue_enforces_owner_issuance_policy_and_request_id_once() {
         .await
         .unwrap();
     tx.commit().await.unwrap();
+    let before_replay = fixture.snapshot().await;
     let replayed = owner_issue(&ada, &ada_req, Policy::UnjoinedCredentialHolders).await;
     assert!(matches!(
         replayed,
@@ -882,6 +883,7 @@ async fn issue_enforces_owner_issuance_policy_and_request_id_once() {
             WorkspaceError::RequestAlreadyApplied
         ))
     ));
+    assert_eq!(fixture.snapshot().await, before_replay);
 }
 
 // Catches: `CredentialLinkIssuance::for_sign_in` allowing Credential Links when
