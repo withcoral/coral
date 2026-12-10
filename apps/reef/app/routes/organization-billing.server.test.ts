@@ -2,6 +2,8 @@ import type { MessageInitShape } from '@bufbuild/protobuf'
 import { Code, ConnectError } from '@connectrpc/connect'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { authRouteTestArgs } from '@/auth/server-context.test-helper'
+import { hostedRuntimeConfig, requiredAuthConfig } from '@/auth/test-config'
+import { csrfTokenForRequest } from '@/auth/csrf.server'
 import {
   CloudBillingSchema,
   CloudCollectionMethod,
@@ -149,6 +151,16 @@ it('switches between Team and Enterprise plans and rejects unknown plan values',
   })
   expect(switchPlan).toHaveBeenCalledExactlyOnceWith(CloudPlan.ENTERPRISE)
 
+  billing.plan = CloudPlan.ENTERPRISE
+  const downgraded = await post({ intent: 'switchPlan', plan: 'team' })
+  expect(downgraded).toMatchObject({
+    data: {
+      error: null,
+      message: 'Scheduled switch to Team at the end of this billing period.',
+    },
+  })
+  expect(switchPlan).toHaveBeenLastCalledWith(CloudPlan.TEAM)
+
   await expect(post({ intent: 'switchPlan', plan: 'pro' })).rejects.toMatchObject({ status: 400 })
 })
 
@@ -161,6 +173,19 @@ it('validates plan minimum spend limits without a second getCloudBilling round-t
     dollars: '98',
   })
   expect(tooLowTeam).toMatchObject({
+    data: { error: 'Enter a monthly spend limit of at least $99.' },
+    init: { status: 400 },
+  })
+  expect(setSpendLimit).not.toHaveBeenCalled()
+
+  // Malformed comma grouping (`99,00`) is rejected rather than parsed as $9,900.
+  const malformedComma = await post({
+    intent: 'setSpendLimit',
+    limitMode: 'set',
+    plan: 'team',
+    dollars: '99,00',
+  })
+  expect(malformedComma).toMatchObject({
     data: { error: 'Enter a monthly spend limit of at least $99.' },
     init: { status: 400 },
   })
@@ -210,7 +235,7 @@ it('reports 501 with rolling-upgrade copy if a mutation hits an older Coral Inst
   })
 })
 
-it('opens a Stripe Billing Portal session locked to the Organization Host', async () => {
+it('opens a Stripe Billing Portal session locked to the Organization Host in local and auth-required modes', async () => {
   const response = await post({ intent: 'openPortal' })
   expect(response).toBeInstanceOf(Response)
   const redirectResponse = response as Response
@@ -220,4 +245,32 @@ it('opens a Stripe Billing Portal session locked to the Organization Host', asyn
   )
   expect(redirectResponse.headers.get('referrer-policy')).toBe('no-referrer')
   expect(createPortal).toHaveBeenCalledExactlyOnceWith(`${origin}/organization/billing`)
+
+  const publicOrigin = new URL(requiredAuthConfig.publicUrl).origin
+  const proxiedUrl = 'http://internal-reef:3000/organization/billing'
+  const issuedCsrf = await csrfTokenForRequest(
+    new Request(`${publicOrigin}/organization/billing`),
+    requiredAuthConfig,
+    { handle: 'coral_ws_test-session' },
+  )
+  const form = new FormData()
+  form.set('csrf', issuedCsrf.token)
+  form.set('intent', 'openPortal')
+  const hostedResponse = await action(
+    authRouteTestArgs(
+      new Request(proxiedUrl, {
+        method: 'POST',
+        headers: {
+          origin: publicOrigin,
+          cookie: `${issuedCsrf.setCookie!.split(';')[0]}; ${requiredAuthConfig.cookieName}=coral_ws_test-session`,
+        },
+        body: form,
+      }),
+      {},
+      'test-coral-token',
+      hostedRuntimeConfig,
+    ),
+  )
+  expect(hostedResponse).toBeInstanceOf(Response)
+  expect(createPortal).toHaveBeenLastCalledWith(`${publicOrigin}/organization/billing`)
 })

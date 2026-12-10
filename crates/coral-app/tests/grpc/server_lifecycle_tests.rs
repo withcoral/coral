@@ -745,8 +745,8 @@ fn cloud_and_license_conflict_or_cloud_origin_refusal_stops_startup_before_servi
                 "shutdown() must flush dirty buckets to POST /usage"
             );
 
-            // Persist a paused state in `cloud_state`, drop `cp` so the Control Plane is unreachable,
-            // and verify cold restart boots with cached Enterprise features + SpendLimitReached pause!
+            // Drop `cp` so the Control Plane is unreachable and verify a cold restart
+            // boots with cached Enterprise features from `cloud_state`.
             drop(cp);
             let restarted = ServerBuilder::new()
                 .with_config_dir(cloud_dir.path())
@@ -775,7 +775,8 @@ fn cloud_and_license_conflict_or_cloud_origin_refusal_stops_startup_before_servi
                 Some(EnterpriseFeatureState::Enabled as i32)
             );
 
-            // Also verify paused state blocks StartRun upfront without compiler or Run creation.
+            // Persist `spend_limit_reached` in `cloud_state` and verify cold restart projects
+            // the cached pause state on `GetEdition` while Reef `WorkspaceService` stays live.
             {
                 let db = restarted.database();
                 let mut tx = db.begin().await.unwrap();

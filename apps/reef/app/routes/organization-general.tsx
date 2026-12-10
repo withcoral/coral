@@ -69,7 +69,7 @@ export async function action({ request, context }: Route.ActionArgs) {
         { status: 501, headers: privateHeaders },
       )
     }
-    return actionFailure(error, 'Coral could not delete this organization. ')
+    return actionFailure(error, 'Coral cannot delete this organization. ')
   }
 
   const runtimeConfig = context.get(runtimeConfigContext)

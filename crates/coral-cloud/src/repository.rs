@@ -3,13 +3,15 @@
 use std::time::Duration;
 
 use coral_db::{Transaction, UnixNanos};
-use sea_query::{Expr, ExprTrait as _, Iden, OnConflict, Order, Query};
+use sea_query::{Cond, Expr, ExprTrait as _, Iden, OnConflict, Order, Query};
 
 use crate::{CloudError, CloudPlan, CloudStateSnapshot, ExecutionsPausedReason};
 
 pub(crate) const BUCKET_SPAN: Duration = Duration::from_mins(5);
 /// Control Plane rejects buckets older than 35 days (`840` hours; `coral-cloud#618`).
 pub(crate) const MAX_BUCKET_AGE: Duration = Duration::from_hours(840);
+/// Synced buckets older than 1 hour cannot receive new increments and are pruned.
+const SYNCED_BUCKET_RETENTION: Duration = Duration::from_hours(1);
 const BUCKET_SPAN_NANOS: i64 = 300_000_000_000;
 const _: () = assert!(BUCKET_SPAN.as_secs() * 1_000_000_000 == 300_000_000_000);
 
@@ -132,6 +134,37 @@ pub(crate) async fn advance_synced_buckets(
         )
         .await?;
     }
+    Ok(())
+}
+
+pub(crate) async fn prune_buckets(
+    tx: &mut Transaction<'_>,
+    now: UnixNanos,
+    min_unsynced_bucket_start: UnixNanos,
+) -> Result<(), CloudError> {
+    let synced_cutoff = now
+        .checked_sub(SYNCED_BUCKET_RETENTION)
+        .unwrap_or(UnixNanos::new(0));
+    tx.execute(
+        Query::delete()
+            .from_table(CloudExecutionBuckets::Table)
+            .cond_where(
+                Cond::any()
+                    .add(
+                        Expr::col(CloudExecutionBuckets::BucketStart).lt(min_unsynced_bucket_start),
+                    )
+                    .add(
+                        Cond::all()
+                            .add(
+                                Expr::col(CloudExecutionBuckets::Count)
+                                    .eq(Expr::col(CloudExecutionBuckets::SyncedCount)),
+                            )
+                            .add(Expr::col(CloudExecutionBuckets::BucketStart).lt(synced_cutoff)),
+                    ),
+            )
+            .to_owned(),
+    )
+    .await?;
     Ok(())
 }
 

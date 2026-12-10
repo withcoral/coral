@@ -939,10 +939,27 @@ fn apache_coral_binary_stays_community_with_no_features_when_cloud_is_configured
         CloudExecutionsPausedReason, Edition, GetEditionRequest, GetEditionResponse,
     };
 
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let mock_cp = block_on(async {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/internal/v1/cell/usage"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                r#"{"plan":"enterprise","features":["external-secret-stores"],"executionsPausedReason":null}"#,
+            ))
+            .mount(&server)
+            .await;
+        server
+    });
     let temp = tempfile::tempdir().expect("temp dir");
     let state_root = local_state_root_with(
         &temp,
-        "[cloud]\nurl = 'https://api.withcoral.com/internal/v1/cell'\ntoken_env = 'CORAL_CONTROL_PLANE_TOKEN'\n",
+        &format!(
+            "[cloud]\nurl = '{}/internal/v1/cell'\ntoken_env = 'CORAL_CONTROL_PLANE_TOKEN'\n",
+            mock_cp.uri()
+        ),
     );
     let mut runtime = Runtime::start_with(&state_root, true, |command| {
         command.env(

@@ -193,8 +193,8 @@ export function failureReason(
     return [
       409,
       reason === 'payment_required'
-        ? `Program executions are paused because payment is required. An organization owner can update payment details at ${destination}.`
-        : `Program executions are paused because this organization reached its monthly spend limit. An organization owner can increase or remove the monthly spend limit at ${destination}.`,
+        ? `Ask an organization owner to update payment details at ${destination} to resume program executions.`
+        : `Ask an organization owner to increase or remove the monthly spend limit at ${destination} to resume program executions.`,
     ]
   }
   const reasons: Record<string, string> = {
@@ -216,8 +216,8 @@ export function failureReason(
       'The external directory has too many requests. Wait a moment. Then try again.',
     REQUEST_ALREADY_APPLIED:
       'Coral already applied this request. Check the current list before you start another action.',
-    CLOUD_BILLING_CONFLICT: 'Billing settings changed. Reload the page before you try again.',
-    CLOUD_RATE_LIMITED: 'Too many billing requests. Wait a moment. Then try again.',
+    CLOUD_BILLING_CONFLICT: 'Reload the page to get the latest billing settings.',
+    CLOUD_RATE_LIMITED: 'Wait a moment before you send another billing request.',
   }
   return [
     status,

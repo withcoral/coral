@@ -353,6 +353,52 @@ async fn execution_buckets_align_to_5m_utc_batch_at_288_advance_idempotently_and
         })
     );
 
+    // Simulating an overlapping increment between reading dirty buckets (`count = 3`) and
+    // advancing `synced_count` (`count` became `4` while `POST /usage` was in flight):
+    // `advance_synced_buckets` sets `synced_count = 3`, keeping `count (4) > synced_count (3)` dirty!
+    {
+        let mut tx = database.begin().await.expect("begin");
+        cloud
+            .record_execution_in_transaction(&mut tx, instant(3, 0))
+            .await
+            .expect("rec 5");
+        crate::repository::advance_synced_buckets(
+            &mut tx,
+            &[crate::repository::ExecutionBucket {
+                bucket_start: crate::repository::align_bucket_start(instant(0, 0)),
+                count: 3,
+            }],
+        )
+        .await
+        .expect("advance stale snapshot");
+        let remaining = crate::repository::unsynced_buckets(&mut tx, UnixNanos::new(0), 10)
+            .await
+            .expect("remaining dirty");
+        tx.commit().await.expect("commit");
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].count, 4);
+    }
+    clock.set(instant(3, 15));
+    cloud
+        .flush_dirty()
+        .await
+        .expect("flush concurrent increment");
+    assert_eq!(server.received_requests().await.expect("requests").len(), 5);
+
+    // An unsynced bucket slightly older than 35 days (`now - 35d - 1m`) is excluded by the
+    // unrounded cutoff and pruned on the next sync so it never triggers a Control Plane 400.
+    {
+        let mut tx = database.begin().await.expect("begin");
+        let expired_at = instant(10, 30)
+            .checked_sub(crate::repository::MAX_BUCKET_AGE + std::time::Duration::from_mins(1))
+            .expect("expired timestamp");
+        cloud
+            .record_execution_in_transaction(&mut tx, expired_at)
+            .await
+            .expect("record expired bucket");
+        tx.commit().await.expect("commit expired");
+    }
+
     // 4. While paused, `sync_pass` polls every 30s (`{ "buckets": [] }`) so unpausing self-heals.
     server.reset().await;
     Mock::given(method("POST"))
@@ -639,13 +685,35 @@ async fn owner_gated_billing_plan_spend_limit_portal_and_delete_enforce_authorit
         Some(ExecutionsPausedReason::SpendLimitReached)
     );
 
+    // Verify `billing` / `switch_plan` / `set_spend_limit` persisted `cloud_state` durably
+    // and that `set_spend_limit` refreshes from `cloud_state` when another replica downgrades!
+    {
+        let mut tx = database.begin_read_snapshot().await.expect("begin");
+        let persisted = crate::repository::load_state(&mut tx)
+            .await
+            .expect("load")
+            .expect("persisted cloud_state");
+        tx.commit().await.expect("commit");
+        assert_eq!(persisted.snapshot.plan, CloudPlan::Enterprise);
+        assert_eq!(persisted.snapshot.features, vec!["external-secret-stores"]);
+        assert_eq!(
+            persisted.snapshot.executions_paused_reason,
+            Some(ExecutionsPausedReason::SpendLimitReached)
+        );
+    }
+
     // Portal rejects off-origin return URL locally without HTTP.
+    let before_portal = server.received_requests().await.expect("requests").len();
     assert!(matches!(
         cloud
             .open_billing_portal(&owner, "https://evil.example.test/organization/billing")
             .await,
         Err(CloudError::InvalidInput(_))
     ));
+    assert_eq!(
+        server.received_requests().await.expect("requests").len(),
+        before_portal
+    );
     let portal_url = cloud
         .open_billing_portal(&owner, "")
         .await

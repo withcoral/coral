@@ -37,11 +37,21 @@ function subscriptionStateId(state: CloudSubscriptionState): CloudSubscriptionSt
       return 'past_due'
     case CloudSubscriptionState.UNPAID:
       return 'unpaid'
+    case CloudSubscriptionState.CANCELED:
+      return 'canceled'
     case CloudSubscriptionState.EXEMPT:
       return 'exempt'
     default:
-      return 'canceled'
+      return 'unknown'
   }
+}
+
+function safeUint64Number(value: bigint, fieldName: string): number {
+  const converted = Number(value)
+  if (!Number.isSafeInteger(converted) || converted < 0) {
+    throw new Error(`CloudBilling.${fieldName} exceeds safe integer range`)
+  }
+  return converted
 }
 
 export function cloudBillingView(billing: CloudBilling, nowMs = Date.now()): CloudBillingView {
@@ -60,12 +70,17 @@ export function cloudBillingView(billing: CloudBilling, nowMs = Date.now()): Clo
         ? 'send_invoice'
         : 'charge_automatically',
     executions: {
-      used: Number(billing.executions?.used ?? 0n),
-      included: Number(billing.executions?.included ?? 0n),
-      estimatedOverageCents: Number(billing.executions?.estimatedOverageCents ?? 0n),
+      used: safeUint64Number(billing.executions?.used ?? 0n, 'executions.used'),
+      included: safeUint64Number(billing.executions?.included ?? 0n, 'executions.included'),
+      estimatedOverageCents: safeUint64Number(
+        billing.executions?.estimatedOverageCents ?? 0n,
+        'executions.estimatedOverageCents',
+      ),
     },
     monthlySpendLimitCents:
-      billing.monthlySpendLimitCents !== undefined ? Number(billing.monthlySpendLimitCents) : null,
+      billing.monthlySpendLimitCents !== undefined
+        ? safeUint64Number(billing.monthlySpendLimitCents, 'monthlySpendLimitCents')
+        : null,
     executionsPausedReason: cloudPausedReason(billing.executionsPausedReason),
   }
 }

@@ -82,10 +82,28 @@ it('rejects mismatched confirmation without deleting or clearing the session', a
     ),
   )
   expect(result).toMatchObject({
-    data: { error: 'Coral could not delete this organization. Check the form fields.' },
+    data: { error: 'Coral cannot delete this organization. Check the form fields.' },
     init: { status: 400 },
   })
   expect(deleteOrg).not.toHaveBeenCalled()
+})
+
+it('reports 501 with rolling-upgrade copy if deletion hits an older Coral Instance', async () => {
+  coral.transport = fakeManagementTransport({})
+  const form = new FormData()
+  form.set('intent', 'deleteOrganization')
+  form.set('confirmName', 'acme')
+  const upgrade = await action(
+    authRouteTestArgs(
+      new Request(localUrl, { method: 'POST', headers: { origin: localOrigin }, body: form }),
+      {},
+      null,
+    ),
+  )
+  expect(upgrade).toMatchObject({
+    data: { error: 'Wait for the Coral upgrade to finish. Then try again.' },
+    init: { status: 501 },
+  })
 })
 
 // Catches: Delete organization leaving active Reef cookies behind or redirecting
@@ -133,5 +151,10 @@ it.each([
   expect(redirectResponse.headers.get('location')).toBe(expectedLocation)
   expect(deleteOrg).toHaveBeenCalledExactlyOnceWith('acme')
   const setCookies = redirectResponse.headers.getSetCookie()
-  expect(setCookies.some((cookie) => cookie.includes('Max-Age=0'))).toBe(true)
+  expect(
+    setCookies.some(
+      (cookie) =>
+        cookie.startsWith(`${requiredAuthConfig.cookieName}=`) && cookie.includes('Max-Age=0'),
+    ),
+  ).toBe(true)
 })

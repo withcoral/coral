@@ -34,8 +34,9 @@ function cloudActionFailure(error: unknown, prefix: string) {
 }
 
 export async function loader({ context }: Route.LoaderArgs) {
+  const api = management(context)
   try {
-    const billing = await management(context).cloud.getCloudBilling({})
+    const billing = await api.cloud.getCloudBilling({})
     return data(
       {
         view: cloudBillingView(billing),
@@ -45,6 +46,13 @@ export async function loader({ context }: Route.LoaderArgs) {
     )
   } catch (error) {
     if (error instanceof ConnectError && error.code === Code.Unimplemented) {
+      const edition = await api.editions.getEdition({}).catch(() => null)
+      if (edition?.cloudManaged) {
+        throw new Response('Wait for the Coral upgrade to finish. Then try again.', {
+          status: 503,
+          headers: privateHeaders,
+        })
+      }
       throw new Response('This item does not exist.', { status: 404, headers: privateHeaders })
     }
     managementFailure(error)

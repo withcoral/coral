@@ -1274,8 +1274,8 @@ async fn the_deadline_counts_the_time_limit_from_the_start() {
 
 // Catches: `[cloud]`-unset installs counting buckets, paused `[cloud]`
 // installs accepting a `Program Run` or skipping the `/organization/billing`
-// URL, rejected/rolled-back submissions incrementing buckets, or `coral.*`
-// Built-in Provider calls failing to count as 1 Execution per `Program Run`.
+// URL, rejected/rolled-back submissions incrementing buckets, or committed
+// `Program Run` acceptances failing to increment their 5-minute bucket once.
 #[tokio::test]
 #[expect(
     clippy::too_many_lines,

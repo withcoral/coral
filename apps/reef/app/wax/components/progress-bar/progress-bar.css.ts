@@ -14,6 +14,11 @@ const baseFill = style({
   borderRadius: 999,
   height: '100%',
   transition: 'width 0.2s ease',
+  '@media': {
+    '(prefers-reduced-motion: reduce)': {
+      transition: 'none',
+    },
+  },
 })
 
 export const fill = styleVariants({

@@ -7,7 +7,7 @@ use coral_edition::{
 use coral_outbound::{Configured, EndpointUrl};
 use serde_json::json;
 use url::Url;
-use wiremock::matchers::{header, method, path};
+use wiremock::matchers::{body_json, header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 use zeroize::Zeroizing;
 
@@ -55,94 +55,109 @@ async fn cloud_service_enforces_owner_access_and_projects_billing_and_pause_stat
     let bearer = "cell_tok_0123456789abcdef0123456789abcdef";
     let expected_auth = format!("Bearer {bearer}");
 
-    Mock::given(method("GET"))
-        .and(path("/internal/v1/cell/billing"))
-        .and(header("authorization", expected_auth.as_str()))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "plan": "team",
-            "features": [],
+    let billing_payload = |plan: &str,
+                           features: Vec<&str>,
+                           state: &str,
+                           trial_ends_at: Option<&str>,
+                           used: u64,
+                           included: u64,
+                           spend_limit: Option<u64>,
+                           paused: Option<&str>| {
+        json!({
+            "plan": plan,
+            "features": features,
             "scheduledPlan": null,
-            "state": "trialing",
-            "trialEndsAt": "2026-12-24T00:00:00Z",
+            "state": state,
+            "trialEndsAt": trial_ends_at,
             "currentPeriodStart": "2026-12-10T00:00:00Z",
             "currentPeriodEnd": "2027-01-10T00:00:00Z",
             "selfServe": true,
             "collectionMethod": "charge_automatically",
             "executions": {
-                "used": 1200,
-                "included": 25000,
+                "used": used,
+                "included": included,
                 "estimatedOverageCents": 0
             },
-            "monthlySpendLimitCents": null,
-            "executionsPausedReason": null
-        })))
+            "monthlySpendLimitCents": spend_limit,
+            "executionsPausedReason": paused
+        })
+    };
+
+    Mock::given(method("GET"))
+        .and(path("/internal/v1/cell/billing"))
+        .and(header("authorization", expected_auth.as_str()))
+        .respond_with(ResponseTemplate::new(200).set_body_json(billing_payload(
+            "team",
+            vec![],
+            "trialing",
+            Some("2026-12-24T00:00:00Z"),
+            1200,
+            25_000,
+            None,
+            None,
+        )))
+        .expect(1)
         .mount(&cp)
         .await;
 
     Mock::given(method("POST"))
         .and(path("/internal/v1/cell/billing/plan"))
         .and(header("authorization", expected_auth.as_str()))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "plan": "enterprise",
-            "features": ["external-secret-stores"],
-            "scheduledPlan": null,
-            "state": "active",
-            "trialEndsAt": null,
-            "currentPeriodStart": "2026-12-10T00:00:00Z",
-            "currentPeriodEnd": "2027-01-10T00:00:00Z",
-            "selfServe": true,
-            "collectionMethod": "charge_automatically",
-            "executions": {
-                "used": 1200,
-                "included": 100_000,
-                "estimatedOverageCents": 0
-            },
-            "monthlySpendLimitCents": 60000,
-            "executionsPausedReason": null
-        })))
+        .and(body_json(json!({ "plan": "enterprise" })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(billing_payload(
+            "enterprise",
+            vec!["external-secret-stores"],
+            "active",
+            None,
+            1200,
+            100_000,
+            Some(60_000),
+            None,
+        )))
+        .expect(1)
         .mount(&cp)
         .await;
 
     Mock::given(method("PUT"))
         .and(path("/internal/v1/cell/billing/spend-cap"))
         .and(header("authorization", expected_auth.as_str()))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "plan": "enterprise",
-            "features": ["external-secret-stores"],
-            "scheduledPlan": null,
-            "state": "active",
-            "trialEndsAt": null,
-            "currentPeriodStart": "2026-12-10T00:00:00Z",
-            "currentPeriodEnd": "2027-01-10T00:00:00Z",
-            "selfServe": true,
-            "collectionMethod": "charge_automatically",
-            "executions": {
-                "used": 100_000,
-                "included": 100_000,
-                "estimatedOverageCents": 0
-            },
-            "monthlySpendLimitCents": 49900,
-            "executionsPausedReason": "spend_limit_reached"
-        })))
+        .and(body_json(json!({ "monthlySpendLimitCents": 49_900 })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(billing_payload(
+            "enterprise",
+            vec!["external-secret-stores"],
+            "active",
+            None,
+            100_000,
+            100_000,
+            Some(49_900),
+            Some("spend_limit_reached"),
+        )))
+        .expect(1)
         .mount(&cp)
         .await;
 
     Mock::given(method("POST"))
         .and(path("/internal/v1/cell/billing/portal"))
         .and(header("authorization", expected_auth.as_str()))
+        .and(body_json(json!({
+            "returnUrl": "https://acme.withcoral.cloud/organization/billing"
+        })))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "url": "https://billing.stripe.com/p/session/test_123"
         })))
+        .expect(1)
         .mount(&cp)
         .await;
 
     Mock::given(method("POST"))
         .and(path("/internal/v1/cell/delete"))
         .and(header("authorization", expected_auth.as_str()))
+        .and(body_json(json!({ "user": "owner" })))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "status": "deleting",
             "operationId": "op-123"
         })))
+        .expect(1)
         .mount(&cp)
         .await;
 

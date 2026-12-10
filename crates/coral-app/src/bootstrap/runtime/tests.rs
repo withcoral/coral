@@ -1284,7 +1284,7 @@ async fn lifecycle_cloud_state_push_authenticates_validates_and_updates_live_edi
     assert_eq!(body, serde_json::json!({ "outcome": "updated" }));
     assert_eq!(edition.current(), Edition::Enterprise);
     assert!(edition.is_enabled(EnterpriseFeatureId::new("external-secret-stores")));
-    assert!(!edition.is_enabled(EnterpriseFeatureId::new("saml-sso")));
+    assert!(!edition.is_enabled(EnterpriseFeatureId::new("saml-sign-in")));
     assert_eq!(
         cloud.paused_reason(),
         Some(ExecutionsPausedReason::PaymentRequired)

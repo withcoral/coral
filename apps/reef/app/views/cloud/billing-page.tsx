@@ -43,10 +43,12 @@ function statusMeta(state: CloudSubscriptionStateId, trialDaysLeft: number | nul
       return { label: 'Past due', color: 'amber', icon: 'TriangleAlert' }
     case 'unpaid':
       return { label: 'Unpaid', color: 'red', icon: 'CircleAlert' }
+    case 'canceled':
+      return { label: 'Canceled', color: 'red', icon: 'Ban' }
     case 'exempt':
       return { label: 'Exempt', color: 'gray', icon: 'CircleCheck' }
     default:
-      return { label: 'Canceled', color: 'red', icon: 'Ban' }
+      return { label: 'Unknown', color: 'gray', icon: 'CircleAlert' }
   }
 }
 

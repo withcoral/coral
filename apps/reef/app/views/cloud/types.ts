@@ -9,6 +9,7 @@ export type CloudSubscriptionStateId =
   | 'unpaid'
   | 'canceled'
   | 'exempt'
+  | 'unknown'
 
 export type CloudCollectionMethodId = 'charge_automatically' | 'send_invoice'
 
@@ -40,8 +41,9 @@ export function minSpendLimitDollars(plan: CloudPlanId): number {
  * cents, or returns `null` when malformed or below the plan's base fee (`$99` / `$499`).
  */
 export function parseSpendLimitCents(raw: string, plan: CloudPlanId): bigint | null {
-  const cleaned = raw.trim().replace(/^\$/, '').replaceAll(',', '')
-  if (!/^\d+(?:\.\d{1,2})?$/.test(cleaned)) return null
+  const withoutSymbol = raw.trim().replace(/^\$/, '')
+  if (!/^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?$/.test(withoutSymbol)) return null
+  const cleaned = withoutSymbol.replaceAll(',', '')
   const [wholePart, fractionPart = ''] = cleaned.split('.')
   const whole = Number(wholePart)
   const cents = whole * 100 + Number(fractionPart.padEnd(2, '0'))

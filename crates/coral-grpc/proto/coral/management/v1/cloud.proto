@@ -17,7 +17,9 @@ service CloudService {
   rpc SwitchCloudPlan(SwitchCloudPlanRequest) returns (CloudBilling);
 
   // Sets or clears the Organization's optional monthly spend limit.
-  rpc SetCloudSpendLimit(SetCloudSpendLimitRequest) returns (CloudBilling);
+  rpc SetCloudSpendLimit(SetCloudSpendLimitRequest) returns (CloudBilling) {
+    option idempotency_level = IDEMPOTENT;
+  }
 
   // Creates an Organization-Host-locked Stripe Billing Portal session.
   rpc CreateCloudBillingPortalSession(CreateCloudBillingPortalSessionRequest) returns (CreateCloudBillingPortalSessionResponse);

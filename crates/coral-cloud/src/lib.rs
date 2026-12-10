@@ -705,9 +705,7 @@ impl CloudModule {
         &self,
         now: UnixNanos,
     ) -> Result<Vec<repository::ExecutionBucket>, CloudError> {
-        let min_bucket_start = now
-            .checked_sub(repository::MAX_BUCKET_AGE)
-            .map_or(UnixNanos::new(i64::MIN), repository::align_bucket_start);
+        let min_bucket_start = min_bucket_cutoff(now);
         let mut tx = self.inner.database.begin_read_snapshot().await?;
         let dirty =
             repository::unsynced_buckets(&mut tx, min_bucket_start, MAX_BUCKETS_PER_PUSH).await?;
@@ -753,6 +751,7 @@ impl CloudModule {
         let synced_at = self.inner.clock.now();
         let mut tx = self.inner.database.begin().await?;
         repository::advance_synced_buckets(&mut tx, dirty).await?;
+        repository::prune_buckets(&mut tx, synced_at, min_bucket_cutoff(synced_at)).await?;
         let stored =
             repository::upsert_polled_state(&mut tx, &snapshot, synced_at, observed_revision)
                 .await?;
@@ -820,6 +819,7 @@ impl CloudModule {
         }
 
         self.inner.organization.check_owner(actor).await?;
+        self.refresh_from_database().await?;
         let min_cents = self
             .inner
             .cached
@@ -968,6 +968,11 @@ impl CloudModule {
         self.install_in_memory(&stored, Some(synced_at), true);
         Ok(billing)
     }
+}
+
+fn min_bucket_cutoff(now: UnixNanos) -> UnixNanos {
+    now.checked_sub(repository::MAX_BUCKET_AGE)
+        .unwrap_or(UnixNanos::new(0))
 }
 
 async fn read_control_plane_success_bytes(

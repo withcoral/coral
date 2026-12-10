@@ -931,16 +931,23 @@ async fn paused_cloud_executions_block_mcp_exec_upfront_while_leaving_tools_list
         .is_ok(),
         "wait stays live while paused"
     );
-    while call(
-        &make_server(),
-        "cancel",
-        &json!({
-            "run_id": existing_run_id
-        }),
-    )
-    .await
-        == Err("run_request_not_yet_recorded")
-    {}
+    let cancel_result = loop {
+        let attempt = call(
+            &make_server(),
+            "cancel",
+            &json!({
+                "run_id": existing_run_id
+            }),
+        )
+        .await;
+        if attempt != Err("run_request_not_yet_recorded") {
+            break attempt;
+        }
+    };
+    assert!(
+        cancel_result.is_ok(),
+        "cancel stays live while paused: {cancel_result:?}"
+    );
     let ended_task = call(
         &make_server(),
         "end_task",
