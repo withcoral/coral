@@ -292,11 +292,18 @@ test('Activity keeps one hierarchy, exact retained evidence, and narrow-screen r
           // The Task's drawer slides in as the page opens. A click on a link that still moves
           // makes Playwright scroll the link to the foot of the list first. That moves the
           // position this step returns to, and the list's horizontal scrollbar takes the click.
+          // A cancelled slide rejects `finished` and another can start, so check until none runs.
           await page
             .getByRole('dialog', { name: 'Task activity', exact: true })
-            .evaluate((drawer) =>
-              Promise.allSettled(drawer.getAnimations().map((animation) => animation.finished)),
-            )
+            .evaluate(async (drawer) => {
+              for (;;) {
+                const running = drawer
+                  .getAnimations()
+                  .filter((animation) => animation.playState !== 'finished')
+                if (running.length === 0) return
+                await Promise.allSettled(running.map((animation) => animation.finished))
+              }
+            })
           await list.evaluate((element) => {
             element.scrollTop = element.scrollHeight
           })
