@@ -241,6 +241,11 @@ impl AuthSettings {
             .map(|web| web.public_url.as_str())
     }
 
+    /// Whether `[auth.provider]` selects Built-in Sign-in.
+    pub(crate) const fn is_built_in(&self) -> bool {
+        matches!(self.sign_in, SignIn::BuiltIn(_))
+    }
+
     /// Fetches the secrets the config only points at — the OIDC provider's
     /// client secret, when the mode is OIDC, and the session signing key —
     /// and builds the session-token issuer keyed by the latter. A registered
@@ -322,6 +327,11 @@ impl ResolvedAuthSettings {
         self.refresh_token_ttl
     }
 
+    /// The name of the sign-in mode that `[auth.provider]` configures.
+    pub(crate) const fn sign_in_mode_name(&self) -> ModeName {
+        self.sign_in.mode_name()
+    }
+
     /// The sign-in mode that `[auth.provider]` configures, and the name its
     /// URLs are served under: the registered mode the settings hold, Built-in
     /// Sign-in over `user_directory`, or the OIDC mode of their provider,
@@ -335,23 +345,22 @@ impl ResolvedAuthSettings {
         policy: coral_outbound::DestinationPolicy,
         user_directory: coral_auth::UserDirectory,
     ) -> Result<(ModeName, Arc<dyn SignInMode>), AuthServerError> {
-        let provider = match &self.sign_in {
-            SignIn::Oidc(provider) => provider,
+        let name = self.sign_in.mode_name();
+        let mode: Arc<dyn SignInMode> = match &self.sign_in {
+            SignIn::Oidc(provider) => Arc::new(
+                OidcMode::new(
+                    (**provider).clone(),
+                    Arc::clone(&self.handshake_keys),
+                    policy,
+                )
+                .map_err(|error| AuthServerError::ProviderClient(error.to_string()))?,
+            ),
             SignIn::BuiltIn(sign_in_url) => {
-                return Ok((
-                    built_in_mode::NAME,
-                    Arc::new(BuiltInMode::new(sign_in_url.clone(), user_directory)),
-                ));
+                Arc::new(BuiltInMode::new(sign_in_url.clone(), user_directory))
             }
-            SignIn::Mode(name, mode) => return Ok((*name, Arc::clone(mode))),
+            SignIn::Mode(_, mode) => Arc::clone(mode),
         };
-        let mode = OidcMode::new(
-            (**provider).clone(),
-            Arc::clone(&self.handshake_keys),
-            policy,
-        )
-        .map_err(|error| AuthServerError::ProviderClient(error.to_string()))?;
-        Ok((oidc_mode::NAME, Arc::new(mode)))
+        Ok((name, mode))
     }
 
     pub(super) fn handshake_keys(&self) -> &Arc<HandshakeKeys> {
@@ -742,6 +751,16 @@ enum SignIn<P> {
     Oidc(Box<P>),
     BuiltIn(Url),
     Mode(ModeName, Arc<dyn SignInMode>),
+}
+
+impl<P> SignIn<P> {
+    const fn mode_name(&self) -> ModeName {
+        match self {
+            Self::Oidc(_) => oidc_mode::NAME,
+            Self::BuiltIn(_) => built_in_mode::NAME,
+            Self::Mode(name, _) => *name,
+        }
+    }
 }
 
 /// Reads `mode` from `[auth.provider]` and gives the rest of the table to

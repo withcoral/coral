@@ -68,6 +68,11 @@ pub(crate) enum LinkOutcome {
     UserHoldsAnother,
 }
 
+/// Whether any User in the deployment holds a User Identifier in the store.
+pub(crate) async fn any_exists(executor: impl QueryExecutor) -> Result<bool, coral_db::Error> {
+    repository::any_exists(executor).await
+}
+
 /// Finds the User that holds `identifier`, by its exact value.
 pub(crate) async fn find(
     executor: impl QueryExecutor,

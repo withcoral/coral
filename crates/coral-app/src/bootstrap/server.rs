@@ -267,6 +267,15 @@ impl ServerBuilder {
         self
     }
 
+    /// Enables `mode = "built-in"` in test launches before #3608 opens it in
+    /// every build.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn with_built_in_sign_in(mut self) -> Self {
+        self.launcher.built_in_sign_in = crate::auth::BuiltInAvailability::Enabled;
+        self
+    }
+
     /// Passes the complete persistent state through its one initialization
     /// Module before any caller can read companion configuration or start a
     /// listener.
@@ -294,6 +303,16 @@ impl ServerBuilder {
             report_migration.as_deref().unwrap_or(&|_| {}),
         )
         .await?;
+        if deployment_config.is_built_in_sign_in()
+            && coral_auth::UserDirectory::has_any_upstream_identity(state.database()).await?
+        {
+            return Err(AppError::config(
+                "auth.provider.mode",
+                "auth.provider.mode cannot be set to `built-in`: this deployment already has a \
+                 User with an identifier from an Identity Provider and cannot go back to Built-in \
+                 Sign-in; set `mode` in `[auth.provider]` to your Identity Provider's mode again",
+            ));
+        }
         Ok(PreparedServerBuilder {
             builder: self,
             state,
