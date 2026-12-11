@@ -368,6 +368,104 @@ async fn sign_in_matches_one_current_member_by_email_and_hides_which_part_failed
     assert_eq!(fixture.attempt(ALICE, RIGHT).await, Invalid);
 }
 
+/// An email never finds a User who holds a User Identifier (or legacy OIDC
+/// subject), so already-joined identity-provider Users sharing an email do not
+/// block an unjoined Built-in User's password check, nor can a User with a User
+/// Identifier or legacy `users.subject` match `check_sign_in`. Statement count
+/// stays constant as colliding identified members grow.
+#[tokio::test]
+async fn sign_in_ignores_members_who_already_hold_a_user_identifier() {
+    use crate::{UserDirectory, VerifiedLogin};
+
+    let fixture = Fixture::new().await;
+    let built_in = fixture.member.clone();
+    fixture.set_email(&built_in, ALICE).await;
+    fixture.set(&built_in, RIGHT).await.unwrap();
+
+    let directory = UserDirectory::new(fixture.database.database());
+    let provision_idp_with_email = |sub: &str| {
+        let directory = directory.clone();
+        let sub = sub.to_owned();
+        async move {
+            let idp_login =
+                VerifiedLogin::oidc("https://idp.example.com", &sub, Some("IdP Alice"), NOW)
+                    .with_profile(VerifiedUserProfile::new(
+                        Some("IdP Alice"),
+                        Some(ALICE),
+                        Some(true),
+                        None,
+                    ));
+            match directory.provision_login(idp_login).await.unwrap() {
+                crate::LoginProvisioning::Provisioned(user_id) => user_id,
+                other => panic!("expected Provisioned, got {other:?}"),
+            }
+        }
+    };
+    let idp_user = provision_idp_with_email("sub-colliding-alice").await;
+    assert_ne!(idp_user, built_in);
+
+    // Even though `idp_user` is a current member with email `ALICE`, `idp_user`
+    // holds a User Identifier, so `ALICE` uniquely resolves to `built_in`.
+    let before_small = fixture.database.statements_sent();
+    assert_eq!(
+        fixture.attempt(ALICE, RIGHT).await,
+        Matched(built_in.clone())
+    );
+    let small_statements = fixture.database.statements_sent() - before_small;
+
+    // Add more colliding identified members — including an unlinked legacy
+    // `users.subject` row with no row in `user_identifiers` — and verify
+    // `check_sign_in` still resolves to `built_in` in the same number of
+    // statements.
+    let _idp_user_2 = provision_idp_with_email("sub-colliding-alice-2").await;
+    let _idp_user_3 = provision_idp_with_email("sub-colliding-alice-3").await;
+    let legacy_user = crate::user_identifiers::tests::insert_user_as_the_release_before(
+        &fixture.database,
+        "legacy-sub-colliding-alice",
+    )
+    .await;
+    assert!(
+        !crate::user_identifiers::has_any(&*fixture.database.database(), &legacy_user)
+            .await
+            .unwrap(),
+        "legacy fixture has its Subject only in users.subject"
+    );
+    provision_user(
+        fixture.database.database(),
+        legacy_user.as_str(),
+        OrganizationRole::Member,
+    )
+    .await;
+    fixture.set_email(&legacy_user, ALICE).await;
+
+    let before_large = fixture.database.statements_sent();
+    assert_eq!(fixture.attempt(ALICE, RIGHT).await, Matched(built_in));
+    let large_statements = fixture.database.statements_sent() - before_large;
+    assert_eq!(
+        small_statements, large_statements,
+        "email lookup must batch upstream-identity checks instead of querying per candidate"
+    );
+
+    // Even if a User with a User Identifier or a legacy `users.subject` row
+    // somehow holds a credential row, email lookup never finds them.
+    for (case, user, email) in [
+        (
+            "stored user identifier",
+            &idp_user,
+            "bound-only@example.com",
+        ),
+        (
+            "legacy users.subject",
+            &legacy_user,
+            "legacy-only@example.com",
+        ),
+    ] {
+        fixture.set_email(user, email).await;
+        fixture.set(user, RIGHT).await.unwrap();
+        assert_eq!(fixture.attempt(email, RIGHT).await, Invalid, "{case}");
+    }
+}
+
 /// Five failed attempts in a row trigger a 1s wait, doubling on each further
 /// failure up to 1 minute. Attempts during a wait are refused with the time
 /// left without moving the deadline, and a match resets the count.

@@ -257,6 +257,37 @@ pub(super) async fn current_member_identifier_holders(
     .await
 }
 
+/// The subset of `users` holding a User Identifier in the store or a Subject
+/// from before the store on `users.subject`, read in one statement.
+pub(crate) async fn users_with_upstream_identity(
+    tx: &mut Transaction<'_>,
+    users: &[UserId],
+) -> Result<HashSet<UserId>, Error> {
+    if users.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let user_ids: Vec<&str> = users.iter().map(UserId::as_str).collect();
+    let legacy = Query::select()
+        .column(Users::UserId)
+        .from(Users::Table)
+        .and_where(Expr::col(Users::UserId).is_in(user_ids.iter().copied()))
+        .and_where(Expr::col(Users::Subject).is_not_null())
+        .to_owned();
+    let mut identifiers = Query::select();
+    identifiers
+        .column(UserIdentifiers::UserId)
+        .from(UserIdentifiers::Table)
+        .and_where(Expr::col(UserIdentifiers::UserId).is_in(user_ids))
+        .union(UnionType::Distinct, legacy);
+
+    fetch_user_id_set(
+        tx,
+        identifiers,
+        "authentication directory row has invalid Coral User identity",
+    )
+    .await
+}
+
 /// Whether `users` holds a legacy or OIDC `subject` for `user_id`.
 pub(super) async fn has_subject(
     executor: impl QueryExecutor,
