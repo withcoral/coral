@@ -1235,6 +1235,14 @@ impl LoopState {
         if number < self.requests.next {
             return Vec::new();
         }
+        // A loop that moved its stream records no more requests: the Run
+        // Executor resends each one above the watermark to the Coral
+        // Instance the stream reopens on, which applies it there. A call
+        // refused here and recorded would answer `invocation_not_admitted`
+        // on the reopen instead.
+        if self.draining == Draining::Moved {
+            return message.map_or_else(Vec::new, |message| refused(*message));
+        }
         self.requests.held.insert(number, message);
         let mut effects = Vec::new();
         while let Some(message) = self.requests.held.remove(&self.requests.next) {
@@ -1271,8 +1279,8 @@ impl LoopState {
     }
 
     /// Whether a Run stream loop in the Shutdown Drain holds new
-    /// dispatches back: one that moved still applies what its mailbox held
-    /// before its detach.
+    /// dispatches back: one that moved still applies the results and row
+    /// work its mailbox held before its detach, but no Run stream request.
     fn holds_dispatches(&self) -> bool {
         self.draining != Draining::No
     }
@@ -1360,6 +1368,14 @@ impl LoopState {
         self.draining = Draining::Moved;
         let mut effects = vec![Effect::MoveStream];
         effects.extend(self.refuse_unsent_dispatches());
+        // A request held for a lower one is never applied here now: it is
+        // refused as one that reaches the moved loop is.
+        let held = std::mem::take(&mut self.requests.held);
+        effects.extend(
+            held.into_values()
+                .flatten()
+                .flat_map(|message| refused(*message)),
+        );
         effects
     }
 
@@ -1380,6 +1396,30 @@ impl LoopState {
         let mut effects = self.release_waiting(|| Error::ProgramHostTerminated);
         effects.extend(self.advance_ending());
         effects
+    }
+}
+
+/// Refuses a Run stream request that a loop which moved its stream does
+/// not apply: the answer never reaches the Program, since the stream no
+/// longer passes answers on.
+fn refused(message: Message) -> Vec<Effect> {
+    let lost = || Error::ProgramHostTerminated;
+    match message {
+        Message::Emit { reply, .. } | Message::Log { reply, .. } => {
+            vec![Effect::Reply(reply, Err(lost()))]
+        }
+        Message::Admit { work, reply } | Message::InvocationResult { work, reply, .. } => {
+            vec![
+                Effect::Abandon(work, lost()),
+                Effect::Reply(reply, Err(lost())),
+            ]
+        }
+        Message::Work(work) => vec![Effect::Abandon(work, lost())],
+        Message::Enforce(request) => vec![Effect::Abandon(
+            Box::new(EnforcementBatch::new(*request)),
+            lost(),
+        )],
+        _ => Vec::new(),
     }
 }
 

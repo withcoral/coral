@@ -202,6 +202,9 @@ pub(crate) trait InvocationObserver: Send + Sync {
         Ok(())
     }
 
+    /// The loop answered a call's admission, whether it admitted it or not.
+    fn admission_answered(&self) {}
+
     fn approval_authority_checked(&self) {}
 
     async fn enforcement_checks_loaded(&self) {}
@@ -517,14 +520,18 @@ impl ToolInvoker {
         trace: &crate::trace::InvocationTrace,
         ticket: RequestTicket,
     ) -> Result<(), InvocationHostError> {
-        self.run_loop
+        let answered = self
+            .run_loop
             .admit(
                 Box::new(AdmissionWork {
                     admitted: admitted.clone(),
                 }),
                 ticket,
             )
-            .await?;
+            .await;
+        #[cfg(test)]
+        self.observer.admission_answered();
+        answered?;
         trace.admitted(admitted.target.tool());
         Ok(())
     }
