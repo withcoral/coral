@@ -91,17 +91,6 @@ move Desktop's profile, so each scenario uses the real
 scenario deletes what the previous one left, and the last one's data stays. Run
 it only on a disposable machine.
 
-On macOS, the `window-controls` Desktop scenario checks the real AppKit controls in
-an unsigned, disposable app. Run it only on a disposable Mac without an existing
-Desktop profile: macOS preferences can remain shared even with a temporary home.
-Prepare a disposable app copy as the macOS package job in `.github/workflows/desktop.yml`
-does: enable the inspector fuse and ad-hoc re-sign the copy after changing the fuse.
-Set `E2E_DISPOSABLE_MACOS=1` and `E2E_DESKTOP_EXECUTABLE` to its
-`Coral.app/Contents/MacOS/Coral` executable, then run
-`npm run test:e2e:native --prefix apps/reef -- --suite desktop window-controls`.
-The macOS package job runs this scenario; other Desktop scenarios are not supported
-on macOS. The job runs nightly and when Desktop or workflow files change.
-
 Each command creates and prints **one run directory** for its selected suite and
 database. Only the selected suite appears in the run; an unrequested suite is not
 reported as passed. Vitest name filters can report other tests in selected files as skipped. Missing prerequisites fail setup, rather than skipping tests.

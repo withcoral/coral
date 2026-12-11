@@ -22,8 +22,6 @@ export interface SessionSurface {
   page: Page
   /** Ends the context, which finalizes a film's video. */
   closeContext(): Promise<void>
-  /** Time allowed for an owner whose shutdown has its own drain. */
-  closeTimeoutMs?: number
   /** Saves the finalized video. Only a film records one. */
   saveVideo(path: string): Promise<void>
   /** Closes whatever launched the context. Safe to call again. */
@@ -149,7 +147,7 @@ export async function withBrowserSession(
           await surface!.context.tracing.stop({ path: join(dir, 'trace.zip') })
           result.trace = 'trace.zip'
         })
-        await attempt('Context close', () => surface!.closeContext(), surface.closeTimeoutMs)
+        await attempt('Context close', () => surface!.closeContext())
         if (config.film)
           await attempt('Video', async () => {
             await surface!.saveVideo(join(dir, 'session.webm'))
@@ -274,7 +272,7 @@ export async function withBrowserSession(
     // Launch/context creation can finish after timeout teardown began. Close any
     // late-arriving resources as well, without replacing the original failure.
     if (finishing && surface) {
-      await attempt('Late context close', () => surface!.closeContext(), surface.closeTimeoutMs)
+      await attempt('Late context close', () => surface!.closeContext())
       await attempt('Late browser close', () => surface!.closeOwner())
     }
     throw error
