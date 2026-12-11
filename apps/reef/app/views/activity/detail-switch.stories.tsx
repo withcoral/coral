@@ -7,6 +7,7 @@ import { ActionReviewSession } from '../actions/review'
 import { Activity } from './activity'
 import { activityPage, invocationRow, runRow } from './fixtures'
 import type { ActivityPage, ActivityRow, RunDetail } from './types'
+import { settledDrawer } from './drawer.story-support'
 import { inTestBrowser, press, recordAnimations } from '@/wax/storybook/browser'
 
 // Switching the selected record between tools of one Run, in Chromium: the details
@@ -122,30 +123,60 @@ async function surface({ canvasElement, userEvent }: Play) {
   const table = await body.findByRole('table', { name: 'Activity records', hidden: true })
   const rail = () => body.getByRole('region', { name: 'Activity details' })
   const selected = () => within(rail()).getByRole('region', { name: 'Selected record' })
-  const recorder = recordAnimations((target) =>
-    Boolean(rail().querySelector('[aria-label="Selected record"]')?.contains(target)),
-  )
   return {
     rail,
     selected,
-    recorder,
-    /**
-     * Waits until the details show `heading`, then returns what the switch animated there:
-     * Web Animations it started, and CSS or view transitions still running.
-     */
-    shows: async (heading: string) => {
-      await waitFor(() =>
+    /** Waits until the details show `heading`. */
+    shows: (heading: string) =>
+      waitFor(() =>
         expect(within(selected()).getByRole('heading', { name: heading, level: 2 })).toBeVisible(),
-      )
-      const moved = [
-        ...recorder.started.filter(({ note }) => note).map(({ animation }) => animation),
-        ...selected().getAnimations({ subtree: true }),
-      ]
-      recorder.clear()
-      return [...new Set(moved)]
-    },
+      ),
     select: (label: string) => userEvent.click(within(table).getByRole('link', { name: label })),
     back: () => userEvent.click(body.getByRole('button', { name: 'History back' })),
+  }
+}
+
+/**
+ * Every motion that starts until `stop`: a Web Animation or a CSS animation or transition
+ * on an element inside `region`, and any view transition, which draws over the whole
+ * document. A CSS motion shorter than a frame still fires its start event.
+ */
+function recordMotion(region: () => Element) {
+  const css: string[] = []
+  const inside = (target: EventTarget | null) =>
+    target instanceof Element && region().contains(target)
+  const web = recordAnimations(inside)
+  const onCss = (event: Event) => {
+    if (inside(event.target)) css.push(event.type)
+  }
+  const kinds = ['animationstart', 'transitionrun'] as const
+  for (const kind of kinds) document.addEventListener(kind, onCss, true)
+  const startViewTransition = Document.prototype.startViewTransition
+  // A real view transition in the test page closes Vitest's browser connection, so record
+  // it and apply its update at once instead, and the story's own assertion reports it.
+  Document.prototype.startViewTransition = function (update?: ViewTransitionUpdateCallback) {
+    css.push('view transition')
+    const done = Promise.resolve(update?.())
+    return {
+      finished: done,
+      ready: done,
+      updateCallbackDone: done,
+      skipTransition: () => {},
+    } as unknown as ViewTransition
+  } as typeof startViewTransition
+  return {
+    /** What started since the last call, by kind. */
+    take: () => {
+      const started = [...web.started.filter(({ note }) => note).map(() => 'animate'), ...css]
+      web.clear()
+      css.splice(0)
+      return started
+    },
+    stop: () => {
+      web.stop()
+      for (const kind of kinds) document.removeEventListener(kind, onCss, true)
+      Document.prototype.startViewTransition = startViewTransition
+    },
   }
 }
 
@@ -162,27 +193,36 @@ const viewports = (root: Element) =>
 export const SwitchesAtOnce: Story = {
   play: async (context) => {
     if (!(await inTestBrowser())) return
-    const { rail, recorder, shows, select, back } = await surface(context)
+    const { rail, selected, shows, select, back } = await surface(context)
+    await shows('mail.send')
+    // The drawer's own reveal is not a switch.
+    await settledDrawer(document)
+    const motion = recordMotion(selected)
     try {
-      await shows('mail.send')
       await select('mail.check')
-      await expect(await shows('mail.check')).toEqual([])
+      await shows('mail.check')
+      await expect(motion.take()).toEqual([])
       await back()
-      await expect(await shows('mail.send')).toEqual([])
+      await shows('mail.send')
+      await expect(motion.take()).toEqual([])
 
       rail().focus()
       await press('{ArrowDown}')
-      await expect(await shows('mail.check')).toEqual([])
+      await shows('mail.check')
+      await expect(motion.take()).toEqual([])
       await press('{ArrowUp}')
-      await expect(await shows('mail.send')).toEqual([])
+      await shows('mail.send')
+      await expect(motion.take()).toEqual([])
       await expect(rail()).toHaveFocus()
 
       await select('mail.notify')
-      await expect(await shows('mail.notify')).toEqual([])
+      await shows('mail.notify')
+      await expect(motion.take()).toEqual([])
       await select('billing.list')
-      await expect(await shows('billing.list')).toEqual([])
+      await shows('billing.list')
+      await expect(motion.take()).toEqual([])
     } finally {
-      recorder.stop()
+      motion.stop()
     }
   },
 }
@@ -191,17 +231,13 @@ export const SwitchesAtOnce: Story = {
 export const OpensAtItsTop: Story = {
   play: async (context) => {
     if (!(await inTestBrowser())) return
-    const { selected, recorder, shows, select } = await surface(context)
-    try {
-      await shows('mail.send')
-      const [detail] = viewports(selected())
-      detail!.scrollTop = 300
-      await waitFor(() => expect(detail!.scrollTop).toBe(300))
-      await select('mail.check')
-      await expect(await shows('mail.check')).toEqual([])
-      await expect(viewports(selected()).map((element) => element.scrollTop)).toEqual([0])
-    } finally {
-      recorder.stop()
-    }
+    const { selected, shows, select } = await surface(context)
+    await shows('mail.send')
+    const [detail] = viewports(selected())
+    detail!.scrollTop = 300
+    await waitFor(() => expect(detail!.scrollTop).toBe(300))
+    await select('mail.check')
+    await shows('mail.check')
+    await expect(viewports(selected()).map((element) => element.scrollTop)).toEqual([0])
   },
 }
