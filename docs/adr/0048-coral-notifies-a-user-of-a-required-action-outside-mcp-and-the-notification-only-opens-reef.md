@@ -11,7 +11,8 @@ Owner. A person who leaves the AI app misses the link, and the Run ends `TimedOu
 Action Notification** to each **Notification Subscription** of the User: a browser, through Web Push, or Coral
 Desktop, as a native notification. ADR 0029's rules stay. MCP keeps no session and carries no notification, the
 assistant's link is unchanged, and Reef is the only place where a person decides. The map that decided this is
-[#3758](https://github.com/withcoral/coral/issues/3758), and its spec holds the detail.
+[#3758](https://github.com/withcoral/coral/issues/3758), and its
+[spec](https://github.com/withcoral/coral/issues/3853) holds the detail.
 
 ## The decision
 
@@ -24,8 +25,8 @@ assistant's link is unchanged, and Reef is the only place where a person decides
 - **A notification is derived, then recorded.** A Required Action is not stored; Coral derives it at read time, and
   it can enter a person's queue with no write to the request, by a policy or a role change. So no transaction that
   creates a request writes a notification. A periodic pass compares the queues with a table of notifications and
-  records what is new. The row makes "once for each Required Action and User" hold when the Required Action leaves
-  the queue and returns.
+  records what is new. The row keeps Coral from recording a second notification when the Required Action leaves the
+  queue and returns.
 - **One Coral Instance sends, at least once.** A lease elects the sender, as it elects the Run sweeper. The lease is
   not the guard: each delivery to each Notification Subscription is marked by a conditional write after the channel
   accepts it. A crash between the send and the mark sends again with the same id. No path loses a send.
@@ -35,8 +36,9 @@ assistant's link is unchanged, and Reef is the only place where a person decides
 - **A notification carries a safe summary and a Reef path, and nothing else.** The summary holds only labels that
   Coral holds: the Provider, the call path, who started the Run and the Workspace. It never holds arguments,
   comments, Account details, the Run's intent, or text that a Provider or a Program wrote, because it passes through
-  a vendor's push service and shows on a lock screen. It has no Approve or Decline: a person decides on the Reef
-  page, signed in, with the exact arguments in view.
+  a vendor's push service and shows on a lock screen. It has no Approve or Decline: a person acts on the Reef page,
+  signed in — for an Approval Request, with the exact arguments in view; for an Account Connection Request, on the
+  Provider's account page.
 - **The Web Push payload holds all that the notification shows.** Coral sends the Declarative Web Push shape to
   every browser, and the Service Worker fetches nothing. Safari must show a notification at once, and a browser
   that knows the shape needs no Service Worker.
@@ -60,9 +62,9 @@ assistant's link is unchanged, and Reef is the only place where a person decides
 
 ## Consequences
 
-- **A notification can be late, double or stale, and never wrong about who may see it.** The pass follows the change
-  signal with a cadence as its backstop. A rare double is accepted, most of all on Safari, which does not replace by
-  tag.
+- **A notification can be late, double or stale, and never wrong about who is told.** The pass follows the change
+  signal with a cadence as its backstop, and reads the audience rule at send time. A rare double is accepted, most of
+  all on Safari, which does not replace by tag.
 - **A Required Action kind that joins the queue is notified.** No kind opts in or out. The core keeps the words for
   each kind and names every kind, so a new kind does not compile without its words.
 - **A deployment that cannot reach the vendor push services gets no browser notifications**, and Coral does not
