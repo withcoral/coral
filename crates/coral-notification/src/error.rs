@@ -66,16 +66,6 @@ pub enum PushEndpointRefusal {
 }
 
 impl PushEndpointRefusal {
-    /// Stable refusal code for clients and logs.
-    #[must_use]
-    pub const fn code(self) -> &'static str {
-        match self {
-            Self::InvalidUrl => "push_endpoint_invalid",
-            Self::HttpsRequired => "push_endpoint_https_required",
-            Self::HostNotAllowed => "push_host_not_allowed",
-        }
-    }
-
     pub(crate) fn from_outbound(error: &OutboundUrlPolicyError) -> Self {
         match error {
             OutboundUrlPolicyError::PushEndpointTransport => Self::HttpsRequired,
