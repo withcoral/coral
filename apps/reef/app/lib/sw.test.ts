@@ -5,11 +5,17 @@ import { expect, it, vi } from 'vitest'
 
 const swSource = readFileSync(fileURLToPath(new URL('../../public/sw.js', import.meta.url)), 'utf8')
 
-function loadServiceWorker() {
+function loadServiceWorker(
+  clients: Array<{
+    url: string
+    focus?: ReturnType<typeof vi.fn>
+    navigate?: ReturnType<typeof vi.fn>
+  }> = [],
+) {
   const listeners = new Map<string, (event: unknown) => void>()
   const showNotification = vi.fn(async () => undefined)
   const openWindow = vi.fn(async () => null)
-  const matchAll = vi.fn(async () => [])
+  const matchAll = vi.fn(async () => clients)
   const fetchSpy = vi.fn(() => {
     throw new Error('Service Worker must never fetch')
   })
@@ -77,12 +83,47 @@ it('opens the same-origin navigate path on click and blocks external origins', a
     'https://reef.example/settings/notifications',
   )
 
-  sw.openWindow.mockClear()
-  const pendingExternal: Promise<unknown>[] = []
+  for (const hostile of [
+    'https://evil.example/phish',
+    '//evil.example/phish',
+    '/\\evil.example/phish',
+    '/..//evil.example/phish',
+  ]) {
+    sw.openWindow.mockClear()
+    const pendingExternal: Promise<unknown>[] = []
+    clickHandler!({
+      notification: { close, data: { navigate: hostile } },
+      waitUntil: (promise: Promise<unknown>) => pendingExternal.push(promise),
+    })
+    await Promise.all(pendingExternal)
+    expect(sw.openWindow).toHaveBeenCalledExactlyOnceWith('https://reef.example/')
+  }
+})
+
+// Catches: notification click opening a duplicate tab instead of focusing and navigating an existing Reef window.
+it('focuses and navigates an existing same-origin window on click', async () => {
+  const navigate = vi.fn(async () => undefined)
+  const existingClient = {
+    url: 'https://reef.example/activity',
+    navigate,
+    focus: vi.fn(),
+  }
+  existingClient.focus.mockResolvedValue(existingClient)
+
+  const sw = loadServiceWorker([existingClient])
+  const clickHandler = sw.listeners.get('notificationclick')
+  expect(clickHandler).toBeDefined()
+
+  const close = vi.fn()
+  const pending: Promise<unknown>[] = []
   clickHandler!({
-    notification: { close, data: { navigate: 'https://evil.example/phish' } },
-    waitUntil: (promise: Promise<unknown>) => pendingExternal.push(promise),
+    notification: { close, data: { navigate: '/settings/notifications' } },
+    waitUntil: (promise: Promise<unknown>) => pending.push(promise),
   })
-  await Promise.all(pendingExternal)
-  expect(sw.openWindow).toHaveBeenCalledExactlyOnceWith('https://reef.example/')
+  await Promise.all(pending)
+
+  expect(close).toHaveBeenCalledTimes(1)
+  expect(existingClient.focus).toHaveBeenCalledTimes(1)
+  expect(navigate).toHaveBeenCalledExactlyOnceWith('https://reef.example/settings/notifications')
+  expect(sw.openWindow).not.toHaveBeenCalled()
 })

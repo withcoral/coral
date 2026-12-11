@@ -91,7 +91,11 @@ export function installFakePushBrowser(options: FakePushBrowserOptions): FakePus
     },
   }
 
-  const unregister = vi.fn(async () => true)
+  let registered = !options.startInstalling
+  const unregister = vi.fn(async () => {
+    registered = false
+    return true
+  })
 
   const registration: {
     active: unknown
@@ -145,8 +149,11 @@ export function installFakePushBrowser(options: FakePushBrowserOptions): FakePus
   Object.defineProperty(navigator, 'serviceWorker', {
     configurable: true,
     value: {
-      getRegistration: vi.fn(async () => (options.startInstalling ? undefined : registration)),
-      register: vi.fn(async () => registration),
+      getRegistration: vi.fn(async () => (registered ? registration : undefined)),
+      register: vi.fn(async () => {
+        registered = true
+        return registration
+      }),
     },
   })
   notifyBrowserNotificationStateChanged()

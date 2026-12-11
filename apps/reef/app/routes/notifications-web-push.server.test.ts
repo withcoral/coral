@@ -1,6 +1,8 @@
 import { Code } from '@connectrpc/connect'
 import { beforeEach, expect, it, vi } from 'vitest'
+import { csrfTokenForRequest } from '@/auth/csrf.server'
 import { authRouteTestArgs } from '@/auth/server-context.test-helper'
+import { hostedRuntimeConfig, requiredAuthConfig } from '@/auth/test-config'
 import { coralRefusal, fakeManagementTransport } from '@/lib/management.test-support'
 import { action } from './notifications-web-push'
 
@@ -140,4 +142,55 @@ it('rejects unknown intents with 400', async () => {
       ),
     ),
   ).rejects.toMatchObject({ status: 400 })
+})
+
+// Catches: browser Web Push mutations bypassing CSRF protection in authenticated deployments.
+it('enforces CSRF tokens in authenticated mode before calling NotificationService', async () => {
+  const publicOrigin = new URL(requiredAuthConfig.publicUrl).origin
+  const hostedUrl = `${publicOrigin}/notifications/web-push`
+  const session = {
+    accessToken: 'test-coral-token',
+    expiresAt: 4_102_444_800,
+    handle: 'coral_ws_test-session',
+    sessionExpiresAt: 4_102_444_800,
+  }
+  const { setCookie, token } = await csrfTokenForRequest(
+    new Request(hostedUrl),
+    requiredAuthConfig,
+    session,
+  )
+  const csrfCookie = setCookie!.split(';', 1)[0]!
+
+  const postHosted = (fields: Record<string, string>, cookie?: string) => {
+    const form = new FormData()
+    for (const [key, value] of Object.entries(fields)) form.set(key, value)
+    const headers: Record<string, string> = { origin: publicOrigin }
+    if (cookie) headers.cookie = cookie
+    return action(
+      authRouteTestArgs(
+        new Request(hostedUrl, { method: 'POST', headers, body: form }),
+        {},
+        session.accessToken,
+        hostedRuntimeConfig,
+      ),
+    )
+  }
+
+  for (const invalid of [
+    postHosted({ intent: 'remove', endpoint: 'https://fcm.googleapis.com/fcm/send/a' }),
+    postHosted(
+      { intent: 'remove', endpoint: 'https://fcm.googleapis.com/fcm/send/a', csrf: 'wrong-token' },
+      csrfCookie,
+    ),
+  ]) {
+    await expect(invalid).rejects.toMatchObject({ status: 403 })
+  }
+  expect(removeSpy).not.toHaveBeenCalled()
+
+  const valid = await postHosted(
+    { intent: 'remove', endpoint: 'https://fcm.googleapis.com/fcm/send/a', csrf: token },
+    csrfCookie,
+  )
+  expect(valid.status).toBe(200)
+  expect(removeSpy).toHaveBeenCalledExactlyOnceWith('https://fcm.googleapis.com/fcm/send/a')
 })

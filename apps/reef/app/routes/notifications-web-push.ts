@@ -82,7 +82,7 @@ export async function action({ request, context }: Route.ActionArgs) {
         ? 'Coral could not send the test notification. '
         : 'Coral could not update notifications for this browser. ',
       intent === 'test'
-        ? 'This browser subscription is not registered with Coral. Turn notifications off and on again.'
+        ? 'This browser subscription is not registered with Coral. Turn notifications off. Then turn them on again.'
         : undefined,
     )
     return jsonAnswer({ ok: false, error: message }, status)
@@ -90,8 +90,8 @@ export async function action({ request, context }: Route.ActionArgs) {
 }
 
 /**
- * Updates browser switch state and unsubscribes PushManager once Coral accepts
- * a save or remove mutation.
+ * Updates browser switch state once Coral accepts a save or remove mutation,
+ * unsubscribing PushManager on removal or on a refused initial save.
  */
 export async function clientAction({ request, serverAction }: Route.ClientActionArgs) {
   const form = await request.clone().formData()

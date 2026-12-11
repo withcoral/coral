@@ -11,10 +11,17 @@ self.addEventListener('activate', (event) => {
 })
 
 function safeNavigatePath(value) {
-  if (typeof value !== 'string' || !value.startsWith('/') || value.startsWith('//')) {
+  if (typeof value !== 'string' || !value.startsWith('/')) {
     return '/'
   }
-  return value
+  try {
+    const parsed = new URL(value, self.location.origin)
+    if (parsed.origin !== self.location.origin) return '/'
+    const path = `${parsed.pathname}${parsed.search}${parsed.hash}`
+    return /^\/(?![/\\])/.test(path) ? path : '/'
+  } catch {
+    return '/'
+  }
 }
 
 self.addEventListener('push', (event) => {

@@ -1,11 +1,16 @@
 // @vitest-environment happy-dom
 
+import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import {
+  BROWSER_NOTIFICATIONS_STORAGE_KEY,
   encodeBase64Url,
   prepareBrowserSubscription,
+  prepareSubscriptionForTest,
   setBrowserNotificationsEnabled,
   syncWebPushOnSignedInLoad,
+  unsubscribeBrowserPush,
+  useBrowserNotificationState,
 } from './web-push'
 import {
   TEST_PUSH_AUTH,
@@ -164,4 +169,63 @@ it.each<[string, boolean, NotificationPermission]>([
   expect(browser.requestPermission).not.toHaveBeenCalled()
   expect(browser.subscribe).not.toHaveBeenCalled()
   expect(save).not.toHaveBeenCalled()
+})
+
+// Catches: unmounting one useBrowserNotificationState consumer removing the shared storage listener for others.
+it('keeps cross-tab storage updates active while another hook consumer remains mounted', () => {
+  installFakePushBrowser({ permission: 'granted' })
+  const first = renderHook(() => useBrowserNotificationState())
+  const second = renderHook(() => useBrowserNotificationState())
+
+  first.unmount()
+  expect(second.result.current.enabled).toBe(false)
+
+  act(() => {
+    window.localStorage.setItem(BROWSER_NOTIFICATIONS_STORAGE_KEY, 'on')
+    window.dispatchEvent(
+      new StorageEvent('storage', { key: BROWSER_NOTIFICATIONS_STORAGE_KEY, newValue: 'on' }),
+    )
+  })
+  expect(second.result.current.enabled).toBe(true)
+  second.unmount()
+})
+
+// Catches: unsubscribe() rejection skipping Service Worker unregistration when turning notifications off.
+it('still unregisters the Service Worker if PushSubscription.unsubscribe rejects', async () => {
+  const browser = installFakePushBrowser({
+    permission: 'granted',
+    existingVapidKey: TEST_VAPID_KEY_A,
+  })
+  browser.unsubscribe.mockRejectedValueOnce(new Error('browser push error'))
+
+  await unsubscribeBrowserPush()
+  expect(browser.unregister).toHaveBeenCalledTimes(1)
+})
+
+// Catches: leaving /sw.js registered when test preparation or page-load sync fails during push subscription.
+it('unregisters the Service Worker when test prep or page-load sync fails to subscribe', async () => {
+  const subscribeError = new DOMException('push service unavailable', 'AbortError')
+
+  const testBrowser = installFakePushBrowser({
+    permission: 'granted',
+    existingVapidKey: TEST_VAPID_KEY_A,
+    subscribeError,
+  })
+  const testResult = await prepareSubscriptionForTest(TEST_VAPID_KEY_B)
+  expect(testResult.ok).toBe(false)
+  expect(testBrowser.unregister).toHaveBeenCalledTimes(1)
+
+  const syncBrowser = installFakePushBrowser({
+    permission: 'granted',
+    startInstalling: false,
+    subscribeError,
+  })
+  setBrowserNotificationsEnabled(true)
+  const syncOutcome = await syncWebPushOnSignedInLoad({
+    available: true,
+    vapidPublicKey: TEST_VAPID_KEY_A,
+    save: vi.fn(),
+  })
+  expect(syncOutcome).toBe('failed')
+  expect(syncBrowser.unregister).toHaveBeenCalledTimes(1)
 })

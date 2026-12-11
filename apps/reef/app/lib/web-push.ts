@@ -71,13 +71,14 @@ function onNotificationStorageEvent(event: StorageEvent): void {
 }
 
 function subscribeBrowserNotificationState(listener: () => void): () => void {
+  const wasEmpty = listeners.size === 0
   listeners.add(listener)
-  if (typeof window !== 'undefined') {
+  if (wasEmpty && typeof window !== 'undefined') {
     window.addEventListener('storage', onNotificationStorageEvent)
   }
   return () => {
     listeners.delete(listener)
-    if (typeof window !== 'undefined') {
+    if (listeners.size === 0 && typeof window !== 'undefined') {
       window.removeEventListener('storage', onNotificationStorageEvent)
     }
   }
@@ -238,6 +239,25 @@ async function subscribeWithVapidKey(
   })
 }
 
+async function subscribeAndExtractPayload(
+  vapidPublicKey: string,
+): Promise<PushSubscriptionPayload | null> {
+  let registration: ServiceWorkerRegistration | undefined
+  try {
+    registration = await ensureServiceWorkerRegistration()
+    const subscription = await subscribeWithVapidKey(registration, vapidPublicKey)
+    const payload = extractSubscriptionPayload(subscription)
+    if (!payload) {
+      await unregisterServiceWorkerQuietly(registration)
+      return null
+    }
+    return payload
+  } catch (error) {
+    await unregisterServiceWorkerQuietly(registration)
+    throw error
+  }
+}
+
 /**
  * Requests browser permission if still `'default'` (never prompting when already
  * `'granted'`), registers the Service Worker, and returns this browser's
@@ -267,13 +287,9 @@ export async function prepareBrowserSubscription(
     }
   }
 
-  let registration: ServiceWorkerRegistration | undefined
   try {
-    registration = await ensureServiceWorkerRegistration()
-    const subscription = await subscribeWithVapidKey(registration, vapidPublicKey)
-    const payload = extractSubscriptionPayload(subscription)
+    const payload = await subscribeAndExtractPayload(vapidPublicKey)
     if (!payload) {
-      await unregisterServiceWorkerQuietly(registration)
       return {
         ok: false,
         reason: 'browser-error',
@@ -283,7 +299,6 @@ export async function prepareBrowserSubscription(
     return { ok: true, payload }
   } catch (error) {
     console.error('Coral Web Push subscription failed:', error)
-    await unregisterServiceWorkerQuietly(registration)
     notifyBrowserNotificationStateChanged()
     if (error instanceof Error && error.name === 'NotAllowedError') {
       return { ok: false, reason: 'denied' }
@@ -311,13 +326,15 @@ export async function getActivePushEndpoint(): Promise<string | null> {
 /** Unsubscribes this browser's active PushSubscription and unregisters Reef's Service Worker. */
 export async function unsubscribeBrowserPush(): Promise<void> {
   if (!getBrowserPushSupport()) return
+  let registration: ServiceWorkerRegistration | undefined
   try {
-    const registration = await navigator.serviceWorker.getRegistration(SERVICE_WORKER_PATH)
+    registration = await navigator.serviceWorker.getRegistration(SERVICE_WORKER_PATH)
     const subscription = await registration?.pushManager.getSubscription()
     if (subscription) await subscription.unsubscribe()
-    await unregisterServiceWorkerQuietly(registration)
   } catch {
     // Ignore browser cleanup failures once Coral has removed or refused the row.
+  } finally {
+    await unregisterServiceWorkerQuietly(registration)
   }
 }
 
@@ -334,16 +351,15 @@ export async function prepareSubscriptionForTest(
     return { ok: false, message: 'This browser cannot show Coral notifications.' }
   }
   try {
-    const registration = await ensureServiceWorkerRegistration()
-    const existing = await registration.pushManager.getSubscription()
+    const existingRegistration = await navigator.serviceWorker.getRegistration(SERVICE_WORKER_PATH)
+    const existing = await existingRegistration?.pushManager.getSubscription()
     if (existing && applicationServerKeyMatches(existing, vapidPublicKey)) {
       return { ok: true, endpoint: existing.endpoint }
     }
     if (getNotificationPermission() !== 'granted') {
       return { ok: false, message: 'Turn on notifications to send a test.' }
     }
-    const fresh = await subscribeWithVapidKey(registration, vapidPublicKey)
-    const payload = extractSubscriptionPayload(fresh)
+    const payload = await subscribeAndExtractPayload(vapidPublicKey)
     if (!payload) {
       return { ok: false, message: 'This browser returned an incomplete push subscription.' }
     }
@@ -370,9 +386,7 @@ export async function syncWebPushOnSignedInLoad(options: {
   if (getNotificationPermission() !== 'granted') return 'skipped'
 
   try {
-    const registration = await ensureServiceWorkerRegistration()
-    const subscription = await subscribeWithVapidKey(registration, options.vapidPublicKey)
-    const payload = extractSubscriptionPayload(subscription)
+    const payload = await subscribeAndExtractPayload(options.vapidPublicKey)
     if (!payload) return 'failed'
     await options.save(payload)
     return 'synced'
