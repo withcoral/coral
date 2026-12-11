@@ -317,6 +317,7 @@ it('starts no provider read for a request that ended while the provider list loa
   const list = held<object>()
   const listed = await mocks.providers()
   mocks.providers.mockReturnValue(list.read)
+  mocks.providers.mockClear()
   mocks.tools.mockClear()
   const loading = tools.loader({
     request: new Request(`https://reef.test${tabs}`, { signal: reader.signal }),
@@ -349,6 +350,7 @@ it('starts each provider read’s deadline with that read', async () => {
   const list = held<object>()
   const listed = await mocks.providers()
   mocks.providers.mockReturnValue(list.read)
+  mocks.providers.mockClear()
   const loading = tools.loader({
     request: new Request(`https://reef.test${tabs}`),
     context: authTestContext(null),
