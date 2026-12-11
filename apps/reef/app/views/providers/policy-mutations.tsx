@@ -74,6 +74,17 @@ function keepWhere<V>(map: ReadonlyMap<string, V>, keep: (key: string, value: V)
   return next.size === map.size ? map : next
 }
 
+/** The entries saved for a load that ended before it published: they outlast only the loads they already did. */
+function withoutUnpublishedLoad<V extends { outlasts: number }>(
+  map: ReadonlyMap<string, V>,
+  loads: number,
+) {
+  if (![...map.values()].some(({ outlasts }) => outlasts > loads)) return map
+  return new Map(
+    [...map].map(([key, value]) => [key, { ...value, outlasts: Math.min(value.outlasts, loads) }]),
+  )
+}
+
 /** Own requests above filtered rows and the conditional bulk toolbar. Only active
  * requests mount a fetcher, rather than allocating one for every catalog row.
  *
@@ -101,27 +112,36 @@ export function PolicyMutations({
   const [failures, setFailures] = useState<ReadonlyMap<SelectionKey, ToolFailure>>(() => new Map())
   const [saved, setSaved] = useState(NOTHING_SAVED)
   const [savedBlockers, setSavedBlockers] = useState(NO_BLOCKERS)
-  const [loaded, setLoaded] = useState({ catalog, load, loads: 0 })
-  if (loaded.catalog !== catalog) {
+  const [loaded, setLoaded] = useState({ catalog, load, loads: 0, reloading })
+  if (loaded.catalog !== catalog || loaded.reloading !== reloading) {
     const loads = loaded.load === load ? loaded.loads : loaded.loads + 1
-    setLoaded({ catalog, load, loads })
-    const before = new Map(loaded.catalog.map((provider) => [provider.id, provider]))
-    const unchanged = (field: 'tools' | 'blockers') =>
-      new Set(catalog.filter((p) => before.get(p.id)?.[field] === p[field]).map((p) => p.id))
-    const sameTools = unchanged('tools')
-    const sameBlockers = unchanged('blockers')
-    setSaved((current) =>
-      keepWhere(
-        current,
-        (key, { outlasts }) => loads <= outlasts || sameTools.has(parseSelectionKey(key).provider),
-      ),
-    )
-    setSavedBlockers((current) =>
-      keepWhere(
-        current,
-        (provider, { outlasts }) => loads <= outlasts || sameBlockers.has(provider),
-      ),
-    )
+    setLoaded({ catalog, load, loads, reloading })
+    // A reload that ends without a new load was canceled, as when another tool
+    // opens: none of its reads lands, so a change saved during it outlasts none.
+    if (loaded.reloading && !reloading && loaded.load === load) {
+      setSaved((current) => withoutUnpublishedLoad(current, loads))
+      setSavedBlockers((current) => withoutUnpublishedLoad(current, loads))
+    }
+    if (loaded.catalog !== catalog) {
+      const before = new Map(loaded.catalog.map((provider) => [provider.id, provider]))
+      const unchanged = (field: 'tools' | 'blockers') =>
+        new Set(catalog.filter((p) => before.get(p.id)?.[field] === p[field]).map((p) => p.id))
+      const sameTools = unchanged('tools')
+      const sameBlockers = unchanged('blockers')
+      setSaved((current) =>
+        keepWhere(
+          current,
+          (key, { outlasts }) =>
+            loads <= outlasts || sameTools.has(parseSelectionKey(key).provider),
+        ),
+      )
+      setSavedBlockers((current) =>
+        keepWhere(
+          current,
+          (provider, { outlasts }) => loads <= outlasts || sameBlockers.has(provider),
+        ),
+      )
+    }
   }
   // A load under way when a change is saved may have read before it.
   const outlastsNow = loaded.loads + (reloading ? 1 : 0)

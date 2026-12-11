@@ -1867,7 +1867,7 @@ test.each([
 
     // The read that was under way arrives with the policy from before the change.
     const stale = () => [{ ...solo, tools: solo.tools.map((tool) => ({ ...tool })) }]
-    await rerenderProviders(stale(), retried)
+    await rerenderProviders(stale(), retried, underWay)
     expect(disabledRadio()).toBeChecked()
     for (let i = 0; i < staleLoads; i++) {
       await rerenderProviders(stale(), {})
@@ -1880,6 +1880,41 @@ test.each([
     expect(within(rowOf('only')).getByRole('radio', { name: 'Allow' })).toBeChecked()
   },
 )
+
+// Catches: a Retry canceled before it published, as when another tool opens,
+// still counting as a load the saved change outlasts, so the first refresh
+// after it, with a newer policy and blockers, does not show (#3229).
+test('a saved policy and its blockers give way to the first refresh after a canceled reload', async () => {
+  const solo = provider('00000000-0000-4000-8000-000000000008', 'Solo', 'solo', ['only'])
+  const { rerenderProviders } = renderPage({
+    providers: [solo],
+    action: async (request) => {
+      const target = JSON.parse((await request.formData()).get('selectedTool') as string) as object
+      return {
+        error: null,
+        message: 'Saved.',
+        credential: null,
+        tools: [{ ...target, status: 'updated' }],
+        blockers: { [solo.id]: ['No tools ready'] },
+      }
+    },
+  })
+  const onScreen = {}
+  await rerenderProviders([{ ...solo }], onScreen, true)
+  await choosePolicy('only', 'Block')
+  await settle()
+  expect(disabledRadio()).toBeChecked()
+  expect(screen.getByRole('img', { name: 'No tools ready' })).toBeInTheDocument()
+
+  // The Retry ends without a catalog of its own.
+  await rerenderProviders([{ ...solo }], onScreen)
+  expect(disabledRadio()).toBeChecked()
+
+  const allowed = solo.tools.map((tool) => ({ ...tool, policy: 'enabled' as const }))
+  await rerenderProviders([{ ...solo, blockers: [...solo.blockers], tools: allowed }], {})
+  expect(within(rowOf('only')).getByRole('radio', { name: 'Allow' })).toBeChecked()
+  expect(screen.queryByRole('img', { name: 'No tools ready' })).not.toBeInTheDocument()
+})
 
 // Catches: a rejected change undoing the saved one, which no reload would restore.
 test('a rejected policy change falls back to the saved policy, not the loaded one', async () => {
