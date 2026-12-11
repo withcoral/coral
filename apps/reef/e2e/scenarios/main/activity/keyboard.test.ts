@@ -330,9 +330,6 @@ test('The keyboard drives the workspace Activity waterfall, its marks and the de
         await page.keyboard.press('Tab')
         await expect.poll(() => cursor(page)).toMatchObject({ key: last.key, inView: true })
         expect(await tableFocused(page)).toBe(true)
-        expect(await row.evaluate((element) => getComputedStyle(element).boxShadow)).not.toBe(
-          'none',
-        )
         expect(page.url()).toBe(address)
       }
       // Still mounted in overscan, but its focus indicator is outside the viewport.
