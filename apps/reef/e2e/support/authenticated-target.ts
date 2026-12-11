@@ -47,6 +47,7 @@ export async function prepareAuthenticatedTarget(
   front?: { authURL: string; mcpURL: string },
   session: SessionLifetimes = {},
   saml?: { tlsFixtures?: FixtureAddress },
+  configuredWebURL?: string,
 ) {
   const reservations: PortReservation[] = []
   let provider: { close: () => Promise<void> } | undefined
@@ -71,6 +72,7 @@ export async function prepareAuthenticatedTarget(
     const auth: PortReservation[] = []
     while (auth.length < stateDirs.length) auth.push(await reserve())
     const web = await reserve()
+    const webURL = configuredWebURL ?? web.url
     const mcp = front ? undefined : await reserve()
     const authURL = front?.authURL ?? auth[0].url
     const mcpURL = front?.mcpURL ?? mcp!.url
@@ -101,7 +103,7 @@ bootstrap_owner_name_id = ${q(samlProvider.owner.nameId)}
 `
       coralEnv = {}
     } else {
-      const idp = await startIdentityProvider(`${authURL}/auth/oidc/callback`, web.url)
+      const idp = await startIdentityProvider(`${authURL}/auth/oidc/callback`, webURL)
       provider = idp
       clientOrigin = idp.origin
       owner = idp.owner
@@ -120,6 +122,11 @@ bootstrap_owner_subject = ${q(idp.owner.subject)}
     })
     for (const stateDir of stateDirs)
       await writeFile(join(stateDir, 'session.pk8'), privateKey, { mode: 0o600 })
+    const webIsHttps = webURL.startsWith('https://')
+    const allowedAudiences = webIsHttps ? [clientOrigin] : [webURL, clientOrigin]
+    const trustedClients = webIsHttps
+      ? [`${clientOrigin}/.well-known/oauth-client`]
+      : [`${webURL}/.well-known/oauth-client`, `${clientOrigin}/.well-known/oauth-client`]
     const config = (index: number) => `
 [listeners.grpc]
 bind = '127.0.0.1:0'
@@ -130,12 +137,12 @@ public_url = ${q(authURL)}
 bind = '127.0.0.1:${mcp?.port ?? 0}'
 public_url = ${q(mcpURL)}
 [listeners.web]
-public_url = ${q(web.url)}
+public_url = ${q(webURL)}
 [auth]
-# Loopback web navigation does not confer HTTPS metadata client trust.
-# OAuth resources and trusted clients remain explicit.
-allowed_audiences = [${q(web.url)}, ${q(clientOrigin)}]
-trusted_clients = [${q(`${web.url}/.well-known/oauth-client`)}, ${q(`${clientOrigin}/.well-known/oauth-client`)}]
+# An https: listeners.web.public_url derives Reef's audience and first-party
+# login trust automatically; loopback http: still lists webURL explicitly.
+allowed_audiences = [${allowedAudiences.map((value) => q(value)).join(', ')}]
+trusted_clients = [${trustedClients.map((value) => q(value)).join(', ')}]
 [auth.session]
 signing_key_file = 'session.pk8'
 access_token_ttl_seconds = ${session.accessTokenTtlSeconds ?? 3600}
@@ -153,7 +160,7 @@ ${providerConfig}`
       webEnv: {
         PORT: String(web.port),
         CORAL_WEB_AUTH_MODE: 'required',
-        CORAL_WEB_PUBLIC_URL: web.url,
+        CORAL_WEB_PUBLIC_URL: webURL,
         CORAL_WEB_AUTH_ISSUER: authURL,
         CORAL_WEB_SESSION_SECRET: randomBytes(32).toString('hex'),
         ...(session.webSessionMaxAgeSeconds !== undefined

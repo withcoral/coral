@@ -1579,6 +1579,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "coral-notification"
+version = "1.15.5"
+dependencies = [
+ "aws-lc-rs",
+ "base64 0.23.1",
+ "coral-db",
+ "coral-outbound",
+ "http",
+ "jsonwebtoken",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "url",
+ "zeroize",
+]
+
+[[package]]
 name = "coral-outbound"
 version = "1.15.5"
 dependencies = [

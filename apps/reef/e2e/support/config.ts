@@ -47,6 +47,8 @@ export interface Target {
   instances?: InstancesTarget
   /** The Coral processes Reel started, in a stack it composes: their local Run Executors are their children. */
   coralPids?: number[]
+  /** SPKI SHA-256 hashes (base64) trusted by Chromium for ephemeral native HTTPS targets. */
+  spkiPins?: readonly string[]
 }
 
 export interface InstancesTarget {

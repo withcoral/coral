@@ -233,7 +233,8 @@ export async function withBrowserSession(
     await mkdir(dir, { recursive: true })
     await snapshotSource(source, join(dir, 'scenario.ts'))
     active()
-    const open = options.open ?? openChromium(options.storageState, options.spkiPins)
+    const spkiPins = [...(config.target.spkiPins ?? []), ...(options.spkiPins ?? [])]
+    const open = options.open ?? openChromium(options.storageState, spkiPins)
     surface = await open({
       baseURL: config.target.baseURL,
       videoDir: join(dir, '.video'),
