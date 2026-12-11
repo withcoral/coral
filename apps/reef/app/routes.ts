@@ -36,6 +36,7 @@ export default [
       // The organization's settings. Their layout is what tells the shell to show
       // the settings nav, whatever the page's path.
       layout('routes/settings.tsx', [
+        route('settings/notifications', 'routes/settings-notifications.tsx'),
         route('organization/members', 'routes/organization-members.tsx'),
         route('organization/workspaces', 'routes/organization-workspaces.tsx'),
         route('organization/secret-stores', 'routes/organization-secret-stores.tsx'),

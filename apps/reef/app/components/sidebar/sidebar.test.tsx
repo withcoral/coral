@@ -143,18 +143,21 @@ test('archiving the current workspace leaves it open as archived', async () => {
   ).toEqual(['Research'])
 })
 
-// Catches: a member offered settings Coral refuses them, or an owner losing
-// the way in. Which sections an owner has is the settings nav module's rule.
-test.each<[string, boolean, string | null]>([
-  ['an organization owner', true, '/organization/members'],
-  ['an organization member', false, null],
-])('the account menu offers Settings only to %s', async (_, organizationOwner, href) => {
-  render('/workspaces/ops/approvals', { organizationOwner })
-  await userEvent.click(screen.getByRole('button', { name: /^Open account menu/ }))
-  await screen.findByRole('menuitem', { name: 'Appearance' })
-  const settings = screen.queryByRole('menuitem', { name: 'Settings' })
-  expect(settings?.getAttribute('href') ?? null).toBe(href)
-})
+// Catches: Settings disappearing from the account menu or opening another page
+// than Notifications (the first page of the settings nav for every user).
+test.each<[string, boolean]>([
+  ['an organization owner', true],
+  ['an organization member', false],
+])(
+  'the account menu offers Settings pointing to Notifications for %s',
+  async (_, organizationOwner) => {
+    render('/workspaces/ops/approvals', { organizationOwner })
+    await userEvent.click(screen.getByRole('button', { name: /^Open account menu/ }))
+    await screen.findByRole('menuitem', { name: 'Appearance' })
+    const settings = screen.getByRole('menuitem', { name: 'Settings' })
+    expect(settings.getAttribute('href')).toBe('/settings/notifications')
+  },
+)
 
 // Catches: offering the console switcher when no console URL is configured or in a
 // local deployment, hiding it from organization members, opening a new tab instead of
@@ -182,7 +185,7 @@ test.each<[string, RenderOptions, string[]]>([
   [
     'signed-in member with console URL set',
     { consoleUrl: 'https://console.withcoral.com', organizationOwner: false },
-    ['Appearance', 'Switch organization', 'Sign out'],
+    ['Appearance', 'Settings', 'Switch organization', 'Sign out'],
   ],
   [
     'signed-in owner with console URL set',
@@ -203,13 +206,20 @@ test.each<[string, RenderOptions, string[]]>([
   }
 })
 
-// Catches: the organization's settings keeping the workspace's switcher and pages.
-test('in the organization settings their nav takes the place of the switcher and the pages', () => {
+// Catches: the organization's settings keeping the workspace's switcher and pages,
+// or dropping the personal group above the Organization group.
+test('in the settings their nav takes the place of the switcher and shows Your account above Organization', () => {
   render('/organization/workspaces', { area: 'settings', organizationOwner: true })
   expect(screen.queryByRole('button', { name: /^(Workspace: |Workspaces)/ })).toBeNull()
   expect(screen.queryByRole('link', { name: 'Tools' })).toBeNull()
-  const organization = within(screen.getByRole('group', { name: 'Organization' }))
-  expect(organization.getByRole('link', { name: 'Workspaces' })).toHaveAttribute(
+  const personal = screen.getByRole('group', { name: 'Your account' })
+  const organization = screen.getByRole('group', { name: 'Organization' })
+  expect(personal.compareDocumentPosition(organization)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+  expect(within(personal).getByRole('link', { name: 'Notifications' })).toHaveAttribute(
+    'href',
+    '/settings/notifications',
+  )
+  expect(within(organization).getByRole('link', { name: 'Workspaces' })).toHaveAttribute(
     'aria-current',
     'page',
   )
