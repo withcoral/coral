@@ -15,6 +15,7 @@ import { activityPage, invocationRow, runRow, taskRow, toolRow } from './fixture
 import { ProviderMarksContext } from './call-tool'
 import type { ActivityPage } from './types'
 import { settledDrawer } from './drawer.story-support'
+import { rowPaint } from './row-paint.story-support'
 import {
   click,
   emulateReducedMotion,
@@ -201,6 +202,14 @@ type Story = StoryObj<typeof meta>
 
 /** A record's track: a click, or a tap, anywhere on it or its bar opens the record. */
 const barOf = (row: HTMLElement) => row.querySelector<HTMLElement>('[data-timeline-track]')!
+/** The cursor row shows on screen: a green fill and no ring. */
+const showsCursor = async (table: HTMLElement, row: HTMLElement) =>
+  expect(await rowPaint(table, row)).toMatchObject({ fill: 'green', ring: false })
+/** Neither the table nor the scroll area around it rings the table, beside a cursor row. */
+const showsNoTableRing = async (table: HTMLElement) => {
+  await expect(getComputedStyle(table).outlineStyle).toBe('none')
+  await expect(getComputedStyle(table.parentElement!).outlineStyle).toBe('none')
+}
 
 async function surface(canvasElement: HTMLElement) {
   const canvas = within(canvasElement.ownerDocument.body)
@@ -279,8 +288,8 @@ export const FocusOrder: Story = {
     await expect(getComputedStyle(table).outlineStyle).not.toBe('none')
     await press('{ArrowDown}')
     await expect(cursor()).toBe('Task 1')
-    await expect(getComputedStyle(row('Task 1')).boxShadow).not.toBe('none')
-    await expect(getComputedStyle(table).outlineStyle).toBe('none')
+    await showsCursor(table, row('Task 1'))
+    await showsNoTableRing(table)
     // The table is one Tab stop: Tab leaves it, past its records and their controls.
     await press('{Tab}')
     await expect(table.contains(document.activeElement)).toBe(false)
@@ -534,7 +543,7 @@ export const FocusReturnAfterScroll: Story = {
       await expect(table).toHaveFocus()
       await waitFor(() => expect(inView(), 'cursor fully visible').toBe(true))
       await expect(cursor()).toBe('Call 5')
-      await expect(getComputedStyle(target()).boxShadow).not.toBe('none')
+      await showsCursor(table, target())
       await expect(address()).toBe(initialAddress)
     }
     await within(document.body).findByRole('region', { name: 'Activity details' })
@@ -698,7 +707,7 @@ export const Mobile: Story = {
   play: async ({ canvasElement }) => {
     loads.open()
     if (!(await resizeViewport(390, 800))) return
-    const { table, rail, address, heading } = await surface(canvasElement)
+    const { table, row, rail, address, heading } = await surface(canvasElement)
     const opened = await within(document.body).findByRole('region', { name: 'Activity details' })
     await waitFor(() =>
       expect(within(document.body).getByRole('button', { name: 'Close details' })).toHaveFocus(),
@@ -722,10 +731,62 @@ export const Mobile: Story = {
     await waitFor(() => expect(table).toHaveFocus())
     // Pick once the close has landed: the details close before the address does.
     await waitFor(() => expect(address()).not.toContain('record='))
+    await showsCursor(table, row('Task 2'))
     await press('{Enter}')
     const reopened = await within(document.body).findByRole('region', { name: 'Activity details' })
     await heading(reopened, 'Task 2')
     await expect(table).toHaveFocus()
+  },
+}
+
+/**
+ * The open record and the current match read apart while a step to the match loads: the
+ * open row keeps its place and its edge bar, and the current row has none. Once the step
+ * lands, the match is open and current at once. Storybook's own UI stops while the step
+ * loads, to show both rows.
+ */
+export const FindStepWhileLoading: Story = {
+  parameters: {
+    initialEntry: `/workspaces/finance/activity?record=${encodeURIComponent(tasks[0].name)}`,
+  },
+  play: async ({ canvasElement, userEvent }) => {
+    loads.open()
+    const { canvas, table, row, rail, heading } = await surface(canvasElement)
+    await heading(
+      await within(document.body).findByRole('region', { name: 'Activity details' }),
+      'Task 1',
+    )
+    await userEvent.type(canvas.getByRole('searchbox', { name: 'Find in task' }), 'Task 3')
+    loads.hold()
+    await userEvent.click(canvas.getByRole('button', { name: 'Next match' }))
+    await waitFor(() => expect(row('Task 3')).toHaveAttribute('data-active'))
+    await expect(row('Task 3')).not.toHaveAttribute('aria-selected')
+    await expect(row('Task 1')).toHaveAttribute('aria-selected', 'true')
+    await expect(row('Task 1')).not.toHaveAttribute('data-active')
+    if (!(await inTestBrowser())) return
+    await expect(await rowPaint(table, row('Task 3'))).toEqual({
+      fill: 'green',
+      edge: false,
+      ring: false,
+    })
+    await expect(await rowPaint(table, row('Task 1'))).toEqual({
+      fill: 'green',
+      edge: true,
+      ring: false,
+    })
+    loads.open()
+    await heading(rail()!, 'Task 3')
+    await expect(row('Task 3')).toHaveAttribute('aria-selected', 'true')
+    await expect(await rowPaint(table, row('Task 3'))).toEqual({
+      fill: 'green',
+      edge: true,
+      ring: false,
+    })
+    await expect(await rowPaint(table, row('Task 1'))).toEqual({
+      fill: 'neutral',
+      edge: false,
+      ring: false,
+    })
   },
 }
 
@@ -743,8 +804,8 @@ export const SingleFocusIndicator: Story = {
       await waitFor(() => expect(table).toHaveFocus())
       await waitFor(() => expect(table.querySelectorAll('[data-active]')).toHaveLength(1))
       await expect(row(label)).toHaveAttribute('data-active')
-      await expect(getComputedStyle(row(label)).boxShadow).not.toBe('none')
-      await expect(getComputedStyle(table).outlineStyle).toBe('none')
+      await showsCursor(table, row(label))
+      await showsNoTableRing(table)
       await expect(table.querySelector(':focus')).toBeNull()
     }
     // A click opens the first record; its details take focus as they open.

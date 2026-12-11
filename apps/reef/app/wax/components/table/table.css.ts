@@ -444,6 +444,74 @@ export const groupHeading = recipe({
   },
 })
 
+// `Table.Container rowHighlight="fill"`: the open and the current row take one pale green
+// fill in place of the cursor's ring. The open row keeps its edge bar, beside a status
+// marker when the row has one, so an open row reads apart from a current one. The current
+// row shows by its fill alone, a chosen exception to pairing colour with a shape or text:
+// the rows stay quiet. Forced colors still give it an outline.
+const filledTint = `color-mix(in srgb, ${theme.content.selection} 45%, transparent)`
+export const filledRowHighlight = style({})
+// Three row classes outrank a found row's tint and a group heading's selection, under the
+// pointer too. The tint lies over the opaque heading colour, so a pinned heading stays opaque.
+const filled = (states: string, part = '') =>
+  [states, `${states}:hover`].map(
+    (state) => `${filledRowHighlight} ${row}${row}${row}${state}${part}`,
+  )
+globalStyle(filled(`:is(${selectedRow}, ${activeRow})`).join(', '), {
+  backgroundColor: theme.surface.mainContent,
+  backgroundImage: `linear-gradient(${filledTint}, ${filledTint})`,
+  boxShadow: 'none',
+})
+globalStyle(filled(selectedRow).join(', '), {
+  boxShadow: `inset 3px 0 ${theme.content.primary}`,
+  // Forced colors drop the edge bar's shadow but keep a border in a system colour. The
+  // padding gives back its width, so no column moves.
+  '@media': {
+    '(forced-colors: active)': {
+      borderInlineStart: '3px solid CanvasText',
+      paddingInlineStart: scrollRowPaddingInline - 3,
+    },
+  },
+})
+// The status marker covers the first 3px, so the edge bar shows past it.
+globalStyle(filled(`${selectedRow}${markedRow}`).join(', '), {
+  boxShadow: `inset 6px 0 ${theme.content.primary}`,
+})
+// In forced colors an open row that is also current marks its edge inside the outline, so
+// the two read apart, in place of the border the outline would cover.
+globalStyle(filled(`${selectedRow}${activeRow}`).join(', '), {
+  '@media': {
+    '(forced-colors: active)': {
+      borderInlineStart: 'none',
+      paddingInlineStart: scrollRowPaddingInline,
+    },
+  },
+})
+// The row holds the mark: a pinned heading by its sticky place, every other row by a
+// relative one.
+globalStyle(
+  [
+    ...filled(`${selectedRow}${activeRow}:not([data-pinned-heading])`),
+    ...filled(`${selectedRow}${activeRow}`).map((selector) =>
+      selector.replace(filledRowHighlight, `${filledRowHighlight}${unpinnedHeadings}`),
+    ),
+  ].join(', '),
+  { '@media': { '(forced-colors: active)': { position: 'relative' } } },
+)
+globalStyle(filled(`${selectedRow}${activeRow}`, '::before').join(', '), {
+  '@media': {
+    '(forced-colors: active)': {
+      content: '""',
+      position: 'absolute',
+      insetBlock: 5,
+      insetInlineStart: 5,
+      width: 3,
+      forcedColorAdjust: 'none',
+      backgroundColor: 'CanvasText',
+    },
+  },
+})
+
 export const groupHeadingFirstCell = style({
   ...groupHeadingFirstCellIndent,
 })
