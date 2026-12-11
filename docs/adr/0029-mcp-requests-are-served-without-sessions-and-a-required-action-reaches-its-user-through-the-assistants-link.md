@@ -129,9 +129,9 @@ summary. Codex wrote the link as text before its first wait. Making the link the
   person reruns. An assistant running unattended with a person's credential gets no other way in: the person changes the
   Tool's policy in Reef beforehand, or turns notifications on, so that a Required Action Notification reaches them
   away from the AI app (ADR 0048).
-- **Agent-invoked Runs are unchanged.** Their Required Actions name the Workspace Owner, who acts in Reef; the Agent
-  sees that its Run waits on an Owner, cannot inspect or decide the request, and has no person to pass the link to.
-  A Required Action Notification tells each Workspace Owner who turned notifications on (ADR 0048).
+- **Agent-invoked Runs still wait on a Workspace Owner in Reef.** Their Required Actions name the Workspace Owner, who
+  acts in Reef; the Agent sees that its Run waits on an Owner, cannot inspect or decide the request, and has no person
+  to pass the link to. A Required Action Notification tells each Workspace Owner who turned notifications on (ADR 0048).
 - **A Provider's own question to the User** (#2447) becomes a third kind of Required Action with the same shape: one
   exact person, one request with a deadline, the same link and the same first-wins rule.
 

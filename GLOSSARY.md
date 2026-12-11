@@ -881,12 +881,12 @@ preflight
 
 **Required Action Notification**: The message that tells one User of one Required Action, outside the AI app. Whoever
 can see the Required Action in Reef is told: the invoking User, or every Workspace Owner for a Run that an Agent
-invoked. Coral sends one for each Required Action and User, to each Notification Subscription of that User, and never
-a second one if the Required Action leaves that User's view and returns. It carries only labels that Coral holds (the
-Provider, the call path, who started the Run, the Workspace) and the Reef page of the request. It never carries
-arguments, Account details or text that a Provider or a Program wrote, and it never decides: it has no Approve or
-Decline. For a Run that a User invoked, Coral waits a short time first and sends nothing if the Required Action is
-gone by then. _Avoid_: alert, push, reminder, treating a Required Action as a notification
+invoked. Coral creates one for each Required Action and User, delivers it to each Notification Subscription of that
+User, and never creates a second one if the Required Action leaves that User's view and returns. It carries only
+labels that Coral holds (the Provider, the call path, who started the Run, the Workspace) and the Reef page of the
+request. It never carries arguments, Account details or text that a Provider or a Program wrote, and it never decides:
+it has no Approve or Decline. For a Run that a User invoked, Coral waits a short time first and sends nothing if the
+Required Action is gone by then. _Avoid_: alert, push, reminder, treating a Required Action as a notification
 
 **Notification Subscription**: One browser profile or one Coral Desktop that a User turned notifications on for. It
 belongs to the User, not to a Web Session or a Refresh Grant, and it serves every Workspace of that User. For a
