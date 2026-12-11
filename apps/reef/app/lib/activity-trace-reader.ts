@@ -68,6 +68,27 @@ interface Held {
 const samePage = (a: Held['page'], b: Held['page']) =>
   a.rows === b.rows && a.branches === b.branches && a.selectedRow === b.selectedRow
 
+/** The trace `epoch` of `root` as it starts: what the list's `page` holds of it. */
+const start = (epoch: number, root: string, page: ActivityPage): Held => ({
+  epoch,
+  store: absorbPage(openTrace(root), page),
+  page,
+})
+
+/**
+ * The trace a later update for the trace `shown` applies to, from `value`. React drops a
+ * state update made while rendering when that render skipped an earlier queued update, such
+ * as a mark that changed nothing: the updates after it then apply to the trace from before.
+ * So an update for a later trace than `value` starts that trace again, as the render did,
+ * and an answer that joined it is not lost.
+ */
+function kept(
+  value: Held | null,
+  shown: { epoch: number; root: string; page: ActivityPage },
+): Held {
+  return value && value.epoch >= shown.epoch ? value : start(shown.epoch, shown.root, shown.page)
+}
+
 /**
  * Reads everything under the top-level record `root` in the background, through the
  * Activity loader `page` came from, and keeps it current. `evidence` changes whenever
@@ -84,15 +105,25 @@ export function useActivityTrace(
   const concealed = page.listUnavailable
   const { state: fetchState, data: fetchData, load } = useFetcher({ key: 'activity-trace' })
   const [held, setHeld] = useState<Held | null>(null)
-  const [started, setStarted] = useState(0)
+  // The last trace the reader started, and its root while that trace shows. Only a render
+  // updates it, so React never drops that update.
+  const [started, setStarted] = useState<{ epoch: number; root: string | null }>({
+    epoch: 0,
+    root: null,
+  })
   let current = held
   // Whatever hid the page can have ended your access: what the trace held goes, and the
   // page that shows again reads its root from the start.
-  if (!root || concealed) current = null
-  // Whatever the list itself holds of the root joins at once, without a read.
+  if (!root || concealed) {
+    current = null
+    if (started.root) setStarted({ epoch: started.epoch, root: null })
+  }
+  // Whatever the list itself holds of the root joins at once, without a read. A `held`
+  // that React took back to the trace from before still shows the trace it started.
   else if (held?.store.root !== root) {
-    current = { epoch: started + 1, store: absorbPage(openTrace(root), page), page }
-    setStarted(started + 1)
+    const epoch = started.root === root ? started.epoch : started.epoch + 1
+    current = start(epoch, root, page)
+    if (started.root !== root) setStarted({ epoch, root })
   } else if (!samePage(held.page, page))
     current = { ...held, store: absorbPage(held.store, page), page }
   if (current !== held) setHeld(current)
@@ -117,9 +148,10 @@ export function useActivityTrace(
   const joining = useRef(false)
   const path = activityLoaderPath(page)
   const epoch = current?.epoch ?? null
-  const latest = useRef({ store, page, epoch })
+  const shownRoot = current?.store.root ?? null
+  const latest = useRef({ store, page, epoch, root: shownRoot })
   useEffect(() => {
-    latest.current = { store, page, epoch }
+    latest.current = { store, page, epoch, root: shownRoot }
     joining.current = false
   })
   // When this trace started to read. What it holds is no older than that.
@@ -142,8 +174,8 @@ export function useActivityTrace(
       const { all: everything, news } = owed.current
       owed.current = { timer: null, all: false, news: false }
       refreshed.current.at = Date.now()
-      const { store: shown, page: listed, epoch: reading } = latest.current
-      if (!shown) return
+      const { store: shown, page: listed, epoch: reading, root: open } = latest.current
+      if (!shown || reading === null || open === null) return
       // From when the trace started to read, or last asked to read everything again: the
       // first evidence after a quiet minute reads everything again, not the one after that.
       // While the read before still goes on, the trace declines, and the minute starts over.
@@ -157,13 +189,14 @@ export function useActivityTrace(
       // never end.
       if (news && flight.current?.epoch === reading) flight.current.marked = true
       setHeld((value) => {
-        if (value?.epoch !== reading) return value
+        const trace = kept(value, { epoch: reading, root: open, page: listed })
+        if (trace.epoch !== reading) return value
         const stale = markStale(
-          value.store,
-          everything ? undefined : coveredBy(value.store, listed),
+          trace.store,
+          everything ? undefined : coveredBy(trace.store, listed),
         )
         const marked = again ? revalidateTrace(stale) : stale
-        return marked === value.store ? value : { ...value, store: marked }
+        return marked === trace.store ? trace : { ...trace, store: marked }
       })
     }
     if (all) owed.current.all = true
@@ -192,15 +225,17 @@ export function useActivityTrace(
     const asked = flight.current
     if (!asked || fetchState !== 'idle' || fetchData === asked.before) return
     flight.current = null
-    if (latest.current.epoch !== asked.epoch) return
+    const { epoch: reading, root: open, page: listed } = latest.current
+    if (reading !== asked.epoch || open === null) return
     // The next read waits for the store this answer makes.
     joining.current = true
     const answer = fetchedActivityPage(fetchData)
     setHeld((value) => {
-      if (value?.epoch !== asked.epoch) return value
+      const trace = kept(value, { epoch: reading, root: open, page: listed })
+      if (trace.epoch !== asked.epoch) return value
       // A list page that changed while the read was on its way is later than its answer.
-      const newer = samePage(asked.listed, value.page) ? undefined : value.page
-      return { ...value, store: receiveTrace(value.store, asked.request, answer, newer) }
+      const newer = samePage(asked.listed, trace.page) ? undefined : trace.page
+      return { ...trace, store: receiveTrace(trace.store, asked.request, answer, newer) }
     })
     // Coral can have given this answer before the evidence, or the list's snapshot, that
     // came while it was on its way. Nothing says which of them is the later one, and the
