@@ -16,7 +16,7 @@ use http::header::{HeaderName, HeaderValue};
 use crate::error::PushEndpointRefusal;
 use crate::payload::NotificationSummary;
 use crate::repository::CHANNEL_WEB_PUSH;
-use crate::service::{WebPushConfig, get_or_create_vapid_key, subscription_auth_record};
+use crate::vapid::{WebPushConfig, get_or_create_vapid_key, subscription_auth_record};
 use crate::{Error, PushSender, PushTransport, SubscriptionKeys};
 
 /// Web Push addressing and sealed key material for one browser subscription.
@@ -40,6 +40,23 @@ impl std::fmt::Debug for WebPushSubscriptionTarget {
     }
 }
 
+/// Channel-specific delivery address for one Notification Subscription.
+#[derive(Clone, Debug)]
+pub enum SubscriptionAddress {
+    /// Browser Web Push subscription address and keys.
+    WebPush(WebPushSubscriptionTarget),
+}
+
+impl SubscriptionAddress {
+    /// Channel kind matching `notification_subscriptions.channel`.
+    #[must_use]
+    pub const fn channel_kind(&self) -> &'static str {
+        match self {
+            Self::WebPush(_) => CHANNEL_WEB_PUSH,
+        }
+    }
+}
+
 /// One Notification Subscription handed to a [`NotificationChannel`].
 #[derive(Clone, Debug)]
 pub struct SubscriptionTarget {
@@ -47,12 +64,10 @@ pub struct SubscriptionTarget {
     pub subscription_id: String,
     /// User who owns this Notification Subscription.
     pub user_id: UserId,
-    /// Channel kind matching `notification_subscriptions.channel`.
-    pub channel: String,
     /// Instant the Notification Subscription was turned on.
     pub created_at: UnixNanos,
-    /// Present for `web_push` subscriptions.
-    pub web_push: Option<WebPushSubscriptionTarget>,
+    /// Channel kind and addressing for this subscription.
+    pub address: SubscriptionAddress,
 }
 
 /// Delivers Required Action Notifications for one channel kind (e.g. Web Push).
@@ -184,9 +199,7 @@ impl NotificationChannel for WebPushChannel {
         notification: &NotificationSummary,
         now: UnixNanos,
     ) -> Result<(), Error> {
-        let target = subscription.web_push.as_ref().ok_or(Error::CorruptData(
-            "web_push subscription missing push target",
-        ))?;
+        let SubscriptionAddress::WebPush(target) = &subscription.address;
         let payload = notification
             .declarative_web_push_json_bytes()
             .map_err(|_error| Error::CorruptData("notification payload failed to encode"))?;

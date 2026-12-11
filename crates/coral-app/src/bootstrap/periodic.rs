@@ -1,11 +1,12 @@
-//! Periodic passes: the work the clock starts, not a request.
+//! Periodic passes: the work the clock or committed-change signal starts, not a request.
 //!
 //! # Interface
 //!
 //! A module exposes a pass as one function. Bootstrap wraps it in a closure
-//! and gives it to [`Passes::start`] with its [`Schedule`]; the pass then
-//! runs in this Coral Instance until [`Passes::stop`], or until the set is
-//! dropped.
+//! and gives it either to [`Passes::start`] with a fixed [`Schedule`], or to
+//! [`Passes::start_following_changes`] with a database change signal, minimum
+//! gap, and cadence backstop. Each pass runs in this Coral Instance until
+//! [`Passes::stop`], or until the set is dropped.
 //!
 //! # Invariants
 //!
@@ -13,11 +14,15 @@
 //!   two of them at once settles that itself.
 //! - One pass never overlaps itself in one Coral Instance: the next run
 //!   starts after the last returned.
-//! - A pass keeps a fixed cadence anchored at its first run. A run that went
-//!   through later ticks gets one run as soon as it ends, and the ticks it
-//!   went through are skipped, not replayed.
-//! - A failed or panicked run is logged, and the next one starts at the
-//!   cadence.
+//! - A fixed-cadence pass (`Passes::start`) keeps a cadence anchored at its
+//!   first run; a run that went through later ticks gets one run as soon as it
+//!   ends, and skipped ticks are not replayed.
+//! - A change-driven pass (`Passes::start_following_changes`) runs once on
+//!   start, wakes on committed database changes while pacing runs to at most
+//!   one per minimum gap, and falls back to its cadence backstop when quiet or
+//!   while the change signal is unavailable.
+//! - A failed or panicked run is logged, and the next one starts at its next
+//!   trigger.
 //! - Stopping a pass cancels a run in flight at its next await.
 
 use std::future::Future;

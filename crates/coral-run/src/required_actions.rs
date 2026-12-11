@@ -456,28 +456,9 @@ impl crate::RunModule {
     }
 
     /// Returns the subset of `requests` whose underlying Approval Request or
-    /// Account Connection Request is still non-terminal. Used by notification
-    /// retention to keep rows until their request can no longer return to any
-    /// User's queue.
-    /// # Errors
-    /// Returns persistence failures.
-    pub async fn non_terminal_required_actions(
-        &self,
-        requests: &[RequiredActionRequest],
-    ) -> Result<std::collections::HashSet<RequiredActionRequest>, Error> {
-        if requests.is_empty() {
-            return Ok(std::collections::HashSet::new());
-        }
-        let mut tx = self.database.begin_read_snapshot().await?;
-        let non_terminal = self
-            .non_terminal_required_actions_in_transaction(&mut tx, requests)
-            .await?;
-        tx.commit().await?;
-        Ok(non_terminal)
-    }
-
-    /// Same as [`Self::non_terminal_required_actions`], joining the caller's
-    /// read snapshot.
+    /// Account Connection Request is still non-terminal, joining the caller's
+    /// read snapshot. Used by notification retention to keep rows until their
+    /// request can no longer return to any User's queue.
     /// # Errors
     /// Returns persistence failures; never writes or commits.
     pub async fn non_terminal_required_actions_in_transaction(

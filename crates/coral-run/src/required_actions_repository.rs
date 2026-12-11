@@ -589,6 +589,9 @@ pub(crate) async fn queue(
 /// Returns the subset of `requests` that are still non-terminal:
 /// - an Approval Request whose row is `pending` and whose Run is still `running`;
 /// - an Account Connection Request whose row is `pending`.
+///
+/// Internal liveness read over Coral-recorded request IDs (never externally
+/// influenced); returns only ID presence and grants no authority.
 pub(crate) async fn non_terminal_requests(
     tx: &mut Transaction<'_>,
     requests: &[RequiredActionRequest],

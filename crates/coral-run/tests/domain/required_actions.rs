@@ -2731,15 +2731,23 @@ async fn non_terminal_required_actions_tracks_pending_vs_terminal_requests() {
         .await;
     retained.fixture.require_approval(&approval_tool).await;
 
+    let non_terminal = |requests: &[crate::RequiredActionRequest]| {
+        let db = retained.fixture.database.clone();
+        let runs = retained.runs.clone();
+        let requests = requests.to_vec();
+        async move {
+            let mut tx = db.begin_read_snapshot().await.unwrap();
+            let result = runs
+                .non_terminal_required_actions_in_transaction(&mut tx, &requests)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            result
+        }
+    };
+
     // Empty input returns empty set without error.
-    assert!(
-        retained
-            .runs
-            .non_terminal_required_actions(&[])
-            .await
-            .unwrap()
-            .is_empty()
-    );
+    assert!(non_terminal(&[]).await.is_empty());
 
     let (pending_run, pending_approval_action) = start_waiting_action(
         &retained.runs,
@@ -2770,11 +2778,7 @@ async fn non_terminal_required_actions_tracks_pending_vs_terminal_requests() {
         missing_approval.clone(),
     ];
 
-    let before = retained
-        .runs
-        .non_terminal_required_actions(&queried)
-        .await
-        .unwrap();
+    let before = non_terminal(&queried).await;
     assert!(before.contains(&pending_approval));
     assert!(before.contains(&canceled_approval));
     assert!(before.contains(&pending_connection));
@@ -2793,11 +2797,7 @@ async fn non_terminal_required_actions_tracks_pending_vs_terminal_requests() {
         .unwrap();
     retained.end_original().await;
 
-    let after = retained
-        .runs
-        .non_terminal_required_actions(&queried)
-        .await
-        .unwrap();
+    let after = non_terminal(&queried).await;
     assert!(after.contains(&pending_approval));
     assert!(!after.contains(&canceled_approval));
     assert!(!after.contains(&pending_connection));

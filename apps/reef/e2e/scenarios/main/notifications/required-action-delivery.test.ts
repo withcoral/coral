@@ -1,15 +1,13 @@
 import { createServer } from 'node:http'
-import { mkdir } from 'node:fs/promises'
-import { join } from 'node:path'
 
 import type { Page } from 'playwright'
-import { expect, inject, test, type TestContext } from 'vitest'
+import { expect, test } from 'vitest'
 
-import { provisionSiblingDatabase } from '../../../../../../scripts/postgres.ts'
 import { ToolAccessState } from '../../../generated/coral/management/v1/policy_pb.ts'
 import { loginActor, mcpToken, newUser } from '../../../support/actors.ts'
 import { withBrowserSession } from '../../../support/browser-session.ts'
 import { joinAsOwner, managementClients } from '../../../support/management.ts'
+import { startNotificationStack } from '../../../support/notifications.ts'
 import { listen, openApiDocument } from '../../../support/provider-fixtures.ts'
 import {
   addProviderFromFile,
@@ -17,65 +15,17 @@ import {
   observeRun,
   programRunner,
 } from '../../../support/providers.ts'
-import { startPushService, type RecordedPush } from '../../../support/push-service.ts'
+import type { RecordedPush } from '../../../support/push-service.ts'
 import { supplyPushSubscription } from '../../../support/push-subscription.ts'
-import { startStack } from '../../../support/stack.ts'
-import { trustedTlsFixtures } from '../../../support/tls-fixture.ts'
 
 const APPROVAL_CALL = 'return await coral.providers.approvalsFixture.read();'
 const APPROVAL_CALL_PATH = 'coral.providers.approvalsFixture.read'
 const CONNECTION_CALL = 'return await coral.providers.connections.listEntries({});'
-const MAX_DECLARATIVE_PAYLOAD_BYTES = 2048
 
-interface DeclarativePayload {
-  web_push: number
-  notification: {
-    title: string
-    body: string
-    navigate: string
-    tag: string
-    requireInteraction?: boolean
-  }
-}
-
-async function startNotificationStack(context: TestContext, slug: string) {
-  const config = inject('reel')
-  const bootstrap = inject('reelBootstrap')
-  const runDir = join(config.runDir, config.target.name, slug)
-  await mkdir(runDir, { recursive: true })
-
-  const isolatedDb = await provisionSiblingDatabase(
-    bootstrap.database === 'postgres' ? bootstrap.postgresURL : undefined,
-    bootstrap.childEnv,
-  )
-  const pushService = await startPushService({
-    tlsFixtures: trustedTlsFixtures(bootstrap.tlsDirectory, bootstrap.fixtures),
-  })
-  let stack: Awaited<ReturnType<typeof startStack>> | undefined
-  context.onTestFinished(async () => {
-    try {
-      await stack?.stop()
-    } finally {
-      await pushService.close()
-      await isolatedDb.close()
-    }
-  })
-
-  const pushHost = new URL(pushService.origin).hostname
-  stack = await startStack({
-    ...bootstrap,
-    postgresURL: isolatedDb.postgresURL,
-    runDir,
-    authenticated: true,
-    httpsWeb: true,
-    loopbackAccess: 'http-and-https',
-    privateNetworkAccess: 'http-and-https',
-    notifications: { pushHosts: [pushHost] },
-    extraCaPems: [pushService.caPem],
-  })
-
-  const target = { ...stack.target, authentication: stack.target.authentication! }
-  return { target, pushService }
+interface DecryptedNotification {
+  title: string
+  body: string
+  navigate: string
 }
 
 async function enableBrowserNotifications(page: Page) {
@@ -91,19 +41,11 @@ async function enableBrowserNotifications(page: Page) {
   await expect.poll(() => toggle.getAttribute('aria-checked')).toBe('true')
 }
 
-function parseDeclarativePush(received: RecordedPush): DeclarativePayload {
+function readDecryptedNotification(received: RecordedPush): DecryptedNotification {
   expect(received.decryptionError).toBeUndefined()
   expect(received.status).toBe(201)
-  expect(received.urgency).toBe('high')
-  expect(received.contentEncoding).toBe('aes128gcm')
-  expect(received.authorization).toMatch(/^vapid t=.+, k=.+$/)
-  expect(Number(received.ttl)).toBeGreaterThan(0)
-  expect(Buffer.byteLength(received.text, 'utf8')).toBeLessThan(MAX_DECLARATIVE_PAYLOAD_BYTES)
-  const payload = JSON.parse(received.text) as DeclarativePayload
-  expect(payload.web_push).toBe(8030)
-  expect(payload.notification.tag.length).toBeGreaterThan(0)
-  expect(payload.notification.requireInteraction).toBeUndefined()
-  return payload
+  const payload = JSON.parse(received.text) as { notification: DecryptedNotification }
+  return payload.notification
 }
 
 async function setupApprovalAgent(
@@ -145,7 +87,8 @@ async function setupApprovalAgent(
 }
 
 async function openAndApproveRequest(page: Page, navigatePath: string) {
-  await page.goto(navigatePath)
+  const response = await page.goto(navigatePath)
+  expect(response?.status()).toBe(200)
   const panel = page.getByRole('region', {
     name: `Review ${APPROVAL_CALL_PATH}`,
     exact: true,
@@ -154,9 +97,9 @@ async function openAndApproveRequest(page: Page, navigatePath: string) {
   await page.getByRole('button', { name: 'Approve', exact: true }).click()
 }
 
-// Reel journey 1: an Agent's Run needs approval. The Workspace Owner's browser
-// gets one push with the title, body, and path of the copy table. The path
-// opens the request, and the Owner approves.
+// End-to-end delivery for an Agent's Approval Request: Coral pushes one
+// notification to the subscribed Workspace Owner, and its path opens the
+// request in Reef for approval.
 test('An Agent Run needing approval pushes one notification whose path opens the request for approval', async (context) => {
   let upstreamCalls = 0
   const upstream = await listen(
@@ -170,6 +113,7 @@ test('An Agent Run needing approval pushes one notification whose path opens the
   const { target, pushService } = await startNotificationStack(
     context,
     'notifications-agent-approval',
+    { loopbackAccess: 'http-and-https', privateNetworkAccess: 'http-and-https' },
   )
   const owner = await loginActor(context, target.authentication.owner, target)
   const supplied = pushService.createSubscription()
@@ -202,24 +146,21 @@ test('An Agent Run needing approval pushes one notification whose path opens the
         },
       )
 
-      await step(
-        'Start an Agent Run and verify one Web Push arrives with the copy table text',
-        async () => {
-          accepted = await agent.exec(APPROVAL_CALL)
-          await expect.poll(() => pushService.pushes().length, { timeout: 15_000 }).toBe(1)
-          const [received] = pushService.pushes()
-          expect(received.endpoint).toBe(supplied.endpoint)
-          const payload = parseDeclarativePush(received)
-          expect(payload.notification.title).toBe('Approvals worker needs approval')
-          expect(payload.notification.body).toBe(
-            `Approvals fixture: ${APPROVAL_CALL_PATH} · ${workspaceName}`,
-          )
-          expect(payload.notification.navigate).toMatch(
-            new RegExp(`^/workspaces/${workspace}/approvals/[0-9a-f-]{36}$`),
-          )
-          navigatePath = payload.notification.navigate
-        },
-      )
+      await step('Start an Agent Run and verify one Web Push arrives', async () => {
+        accepted = await agent.exec(APPROVAL_CALL)
+        await expect.poll(() => pushService.pushes().length, { timeout: 15_000 }).toBe(1)
+        const [received] = pushService.pushes()
+        expect(received.endpoint).toBe(supplied.endpoint)
+        const notification = readDecryptedNotification(received)
+        expect(notification.title).toBe('Approvals worker needs approval')
+        expect(notification.body).toBe(
+          `Approvals fixture: ${APPROVAL_CALL_PATH} · ${workspaceName}`,
+        )
+        expect(notification.navigate).toMatch(
+          new RegExp(`^/workspaces/${workspace}/approvals/[0-9a-f-]{36}$`),
+        )
+        navigatePath = notification.navigate
+      })
 
       await step(
         'Open the notification path, approve the request, and verify the Run finishes',
@@ -234,8 +175,8 @@ test('An Agent Run needing approval pushes one notification whose path opens the
   )
 })
 
-// Reel journey 4: a Run needs an Account. The push's path opens the account
-// page for the Provider.
+// End-to-end delivery for an Account Connection Request: Coral pushes one
+// notification whose path opens the User's account page for the Provider.
 test('A Run needing an Account pushes one notification whose path opens the Provider account page', async (context) => {
   const { target, pushService } = await startNotificationStack(
     context,
@@ -274,32 +215,26 @@ test('A Run needing an Account pushes one notification whose path opens the Prov
         },
       )
 
-      await step(
-        'Start a Run needing an Account and verify the push payload and path',
-        async () => {
-          const runner = programRunner(page, target, workspace, {
-            accessToken: await mcpToken(page, workspace, target),
-            waitMs: 1,
-            taskIntent: 'Account connection push goal',
-          })
-          await runner.exec(CONNECTION_CALL)
-          await expect.poll(() => pushService.pushes().length, { timeout: 15_000 }).toBe(1)
-          const [received] = pushService.pushes()
-          expect(received.endpoint).toBe(supplied.endpoint)
-          const payload = parseDeclarativePush(received)
-          expect(payload.notification.title).toBe('Connect your Connections account')
-          expect(payload.notification.body).toBe(workspaceName)
-          expect(payload.notification.navigate).toBe(
-            `/workspaces/${workspace}/accounts/${providerId}`,
-          )
-          navigatePath = payload.notification.navigate
-        },
-      )
+      await step('Start a Run needing an Account and receive its push path', async () => {
+        const runner = programRunner(page, target, workspace, {
+          accessToken: await mcpToken(page, workspace, target),
+          waitMs: 1,
+          taskIntent: 'Account connection push goal',
+        })
+        await runner.exec(CONNECTION_CALL)
+        await expect.poll(() => pushService.pushes().length, { timeout: 15_000 }).toBe(1)
+        const [received] = pushService.pushes()
+        expect(received.endpoint).toBe(supplied.endpoint)
+        const notification = readDecryptedNotification(received)
+        expect(notification.navigate).toBe(`/workspaces/${workspace}/accounts/${providerId}`)
+        navigatePath = notification.navigate
+      })
 
       await step(
         'Open the notification path and verify the Provider account page loads',
         async () => {
-          await page.goto(navigatePath)
+          const response = await page.goto(navigatePath)
+          expect(response?.status()).toBe(200)
           await page.waitForURL(
             (url) => url.pathname === `/workspaces/${workspace}/accounts/${providerId}`,
           )
@@ -311,8 +246,8 @@ test('A Run needing an Account pushes one notification whose path opens the Prov
   )
 })
 
-// Reel journey 5: two Workspace Owners have notifications on. Both get a push.
-// The first answer settles the request.
+// Fan-out to multiple Workspace Owners: both subscribed Owners receive a push
+// for the same Agent Approval Request, and the first decision settles it.
 test('Two Workspace Owners with notifications on both get a push, and the first answer settles the request', async (context) => {
   let upstreamCalls = 0
   const upstream = await listen(
@@ -323,7 +258,14 @@ test('Two Workspace Owners with notifications on both get a push, and the first 
     }),
   )
 
-  const { target, pushService } = await startNotificationStack(context, 'notifications-two-owners')
+  const { target, pushService } = await startNotificationStack(
+    context,
+    'notifications-two-owners',
+    {
+      loopbackAccess: 'http-and-https',
+      privateNetworkAccess: 'http-and-https',
+    },
+  )
   const ownerOne = await loginActor(context, target.authentication.owner, target)
   const ownerTwoIdentity = await newUser(context, 'Second Owner', true, undefined, target)
   const ownerTwo = await loginActor(context, ownerTwoIdentity, target)
@@ -379,15 +321,9 @@ test('Two Workspace Owners with notifications on both get a push, and the first 
         const endpoints = new Set(pushes.map((push) => push.endpoint))
         expect(endpoints).toEqual(new Set([subOne.endpoint, subTwo.endpoint]))
 
-        const payloads = pushes.map(parseDeclarativePush)
-        for (const payload of payloads) {
-          expect(payload.notification.title).toBe('Dual owner worker needs approval')
-          expect(payload.notification.body).toBe(
-            `Approvals fixture: ${APPROVAL_CALL_PATH} · ${workspaceName}`,
-          )
-        }
-        expect(payloads[0].notification.navigate).toBe(payloads[1].notification.navigate)
-        navigatePath = payloads[0].notification.navigate
+        const notifications = pushes.map(readDecryptedNotification)
+        expect(notifications[0].navigate).toBe(notifications[1].navigate)
+        navigatePath = notifications[0].navigate
       })
 
       await step('First Workspace Owner opens the push path and settles the request', async () => {
@@ -405,7 +341,8 @@ test('Two Workspace Owners with notifications on both get a push, and the first 
       await step(
         'Second Workspace Owner opens their push path and sees the request is settled',
         async () => {
-          await page.goto(navigatePath)
+          const response = await page.goto(navigatePath)
+          expect(response?.status()).toBe(200)
           await page.getByText('Nothing to approve.', { exact: true }).waitFor()
           const history = page
             .getByRole('table', { name: 'Approval history', exact: true })

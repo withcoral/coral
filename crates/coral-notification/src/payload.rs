@@ -439,122 +439,163 @@ mod tests {
     }
 
     #[test]
-    fn copy_table_matches_every_required_action_kind() {
-        let user_approval = NotificationSummary::from_required_action(
-            "notif-1".to_owned(),
-            &approval_action(RequiredActionInvoker::User),
-        );
-        assert_eq!(
-            user_approval.copy(),
-            NotificationCopy {
-                title: "Approve a tool call".to_owned(),
-                body: "GitHub: coral.providers.github.createIssue · Platform".to_owned(),
-            }
-        );
+    fn copy_and_declarative_payload_match_every_required_action_kind() {
+        struct Case {
+            name: &'static str,
+            notification_id: &'static str,
+            action: UserRequiredAction,
+            expected_title: &'static str,
+            expected_body: &'static str,
+        }
 
-        let agent_approval = NotificationSummary::from_required_action(
-            "notif-2".to_owned(),
-            &approval_action(RequiredActionInvoker::Agent {
-                label: Some("Triage bot".to_owned()),
-            }),
-        );
-        assert_eq!(
-            agent_approval.copy(),
-            NotificationCopy {
-                title: "Triage bot needs approval".to_owned(),
-                body: "GitHub: coral.providers.github.createIssue · Platform".to_owned(),
-            }
-        );
+        let cases = [
+            Case {
+                name: "user approval",
+                notification_id: "notif-user-approval",
+                action: approval_action(RequiredActionInvoker::User),
+                expected_title: "Approve a tool call",
+                expected_body: "GitHub: coral.providers.github.createIssue · Platform",
+            },
+            Case {
+                name: "agent approval",
+                notification_id: "notif-agent-approval",
+                action: approval_action(RequiredActionInvoker::Agent {
+                    label: Some("Triage bot".to_owned()),
+                }),
+                expected_title: "Triage bot needs approval",
+                expected_body: "GitHub: coral.providers.github.createIssue · Platform",
+            },
+            Case {
+                name: "account connection",
+                notification_id: "notif-account-connection",
+                action: connection_action(),
+                expected_title: "Connect your Linear account",
+                expected_body: "Engineering",
+            },
+        ];
 
-        let connection =
-            NotificationSummary::from_required_action("notif-3".to_owned(), &connection_action());
-        assert_eq!(
-            connection.copy(),
-            NotificationCopy {
-                title: "Connect your Linear account".to_owned(),
-                body: "Engineering".to_owned(),
-            }
-        );
-    }
+        for case in cases {
+            let summary = NotificationSummary::from_required_action(
+                case.notification_id.to_owned(),
+                &case.action,
+            );
+            assert_eq!(
+                summary.copy(),
+                NotificationCopy {
+                    title: case.expected_title.to_owned(),
+                    body: case.expected_body.to_owned(),
+                },
+                "{}",
+                case.name
+            );
 
-    #[test]
-    fn declarative_payload_has_expected_shape_and_omits_deadline_and_require_interaction() {
-        let summary = NotificationSummary::from_required_action(
-            "notif-shape-1".to_owned(),
-            &approval_action(RequiredActionInvoker::Agent {
-                label: Some("Deployer".to_owned()),
-            }),
-        );
-        let bytes = summary.declarative_web_push_json_bytes().expect("encode");
-        assert!(bytes.len() < MAX_DECLARATIVE_PAYLOAD_BYTES);
-
-        let parsed: Value = serde_json::from_slice(&bytes).expect("json");
-        assert_eq!(parsed.get("web_push").and_then(Value::as_u64), Some(8030));
-        let notification = parsed
-            .get("notification")
-            .and_then(Value::as_object)
-            .expect("notification");
-        assert_eq!(
-            notification.get("title").and_then(Value::as_str),
-            Some("Deployer needs approval")
-        );
-        assert_eq!(
-            notification.get("body").and_then(Value::as_str),
-            Some("GitHub: coral.providers.github.createIssue · Platform")
-        );
-        assert_eq!(
-            notification.get("navigate").and_then(Value::as_str),
-            Some(summary.action_path.as_str())
-        );
-        assert_eq!(
-            notification.get("tag").and_then(Value::as_str),
-            Some("notif-shape-1")
-        );
-        assert!(!notification.contains_key("requireInteraction"));
-        assert!(!notification.contains_key("deadline"));
-        assert_eq!(notification.len(), 4);
+            let bytes = summary.declarative_web_push_json_bytes().expect("encode");
+            assert!(bytes.len() < MAX_DECLARATIVE_PAYLOAD_BYTES, "{}", case.name);
+            let parsed: Value = serde_json::from_slice(&bytes).expect("json");
+            assert_eq!(parsed.get("web_push").and_then(Value::as_u64), Some(8030));
+            let notification = parsed
+                .get("notification")
+                .and_then(Value::as_object)
+                .expect("notification");
+            assert_eq!(
+                notification.get("title").and_then(Value::as_str),
+                Some(case.expected_title),
+                "{}",
+                case.name
+            );
+            assert_eq!(
+                notification.get("body").and_then(Value::as_str),
+                Some(case.expected_body),
+                "{}",
+                case.name
+            );
+            assert_eq!(
+                notification.get("navigate").and_then(Value::as_str),
+                Some(case.action.action_path.as_str()),
+                "{}",
+                case.name
+            );
+            assert_eq!(
+                notification.get("tag").and_then(Value::as_str),
+                Some(case.notification_id),
+                "{}",
+                case.name
+            );
+            assert!(!notification.contains_key("requireInteraction"));
+            assert!(!notification.contains_key("deadline"));
+            assert_eq!(notification.len(), 4);
+        }
     }
 
     #[test]
     fn long_labels_are_cut_so_plaintext_payload_stays_under_2kb() {
-        // Test ASCII, multi-byte UTF-8, and JSON-escaped quotes/backslashes.
-        let cases = [
-            ("ascii provider", "P".repeat(3000), "ws", "Agent"),
-            (
-                "utf8 emoji workspace",
-                "GitHub".to_owned(),
-                &"🚀".repeat(800),
-                "Agent",
-            ),
-            (
-                "escaped quotes agent",
-                "GitHub".to_owned(),
-                "Platform",
-                &r#""\"#.repeat(900),
-            ),
-            (
-                "all labels huge",
-                "Provider".repeat(300),
-                &"Workspace".repeat(300),
-                &"Agent".repeat(300),
-            ),
-        ];
-        for (name, provider, workspace, agent) in cases {
-            let mut action = approval_action(RequiredActionInvoker::Agent {
-                label: Some(agent.to_owned()),
-            });
+        struct Case {
+            name: &'static str,
+            action: UserRequiredAction,
+            expected_title_suffix: Option<&'static str>,
+            expected_body: Option<&'static str>,
+        }
+
+        let approval_with = |provider: String, workspace: String, agent: String| {
+            let mut action = approval_action(RequiredActionInvoker::Agent { label: Some(agent) });
             action.provider_label = Some(provider);
-            action.workspace_label = workspace.to_owned();
-            let summary = NotificationSummary::from_required_action(
-                "00000000-0000-4000-8000-0000000000aa".to_owned(),
-                &action,
-            );
+            action.workspace_label = workspace;
+            action
+        };
+        let mut long_connection = connection_action();
+        long_connection.provider_label = Some("AcmeCloud".repeat(400));
+
+        let cases = [
+            Case {
+                name: "ascii provider",
+                action: approval_with("P".repeat(3000), "ws".to_owned(), "Agent".to_owned()),
+                expected_title_suffix: None,
+                expected_body: None,
+            },
+            Case {
+                name: "utf8 emoji workspace",
+                action: approval_with("GitHub".to_owned(), "🚀".repeat(800), "Agent".to_owned()),
+                expected_title_suffix: None,
+                expected_body: None,
+            },
+            Case {
+                name: "escaped quotes agent",
+                action: approval_with(
+                    "GitHub".to_owned(),
+                    "Platform".to_owned(),
+                    r#""\"#.repeat(900),
+                ),
+                expected_title_suffix: None,
+                expected_body: None,
+            },
+            Case {
+                name: "all labels huge",
+                action: approval_with(
+                    "Provider".repeat(300),
+                    "Workspace".repeat(300),
+                    "Agent".repeat(300),
+                ),
+                expected_title_suffix: None,
+                expected_body: None,
+            },
+            Case {
+                name: "account connection long provider",
+                action: long_connection,
+                expected_title_suffix: Some("… account"),
+                expected_body: Some("Engineering"),
+            },
+        ];
+
+        for case in cases {
+            let tag = "00000000-0000-4000-8000-0000000000aa";
+            let summary = NotificationSummary::from_required_action(tag.to_owned(), &case.action);
             let bytes = summary
                 .declarative_web_push_json_bytes()
                 .expect("encode bounded");
             assert!(
                 bytes.len() < MAX_DECLARATIVE_PAYLOAD_BYTES,
-                "{name}: payload len {} reached 2 KB",
+                "{}: payload len {} reached 2 KB",
+                case.name,
                 bytes.len()
             );
             let parsed: Value = serde_json::from_slice(&bytes).expect("valid utf8 json");
@@ -564,37 +605,31 @@ mod tests {
                 .expect("notification");
             assert_eq!(
                 notification.get("navigate").and_then(Value::as_str),
-                Some(action.action_path.as_str())
+                Some(case.action.action_path.as_str()),
+                "{}",
+                case.name
             );
             assert_eq!(
                 notification.get("tag").and_then(Value::as_str),
-                Some("00000000-0000-4000-8000-0000000000aa")
+                Some(tag),
+                "{}",
+                case.name
             );
+            if let Some(suffix) = case.expected_title_suffix {
+                let title = notification
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .expect("title");
+                assert!(title.ends_with(suffix), "{}: title {title}", case.name);
+            }
+            if let Some(body) = case.expected_body {
+                assert_eq!(
+                    notification.get("body").and_then(Value::as_str),
+                    Some(body),
+                    "{}",
+                    case.name
+                );
+            }
         }
-
-        // Also test Account Connection with a >2 KB provider label.
-        let mut conn = connection_action();
-        conn.provider_label = Some("AcmeCloud".repeat(400));
-        let summary =
-            NotificationSummary::from_required_action("notif-conn-long".to_owned(), &conn);
-        let bytes = summary
-            .declarative_web_push_json_bytes()
-            .expect("encode bounded conn");
-        assert!(bytes.len() < MAX_DECLARATIVE_PAYLOAD_BYTES);
-        let parsed: Value = serde_json::from_slice(&bytes).expect("valid json");
-        let notification = parsed
-            .get("notification")
-            .and_then(Value::as_object)
-            .expect("notification");
-        let title = notification
-            .get("title")
-            .and_then(Value::as_str)
-            .expect("title");
-        assert!(title.starts_with("Connect your "));
-        assert!(title.ends_with("… account"), "title: {title}");
-        assert_eq!(
-            notification.get("body").and_then(Value::as_str),
-            Some("Engineering")
-        );
     }
 }

@@ -8,7 +8,7 @@ use coral_workspace::UserId;
 use sea_query::{Expr, ExprTrait as _, Iden, OnConflict, Query};
 
 use crate::Error;
-use crate::channel::{SubscriptionTarget, WebPushSubscriptionTarget};
+use crate::channel::{SubscriptionAddress, SubscriptionTarget, WebPushSubscriptionTarget};
 
 /// Channel value stored for browser Web Push subscriptions.
 pub(crate) const CHANNEL_WEB_PUSH: &str = "web_push";
@@ -109,20 +109,32 @@ pub(crate) enum DeliveryState {
     Sent,
 }
 
+/// Owned composite identity for one per-subscription delivery mark.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct DeliveryKey {
+    pub(crate) notification_id: String,
+    pub(crate) subscription_id: String,
+}
+
+/// Borrowed composite identity for one per-subscription delivery mark, keeping
+/// `notification_id` and `subscription_id` distinct across repository calls.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct DeliveryRef<'a> {
+    pub(crate) notification_id: &'a str,
+    pub(crate) subscription_id: &'a str,
+}
+
 /// Typed delivery mark returned to domain callers.
 #[derive(Clone, Debug)]
 pub(crate) struct NotificationDelivery {
-    pub(crate) notification_id: String,
-    pub(crate) subscription_id: String,
+    pub(crate) key: DeliveryKey,
     pub(crate) state: DeliveryState,
     pub(crate) cleared_at: Option<UnixNanos>,
 }
 
-fn decode_subscription(row: SubscriptionRow) -> Result<SubscriptionTarget, Error> {
-    let user_id = UserId::parse(&row.user_id)
-        .map_err(|_error| Error::CorruptData("invalid user id in subscriptions table"))?;
-    let web_push = if row.channel == CHANNEL_WEB_PUSH {
-        Some(WebPushSubscriptionTarget {
+fn decode_subscription(row: SubscriptionRow) -> Result<Option<SubscriptionTarget>, Error> {
+    let address = match row.channel.as_str() {
+        CHANNEL_WEB_PUSH => SubscriptionAddress::WebPush(WebPushSubscriptionTarget {
             endpoint: row
                 .endpoint
                 .ok_or(Error::CorruptData("web_push subscription missing endpoint"))?,
@@ -132,17 +144,18 @@ fn decode_subscription(row: SubscriptionRow) -> Result<SubscriptionTarget, Error
             sealed_auth: row
                 .sealed_auth
                 .ok_or(Error::CorruptData("web_push subscription missing auth"))?,
-        })
-    } else {
-        None
+        }),
+        // Ignore future channel kinds written by newer releases during rolling upgrades.
+        _ => return Ok(None),
     };
-    Ok(SubscriptionTarget {
+    let user_id = UserId::parse(&row.user_id)
+        .map_err(|_error| Error::CorruptData("invalid user id in subscriptions table"))?;
+    Ok(Some(SubscriptionTarget {
         subscription_id: row.subscription_id,
         user_id,
-        channel: row.channel,
         created_at: row.created_at_unix_nanos,
-        web_push,
-    })
+        address,
+    }))
 }
 
 fn decode_notification(
@@ -171,8 +184,10 @@ fn decode_delivery(row: NotificationDeliveryRow) -> Result<NotificationDelivery,
         _ => return Err(Error::CorruptData("unknown notification delivery state")),
     };
     Ok(NotificationDelivery {
-        notification_id: row.notification_id,
-        subscription_id: row.subscription_id,
+        key: DeliveryKey {
+            notification_id: row.notification_id,
+            subscription_id: row.subscription_id,
+        },
         state,
         cleared_at: row.cleared_at_unix_nanos,
     })
@@ -478,7 +493,13 @@ pub(crate) async fn list_all_subscriptions(
                 .to_owned(),
         )
         .await?;
-    rows.into_iter().map(decode_subscription).collect()
+    let mut subscriptions = Vec::with_capacity(rows.len());
+    for row in rows {
+        if let Some(target) = decode_subscription(row)? {
+            subscriptions.push(target);
+        }
+    }
+    Ok(subscriptions)
 }
 
 /// Reads every tracked Required Action Notification.
@@ -603,15 +624,14 @@ pub(crate) async fn find_notification(
     row.map(decode_notification).transpose()
 }
 
-/// Conditionally claims `(notification_id, subscription_id)` for delivery.
+/// Conditionally claims `delivery` for sending.
 ///
 /// Succeeds if the notification row is still uncleared and either:
 /// - no delivery mark exists yet (and the subscription still exists), or
 /// - an earlier sender's `'sending'` claim lapsed (`claim_expires_at_unix_nanos <= now`).
 pub(crate) async fn try_claim_delivery(
     tx: &mut Transaction<'_>,
-    notification_id: &str,
-    subscription_id: &str,
+    delivery: DeliveryRef<'_>,
     claim_token: &str,
     claim_expires_at: UnixNanos,
     now: UnixNanos,
@@ -619,17 +639,21 @@ pub(crate) async fn try_claim_delivery(
     let notification_active = Query::select()
         .expr(Expr::val(1_i64))
         .from(RequiredActionNotifications::Table)
-        .and_where(Expr::col(RequiredActionNotifications::NotificationId).eq(notification_id))
+        .and_where(
+            Expr::col(RequiredActionNotifications::NotificationId).eq(delivery.notification_id),
+        )
         .and_where(Expr::col(RequiredActionNotifications::ClearedAtUnixNanos).is_null())
         .to_owned();
     let subscription_present = Query::select()
         .expr(Expr::val(1_i64))
         .from(NotificationSubscriptions::Table)
-        .and_where(Expr::col(NotificationSubscriptions::SubscriptionId).eq(subscription_id))
+        .and_where(
+            Expr::col(NotificationSubscriptions::SubscriptionId).eq(delivery.subscription_id),
+        )
         .to_owned();
     let source = Query::select()
-        .expr(Expr::val(notification_id))
-        .expr(Expr::val(subscription_id))
+        .expr(Expr::val(delivery.notification_id))
+        .expr(Expr::val(delivery.subscription_id))
         .expr(Expr::val(DELIVERY_STATE_SENDING))
         .expr(Expr::val(claim_token))
         .expr(Expr::val(claim_expires_at))
@@ -649,7 +673,7 @@ pub(crate) async fn try_claim_delivery(
                     NotificationDeliveries::ClaimExpiresAtUnixNanos,
                 ])
                 .select_from(source)
-                .map_err(|_error| Error::CorruptData("delivery claim query failed to build"))?
+                .expect("delivery claim column count matches SELECT")
                 .on_conflict(
                     OnConflict::columns([
                         NotificationDeliveries::NotificationId,
@@ -674,8 +698,12 @@ pub(crate) async fn try_claim_delivery(
                     NotificationDeliveries::ClaimExpiresAtUnixNanos,
                     claim_expires_at,
                 )
-                .and_where(Expr::col(NotificationDeliveries::NotificationId).eq(notification_id))
-                .and_where(Expr::col(NotificationDeliveries::SubscriptionId).eq(subscription_id))
+                .and_where(
+                    Expr::col(NotificationDeliveries::NotificationId).eq(delivery.notification_id),
+                )
+                .and_where(
+                    Expr::col(NotificationDeliveries::SubscriptionId).eq(delivery.subscription_id),
+                )
                 .and_where(Expr::col(NotificationDeliveries::State).eq(DELIVERY_STATE_SENDING))
                 .and_where(Expr::col(NotificationDeliveries::ClaimExpiresAtUnixNanos).lte(now))
                 .and_where(Expr::exists(notification_active))
@@ -688,8 +716,7 @@ pub(crate) async fn try_claim_delivery(
 /// Conditionally marks a claimed delivery as `'sent'` after the channel accepted it.
 pub(crate) async fn mark_delivery_sent(
     tx: &mut Transaction<'_>,
-    notification_id: &str,
-    subscription_id: &str,
+    delivery: DeliveryRef<'_>,
     now: UnixNanos,
 ) -> Result<bool, Error> {
     let updated = tx
@@ -703,8 +730,12 @@ pub(crate) async fn mark_delivery_sent(
                     NotificationDeliveries::ClaimExpiresAtUnixNanos,
                     Option::<UnixNanos>::None,
                 )
-                .and_where(Expr::col(NotificationDeliveries::NotificationId).eq(notification_id))
-                .and_where(Expr::col(NotificationDeliveries::SubscriptionId).eq(subscription_id))
+                .and_where(
+                    Expr::col(NotificationDeliveries::NotificationId).eq(delivery.notification_id),
+                )
+                .and_where(
+                    Expr::col(NotificationDeliveries::SubscriptionId).eq(delivery.subscription_id),
+                )
                 .and_where(Expr::col(NotificationDeliveries::State).eq(DELIVERY_STATE_SENDING))
                 .to_owned(),
         )
@@ -715,16 +746,19 @@ pub(crate) async fn mark_delivery_sent(
 /// Releases an active `'sending'` claim owned by `claim_token` after a failed send.
 pub(crate) async fn release_delivery_claim(
     tx: &mut Transaction<'_>,
-    notification_id: &str,
-    subscription_id: &str,
+    delivery: DeliveryRef<'_>,
     claim_token: &str,
 ) -> Result<bool, Error> {
     let deleted = tx
         .execute(
             Query::delete()
                 .from_table(NotificationDeliveries::Table)
-                .and_where(Expr::col(NotificationDeliveries::NotificationId).eq(notification_id))
-                .and_where(Expr::col(NotificationDeliveries::SubscriptionId).eq(subscription_id))
+                .and_where(
+                    Expr::col(NotificationDeliveries::NotificationId).eq(delivery.notification_id),
+                )
+                .and_where(
+                    Expr::col(NotificationDeliveries::SubscriptionId).eq(delivery.subscription_id),
+                )
                 .and_where(Expr::col(NotificationDeliveries::State).eq(DELIVERY_STATE_SENDING))
                 .and_where(Expr::col(NotificationDeliveries::ClaimToken).eq(claim_token))
                 .to_owned(),
@@ -736,8 +770,7 @@ pub(crate) async fn release_delivery_claim(
 /// Marks a delivery row cleared once the channel cleared it.
 pub(crate) async fn mark_delivery_cleared(
     tx: &mut Transaction<'_>,
-    notification_id: &str,
-    subscription_id: &str,
+    delivery: DeliveryRef<'_>,
     now: UnixNanos,
 ) -> Result<bool, Error> {
     let updated = tx
@@ -745,8 +778,12 @@ pub(crate) async fn mark_delivery_cleared(
             Query::update()
                 .table(NotificationDeliveries::Table)
                 .value(NotificationDeliveries::ClearedAtUnixNanos, now)
-                .and_where(Expr::col(NotificationDeliveries::NotificationId).eq(notification_id))
-                .and_where(Expr::col(NotificationDeliveries::SubscriptionId).eq(subscription_id))
+                .and_where(
+                    Expr::col(NotificationDeliveries::NotificationId).eq(delivery.notification_id),
+                )
+                .and_where(
+                    Expr::col(NotificationDeliveries::SubscriptionId).eq(delivery.subscription_id),
+                )
                 .and_where(Expr::col(NotificationDeliveries::ClearedAtUnixNanos).is_null())
                 .to_owned(),
         )

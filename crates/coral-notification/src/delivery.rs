@@ -17,7 +17,9 @@ use uuid::Uuid;
 
 use crate::channel::{NotificationChannel, SubscriptionTarget};
 use crate::payload::NotificationSummary;
-use crate::repository::{self, DeliveryState, NotificationDelivery, RequiredActionNotification};
+use crate::repository::{
+    self, DeliveryKey, DeliveryRef, DeliveryState, NotificationDelivery, RequiredActionNotification,
+};
 use crate::{Error, NotificationModule};
 
 /// How long one sender holds a `'sending'` delivery claim before another pass
@@ -79,7 +81,7 @@ struct PassState<'a> {
     subscriptions_by_user: HashMap<UserId, Vec<SubscriptionTarget>>,
     subscriptions_by_id: HashMap<String, SubscriptionTarget>,
     notifications: HashMap<NotificationKey, RequiredActionNotification>,
-    deliveries: HashMap<(String, String), NotificationDelivery>,
+    deliveries: HashMap<DeliveryKey, NotificationDelivery>,
     current_actions: Vec<UserRequiredAction>,
     channels: HashMap<&'static str, &'a Arc<dyn NotificationChannel>>,
     now: UnixNanos,
@@ -156,15 +158,7 @@ impl NotificationModule {
 
         let deliveries = stored_deliveries
             .into_iter()
-            .map(|delivery| {
-                (
-                    (
-                        delivery.notification_id.clone(),
-                        delivery.subscription_id.clone(),
-                    ),
-                    delivery,
-                )
-            })
+            .map(|delivery| (delivery.key.clone(), delivery))
             .collect();
 
         let channels = self
@@ -244,13 +238,13 @@ impl NotificationModule {
                 if notification.first_seen_at < subscription.created_at {
                     continue;
                 }
-                let Some(channel) = state.channels.get(subscription.channel.as_str()) else {
+                let Some(channel) = state.channels.get(subscription.address.channel_kind()) else {
                     continue;
                 };
-                if let Some(existing) = state.deliveries.get(&(
-                    notification.notification_id.clone(),
-                    subscription.subscription_id.clone(),
-                )) && is_delivered_or_claimed(existing.state, state.now)
+                if let Some(existing) = state.deliveries.get(&DeliveryKey {
+                    notification_id: notification.notification_id.clone(),
+                    subscription_id: subscription.subscription_id.clone(),
+                }) && is_delivered_or_claimed(existing.state, state.now)
                 {
                     continue;
                 }
@@ -269,18 +263,16 @@ impl NotificationModule {
         summary: &NotificationSummary,
         now: UnixNanos,
     ) -> Result<(), Error> {
+        let delivery = DeliveryRef {
+            notification_id: &summary.notification_id,
+            subscription_id: &subscription.subscription_id,
+        };
         let claim_token = Uuid::new_v4().to_string();
         let claim_expires_at = now.saturating_add(DELIVERY_CLAIM_TTL);
         let mut tx = self.database().begin().await?;
-        let claimed = repository::try_claim_delivery(
-            &mut tx,
-            &summary.notification_id,
-            &subscription.subscription_id,
-            &claim_token,
-            claim_expires_at,
-            now,
-        )
-        .await?;
+        let claimed =
+            repository::try_claim_delivery(&mut tx, delivery, &claim_token, claim_expires_at, now)
+                .await?;
         tx.commit().await?;
         if !claimed {
             return Ok(());
@@ -289,13 +281,7 @@ impl NotificationModule {
         match channel.show(subscription, summary, now).await {
             Ok(()) => {
                 let mut tx = self.database().begin().await?;
-                repository::mark_delivery_sent(
-                    &mut tx,
-                    &summary.notification_id,
-                    &subscription.subscription_id,
-                    now,
-                )
-                .await?;
+                repository::mark_delivery_sent(&mut tx, delivery, now).await?;
                 tx.commit().await?;
             }
             Err(error) => {
@@ -304,13 +290,7 @@ impl NotificationModule {
                     "required action notification delivery failed; will retry on a later pass"
                 );
                 let mut tx = self.database().begin().await?;
-                repository::release_delivery_claim(
-                    &mut tx,
-                    &summary.notification_id,
-                    &subscription.subscription_id,
-                    &claim_token,
-                )
-                .await?;
+                repository::release_delivery_claim(&mut tx, delivery, &claim_token).await?;
                 tx.commit().await?;
             }
         }
@@ -336,7 +316,7 @@ impl NotificationModule {
             HashMap::new();
         for delivery in state.deliveries.values() {
             deliveries_by_notification
-                .entry(delivery.notification_id.as_str())
+                .entry(delivery.key.notification_id.as_str())
                 .or_default()
                 .push(delivery);
         }
@@ -406,11 +386,11 @@ impl NotificationModule {
             if delivery.state != DeliveryState::Sent || delivery.cleared_at.is_some() {
                 continue;
             }
-            let Some(subscription) = state.subscriptions_by_id.get(&delivery.subscription_id)
+            let Some(subscription) = state.subscriptions_by_id.get(&delivery.key.subscription_id)
             else {
                 continue;
             };
-            let Some(channel) = state.channels.get(subscription.channel.as_str()) else {
+            let Some(channel) = state.channels.get(subscription.address.channel_kind()) else {
                 continue;
             };
             match channel
@@ -421,8 +401,10 @@ impl NotificationModule {
                     let mut tx = self.database().begin().await?;
                     repository::mark_delivery_cleared(
                         &mut tx,
-                        &notification.notification_id,
-                        &subscription.subscription_id,
+                        DeliveryRef {
+                            notification_id: &notification.notification_id,
+                            subscription_id: &subscription.subscription_id,
+                        },
                         state.now,
                     )
                     .await?;
