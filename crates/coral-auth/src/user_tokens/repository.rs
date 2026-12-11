@@ -6,7 +6,7 @@
 //! Nothing observes these rows, so writes use `execute`, not `execute_change`:
 //! a grant changing must not wake activity observers or Run waits.
 
-use coral_db::{Database, Transaction, UnixNanos};
+use coral_db::{Database, QueryExecutor, RowLock, Transaction, UnixNanos};
 use coral_workspace::{UserId, WorkspaceId};
 use sea_query::{Expr, ExprTrait as _, Iden, Order, Query};
 
@@ -76,21 +76,20 @@ struct PresentedRow {
 }
 
 impl PresentedRow {
-    /// Decodes the row; a value no grant could have written is corrupt.
-    fn decode(self) -> Result<PresentedToken, TokenRefusal> {
+    /// Decodes the row; a value no grant could have written names the corrupt
+    /// field.
+    fn decode_raw(self) -> Result<PresentedToken, &'static str> {
         let private_audience = match self.private_audience.as_deref() {
-            Some(audience) => Some(
-                PrivateAudience::parse(audience)
-                    .ok_or(TokenRefusal::Corrupt("corrupt_grant_audience"))?,
-            ),
+            Some(audience) => {
+                Some(PrivateAudience::parse(audience).ok_or("corrupt_grant_audience")?)
+            }
             None => None,
         };
-        let corrupt_workspace = |_error| TokenRefusal::Corrupt("corrupt_grant_workspace");
+        let corrupt_workspace = |_error| "corrupt_grant_workspace";
         Ok(PresentedToken {
             grant_id: self.grant_id,
             scope: Scope {
-                user_id: UserId::parse(&self.user_id)
-                    .map_err(|_error| TokenRefusal::Corrupt("corrupt_grant_user"))?,
+                user_id: UserId::parse(&self.user_id).map_err(|_error| "corrupt_grant_user")?,
                 client_id: self.client_id,
                 resource: self.resource,
                 private_audience,
@@ -107,6 +106,11 @@ impl PresentedRow {
             expires_at: self.expires_at_unix_nanos,
             consumed: self.consumed_at_unix_nanos.is_some(),
         })
+    }
+
+    /// Decodes the row; a value no grant could have written is corrupt.
+    fn decode(self) -> Result<PresentedToken, TokenRefusal> {
+        self.decode_raw().map_err(TokenRefusal::Corrupt)
     }
 }
 
@@ -127,13 +131,21 @@ struct SessionRow {
     expires_at_unix_nanos: UnixNanos,
 }
 
+/// What reading a Web Session row found before authority checks.
+pub(super) enum StoredSession {
+    /// The row decoded into a Web Session and its Refresh Grant.
+    Valid(PresentedSession),
+    /// A column holds a value Coral could not have written.
+    Corrupt(&'static str),
+}
+
 /// Reads the session a handle digest names and the grant it holds, without
-/// holding a writer.
-pub(super) async fn find_session(
-    database: &Database,
+/// holding a writer, preserving raw database and decode failures.
+pub(super) async fn find_stored_session(
+    executor: impl QueryExecutor,
     session_digest: &str,
-) -> Result<Option<PresentedSession>, TokenRefusal> {
-    let row: Option<SessionRow> = database
+) -> Result<Option<StoredSession>, coral_db::Error> {
+    let row: Option<SessionRow> = executor
         .fetch_optional(
             Query::select()
                 .columns([
@@ -155,10 +167,9 @@ pub(super) async fn find_session(
                 .and_where(Expr::col((Sessions::Table, Sessions::SessionDigest)).eq(session_digest))
                 .to_owned(),
         )
-        .await
-        .map_err(|error| unavailable(&error))?;
-    row.map(|row| {
-        let token = PresentedRow {
+        .await?;
+    Ok(row.map(|row| {
+        match (PresentedRow {
             grant_id: row.grant_id,
             user_id: row.user_id,
             client_id: row.client_id,
@@ -168,15 +179,33 @@ pub(super) async fn find_session(
             scoped_tokens: row.scoped_tokens,
             expires_at_unix_nanos: row.expires_at_unix_nanos,
             consumed_at_unix_nanos: None,
-        }
-        .decode()?;
-        Ok(PresentedSession {
-            grant_id: token.grant_id,
-            scope: token.scope,
-            expires_at: token.expires_at,
         })
-    })
-    .transpose()
+        .decode_raw()
+        {
+            Ok(token) => StoredSession::Valid(PresentedSession {
+                grant_id: token.grant_id,
+                scope: token.scope,
+                expires_at: token.expires_at,
+            }),
+            Err(code) => StoredSession::Corrupt(code),
+        }
+    }))
+}
+
+/// Reads the session a handle digest names and the grant it holds, without
+/// holding a writer.
+pub(super) async fn find_session(
+    executor: impl QueryExecutor,
+    session_digest: &str,
+) -> Result<Option<PresentedSession>, TokenRefusal> {
+    match find_stored_session(executor, session_digest)
+        .await
+        .map_err(|error| unavailable(&error))?
+    {
+        None => Ok(None),
+        Some(StoredSession::Valid(session)) => Ok(Some(session)),
+        Some(StoredSession::Corrupt(code)) => Err(TokenRefusal::Corrupt(code)),
+    }
 }
 
 pub(super) async fn insert_session(
@@ -462,6 +491,69 @@ pub(super) async fn evict_oldest(
     )
     .await
     .map_err(|error| unavailable(&error))?;
+    Ok(())
+}
+
+/// Holds an unexpired Web Session's grant row for `user_id` until the commit,
+/// and returns its `(grant_id, session_expires_at)` when both the session and
+/// its grant are unexpired at `now`.
+pub(super) async fn hold_live_session_grant(
+    tx: &mut Transaction<'_>,
+    session_digest: &str,
+    user_id: &UserId,
+    now: UnixNanos,
+) -> Result<Option<(String, UnixNanos)>, coral_db::Error> {
+    let Some((grant_id,)): Option<(String,)> = tx
+        .fetch_optional_locked(
+            Query::select()
+                .column(Grants::GrantId)
+                .from(Grants::Table)
+                .and_where(Expr::col(Grants::UserId).eq(user_id.as_str()))
+                .and_where(Expr::col(Grants::ExpiresAtUnixNanos).gt(now))
+                .and_where(
+                    Expr::col(Grants::GrantId).in_subquery(
+                        Query::select()
+                            .column(Sessions::GrantId)
+                            .from(Sessions::Table)
+                            .and_where(Expr::col(Sessions::SessionDigest).eq(session_digest))
+                            .and_where(Expr::col(Sessions::ExpiresAtUnixNanos).gt(now))
+                            .to_owned(),
+                    ),
+                )
+                .to_owned(),
+            RowLock::Exclusive,
+        )
+        .await?
+    else {
+        return Ok(None);
+    };
+    let session_expiry: Option<(UnixNanos,)> = tx
+        .fetch_optional(
+            Query::select()
+                .column(Sessions::ExpiresAtUnixNanos)
+                .from(Sessions::Table)
+                .and_where(Expr::col(Sessions::SessionDigest).eq(session_digest))
+                .and_where(Expr::col(Sessions::GrantId).eq(&grant_id))
+                .to_owned(),
+        )
+        .await?;
+    Ok(session_expiry.map(|(expires_at,)| (grant_id, expires_at)))
+}
+
+/// Deletes every grant a User holds except `kept_grant_id`.
+pub(super) async fn delete_user_grants_except(
+    tx: &mut Transaction<'_>,
+    user_id: &UserId,
+    kept_grant_id: &str,
+) -> Result<(), coral_db::Error> {
+    tx.execute(
+        Query::delete()
+            .from_table(Grants::Table)
+            .and_where(Expr::col(Grants::UserId).eq(user_id.as_str()))
+            .and_where(Expr::col(Grants::GrantId).ne(kept_grant_id))
+            .to_owned(),
+    )
+    .await?;
     Ok(())
 }
 
