@@ -23,9 +23,11 @@
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use coral_db::Database;
 use coral_telemetry::safe;
 use tokio::task::AbortHandle;
 
@@ -95,11 +97,100 @@ impl Passes {
         handle
     }
 
+    /// Runs `pass` immediately, then whenever `database`'s committed-change
+    /// signal fires (at most once every `min_gap`), with `cadence` as the
+    /// backstop when no change signal arrives.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `min_gap` or `cadence` is zero.
+    pub(crate) fn start_following_changes<P, F>(
+        &mut self,
+        name: &'static str,
+        database: Arc<Database>,
+        min_gap: Duration,
+        cadence: Duration,
+        pass: P,
+    ) -> AbortHandle
+    where
+        P: FnMut() -> F + Send + 'static,
+        F: Future<Output = Result<(), &'static str>> + Send + 'static,
+    {
+        assert!(!min_gap.is_zero(), "a pass's minimum gap must be positive");
+        assert!(!cadence.is_zero(), "a pass's cadence must be positive");
+        self.start_on_change_signal(
+            name,
+            move || database.subscribe_changes().ok(),
+            min_gap,
+            cadence,
+            pass,
+        )
+    }
+
+    fn start_on_change_signal<C, S, P, F>(
+        &mut self,
+        name: &'static str,
+        mut subscribe: S,
+        min_gap: Duration,
+        cadence: Duration,
+        mut pass: P,
+    ) -> AbortHandle
+    where
+        C: ChangeSignal + Send + 'static,
+        S: FnMut() -> Option<C> + Send + 'static,
+        P: FnMut() -> F + Send + 'static,
+        F: Future<Output = Result<(), &'static str>> + Send + 'static,
+    {
+        let handle = tokio::spawn(async move {
+            loop {
+                // Subscribe before each run so commits during the run wake the
+                // next wait, while commits already coalesced during the
+                // throttle sleep do not trigger an extra run afterwards.
+                let mut changes = subscribe();
+                let started = tokio::time::Instant::now();
+                run(name, &mut pass).await;
+
+                let earliest_next = started + min_gap;
+                let backstop = started + cadence;
+                let woke_by_change = if let Some(subscription) = &mut changes {
+                    tokio::select! {
+                        available = subscription.wait_changed() => {
+                            if !available {
+                                tokio::time::sleep_until(backstop).await;
+                            }
+                            available
+                        }
+                        () = tokio::time::sleep_until(backstop) => false,
+                    }
+                } else {
+                    tokio::time::sleep_until(backstop).await;
+                    false
+                };
+                if woke_by_change {
+                    tokio::time::sleep_until(earliest_next.min(backstop)).await;
+                }
+            }
+        })
+        .abort_handle();
+        self.running.push(handle.clone());
+        handle
+    }
+
     /// Stops every pass. Idempotent.
     pub(crate) fn stop(&self) {
         for pass in &self.running {
             pass.abort();
         }
+    }
+}
+
+trait ChangeSignal {
+    fn wait_changed(&mut self) -> impl Future<Output = bool> + Send;
+}
+
+impl ChangeSignal for coral_db::ChangeSubscription {
+    async fn wait_changed(&mut self) -> bool {
+        self.changed().await.is_ok()
     }
 }
 
@@ -348,5 +439,76 @@ mod tests {
         ] {
             assert!(exported.contains(expected), "{expected}: {exported}");
         }
+    }
+
+    impl super::ChangeSignal for tokio::sync::watch::Receiver<()> {
+        async fn wait_changed(&mut self) -> bool {
+            self.changed().await.is_ok()
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_change_driven_pass_wakes_on_commits_throttles_bursts_and_keeps_its_backstop() {
+        let (signal_tx, _) = tokio::sync::watch::channel(());
+        let starts: Starts = Arc::default();
+        let began = tokio::time::Instant::now();
+        let seen = Arc::clone(&starts);
+
+        let mut passes = Passes::default();
+        let subscriber = signal_tx.clone();
+        passes.start_on_change_signal(
+            "change_driven",
+            move || Some(subscriber.subscribe()),
+            SECOND,
+            Duration::from_secs(15),
+            move || {
+                seen.lock().unwrap().push(began.elapsed());
+                async { Ok(()) }
+            },
+        );
+
+        // Initial run starts immediately at t = 0.
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        assert_eq!(*starts.lock().unwrap(), [Duration::ZERO]);
+
+        // After sitting idle past min_gap (t = 3s), a change wakes the pass at once.
+        tokio::time::sleep(Duration::from_millis(2990)).await;
+        signal_tx.send_replace(());
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        assert_eq!(
+            *starts.lock().unwrap(),
+            [Duration::ZERO, Duration::from_secs(3)]
+        );
+
+        // A burst of changes within min_gap coalesces into a single run at t = 4s.
+        signal_tx.send_replace(());
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        signal_tx.send_replace(());
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(starts.lock().unwrap().len(), 2);
+
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        assert_eq!(
+            *starts.lock().unwrap(),
+            [
+                Duration::ZERO,
+                Duration::from_secs(3),
+                Duration::from_secs(4),
+            ]
+        );
+
+        // With no more changes, the cadence backstop runs once at t = 19s (4s + 15s).
+        tokio::time::sleep(Duration::from_secs(14)).await;
+        assert_eq!(starts.lock().unwrap().len(), 3);
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert_eq!(
+            *starts.lock().unwrap(),
+            [
+                Duration::ZERO,
+                Duration::from_secs(3),
+                Duration::from_secs(4),
+                Duration::from_secs(19),
+            ]
+        );
     }
 }

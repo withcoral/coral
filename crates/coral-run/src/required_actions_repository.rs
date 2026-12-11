@@ -585,3 +585,70 @@ pub(crate) async fn queue(
         .collect::<Result<Vec<_>, Error>>()?;
     Ok((queued, has_more))
 }
+
+/// Returns the subset of `requests` that are still non-terminal:
+/// - an Approval Request whose row is `pending` and whose Run is still `running`;
+/// - an Account Connection Request whose row is `pending`.
+pub(crate) async fn non_terminal_requests(
+    tx: &mut Transaction<'_>,
+    requests: &[RequiredActionRequest],
+) -> Result<HashSet<RequiredActionRequest>, Error> {
+    const CHUNK_SIZE: usize = 500;
+    let mut approval_ids = Vec::new();
+    let mut connection_ids = Vec::new();
+    for request in requests {
+        match request {
+            RequiredActionRequest::InvocationApproval(id) => approval_ids.push(id.clone()),
+            RequiredActionRequest::AccountConnection(id) => connection_ids.push(*id),
+        }
+    }
+
+    let mut non_terminal = HashSet::new();
+    for chunk in approval_ids.chunks(CHUNK_SIZE) {
+        if chunk.is_empty() {
+            continue;
+        }
+        let values: Vec<String> = chunk.iter().map(ToString::to_string).collect();
+        let rows: Vec<(String,)> = tx
+            .fetch_all(
+                Query::select()
+                    .expr(col("a", "id"))
+                    .from_as(Alias::new("invocation_approvals"), Alias::new("a"))
+                    .join_as(
+                        JoinType::InnerJoin,
+                        Alias::new("program_run_records"),
+                        Alias::new("r"),
+                        col("r", "workspace_id")
+                            .eq(col("a", "workspace_id"))
+                            .and(col("r", "id").eq(col("a", "run_id"))),
+                    )
+                    .and_where(col("a", "id").is_in(values))
+                    .and_where(
+                        col("a", "state").eq(crate::approval::ApprovalState::Pending.storage()),
+                    )
+                    .and_where(crate::history_repository::running())
+                    .to_owned(),
+            )
+            .await?;
+        for (id,) in rows {
+            non_terminal.insert(RequiredActionRequest::InvocationApproval(
+                crate::approval::ApprovalId::parse(&id)?,
+            ));
+        }
+    }
+
+    if !connection_ids.is_empty() {
+        let pending_connections =
+            coral_provider::account::history_repository::pending_connection_ids_in_transaction(
+                tx,
+                &connection_ids,
+            )
+            .await
+            .map_err(Error::Provider)?;
+        for id in pending_connections {
+            non_terminal.insert(RequiredActionRequest::AccountConnection(id));
+        }
+    }
+
+    Ok(non_terminal)
+}

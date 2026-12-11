@@ -8,6 +8,7 @@ use coral_task::{
     AttemptEvidence, AttemptKind, AttemptOutcome, InteractionId, TaskIdentity, TaskOutcome,
 };
 use coral_workspace::{HistoryScope, PrincipalId, WorkspaceId};
+pub(super) use execution::run_error;
 use tonic::{Request, Response, Status};
 use wire::inspect_task_interaction_response::Evidence;
 

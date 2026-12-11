@@ -17,6 +17,7 @@ base64.workspace = true
 coral-credentials.workspace = true
 coral-db.workspace = true
 coral-outbound = { workspace = true, features = ["transport"] }
+coral-run.workspace = true
 coral-telemetry.workspace = true
 coral-workspace.workspace = true
 http.workspace = true
@@ -31,6 +32,7 @@ uuid.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+coral-provider.workspace = true
 coral-test-support.workspace = true
 coral-workspace = { workspace = true, features = ["test-fixtures"] }
 jsonwebtoken.workspace = true

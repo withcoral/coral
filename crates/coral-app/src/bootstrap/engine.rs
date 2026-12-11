@@ -389,8 +389,10 @@ impl BootedEngine {
         let mut passes = Passes::default();
         start_passes(
             &mut passes,
+            &modules.database,
             &modules.runs,
             &modules.accounts,
+            &modules.notifications,
             modules.releases.clone(),
             usage_reporting,
             &modules.clock,
@@ -815,14 +817,40 @@ async fn install_coral_providers(
 
 /// Schedules the periodic passes. A pass that takes the time reads `clock`,
 /// the instance's one clock, when it runs.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "bootstrap wires every periodic pass from the Engine's domain modules"
+)]
 fn start_passes(
     passes: &mut Passes,
+    database: &Arc<Database>,
     runs: &coral_run::RunModule,
     accounts: &coral_provider::account::AccountModule,
+    notifications: &coral_notification::NotificationModule,
     releases: Option<coral_release::ReleaseCheck>,
     usage: Option<UsageReporting>,
     clock: &Arc<dyn coral_db::Clock>,
 ) {
+    {
+        let runs = runs.clone();
+        let notifications = notifications.clone();
+        let clock = Arc::clone(clock);
+        passes.start_following_changes(
+            "required_action_notifications",
+            Arc::clone(database),
+            coral_notification::NOTIFICATION_PASS_MIN_GAP,
+            coral_notification::NOTIFICATION_PASS_CADENCE,
+            move || {
+                let (runs, notifications, now) = (runs.clone(), notifications.clone(), clock.now());
+                async move {
+                    notifications
+                        .deliver_required_actions(&runs, now)
+                        .await
+                        .map_err(|error| error.code())
+                }
+            },
+        );
+    }
     {
         let runs = runs.clone();
         let interval = coral_run::RUN_SWEEP_INTERVAL;

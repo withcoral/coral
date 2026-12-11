@@ -2715,3 +2715,102 @@ async fn required_actions_for_users_reads_only_pending_invocations_on_sqlite() {
         "every scan of tool_invocations uses idx_tool_invocations_pending: {plan:?}"
     );
 }
+
+/// Catches: a notification row being deleted while its request is still
+/// non-terminal (e.g. a Workspace Owner temporarily loses their role), or kept
+/// forever once its Approval Request or Account Connection Request is terminal.
+#[tokio::test(flavor = "multi_thread")]
+async fn non_terminal_required_actions_tracks_pending_vs_terminal_requests() {
+    let retained = RetainedConnection::new().await;
+    let pending_connection = crate::RequiredActionRequest::AccountConnection(retained.original);
+
+    // Add a separate approval-required tool in the same workspace.
+    let approval_tool = retained
+        .fixture
+        .user_tool("user:non-terminal-approval-owner", "Approval Workspace")
+        .await;
+    retained.fixture.require_approval(&approval_tool).await;
+
+    // Empty input returns empty set without error.
+    assert!(
+        retained
+            .runs
+            .non_terminal_required_actions(&[])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    let (pending_run, pending_approval_action) = start_waiting_action(
+        &retained.runs,
+        &approval_tool.principal,
+        &approval_tool.principal,
+        &approval_tool.workspace_id,
+        submission(INVOKE_WEATHER),
+    )
+    .await;
+    let pending_approval = pending_approval_action.request;
+    let (canceled_run, canceled_approval_action) = start_waiting_action(
+        &retained.runs,
+        &approval_tool.principal,
+        &approval_tool.principal,
+        &approval_tool.workspace_id,
+        submission(INVOKE_WEATHER),
+    )
+    .await;
+    let canceled_approval = canceled_approval_action.request;
+
+    let missing_approval = crate::RequiredActionRequest::InvocationApproval(
+        crate::approval::ApprovalId::parse("00000000-0000-4000-8000-000000000099").unwrap(),
+    );
+    let queried = vec![
+        pending_approval.clone(),
+        canceled_approval.clone(),
+        pending_connection.clone(),
+        missing_approval.clone(),
+    ];
+
+    let before = retained
+        .runs
+        .non_terminal_required_actions(&queried)
+        .await
+        .unwrap();
+    assert!(before.contains(&pending_approval));
+    assert!(before.contains(&canceled_approval));
+    assert!(before.contains(&pending_connection));
+    assert!(!before.contains(&missing_approval));
+
+    // Cancel the second approval's Run and end the connection request.
+    retained
+        .runs
+        .cancel(
+            &approval_tool.principal,
+            &approval_tool.workspace_id,
+            &canceled_run,
+            &immediate(None, 1),
+        )
+        .await
+        .unwrap();
+    retained.end_original().await;
+
+    let after = retained
+        .runs
+        .non_terminal_required_actions(&queried)
+        .await
+        .unwrap();
+    assert!(after.contains(&pending_approval));
+    assert!(!after.contains(&canceled_approval));
+    assert!(!after.contains(&pending_connection));
+    assert!(!after.contains(&missing_approval));
+
+    retained
+        .runs
+        .cancel(
+            &approval_tool.principal,
+            &approval_tool.workspace_id,
+            &pending_run,
+            &immediate(None, 1),
+        )
+        .await
+        .unwrap();
+}

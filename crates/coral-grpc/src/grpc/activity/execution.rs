@@ -6,7 +6,7 @@ use crate::grpc::status;
 use coral_run::InvocationStatus;
 
 /// The status of one coral-run failure, for every service.
-pub(super) fn run_error(error: coral_run::Error) -> Status {
+pub(crate) fn run_error(error: coral_run::Error) -> Status {
     match error {
         coral_run::Error::RunNotFound | coral_run::Error::ApprovalNotFound => status::not_found(),
         coral_run::Error::InvalidInput(_) => status::invalid(),

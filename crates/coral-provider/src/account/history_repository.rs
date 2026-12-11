@@ -82,3 +82,15 @@ pub fn has_pending_connection(
             ),
         ))
 }
+
+/// Returns the subset of `ids` whose Account Connection Request row is still
+/// recorded `pending`. Internal liveness read for notification retention; grants
+/// no inspection or resolution authority.
+/// # Errors
+/// Returns database or row-parsing errors.
+pub async fn pending_connection_ids_in_transaction(
+    tx: &mut coral_db::Transaction<'_>,
+    ids: &[super::ConnectionRequestId],
+) -> Result<std::collections::HashSet<super::ConnectionRequestId>, crate::Error> {
+    super::repository::pending_connection_ids(tx, ids).await
+}

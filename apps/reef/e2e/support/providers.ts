@@ -21,8 +21,12 @@ import { openCreateWorkspace } from './sidebar.ts'
 export { collectDataResponses } from './data-responses.ts'
 
 /** Creates a Workspace over the management API and returns its id. */
-export async function createWorkspace(accessToken: string | undefined, name: string) {
-  const workspace = await managementClients(accessToken).workspaces.createWorkspace({
+export async function createWorkspace(
+  accessToken: string | undefined,
+  name: string,
+  target?: Target,
+) {
+  const workspace = await managementClients(accessToken, target).workspaces.createWorkspace({
     displayName: name,
     requestId: crypto.randomUUID(),
   })
