@@ -154,8 +154,12 @@ function recordMotion(region: () => Element) {
   const startViewTransition = Document.prototype.startViewTransition
   // A real view transition in the test page closes Vitest's browser connection, so record
   // it and apply its update at once instead, and the story's own assertion reports it.
-  Document.prototype.startViewTransition = function (update?: ViewTransitionUpdateCallback) {
+  Document.prototype.startViewTransition = function (
+    options?: Parameters<typeof startViewTransition>[0],
+  ) {
     css.push('view transition')
+    // It takes the update itself, or an object that holds it.
+    const update = typeof options === 'function' ? options : options?.update
     const done = Promise.resolve(update?.())
     return {
       finished: done,
@@ -165,8 +169,13 @@ function recordMotion(region: () => Element) {
     } as unknown as ViewTransition
   } as typeof startViewTransition
   return {
-    /** What started since the last call, by kind. */
-    take: () => {
+    /**
+     * What started since the last call, by kind. Chromium sends CSS start events in its
+     * next rendering update, which a showing heading does not wait for, so wait for two.
+     */
+    take: async () => {
+      for (let frame = 0; frame < 2; frame++)
+        await new Promise((resolve) => requestAnimationFrame(resolve))
       const started = [...web.started.filter(({ note }) => note).map(() => 'animate'), ...css]
       web.clear()
       css.splice(0)
@@ -201,26 +210,26 @@ export const SwitchesAtOnce: Story = {
     try {
       await select('mail.check')
       await shows('mail.check')
-      await expect(motion.take()).toEqual([])
+      await expect(await motion.take()).toEqual([])
       await back()
       await shows('mail.send')
-      await expect(motion.take()).toEqual([])
+      await expect(await motion.take()).toEqual([])
 
       rail().focus()
       await press('{ArrowDown}')
       await shows('mail.check')
-      await expect(motion.take()).toEqual([])
+      await expect(await motion.take()).toEqual([])
       await press('{ArrowUp}')
       await shows('mail.send')
-      await expect(motion.take()).toEqual([])
+      await expect(await motion.take()).toEqual([])
       await expect(rail()).toHaveFocus()
 
       await select('mail.notify')
       await shows('mail.notify')
-      await expect(motion.take()).toEqual([])
+      await expect(await motion.take()).toEqual([])
       await select('billing.list')
       await shows('billing.list')
-      await expect(motion.take()).toEqual([])
+      await expect(await motion.take()).toEqual([])
     } finally {
       motion.stop()
     }
