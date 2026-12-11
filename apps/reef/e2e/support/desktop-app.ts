@@ -90,13 +90,35 @@ export async function withDesktopApp(
           child.once('exit', (code, signal) => resolve({ code, signal })),
         )
         const exited = () => child.exitCode !== null || child.signalCode !== null
+        const closeTimeoutMs = process.platform === 'darwin' ? 30_000 : 15_000
+        // On macOS app.quit() closes the window but leaves Desktop running.
+        const closeContext = async () => {
+          if (process.platform !== 'darwin') return launched.close()
+          await launched.evaluate(({ Menu }) => {
+            type Item = { label: string; submenu: { items: Item[] } | null; click(): void }
+            const find = (items: Item[]): Item | undefined => {
+              for (const item of items) {
+                if (item.label === 'Quit Completely') return item
+                const inner = item.submenu && find(item.submenu.items)
+                if (inner) return inner
+              }
+            }
+            const quit = find(Menu.getApplicationMenu()?.items ?? [])
+            if (!quit) throw new Error('No Quit Completely menu item')
+            // After this call returns, so the inspector can answer it.
+            setTimeout(() => quit.click(), 0)
+          })
+          await exit!
+        }
         try {
           const page = await launched.firstWindow()
           const video = page.video()
           return {
             context: launched.context(),
             page,
-            closeContext: () => launched.close(),
+            // Desktop can drain its runtime and Reef sequentially during shutdown.
+            closeTimeoutMs: process.platform === 'darwin' ? closeTimeoutMs : undefined,
+            closeContext,
             async saveVideo(path) {
               if (!video) throw new Error('The window recorded no video')
               // The app and Playwright's connection to it are gone by now,
@@ -110,7 +132,7 @@ export async function withDesktopApp(
           }
         } catch (error) {
           // Quit runs Desktop's own shutdown; force only what it leaves behind.
-          await bounded(launched.close(), 15_000, 'Desktop quit').catch(() => {})
+          await bounded(closeContext(), closeTimeoutMs, 'Desktop quit').catch(() => {})
           if (!exited()) await forceStop(launched)
           throw error
         }
@@ -218,7 +240,7 @@ const runExecutor = (row: { args: string }) => /\srun-executor(\s|$)/.test(row.a
 export async function desktopProcesses(app: ElectronApplication): Promise<DesktopProcesses> {
   const owned = await descendantProcesses(app.process().pid!)
   // coral.exe on Windows.
-  const coral = owned.filter((row) => /[/\\]resources[/\\]coral[/\\]coral\b/.test(row.args))
+  const coral = owned.filter((row) => /[/\\]resources[/\\]coral[/\\]coral\b/i.test(row.args))
   return {
     runtime: coral.filter((row) => !runExecutor(row)).map((row) => row.pid),
     runExecutors: coral.filter(runExecutor).map((row) => row.pid),

@@ -1,14 +1,12 @@
 // Where the desktop suite's Desktop keeps its data. Desktop finds its data
 // folder as it does for a person, so the app has no test hook.
 //
-// On Linux each test gets a temporary home, which HOME and XDG_CONFIG_HOME
-// select. On Windows the suite does not rely on variables to move the profile:
-// it uses the user's real one. That is safe only on a disposable machine, so
-// setup refuses to start when Desktop data is already there, and each test
-// deletes only what an earlier test in this run left.
+// On Linux and macOS each test gets a temporary home. On Windows the suite
+// uses the user's real profile. macOS preferences may also be shared despite
+// a temporary home, so both platforms need a disposable machine.
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { tmpdir, userInfo } from 'node:os'
 import { join } from 'node:path'
 
 import { DESKTOP_DATA, type DesktopApp } from './config.ts'
@@ -23,12 +21,17 @@ export interface DesktopProfile {
 
 /** Fails the run before any test when a profile could hold a person's data. */
 export function checkDesktopProfiles(desktop: DesktopApp): void {
-  // macOS finds the profile through the system, not HOME, so a temporary home
-  // would not keep a person's data apart.
-  if (process.platform !== 'linux' && process.platform !== 'win32')
-    throw new Error('The desktop suite runs on Linux and Windows')
-  if (process.platform !== 'win32') return
-  const data = join(windowsAppData(desktop), DESKTOP_DATA)
+  if (!['linux', 'win32', 'darwin'].includes(process.platform))
+    throw new Error('The desktop suite runs on Linux, macOS and Windows')
+  if (process.platform === 'linux') return
+  if (process.platform === 'darwin' && process.env.E2E_DISPOSABLE_MACOS !== '1')
+    throw new Error('Set E2E_DISPOSABLE_MACOS=1 only on a disposable Mac')
+  const data = join(
+    process.platform === 'darwin'
+      ? join(userInfo().homedir, 'Library', 'Application Support')
+      : windowsAppData(desktop),
+    DESKTOP_DATA,
+  )
   if (existsSync(data))
     throw new Error(`Desktop data exists at ${data}; run the desktop suite on a disposable machine`)
 }
@@ -49,6 +52,15 @@ export async function freshDesktopProfile(
     return { profile: { appData, env: {} } }
   }
   const home = await mkdtemp(join(tmpdir(), 'coral-desktop-'))
+  if (process.platform === 'darwin') {
+    // Foundation uses CFFIXED_USER_HOME; HOME alone leaves Electron's data in the real Library.
+    const appData = join(home, 'Library', 'Application Support')
+    await turnSemanticSearchOff(appData)
+    return {
+      profile: { appData, env: { HOME: home, CFFIXED_USER_HOME: home } },
+      remove: () => rm(home, { recursive: true, force: true }),
+    }
+  }
   const appData = join(home, '.config')
   await turnSemanticSearchOff(appData)
   return {

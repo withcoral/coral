@@ -25,7 +25,8 @@ Default: main with genuine sign-in and SQLite.
 Postgres runs the same product scenarios in a disposable database.
 Local mode runs the Reef build that Desktop ships, without Electron.
 Desktop packages the Linux app and drives it in Electron; it needs a display.
-E2E_DESKTOP_EXECUTABLE drives an installed app instead, on Linux or Windows.
+E2E_DESKTOP_EXECUTABLE drives an installed app instead. On a disposable Mac, set
+E2E_DISPOSABLE_MACOS=1; only the window-controls Desktop scenario runs there.
 Multi-instance runs two Coral Instances on one disposable Postgres database.
 Helm-install installs the Helm chart on a kind cluster and drives it through its HTTPRoutes.
 Examples: --database postgres accounts/    --suite local-mode    --suite multi-instance`)
@@ -102,6 +103,7 @@ try {
     'E2E_HARNESS_PROBES',
     'E2E_CORAL_BINARY',
     'E2E_DESKTOP_EXECUTABLE',
+    'E2E_DISPOSABLE_MACOS',
     'E2E_SUITE',
     'E2E_DATABASE',
     'E2E_POSTGRES_TEST_URL',
