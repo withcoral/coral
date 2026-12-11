@@ -86,7 +86,9 @@ export function NotificationsPage({
             description={
               switchOn
                 ? 'Send a test notification to this browser.'
-                : 'Turn on notifications to send a test.'
+                : blocked
+                  ? 'Allow notifications in your browser settings to send a test.'
+                  : 'Turn on notifications to send a test.'
             }
             action={
               <Button.TextButton

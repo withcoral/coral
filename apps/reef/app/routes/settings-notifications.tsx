@@ -57,7 +57,7 @@ export default function SettingsNotificationsRoute({ loaderData }: Route.Compone
         const prepared = await prepareBrowserSubscription(webPush.vapidPublicKey)
         if (!prepared.ok) {
           if (prepared.reason === 'browser-error') {
-            setLocalError(prepared.message ?? 'Coral could not turn notifications on.')
+            setLocalError(prepared.message ?? 'Try turning notifications on again.')
           }
           return
         }

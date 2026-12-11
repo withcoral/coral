@@ -27,7 +27,7 @@ it('returns availability and VAPID public key when Coral offers Web Push', async
   expect(result.data.webPush).toEqual({ available: true, vapidPublicKey: 'vapid-pub-123' })
 })
 
-// Catches: web_push = false or non-https public URL exposing a broken switch.
+// Catches: Coral reporting Web Push unavailable exposing a broken switch.
 it('reports unavailable when Coral reports Web Push disabled', async () => {
   coral.transport = fakeManagementTransport({
     notifications: {
@@ -47,14 +47,17 @@ it('treats UNIMPLEMENTED from an older Coral as notifications unavailable withou
 })
 
 // Catches: real auth or outage errors being swallowed as unavailable.
-it('propagates real Coral errors through managementFailure', async () => {
+it.each<[Code, number]>([
+  [Code.PermissionDenied, 403],
+  [Code.Unavailable, 503],
+])('propagates Coral %s errors as HTTP %i through managementFailure', async (code, status) => {
   coral.transport = fakeManagementTransport({
     notifications: {
       getWebPushSettings: () => {
-        throw new ConnectError('permission denied', Code.PermissionDenied)
+        throw new ConnectError('coral error', code)
       },
     },
   })
   const failure: unknown = await load().catch((error: unknown) => error)
-  expect(failure).toMatchObject({ status: 403 })
+  expect(failure).toMatchObject({ status })
 })

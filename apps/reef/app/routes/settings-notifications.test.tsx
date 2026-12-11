@@ -130,6 +130,9 @@ it('keeps the switch off and shows the blocked warning when permission is refuse
   await waitFor(() => expect(toggle).toHaveAttribute('aria-disabled', 'true'))
   expect(toggle).not.toBeChecked()
   expect(screen.getByText('This browser blocks notifications.')).toBeInTheDocument()
+  expect(
+    screen.getByText('Allow notifications in your browser settings to send a test.'),
+  ).toBeInTheDocument()
   expect(screen.getByRole('button', { name: 'Send a test' })).toBeDisabled()
   expect(browser.subscribe).not.toHaveBeenCalled()
   expect(submittedIntents).toEqual([])
