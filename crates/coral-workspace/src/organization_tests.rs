@@ -1138,3 +1138,97 @@ async fn set_profile_name_preserves_verified_email_and_observation_time() {
         (Some("Ada Lovelace"), Some("ada@example.test"))
     );
 }
+
+// Catches: `set_own_profile_name` allowing name changes when `ProfileNameChanges::Off`,
+// allowing disabled/removed/unknown actors, accepting blank/control-char/overlong
+// names, overwriting email or raising membership version, or mutating stored
+// profiles on a refusal.
+#[tokio::test]
+async fn set_own_profile_name_enforces_enabled_membership_mode_and_validation() {
+    use crate::{Denial as D, Error, IfMatch, ProfileNameChanges, VerifiedUserProfile};
+
+    let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
+    let db = fixture.database();
+    let org = OrganizationModule::new(db.clone());
+    let owner = context("owner", OrganizationRole::Owner);
+    let [member, manual_off, upstream_off, removed, stranger] =
+        ["m", "d1", "d2", "r", "s"].map(|id| context(id, OrganizationRole::Member));
+    for actor in [&owner, &member, &manual_off, &upstream_off, &removed] {
+        org.provision_login(actor).await.unwrap();
+    }
+    org.set_enabled(&owner, manual_off.actor().user_id(), &IfMatch::any(), false)
+        .await
+        .unwrap();
+    let mut tx = db.begin().await.unwrap();
+    OrganizationModule::hold_profile_updates_in_transaction(&mut tx)
+        .await
+        .unwrap();
+    OrganizationModule::set_upstream_disabled_in_transaction(
+        &mut tx,
+        upstream_off.actor().user_id(),
+        true,
+        UnixNanos::new(20),
+        owner.trace_id(),
+    )
+    .await
+    .unwrap();
+    let seeded = VerifiedUserProfile::new(Some("Init"), Some("member@example.test"), None, None);
+    OrganizationModule::refresh_profile_in_transaction(
+        &mut tx,
+        member.actor().user_id(),
+        seeded,
+        UnixNanos::new(30),
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    let target = crate::AccessRemovalTarget::OrganizationMember {
+        user: removed.actor().user_id(),
+        if_match: &IfMatch::any(),
+        transfer_to: None,
+    };
+    crate::tests::remove_access(&crate::WorkspaceModule::new(db), &owner, target)
+        .await
+        .unwrap();
+
+    let before = org.list_memberships(owner.actor()).await.unwrap();
+    for (actor, expected) in [
+        (manual_off.actor(), D::OrganizationMembershipRequired),
+        (upstream_off.actor(), D::OrganizationMembershipRequired),
+        (removed.actor(), D::NoOrganizationMembership),
+        (stranger.actor(), D::NoOrganizationMembership),
+    ] {
+        let err = org
+            .set_own_profile_name(actor, "Ada", ProfileNameChanges::On)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, Error::PermissionDenied(d) if d == expected));
+    }
+    assert!(matches!(
+        org.set_own_profile_name(member.actor(), "Ada", ProfileNameChanges::Off)
+            .await,
+        Err(Error::ProfileNameChangesOff)
+    ));
+    for bad in ["", "   ", "Ada\nByron", "Ada\0", &"a".repeat(257)] {
+        assert!(matches!(
+            org.set_own_profile_name(member.actor(), bad, ProfileNameChanges::On)
+                .await,
+            Err(Error::InvalidInput(_))
+        ));
+    }
+    assert_eq!(org.list_memberships(owner.actor()).await.unwrap(), before);
+
+    for (actor, email) in [
+        (member.actor(), Some("member@example.test")),
+        (owner.actor(), None),
+    ] {
+        let (m, p) = org
+            .set_own_profile_name(actor, "  Ada Lovelace  ", ProfileNameChanges::On)
+            .await
+            .unwrap();
+        assert_eq!(
+            (m.version().get(), p.name.as_deref(), p.email.as_deref()),
+            (1, Some("Ada Lovelace"), email)
+        );
+    }
+}

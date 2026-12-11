@@ -42,6 +42,24 @@ impl InviteMode {
     pub const fn can_change_email(self) -> bool {
         matches!(self, Self::CredentialLink)
     }
+
+    /// The [`EmailChanges`] policy for this invitation mode.
+    #[must_use]
+    pub const fn email_changes(self) -> EmailChanges {
+        match self {
+            Self::CredentialLink => EmailChanges::On,
+            Self::None | Self::IdentityProvider => EmailChanges::Off,
+        }
+    }
+
+    /// The [`ProfileNameChanges`] policy for this invitation mode.
+    #[must_use]
+    pub const fn profile_name_changes(self) -> ProfileNameChanges {
+        match self {
+            Self::CredentialLink => ProfileNameChanges::On,
+            Self::None | Self::IdentityProvider => ProfileNameChanges::Off,
+        }
+    }
 }
 
 /// Whether the deployment lets an Organization Owner create a Member from an
@@ -100,6 +118,17 @@ impl<'a> FirstOwnerProfile<'a> {
     }
 }
 
+/// Whether the deployment lets a signed-in User change their own profile name:
+/// only with Built-in Sign-in, since an identity provider owns the name
+/// otherwise.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProfileNameChanges {
+    /// A current enabled Member may change their own profile name.
+    On,
+    /// No one may change their own profile name: [`Error::ProfileNameChangesOff`].
+    Off,
+}
+
 impl OrganizationModule {
     /// Checks in the caller's read snapshot that `actor` may invite `email`
     /// under `request` and `admission`, returning the trimmed email without
@@ -146,6 +175,20 @@ impl OrganizationModule {
         crate::profile::stored_email(tx, target).await
     }
 
+    /// Claims `request` for `actor` inside an existing transaction that already
+    /// holds the Organization administration guard and verified Owner authority.
+    ///
+    /// # Errors
+    /// Refuses with [`Error::RequestAlreadyApplied`] or returns a persistence
+    /// error; never commits independently.
+    pub async fn claim_owner_request_in_transaction(
+        tx: &mut Transaction<'_>,
+        actor: &crate::AuthenticatedUser,
+        request: &RequestId,
+    ) -> Result<(), Error> {
+        crate::management::claim_request(tx, actor.user_id(), request).await
+    }
+
     /// Claims `request` for an enabled Organization Owner so the external
     /// action it names runs once.
     ///
@@ -160,7 +203,7 @@ impl OrganizationModule {
         let mut tx = self.database.begin().await?;
         repository::hold_administration(&mut tx).await?;
         require_owner(&mut tx, actor).await?;
-        crate::management::claim_request(&mut tx, actor.user_id(), request).await?;
+        Self::claim_owner_request_in_transaction(&mut tx, actor, request).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -245,7 +288,8 @@ impl OrganizationModule {
 
     /// Changes the email of the User whose Organization Membership, enabled
     /// or disabled, the caller read at `if_match`, under current Organization
-    /// Owner authority. The change raises that Membership's version. The
+    /// Owner authority, returning the updated Membership and safe profile from
+    /// the same transaction. The change raises that Membership's version. The
     /// email the User already holds, spelled the same, changes nothing.
     /// # Errors
     /// Denies a caller who is not a current enabled Owner, refuses with
@@ -259,13 +303,14 @@ impl OrganizationModule {
         if_match: &IfMatch,
         email: &str,
         changes: EmailChanges,
-    ) -> Result<OrganizationMembership, Error> {
+    ) -> Result<(OrganizationMembership, crate::UserProfile), Error> {
+        if changes == EmailChanges::Off {
+            self.check_owner(context.actor()).await?;
+            return Err(Error::EmailChangesOff);
+        }
         let mut tx = self.database.begin().await?;
         repository::hold_administration(&mut tx).await?;
         require_owner(&mut tx, context.actor()).await?;
-        if changes == EmailChanges::Off {
-            return Err(Error::EmailChangesOff);
-        }
         let email = OwnerEmail::parse(email)?;
         hold_target(&mut tx, context.actor(), user).await?;
         let mut membership = read_membership(&mut tx, user)
@@ -280,7 +325,8 @@ impl OrganizationModule {
             .as_deref()
             == Some(email.text)
         {
-            return Ok(membership);
+            let profile = crate::profile::read_profile(&mut tx, user).await?;
+            return Ok((membership, profile));
         }
         let version = next_version(membership.version)?;
         repository::update_membership(
@@ -299,9 +345,10 @@ impl OrganizationModule {
             OrganizationLifecycleAction::EmailUpdated,
         )
         .await?;
+        let profile = crate::profile::read_profile(&mut tx, user).await?;
         tx.commit().await?;
         membership.version = version;
-        Ok(membership)
+        Ok((membership, profile))
     }
 }
 

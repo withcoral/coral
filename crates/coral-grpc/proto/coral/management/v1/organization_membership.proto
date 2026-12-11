@@ -18,6 +18,12 @@ service OrganizationMembershipService {
   rpc InviteOrganizationMember(InviteOrganizationMemberRequest) returns (InviteOrganizationMemberResponse);
   // Resends an invitation to an unjoined Organization Member through the configured directory.
   rpc ResendOrganizationMemberInvitation(ResendOrganizationMemberInvitationRequest) returns (google.protobuf.Empty);
+  // Issues a new one-time Credential Link for a current Organization Member.
+  rpc MakeCredentialLink(MakeCredentialLinkRequest) returns (MakeCredentialLinkResponse);
+  // Changes a current Organization Member's email with an exact etag.
+  rpc ChangeEmail(ChangeEmailRequest) returns (OrganizationMembership);
+  // Sets the authenticated User's own profile name in Built-in Sign-in.
+  rpc SetCurrentUserProfileName(SetCurrentUserProfileNameRequest) returns (OrganizationMembership);
   // Changes a Membership's role with an exact etag.
   rpc SetOrganizationMembershipRole(SetOrganizationMembershipRoleRequest) returns (OrganizationMembership);
   // Manually disables or re-enables a Membership with an exact etag.
@@ -116,6 +122,36 @@ message ResendOrganizationMemberInvitationRequest {
   string name = 1;
   // Required first-party UUID so a retried resend does not run twice.
   string request_id = 2;
+}
+
+// Issues a new one-time Credential Link for a current Organization Member.
+message MakeCredentialLinkRequest {
+  // Canonical Organization Membership name: organizationMemberships/{user}.
+  string name = 1;
+  // Required first-party UUID so a retried request does not issue a second link.
+  string request_id = 2;
+}
+
+// Newly issued one-time Credential Link. Never cache, log, or persist in Reef.
+message MakeCredentialLinkResponse {
+  // One-time Credential Link value; replaces any older live link for this User.
+  string credential_link = 1;
+}
+
+// Changes a current Organization Member's email address in Built-in Sign-in.
+message ChangeEmailRequest {
+  // Canonical Organization Membership name: organizationMemberships/{user}.
+  string name = 1;
+  // Required current concurrency token.
+  string etag = 2;
+  // Replacement email address; trimmed and compared without regard to ASCII case.
+  string email = 3;
+}
+
+// Sets the authenticated User's own profile name in Built-in Sign-in.
+message SetCurrentUserProfileNameRequest {
+  // Trimmed non-empty human display name, at most 256 characters, with no control characters.
+  string display_name = 1;
 }
 
 // Removes Membership and current private work while preserving retained history.

@@ -60,6 +60,22 @@ impl Fixture {
             .clone()
     }
 
+    async fn provision_oidc(&self, sub: &'static str) -> UserId {
+        match UserDirectory::new(self.database.database())
+            .provision_login(crate::VerifiedLogin::oidc(
+                "https://issuer.test",
+                sub,
+                None,
+                NOW,
+            ))
+            .await
+            .unwrap()
+        {
+            crate::LoginProvisioning::Provisioned(id) => id,
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
     async fn create(&self, target: &UserId) -> super::IssuedCredentialLink {
         super::create(
             &self.database.database(),
@@ -185,6 +201,42 @@ impl Fixture {
             )
             .await
             .unwrap()
+    }
+
+    async fn snapshot(
+        &self,
+    ) -> (
+        Vec<String>,
+        Vec<(String, String)>,
+        Vec<(String, String, UnixNanos)>,
+    ) {
+        let db = self.database.database();
+        let users: Vec<(String,)> = db
+            .fetch_all(
+                Query::select()
+                    .column(Alias::new("user_id"))
+                    .from(Alias::new("users"))
+                    .order_by(Alias::new("user_id"), sea_query::Order::Asc)
+                    .to_owned(),
+            )
+            .await
+            .unwrap();
+        let requests: Vec<(String, String)> = db
+            .fetch_all(
+                Query::select()
+                    .columns(["user_id", "request_id"].map(Alias::new))
+                    .from(Alias::new("workspace_management_requests"))
+                    .order_by(Alias::new("user_id"), sea_query::Order::Asc)
+                    .order_by(Alias::new("request_id"), sea_query::Order::Asc)
+                    .to_owned(),
+            )
+            .await
+            .unwrap();
+        (
+            users.into_iter().map(|(id,)| id).collect(),
+            requests,
+            self.stored_rows().await,
+        )
     }
 }
 
@@ -609,6 +661,7 @@ async fn debug_errors_logs_and_spans_hold_no_secret() {
         format!("{:?}", fixture.consume(&raw, "Ada", FIRST_PW).await),
         format!("{:?}", fixture.consume(&raw, "Ada", FIRST_PW).await),
         format!("{0:?} {0}", CredentialLinkError::InvalidLink),
+        format!("{0:?} {0}", CredentialLinkError::NotAllowedBySignIn),
         format!("{0:?} {0}", CredentialLinkError::Hashing),
         format!("{0:?} {0}", CredentialLinkError::ClockOutOfRange),
         format!("{0:?} {0}", CredentialLinkError::Generation),
@@ -624,5 +677,234 @@ async fn debug_errors_logs_and_spans_hold_no_secret() {
         ] {
             assert!(!output.contains(secret), "{secret} leaked in: {output}");
         }
+    }
+}
+
+// Catches: `invite` committing a User or consuming `RequestId` when Credential
+// Link creation fails, omitting the trimmed profile or 7-day link, or writing
+// on Owner, duplicate-email, or `RequestId` replay refusals.
+#[tokio::test]
+async fn invite_creates_user_and_link_atomically_and_leaves_no_partial_state_on_refusal() {
+    let fixture = Fixture::new().await;
+    let db = fixture.database.database();
+    let directory = UserDirectory::new(db.clone());
+    let ctx = |actor: &AuthenticatedUser, at: UnixNanos| {
+        coral_workspace::ChangeContext::new(
+            actor.clone(),
+            at,
+            coral_workspace::TraceId::current_or_new(),
+        )
+    };
+
+    // Overflowing 7-day expiry neither creates a User nor claims `req`.
+    let req = RequestId::generate();
+    assert!(matches!(
+        super::invite(
+            &db,
+            &ctx(&fixture.owner, UnixNanos::new(i64::MAX)),
+            &req,
+            "Ada@Example.test"
+        )
+        .await,
+        Err(CredentialLinkError::ClockOutOfRange)
+    ));
+    let owner_ctx = ctx(&fixture.owner, NOW);
+    let (listed, invited_link) = super::invite(&db, &owner_ctx, &req, "  Ada@Example.test ")
+        .await
+        .unwrap();
+    let ada = listed.membership.user_id().clone();
+    assert_eq!(
+        invited_link.expires_at,
+        NOW.checked_add(CREDENTIAL_LINK_LIFETIME).unwrap()
+    );
+    assert_eq!(listed.membership.role(), OrganizationRole::Member);
+    assert_eq!(listed.profile.email.as_deref(), Some("Ada@Example.test"));
+    assert_eq!(
+        (listed.has_sign_in_credential, listed.has_user_identifier),
+        (false, false)
+    );
+
+    let before_refusals = (
+        directory
+            .list_organization_memberships(&fixture.owner)
+            .await
+            .unwrap(),
+        fixture.snapshot().await,
+    );
+    let reusable = RequestId::generate();
+    assert!(matches!(
+        super::invite(
+            &db,
+            &ctx(&fixture.member, NOW),
+            &reusable,
+            "bea@example.test"
+        )
+        .await,
+        Err(CredentialLinkError::Organization(
+            WorkspaceError::PermissionDenied(Denial::OrganizationOwnerRequired)
+        ))
+    ));
+    assert!(matches!(
+        super::invite(&db, &owner_ctx, &req, "bea@example.test").await,
+        Err(CredentialLinkError::Organization(
+            WorkspaceError::RequestAlreadyApplied
+        ))
+    ));
+    assert!(matches!(
+        super::invite(&db, &owner_ctx, &reusable, "ada@EXAMPLE.test").await,
+        Err(CredentialLinkError::Organization(WorkspaceError::EmailHeld(ref h))) if h == &ada
+    ));
+    assert_eq!(
+        (
+            directory
+                .list_organization_memberships(&fixture.owner)
+                .await
+                .unwrap(),
+            fixture.snapshot().await,
+        ),
+        before_refusals
+    );
+    super::invite(&db, &owner_ctx, &reusable, "bea@example.test")
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture
+            .consume(invited_link.value.expose(), "Ada Lovelace", FIRST_PW)
+            .await
+            .unwrap(),
+        ada
+    );
+}
+
+// Catches: `issue` violating Owner or target-existence checks, `CredentialLinkIssuance`,
+// the post-IdP-move recovery rule (`has_sign_in_credential && !has_user_identifier`),
+// denied calls claiming `RequestId`, or retries after target state changes
+// losing `RequestAlreadyApplied`.
+#[tokio::test]
+async fn issue_enforces_owner_issuance_policy_and_request_id_once() {
+    use super::CredentialLinkIssuance as Policy;
+
+    let fixture = Fixture::new().await;
+    let db = fixture.database.database();
+    let owner_ctx = change(fixture.owner.clone(), NOW.get(), 'a');
+    let (listed, invited_link) =
+        super::invite(&db, &owner_ctx, &RequestId::generate(), "ada@example.test")
+            .await
+            .unwrap();
+    let ada = listed.membership.user_id().clone();
+    fixture
+        .consume(invited_link.value.expose(), "Ada Lovelace", FIRST_PW)
+        .await
+        .unwrap();
+    let uncredentialed = fixture.invite("uncredentialed@example.test").await;
+    let removed = fixture.invite("removed@example.test").await;
+    fixture.remove_member(&removed).await;
+    let absent = UserId::parse("absent-user").unwrap();
+    let (oidc_joined, both_user) = (
+        fixture.provision_oidc("oidc-sub").await,
+        fixture.provision_oidc("both-sub").await,
+    );
+    let hash = NewPassword::parse(FIRST_PW).unwrap().hash().await.unwrap();
+    let mut tx = db.begin().await.unwrap();
+    sign_in_credentials::set_in_transaction(&mut tx, &both_user, &hash, NOW)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+
+    let before_refusals = fixture.snapshot().await;
+    let denied_req = RequestId::generate();
+    let owner_issue = async |target: &UserId, req: &RequestId, policy: Policy| {
+        super::issue(&db, &fixture.owner, target, req, policy, NOW).await
+    };
+    for policy in [
+        Policy::Off,
+        Policy::UnjoinedCredentialHolders,
+        Policy::BuiltIn,
+    ] {
+        let res = super::issue(&db, &fixture.member, &ada, &denied_req, policy, NOW).await;
+        assert!(matches!(
+            res,
+            Err(CredentialLinkError::Organization(
+                WorkspaceError::PermissionDenied(Denial::OrganizationOwnerRequired)
+            ))
+        ));
+    }
+    for target in [&absent, &removed] {
+        let res = owner_issue(target, &denied_req, Policy::BuiltIn).await;
+        assert!(matches!(
+            res,
+            Err(CredentialLinkError::Organization(
+                WorkspaceError::OrganizationMembershipNotFound
+            ))
+        ));
+    }
+    for (policy, target) in [
+        (Policy::Off, &ada),
+        (Policy::Off, &uncredentialed),
+        (Policy::UnjoinedCredentialHolders, &uncredentialed),
+        (Policy::UnjoinedCredentialHolders, &oidc_joined),
+        (Policy::UnjoinedCredentialHolders, &both_user),
+        (Policy::BuiltIn, &oidc_joined),
+        (Policy::BuiltIn, &both_user),
+    ] {
+        let res = owner_issue(target, &denied_req, policy).await;
+        assert!(matches!(res, Err(CredentialLinkError::NotAllowedBySignIn)));
+    }
+    assert_eq!(fixture.snapshot().await, before_refusals);
+
+    let ada_req = RequestId::generate();
+    for (policy, target, req) in [
+        (Policy::BuiltIn, &uncredentialed, &denied_req),
+        (Policy::UnjoinedCredentialHolders, &ada, &ada_req),
+    ] {
+        let issued = owner_issue(target, req, policy).await.unwrap();
+        assert_eq!(
+            issued.expires_at,
+            NOW.checked_add(CREDENTIAL_LINK_LIFETIME).unwrap()
+        );
+        assert_eq!(
+            fixture
+                .consume(issued.value.expose(), "Updated", SECOND_PW)
+                .await
+                .unwrap(),
+            *target
+        );
+    }
+    let mut tx = db.begin().await.unwrap();
+    sign_in_credentials::delete_in_transaction(&mut tx, &ada)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let before_replay = fixture.snapshot().await;
+    let replayed = owner_issue(&ada, &ada_req, Policy::UnjoinedCredentialHolders).await;
+    assert!(matches!(
+        replayed,
+        Err(CredentialLinkError::Organization(
+            WorkspaceError::RequestAlreadyApplied
+        ))
+    ));
+    assert_eq!(fixture.snapshot().await, before_replay);
+}
+
+// Catches: `CredentialLinkIssuance::for_sign_in` allowing Credential Links when
+// sign-in is off or confusing Built-in Sign-in with post-IdP-move recovery.
+#[test]
+fn credential_link_issuance_follows_sign_in_and_invite_mode() {
+    use super::CredentialLinkIssuance as Policy;
+    use coral_workspace::InviteMode;
+
+    for (signs_in, mode, expected) in [
+        (false, InviteMode::None, Policy::Off),
+        (false, InviteMode::IdentityProvider, Policy::Off),
+        (false, InviteMode::CredentialLink, Policy::Off),
+        (true, InviteMode::CredentialLink, Policy::BuiltIn),
+        (
+            true,
+            InviteMode::IdentityProvider,
+            Policy::UnjoinedCredentialHolders,
+        ),
+        (true, InviteMode::None, Policy::UnjoinedCredentialHolders),
+    ] {
+        assert_eq!(Policy::for_sign_in(signs_in, mode), expected);
     }
 }

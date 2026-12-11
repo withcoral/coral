@@ -893,7 +893,8 @@ fn workspace_tool_failure(error: coral_workspace::Error) -> ToolFailure {
         | coral_workspace::Error::AmbiguousEmail
         | coral_workspace::Error::EmailHeld(_)
         | coral_workspace::Error::EmailAdmissionOff
-        | coral_workspace::Error::EmailChangesOff => ToolFailure::internal(),
+        | coral_workspace::Error::EmailChangesOff
+        | coral_workspace::Error::ProfileNameChangesOff => ToolFailure::internal(),
     }
 }
 

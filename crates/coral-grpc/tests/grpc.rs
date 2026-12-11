@@ -203,6 +203,19 @@ impl Fixture {
         .await
     }
 
+    /// A server with sign-in that reports `invite_mode` and reads `clock`.
+    async fn with_invite_mode_and_clock(
+        invite_mode: coral_workspace::InviteMode,
+        clock: coral_test_support::ManualClock,
+    ) -> Self {
+        Self::from_options(FixtureOptions {
+            clock: Arc::new(clock),
+            invite_mode,
+            ..FixtureOptions::default()
+        })
+        .await
+    }
+
     /// A server with sign-in and an outbound external directory hook.
     async fn with_directory_hook(hook: coral_administration::DirectoryHook) -> Self {
         Self::from_options(FixtureOptions {

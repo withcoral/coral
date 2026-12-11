@@ -13,7 +13,9 @@ mod member_email;
 #[path = "organization_repository.rs"]
 mod repository;
 
-pub use member_email::{EmailAdmission, EmailChanges, FirstOwnerProfile, InviteMode};
+pub use member_email::{
+    EmailAdmission, EmailChanges, FirstOwnerProfile, InviteMode, ProfileNameChanges,
+};
 
 pub use repository::restrict_current_members;
 
@@ -186,7 +188,7 @@ pub struct OrganizationLifecycleEvent {
 /// Organization authority owner, independent of authentication protocols.
 #[derive(Clone)]
 pub struct OrganizationModule {
-    database: Arc<Database>,
+    pub(crate) database: Arc<Database>,
 }
 impl OrganizationModule {
     /// Composes authority over the domain database.
@@ -788,6 +790,24 @@ pub(crate) async fn hold_user(
             crate::Denial::NoOrganizationMembership,
         ))
         .map(|membership| membership.authenticated())
+}
+
+pub(crate) async fn hold_enabled_membership(
+    tx: &mut Transaction<'_>,
+    user_id: &UserId,
+) -> Result<OrganizationMembership, Error> {
+    let membership =
+        repository::hold_membership(tx, user_id)
+            .await?
+            .ok_or(Error::PermissionDenied(
+                crate::Denial::NoOrganizationMembership,
+            ))?;
+    if !membership.enabled() {
+        return Err(Error::PermissionDenied(
+            crate::Denial::OrganizationMembershipRequired,
+        ));
+    }
+    Ok(membership)
 }
 
 /// Serializes on the Organization administration guard, requires `actor` to be
