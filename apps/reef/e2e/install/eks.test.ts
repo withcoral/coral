@@ -196,6 +196,10 @@ test("a setup routes the docs' ALB to the run's hosts, for the runner and the cl
   const probe = manifests.split(/^---$/m).filter((part) => /name: reel-egress-address/.test(part))
   assert.ok(probe.length > 0)
   assert.doesNotMatch(probe.join(''), /PGPASSWORD|admin-secret/)
+  // It asks with curl, not from a shell: GuardDuty reports a shell that opens
+  // a connection as a reverse shell.
+  assert.match(probe.join(''), /image: curlimages\/curl:[^@\s]+@sha256:[0-9a-f]{64}\n/)
+  assert.match(probe.join(''), /command: \["curl",.*"https:\/\/checkip\.amazonaws\.com"\]/)
   const at = (pattern: RegExp) => {
     const index = calls.findIndex((call) => pattern.test(call))
     assert.notEqual(index, -1, `no call matches ${pattern}`)
