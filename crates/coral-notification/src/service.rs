@@ -412,7 +412,6 @@ impl NotificationModule {
         );
         Err(Error::PushDeliveryRejected {
             status: response.status.as_u16(),
-            reason: response.reason,
         })
     }
 

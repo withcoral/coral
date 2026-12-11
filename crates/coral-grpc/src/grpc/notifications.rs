@@ -25,16 +25,11 @@ fn error(failure: coral_notification::Error) -> Status {
             Code::FailedPrecondition,
             "PUSH_SUBSCRIPTION_RENEWAL_REQUIRED",
         ),
-        E::PushDeliveryRejected {
-            status: code,
-            reason,
-        } => {
-            let mut metadata = vec![("http_status", code.to_string())];
-            if let Some(reason) = reason {
-                metadata.push(("reason", reason));
-            }
-            safe_status_with(Code::FailedPrecondition, "PUSH_DELIVERY_REJECTED", metadata)
-        }
+        E::PushDeliveryRejected { status: code } => safe_status_with(
+            Code::FailedPrecondition,
+            "PUSH_DELIVERY_REJECTED",
+            [("http_status", code.to_string())],
+        ),
         E::PushDeliveryFailed(PushError::DestinationRejected) => {
             safe_status(Code::FailedPrecondition, "PUSH_DESTINATION_REJECTED")
         }

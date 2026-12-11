@@ -12,9 +12,13 @@ service NotificationService {
   }
   // Records or renews one browser Web Push subscription for the caller, and
   // updates its last-seen timestamp.
-  rpc SaveWebPushSubscription(SaveWebPushSubscriptionRequest) returns (WebPushSubscription);
+  rpc SaveWebPushSubscription(SaveWebPushSubscriptionRequest) returns (WebPushSubscription) {
+    option idempotency_level = IDEMPOTENT;
+  }
   // Removes the caller's Web Push subscription at the given endpoint, if any.
-  rpc RemoveWebPushSubscription(RemoveWebPushSubscriptionRequest) returns (RemoveWebPushSubscriptionResponse);
+  rpc RemoveWebPushSubscription(RemoveWebPushSubscriptionRequest) returns (RemoveWebPushSubscriptionResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
   // Sends one test notification to the caller's Web Push subscription outside
   // the Required Actions queue.
   rpc SendTestWebPushNotification(SendTestWebPushNotificationRequest) returns (SendTestWebPushNotificationResponse);

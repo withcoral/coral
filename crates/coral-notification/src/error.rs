@@ -30,8 +30,6 @@ pub enum Error {
     PushDeliveryRejected {
         /// The HTTP status the push service returned.
         status: u16,
-        /// A short bounded reason from the response body, if any.
-        reason: Option<String>,
     },
     /// Sending to the push service failed before receiving an HTTP response.
     #[error("push delivery failed: {0}")]

@@ -120,7 +120,7 @@ Coral drops both headers if an HTTP redirect crosses to another origin. Coral do
 
 ### `[notifications]`
 
-This section controls browser Web Push notifications. Coral offers Web Push only when `[listeners.web] public_url` is set and uses `https:`.
+This section controls browser Web Push notifications. Coral offers Web Push only in an authenticated deployment (`[auth]`) when `[listeners.web] public_url` is set and uses `https:`.
 
 | Key          | Description                                                                                                                                      | Required | Default |
 | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ | -------- | ------- |

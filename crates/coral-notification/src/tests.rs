@@ -575,7 +575,8 @@ async fn send_test_web_push_encrypts_declarative_payload_and_signs_vapid_token()
         })
     );
 
-    // Non-2xx from the push service reports PushDeliveryRejected with status & reason.
+    // Non-2xx from the push service reports PushDeliveryRejected with HTTP status only
+    // (never echoing untrusted upstream response-body text into errors or logs).
     f.transport
         .set_status(StatusCode::GONE, Some("subscription expired"));
     let rejected = module
@@ -584,11 +585,9 @@ async fn send_test_web_push_encrypts_declarative_payload_and_signs_vapid_token()
         .expect_err("rejected");
     assert!(matches!(
         rejected,
-        Error::PushDeliveryRejected {
-            status: 410,
-            reason: Some(ref reason)
-        } if reason == "subscription expired"
+        Error::PushDeliveryRejected { status: 410 }
     ));
+    assert!(!rejected.to_string().contains("subscription expired"));
 }
 
 #[tokio::test]
