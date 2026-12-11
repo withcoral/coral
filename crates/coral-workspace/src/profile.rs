@@ -171,6 +171,22 @@ impl OrganizationModule {
         Ok((membership, profile))
     }
 
+    /// Reads the profile of a current Organization Member (enabled or disabled,
+    /// never removed) inside the caller's transaction.
+    ///
+    /// # Errors
+    ///
+    /// Denies a removed or unknown User with
+    /// [`Error::PermissionDenied`] (`NoOrganizationMembership`), or returns
+    /// persistence failures; never commits independently.
+    pub async fn read_current_member_profile_in_transaction(
+        tx: &mut Transaction<'_>,
+        user: &UserId,
+    ) -> Result<UserProfile, Error> {
+        let _member = crate::organization::current_user(tx, user).await?;
+        read_profile(tx, user).await
+    }
+
     /// Current Organization Members (enabled or disabled, never removed) whose
     /// normalized profile email equals `email`, paired with the stored
     /// `email_verified` state.

@@ -9,7 +9,10 @@ use coral_workspace::{
 };
 use sea_query::{Alias, Query};
 
-use super::{CREDENTIAL_LINK_LIFETIME, CredentialLinkError, Verifier};
+use super::{
+    CREDENTIAL_LINK_LIFETIME, CredentialLinkEligibility, CredentialLinkError,
+    InspectedCredentialLink, Verifier,
+};
 use crate::authorization_codes::{AuthorizationCodes, AuthorizationGrant, CodeRedemption};
 use crate::oauth_clients::test_support::authenticated;
 use crate::sign_in_credentials::{self, NewPassword, PasswordCheck, SignInCheck};
@@ -187,6 +190,80 @@ impl Fixture {
         let org = OrganizationModule::new(self.database.database());
         let actor = org.resolve_user_authority(user).await.unwrap();
         org.inspect_current_membership(&actor).await.unwrap().1
+    }
+
+    async fn consume_eligible(
+        &self,
+        link: &str,
+        name: &str,
+        pw: &str,
+        eligibility: CredentialLinkEligibility,
+    ) -> Result<UserId, CredentialLinkError> {
+        super::consume_with_eligibility(
+            &self.database.database(),
+            link,
+            &ProfileName::parse(name).unwrap(),
+            &NewPassword::parse(pw).unwrap(),
+            eligibility,
+            self.clock.now(),
+        )
+        .await
+    }
+
+    async fn set_password(&self, email: &str, name: &str, pw: &str) -> UserId {
+        let user = self.invite(email).await;
+        let link = self.create(&user).await;
+        self.consume(link.value.expose(), name, pw).await.unwrap();
+        user
+    }
+
+    async fn bind_identity(&self, user: &UserId, identity: crate::UpstreamIdentity<'_>) {
+        let db = self.database.database();
+        let mut tx = db.begin().await.unwrap();
+        OrganizationModule::hold_profile_updates_in_transaction(&mut tx)
+            .await
+            .unwrap();
+        UserDirectory::bind_upstream_identity_in_transaction(
+            &mut tx,
+            user,
+            identity,
+            None,
+            self.clock.now(),
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    async fn assert_ineligible(
+        &self,
+        case: &str,
+        link: &str,
+        user: &UserId,
+        existing_pw: Option<&str>,
+    ) {
+        let mode = CredentialLinkEligibility::UnjoinedCredentialHolder;
+        assert!(
+            matches!(
+                super::inspect(&self.database.database(), link, mode, self.clock.now()).await,
+                Err(CredentialLinkError::InvalidLink)
+            ),
+            "inspect {case}"
+        );
+        assert!(
+            matches!(
+                self.consume_eligible(link, "Changed", SECOND_PW, mode)
+                    .await,
+                Err(CredentialLinkError::InvalidLink)
+            ),
+            "consume {case}"
+        );
+        let expected = existing_pw.map_or(PasswordCheck::NoCredential, |_| PasswordCheck::Matches);
+        assert_eq!(
+            self.check_pw(user, existing_pw.unwrap_or(SECOND_PW)).await,
+            expected,
+            "{case}"
+        );
     }
 
     async fn stored_rows(&self) -> Vec<(String, String, UnixNanos)> {
@@ -907,4 +984,204 @@ fn credential_link_issuance_follows_sign_in_and_invite_mode() {
     ] {
         assert_eq!(Policy::for_sign_in(signs_in, mode), expected);
     }
+}
+
+#[tokio::test]
+async fn inspect_reads_profile_and_credential_state_without_consuming_and_refuses_unusable_links() {
+    let fixture = Fixture::new().await;
+    let db = fixture.database.database();
+    let ada = fixture.invite("ada@example.test").await;
+    let first = fixture.create(&ada).await;
+
+    let inspected = super::inspect(
+        &db,
+        first.value.expose(),
+        CredentialLinkEligibility::AnyMember,
+        fixture.clock.now(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        inspected,
+        InspectedCredentialLink {
+            email: Some("ada@example.test".into()),
+            name: None,
+            has_sign_in_credential: false,
+        }
+    );
+    // Inspecting does not consume the link; consuming it works and marks the User as holding a password.
+    assert_eq!(
+        fixture
+            .consume(first.value.expose(), "Ada Lovelace", FIRST_PW)
+            .await
+            .unwrap(),
+        ada
+    );
+    assert!(matches!(
+        super::inspect(
+            &db,
+            first.value.expose(),
+            CredentialLinkEligibility::AnyMember,
+            fixture.clock.now(),
+        )
+        .await,
+        Err(CredentialLinkError::InvalidLink)
+    ));
+
+    // A later link for the same User reports their existing name and that they already have a password.
+    let reset = fixture.create(&ada).await;
+    let inspected_reset = super::inspect(
+        &db,
+        reset.value.expose(),
+        CredentialLinkEligibility::AnyMember,
+        fixture.clock.now(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        inspected_reset,
+        InspectedCredentialLink {
+            email: Some("ada@example.test".into()),
+            name: Some("Ada Lovelace".into()),
+            has_sign_in_credential: true,
+        }
+    );
+
+    // Unknown, empty, replaced, expired, and removed-User links are all refused with InvalidLink.
+    let replacement = fixture.create(&ada).await;
+    for bad in ["", "coral_cl_unknown", reset.value.expose()] {
+        assert!(matches!(
+            super::inspect(
+                &db,
+                bad,
+                CredentialLinkEligibility::AnyMember,
+                fixture.clock.now(),
+            )
+            .await,
+            Err(CredentialLinkError::InvalidLink)
+        ));
+    }
+    assert!(matches!(
+        super::inspect(
+            &db,
+            replacement.value.expose(),
+            CredentialLinkEligibility::AnyMember,
+            replacement.expires_at,
+        )
+        .await,
+        Err(CredentialLinkError::InvalidLink)
+    ));
+
+    let bea = fixture.invite("bea@example.test").await;
+    let bea_link = fixture.create(&bea).await;
+    fixture.remove_member(&bea).await;
+    assert!(matches!(
+        super::inspect(
+            &db,
+            bea_link.value.expose(),
+            CredentialLinkEligibility::AnyMember,
+            fixture.clock.now(),
+        )
+        .await,
+        Err(CredentialLinkError::InvalidLink)
+    ));
+}
+
+#[tokio::test]
+async fn unjoined_credential_holder_eligibility_permits_only_credentialed_users_without_identifiers()
+ {
+    let fixture = Fixture::new().await;
+    let db = fixture.database.database();
+
+    let invited = fixture.invite("invited@example.test").await;
+    let invited_link = fixture.create(&invited).await;
+
+    let unjoined = fixture
+        .set_password("unjoined@example.test", "Unjoined", FIRST_PW)
+        .await;
+    let unjoined_link = fixture.create(&unjoined).await;
+
+    let with_subject = fixture
+        .set_password("subject@example.test", "With Subject", FIRST_PW)
+        .await;
+    fixture
+        .bind_identity(
+            &with_subject,
+            crate::UpstreamIdentity::Oidc {
+                issuer: "https://idp.example.test",
+                subject: "sub-1",
+            },
+        )
+        .await;
+    let subject_link = fixture.create(&with_subject).await;
+
+    let with_name_id = fixture
+        .set_password("saml@example.test", "With NameId", FIRST_PW)
+        .await;
+    fixture
+        .bind_identity(&with_name_id, crate::UpstreamIdentity::NameId("name-id-1"))
+        .await;
+    let name_id_link = fixture.create(&with_name_id).await;
+
+    let legacy_subject = fixture
+        .set_password("legacy@example.test", "Legacy", FIRST_PW)
+        .await;
+    fixture
+        .database
+        .execute_fixture_sql(&format!(
+            "UPDATE users SET issuer = 'https://idp.example.test', subject = 'legacy-sub' WHERE user_id = '{}'",
+            legacy_subject.as_str()
+        ))
+        .await
+        .unwrap();
+    let legacy_link = fixture.create(&legacy_subject).await;
+
+    let rows_before = fixture.stored_rows().await;
+    let mode = CredentialLinkEligibility::UnjoinedCredentialHolder;
+    for (case, link, user, expected_pw) in [
+        ("no credential", &invited_link, &invited, None),
+        ("oidc subject", &subject_link, &with_subject, Some(FIRST_PW)),
+        ("saml name_id", &name_id_link, &with_name_id, Some(FIRST_PW)),
+        (
+            "legacy users.subject",
+            &legacy_link,
+            &legacy_subject,
+            Some(FIRST_PW),
+        ),
+    ] {
+        fixture
+            .assert_ineligible(case, link.value.expose(), user, expected_pw)
+            .await;
+    }
+    assert_eq!(fixture.stored_rows().await, rows_before);
+
+    let inspected = super::inspect(&db, unjoined_link.value.expose(), mode, fixture.clock.now())
+        .await
+        .unwrap();
+    assert_eq!(
+        inspected,
+        InspectedCredentialLink {
+            email: Some("unjoined@example.test".into()),
+            name: Some("Unjoined".into()),
+            has_sign_in_credential: true,
+        }
+    );
+    let consumed = fixture
+        .consume_eligible(
+            unjoined_link.value.expose(),
+            "Unjoined Updated",
+            SECOND_PW,
+            mode,
+        )
+        .await
+        .unwrap();
+    assert_eq!(consumed, unjoined);
+    assert_eq!(
+        fixture.check_pw(&unjoined, SECOND_PW).await,
+        PasswordCheck::Matches
+    );
+    assert_eq!(
+        fixture.profile(&unjoined).await.name.as_deref(),
+        Some("Unjoined Updated")
+    );
 }

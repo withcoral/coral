@@ -32,6 +32,7 @@ const SIGN_IN_SESSION_AAD: &[u8] = b"coral-oauth-sign-in-session-v1\0";
 const PENDING_APPROVAL_AAD: &[u8] = b"coral-oauth-pending-approval-v1\0";
 const WORKSPACE_CHOICE_AAD: &[u8] = b"coral-oauth-workspace-choice-v1\0";
 const FIRST_OWNER_CLAIM_AAD: &[u8] = b"coral-first-owner-claim-v1\0";
+const CREDENTIAL_LINK_AAD: &[u8] = b"coral-credential-link-v1\0";
 
 /// Keys derived from the session signing key for sealing sign-in state.
 pub(crate) struct HandshakeKeys {
@@ -426,6 +427,64 @@ impl PendingFirstOwnerClaim {
     }
 }
 
+/// A Credential Link awaiting the person's name and password, sealed into
+/// the form and bound to the browser's approval cookie.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct PendingCredentialLink {
+    link_value: Zeroizing<String>,
+}
+
+impl fmt::Debug for PendingCredentialLink {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("PendingCredentialLink(<redacted>)")
+    }
+}
+
+impl PendingCredentialLink {
+    pub(crate) const fn new(link_value: Zeroizing<String>) -> Self {
+        Self { link_value }
+    }
+
+    pub(crate) fn link_value(&self) -> &str {
+        &self.link_value
+    }
+
+    /// Seals this link for the browser holding `browser_binding`, to be
+    /// submitted before `expires_at_unix_secs`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SealError`] when the value is too long to frame or randomness
+    /// is unavailable.
+    pub(crate) fn seal(
+        &self,
+        keys: &HandshakeKeys,
+        browser_binding: &[u8],
+        expires_at_unix_secs: u64,
+    ) -> Result<String, SealError> {
+        let frame = Frame::sealing(expires_at_unix_secs, |frame| {
+            frame.put_str(&self.link_value)
+        })?;
+        keys.seal(&aad(CREDENTIAL_LINK_AAD, browser_binding), &frame.0)
+    }
+
+    /// Opens the link sealed for `browser_binding`, if it is intact, belongs to
+    /// that browser, and has not expired at `now_unix_secs`.
+    pub(crate) fn open(
+        keys: &HandshakeKeys,
+        browser_binding: &[u8],
+        sealed: &[u8],
+        now_unix_secs: u64,
+    ) -> Option<Self> {
+        let aad = aad(CREDENTIAL_LINK_AAD, browser_binding);
+        open(keys, &aad, sealed, now_unix_secs, |reader| {
+            Some(Self {
+                link_value: Zeroizing::new(reader.str()?),
+            })
+        })
+    }
+}
+
 /// Binds a seal to `purpose` and to what it belongs to: a sign-in's value or
 /// a browser binding.
 fn aad(purpose: &[u8], binding: &[u8]) -> Vec<u8> {
@@ -767,5 +826,41 @@ mod tests {
                 .expect("keys")
                 .pkce_verifier(STATE)
         );
+    }
+
+    #[test]
+    fn a_credential_link_ticket_opens_only_in_its_browser_within_its_lifetime_and_redacts_debug() {
+        const BROWSER: [u8; 32] = [0x42; 32];
+        const SECRET: &str = "coral_cl_secret-link-value";
+        let pending = PendingCredentialLink::new(Zeroizing::new(SECRET.to_owned()));
+        assert!(!format!("{pending:?}").contains(SECRET));
+        let sealed = pending.seal(&keys(), &BROWSER, NOW + 300).expect("sealed");
+        assert!(!sealed.contains(SECRET));
+        let opened =
+            PendingCredentialLink::open(&keys(), &BROWSER, sealed.as_bytes(), NOW).expect("opened");
+        assert_eq!(opened.link_value(), SECRET);
+
+        let approval = approval()
+            .seal(&keys(), &BROWSER, NOW + 300)
+            .expect("sealed");
+        let rotated = HandshakeKeys::derive(b"rotated signing key").expect("keys");
+        for (case, keys, browser, sealed, now) in [
+            (
+                "another browser",
+                keys(),
+                [0x43; 32],
+                sealed.as_bytes(),
+                NOW,
+            ),
+            ("at expiry", keys(), BROWSER, sealed.as_bytes(), NOW + 300),
+            ("rotated key", rotated, BROWSER, sealed.as_bytes(), NOW),
+            ("an approval", keys(), BROWSER, approval.as_bytes(), NOW),
+        ] {
+            assert_eq!(
+                PendingCredentialLink::open(&keys, &browser, sealed, now),
+                None,
+                "{case}"
+            );
+        }
     }
 }

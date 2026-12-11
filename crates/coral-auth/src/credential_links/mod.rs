@@ -24,7 +24,7 @@ use sha2::{Digest as _, Sha256};
 use zeroize::Zeroizing;
 
 use crate::sign_in_credentials::{self, NewPassword, SignInCredentialError};
-use crate::{ListedOrganizationMember, UserId, user_tokens};
+use crate::{ListedOrganizationMember, UserDirectory, UserId, user_tokens};
 
 /// How long a Credential Link remains usable after creation: 7 days, fixed.
 pub const CREDENTIAL_LINK_LIFETIME: Duration = Duration::from_hours(24 * 7);
@@ -107,6 +107,30 @@ impl CredentialLinkIssuance {
             Self::UnjoinedCredentialHolders
         }
     }
+}
+
+/// Which current Organization Members may use a Credential Link in the
+/// deployment's sign-in mode (ADR 0045).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CredentialLinkEligibility {
+    /// Built-in Sign-in: any current Organization Member may use a live link.
+    AnyMember,
+    /// Identity-provider mode: only a current Organization Member who holds a
+    /// Sign-in Credential and holds no User Identifier may use a live link, so
+    /// they can set a new password and join their first sign-in.
+    UnjoinedCredentialHolder,
+}
+
+/// Safe details of a live, eligible Credential Link, read without consuming it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InspectedCredentialLink {
+    /// The User's profile email, when recorded.
+    pub email: Option<String>,
+    /// The User's current profile name, when recorded.
+    pub name: Option<String>,
+    /// Whether the User already holds a Sign-in Credential, so using the link
+    /// replaces their password and ends their Refresh Grants.
+    pub has_sign_in_credential: bool,
 }
 
 /// A failure of the Credential Link store. Never holds a link value, verifier,
@@ -306,6 +330,47 @@ pub async fn invite(
     ))
 }
 
+/// Reads safe details of a live, eligible Credential Link at `now` without
+/// consuming it.
+///
+/// # Errors
+///
+/// Refuses unknown, expired, used, replaced, removed-User, or ineligible links
+/// with [`CredentialLinkError::InvalidLink`], or returns corrupt-data,
+/// organization, or database errors.
+pub async fn inspect(
+    database: &Database,
+    link: &str,
+    eligibility: CredentialLinkEligibility,
+    now: UnixNanos,
+) -> Result<InspectedCredentialLink, CredentialLinkError> {
+    let verifier = Verifier::parse_link(link).ok_or(CredentialLinkError::InvalidLink)?;
+    let mut tx = database.begin_read_snapshot().await?;
+    let Some(user_id) = repository::find_live_user(&mut tx, &verifier, now).await? else {
+        return Err(CredentialLinkError::InvalidLink);
+    };
+    let profile =
+        match OrganizationModule::read_current_member_profile_in_transaction(&mut tx, &user_id)
+            .await
+        {
+            Ok(profile) => profile,
+            Err(coral_workspace::Error::PermissionDenied(Denial::NoOrganizationMembership)) => {
+                return Err(CredentialLinkError::InvalidLink);
+            }
+            Err(error) => return Err(CredentialLinkError::Organization(error)),
+        };
+    let has_sign_in_credential = sign_in_credentials::exists(&mut tx, &user_id).await?;
+    if !is_eligible(&mut tx, &user_id, eligibility, has_sign_in_credential).await? {
+        return Err(CredentialLinkError::InvalidLink);
+    }
+    tx.commit().await?;
+    Ok(InspectedCredentialLink {
+        email: profile.email,
+        name: profile.name,
+        has_sign_in_credential,
+    })
+}
+
 /// Consumes a live Credential Link once, in one transaction: deletes the link,
 /// sets the User's Sign-in Credential (clearing failed attempts), sets the
 /// User's profile name, and ends all of the User's Refresh Grants.
@@ -322,15 +387,52 @@ pub async fn consume(
     password: &NewPassword,
     now: UnixNanos,
 ) -> Result<UserId, CredentialLinkError> {
+    consume_with_eligibility(
+        database,
+        link,
+        name,
+        password,
+        CredentialLinkEligibility::AnyMember,
+        now,
+    )
+    .await
+}
+
+/// Consumes a live Credential Link once under `eligibility`, in one
+/// transaction: enforces mode eligibility atomically against concurrent
+/// identity-provider joins, deletes the link, sets the User's Sign-in
+/// Credential (clearing failed attempts), sets the User's profile name, and
+/// ends all of the User's Refresh Grants.
+///
+/// # Errors
+///
+/// Refuses unknown, expired, used, replaced, removed-User, or ineligible links
+/// with [`CredentialLinkError::InvalidLink`], or returns hashing, corrupt-data,
+/// organization, or database errors. Every denial writes nothing.
+pub async fn consume_with_eligibility(
+    database: &Database,
+    link: &str,
+    name: &ProfileName,
+    password: &NewPassword,
+    eligibility: CredentialLinkEligibility,
+    now: UnixNanos,
+) -> Result<UserId, CredentialLinkError> {
     let verifier = Verifier::parse_link(link).ok_or(CredentialLinkError::InvalidLink)?;
     let mut read_tx = database.begin_read_snapshot().await?;
-    let user_id = repository::find_live_user(&mut read_tx, &verifier, now).await?;
-    read_tx.commit().await?;
-    let Some(user_id) = user_id else {
+    let Some(user_id) = repository::find_live_user(&mut read_tx, &verifier, now).await? else {
         return Err(CredentialLinkError::InvalidLink);
     };
+    require_eligible(&mut read_tx, &user_id, eligibility).await?;
+    read_tx.commit().await?;
     let hash = password.hash().await.map_err(map_credential_error)?;
     let mut tx = database.begin().await?;
+    // Under identity-provider mode, take the Organization administration guard
+    // before holding the User's Membership, matching upstream login/join lock
+    // order so a concurrent identity-provider join cannot commit between the
+    // eligibility check and credential write.
+    if eligibility.needs_profile_guard() {
+        OrganizationModule::hold_profile_updates_in_transaction(&mut tx).await?;
+    }
     // Hold the User's Organization Membership before touching `credential_links`,
     // matching access removal's lock order so concurrent removal, link creation,
     // and consumption serialize without deadlocking.
@@ -341,6 +443,7 @@ pub async fn consume(
         }
         Err(error) => return Err(CredentialLinkError::Organization(error)),
     }
+    require_eligible(&mut tx, &user_id, eligibility).await?;
     if !repository::consume(&mut tx, &user_id, &verifier, now).await? {
         return Err(CredentialLinkError::InvalidLink);
     }
@@ -351,6 +454,49 @@ pub async fn consume(
     user_tokens::retire_user_grants_in_transaction(&mut tx, &user_id).await?;
     tx.commit().await?;
     Ok(user_id)
+}
+
+impl CredentialLinkEligibility {
+    const fn needs_profile_guard(self) -> bool {
+        matches!(self, Self::UnjoinedCredentialHolder)
+    }
+}
+
+async fn require_eligible(
+    tx: &mut Transaction<'_>,
+    user_id: &UserId,
+    eligibility: CredentialLinkEligibility,
+) -> Result<(), CredentialLinkError> {
+    match eligibility {
+        CredentialLinkEligibility::AnyMember => Ok(()),
+        CredentialLinkEligibility::UnjoinedCredentialHolder => {
+            let has_sign_in_credential = sign_in_credentials::exists(&mut *tx, user_id).await?;
+            if !is_eligible(tx, user_id, eligibility, has_sign_in_credential).await? {
+                return Err(CredentialLinkError::InvalidLink);
+            }
+            Ok(())
+        }
+    }
+}
+
+async fn is_eligible(
+    tx: &mut Transaction<'_>,
+    user_id: &UserId,
+    eligibility: CredentialLinkEligibility,
+    has_sign_in_credential: bool,
+) -> Result<bool, CredentialLinkError> {
+    match eligibility {
+        CredentialLinkEligibility::AnyMember => Ok(true),
+        CredentialLinkEligibility::UnjoinedCredentialHolder => {
+            if !has_sign_in_credential {
+                return Ok(false);
+            }
+            let has_identifier = UserDirectory::has_upstream_identity_in_transaction(tx, user_id)
+                .await
+                .map_err(map_directory_error)?;
+            Ok(!has_identifier)
+        }
+    }
 }
 
 /// Deletes the Credential Link of the User whose Organization Membership the

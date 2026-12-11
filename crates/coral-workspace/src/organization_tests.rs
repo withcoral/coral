@@ -1232,3 +1232,99 @@ async fn set_own_profile_name_enforces_enabled_membership_mode_and_validation() 
         );
     }
 }
+
+#[tokio::test]
+async fn read_current_member_profile_reads_enabled_or_disabled_and_denies_removed_or_unknown() {
+    let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
+    let db = fixture.database();
+    let org = OrganizationModule::new(db.clone());
+    let owner = context("owner", OrganizationRole::Owner);
+    let member = context("member", OrganizationRole::Member);
+    let removed = context("removed", OrganizationRole::Member);
+    for person in [&owner, &member, &removed] {
+        org.provision_login(person).await.unwrap();
+    }
+    let mut tx = db.begin().await.unwrap();
+    OrganizationModule::hold_profile_updates_in_transaction(&mut tx)
+        .await
+        .unwrap();
+    OrganizationModule::refresh_profile_in_transaction(
+        &mut tx,
+        member.actor().user_id(),
+        crate::VerifiedUserProfile::new(
+            Some("Ada Lovelace"),
+            Some("ada@example.test"),
+            Some(true),
+            None,
+        ),
+        UnixNanos::new(50),
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+
+    // Enabled member reads cleanly in a read snapshot.
+    let mut snap = db.begin_read_snapshot().await.unwrap();
+    let enabled = OrganizationModule::read_current_member_profile_in_transaction(
+        &mut snap,
+        member.actor().user_id(),
+    )
+    .await
+    .unwrap();
+    snap.commit().await.unwrap();
+    assert_eq!(
+        (enabled.name.as_deref(), enabled.email.as_deref()),
+        (Some("Ada Lovelace"), Some("ada@example.test"))
+    );
+
+    // Disabled member still holds a current Organization Membership and reads cleanly.
+    org.set_enabled(&owner, member.actor().user_id(), &IfMatch::any(), false)
+        .await
+        .unwrap();
+    let mut snap = db.begin_read_snapshot().await.unwrap();
+    let disabled = OrganizationModule::read_current_member_profile_in_transaction(
+        &mut snap,
+        member.actor().user_id(),
+    )
+    .await
+    .unwrap();
+    snap.commit().await.unwrap();
+    assert_eq!(disabled, enabled);
+
+    // Removed member and unknown User are denied with NoOrganizationMembership.
+    let workspaces = crate::WorkspaceModule::new(db.clone());
+    let mut tx = db.begin().await.unwrap();
+    let prepared = workspaces
+        .prepare_access_removal_in_transaction(
+            &mut tx,
+            &owner,
+            crate::AccessRemovalTarget::OrganizationMember {
+                user: removed.actor().user_id(),
+                if_match: &IfMatch::any(),
+                transfer_to: None,
+            },
+        )
+        .await
+        .unwrap();
+    workspaces
+        .apply_access_removal_in_transaction(&mut tx, &owner, prepared)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+
+    let unknown = UserId::parse("unknown").unwrap();
+    for absent in [removed.actor().user_id(), &unknown] {
+        let mut snap = db.begin_read_snapshot().await.unwrap();
+        let err = OrganizationModule::read_current_member_profile_in_transaction(&mut snap, absent)
+            .await
+            .unwrap_err();
+        snap.commit().await.unwrap();
+        assert!(
+            matches!(
+                err,
+                crate::Error::PermissionDenied(crate::Denial::NoOrganizationMembership)
+            ),
+            "{err:?}"
+        );
+    }
+}
