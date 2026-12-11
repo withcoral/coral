@@ -89,6 +89,10 @@ const RDS_CA_BUNDLE = 'https://truststore.pki.rds.amazonaws.com/global/global-bu
 // The tunnel's server and client.
 const CHISEL_IMAGE =
   'jpillora/chisel:1.12.0@sha256:e5538d0a8432f53788bf63089d918a4b9979e6df408a2f1aa36575917eacd314'
+// Finds the cluster's public address. Plain curl, not a bash socket: GuardDuty
+// reports a shell that opens a connection as a reverse shell.
+const CURL_IMAGE =
+  'curlimages/curl:8.17.0@sha256:935d9100e9ba842cdb060de42472c7ca90cfe9a7c96e4dacb55e79e560b3ff40'
 const TUNNEL_PORT = 8080
 // The identity provider's port in the server's pod; its Service serves 443.
 const TUNNEL_IDP_PORT = 8443
@@ -381,11 +385,7 @@ export async function startEksInstall(options: EksInstallOptions): Promise<Insta
         kubectl,
         namespace,
         'reel-egress-address',
-        {
-          // Plain HTTP, from a shell with no curl: the address alone matters.
-          script:
-            'exec 3<>/dev/tcp/checkip.amazonaws.com/80 && printf "GET / HTTP/1.0\\r\\nHost: checkip.amazonaws.com\\r\\n\\r\\n" >&3 && tail -n 1 <&3',
-        },
+        { url: 'https://checkip.amazonaws.com' },
         signal,
       ),
       'the cluster',
@@ -776,8 +776,8 @@ async function databaseServer(
 
 /**
  * Runs a command from a pod in `namespace`, and returns its output: `sql`
- * with psql, as the database server's administrator, or `script` with bash,
- * with no credentials. The pod, and the Secret that holds the command and
+ * with psql, as the database server's administrator, or a GET of `url` with
+ * curl, with no credentials. The pod, and the Secret that holds the command and
  * any credentials, go afterwards.
  */
 async function podCommand(
@@ -785,7 +785,7 @@ async function podCommand(
   kubectl: Kubectl,
   namespace: string,
   name: string,
-  command: { sql: string; server: DatabaseServer } | { script: string },
+  command: { sql: string; server: DatabaseServer } | { url: string },
   signal?: AbortSignal,
 ) {
   const server = 'server' in command ? command.server : undefined
@@ -803,8 +803,8 @@ async function podCommand(
   const program =
     'sql' in command
       ? ['psql', '--no-psqlrc', '--set', 'ON_ERROR_STOP=1', '--file', '/command/run']
-      : ['bash', '/command/run']
-  const secret = { run: 'sql' in command ? command.sql : command.script, ...credentials }
+      : ['curl', '-fsS', '--max-time', '20', command.url]
+  const secret = { run: 'sql' in command ? command.sql : command.url, ...credentials }
   await apply(
     `${
       server
@@ -839,7 +839,7 @@ spec:
   automountServiceAccountToken: false
   containers:
     - name: run
-      image: ${POSTGRES_IMAGE}
+      image: ${'sql' in command ? POSTGRES_IMAGE : CURL_IMAGE}
       command: ${JSON.stringify(program)}
       env: ${JSON.stringify(
         Object.keys(credentials).map((key) => ({
