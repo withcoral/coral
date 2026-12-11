@@ -13,6 +13,7 @@ use serde::{Deserialize, Deserializer};
 use url::Url;
 use zeroize::Zeroizing;
 
+use super::built_in_mode::{self, BuiltInMode, BuiltInProviderSettings};
 use super::error::AuthServerError;
 use super::oidc_mode::{self, OidcMode, OidcProviderSettings, ResolvedOidcProvider};
 use super::sealed_handshake::HandshakeKeys;
@@ -20,7 +21,7 @@ use crate::oauth_resource::CanonicalOauthUrl;
 use coral_auth::SessionTokenIssuer;
 use coral_outbound::{Configured, EndpointUrl};
 use coral_sign_in::{
-    ModeEnvironment, ModeName, ModeSettings, SettingError, SignInMode, SignInModes,
+    Admission, ModeEnvironment, ModeName, ModeSettings, SettingError, SignInMode, SignInModes,
 };
 
 const DEFAULT_BIND_ADDR: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
@@ -47,6 +48,7 @@ const CONFLICTING_KEY_SOURCES: &str = "configure only one of signing_key_env or 
 pub struct AuthSettings {
     auth: RawAuthSettings,
     sign_in: SignIn<OidcProviderSettings>,
+    directory: Option<DirectorySettings>,
     bind_addr: SocketAddr,
     authorization_server: AuthorizationServerSettings,
 }
@@ -69,6 +71,89 @@ struct RawAuthSettings {
     session: SessionTokenSettings,
     /// Read by the mode that its `mode` names: [`provider_choice`].
     provider: toml::Table,
+    directory: Option<RawDirectorySettings>,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawDirectorySettings {
+    url: String,
+    token_env: String,
+}
+
+#[derive(Clone)]
+struct DirectorySettings {
+    url: EndpointUrl<Configured>,
+    token_env: String,
+}
+
+/// Resolved `[auth.directory]` outbound synchronization hook settings.
+#[derive(Clone, Debug)]
+pub(crate) struct ResolvedDirectorySettings {
+    url: EndpointUrl<Configured>,
+    token: coral_administration::DirectoryToken,
+}
+
+impl RawDirectorySettings {
+    fn validate(self) -> Result<DirectorySettings, AuthServerError> {
+        let raw_url = required("auth.directory.url", &self.url)?;
+        let url = validate_endpoint("auth.directory.url", &raw_url)?;
+        let token_env = crate::bootstrap::env_var_name("auth.directory.token_env", &self.token_env)
+            .map_err(config_error)?;
+        Ok(DirectorySettings { url, token_env })
+    }
+}
+
+impl DirectorySettings {
+    fn resolve(
+        self,
+        get_var: &impl Fn(&str) -> Result<Option<String>, String>,
+    ) -> Result<ResolvedDirectorySettings, AuthServerError> {
+        const MAX_DIRECTORY_TOKEN_BYTES: usize = 16 * 1024;
+        let env_name = &self.token_env;
+        let raw = Zeroizing::new(
+            get_var(env_name)
+                .map_err(|_error| config_error("auth.directory.token_env could not be read"))?
+                .ok_or_else(|| {
+                    config_error(format!(
+                        "auth.directory.token_env names `{env_name}`, which is not set"
+                    ))
+                })?,
+        );
+        let trimmed = raw.trim();
+        if trimmed.is_empty()
+            || trimmed.len() > MAX_DIRECTORY_TOKEN_BYTES
+            || !trimmed.bytes().all(|byte| byte.is_ascii_graphic())
+        {
+            return Err(config_error(format!(
+                "auth.directory.token_env names `{env_name}`, whose value must be visible ASCII bearer token material"
+            )));
+        }
+        Ok(ResolvedDirectorySettings {
+            url: self.url,
+            token: coral_administration::DirectoryToken::new(Zeroizing::new(trimmed.to_owned())),
+        })
+    }
+}
+
+impl ResolvedDirectorySettings {
+    pub(crate) const fn url(&self) -> &EndpointUrl<Configured> {
+        &self.url
+    }
+
+    pub(crate) const fn token(&self) -> &coral_administration::DirectoryToken {
+        &self.token
+    }
+}
+
+/// Whether `mode = "built-in"` in `[auth.provider]` is available in this
+/// configuration. Until #3608 opens it in every build, only test
+/// configurations enable it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum BuiltInAvailability {
+    #[default]
+    Disabled,
+    Enabled,
 }
 
 impl AuthSettings {
@@ -87,6 +172,7 @@ impl AuthSettings {
         listener: &AuthListenerSettings,
         web: Option<&WebSettings>,
         modes: &SignInModes,
+        built_in: BuiltInAvailability,
     ) -> Result<Option<Self>, AuthServerError> {
         let issuer = listener.validate(auth.is_some())?;
         let web_client = web.and_then(WebClient::from_settings);
@@ -96,9 +182,15 @@ impl AuthSettings {
             return Ok(None);
         };
         auth.validate()?;
+        let directory = auth
+            .directory
+            .take()
+            .map(RawDirectorySettings::validate)
+            .transpose()?;
         let issuer =
             issuer.ok_or_else(|| config_error("[auth] requires listeners.auth.public_url"))?;
-        let sign_in = provider_choice(std::mem::take(&mut auth.provider), &issuer, modes)?;
+        let sign_in =
+            provider_choice(std::mem::take(&mut auth.provider), &issuer, modes, built_in)?;
         if let Some(web) = &web_client {
             // Do not count the derived registration as a duplicate of an
             // explicitly listed audience. Explicit duplicates still fail in
@@ -119,6 +211,7 @@ impl AuthSettings {
         Ok(Some(Self {
             auth,
             sign_in,
+            directory,
             bind_addr: listener.bind.unwrap_or(DEFAULT_BIND_ADDR),
             authorization_server,
         }))
@@ -148,6 +241,11 @@ impl AuthSettings {
             .map(|web| web.public_url.as_str())
     }
 
+    /// Whether `[auth.provider]` selects Built-in Sign-in.
+    pub(crate) const fn is_built_in(&self) -> bool {
+        matches!(self.sign_in, SignIn::BuiltIn(_))
+    }
+
     /// Fetches the secrets the config only points at — the OIDC provider's
     /// client secret, when the mode is OIDC, and the session signing key —
     /// and builds the session-token issuer keyed by the latter. A registered
@@ -166,8 +264,13 @@ impl AuthSettings {
             SignIn::Oidc(provider) => SignIn::Oidc(Box::new(
                 provider.resolve(&self.authorization_server.issuer, get_var)?,
             )),
+            SignIn::BuiltIn(sign_in_url) => SignIn::BuiltIn(sign_in_url),
             SignIn::Mode(name, mode) => SignIn::Mode(name, mode),
         };
+        let directory = self
+            .directory
+            .map(|directory| directory.resolve(get_var))
+            .transpose()?;
         let key = self.auth.session.load_signing_key(config_path, get_var)?;
         let access_token_ttl = Duration::from_secs(self.auth.session.access_token_ttl_seconds);
         let session_tokens = SessionTokenIssuer::new(
@@ -185,6 +288,7 @@ impl AuthSettings {
                 access_token_ttl,
                 refresh_token_ttl: Duration::from_secs(self.auth.session.refresh_token_ttl_seconds),
                 sign_in,
+                directory,
                 handshake_keys: Arc::new(handshake_keys),
             },
             session_tokens,
@@ -204,6 +308,7 @@ pub(crate) struct ResolvedAuthSettings {
     access_token_ttl: Duration,
     refresh_token_ttl: Duration,
     sign_in: SignIn<ResolvedOidcProvider>,
+    directory: Option<ResolvedDirectorySettings>,
     /// Seals sign-in state into browsers; derived from the session signing key.
     handshake_keys: Arc<HandshakeKeys>,
 }
@@ -222,9 +327,15 @@ impl ResolvedAuthSettings {
         self.refresh_token_ttl
     }
 
+    /// The name of the sign-in mode that `[auth.provider]` configures.
+    pub(crate) const fn sign_in_mode_name(&self) -> ModeName {
+        self.sign_in.mode_name()
+    }
+
     /// The sign-in mode that `[auth.provider]` configures, and the name its
-    /// URLs are served under: the registered mode the settings hold, or the
-    /// OIDC mode of their provider, which reaches it under `policy`.
+    /// URLs are served under: the registered mode the settings hold, Built-in
+    /// Sign-in over `user_directory`, or the OIDC mode of their provider,
+    /// which reaches it under `policy`.
     ///
     /// # Errors
     /// Returns [`AuthServerError::ProviderClient`] when the OIDC mode's HTTP
@@ -232,22 +343,90 @@ impl ResolvedAuthSettings {
     pub(super) fn sign_in_mode(
         &self,
         policy: coral_outbound::DestinationPolicy,
+        user_directory: coral_auth::UserDirectory,
     ) -> Result<(ModeName, Arc<dyn SignInMode>), AuthServerError> {
-        let provider = match &self.sign_in {
-            SignIn::Oidc(provider) => provider,
-            SignIn::Mode(name, mode) => return Ok((*name, Arc::clone(mode))),
+        let name = self.sign_in.mode_name();
+        let mode: Arc<dyn SignInMode> = match &self.sign_in {
+            SignIn::Oidc(provider) => Arc::new(
+                OidcMode::new(
+                    (**provider).clone(),
+                    Arc::clone(&self.handshake_keys),
+                    policy,
+                )
+                .map_err(|error| AuthServerError::ProviderClient(error.to_string()))?,
+            ),
+            SignIn::BuiltIn(sign_in_url) => {
+                Arc::new(BuiltInMode::new(sign_in_url.clone(), user_directory))
+            }
+            SignIn::Mode(_, mode) => Arc::clone(mode),
         };
-        let mode = OidcMode::new(
-            (**provider).clone(),
-            Arc::clone(&self.handshake_keys),
-            policy,
-        )
-        .map_err(|error| AuthServerError::ProviderClient(error.to_string()))?;
-        Ok((oidc_mode::NAME, Arc::new(mode)))
+        Ok((name, mode))
     }
 
     pub(super) fn handshake_keys(&self) -> &Arc<HandshakeKeys> {
         &self.handshake_keys
+    }
+
+    /// Whether this deployment uses Built-in Sign-in (`mode = "built-in"`).
+    pub(super) const fn is_built_in(&self) -> bool {
+        matches!(self.sign_in, SignIn::BuiltIn(_))
+    }
+
+    /// Who the configured sign-in mode admits on first sign-in.
+    pub(crate) fn admission(&self) -> Admission {
+        match &self.sign_in {
+            SignIn::Oidc(provider) => provider.admission,
+            SignIn::BuiltIn(_) => Admission::Open,
+            SignIn::Mode(_, mode) => mode.admission(),
+        }
+    }
+
+    /// Builds [`coral_auth::UserDirectory`] with the admission rule, provider
+    /// email trust, and first Owner configured for `(mode_name, mode)`.
+    pub(super) fn user_directory(
+        &self,
+        database: Arc<coral_db::Database>,
+        mode_name: ModeName,
+        mode: &dyn SignInMode,
+    ) -> coral_auth::UserDirectory {
+        let admission = match mode.admission() {
+            Admission::Open => coral_auth::LoginAdmission::Open,
+            Admission::Invited => coral_auth::LoginAdmission::Invited,
+        };
+        let trust_emails = match &self.sign_in {
+            SignIn::Oidc(provider) if mode_name == oidc_mode::NAME => provider.trust_emails,
+            SignIn::Oidc(_) | SignIn::BuiltIn(_) | SignIn::Mode(_, _) => false,
+        };
+        let directory = coral_auth::UserDirectory::new(database)
+            .with_login_admission(admission)
+            .with_trusted_provider_emails(trust_emails);
+        let Some(person) = mode.first_owner() else {
+            return directory;
+        };
+        let (kind, value) = match person {
+            coral_sign_in::PersonIdentifier::Subject { subject, .. } => {
+                (coral_auth::UserIdentifierKind::Subject, subject)
+            }
+            coral_sign_in::PersonIdentifier::NameId(value) => {
+                (coral_auth::UserIdentifierKind::NameId, value)
+            }
+            coral_sign_in::PersonIdentifier::UserId(_) => return directory,
+        };
+        directory.with_bootstrap_owner(coral_auth::UserIdentifier::new(kind, value))
+    }
+
+    /// How an Organization Owner invites people in this deployment.
+    pub(crate) fn invite_mode(&self) -> coral_workspace::InviteMode {
+        if self.admission() == Admission::Invited || self.directory.is_some() {
+            coral_workspace::InviteMode::IdentityProvider
+        } else {
+            coral_workspace::InviteMode::None
+        }
+    }
+
+    /// Outbound external directory synchronization settings, when configured.
+    pub(crate) const fn directory(&self) -> Option<&ResolvedDirectorySettings> {
+        self.directory.as_ref()
     }
 
     pub(super) fn matches_session_token_issuer(&self, issuer: &SessionTokenIssuer) -> bool {
@@ -575,7 +754,18 @@ const FRESH_SIGN_IN_PATH: &str = "/login?fresh=1";
 #[derive(Clone)]
 enum SignIn<P> {
     Oidc(Box<P>),
+    BuiltIn(Url),
     Mode(ModeName, Arc<dyn SignInMode>),
+}
+
+impl<P> SignIn<P> {
+    const fn mode_name(&self) -> ModeName {
+        match self {
+            Self::Oidc(_) => oidc_mode::NAME,
+            Self::BuiltIn(_) => built_in_mode::NAME,
+            Self::Mode(name, _) => *name,
+        }
+    }
 }
 
 /// Reads `mode` from `[auth.provider]` and gives the rest of the table to
@@ -586,6 +776,7 @@ fn provider_choice(
     mut table: toml::Table,
     coral_url: &str,
     modes: &SignInModes,
+    built_in: BuiltInAvailability,
 ) -> Result<SignIn<OidcProviderSettings>, AuthServerError> {
     let mode = match table.remove("mode") {
         None => None,
@@ -611,17 +802,34 @@ fn provider_choice(
             return Ok(SignIn::Oidc(Box::new(provider)));
         }
     };
+    // `built-in` is core's own mode name: no registered factory can claim or
+    // list it, whether the configuration enables Built-in Sign-in or not.
+    if name == built_in_mode::NAME.as_str() {
+        if built_in != BuiltInAvailability::Enabled {
+            return Err(missing_mode(Some(name), modes));
+        }
+        let BuiltInProviderSettings {} = ModeSettings::new(table)
+            .decode()
+            .map_err(|error| provider_setting_error(name, &error))?;
+        let coral_url = parse_coral_url(coral_url)?;
+        return Ok(SignIn::BuiltIn(built_in_mode::sign_in_url(&coral_url)?));
+    }
     let Some(factory) = modes.get(name) else {
         return Err(missing_mode(Some(name), modes));
     };
-    let coral_url = Url::parse(coral_url)
-        .map_err(|_error| config_error("listeners.auth.public_url is not a URL"))?;
+    let coral_url = parse_coral_url(coral_url)?;
     let mode = factory
         .build(&ModeSettings::new(table), &ModeEnvironment::new(coral_url))
-        .map_err(|error| {
-            not_a_setting(name, &error).unwrap_or_else(|| config_error(at_provider(&error)))
-        })?;
+        .map_err(|error| provider_setting_error(name, &error))?;
     Ok(SignIn::Mode(factory.name(), mode))
+}
+
+fn parse_coral_url(coral_url: &str) -> Result<Url, AuthServerError> {
+    Url::parse(coral_url).map_err(|_error| config_error("listeners.auth.public_url is not a URL"))
+}
+
+fn provider_setting_error(mode: &str, error: &SettingError) -> AuthServerError {
+    not_a_setting(mode, error).unwrap_or_else(|| config_error(at_provider(error)))
 }
 
 /// The refusal of a key of `[auth.provider]` that the mode `mode` does not
@@ -649,7 +857,11 @@ fn at_provider(error: &SettingError) -> String {
 /// a mode's name, since an operator can paste a secret under the wrong key.
 fn missing_mode(value: Option<&str>, modes: &SignInModes) -> AuthServerError {
     let oidc = oidc_mode::NAME.as_str();
-    let mut names: Vec<&str> = modes.names().filter(|name| *name != oidc).collect();
+    let built_in = built_in_mode::NAME.as_str();
+    let mut names: Vec<&str> = modes
+        .names()
+        .filter(|name| *name != oidc && *name != built_in)
+        .collect();
     names.sort_unstable();
     let names = std::iter::once(oidc)
         .chain(names)
@@ -722,6 +934,7 @@ fn session_file_error(action: &str, path: &Path, error: &std::io::Error) -> Auth
     session_config_error(format!("failed to {action} {}: {error}", path.display()))
 }
 
+#[cfg(test)]
 pub(super) fn signing_key_env_error(error: &std::env::VarError) -> String {
     match error {
         std::env::VarError::NotPresent => "environment variable is not present".to_string(),
@@ -741,7 +954,7 @@ mod tests {
     use super::*;
 
     use crate::auth::test_config::{PROVIDER, SESSION, test_modes};
-    use crate::bootstrap::{auth_settings, auth_settings_with};
+    use crate::bootstrap::{auth_settings, auth_settings_with, auth_settings_with_built_in};
 
     /// Local override of the shared fixture: the trailing slash proves
     /// `validate_issuer` normalizes it away, and the rejection table rewrites
@@ -771,7 +984,9 @@ mod tests {
         pub(in crate::auth) fn provider(&self) -> &ResolvedOidcProvider {
             match &self.sign_in {
                 SignIn::Oidc(provider) => provider,
-                SignIn::Mode(..) => panic!("the settings configure another sign-in mode"),
+                SignIn::BuiltIn(_) | SignIn::Mode(..) => {
+                    panic!("the settings configure another sign-in mode")
+                }
             }
         }
     }
@@ -909,6 +1124,58 @@ mod tests {
         );
         assert_eq!(provider.scopes, ["openid", "email", "profile"]);
         assert_eq!(provider.display_name_claim, "email");
+        assert_eq!(provider.admission, coral_sign_in::Admission::Open);
+        assert!(!provider.trust_emails);
+        assert_eq!(settings.invite_mode(), coral_workspace::InviteMode::None);
+        let trusted_emails = resolved(&raw.replace(
+            "display_name_claim = ' email '",
+            "display_name_claim = ' email '\ntrust_emails = true",
+        ));
+        assert!(trusted_emails.provider().trust_emails);
+        let invalid_trust_emails = reject(&raw.replace(
+            "display_name_claim = ' email '",
+            "display_name_claim = ' email '\ntrust_emails = 'secret-trust-value'",
+        ));
+        assert!(
+            invalid_trust_emails.contains("auth.provider.trust_emails: unsupported value"),
+            "{invalid_trust_emails}"
+        );
+        assert!(!invalid_trust_emails.contains("secret-trust-value"));
+        let non_oidc_trust_emails = auth_settings_with(
+            &format!(
+                "{SESSION}{AUTHORIZATION_SERVER}\
+                 [auth.provider]\nmode = 'test'\n\
+                 sign_in_url = 'https://idp.example.test/start'\ntrust_emails = true\n"
+            ),
+            &test_modes(),
+        )
+        .err()
+        .expect("non-OIDC mode must reject OIDC-only trust_emails");
+        assert!(
+            non_oidc_trust_emails.contains("trust_emails: not a setting of sign-in mode `test`"),
+            "{non_oidc_trust_emails}"
+        );
+        let invited = resolved(&raw.replace(
+            "display_name_claim = ' email '",
+            "display_name_claim = ' email '\nadmission = 'invited'",
+        ));
+        assert_eq!(
+            invited.provider().admission,
+            coral_sign_in::Admission::Invited
+        );
+        assert_eq!(
+            invited.invite_mode(),
+            coral_workspace::InviteMode::IdentityProvider
+        );
+        let invalid_admission = reject(&raw.replace(
+            "display_name_claim = ' email '",
+            "display_name_claim = ' email '\nadmission = 'secret-admission'",
+        ));
+        assert!(
+            invalid_admission.contains("auth.provider.admission: must be `open` or `invited`"),
+            "{invalid_admission}"
+        );
+        assert!(!invalid_admission.contains("secret-admission"));
         let debug = format!("{provider:?}");
         assert!(debug.contains("<redacted>"));
         assert!(!debug.contains("inline-secret"));
@@ -1391,13 +1658,13 @@ mod tests {
         valid("").replace("[auth.provider]\n", "[auth.provider]\nmode = 'oidc'\n")
     }
 
-    /// A mode that a launcher registers as `oidc`. Its `build` fails, so a
-    /// start that builds it is refused.
-    struct Impostor;
+    /// A mode that a launcher registers under one of core's own names (`oidc`
+    /// or `built-in`). Its `build` fails, so a start that builds it is refused.
+    struct Impostor(ModeName);
 
     impl coral_sign_in::SignInModeFactory for Impostor {
         fn name(&self) -> ModeName {
-            oidc_mode::NAME
+            self.0
         }
 
         fn build(
@@ -1405,12 +1672,17 @@ mod tests {
             _settings: &ModeSettings,
             _environment: &ModeEnvironment,
         ) -> Result<Arc<dyn SignInMode>, SettingError> {
-            Err(SettingError::new("", "a mode registered as `oidc` built"))
+            Err(SettingError::new(
+                "",
+                "a mode registered under a core mode name built",
+            ))
         }
     }
 
     fn impostor_modes() -> SignInModes {
-        SignInModes::default().with(Arc::new(Impostor))
+        SignInModes::default()
+            .with(Arc::new(Impostor(oidc_mode::NAME)))
+            .with(Arc::new(Impostor(built_in_mode::NAME)))
     }
 
     /// A file of today has no `mode`, and means `oidc`. `oidc` is the
@@ -1441,6 +1713,21 @@ mod tests {
         const SECRET: &str = "Sk_Live_0123456789abcdef";
         let prefix = "invalid auth configuration: auth.provider.mode: ";
         for (mode, modes, expected) in [
+            (
+                "'built-in'",
+                SignInModes::default(),
+                "this build has no sign-in mode `built-in`. The modes of this build: `oidc`",
+            ),
+            (
+                "'built-in'",
+                test_modes(),
+                "this build has no sign-in mode `built-in`. The modes of this build: `oidc`, `test`",
+            ),
+            (
+                "'built-in'",
+                impostor_modes(),
+                "this build has no sign-in mode `built-in`. The modes of this build: `oidc`",
+            ),
             (
                 "'nope'",
                 SignInModes::default(),
@@ -1511,6 +1798,59 @@ mod tests {
         }
     }
 
+    /// Only a test configuration has `built-in`: it accepts no other key in
+    /// `[auth.provider]`, resolves with no provider secret, and names no first
+    /// Owner.
+    #[tokio::test]
+    async fn built_in_mode_is_accepted_in_test_configuration_only_with_no_other_key() {
+        const SECRET: &str = "Sk_Live_0123456789abcdef";
+        let settings = auth_settings_with_built_in(&with_mode("'built-in'", ""))
+            .expect("test configuration has `built-in`")
+            .expect("auth settings");
+        let dir = signing_key_dir();
+        let (resolved, _tokens) = settings
+            .resolve_runtime_dependencies(&dir.path().join("config.toml"), &|_| Ok(None))
+            .expect("`built-in` reads no provider secret");
+        let fixture = coral_test_support::TestDatabase::new(coral_db::migration_plan())
+            .await
+            .expect("test database");
+        let (name, mode) = resolved
+            .sign_in_mode(
+                crate::auth::test_config::loopback_policy(),
+                coral_auth::UserDirectory::new(fixture.database()),
+            )
+            .expect("the built-in mode");
+        assert_eq!(name.as_str(), "built-in");
+        assert_eq!(mode.first_owner(), None);
+
+        for (extra, field) in [
+            (
+                "bootstrap_owner_subject = 'owner-sub'",
+                "bootstrap_owner_subject",
+            ),
+            ("admission = 'invited'", "admission"),
+            ("issuer = 'https://accounts.example.test'", "issuer"),
+            (&format!("client_secret = '{SECRET}'"), "client_secret"),
+            (
+                "[auth.provider.access_token]\naudience = 'env'",
+                "access_token",
+            ),
+        ] {
+            let Err(error) = auth_settings_with_built_in(&with_mode("'built-in'", extra)) else {
+                panic!("{extra}: expected a refusal");
+            };
+            assert_eq!(
+                error,
+                format!(
+                    "invalid auth configuration: auth.provider.{field}: \
+                     not a setting of sign-in mode `built-in`"
+                ),
+                "{extra}"
+            );
+            assert!(!error.contains(SECRET), "{error}");
+        }
+    }
+
     /// The mode gets the rest of `[auth.provider]`, without `mode`, and
     /// Coral's URL. Its settings resolve with no client secret.
     #[tokio::test]
@@ -1524,8 +1864,14 @@ mod tests {
         let (resolved, _tokens) = settings
             .resolve_runtime_dependencies(&dir.path().join("config.toml"), &|_| Ok(None))
             .expect("no client secret to read");
+        let fixture = coral_test_support::TestDatabase::new(&coral_db::MigrationPlan::shared(&[]))
+            .await
+            .expect("test database");
         let (name, _mode) = resolved
-            .sign_in_mode(crate::auth::test_config::loopback_policy())
+            .sign_in_mode(
+                crate::auth::test_config::loopback_policy(),
+                coral_auth::UserDirectory::new(fixture.database()),
+            )
             .expect("the registered mode");
         assert_eq!(name.as_str(), "test");
         let unknown = format!("{start}\nissuer = 'https://accounts.example.test'");
@@ -1536,11 +1882,24 @@ mod tests {
             error,
             format!("{prefix}.issuer: not a setting of sign-in mode `test`")
         );
+        let unknown_admission = format!("{start}\nadmission = 'invited'");
+        let Err(error) =
+            auth_settings_with(&with_mode("'test'", &unknown_admission), &test_modes())
+        else {
+            panic!("{unknown_admission}: expected a refusal");
+        };
+        assert_eq!(
+            error,
+            format!("{prefix}.admission: not a setting of sign-in mode `test`")
+        );
 
         let table = toml::from_str(&format!("mode = 'test'\n{start}")).expect("TOML");
-        let Ok(SignIn::Mode(name, mode)) =
-            provider_choice(table, "http://localhost:9080", &test_modes())
-        else {
+        let Ok(SignIn::Mode(name, mode)) = provider_choice(
+            table,
+            "http://localhost:9080",
+            &test_modes(),
+            BuiltInAvailability::Disabled,
+        ) else {
             panic!("the test mode builds");
         };
         assert_eq!(name.as_str(), "test");
@@ -1798,5 +2157,103 @@ mod tests {
         )));
         assert!(!error.contains("visible-secret"));
         assert_eq!(error, "environment value is not valid UTF-8");
+    }
+
+    #[test]
+    fn directory_hook_validates_url_resolves_zeroized_token_and_enables_invitations() {
+        const TOKEN: &str = "dir-secret-token-canary-0123456789";
+        assert!(resolved(&valid("")).directory().is_none());
+
+        for url in [
+            "https://directory.example.test/v1/members",
+            "http://127.0.0.1:9999/directory",
+        ] {
+            let raw = format!(
+                "{}\n[auth.directory]\nurl = ' {url} '\ntoken_env = ' DIRECTORY_TOKEN '\n",
+                valid("")
+            );
+            let (settings, _issuer) = resolve(&raw, &|name| {
+                Ok((name == "DIRECTORY_TOKEN").then(|| format!(" {TOKEN} ")))
+            });
+            assert_eq!(settings.admission(), Admission::Open);
+            assert_eq!(
+                settings.invite_mode(),
+                coral_workspace::InviteMode::IdentityProvider
+            );
+            let directory = settings.directory().expect("directory settings");
+            assert_eq!(directory.url().as_url().as_str(), url);
+            assert_eq!(directory.token().expose(), TOKEN);
+            let debug = format!("{directory:?}");
+            assert!(debug.contains("<redacted>"), "{debug}");
+            assert!(!debug.contains(TOKEN), "{debug}");
+        }
+
+        for (directory_toml, expected) in [
+            ("token_env = 'DIRECTORY_TOKEN'", "missing field `url`"),
+            (
+                "url = 'https://directory.example.test/v1'",
+                "missing field `token_env`",
+            ),
+            (
+                "url = ''\ntoken_env = 'DIRECTORY_TOKEN'",
+                "auth.directory.url is required",
+            ),
+            (
+                "url = 'http://directory.example.test/v1'\ntoken_env = 'DIRECTORY_TOKEN'",
+                "auth.directory.url is invalid: configured endpoint must use HTTPS or explicit loopback HTTP",
+            ),
+            (
+                "url = 'https://user:secret-pass@directory.example.test/v1'\ntoken_env = 'DIRECTORY_TOKEN'",
+                "auth.directory.url is invalid",
+            ),
+            (
+                "url = 'https://directory.example.test/v1#frag'\ntoken_env = 'DIRECTORY_TOKEN'",
+                "auth.directory.url is invalid",
+            ),
+            (
+                "url = 'https://directory.example.test/v1'\ntoken_env = ''",
+                "auth.directory.token_env must not be empty",
+            ),
+            (
+                "url = 'https://directory.example.test/v1'\ntoken_env = 'BAD=NAME'",
+                "auth.directory.token_env must not contain '=' or NUL",
+            ),
+            (
+                "url = 'https://directory.example.test/v1'\ntoken_env = 'DIRECTORY_TOKEN'\ntoken = 'inline-secret-canary'",
+                "unknown field `token`",
+            ),
+        ] {
+            let error = reject(&format!(
+                "{}\n[auth.directory]\n{directory_toml}\n",
+                valid("")
+            ));
+            assert!(error.contains(expected), "{directory_toml}: {error}");
+            assert!(!error.contains("secret-pass"), "{error}");
+            assert!(!error.contains("inline-secret-canary"), "{error}");
+        }
+
+        let raw = format!(
+            "{}\n[auth.directory]\nurl = 'https://directory.example.test/v1'\ntoken_env = 'DIRECTORY_TOKEN'\n",
+            valid("")
+        );
+        let unset = resolve_error(&raw, &|_| Ok(None));
+        assert!(
+            unset.contains("auth.directory.token_env names `DIRECTORY_TOKEN`, which is not set"),
+            "{unset}"
+        );
+        let unreadable = resolve_error(&raw, &|_| Err("host-env-secret".to_string()));
+        assert!(
+            unreadable.contains("auth.directory.token_env could not be read"),
+            "{unreadable}"
+        );
+        assert!(!unreadable.contains("host-env-secret"), "{unreadable}");
+        for bad_token in ["   ", "two words-secret", "line\nsecret"] {
+            let error = resolve_error(&raw, &|_| Ok(Some(bad_token.to_string())));
+            assert!(
+                error.contains("auth.directory.token_env"),
+                "{bad_token:?}: {error}"
+            );
+            assert!(!error.contains("secret"), "{bad_token:?}: {error}");
+        }
     }
 }

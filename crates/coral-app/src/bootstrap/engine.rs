@@ -57,6 +57,9 @@ pub(crate) struct EngineParts {
     /// Run Executor link keep their own until ADR 0027.
     pub(crate) clock: Arc<dyn coral_db::Clock>,
     pub(crate) policy: coral_outbound::DestinationPolicy,
+    /// Whether Provider Tool dispatches send `Coral-Run-Id` and
+    /// `Coral-Invocation-Id` headers on same-origin requests.
+    pub(crate) outbound_attribution_headers: bool,
     pub(crate) runtime_limits: coral_run::RuntimeLimits,
     /// Whether this process has a Sub-agent, whose Tools a Workspace's
     /// Built-in catalog then holds while the Organization has a model.
@@ -73,6 +76,10 @@ pub(crate) struct EngineParts {
     pub(crate) edition: coral_edition::EditionInspection,
     /// Usage data; none when the launch supplied no environment.
     pub(crate) usage: Option<UsageReporting>,
+    /// Optional outbound directory synchronization hook (`[auth.directory]`).
+    pub(crate) directory_hook: Option<coral_administration::DirectoryHook>,
+    /// Optional managed Cloud Control Plane client and state (`[cloud]`).
+    pub(crate) cloud: Option<coral_cloud::CloudModule>,
 }
 
 /// What the Provider Account module is built from.
@@ -314,12 +321,25 @@ struct Modules {
     edition: coral_edition::EditionInspection,
     usage: Option<coral_usage::UsageData>,
     agent_models: coral_agent_model::AgentModels,
+    directory_hook: Option<coral_administration::DirectoryHook>,
+    cloud: Option<coral_cloud::CloudModule>,
     readiness: EngineReadiness,
     /// The instance's one clock, which the periodic passes and the modules
     /// each surface builds read.
     clock: Arc<dyn coral_db::Clock>,
     /// The local child supervisor; none with the children turned off.
     local_run_executors: Option<coral_run_executor::LocalRunExecutors>,
+}
+
+impl Modules {
+    fn workspace_workflow(&self) -> coral_administration::WorkspaceWorkflow {
+        coral_administration::WorkspaceWorkflow::new(
+            self.database.clone(),
+            self.workspaces.clone(),
+            self.providers.clone(),
+            self.search_index.clone(),
+        )
+    }
 }
 
 /// An `Engine` whose modules are built and whose boot writes and first Run
@@ -345,10 +365,10 @@ pub(crate) struct BootedEngine {
 }
 
 impl BootedEngine {
-    /// The Provider module, which the authorization server reads sign-in
-    /// Providers from.
-    pub(crate) fn providers(&self) -> coral_provider::ProviderModule {
-        self.modules.providers.clone()
+    /// The Workspace workflow, which login provisioning creates the bootstrap
+    /// Organization Owner's initial `General` Workspace through.
+    pub(crate) fn workspace_workflow(&self) -> coral_administration::WorkspaceWorkflow {
+        self.modules.workspace_workflow()
     }
 
     /// Starts the periodic passes, the search reconcile task and the search
@@ -373,6 +393,7 @@ impl BootedEngine {
             &modules.accounts,
             modules.releases.clone(),
             usage_reporting,
+            modules.cloud.clone(),
             &modules.clock,
         );
         start_license_recheck(&mut passes, license, &modules.clock);
@@ -441,6 +462,7 @@ impl Engine {
             readiness,
             clock,
             policy,
+            outbound_attribution_headers,
             runtime_limits,
             sub_agent,
             human_interface,
@@ -450,6 +472,8 @@ impl Engine {
             releases,
             edition,
             usage,
+            directory_hook,
+            cloud,
         } = parts;
         let workspaces = coral_workspace::WorkspaceModule::new(database.clone());
         let prepared = |catalog: Result<_, coral_catalog::Error>| {
@@ -482,6 +506,7 @@ impl Engine {
             search.modules(&database, &workspaces, &clock);
         let provider_workflow =
             coral_administration::ProviderWorkflow::new(providers.clone(), search_index.clone());
+        let accounts = accounts.with_provider_publisher(Arc::new(provider_workflow.clone()));
         install_coral_providers(&provider_workflow, clock.now()).await?;
         let RunExecutors {
             link,
@@ -496,7 +521,8 @@ impl Engine {
         // loop and the Run stream server hold it, so it links people to Reef
         // and saves Private Tools for all of them.
         let runs = coral_run::RunModule::with_compiler_client(
-            policy,
+            coral_run::RunOutbound::new(policy)
+                .with_attribution_headers(outbound_attribution_headers),
             database.clone(),
             workspaces.clone(),
             providers.clone(),
@@ -518,6 +544,10 @@ impl Engine {
             &search_index,
         ))
         .with_pull_streams(link.server.streams());
+        let runs = match &cloud {
+            Some(cloud) => runs.with_cloud(cloud.clone()),
+            None => runs,
+        };
         let pull_streams = link.server.streams();
         let link = RunExecutorLink {
             server: link.server.with_run_streams(runs.run_stream_server()),
@@ -542,6 +572,8 @@ impl Engine {
                 edition,
                 usage: usage.as_ref().map(|usage| usage.data.clone()),
                 agent_models,
+                directory_hook,
+                cloud,
                 readiness,
                 clock,
                 local_run_executors,
@@ -584,6 +616,11 @@ impl Engine {
         self.modules.readiness.clone()
     }
 
+    /// The managed Cloud Control Plane client and state, when `[cloud]` is configured.
+    pub(crate) fn cloud(&self) -> Option<coral_cloud::CloudModule> {
+        self.modules.cloud.clone()
+    }
+
     /// The state of the search model's files. `None` when `[search]
     /// semantic_search_enabled` is off: then nothing looks for the files
     /// and nothing downloads them.
@@ -607,8 +644,22 @@ impl Engine {
             self.modules.runtime_limits.compilation_timeout(),
         )
         .with_clock(Arc::clone(clock));
+        let organization = coral_workspace::OrganizationModule::new(database.clone());
+        let user_directory = coral_auth::UserDirectory::new(database.clone());
+        let access_lifecycle =
+            coral_administration::AccessLifecycleModule::new(database.clone(), workspaces.clone());
+        let organization_people = coral_administration::OrganizationPeopleWorkflow::new(
+            database.clone(),
+            organization.clone(),
+            workspaces.clone(),
+            user_directory.clone(),
+            access_lifecycle.clone(),
+            self.modules.directory_hook.clone(),
+        );
         coral_grpc::Dependencies {
-            organization: coral_workspace::OrganizationModule::new(database.clone()),
+            organization,
+            user_directory,
+            organization_people,
             // A publish and a removal tell the search index after they commit.
             shared_tool_workflow: coral_administration::SharedToolWorkflow::new(
                 database.clone(),
@@ -618,17 +669,9 @@ impl Engine {
             ),
             provider_readiness: self.modules.search.clone(),
             policies: coral_policy::ToolPolicyModule::new(database.clone(), workspaces.clone()),
-            access_lifecycle: coral_administration::AccessLifecycleModule::new(
-                database.clone(),
-                workspaces.clone(),
-            ),
+            access_lifecycle,
             provider_workflow: self.modules.provider_workflow.clone(),
-            workspace_workflow: coral_administration::WorkspaceWorkflow::new(
-                database.clone(),
-                workspaces.clone(),
-                self.modules.providers.clone(),
-                self.modules.search_index.clone(),
-            ),
+            workspace_workflow: self.modules.workspace_workflow(),
             workspaces: workspaces.clone(),
             providers: self.modules.providers.clone(),
             accounts: Some(self.modules.accounts.clone()),
@@ -660,6 +703,7 @@ impl Engine {
                 workspaces.clone(),
                 self.modules.secret_stores.clone(),
             ),
+            cloud: self.modules.cloud.clone(),
         }
     }
 
@@ -707,6 +751,14 @@ impl Engine {
         // An index write still running when the runtime shuts down panics
         // at its next timer, so the runtime must outlive every one.
         self.modules.search_index.stopped().await;
+        if let Some(cloud) = &self.modules.cloud
+            && let Err(error) = cloud.flush_dirty().await
+        {
+            tracing::warn!(
+                error.type = safe::kind(error.code()),
+                "cloud execution bucket flush failed on shutdown"
+            );
+        }
         if let Err(error) = self.modules.accounts.stop_device_authorizations().await {
             // Workers are already stopped; unreleased leases expire on their own.
             tracing::warn!(
@@ -778,6 +830,7 @@ fn start_passes(
     accounts: &coral_provider::account::AccountModule,
     releases: Option<coral_release::ReleaseCheck>,
     usage: Option<UsageReporting>,
+    cloud: Option<coral_cloud::CloudModule>,
     clock: &Arc<dyn coral_db::Clock>,
 ) {
     {
@@ -841,6 +894,13 @@ fn start_passes(
                     .map_err(|error| error.code())?;
                 Ok(())
             }
+        });
+    }
+    if let Some(cloud) = cloud {
+        let schedule = Schedule::every(coral_cloud::SYNC_PASS_INTERVAL);
+        passes.start("cloud_sync", schedule, move || {
+            let cloud = cloud.clone();
+            async move { cloud.sync_pass().await.map_err(|error| error.code()) }
         });
     }
 }

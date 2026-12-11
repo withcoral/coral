@@ -26,11 +26,6 @@ type WorkspaceChoices = {
   kind: 'workspace'
   namespace: string
   account: AccountChoice | null
-  /**
-   * The person clicked Connect on the account question and left to sign in to
-   * the service; this page is their return. Only `accountStep` decides on it.
-   */
-  returnFromConnect?: boolean
   /** Exact Setup grant explicitly reviewed for shared or self use. */
   accountGrant?: string
 }
@@ -92,16 +87,6 @@ export function parseAttempt(
   const configurationEdit = scalar('configure')
   if (configurationEdit && configurationEdit !== '1') throw new InvalidAttempt()
   const configure = configurationEdit === '1'
-  const returnFromConnect = scalar('returnFromConnect')
-  if (
-    returnFromConnect &&
-    (returnFromConnect !== '1' ||
-      kind !== 'workspace' ||
-      !account ||
-      account === 'none' ||
-      requestId)
-  )
-    throw new InvalidAttempt()
   const accountGrant = params.has('accountGrant') ? id(scalar('accountGrant')) : undefined
   if (
     accountGrant &&
@@ -149,7 +134,6 @@ export function parseAttempt(
         namespace: scalar('namespace'),
         account,
         accountGrant,
-        ...(returnFromConnect ? { returnFromConnect: true } : {}),
       }
     case 'update': {
       const task = scalar('task', 'refresh')
@@ -187,8 +171,6 @@ export function attemptParams(attempt: PublicationAttempt): URLSearchParams {
     case 'workspace':
       params.set('namespace', attempt.namespace)
       if (attempt.account) params.set('account', attempt.account)
-      if (attempt.returnFromConnect && attempt.state === 'draft')
-        params.set('returnFromConnect', '1')
       if (attempt.accountGrant) params.set('accountGrant', attempt.accountGrant)
       break
     case 'update':
@@ -246,12 +228,6 @@ export function reviseAttempt(
         kind: attempt.kind,
         namespace: attempt.namespace,
         account: edit === 'account' ? null : attempt.account,
-        returnFromConnect:
-          edit === 'configuration'
-            ? attempt.returnFromConnect || Boolean(attempt.accountGrant)
-            : edit
-              ? undefined
-              : attempt.returnFromConnect,
         accountGrant: edit ? undefined : attempt.accountGrant,
       }
     case 'update':
@@ -373,6 +349,21 @@ export function inProgress(setup: SetupView | null | undefined) {
   return state === 'pending' || state === 'exchanging' || (setup != null && discovering(setup))
 }
 
+/** Why the attempt's publication failed, from the action response or the consumed Setup. */
+export function publicationFailure(
+  attempt: PublicationAttempt,
+  setup: SetupView | null,
+  result?: StepperResult,
+) {
+  if (result?.failed) return result.failed
+  const active =
+    (attempt.state === 'frozen' && setup?.state === 'consumed') ||
+    (attempt.kind === 'workspace' && attempt.state === 'draft' && attempt.toolsAccepted)
+  if (active && setup?.publicationResult?.outcome === 'failed')
+    return setup.publicationResult.diagnostic || 'Start over to add this provider again.'
+  return undefined
+}
+
 /** One presentation decision from Coral progress plus explicit local choices. No lifecycle validation. */
 export function attemptProgress(
   attempt: PublicationAttempt,
@@ -381,22 +372,24 @@ export function attemptProgress(
 ) {
   const frozen = attempt.state === 'frozen'
   const replaying = frozen && setup?.state === 'consumed'
+  const failed = publicationFailure(attempt, setup, result)
   const credentialFree = Boolean(setup && isCredentialFree(setup))
   const account = settledAccount(attempt, setup, frozen, credentialFree)
   // A configuration confirmed without an OAuth application has nothing to sign
   // in with. Coral's addProvider now refuses one, but an older Coral server's
   // createProvider can still confirm it. Only Configuration asks for an application.
   const needsApplication = !frozen && Boolean(setup && needsOAuthApplication(setup))
-  // Why this Setup can go no further. A replay still reaches its publication.
+  // Why this Setup can go no further. A replay or a recorded publication
+  // failure still reaches its publication step.
   const ended: AttemptEnd | null =
-    setup && !replaying && ATTEMPT_ENDS.includes(setup.state as AttemptEnd)
+    setup && !replaying && !failed && ATTEMPT_ENDS.includes(setup.state as AttemptEnd)
       ? (setup.state as AttemptEnd)
       : null
   const stage = !setup
     ? 'source'
     : ended
       ? 'terminal'
-      : result?.failed
+      : failed
         ? 'publish'
         : setup.state === 'awaiting_configuration' ||
             (setup.configuration && attempt.state === 'draft' && attempt.configure) ||
@@ -420,7 +413,7 @@ export function attemptProgress(
     ended,
     replaying,
     credentialFree,
-    canRevise: !replaying && !result?.failed,
+    canRevise: !replaying && !failed,
     requiresInterruptionAcceptance: !replaying && setup?.configuration?.interruptsAccess === true,
   }
 }
@@ -437,51 +430,52 @@ export type AccountPlan =
   | 'own-later'
 
 /**
- * The account question's one decision: whether it opens again on the return
- * from Connect, the outcome it opens on, and whether that sign-in adds the
- * provider as soon as it lands.
+ * The account question's one decision: whether an unfinished sign-in from this
+ * question keeps the step open, and which outcome the question opens on.
  *
- * The return reopens it even though the URL names an account, so the sign-in
- * just made can be kept as that account.
+ * A sign-in started from the account question adds the provider on Coral as
+ * soon as it succeeds; while that sign-in is pending or if it failed, the
+ * question reopens on its connect option so the person can finish or retry it.
  *
- * A sign-in in hand is kept by default, whichever route the attempt names. A
- * route not chosen yet is the one the Program asked for. A Program's own-account
- * Setup opens on Connect: a confidential application takes its secret only at
- * that sign-in, so connecting later could not add the provider. A Program's
- * Setup never adds itself: the person confirms the finished provider with
- * Add provider.
+ * A sign-in already in hand from discovery is kept by default, whichever route
+ * the attempt names. A route not chosen yet is the one the Program asked for.
+ * A Program's own-account Setup opens on Connect: a confidential application
+ * takes its secret only at that sign-in, so connecting later could not add the
+ * provider.
  */
 export function accountStep(
   attempt: CreationAttempt,
   setup: SetupView,
-): { reopens: boolean; plan: AccountPlan; publishOnReturn: boolean } {
+): { reopens: boolean; plan: AccountPlan } {
   const held = setup.authorized && Boolean(setup.provisionalGrantId)
   // A sign-in that names a secret store can only become the shared account.
   const ownHeld = held && !setup.holdsSecretReferences
-  const returning = Boolean(attempt.returnFromConnect)
-  const credentialFree = isCredentialFree(setup)
-  const route = attempt.account ?? setup.request?.route ?? null
+  const connecting =
+    !isCredentialFree(setup) && setup.authorization && setup.authorization.state !== 'succeeded'
+      ? (setup.authorization.publish?.route ?? (setup.state === 'ready' ? attempt.account : null))
+      : null
+  const route = connecting ?? attempt.account ?? setup.request?.route ?? null
   const plan: AccountPlan =
-    route === 'fixed'
-      ? held
-        ? 'shared-keep'
-        : 'shared-connect'
-      : route === 'caller'
-        ? ownHeld
-          ? 'own-keep'
-          : returning || !attempt.account || !setup.connectLaterAvailable
-            ? 'own-connect'
-            : 'own-later'
-        : ownHeld
-          ? 'own-keep'
-          : held
+    connecting === 'fixed'
+      ? 'shared-connect'
+      : connecting === 'caller'
+        ? 'own-connect'
+        : route === 'fixed'
+          ? held
             ? 'shared-keep'
             : 'shared-connect'
-  return {
-    reopens: returning && !credentialFree,
-    plan,
-    publishOnReturn: returning && !setup.request,
-  }
+          : route === 'caller'
+            ? ownHeld
+              ? 'own-keep'
+              : !attempt.account || !setup.connectLaterAvailable
+                ? 'own-connect'
+                : 'own-later'
+            : ownHeld
+              ? 'own-keep'
+              : held
+                ? 'shared-keep'
+                : 'shared-connect'
+  return { reopens: connecting !== null, plan }
 }
 
 /**

@@ -44,3 +44,23 @@ it('reports a pointer drag, and stops once the drag is cancelled', () => {
   fireEvent.pointerMove(separator, { pointerId: 1, clientY: 140 })
   expect(onResize).toHaveBeenCalledTimes(1)
 })
+
+// The stacked drawer layout (#3717): the line between a record's details and its program
+// stands upright, and moves with Left, Right and a drag across it.
+it('standing upright, steps on ← and →, and drags by its sideways travel', async () => {
+  const onResize = vi.fn()
+  render(<Divider label="Resize panes" orientation="vertical" onResize={onResize} percent={50} />)
+  const user = userEvent.setup()
+  const separator = screen.getByRole('separator', { name: 'Resize panes' })
+  expect(separator).toHaveAttribute('aria-orientation', 'vertical')
+  separator.focus()
+  await user.keyboard('{ArrowRight}')
+  expect(onResize).toHaveBeenLastCalledWith(16)
+  await user.keyboard('{ArrowLeft}')
+  expect(onResize).toHaveBeenLastCalledWith(-16)
+  await user.keyboard('{ArrowDown}')
+  expect(onResize).toHaveBeenCalledTimes(2)
+  fireEvent.pointerDown(separator, { pointerId: 1, clientX: 100, clientY: 20 })
+  fireEvent.pointerMove(separator, { pointerId: 1, clientX: 112, clientY: 90 })
+  expect(onResize).toHaveBeenLastCalledWith(12)
+})

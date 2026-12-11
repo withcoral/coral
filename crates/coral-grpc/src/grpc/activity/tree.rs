@@ -1,6 +1,6 @@
 use super::{
-    GrpcServices, PrivateAudience, Request, Response, Status, error, execution, limit, resource,
-    scope, task, task_identity, wire,
+    GrpcServices, PrivateAudience, Request, Response, Status, error, execution, intent_query,
+    limit, resource, scope, task, task_identity, wire,
 };
 use crate::grpc::status;
 fn root_identity(name: &str) -> Result<coral_task::ActivityIdentity, Status> {
@@ -52,6 +52,7 @@ pub(super) async fn roots(
             _ => return Err(status::invalid()),
         }
     };
+    let query = intent_query(&input.query)?;
     let page = services
         .tasks
         .activity_roots(
@@ -60,6 +61,7 @@ pub(super) async fn roots(
             &scope(&input.scope.unwrap_or_default())?,
             &window,
             limit(input.page_size)?,
+            query.as_ref(),
         )
         .await
         .map_err(error)?;
@@ -162,8 +164,7 @@ pub(super) async fn entries(
         .await
         .map_err(error)?;
     let page = history.execution;
-    let mut run = execution::run(&page.run);
-    run.task = execution::task_reference(history.submission.as_ref());
+    let run = execution::run_with_task_attribution(&page.run, history.submission.as_ref());
     let submission = history.submission.as_ref().map(|value| {
         let mut summary = execution::submission(value);
         summary.position = history.submission_position;
@@ -225,8 +226,8 @@ pub(super) async fn event(
         )
         .await
         .map_err(error)?;
-    let mut run = execution::run(&history.execution.run);
-    run.task = execution::task_reference(history.submission.as_ref());
+    let run =
+        execution::run_with_task_attribution(&history.execution.run, history.submission.as_ref());
     Ok(Response::new(wire::InspectRunEventResponse {
         context_impact_bytes: Some(history.execution.context_impact_bytes),
         event: Some(execution::event(&workspace, &history.execution.event)),

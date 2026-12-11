@@ -18,7 +18,9 @@
 
 use std::fmt::Write as _;
 
+use coral_catalog::{ProviderGenerationId, ToolKey};
 use coral_db::{DatabaseSystem, Error, Transaction, UnixNanos};
+use coral_provider::ProviderId;
 use coral_workspace::WorkspaceId;
 use sea_query::{Value, Values};
 
@@ -35,10 +37,19 @@ pub(super) struct StaleEntity {
     pub(super) indexed_at: UnixNanos,
 }
 
+/// A Provider Tool's catalog coordinates read from `search_entities`, present
+/// if and only if [`EntityText::kind`] is [`EntityKind::ProviderTool`].
+pub(super) struct ProviderToolIdentity {
+    pub(super) provider_id: ProviderId,
+    pub(super) provider_generation_id: ProviderGenerationId,
+    pub(super) tool_key: ToolKey,
+}
+
 /// The columns of one Search Entity's row that its text reads.
 pub(super) struct EntityText {
     pub(super) doc_id: String,
     pub(super) kind: EntityKind,
+    pub(super) provider_tool: Option<ProviderToolIdentity>,
     pub(super) qualified_name: String,
     pub(super) title: String,
     pub(super) description: String,
@@ -139,7 +150,7 @@ pub(super) async fn stale_entities(
 }
 
 /// The kind whose stable name a search row stores as `kind`.
-fn entity_kind(kind: &str) -> Option<EntityKind> {
+pub(crate) fn entity_kind(kind: &str) -> Option<EntityKind> {
     [
         EntityKind::ProviderTool,
         EntityKind::PrivateTool,
@@ -157,8 +168,8 @@ pub(super) async fn entity_texts(
     doc_ids: &[&str],
 ) -> Result<Vec<EntityText>, IndexError> {
     let sql = format!(
-        "SELECT doc_id, kind, qualified_name, title, description, provider_name, field_names, \
-         indexed_at_unix_nanos \
+        "SELECT doc_id, kind, provider_id, provider_generation_id, tool_key, qualified_name, \
+         title, description, provider_name, field_names, indexed_at_unix_nanos \
          FROM search_entities \
          WHERE workspace_id = {} AND field_names_fingerprint = fingerprint AND doc_id IN ({})",
         bind(transaction, 1),
@@ -168,44 +179,67 @@ pub(super) async fn entity_texts(
     values.extend(doc_ids.iter().map(|doc_id| Value::from(*doc_id)));
     let rows: Vec<EntityTextRow> = transaction.fetch_all_sql(&sql, Values(values)).await?;
     rows.into_iter()
-        .map(
-            |(
-                doc_id,
+        .map(|row| {
+            let kind = entity_kind(&row.kind).ok_or(IndexError::Corrupt("search entity kind"))?;
+            let provider_tool = match kind {
+                EntityKind::ProviderTool => Some(ProviderToolIdentity {
+                    provider_id: row
+                        .provider_id
+                        .as_deref()
+                        .ok_or(IndexError::Corrupt("provider tool provider id missing"))
+                        .and_then(|value| {
+                            ProviderId::parse(value)
+                                .map_err(|_error| IndexError::Corrupt("search entity provider id"))
+                        })?,
+                    provider_generation_id: row
+                        .provider_generation_id
+                        .as_deref()
+                        .ok_or(IndexError::Corrupt("provider tool generation id missing"))
+                        .and_then(|value| {
+                            ProviderGenerationId::parse(value).map_err(|_error| {
+                                IndexError::Corrupt("search entity generation id")
+                            })
+                        })?,
+                    tool_key: row
+                        .tool_key
+                        .as_deref()
+                        .ok_or(IndexError::Corrupt("provider tool key missing"))
+                        .and_then(|value| {
+                            ToolKey::parse(value)
+                                .map_err(|_error| IndexError::Corrupt("search entity tool key"))
+                        })?,
+                }),
+                EntityKind::PrivateTool | EntityKind::SharedTool => None,
+            };
+            Ok(EntityText {
+                doc_id: row.doc_id,
                 kind,
-                qualified_name,
-                title,
-                description,
-                provider_name,
-                field_names,
-                indexed_at,
-            )| {
-                Ok(EntityText {
-                    doc_id,
-                    kind: entity_kind(&kind).ok_or(IndexError::Corrupt("search entity kind"))?,
-                    qualified_name,
-                    title,
-                    description,
-                    provider_name,
-                    field_names,
-                    indexed_at,
-                })
-            },
-        )
+                provider_tool,
+                qualified_name: row.qualified_name,
+                title: row.title,
+                description: row.description,
+                provider_name: row.provider_name,
+                field_names: row.field_names,
+                indexed_at: row.indexed_at_unix_nanos,
+            })
+        })
         .collect()
 }
 
-/// `doc_id`, `kind`, `qualified_name`, `title`, `description`,
-/// `provider_name`, `field_names` and `indexed_at_unix_nanos`.
-type EntityTextRow = (
-    String,
-    String,
-    String,
-    String,
-    String,
-    String,
-    String,
-    UnixNanos,
-);
+#[derive(sqlx::FromRow)]
+struct EntityTextRow {
+    doc_id: String,
+    kind: String,
+    provider_id: Option<String>,
+    provider_generation_id: Option<String>,
+    tool_key: Option<String>,
+    qualified_name: String,
+    title: String,
+    description: String,
+    provider_name: String,
+    field_names: String,
+    indexed_at_unix_nanos: UnixNanos,
+}
 
 /// Writes each vector of `vectors` with `revision` and the digest of its
 /// text, when its row still holds the stamp the vector was made from and the
@@ -367,29 +401,37 @@ pub(super) struct StoredVector {
     pub(super) vector: Vec<f32>,
 }
 
-/// The Workspace's vectors of `revision` made from a text whose digest is
-/// among `digests`. A digest counts only while its check column equals the
-/// vector's source stamp: a Coral older than vector reuse writes a vector
-/// without the digest, and leaves the digest of the vector before beside it.
+/// The Workspace's vectors of any revision in `reusable_revisions` made from
+/// a text whose digest is among `digests`. A digest counts only while its
+/// check column equals the vector's source stamp: a Coral older than vector
+/// reuse writes a vector without the digest, and leaves the digest of the
+/// vector before beside it.
 pub(super) async fn vectors_of_texts(
     transaction: &mut Transaction<'_>,
     workspace_id: &WorkspaceId,
-    revision: &str,
+    reusable_revisions: &[&str],
     digests: &[TextSha256],
 ) -> Result<Vec<StoredDigest>, IndexError> {
-    if digests.is_empty() {
+    if reusable_revisions.is_empty() || digests.is_empty() {
         return Ok(Vec::new());
     }
+    let digest_first = 2 + reusable_revisions.len();
     let sql = format!(
         "SELECT doc_id, text_sha256 FROM search_entity_embeddings \
-         WHERE workspace_id = {} AND embedder_revision = {} \
+         WHERE workspace_id = {} AND embedder_revision IN ({}) \
          AND text_sha256_source_indexed_at_unix_nanos = source_indexed_at_unix_nanos \
          AND text_sha256 IN ({})",
         bind(transaction, 1),
-        bind(transaction, 2),
-        binds(transaction, 3, digests.len())
+        binds(transaction, 2, reusable_revisions.len()),
+        binds(transaction, digest_first, digests.len())
     );
-    let mut values = vec![Value::from(workspace_id.to_string()), Value::from(revision)];
+    let mut values = Vec::with_capacity(1 + reusable_revisions.len() + digests.len());
+    values.push(Value::from(workspace_id.to_string()));
+    values.extend(
+        reusable_revisions
+            .iter()
+            .map(|revision| Value::from(*revision)),
+    );
     values.extend(digests.iter().map(|digest| Value::from(digest.to_vec())));
     let rows: Vec<(String, Vec<u8>)> = transaction.fetch_all_sql(&sql, Values(values)).await?;
     rows.into_iter()
@@ -488,48 +530,58 @@ fn float32_vector(bytes: &[u8]) -> Result<Vec<f32>, IndexError> {
         .collect())
 }
 
-/// Moves each row's stamp of `moves` onto the row's own vector, when the row
-/// still holds that stamp, and the vector is of `revision`, was made from
-/// the same text and is still stale. Returns the vectors whose stamp moved.
+/// Promotes each row of `moves` in place on its own vector to
+/// `current_revision` and the row's stamp. Updates a row only when its
+/// Search Entity still holds that stamp, its stored vector belongs to
+/// `reusable_revisions` with a matching valid text digest, and its revision
+/// or stamp is still stale. Never reads or rewrites Postgres `halfvec` or
+/// `SQLite` `vec0` vectors. Returns the updated row count.
 pub(super) async fn move_stamps(
     transaction: &mut Transaction<'_>,
     workspace_id: &WorkspaceId,
-    revision: &str,
+    current_revision: &str,
+    reusable_revisions: &[&str],
     moves: &[StampMove<'_>],
 ) -> Result<u64, Error> {
+    if moves.is_empty() || reusable_revisions.is_empty() {
+        return Ok(0);
+    }
     let [
         workspace_bind,
         doc_id_bind,
-        revision_bind,
+        current_revision_bind,
         stamp_bind,
         digest_bind,
     ] = [1, 2, 3, 4, 5].map(|position| bind(transaction, position));
+    let reusable_binds = binds(transaction, 6, reusable_revisions.len());
     let sql = format!(
         "UPDATE search_entity_embeddings SET \
+            embedder_revision = {current_revision_bind}, \
             source_indexed_at_unix_nanos = {stamp_bind}, \
             text_sha256_source_indexed_at_unix_nanos = {stamp_bind} \
          WHERE workspace_id = {workspace_bind} AND doc_id = {doc_id_bind} \
-         AND embedder_revision = {revision_bind} AND text_sha256 = {digest_bind} \
+         AND embedder_revision IN ({reusable_binds}) AND text_sha256 = {digest_bind} \
          AND text_sha256_source_indexed_at_unix_nanos = source_indexed_at_unix_nanos \
-         AND source_indexed_at_unix_nanos <> {stamp_bind} \
+         AND (embedder_revision <> {current_revision_bind} \
+             OR source_indexed_at_unix_nanos <> {stamp_bind}) \
          AND EXISTS (SELECT 1 FROM search_entities s \
              WHERE s.workspace_id = {workspace_bind} AND s.doc_id = {doc_id_bind} \
              AND s.indexed_at_unix_nanos = {stamp_bind})"
     );
     let mut restamped = 0;
     for stamp_move in moves {
-        restamped += transaction
-            .execute_sql(
-                &sql,
-                Values(vec![
-                    workspace_id.to_string().into(),
-                    stamp_move.doc_id.into(),
-                    revision.into(),
-                    stamp_move.indexed_at.into(),
-                    stamp_move.text_sha256.to_vec().into(),
-                ]),
-            )
-            .await?;
+        let mut values = Vec::with_capacity(5 + reusable_revisions.len());
+        values.push(workspace_id.to_string().into());
+        values.push(stamp_move.doc_id.into());
+        values.push(current_revision.into());
+        values.push(stamp_move.indexed_at.into());
+        values.push(stamp_move.text_sha256.to_vec().into());
+        values.extend(
+            reusable_revisions
+                .iter()
+                .map(|revision| Value::from(*revision)),
+        );
+        restamped += transaction.execute_sql(&sql, Values(values)).await?;
     }
     Ok(restamped)
 }

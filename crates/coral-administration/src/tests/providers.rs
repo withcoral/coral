@@ -355,3 +355,48 @@ async fn a_failed_index_write_leaves_the_publication_committed() {
     assert_eq!(state.state, "failed");
     assert_eq!(f.tools().await, []);
 }
+
+#[tokio::test]
+async fn setup_authorization_publication_indexes_the_published_generation() {
+    let f = Fixture::new().await;
+    let bearer_forecast = r#"{"openapi":"3.0.3","info":{"title":"Weather","version":"1"},"servers":[{"url":"https://weather.example"}],"security":[{"bearer":[]}],"components":{"securitySchemes":{"bearer":{"type":"http","scheme":"bearer"}}},"paths":{"/forecast":{"get":{"operationId":"getForecast","summary":"Get forecast","responses":{"200":{"description":"Forecast"}}}}}}"#;
+    let setup = f.setup(bearer_forecast).await;
+    let vault = tempfile::tempdir().unwrap();
+    let accounts = coral_provider::account::AccountModule::new(
+        f.providers.clone(),
+        coral_credentials::CredentialVault::open(&vault.path().join("key")).unwrap(),
+    )
+    .with_provider_publisher(std::sync::Arc::new(f.workflow.clone()));
+    let publish = coral_provider::SetupPublication::new(
+        ManagementRequestId::parse(&coral_test_support::fixture_request_id()).unwrap(),
+        ProviderNamespace::parse("weather").unwrap(),
+        CredentialRoute::Fixed,
+    )
+    .unwrap();
+    accounts
+        .authorize_setup_fields(
+            &change(&f.owner),
+            &f.workspace,
+            &setup,
+            1,
+            std::collections::BTreeMap::from([(
+                coral_credentials::CredentialValues::TOKEN.to_owned(),
+                coral_credentials::CredentialField::Value(
+                    coral_credentials::Secret::new("weather-token".into()).unwrap(),
+                ),
+            )]),
+            Some(publish),
+        )
+        .await
+        .unwrap();
+    f.index.settled().await;
+
+    assert_eq!(
+        f.tools().await,
+        [(FORECAST_PATH.to_string(), "weather Weather".to_string())]
+    );
+    assert_eq!(
+        f.found("forecast").await,
+        [(FORECAST_PATH.to_string(), "Weather".to_string())]
+    );
+}

@@ -247,6 +247,8 @@ pub(crate) struct EnforcementGate {
     gate: BlockingGate,
     holds: GatePoint,
     pub(crate) failure_code: Mutex<Option<&'static str>>,
+    /// Whether a loop answered a call's admission.
+    pub(crate) admission_answered: AtomicBool,
 }
 
 /// Where an [`EnforcementGate`] holds a Tool call.
@@ -273,6 +275,7 @@ impl EnforcementGate {
                 gate,
                 holds,
                 failure_code: Mutex::new(None),
+                admission_answered: AtomicBool::new(false),
             }),
             release,
         )
@@ -319,6 +322,10 @@ impl InvocationObserver for TerminalCommitFault {
 impl InvocationObserver for EnforcementGate {
     async fn tool_resolved(&self) -> Result<(), Error> {
         self.hold_at(GatePoint::Resolved).await
+    }
+
+    fn admission_answered(&self) {
+        self.admission_answered.store(true, Ordering::SeqCst);
     }
 
     fn enforcement_check_finished(&self, permit: bool, durable_start: bool) {

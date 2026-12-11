@@ -228,11 +228,14 @@ interface StackOptions {
   probes?: boolean
   postgresURL?: string
   fixtures?: FixtureAddress
+  tlsDirectory?: string
   privateNetworkAccess?: 'deny' | 'https' | 'http-and-https'
   /** Two Coral Instances share one Postgres database behind a round-robin proxy. */
   multiInstance?: boolean
   /** Shortened sign-in lifetimes for a scenario's own stack. */
   sessionLifetimes?: SessionLifetimes
+  /** Configures SAML 2.0 sign-in instead of OIDC on a scenario's own stack. */
+  saml?: boolean
 }
 
 const STARTUP_ATTEMPTS = 3
@@ -327,24 +330,42 @@ async function startStackOnce(options: StackOptions, attempt: number) {
     }
     // The proxy listens first, so every instance advertises its origins.
     if (options.multiInstance) proxy = await startRoundRobinProxy()
-    if (options.authenticated)
-      authentication = await prepareAuthenticatedTarget(stateDirs, proxy, options.sessionLifetimes)
-    else localWeb = await reservePort()
+    if (options.authenticated) {
+      const samlTlsFixtures =
+        options.saml && options.tlsDirectory && options.fixtures
+          ? {
+              ...options.fixtures,
+              tls: {
+                certFile: join(options.tlsDirectory, 'trusted.pem'),
+                keyFile: join(options.tlsDirectory, 'trusted.key'),
+                caFile: join(options.tlsDirectory, 'trusted-ca.pem'),
+              },
+            }
+          : undefined
+      authentication = await prepareAuthenticatedTarget(
+        stateDirs,
+        proxy,
+        options.sessionLifetimes,
+        options.saml ? { tlsFixtures: samlTlsFixtures } : undefined,
+      )
+    } else localWeb = await reservePort()
     // The address provider fixtures use, so `[outbound]` treats the store as it treats them.
     if (options.authenticated && options.fixtures)
       secretStore = await startSecretStoreFixture(options.fixtures)
-    // The covering test License sets the Enterprise Edition, so the KV v2 store reads. Only a
-    // build without a Release Date, such as Reel's, trusts its key (ADR 0038).
-    const license = secretStore
-      ? (
-          await readFile(
-            join(repoRoot, 'crates/coral-test-support/test-licenses/covering.license'),
-            'utf8',
+    // The covering test License sets the Enterprise Edition, so enterprise features
+    // (the KV v2 Secret Store and SAML sign-in) run. Only a build without a Release
+    // Date, such as Reel's, trusts its key (ADR 0038).
+    const license =
+      secretStore || options.saml
+        ? (
+            await readFile(
+              join(repoRoot, 'crates/coral-test-support/test-licenses/covering.license'),
+              'utf8',
+            )
           )
-        )
-          .split('\n')
-          .find((line) => line.startsWith('v4.public.'))
-      : undefined
+            .split('\n')
+            .find((line) => line.startsWith('v4.public.'))
+        : undefined
     // Instances share one credential key, or none could read what another sealed.
     const credentialKey = options.multiInstance ? randomBytes(32).toString('base64') : undefined
     // Several instances start no local Run Executor: each one's only Run
@@ -518,7 +539,12 @@ bind = '127.0.0.1:0'
       ...(control ? { instances: { controlURL: control.url } } : {}),
       coralPids,
     }
-    return { target, stop, pids: processes.map((child) => child.pid) }
+    return {
+      target,
+      saml: authentication?.saml,
+      stop,
+      pids: processes.map((child) => child.pid),
+    }
   } catch (error) {
     try {
       await stop()

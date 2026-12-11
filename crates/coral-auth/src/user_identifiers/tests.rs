@@ -181,11 +181,7 @@ async fn the_upgrade_keeps_each_user_and_copies_its_subject_into_the_store() {
     let ana = insert_user_as_the_release_before(&fixture, "ana").await;
     let ben = insert_user_as_the_release_before(&fixture, "ben").await;
 
-    fixture
-        .database()
-        .migrate(coral_db::migration_plan())
-        .await
-        .unwrap();
+    fixture.upgrade().await.unwrap();
 
     assert_holders(
         &fixture,
@@ -243,4 +239,113 @@ pub(crate) async fn insert_user_as_the_release_before(
         .await
         .unwrap();
     user_id
+}
+
+/// Reports whether any User holds an upstream identity-provider identifier:
+/// false for an empty database or Built-in Users (with or without a Sign-in
+/// Credential), and true once any User holds an OIDC Subject, a `NameID`, or
+/// an unlinked legacy `users.subject` row from an earlier release, even after
+/// that User's Organization Membership is removed.
+#[tokio::test]
+async fn has_any_upstream_identity_distinguishes_built_in_from_identity_provider_users() {
+    use coral_test_support::{change, trace};
+    use coral_workspace::{AuthenticatedUser, EmailAdmission, IfMatch, RequestId};
+
+    // Empty database and Built-in Users (first Owner with Sign-in Credential
+    // and an invited Member with none) hold no upstream identifier.
+    let built_in_only = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
+    let db = built_in_only.database();
+    assert!(
+        !UserDirectory::has_any_upstream_identity(&db).await.unwrap(),
+        "empty database"
+    );
+
+    let directory = UserDirectory::new(db.clone());
+    let owner = directory
+        .create_first_owner(
+            "owner@example.test",
+            "Owner",
+            "correct horse battery",
+            NOW,
+            trace('1'),
+        )
+        .await
+        .unwrap();
+    let owner_actor = AuthenticatedUser::organization_member(owner.user_id().clone(), owner.role());
+    directory
+        .create_from_email(
+            &change(owner_actor, NOW.get() + 1, '2'),
+            &RequestId::generate(),
+            "member@example.test",
+            EmailAdmission::On,
+        )
+        .await
+        .unwrap();
+    assert!(
+        !UserDirectory::has_any_upstream_identity(&db).await.unwrap(),
+        "Built-in Users hold no upstream identifier"
+    );
+
+    // An OIDC Subject or NameID User makes `has_any_upstream_identity` true,
+    // and removing that User's Organization Membership keeps their identifier.
+    for (case, login) in [
+        (
+            "OIDC Subject",
+            VerifiedLogin::oidc(ISSUER, "ana", None, NOW),
+        ),
+        ("NameID", VerifiedLogin::name_id("ana-name-id", None, NOW)),
+    ] {
+        let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
+        let db = fixture.database();
+        let directory = UserDirectory::new(db.clone());
+        let owner = directory
+            .create_first_owner(
+                "owner@example.test",
+                "Owner",
+                "correct horse battery",
+                NOW,
+                trace('3'),
+            )
+            .await
+            .unwrap();
+        let owner_actor =
+            AuthenticatedUser::organization_member(owner.user_id().clone(), owner.role());
+        let LoginProvisioning::Provisioned(user_id) =
+            directory.provision_login(login).await.unwrap()
+        else {
+            panic!("{case}: login must provision a User");
+        };
+        assert!(
+            UserDirectory::has_any_upstream_identity(&db).await.unwrap(),
+            "{case}: User holds a User Identifier"
+        );
+
+        crate::tests::remove_organization_member(
+            db.clone(),
+            &change(owner_actor, NOW.get() + 10, '4'),
+            &user_id,
+            &IfMatch::any(),
+        )
+        .await;
+        assert!(
+            UserDirectory::has_any_upstream_identity(&db).await.unwrap(),
+            "{case}: removed Member still holds their User Identifier"
+        );
+    }
+
+    // An unlinked legacy OIDC User (whose Subject lives only in `users.subject`
+    // because an earlier release wrote it concurrently during a rolling upgrade)
+    // is also detected.
+    let legacy = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
+    let _legacy_user = insert_user_as_the_release_before(&legacy, "legacy-sub").await;
+    assert!(
+        !super::any_exists(&*legacy.database()).await.unwrap(),
+        "legacy row is not yet in user_identifiers"
+    );
+    assert!(
+        UserDirectory::has_any_upstream_identity(&legacy.database())
+            .await
+            .unwrap(),
+        "unlinked legacy users.subject row counts as an upstream identifier"
+    );
 }

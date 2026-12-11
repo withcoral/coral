@@ -47,6 +47,33 @@ export async function validateFixtureTLS(address: FixtureAddress) {
   await fixtureTLS(address)
 }
 
+/** Binds any free port, or the first free one of `address.ports`. */
+async function bind(server: Server, address: FixtureAddress) {
+  if (!address.ports) {
+    server.listen(0, address.bindHost)
+    await once(server, 'listening')
+    return
+  }
+  for (const port of address.ports) {
+    const bound = await new Promise<boolean>((resolve, reject) => {
+      const taken = (error: NodeJS.ErrnoException) => {
+        server.off('listening', listening)
+        if (error.code === 'EADDRINUSE') resolve(false)
+        else reject(error)
+      }
+      const listening = () => {
+        server.off('error', taken)
+        resolve(true)
+      }
+      server.once('error', taken)
+      server.once('listening', listening)
+      server.listen(port, address.bindHost)
+    })
+    if (bound) return
+  }
+  throw new Error(`No fixture port is free in ${address.ports.join(', ')}`)
+}
+
 export async function listen(
   test: Pick<TestContext, 'onTestFinished'>,
   server: Server,
@@ -69,8 +96,7 @@ export async function listen(
   // Coral reuses its connections. Node closes an idle one after five seconds,
   // and a request sent as it closes fails; the fixture closes them at teardown.
   server.keepAliveTimeout = 0
-  server.listen(0, address.bindHost)
-  await once(server, 'listening')
+  await bind(server, address)
   const bound = server.address()
   if (!bound || typeof bound === 'string') throw new Error('missing fixture address')
   return {

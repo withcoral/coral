@@ -18,6 +18,11 @@ import { listen, validateFixtureTLS } from './provider-fixtures.ts'
 import { detectFfmpeg } from './ffmpeg.ts'
 import { resultsServer } from './results-server.ts'
 import { startIdentityProvider } from './oidc-fixture.ts'
+import {
+  buildSignedSamlResponse,
+  parseAuthnRequest,
+  startSamlIdentityProvider,
+} from './saml-fixture.ts'
 import { reservedPortTaken, startStack } from './stack.ts'
 
 test('Reel defaults to main and reserves database selection for that suite', () => {
@@ -107,28 +112,46 @@ test('the helm-install suite drives a cluster that brings its own Postgres and s
   // Without the host's setup, the suite fails at once, not at sign-in.
   assert.throws(
     () => bootstrapConfig({ E2E_SUITE: 'helm-install', E2E_DATABASE: 'postgres' }),
-    /install\/cluster\.ts sets up/,
+    /install\/cluster\.ts or install\/eks\.ts sets up/,
   )
   const ownerSubject = 'reel-00000000-0000-4000-8000-000000000000'
-  const config = bootstrapConfig({
+  const settings = {
     E2E_SUITE: 'helm-install',
     E2E_DATABASE: 'postgres',
     E2E_INSTALL_OWNER_SUBJECT: ownerSubject,
     E2E_INSTALL_CLIENT_SECRET: 'fixture-secret',
-  })
+    E2E_INSTALL_WEB_HOST: 'chart-test-1.integration.example',
+    E2E_INSTALL_AUTH_HOST: 'chart-test-1-auth.integration.example',
+    E2E_INSTALL_MCP_HOST: 'chart-test-1-mcp.integration.example',
+    E2E_INSTALL_IDP_HOST: 'reel-idp.chart-test-1.svc.cluster.local',
+  }
+  const config = bootstrapConfig(settings)
   // Reel provisions no database for it, so none is required or set.
   assert.equal(config.postgresURL, undefined)
   assert.equal(config.install?.ownerSubject, ownerSubject)
   assert.equal(config.install?.caFile, '/run/reel-install/ca.pem')
+  // The host names the Install's hosts: kind's or a cloud cluster's.
+  assert.deepEqual(config.install?.hosts, {
+    web: 'chart-test-1.integration.example',
+    auth: 'chart-test-1-auth.integration.example',
+    mcp: 'chart-test-1-mcp.integration.example',
+    idp: 'reel-idp.chart-test-1.svc.cluster.local',
+  })
   assert.equal(config.install?.upgradeFrom, undefined, 'an install is no upgrade rehearsal')
   const rehearsal = bootstrapConfig({
-    E2E_SUITE: 'helm-install',
-    E2E_DATABASE: 'postgres',
-    E2E_INSTALL_OWNER_SUBJECT: ownerSubject,
-    E2E_INSTALL_CLIENT_SECRET: 'fixture-secret',
+    ...settings,
     E2E_INSTALL_UPGRADE_FROM: 'oci://ghcr.io/withcoral/charts/coral:1.12.0',
   })
   assert.equal(rehearsal.install?.upgradeFrom, 'oci://ghcr.io/withcoral/charts/coral:1.12.0')
+  for (const [key, value] of [
+    ['E2E_INSTALL_WEB_HOST', ''],
+    ['E2E_INSTALL_MCP_HOST', 'https://mcp.example'],
+    ['E2E_INSTALL_IDP_HOST', 'idp.example:8443'],
+  ])
+    assert.throws(
+      () => bootstrapConfig({ ...settings, [key]: value }),
+      new RegExp(`${key} must be a host name`),
+    )
 })
 
 const routableFixtures = {
@@ -217,6 +240,20 @@ test('fixture bootstrap accepts HTTP private hostnames and requires complete TLS
   }
 })
 
+test('fixture bootstrap reads a port pool as a range, and refuses a malformed one', () => {
+  const fixtures = { E2E_FIXTURE_BIND_HOST: '0.0.0.0', E2E_FIXTURE_PUBLIC_HOST: 'reel-fixtures' }
+  assert.deepEqual(bootstrapConfig({ ...fixtures, E2E_FIXTURE_PORTS: '40001-40003' }).fixtures, {
+    bindHost: '0.0.0.0',
+    advertisedHost: 'reel-fixtures',
+    ports: [40001, 40002, 40003],
+  })
+  for (const ports of ['40001', '40003-40001', '0-2', '40001-70000', 'a-b'])
+    assert.throws(
+      () => bootstrapConfig({ ...fixtures, E2E_FIXTURE_PORTS: ports }),
+      /E2E_FIXTURE_PORTS must be <first>-<last>/,
+    )
+})
+
 test('fixture TLS failures are safe and occur before a listener starts', async () => {
   const fixtures = bootstrapConfig(routableFixtures).fixtures!
   await assert.rejects(validateFixtureTLS(fixtures), {
@@ -244,6 +281,43 @@ test('upstream fixture uses explicit addresses and closes its listener', async (
     await finish!()
   }
   await assert.rejects(fetch(fixture.origin, { signal: AbortSignal.timeout(1000) }))
+})
+
+async function freePort() {
+  const probe = createServer().listen(0, '127.0.0.1')
+  await new Promise((resolve) => probe.once('listening', resolve))
+  const { port } = probe.address() as { port: number }
+  await new Promise((resolve) => probe.close(resolve))
+  return port
+}
+
+test('an upstream fixture with a port pool binds the first free port, and fails once none is free', async () => {
+  const taken = createServer().listen(0, '127.0.0.1')
+  await new Promise((resolve) => taken.once('listening', resolve))
+  const takenPort = (taken.address() as { port: number }).port
+  const finishes: (() => unknown)[] = []
+  const context = {
+    onTestFinished: (callback: (context: never) => unknown) => {
+      finishes.push(() => callback({} as never))
+    },
+  }
+  try {
+    const free = await freePort()
+    const fixtures = { ...loopbackFixtures, ports: [takenPort, free] }
+    const fixture = await listen(
+      context,
+      createServer((_request, response) => response.end('pooled')),
+      fixtures,
+    )
+    assert.equal(fixture.origin, `http://127.0.0.1:${free}`)
+    assert.equal(await (await fetch(fixture.origin)).text(), 'pooled')
+    await assert.rejects(listen(context, createServer(), fixtures), {
+      message: `No fixture port is free in ${takenPort}, ${free}`,
+    })
+  } finally {
+    for (const finish of finishes) await finish()
+    await new Promise((resolve) => taken.close(resolve))
+  }
 })
 
 test('attached targets require explicit disposable loopback consent', () => {
@@ -699,4 +773,98 @@ const wait = setInterval(() => {
       assert.match(retries[0], new RegExp(`reserved port ${port}\\b`))
       assert.match(await readFile(join(dir, 'coral.log'), 'utf8'), /--- Reel: stack attempt 2 ---/)
     })
+})
+
+test('the stub SAML identity provider parses AuthnRequests and serves signed HTTPS responses', async (scenario) => {
+  const { deflateRawSync } = await import('node:zlib')
+  const { Agent, get: httpsGet } = await import('node:https')
+  const { createHash, generateKeyPairSync, verify, X509Certificate } = await import('node:crypto')
+
+  const authnXml =
+    '<samlp:AuthnRequest xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" ' +
+    'ID="_sign_in_token_123" Version="2.0" IssueInstant="2026-11-25T10:00:00Z" ' +
+    'AssertionConsumerServiceURL="http://127.0.0.1:4100/auth/saml/acs">' +
+    '<saml:Issuer xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion">' +
+    'http://127.0.0.1:4100/auth/saml/metadata</saml:Issuer></samlp:AuthnRequest>'
+  const encodedParam = deflateRawSync(Buffer.from(authnXml, 'utf8')).toString('base64')
+  assert.deepEqual(parseAuthnRequest(encodedParam), {
+    id: '_sign_in_token_123',
+    acsURL: 'http://127.0.0.1:4100/auth/saml/acs',
+    issuer: 'http://127.0.0.1:4100/auth/saml/metadata',
+  })
+
+  const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
+  const xml = buildSignedSamlResponse({
+    idpEntityId: 'https://saml-fixture.example.test/idp',
+    acsURL: 'http://127.0.0.1:4100/auth/saml/acs',
+    coralEntityId: 'http://127.0.0.1:4100/auth/saml/metadata',
+    signingKey: privateKey,
+    user: { nameId: '00u1ada', name: 'Ada Lovelace', email: 'ada@example.test' },
+    inResponseTo: '_sign_in_token_123',
+    now: new Date('2026-11-25T10:00:00Z'),
+  })
+  const signedInfos = [...xml.matchAll(/<ds:SignedInfo>([\s\S]*?)<\/ds:SignedInfo>/g)]
+  const sigValues = [...xml.matchAll(/<ds:SignatureValue>([^<]+)<\/ds:SignatureValue>/g)]
+  assert.equal(signedInfos.length, 2)
+  assert.equal(sigValues.length, 2)
+  for (let i = 0; i < 2; i++) {
+    const canonicalSignedInfo = `<ds:SignedInfo xmlns:ds="http://www.w3.org/2000/09/xmldsig#">${signedInfos[i][1]}</ds:SignedInfo>`
+    assert.ok(
+      verify(
+        'RSA-SHA256',
+        Buffer.from(canonicalSignedInfo, 'utf8'),
+        publicKey,
+        Buffer.from(sigValues[i][1], 'base64'),
+      ),
+    )
+  }
+
+  const idp = await startSamlIdentityProvider({
+    coralOrigin: 'http://127.0.0.1:4100',
+  })
+  scenario.after(() => idp.close())
+  assert.match(idp.signInURL, /^https:\/\/127\.0\.0\.1:\d+\/sso\/saml$/)
+  assert.ok(idp.spkiPinBase64)
+  idp.stageUser({
+    nameId: '00u1ada',
+    name: 'Ada "Countess" Lovelace',
+    email: 'ada@example.test',
+  })
+
+  let pinChecked = false
+  const agent = new Agent({
+    ca: idp.tlsCertificatePem,
+    checkServerIdentity: (_host, cert) => {
+      const spki = new X509Certificate(cert.raw).publicKey.export({ type: 'spki', format: 'der' })
+      assert.equal(createHash('sha256').update(spki).digest('base64'), idp.spkiPinBase64)
+      pinChecked = true
+      return undefined
+    },
+  })
+  const fetchHtml = (url: string) =>
+    new Promise<string>((resolve, reject) => {
+      httpsGet(url, { agent }, (res) => {
+        let body = ''
+        res.setEncoding('utf8')
+        res.on('data', (chunk) => (body += chunk))
+        res.on('end', () => resolve(body))
+      }).on('error', reject)
+    })
+
+  const ssoHtml = await fetchHtml(
+    `${idp.signInURL}?SAMLRequest=${encodeURIComponent(encodedParam)}`,
+  )
+  assert.equal(pinChecked, true)
+  assert.equal(idp.requests.length, 1)
+  const samlB64 = /name="SAMLResponse" value="([^"]+)"/.exec(ssoHtml)?.[1]
+  assert.ok(samlB64)
+  const decodedSso = Buffer.from(samlB64, 'base64').toString('utf8')
+  assert.match(decodedSso, /InResponseTo="_sign_in_token_123"/)
+  assert.match(decodedSso, /<saml:AttributeValue>Ada "Countess" Lovelace<\/saml:AttributeValue>/)
+
+  const tileHtml = await fetchHtml(idp.tileURL)
+  const tileB64 = /name="SAMLResponse" value="([^"]+)"/.exec(tileHtml)?.[1]
+  assert.ok(tileB64)
+  const decodedTile = Buffer.from(tileB64, 'base64').toString('utf8')
+  assert.doesNotMatch(decodedTile, /InResponseTo=/)
 })

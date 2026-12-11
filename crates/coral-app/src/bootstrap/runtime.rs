@@ -11,6 +11,7 @@ use coral_mcp::{
 
 use super::engine::Engine;
 use super::error::AppError;
+use super::lifecycle::{LifecycleServerError, RunningLifecycleServer};
 use super::server::{
     Composition, PreparedServerBuilder, RunningServer as GrpcServer, ServerBuilder,
 };
@@ -175,6 +176,15 @@ pub enum RuntimeError {
         /// The listeners that then failed to stop.
         cleanup: Option<Box<ShutdownFailures>>,
     },
+    /// Start: the lifecycle HTTP listener did not start.
+    #[error("failed to start lifecycle HTTP server: {error}{}", cleanup_clause(.cleanup.as_deref()))]
+    StartLifecycle {
+        /// Why the listener did not start.
+        #[source]
+        error: LifecycleServerError,
+        /// The listeners that then failed to stop.
+        cleanup: Option<Box<ShutdownFailures>>,
+    },
     /// Stop: one or more listeners did not stop cleanly.
     #[error("failed to stop server components: {0}")]
     Stop(Box<ShutdownFailures>),
@@ -212,6 +222,7 @@ pub async fn start_runtime(launch: Launch) -> Result<RunningRuntime, RuntimeErro
 /// The listeners that did not stop cleanly, each with its error.
 #[derive(Debug)]
 pub struct ShutdownFailures {
+    lifecycle: Option<LifecycleServerError>,
     mcp: Option<McpHttpError>,
     auth_support: Option<AuthServerError>,
     grpc: Option<AppError>,
@@ -219,16 +230,22 @@ pub struct ShutdownFailures {
 
 impl ShutdownFailures {
     fn from_results(
+        lifecycle: Result<(), LifecycleServerError>,
         mcp: Result<(), McpHttpError>,
         auth_support: Result<(), AuthServerError>,
         grpc: Result<(), AppError>,
     ) -> Result<(), Box<Self>> {
         let failures = Self {
+            lifecycle: lifecycle.err(),
             mcp: mcp.err(),
             auth_support: auth_support.err(),
             grpc: grpc.err(),
         };
-        if failures.mcp.is_none() && failures.auth_support.is_none() && failures.grpc.is_none() {
+        if failures.lifecycle.is_none()
+            && failures.mcp.is_none()
+            && failures.auth_support.is_none()
+            && failures.grpc.is_none()
+        {
             Ok(())
         } else {
             Err(Box::new(failures))
@@ -239,6 +256,9 @@ impl ShutdownFailures {
 impl fmt::Display for ShutdownFailures {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut wrote_failure = false;
+        if let Some(error) = &self.lifecycle {
+            write_shutdown_failure(formatter, &mut wrote_failure, "lifecycle HTTP", error)?;
+        }
         if let Some(error) = &self.mcp {
             write_shutdown_failure(formatter, &mut wrote_failure, "MCP HTTP", error)?;
         }
@@ -287,7 +307,8 @@ pub struct RunningRuntime {
     grpc: GrpcServer,
     auth_support: Option<RunningCoralAuthorizationServer>,
     mcp_http: RunningMcpHttpServer,
-    grpc_authentication_enabled: bool,
+    lifecycle: Option<RunningLifecycleServer>,
+    sign_in_mode: Option<coral_sign_in::ModeName>,
 }
 
 impl RunningRuntime {
@@ -330,10 +351,29 @@ impl RunningRuntime {
             .map(RunningCoralAuthorizationServer::local_addr)
     }
 
+    /// The claim URL for the first Organization Owner when Built-in Sign-in
+    /// started with no Owner yet. Returns `None` if startup found an Owner,
+    /// after this instance's claim retires, or under any other sign-in mode.
+    #[must_use]
+    pub fn first_owner_claim_url(&self) -> Option<String> {
+        self.auth_support
+            .as_ref()
+            .and_then(RunningCoralAuthorizationServer::first_owner_claim_url)
+    }
+
+    /// The lifecycle listener address, when `[listeners.lifecycle]` is configured.
+    #[must_use]
+    pub fn lifecycle_http_addr(&self) -> Option<SocketAddr> {
+        self.lifecycle
+            .as_ref()
+            .map(RunningLifecycleServer::local_addr)
+    }
+
     /// The local Provider OAuth callback, when sign-in is off.
     #[must_use]
     pub fn provider_oauth_callback_url(&self) -> Option<String> {
-        (!self.grpc_authentication_enabled)
+        self.sign_in_mode
+            .is_none()
             .then(|| {
                 self.auth_support
                     .as_ref()
@@ -345,7 +385,14 @@ impl RunningRuntime {
     /// Whether the private gRPC listener authenticates its clients.
     #[must_use]
     pub fn grpc_authentication_enabled(&self) -> bool {
-        self.grpc_authentication_enabled
+        self.sign_in_mode.is_some()
+    }
+
+    /// The sign-in mode configured in `[auth.provider]` (such as `"oidc"`,
+    /// `"built-in"`, or a registered mode), or `None` when `[auth]` is absent.
+    #[must_use]
+    pub fn sign_in_mode(&self) -> Option<&'static str> {
+        self.sign_in_mode.map(coral_sign_in::ModeName::as_str)
     }
 
     /// The state of the search model's files. `None` when `[search]
@@ -394,16 +441,20 @@ impl RunningRuntime {
     ///
     /// Returns every listener that failed to stop.
     pub async fn shutdown(self) -> Result<(), RuntimeError> {
-        let Self {
-            grpc,
-            auth_support,
-            mcp_http,
-            grpc_authentication_enabled: _,
-        } = self;
-        grpc.drain_runs().await;
-        shutdown_components(grpc, auth_support, Some(mcp_http))
-            .await
-            .map_err(RuntimeError::Stop)
+        Box::pin(async move {
+            let Self {
+                grpc,
+                auth_support,
+                mcp_http,
+                lifecycle,
+                sign_in_mode: _,
+            } = self;
+            grpc.drain_runs().await;
+            shutdown_components(grpc, auth_support, Some(mcp_http), lifecycle)
+                .await
+                .map_err(RuntimeError::Stop)
+        })
+        .await
     }
 }
 
@@ -436,7 +487,10 @@ async fn start_inner(builder: PreparedServerBuilder) -> Result<RunningRuntime, R
     };
     let auth_bind_addr = settings.auth_bind_addr();
     let session_auth = settings.take_session_auth();
-    let grpc_authentication_enabled = session_auth.is_some();
+    let lifecycle_listener = settings.take_lifecycle_listener();
+    let sign_in_mode = session_auth
+        .as_ref()
+        .map(super::server_config::SessionAuthSettings::sign_in_mode);
 
     // The `Engine` first, then each listener over it.
     let Composition {
@@ -463,16 +517,39 @@ async fn start_inner(builder: PreparedServerBuilder) -> Result<RunningRuntime, R
     {
         Ok(server) => server,
         Err(error) => {
-            let cleanup = shutdown_components(grpc, None, None).await.err();
+            let cleanup = shutdown_components(grpc, None, None, None).await.err();
             return Err(RuntimeError::StartAuthSupport { error, cleanup });
         }
     };
-    let mcp_http = match start_mcp_http(&settings, &grpc, workspace_authentication, clock).await {
-        Ok(server) => server,
-        Err(error) => {
-            let cleanup = shutdown_components(grpc, auth_support, None).await.err();
-            return Err(RuntimeError::StartMcp { error, cleanup });
-        }
+    let mcp_http =
+        match start_mcp_http(&settings, &grpc, workspace_authentication, clock.clone()).await {
+            Ok(server) => server,
+            Err(error) => {
+                let cleanup = shutdown_components(grpc, auth_support, None, None)
+                    .await
+                    .err();
+                return Err(RuntimeError::StartMcp { error, cleanup });
+            }
+        };
+    let lifecycle = match lifecycle_listener {
+        Some(listener) => match listener
+            .start(
+                grpc.database(),
+                grpc.engine().readiness().clone(),
+                clock,
+                grpc.engine().cloud(),
+            )
+            .await
+        {
+            Ok(server) => Some(server),
+            Err(error) => {
+                let cleanup = shutdown_components(grpc, auth_support, Some(mcp_http), None)
+                    .await
+                    .err();
+                return Err(RuntimeError::StartLifecycle { error, cleanup });
+            }
+        },
+        None => None,
     };
     grpc.publish_mcp_origin(
         public_mcp_origin.unwrap_or_else(|| format!("http://{}", mcp_http.local_addr())),
@@ -481,7 +558,8 @@ async fn start_inner(builder: PreparedServerBuilder) -> Result<RunningRuntime, R
         grpc,
         auth_support,
         mcp_http,
-        grpc_authentication_enabled,
+        lifecycle,
+        sign_in_mode,
     })
 }
 
@@ -510,7 +588,12 @@ async fn shutdown_components(
     grpc: GrpcServer,
     auth_support: Option<RunningCoralAuthorizationServer>,
     mcp_http: Option<RunningMcpHttpServer>,
+    lifecycle: Option<RunningLifecycleServer>,
 ) -> Result<(), Box<ShutdownFailures>> {
+    let lifecycle_result = match lifecycle {
+        Some(server) => server.shutdown().await,
+        None => Ok(()),
+    };
     let mcp_result = match mcp_http {
         Some(server) => server.shutdown().await,
         None => Ok(()),
@@ -520,7 +603,12 @@ async fn shutdown_components(
         None => Ok(()),
     };
     let grpc_result = grpc.shutdown().await;
-    ShutdownFailures::from_results(mcp_result, auth_support_result, grpc_result)
+    ShutdownFailures::from_results(
+        lifecycle_result,
+        mcp_result,
+        auth_support_result,
+        grpc_result,
+    )
 }
 
 /// Starts the MCP companion over `grpc`'s `Engine`. Without sign-in, its

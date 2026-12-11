@@ -1,18 +1,27 @@
 import { useDeferredValue, useState, type ReactNode } from 'react'
 import { CatalogFilterMenu, CatalogToolbar, type CatalogFilterOptions } from '@/components/catalog'
 import { Table } from '@/wax/components'
-import { Pill } from '@/wax/components/pill'
+import { Icon, type IconName } from '@/wax/components/icon'
+import { Pill, type PillColor } from '@/wax/components/pill'
 import { Person, personLabel } from './person'
-import type { PersonView } from './types'
+import type { MemberState, PersonView } from './types'
 import { filterQuery } from '@/wax/utils/filter-query'
 
 interface MemberRow {
   key: string
   profile: PersonView
-  role: string
-  /** False when the person's organization membership is disabled. */
-  enabled: boolean
+  role: 'Owner' | 'Member' | 'Unknown'
+  state: MemberState
+  /** Explains why a disabled person cannot access the organization, when external. */
+  stateTitle?: string
   actions?: ReactNode
+}
+
+const MEMBER_STATES: Record<MemberState, { color: PillColor; icon: IconName }> = {
+  Enabled: { color: 'green', icon: 'CircleCheck' },
+  Invited: { color: 'amber', icon: 'Clock' },
+  'Not joined': { color: 'amber', icon: 'CircleDashed' },
+  Disabled: { color: 'gray', icon: 'Ban' },
 }
 
 type RoleFilter = 'all' | 'Owner' | 'Member'
@@ -29,12 +38,15 @@ export function MembersTable({
   ariaLabel,
   currentUser,
   rows,
+  states,
   titleInfo,
   action,
 }: {
   ariaLabel: string
   currentUser: string
   rows: MemberRow[]
+  /** When set, adds a State filter menu with these choices. */
+  states?: readonly [MemberState, ...MemberState[]]
   /** An info tip beside the title. */
   titleInfo?: ReactNode
   /** The page's main action, at the end of the toolbar. */
@@ -42,10 +54,23 @@ export function MembersTable({
 }) {
   const [input, setInput] = useState('')
   const [role, setRole] = useState<RoleFilter>('all')
+  const [state, setState] = useState<'all' | MemberState>('all')
+  const stateFilters: CatalogFilterOptions<'all' | MemberState> | null = states
+    ? [
+        { value: 'all', label: 'All states', icon: 'ListFilter' },
+        ...states.map((value) => ({
+          value,
+          label: value,
+          icon: MEMBER_STATES[value].icon,
+        })),
+      ]
+    : null
+  const activeState = states?.includes(state as MemberState) ? state : 'all'
   const query = filterQuery(useDeferredValue(input))
   const shown = rows.filter(
     (row) =>
       (role === 'all' || row.role === role) &&
+      (activeState === 'all' || row.state === activeState) &&
       query.matches(personLabel(row.profile), row.profile.email),
   )
   return (
@@ -69,6 +94,14 @@ export function MembersTable({
           value={role}
           onChange={setRole}
         />
+        {stateFilters && (
+          <CatalogFilterMenu
+            ariaLabel="Filter members by state"
+            options={stateFilters}
+            value={activeState}
+            onChange={setState}
+          />
+        )}
       </CatalogToolbar>
       <Table.Container
         ariaLabel={ariaLabel}
@@ -98,11 +131,25 @@ export function MembersTable({
               </Table.Cell>
               <Table.Cell title={row.profile.email}>{row.profile.email}</Table.Cell>
               <Table.Cell>
-                <Pill color={row.role === 'Owner' ? 'blue' : 'gray'}>{row.role}</Pill>
+                <Pill color={row.role === 'Owner' ? 'blue' : 'gray'}>
+                  <Icon
+                    color="inherit"
+                    name={
+                      row.role === 'Owner'
+                        ? 'Crown'
+                        : row.role === 'Member'
+                          ? 'User'
+                          : 'CircleQuestionMark'
+                    }
+                    size="14"
+                  />
+                  {row.role}
+                </Pill>
               </Table.Cell>
               <Table.Cell>
-                <Pill color={row.enabled ? 'green' : 'gray'}>
-                  {row.enabled ? 'Enabled' : 'Disabled'}
+                <Pill color={MEMBER_STATES[row.state].color} title={row.stateTitle}>
+                  <Icon color="inherit" name={MEMBER_STATES[row.state].icon} size="14" />
+                  {row.state}
                 </Pill>
               </Table.Cell>
               <Table.Cell actions>{row.actions}</Table.Cell>

@@ -9,6 +9,8 @@
 )]
 #[path = "grpc/activity.rs"]
 mod activity;
+#[path = "grpc/cloud.rs"]
+mod cloud;
 #[path = "grpc/completion_feedback.rs"]
 mod completion_feedback;
 #[path = "grpc/health.rs"]
@@ -71,6 +73,7 @@ struct Fixture {
     private_tools: coral_tools::PrivateToolModule,
     /// The settings module the server composes, to give it a tester.
     agent_models: coral_agent_model::AgentModels,
+    cloud: Option<coral_cloud::CloudModule>,
 }
 
 fn change(user: &AuthenticatedUser) -> ChangeContext {
@@ -127,36 +130,107 @@ const NOT_FOUND: (tonic::Code, &str) = (tonic::Code::NotFound, "NOT_FOUND");
 const INVALID: (tonic::Code, &str) = (tonic::Code::InvalidArgument, "INVALID_ARGUMENT");
 const DENIED: (tonic::Code, &str) = (tonic::Code::PermissionDenied, "PERMISSION_DENIED");
 
+struct CloudFixtureBoot {
+    url: coral_outbound::EndpointUrl<coral_outbound::Configured>,
+    token: coral_cloud::CloudToken,
+    edition_check: coral_edition::EditionCheck,
+    human_interface: url::Url,
+}
+
+struct FixtureOptions {
+    enabled: bool,
+    releases: Option<coral_release::ReleaseCheck>,
+    secret_stores: coral_secret_store::SecretStores,
+    clock: Arc<dyn coral_db::Clock>,
+    edition: coral_edition::EditionInspection,
+    invite_mode: coral_workspace::InviteMode,
+    directory_hook: Option<coral_administration::DirectoryHook>,
+    cloud_boot: Option<CloudFixtureBoot>,
+}
+
+impl Default for FixtureOptions {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            releases: None,
+            secret_stores: coral_secret_store::SecretStores::default(),
+            clock: Arc::new(coral_db::SystemClock),
+            edition: coral_edition::EditionInspection::default(),
+            invite_mode: coral_workspace::InviteMode::None,
+            directory_hook: None,
+            cloud_boot: None,
+        }
+    }
+}
+
 impl Fixture {
     async fn new() -> Self {
-        Self::with_session_auth(true).await
+        Self::from_options(FixtureOptions::default()).await
     }
 
     async fn with_session_auth(enabled: bool) -> Self {
-        Self::compose(enabled, None, coral_secret_store::SecretStores::default()).await
+        Self::from_options(FixtureOptions {
+            enabled,
+            ..FixtureOptions::default()
+        })
+        .await
     }
 
     /// A server with sign-in that reads `clock`, for a test that moves time.
     async fn at(clock: coral_test_support::ManualClock) -> Self {
-        Self::compose_at(
-            true,
-            None,
-            coral_secret_store::SecretStores::default(),
-            Arc::new(clock),
-            coral_edition::EditionInspection::default(),
-        )
+        Self::from_options(FixtureOptions {
+            clock: Arc::new(clock),
+            ..FixtureOptions::default()
+        })
         .await
     }
 
     /// A server with sign-in that reports `edition`.
     async fn with_edition(edition: coral_edition::EditionInspection) -> Self {
-        Self::compose_at(
-            true,
-            None,
-            coral_secret_store::SecretStores::default(),
-            Arc::new(coral_db::SystemClock),
+        Self::from_options(FixtureOptions {
             edition,
-        )
+            ..FixtureOptions::default()
+        })
+        .await
+    }
+
+    /// A server with sign-in that reports `invite_mode`.
+    async fn with_invite_mode(invite_mode: coral_workspace::InviteMode) -> Self {
+        Self::from_options(FixtureOptions {
+            invite_mode,
+            ..FixtureOptions::default()
+        })
+        .await
+    }
+
+    /// A server with sign-in and an outbound external directory hook.
+    async fn with_directory_hook(hook: coral_administration::DirectoryHook) -> Self {
+        Self::from_options(FixtureOptions {
+            invite_mode: coral_workspace::InviteMode::IdentityProvider,
+            directory_hook: Some(hook),
+            ..FixtureOptions::default()
+        })
+        .await
+    }
+
+    /// A server with `[cloud]` configured against `cloud_url`.
+    async fn with_cloud(
+        cloud_url: coral_outbound::EndpointUrl<coral_outbound::Configured>,
+        token: coral_cloud::CloudToken,
+        edition_check: coral_edition::EditionCheck,
+        edition_inspection: coral_edition::EditionInspection,
+        human_interface: url::Url,
+    ) -> Self {
+        Self::from_options(FixtureOptions {
+            edition: edition_inspection,
+            cloud_boot: Some(CloudFixtureBoot {
+                url: cloud_url,
+                token,
+                edition_check,
+                human_interface,
+            }),
+            ..FixtureOptions::default()
+        })
         .await
     }
 
@@ -165,13 +239,12 @@ impl Fixture {
         releases: Option<coral_release::ReleaseCheck>,
         secret_stores: coral_secret_store::SecretStores,
     ) -> Self {
-        Self::compose_at(
+        Self::from_options(FixtureOptions {
             enabled,
             releases,
             secret_stores,
-            Arc::new(coral_db::SystemClock),
-            coral_edition::EditionInspection::default(),
-        )
+            ..FixtureOptions::default()
+        })
         .await
     }
 
@@ -179,15 +252,36 @@ impl Fixture {
         clippy::too_many_lines,
         reason = "composes the real domain graph and authenticated test principals once"
     )]
-    async fn compose_at(
-        enabled: bool,
-        releases: Option<coral_release::ReleaseCheck>,
-        secret_stores: coral_secret_store::SecretStores,
-        clock: Arc<dyn coral_db::Clock>,
-        edition: coral_edition::EditionInspection,
-    ) -> Self {
+    async fn from_options(options: FixtureOptions) -> Self {
+        let FixtureOptions {
+            enabled,
+            releases,
+            secret_stores,
+            clock,
+            edition,
+            invite_mode,
+            directory_hook,
+            cloud_boot,
+        } = options;
         let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
         let database = fixture.database();
+        let cloud = match cloud_boot {
+            Some(boot) => Some(
+                coral_cloud::CloudModule::boot(coral_cloud::CloudBootConfig {
+                    database: database.clone(),
+                    clock: clock.clone(),
+                    policy: DestinationPolicy::default()
+                        .with_loopback(coral_outbound::NetworkAccess::HttpAndHttps),
+                    url: boot.url,
+                    token: boot.token,
+                    edition: boot.edition_check,
+                    human_interface: boot.human_interface,
+                })
+                .await
+                .unwrap(),
+            ),
+            None => None,
+        };
         let issuer = SessionTokenIssuer::new(
             Some("https://auth.example.test"),
             coral_test_support::p256_pkcs8(),
@@ -293,6 +387,9 @@ impl Fixture {
         .unwrap();
         // Search notification tests drive the workflow at its owner.
         let search_index = coral_search::SearchIndex::inert(database.clone());
+        let provider_workflow =
+            coral_administration::ProviderWorkflow::new(providers.clone(), search_index.clone());
+        let accounts = accounts.with_provider_publisher(Arc::new(provider_workflow.clone()));
         let shared_tools = coral_tools::SharedToolModule::new(
             database.clone(),
             workspaces.clone(),
@@ -304,9 +401,22 @@ impl Fixture {
         let ready = Arc::new(std::sync::atomic::AtomicBool::new(true));
         let readiness = ready.clone();
         let (stop, stopping) = tokio::sync::watch::channel(false);
+        let user_directory = coral_auth::UserDirectory::new(database.clone());
+        let access_lifecycle =
+            coral_administration::AccessLifecycleModule::new(database.clone(), workspaces.clone());
+        let organization_people = coral_administration::OrganizationPeopleWorkflow::new(
+            database.clone(),
+            OrganizationModule::new(database.clone()),
+            workspaces.clone(),
+            user_directory.clone(),
+            access_lifecycle.clone(),
+            directory_hook,
+        );
         let server = TestServer::start(coral_grpc::routes(
             coral_grpc::Dependencies {
                 organization: OrganizationModule::new(database.clone()),
+                user_directory,
+                organization_people,
                 sub_agent_models: coral_administration::SubAgentModelWorkflow::new(
                     agent_models.clone(),
                     coral_administration::ProviderWorkflow::new(
@@ -322,14 +432,8 @@ impl Fixture {
                     workspaces.clone(),
                 ),
                 policies: coral_policy::ToolPolicyModule::new(database.clone(), workspaces.clone()),
-                access_lifecycle: coral_administration::AccessLifecycleModule::new(
-                    database.clone(),
-                    workspaces.clone(),
-                ),
-                provider_workflow: coral_administration::ProviderWorkflow::new(
-                    providers.clone(),
-                    search_index.clone(),
-                ),
+                access_lifecycle,
+                provider_workflow,
                 workspace_workflow: coral_administration::WorkspaceWorkflow::new(
                     database.clone(),
                     workspaces.clone(),
@@ -372,11 +476,13 @@ impl Fixture {
                     workspaces.clone(),
                     secret_stores,
                 ),
+                cloud: cloud.clone(),
             },
             coral_grpc::TransportContext {
                 authentication,
                 clock: clock.clone(),
                 mcp_origin: mcp_origin.clone(),
+                invite_mode,
                 readiness: Arc::new(move || {
                     Box::pin(std::future::ready(
                         readiness.load(std::sync::atomic::Ordering::SeqCst),
@@ -406,6 +512,7 @@ impl Fixture {
             tasks,
             private_tools,
             agent_models,
+            cloud,
         }
     }
 
@@ -508,6 +615,10 @@ impl Fixture {
 
     fn providers(&self) -> management::provider_service_client::ProviderServiceClient<Channel> {
         management::provider_service_client::ProviderServiceClient::new(self.channel.clone())
+    }
+
+    fn cloud_service(&self) -> management::cloud_service_client::CloudServiceClient<Channel> {
+        management::cloud_service_client::CloudServiceClient::new(self.channel.clone())
     }
 
     fn accounts(
@@ -1405,10 +1516,12 @@ async fn edition_inspection_projects_the_edition_and_its_features() {
         let mut client = fixture.editions();
         async move { client.get_edition(request).await.unwrap().into_inner() }
     };
-    let feature = |state: management::EnterpriseFeatureState| management::EnterpriseFeature {
-        id: "example-feature".into(),
-        display_name: "Example feature".into(),
-        state: state.into(),
+    let feature = |id: &str, display_name: &str, state: management::EnterpriseFeatureState| {
+        management::EnterpriseFeature {
+            id: id.into(),
+            display_name: display_name.into(),
+            state: state.into(),
+        }
     };
 
     let source = Fixture::new().await;
@@ -1417,36 +1530,66 @@ async fn edition_inspection_projects_the_edition_and_its_features() {
         management::GetEditionResponse {
             edition: management::Edition::Community.into(),
             features: vec![],
+            cloud_managed: false,
+            executions_paused_reason: management::CloudExecutionsPausedReason::Unspecified.into(),
+            organization_name: String::new(),
         }
     );
 
     let switch = Arc::new(coral_edition::test_fixtures::SwitchedEdition::default());
+    let check = coral_edition::EditionCheck::new(switch.clone());
     let licensed = Fixture::with_edition(coral_edition::EditionInspection::new(
-        coral_edition::EditionCheck::new(switch.clone()),
-        coral_edition::EnterpriseFeatures::default().with(coral_edition::EnterpriseFeature::new(
-            coral_edition::EnterpriseFeatureId::new("example-feature"),
-            "Example feature",
-        )),
+        check.clone(),
+        coral_edition::EnterpriseFeatures::default()
+            .with(coral_edition::EnterpriseFeature::new(
+                coral_edition::EnterpriseFeatureId::new("example-feature"),
+                "Example feature",
+            ))
+            .with(coral_edition::EnterpriseFeature::new(
+                coral_edition::EnterpriseFeatureId::new("other-feature"),
+                "Other feature",
+            )),
     ))
     .await;
-    for (source, edition, state) in [
+    for (source, edition, first, second) in [
         (
-            coral_edition::Edition::Community,
+            None,
             management::Edition::Community,
+            management::EnterpriseFeatureState::NeedsEnterprise,
             management::EnterpriseFeatureState::NeedsEnterprise,
         ),
         (
-            coral_edition::Edition::Enterprise,
+            Some(vec!["example-feature"]),
             management::Edition::Enterprise,
+            management::EnterpriseFeatureState::Enabled,
+            management::EnterpriseFeatureState::NeedsEnterprise,
+        ),
+        (
+            Some(vec!["example-feature", "other-feature"]),
+            management::Edition::Enterprise,
+            management::EnterpriseFeatureState::Enabled,
             management::EnterpriseFeatureState::Enabled,
         ),
     ] {
-        switch.set(source);
+        match source {
+            None => switch.set(coral_edition::Edition::Community),
+            Some(enabled) => check.set_cloud_edition(coral_edition::CloudEdition::new(
+                coral_edition::Edition::Enterprise,
+                enabled,
+            )),
+        }
         assert_eq!(
             ask(&licensed).await,
             management::GetEditionResponse {
                 edition: edition.into(),
-                features: vec![feature(state)],
+                features: vec![
+                    feature("example-feature", "Example feature", first),
+                    feature("other-feature", "Other feature", second),
+                ],
+                cloud_managed: false,
+                executions_paused_reason: management::CloudExecutionsPausedReason::Unspecified
+                    .into(),
+                organization_name: String::new(),
             }
         );
     }

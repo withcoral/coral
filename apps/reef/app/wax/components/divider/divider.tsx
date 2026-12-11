@@ -4,62 +4,73 @@ import { Icon } from '@/wax/components/icon'
 import * as styles from './divider.css'
 
 /**
- * A horizontal split divider: drag with the pointer or press ↑/↓ (Shift for a
- * bigger step) while focused. It only reports a pixel delta; the caller owns
- * the split size and its clamping, so a resize never remounts either pane.
+ * A split divider: drag it, or press the arrows across it (Shift for a bigger step)
+ * while focused. A horizontal one parts a top and a bottom pane and takes ↑ and ↓; a
+ * vertical one parts two panes side by side and takes ← and →. It only reports a pixel
+ * delta; the caller owns the split size and its clamping, so a resize never remounts
+ * either pane.
  */
 export function Divider({
   className,
   label,
+  orientation = 'horizontal',
   onResize,
   percent,
 }: {
   className?: string
   label: string
-  onResize: (deltaY: number) => void
-  /** The pane above the divider's share of the split, for the separator's ARIA value. */
+  /** The direction of the divider's own line. */
+  orientation?: 'horizontal' | 'vertical'
+  onResize: (delta: number) => void
+  /** The first pane's share of the split, for the separator's ARIA value. */
   percent: number
 }) {
-  const dragStartY = useRef<number | null>(null)
+  const dragStart = useRef<number | null>(null)
+  const vertical = orientation === 'vertical'
   return (
     <div
       role="separator"
-      aria-orientation="horizontal"
+      aria-orientation={orientation}
       aria-label={label}
       aria-valuemin={0}
       aria-valuemax={100}
       aria-valuenow={Math.round(percent)}
       tabIndex={0}
-      className={classNames(styles.divider, className)}
+      className={classNames(
+        styles.divider,
+        vertical ? styles.vertical : styles.horizontal,
+        className,
+      )}
       onPointerDown={(event) => {
         event.currentTarget.setPointerCapture(event.pointerId)
-        dragStartY.current = event.clientY
+        dragStart.current = vertical ? event.clientX : event.clientY
       }}
       onPointerMove={(event) => {
-        if (dragStartY.current === null) return
-        const deltaY = event.clientY - dragStartY.current
-        dragStartY.current = event.clientY
-        if (deltaY) onResize(deltaY)
+        if (dragStart.current === null) return
+        const position = vertical ? event.clientX : event.clientY
+        const delta = position - dragStart.current
+        dragStart.current = position
+        if (delta) onResize(delta)
       }}
       onPointerUp={(event) => {
-        dragStartY.current = null
+        dragStart.current = null
         event.currentTarget.releasePointerCapture(event.pointerId)
       }}
       onPointerCancel={() => {
-        dragStartY.current = null
+        dragStart.current = null
       }}
       onKeyDown={(event) => {
         const step = event.shiftKey ? 48 : 16
-        if (event.key === 'ArrowUp') {
+        if (event.key === (vertical ? 'ArrowLeft' : 'ArrowUp')) {
           event.preventDefault()
           onResize(-step)
-        } else if (event.key === 'ArrowDown') {
+        } else if (event.key === (vertical ? 'ArrowRight' : 'ArrowDown')) {
           event.preventDefault()
           onResize(step)
         }
       }}
     >
-      <span className={styles.grip} aria-hidden>
+      <span className={classNames(styles.grip, vertical && styles.verticalGrip)} aria-hidden>
         <Icon name="GripHorizontal" size="14" />
       </span>
     </div>

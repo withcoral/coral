@@ -1,21 +1,14 @@
 import { style } from '@vanilla-extract/css'
 
-/** The list, and the detail rail docked beside it on a wide screen, which keeps its own gap. */
+/** The list of top-level records, under its heading. */
 export const root = style({
   display: 'flex',
+  flexDirection: 'column',
+  gap: 16,
   height: '100%',
   minHeight: 0,
   minWidth: 0,
   flex: 1,
-})
-/** Everything but the docked rail: it shrinks when the rail docks. */
-export const main = style({
-  display: 'flex',
-  flexDirection: 'column',
-  gap: 16,
-  flex: '1 1 0',
-  minHeight: 0,
-  minWidth: 0,
 })
 export const toolbar = style({
   display: 'flex',
@@ -31,6 +24,13 @@ export const listHeading = style({
   gap: 8,
   minWidth: 0,
   selectors: { '&:empty': { display: 'none' } },
+})
+/** The task filter and its hint, above the list and as wide as it. */
+export const taskFilter = style({
+  display: 'flex',
+  flexDirection: 'column',
+  gap: 4,
+  flexShrink: 0,
 })
 export const filters = style({
   display: 'flex',

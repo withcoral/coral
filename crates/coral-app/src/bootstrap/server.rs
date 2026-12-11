@@ -267,6 +267,15 @@ impl ServerBuilder {
         self
     }
 
+    /// Enables `mode = "built-in"` in test launches before #3608 opens it in
+    /// every build.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn with_built_in_sign_in(mut self) -> Self {
+        self.launcher.built_in_sign_in = crate::auth::BuiltInAvailability::Enabled;
+        self
+    }
+
     /// Passes the complete persistent state through its one initialization
     /// Module before any caller can read companion configuration or start a
     /// listener.
@@ -294,6 +303,16 @@ impl ServerBuilder {
             report_migration.as_deref().unwrap_or(&|_| {}),
         )
         .await?;
+        if deployment_config.is_built_in_sign_in()
+            && coral_auth::UserDirectory::has_any_upstream_identity(state.database()).await?
+        {
+            return Err(AppError::config(
+                "auth.provider.mode",
+                "auth.provider.mode cannot be set to `built-in`: this deployment already has a \
+                 User with an identifier from an Identity Provider and cannot go back to Built-in \
+                 Sign-in; set `mode` in `[auth.provider]` to your Identity Provider's mode again",
+            ));
+        }
         Ok(PreparedServerBuilder {
             builder: self,
             state,
@@ -382,6 +401,10 @@ impl PreparedServerBuilder {
     ///
     /// Returns [`AppError`] if credential initialization, a secret read or
     /// the `Engine`'s boot fails.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "composes each bootstrap dependency and listener surface once in order"
+    )]
     pub(crate) async fn compose(
         self,
         session_auth: Option<SessionAuthSettings>,
@@ -393,7 +416,12 @@ impl PreparedServerBuilder {
         } = self;
         let launcher = builder.launcher;
         let clock = launcher.clock();
-        let license_notices = apply_license(&deployment_config, &launcher, clock.as_ref())?;
+        let cloud_settings = deployment_config.cloud(&AppEnvironment::required_env_var)?;
+        let license_notices = if cloud_settings.is_none() {
+            configure_license(&deployment_config, &launcher, clock.as_ref())?
+        } else {
+            Vec::new()
+        };
         let policy = deployment_config.outbound_policy(builder.outbound_defaults);
         let vault = open_credential_vault(
             deployment_config.credential_key_env(),
@@ -401,17 +429,18 @@ impl PreparedServerBuilder {
         )?;
         let search = search_parts(&deployment_config, state.state_dir(), policy)?;
         let (database, state_lock) = state.into_parts();
+        let cloud = boot_cloud_module(
+            cloud_settings,
+            &database,
+            &clock,
+            policy,
+            &launcher,
+            deployment_config.human_interface(),
+        )
+        .await?;
         let run_executor_listener =
             deployment_config.run_executor_listener(&AppEnvironment::required_env_var)?;
-        let local_children = match deployment_config.local_run_executors() {
-            Some(settings) => Some(LocalChildren {
-                settings,
-                program: (launcher.run_executor_program.clone())
-                    .map_or_else(std::env::current_exe, Ok)?,
-                environment: super::env::run_executor_environment(deployment_config.telemetry()),
-            }),
-            None => None,
-        };
+        let local_children = local_children(&deployment_config, &launcher)?;
         let workspace_authentication = session_auth
             .as_ref()
             .map(|auth| auth.workspace_authentication(database.clone(), clock.clone()));
@@ -423,6 +452,11 @@ impl PreparedServerBuilder {
             .as_ref()
             .and_then(|auth| auth.web_public_url())
             .map(|origin| format!("{origin}/.well-known/oauth-client"));
+        let invite_mode = session_auth.as_ref().map_or(
+            coral_workspace::InviteMode::None,
+            SessionAuthSettings::invite_mode,
+        );
+        let directory_hook = directory_hook(session_auth.as_ref(), policy)?;
         // One readiness for every listener, so shutdown takes them all out of
         // rotation at once.
         let readiness = EngineReadiness::from_database(Arc::clone(&database));
@@ -453,6 +487,7 @@ impl PreparedServerBuilder {
             readiness,
             clock: Arc::clone(&clock),
             policy,
+            outbound_attribution_headers: deployment_config.outbound_attribution_headers(),
             runtime_limits: deployment_config.runtime_limits(),
             sub_agent: deployment_config.has_sub_agent(),
             human_interface: deployment_config.human_interface().clone(),
@@ -470,16 +505,19 @@ impl PreparedServerBuilder {
             releases,
             edition: launcher.extensions.inspection(),
             usage,
+            directory_hook,
+            cloud,
         })
         .await?;
-        let authorization_server =
-            authorization_server.map(|server| Box::new(server.with_providers(engine.providers())));
+        let authorization_server = authorization_server
+            .map(|server| Box::new(server.with_workspace_workflow(engine.workspace_workflow())));
         Ok(Composition {
             engine,
             private_listeners: PrivateListeners {
                 grpc_bind: deployment_config.grpc_bind(),
                 authentication,
                 clock: clock.clone(),
+                invite_mode,
                 run_executors,
                 held_authorization_server: None,
                 license_notices,
@@ -513,6 +551,7 @@ pub(crate) struct PrivateListeners {
     authentication: coral_auth::PrincipalAuthentication,
     /// The instance's one clock, the one `authentication` reads.
     clock: Arc<dyn coral_db::Clock>,
+    invite_mode: coral_workspace::InviteMode,
     run_executors: RunExecutorLink,
     held_authorization_server: Option<Box<CoralAuthorizationServer>>,
     /// What startup made of the configured License, for the launcher to show.
@@ -554,6 +593,7 @@ impl PrivateListeners {
                 authentication: self.authentication,
                 clock: self.clock,
                 mcp_origin: mcp_origin.clone(),
+                invite_mode: self.invite_mode,
                 readiness: engine.readiness().probe(),
                 stopping: stopping.clone(),
             },
@@ -607,6 +647,43 @@ fn search_parts(
         model,
         embedder_cores: config.embedder_cores(),
     })
+}
+
+/// The local Run Executor child settings, when local children are enabled.
+fn local_children(
+    config: &DeploymentConfig,
+    launcher: &Launcher,
+) -> Result<Option<LocalChildren>, AppError> {
+    match config.local_run_executors() {
+        Some(settings) => Ok(Some(LocalChildren {
+            settings,
+            program: (launcher.run_executor_program.clone())
+                .map_or_else(std::env::current_exe, Ok)?,
+            environment: super::env::run_executor_environment(config.telemetry()),
+        })),
+        None => Ok(None),
+    }
+}
+
+/// The outbound people-directory hook, while `[auth.directory]` is configured.
+fn directory_hook(
+    session_auth: Option<&SessionAuthSettings>,
+    policy: coral_outbound::DestinationPolicy,
+) -> Result<Option<coral_administration::DirectoryHook>, AppError> {
+    session_auth
+        .and_then(SessionAuthSettings::directory)
+        .map(|directory| {
+            coral_administration::DirectoryHook::new(
+                policy,
+                directory.url().clone(),
+                directory.token().clone(),
+            )
+            .map_err(|source| AppError::HttpClient {
+                purpose: "auth directory synchronization",
+                source,
+            })
+        })
+        .transpose()
 }
 
 /// The release check, while `[updates] check` is on.
@@ -667,13 +744,49 @@ fn build_authorization_server(
     ))
 }
 
-/// Hands the configured License to the launching binary's Edition source,
-/// once, and returns what to log about it once telemetry starts. A License
+async fn boot_cloud_module(
+    cloud_settings: Option<super::server_config::ResolvedCloud>,
+    database: &Arc<Database>,
+    clock: &Arc<dyn coral_db::Clock>,
+    policy: coral_outbound::DestinationPolicy,
+    launcher: &Launcher,
+    human_interface: &coral_mcp::HumanInterfaceUrl,
+) -> Result<Option<coral_cloud::CloudModule>, AppError> {
+    let Some(resolved) = cloud_settings else {
+        return Ok(None);
+    };
+    let human_url = url::Url::parse(human_interface.as_str())
+        .map_err(|_error| AppError::config("listeners.web.public_url", "is invalid"))?;
+    let cloud = coral_cloud::CloudModule::boot(coral_cloud::CloudBootConfig {
+        database: Arc::clone(database),
+        clock: Arc::clone(clock),
+        policy,
+        url: resolved.url,
+        token: resolved.token,
+        edition: launcher.extensions.edition.clone(),
+        human_interface: human_url,
+    })
+    .await
+    .map_err(|failure| match failure {
+        coral_cloud::CloudBootError::Edition(refusal) => {
+            AppError::config("cloud.url", refusal.to_string())
+        }
+        coral_cloud::CloudBootError::HttpClient(source) => AppError::HttpClient {
+            purpose: "cloud control plane",
+            source,
+        },
+        coral_cloud::CloudBootError::Cloud(error) => AppError::engine_boot(error.to_string()),
+    })?;
+    Ok(Some(cloud))
+}
+
+/// Configures the launching binary's Edition source from `[license]`, once,
+/// and returns what to log about a License once telemetry starts. A License
 /// Coral must not start with refuses the start.
 ///
 /// The clock is read once. Only an Evaluation License is decided with it
 /// (ADR 0038).
-fn apply_license(
+fn configure_license(
     deployment_config: &DeploymentConfig,
     launcher: &Launcher,
     clock: &dyn coral_db::Clock,

@@ -233,6 +233,7 @@ fn run_select(now: i64) -> SelectStatement {
                 "principal_id",
                 "principal_kind",
                 "state",
+                "trace_parent",
             ]
             .map(|name| (Alias::new("r"), Alias::new(name))),
         )
@@ -277,6 +278,7 @@ struct RunRow {
     id: String,
     workspace_id: String,
     state: String,
+    trace_parent: Option<String>,
     started_at: i64,
     execution_started_at: Option<coral_db::UnixNanos>,
     ended_at: Option<i64>,
@@ -302,6 +304,11 @@ impl RunRow {
             ended_at: self.ended_at,
             duration: self.duration,
             requires_action: self.requires_action,
+            trace_id: self
+                .trace_parent
+                .as_deref()
+                .and_then(|stored| coral_telemetry::RunTrace::parse(stored).ok())
+                .map(|trace| trace.trace_id()),
         })
     }
 }

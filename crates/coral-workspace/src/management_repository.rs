@@ -89,6 +89,27 @@ pub(crate) fn changed_at_version(rows: u64) -> Result<(), Error> {
     }
 }
 
+pub(super) async fn has_request(
+    tx: &mut Transaction<'_>,
+    user: &UserId,
+    request: &crate::RequestId,
+) -> Result<bool, Error> {
+    let row: Option<(i64,)> = tx
+        .fetch_optional(
+            Query::select()
+                .expr(Expr::val(1_i64))
+                .from(WorkspaceManagementRequests::Table)
+                .and_where(Expr::col(WorkspaceManagementRequests::UserId).eq(user.as_str()))
+                .and_where(
+                    Expr::col(WorkspaceManagementRequests::RequestId).eq(request.to_string()),
+                )
+                .limit(1)
+                .to_owned(),
+        )
+        .await?;
+    Ok(row.is_some())
+}
+
 pub(super) async fn insert_request(
     tx: &mut Transaction<'_>,
     user: &UserId,

@@ -68,12 +68,39 @@ pub(crate) enum LinkOutcome {
     UserHoldsAnother,
 }
 
+/// Whether any User in the deployment holds a User Identifier in the store.
+pub(crate) async fn any_exists(executor: impl QueryExecutor) -> Result<bool, coral_db::Error> {
+    repository::any_exists(executor).await
+}
+
 /// Finds the User that holds `identifier`, by its exact value.
 pub(crate) async fn find(
     executor: impl QueryExecutor,
     identifier: UserIdentifier<'_>,
 ) -> Result<Option<UserId>, Error> {
     repository::find(executor, identifier).await
+}
+
+/// Whether `user_id` holds any User Identifier in the store.
+pub(crate) async fn has_any(executor: impl QueryExecutor, user_id: &UserId) -> Result<bool, Error> {
+    repository::has_any(executor, user_id).await
+}
+
+/// Whether `user_id` holds an identifier of `kind` in the store.
+pub(crate) async fn has_kind(
+    executor: impl QueryExecutor,
+    user_id: &UserId,
+    kind: UserIdentifierKind,
+) -> Result<bool, Error> {
+    repository::has_kind(executor, user_id, kind).await
+}
+
+/// Every `(kind, value)` stored for `user_id`.
+pub(crate) async fn list_for_user(
+    executor: impl QueryExecutor,
+    user_id: &UserId,
+) -> Result<Vec<(UserIdentifierKind, String)>, Error> {
+    repository::list_for_user(executor, user_id).await
 }
 
 /// Links `identifier` to `user_id` unless either uniqueness rule refuses it,

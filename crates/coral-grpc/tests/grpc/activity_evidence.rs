@@ -2202,3 +2202,629 @@ async fn pending_approval(f: &Fixture, token: &str, run: &coral_run::RunId) -> S
     })
     .await
 }
+
+pub(super) fn task_commands(f: &Fixture) -> coral_task::TaskCommands {
+    coral_task::TaskCommands::new(
+        f.tasks.clone(),
+        coral_search::UniversalSearchModule::new(f.database.database(), f.workspaces.clone()),
+        f.runs.clone(),
+    )
+}
+
+fn parse_outbound_trace_id(header: &str) -> String {
+    coral_telemetry::RunTrace::parse(header)
+        .unwrap_or_else(|error| panic!("valid outbound W3C traceparent {header:?}: {error}"))
+        .trace_id()
+        .as_str()
+        .to_owned()
+}
+
+async fn captured_trace_id(server: &MockServer, tag: &str) -> String {
+    let requests = server.received_requests().await.unwrap();
+    let matched = requests
+        .iter()
+        .find(|req| String::from_utf8_lossy(&req.body).contains(tag))
+        .unwrap_or_else(|| panic!("no outbound request containing {tag:?}"));
+    let header = matched
+        .headers
+        .get("traceparent")
+        .unwrap_or_else(|| panic!("outbound request for {tag:?} lacked traceparent"))
+        .to_str()
+        .unwrap();
+    parse_outbound_trace_id(header)
+}
+
+async fn standalone_root_run(
+    client: &mut wire::activity_service_client::ActivityServiceClient<tonic::transport::Channel>,
+    token: &str,
+    run_name: &str,
+) -> wire::ActivityRun {
+    let roots = client
+        .browse_activity_roots(request(
+            wire::BrowseActivityRootsRequest::default(),
+            token,
+            "reef",
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    roots
+        .roots
+        .into_iter()
+        .find_map(|root| match root.record {
+            Some(wire::activity_root::Record::Run(run)) if run.name == run_name => Some(run),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("standalone Run {run_name} in BrowseActivityRoots"))
+}
+
+fn assert_sub_agent(actual_id: &str, actual_turn: u32, expected: Option<(&str, u32)>, label: &str) {
+    let (expected_id, expected_turn) = expected.unwrap_or(("", 0));
+    assert_eq!(actual_id, expected_id, "{label} sub_agent_id");
+    assert_eq!(actual_turn, expected_turn, "{label} sub_agent_turn");
+}
+
+/// Verifies `ActivityRun.trace_id` matches the outbound W3C `traceparent`
+/// across `InspectTask`, `BrowseRunEntries`, `InspectRun`, `InspectRunEvent`,
+/// and `BrowseActivityRoots` for succeeded, failed, running, and standalone Runs.
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one transport test checks outbound traceparent correlation across ActivityService Run projections"
+)]
+async fn activity_run_trace_id_matches_outbound_traceparent_across_states() {
+    let _capture = coral_telemetry::testing::process_spans();
+    let f = Fixture::new().await;
+    let fast_server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"ok": true})))
+        .mount(&fast_server)
+        .await;
+    let (running_trace_tx, running_trace_rx) = tokio::sync::oneshot::channel();
+    let running_trace_tx = std::sync::Mutex::new(Some(running_trace_tx));
+    let slow_server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(move |req: &wiremock::Request| {
+            if let Some(tx) = running_trace_tx.lock().unwrap().take() {
+                let header = req
+                    .headers
+                    .get("traceparent")
+                    .expect("outbound traceparent on running Run")
+                    .to_str()
+                    .unwrap();
+                let _sent = tx.send(parse_outbound_trace_id(header));
+            }
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"ok": true}))
+                .set_delay(std::time::Duration::from_secs(30))
+        })
+        .mount(&slow_server)
+        .await;
+
+    let fast_provider = publish_http(&f, &fast_server.uri()).await;
+    policy(&f, &fast_provider, coral_policy::ToolAccessState::Enabled).await;
+    let slow_provider = publish_openapi(
+        &f,
+        "slow",
+        &json!({
+            "openapi": "3.1.0", "info": {"title": "Slow", "version": "1"},
+            "servers": [{"url": slow_server.uri()}], "paths": {"/result": {"post": {
+                "operationId": "read", "requestBody": {"content": {"application/json": {"schema": {"type": "object"}}}},
+                "responses": {"200": {"description": "Native result", "content": {"application/json": {"schema": {"type": "object"}}}}}
+            }}}
+        }),
+        coral_provider::CredentialRoute::None,
+    )
+    .await;
+    policy(&f, &slow_provider, coral_policy::ToolAccessState::Enabled).await;
+
+    let actor = AuthenticatedPrincipal::user(f.member.clone());
+    let goal = f.task(&actor).await;
+    let task_name = format!("workspaces/{}/tasks/{}", f.workspace.id(), goal.id());
+    let commands = task_commands(&f);
+    let submit = async |intent: &str, program: &str| {
+        let call = coral_task::AttributedCommand::new(
+            actor.clone(),
+            f.workspace.id().clone(),
+            goal.id().clone(),
+            coral_task::TaskIntent::parse(intent).unwrap(),
+        );
+        commands
+            .submit(&call, program, 60_000)
+            .await
+            .unwrap()
+            .run_id()
+            .clone()
+    };
+
+    let succeeded_run = submit(
+        "Succeeded traced run",
+        "return await coral.providers.evidence.read({body: {tag: 'trace-succeeded'}});",
+    )
+    .await;
+    f.settle(&actor, &succeeded_run).await;
+    let succeeded_trace = captured_trace_id(&fast_server, "trace-succeeded").await;
+
+    let failed_run = submit(
+        "Failed traced run",
+        "await coral.providers.evidence.read({body: {tag: 'trace-failed'}}); throw new Error('boom');",
+    )
+    .await;
+    f.settle(&actor, &failed_run).await;
+    let failed_trace = captured_trace_id(&fast_server, "trace-failed").await;
+
+    let running_run = submit(
+        "Running traced run",
+        "return await coral.providers.slow.read({body: {tag: 'trace-running'}});",
+    )
+    .await;
+    wait_invocation(&f, &running_run, false).await;
+    let running_trace = tokio::time::timeout(std::time::Duration::from_secs(10), running_trace_rx)
+        .await
+        .expect("slow upstream received outbound traceparent while Run is running")
+        .unwrap();
+
+    let mut client = f.activity();
+    let token = f.token(&f.member, "reef");
+
+    let task_page = client
+        .inspect_task(request(
+            wire::InspectTaskRequest {
+                name: task_name.clone(),
+                page_size: 20,
+                ..Default::default()
+            },
+            &token,
+            "reef",
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    let task_run_by_id = |run_id: &coral_run::RunId| -> wire::ActivityRun {
+        let name = format!("workspaces/{}/runs/{run_id}", f.workspace.id());
+        task_page
+            .interactions
+            .iter()
+            .find_map(|row| row.run.as_ref().filter(|run| run.name == name))
+            .unwrap_or_else(|| panic!("missing Run {name} in InspectTask"))
+            .clone()
+    };
+
+    for (run_id, expected_state, expected_trace) in [
+        (
+            &succeeded_run,
+            wire::ActivityRunState::Succeeded,
+            &succeeded_trace,
+        ),
+        (&failed_run, wire::ActivityRunState::Failed, &failed_trace),
+        (
+            &running_run,
+            wire::ActivityRunState::Running,
+            &running_trace,
+        ),
+    ] {
+        let run_name = format!("workspaces/{}/runs/{run_id}", f.workspace.id());
+
+        let from_task = task_run_by_id(run_id);
+        assert_eq!(from_task.state(), expected_state);
+        assert_eq!(from_task.trace_id, *expected_trace);
+
+        let entries = client
+            .browse_run_entries(request(
+                wire::BrowseRunEntriesRequest {
+                    name: run_name.clone(),
+                    ..Default::default()
+                },
+                &token,
+                "reef",
+            ))
+            .await
+            .unwrap()
+            .into_inner();
+        let from_entries = entries.run.unwrap();
+        assert_eq!(from_entries.state(), expected_state);
+        assert_eq!(from_entries.trace_id, *expected_trace);
+
+        let inspected = client
+            .inspect_run(request(
+                wire::InspectRunRequest {
+                    name: run_name.clone(),
+                    page_size: 10,
+                    ..Default::default()
+                },
+                &token,
+                "reef",
+            ))
+            .await
+            .unwrap()
+            .into_inner();
+        let from_inspect = inspected.run.unwrap();
+        assert_eq!(from_inspect.state(), expected_state);
+        assert_eq!(from_inspect.trace_id, *expected_trace);
+
+        let event = client
+            .inspect_run_event(request(
+                wire::InspectRunEventRequest {
+                    run: run_name,
+                    sequence: 1,
+                },
+                &token,
+                "reef",
+            ))
+            .await
+            .unwrap()
+            .into_inner();
+        assert_eq!(event.run.unwrap().trace_id, *expected_trace);
+    }
+
+    cancel(&f, &running_run).await;
+    f.settle(&actor, &running_run).await;
+
+    let standalone = start(&f, "return 1;").await;
+    f.settle(&actor, &standalone).await;
+    let standalone_name = format!("workspaces/{}/runs/{standalone}", f.workspace.id());
+    let root_run = standalone_root_run(&mut client, &token, &standalone_name).await;
+    assert_eq!(root_run.trace_id.len(), 32);
+}
+
+/// Verifies `sub_agent_id` and `sub_agent_turn` across `ActivityService`
+/// Run and Interaction projections for direct work, Sub-agent Turns
+/// (including a Turn with zero Runs before Turn 2 and a Run canceled while
+/// waiting), and a standalone Run.
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one Task checks ActivityService Run and Interaction projections for direct, Sub-agent, and standalone Runs"
+)]
+async fn activity_service_projects_sub_agent_turn_provenance_on_runs_and_interactions() {
+    use std::num::NonZeroU32;
+
+    let f = Fixture::new().await;
+    let server = MockServer::start().await;
+    publish_http(&f, &server.uri()).await;
+
+    let actor = AuthenticatedPrincipal::user(f.member.clone());
+    let goal = f.task(&actor).await;
+    let task_name = format!("workspaces/{}/tasks/{}", f.workspace.id(), goal.id());
+    let commands = task_commands(&f);
+
+    let first_sub_agent = "amber-fox-calm-reef";
+    let second_sub_agent = "bright-oak-warm-tide";
+    let origin = |id: &str, turn: u32| {
+        coral_task::SubAgentOrigin::new(id, NonZeroU32::new(turn).unwrap()).unwrap()
+    };
+    let command = |intent: &str, sub_agent: Option<coral_task::SubAgentOrigin>| {
+        let cmd = coral_task::AttributedCommand::new(
+            actor.clone(),
+            f.workspace.id().clone(),
+            goal.id().clone(),
+            coral_task::TaskIntent::parse(intent).unwrap(),
+        );
+        match sub_agent {
+            Some(origin) => cmd.with_sub_agent(origin),
+            None => cmd,
+        }
+    };
+
+    // Direct discovery and direct Run (no Sub-agent origin).
+    commands
+        .search(
+            &command("Direct search", None),
+            coral_search::SearchInput::default(),
+        )
+        .await
+        .unwrap();
+    let direct_run = commands
+        .submit(
+            &command("Direct run", None),
+            "console.log('direct'); return 'direct';",
+            60_000,
+        )
+        .await
+        .unwrap()
+        .run_id()
+        .clone();
+    f.settle(&actor, &direct_run).await;
+
+    // First Sub-agent: Turn 1 ran zero Runs (so no task_interactions row exists for Turn 1);
+    // Turn 2 submits the first Run (`sub_agent_turn = 2`).
+    let first_agent_turn_two = commands
+        .submit(
+            &command(
+                "First sub-agent turn 2 run",
+                Some(origin(first_sub_agent, 2)),
+            ),
+            "console.log('first-t2'); return 2;",
+            60_000,
+        )
+        .await
+        .unwrap()
+        .run_id()
+        .clone();
+    f.settle(&actor, &first_agent_turn_two).await;
+
+    // First Sub-agent Turn 3: Run canceled while waiting on an approval gate.
+    let first_agent_turn_three = commands
+        .submit(
+            &command(
+                "First sub-agent turn 3 canceled",
+                Some(origin(first_sub_agent, 3)),
+            ),
+            "return await coral.providers.evidence.read({body: {}});",
+            60_000,
+        )
+        .await
+        .unwrap()
+        .run_id()
+        .clone();
+    wait_invocation(&f, &first_agent_turn_three, true).await;
+    cancel(&f, &first_agent_turn_three).await;
+    f.settle(&actor, &first_agent_turn_three).await;
+
+    // Second Sub-agent Turn 1: both a non-submit interaction and a succeeded Run on the same Task.
+    commands
+        .search(
+            &command(
+                "Second sub-agent turn 1 search",
+                Some(origin(second_sub_agent, 1)),
+            ),
+            coral_search::SearchInput::default(),
+        )
+        .await
+        .unwrap();
+    let second_agent_turn_one = commands
+        .submit(
+            &command(
+                "Second sub-agent turn 1 run",
+                Some(origin(second_sub_agent, 1)),
+            ),
+            "console.log('second-t1'); return 1;",
+            60_000,
+        )
+        .await
+        .unwrap()
+        .run_id()
+        .clone();
+    f.settle(&actor, &second_agent_turn_one).await;
+
+    // Standalone Run outside any Task.
+    let standalone_run = start(&f, "console.log('solo'); return 0;").await;
+    f.settle(&actor, &standalone_run).await;
+
+    let mut client = f.activity();
+    let token = f.token(&f.member, "reef");
+
+    // 1. InspectTask + InspectTaskInteraction
+    let task_page = client
+        .inspect_task(request(
+            wire::InspectTaskRequest {
+                name: task_name.clone(),
+                page_size: 20,
+                ..Default::default()
+            },
+            &token,
+            "reef",
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(task_page.interactions.len(), 6);
+
+    let expected_interactions = [
+        ("Direct search", None, None),
+        ("Direct run", Some(&direct_run), None),
+        (
+            "First sub-agent turn 2 run",
+            Some(&first_agent_turn_two),
+            Some((first_sub_agent, 2)),
+        ),
+        (
+            "First sub-agent turn 3 canceled",
+            Some(&first_agent_turn_three),
+            Some((first_sub_agent, 3)),
+        ),
+        (
+            "Second sub-agent turn 1 search",
+            None,
+            Some((second_sub_agent, 1)),
+        ),
+        (
+            "Second sub-agent turn 1 run",
+            Some(&second_agent_turn_one),
+            Some((second_sub_agent, 1)),
+        ),
+    ];
+
+    for (intent, expected_run, expected_origin) in expected_interactions {
+        let row = task_page
+            .interactions
+            .iter()
+            .find(|item| item.intent == intent)
+            .unwrap_or_else(|| panic!("missing interaction {intent:?}"));
+        assert_sub_agent(
+            &row.sub_agent_id,
+            row.sub_agent_turn,
+            expected_origin,
+            &format!("InspectTask interaction {intent}"),
+        );
+        if let Some(run_id) = expected_run {
+            let run = row
+                .run
+                .as_ref()
+                .unwrap_or_else(|| panic!("missing run on interaction {intent:?}"));
+            assert_eq!(
+                run.name,
+                format!("workspaces/{}/runs/{run_id}", f.workspace.id())
+            );
+            assert_sub_agent(
+                &run.sub_agent_id,
+                run.sub_agent_turn,
+                expected_origin,
+                &format!("InspectTask run {intent}"),
+            );
+        } else {
+            assert!(row.run.is_none(), "expected no run for {intent:?}");
+        }
+
+        let exact = client
+            .inspect_task_interaction(request(
+                wire::InspectTaskInteractionRequest {
+                    name: row.name.clone(),
+                },
+                &token,
+                "reef",
+            ))
+            .await
+            .unwrap()
+            .into_inner()
+            .interaction
+            .unwrap();
+        assert_sub_agent(
+            &exact.sub_agent_id,
+            exact.sub_agent_turn,
+            expected_origin,
+            &format!("InspectTaskInteraction {intent}"),
+        );
+    }
+
+    // 2. BrowseRunEntries, InspectRun, and InspectRunEvent across Task Runs and standalone Run.
+    for (label, run_id, expected_state, has_submission, expected_origin) in [
+        (
+            "direct",
+            &direct_run,
+            wire::ActivityRunState::Succeeded,
+            true,
+            None,
+        ),
+        (
+            "first_t2",
+            &first_agent_turn_two,
+            wire::ActivityRunState::Succeeded,
+            true,
+            Some((first_sub_agent, 2)),
+        ),
+        (
+            "first_t3",
+            &first_agent_turn_three,
+            wire::ActivityRunState::Canceled,
+            true,
+            Some((first_sub_agent, 3)),
+        ),
+        (
+            "second_t1",
+            &second_agent_turn_one,
+            wire::ActivityRunState::Succeeded,
+            true,
+            Some((second_sub_agent, 1)),
+        ),
+        (
+            "standalone",
+            &standalone_run,
+            wire::ActivityRunState::Succeeded,
+            false,
+            None,
+        ),
+    ] {
+        let run_name = format!("workspaces/{}/runs/{run_id}", f.workspace.id());
+
+        let entries = client
+            .browse_run_entries(request(
+                wire::BrowseRunEntriesRequest {
+                    name: run_name.clone(),
+                    ..Default::default()
+                },
+                &token,
+                "reef",
+            ))
+            .await
+            .unwrap()
+            .into_inner();
+        let entry_run = entries.run.unwrap();
+        assert_eq!(
+            entry_run.state(),
+            expected_state,
+            "BrowseRunEntries state {label}"
+        );
+        assert_sub_agent(
+            &entry_run.sub_agent_id,
+            entry_run.sub_agent_turn,
+            expected_origin,
+            &format!("BrowseRunEntries run {label}"),
+        );
+        if has_submission {
+            let sub = entries
+                .submission
+                .expect("Task submission in BrowseRunEntries");
+            assert_sub_agent(
+                &sub.sub_agent_id,
+                sub.sub_agent_turn,
+                expected_origin,
+                &format!("BrowseRunEntries submission {label}"),
+            );
+        } else {
+            assert!(entries.submission.is_none());
+        }
+
+        let inspected = client
+            .inspect_run(request(
+                wire::InspectRunRequest {
+                    name: run_name.clone(),
+                    page_size: 10,
+                    ..Default::default()
+                },
+                &token,
+                "reef",
+            ))
+            .await
+            .unwrap()
+            .into_inner();
+        let inspect_run = inspected.run.unwrap();
+        assert_sub_agent(
+            &inspect_run.sub_agent_id,
+            inspect_run.sub_agent_turn,
+            expected_origin,
+            &format!("InspectRun run {label}"),
+        );
+        if has_submission {
+            let sub = inspected.submission.expect("Task submission in InspectRun");
+            assert_sub_agent(
+                &sub.sub_agent_id,
+                sub.sub_agent_turn,
+                expected_origin,
+                &format!("InspectRun submission {label}"),
+            );
+        } else {
+            assert!(inspected.submission.is_none());
+        }
+
+        let event = client
+            .inspect_run_event(request(
+                wire::InspectRunEventRequest {
+                    run: run_name,
+                    sequence: 1,
+                },
+                &token,
+                "reef",
+            ))
+            .await
+            .unwrap()
+            .into_inner();
+        let event_run = event.run.unwrap();
+        assert_sub_agent(
+            &event_run.sub_agent_id,
+            event_run.sub_agent_turn,
+            expected_origin,
+            &format!("InspectRunEvent run {label}"),
+        );
+    }
+
+    // 3. BrowseActivityRoots leaves standalone Run Sub-agent fields empty and zero.
+    let standalone_name = format!("workspaces/{}/runs/{standalone_run}", f.workspace.id());
+    let root_run = standalone_root_run(&mut client, &token, &standalone_name).await;
+    assert_sub_agent(
+        &root_run.sub_agent_id,
+        root_run.sub_agent_turn,
+        None,
+        "standalone BrowseActivityRoots",
+    );
+}

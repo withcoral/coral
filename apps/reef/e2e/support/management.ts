@@ -61,8 +61,8 @@ export async function joinAsOwner(
  * pass an Actor's reef-audience bearer; on the local target the implicit
  * Organization Owner needs none.
  */
-export function managementClients(accessToken?: string) {
-  const transport = managementTransport(accessToken)
+export function managementClients(accessToken?: string, target = inject('reel').target) {
+  const transport = managementTransport(accessToken, target)
   return {
     tasks: createClient(TaskService, transport),
     activity: createClient(ActivityService, transport),
@@ -94,8 +94,7 @@ export async function inspectRunEvents(api: ReturnType<typeof managementClients>
 export function registrationClient(accessToken?: string) {
   return managementClients(accessToken).registrations
 }
-function managementTransport(accessToken?: string) {
-  const { target } = inject('reel')
+function managementTransport(accessToken?: string, target = inject('reel').target) {
   if (!target.grpcURL) throw new Error('This target has no private gRPC endpoint')
   return createGrpcTransport({
     baseUrl: target.grpcURL,

@@ -9,7 +9,9 @@ host: ""
 hosts:
   # Defaults to auth.<host>.
   auth: ""
-  # Defaults to mcp.<host>.
+  # Defaults to mcp.<host>. With httpRoute on a Gateway that ranks
+  # RegularExpression matches ahead of PathPrefix (such as Envoy Gateway), may
+  # equal host to serve the UI and MCP on one host name.
   mcp: ""
 
 # Routing to the three hosts, for your own ingress controller or Gateway. Both
@@ -27,8 +29,8 @@ ingress:
     # at your load balancer.
     secretName: ""
 
-# A Gateway API HTTPRoute for each host. Your Gateway's listeners hold the TLS
-# certificates.
+# Gateway API HTTPRoutes for the UI, sign-in and MCP. Your Gateway's listeners
+# hold the TLS certificates.
 httpRoute:
   enabled: false
   annotations: {}
@@ -56,6 +58,7 @@ secrets:
   sessionSigningKey:
     secretName: ""
     key: CORAL_SESSION_SIGNING_KEY
+  # Used only when config.auth.provider uses OIDC (the default).
   oidcClientSecret:
     secretName: ""
     key: CORAL_OIDC_CLIENT_SECRET
@@ -94,9 +97,32 @@ usageReports:
   # Off stops Coral sending Usage Reports.
   enabled: true
 
+# Telemetry: traces, metrics and logs over OTLP/HTTP, to your OpenTelemetry
+# Collector only. Off until you set an endpoint. Each component names itself:
+# coral, coral-web and coral-run-executor. Set any other [otel] key, such as
+# trace_filter, under config.otel.
+otel:
+  # Base URL of your Collector's OTLP/HTTP receiver, such as
+  # http://otel-collector.observability:4318. Every component sends to it.
+  endpoint: ""
+  # Headers to send, such as a token, from a Secret: its value is
+  # name=value,name=value. Empty key means no headers, and empty secretName
+  # means the release's Secret. Run Executors never send them, since their
+  # pods hold no secret but their token.
+  headersSecret:
+    secretName: ""
+    key: ""
+  # Share of the traces that coral and coral-web start that they export,
+  # from 0 to 1. A trace a caller started follows the caller's choice.
+  samplingRatio: 1
+  # More resource attributes on everything each component sends, such as
+  # {deployment.environment.name: prod}. Each component sets service.name.
+  resourceAttributes: {}
+
 # Coral's config.toml, merged on top of the settings the chart writes. The
 # render fails if this sets a key the chart owns. Set at least
-# auth.provider.issuer and auth.provider.client_id.
+# auth.provider (issuer and client_id for OIDC, or mode: saml with
+# idp_entity_id, sign_in_url and certificates for SAML).
 config: {}
 
 # A PodDisruptionBudget for each component with 2 or more replicas, so a node
@@ -184,6 +210,7 @@ coral:
   tolerations: []
   affinity: {}
   priorityClassName: ""
+  runtimeClassName: ""
 
 web:
   image:
@@ -211,6 +238,13 @@ web:
       periodSeconds: 10
       timeoutSeconds: 5
       failureThreshold: 6
+  # A stopping coral-web pod leaves the Service's endpoints at once but keeps
+  # serving for this long. A load balancer that sends to pod IPs, such as an
+  # ALB, takes some seconds to stop sending to it.
+  stopDelaySeconds: 15
+  # Time a stopping coral-web pod has: the delay above, then its open
+  # requests. The chart refuses one no longer than the delay.
+  terminationGracePeriodSeconds: 30
 
   # An Envoy sidecar that spreads each of coral-web's gRPC requests across
   # every coral pod, found through a headless Service. Without it, coral-web
@@ -277,10 +311,14 @@ web:
   tolerations: []
   affinity: {}
   priorityClassName: ""
+  runtimeClassName: ""
 
-# Run Executors run programs in their own pods, from the coral image. Their
-# pods are always locked down, and no value loosens them.
+# Run Executors run programs in their own pods by default, from the coral
+# image. When enabled is true, their pods are always locked down, and no value
+# loosens them. Set enabled to false to run programs as local child processes
+# in the coral pods instead (sharing coral's secrets and network access).
 runExecutors:
+  enabled: true
   # Ignored while autoscaling is on.
   replicas: 2
   # Scales the pods on their CPU use. Off by default.
@@ -299,7 +337,23 @@ runExecutors:
   # no annotation hook, since an annotation can make a webhook inject a secret
   # or a volume.
   extraEnv: []
-  # Required. At least 32 characters. Coral and every Run Executor read it.
+  # An egress NetworkPolicy for the pods. Off by default. When on, a pod
+  # reaches only coral's Run Executor port, DNS and extraEgress. DNS stays a
+  # path out. Needs a network plugin that enforces NetworkPolicy.
+  networkPolicy:
+    enabled: false
+    # Where your cluster's DNS pods run, as Kubernetes label selectors. Empty
+    # means the default: namespace kube-system, pods labeled k8s-app: kube-dns.
+    # If you set a selector, it replaces the default. NodeLocal DNSCache needs
+    # ipBlock rules in extraEgress instead: see the Kubernetes guide.
+    dns:
+      namespaceSelector: {}
+      podSelector: {}
+    # More egress rules, as Kubernetes writes them. If you send the Run
+    # Executors' telemetry to a Collector, allow it here: the policy blocks it
+    # otherwise, and the telemetry is lost with no error.
+    extraEgress: []
+  # Required when enabled is true. At least 32 characters. Coral and every Run Executor read it.
   token:
     secretName: ""
     key: CORAL_RUN_EXECUTOR_TOKEN
@@ -354,3 +408,4 @@ runExecutors:
   tolerations: []
   affinity: {}
   priorityClassName: ""
+  runtimeClassName: ""

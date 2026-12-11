@@ -22,7 +22,10 @@ import {
   type ActivityListDirection,
 } from './activity-list'
 import { activityPageFetchKey, fetchedActivityPage } from './activity-page-fetch'
+import { activityFilter, activityFilterKey } from './activity-filter'
 import { subscribeActivityStream } from './activity-stream'
+import { useActivityTrace } from './activity-trace-reader'
+import { openRoot } from '@/views/activity/trace'
 
 const idle = () => {}
 // Selection, expansion and reading position never change which list is loaded.
@@ -268,6 +271,7 @@ export function activityObservation(
 function pageHref(page: ActivityPage, search: string, query: Record<string, string>) {
   const current = new URLSearchParams(search)
   const next = new URLSearchParams({ tree: '1', ...query, [activityPageFetchKey]: 'page' })
+  if (page.query) next.set(activityFilterKey, page.query)
   const expanded = new Set(current.getAll('expand'))
   for (const name of expanded) next.append('expand', name)
   // Records that the page brings in open their child windows where the URL keeps them.
@@ -284,7 +288,11 @@ function pageHref(page: ActivityPage, search: string, query: Record<string, stri
  * A loader replacement inside the same list joins the loaded records; any other
  * replacement opens a new list from its freshly authorized page.
  */
-export function useActivityReader(initial: ActivityPage) {
+export function useActivityReader(
+  initial: ActivityPage,
+  /** `trace` reads everything under the open top-level record, for its waterfall. */
+  { trace: traced = true }: { trace?: boolean } = {},
+) {
   const location = useLocation()
   const navigate = useNavigate()
   const transition = useNavigation()
@@ -324,6 +332,10 @@ export function useActivityReader(initial: ActivityPage) {
   for (const key of keys) {
     if (windowIndependentKeys.has(key) || branchCoordinate(key)) rootQuery.delete(key)
   }
+  // Text too short to filter lists the same records as no text.
+  const filter = activityFilter(query.get(activityFilterKey))
+  rootQuery.delete(activityFilterKey)
+  if (filter) rootQuery.set(activityFilterKey, filter)
   rootQuery.sort()
   const listKey = `${initial.listPath}?${rootQuery}`
   const [reader, setReader] = useState(() => ({
@@ -343,6 +355,8 @@ export function useActivityReader(initial: ActivityPage) {
   }
   const state = useAtomValue(current.atom)
   const page = activityView(state)
+  // A waterfall is read only for the Task or Run the address names.
+  const trace = useActivityTrace(page, traced ? openRoot(page) : null, state.page)
   const firstVisible = state.visible.find((name) =>
     state.list.rows.some((row) => row.name === name),
   )
@@ -419,6 +433,7 @@ export function useActivityReader(initial: ActivityPage) {
     page,
     windowKey: `${listKey}#${state.generation}`,
     revealRecord,
+    trace: trace ?? undefined,
     list: {
       count: state.list.rows.length,
       newer: control('newer', state.list.hasNewer),

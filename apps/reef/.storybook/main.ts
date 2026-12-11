@@ -23,6 +23,11 @@ const config: StorybookConfig = {
     name: '@storybook/react-vite',
     options: {},
   },
+  // Controls and the Docs args table read each component's props through
+  // react-docgen. Storybook 11's own docgen needs the compiler API that
+  // TypeScript 7 does not have.
+  features: { docgenServer: false },
+  typescript: { reactDocgen: 'react-docgen' },
   viteFinal: (config) => {
     const flattenPlugins = (plugins: PluginOption[] = []): PluginOption[] =>
       plugins.flatMap((plugin) => (Array.isArray(plugin) ? flattenPlugins(plugin) : [plugin]))

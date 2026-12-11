@@ -53,3 +53,7 @@ reqwest.workspace = true
 coral-policy.workspace = true
 coral-provider = { workspace = true, features = ["test-fixtures"] }
 coral-test-support.workspace = true
+coral-cloud.workspace = true
+coral-edition.workspace = true
+url.workspace = true
+zeroize.workspace = true

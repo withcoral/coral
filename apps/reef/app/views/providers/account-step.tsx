@@ -7,6 +7,7 @@ import {
   attemptProgress,
   isOAuthMethod,
   needsOAuthApplication,
+  publicationFailure,
   type AccountChoice,
   type AccountPlan,
   type CreationAttempt,
@@ -35,8 +36,11 @@ import * as styles from './providers.css'
 /**
  * Account: choose runtime use after discovery. Shared use requires sign-in;
  * separate use can connect now, retain the reviewed grant, or connect later.
+ * The question is asked once: the sign-in or the save that answers it also
+ * adds the provider, and each button says so.
  */
-const SIGN_IN_ACTION = 'Sign in and share the account'
+const SIGN_IN_ACTION = 'Sign in and add provider'
+const SAVE_ACTION = 'Save and add provider'
 
 /**
  * Whose account the provider uses, as two columns of outcomes: one shared
@@ -107,15 +111,23 @@ export function AccountStep({
   const [confirming, setConfirming] = useState(false)
   const method = setup.credentialMethod
   const oauth = isOAuthMethod(method)
-  const shared = plan === 'shared-keep' || plan === 'shared-connect'
-  const choice: AccountChoice = shared ? 'fixed' : 'caller'
   const frozen = attempt.state === 'frozen'
+  // Once an OAuth or device sign-in is pending or exchanging on this step, Coral
+  // holds its publication route until it settles or the Setup is canceled.
+  const inFlight =
+    !frozen &&
+    !credentialFree &&
+    oauth &&
+    (authorization?.state === 'pending' || authorization?.state === 'exchanging')
+  const activePlan = inFlight && opening.reopens ? opening.plan : plan
+  const shared = activePlan === 'shared-keep' || activePlan === 'shared-connect'
+  const choice: AccountChoice = shared ? 'fixed' : 'caller'
   // The two outcomes that use the sign-in in hand, and the two that replace it.
-  const keeping = plan === 'shared-keep' || (plan === 'own-keep' && held)
-  const connecting = plan === 'shared-connect' || plan === 'own-connect'
+  const keeping = activePlan === 'shared-keep' || (activePlan === 'own-keep' && held)
+  const connecting = activePlan === 'shared-connect' || activePlan === 'own-connect'
   const replacing = connecting && held
   // A committed attempt is being retried: nothing here is a question any more.
-  const signingIn = !frozen && !credentialFree && connecting
+  const signingIn = !frozen && !credentialFree && (connecting || inFlight)
   // Whatever needs no sign-in is added from this page. There is no page after it.
   const submission: CreationAttempt = frozen
     ? attempt
@@ -126,10 +138,6 @@ export function AccountStep({
           account: choice,
           accountGrant: keeping ? grant : undefined,
         }
-  const inFlight =
-    signingIn &&
-    oauth &&
-    (authorization?.state === 'pending' || authorization?.state === 'exchanging')
   // A token, API key or password is entered in the confirmation, the same place
   // OAuth confirms before leaving for the service; neither belongs on the step,
   // where it would ask for a credential nobody has chosen to give yet.
@@ -141,30 +149,48 @@ export function AccountStep({
     held && setup.automaticRefresh === false
       ? ' This account cannot refresh automatically. Reconnect when access expires.'
       : ''
+  // What keeping the account in hand means: said on its option, and again on the
+  // add that a sign-in or save from this question starts.
+  const kept = {
+    shared: `${audience.sharedCallers} the account you connected.` + refresh,
+    own: `This account becomes yours. ${audience.others}` + refresh,
+  }
   // A sign-in and typed credentials both connect an account; only OAuth signs in.
   const again = connectAgain(oauth, held)
   const accountField = <input type="hidden" name="account" value={choice} />
+  const namespaceField = <input type="hidden" name="namespace" value={attempt.namespace} />
+  const connectFields = (
+    <>
+      {accountField}
+      {namespaceField}
+    </>
+  )
   const back = (
     <Button.InternalLink size="small" to={backPath} variant="secondary">
       Back
     </Button.InternalLink>
   )
-  // Starting a sign-in from this question can be the answer. Once it lands,
-  // add the provider as Add provider would, rather than ask again.
-  const answered =
-    !frozen && oauth && keeping && opening.publishOnReturn && authorization?.state === 'succeeded'
+  const failed = publicationFailure(attempt, setup, result)
+  const publicationResult =
+    failed && !result?.failed ? { error: result?.error ?? null, credential: null, failed } : result
   const publication = usePublication({
-    submitNow: answered,
     attempt: submission,
     setup,
     basePath,
     form,
-    result,
+    result: publicationResult,
     pending,
     disabled,
     backPath,
   })
   if (method === null) return <UnknownMethod title="Account" back={back} />
+  // A terminal publication failure consumed the Setup, so only Start over applies.
+  if (failed)
+    return (
+      <StepFrame title="Account" actions={publication.actions}>
+        {publication.body}
+      </StepFrame>
+    )
   const question = (
     <>
       {/* A provider that takes no credentials has one answer, shown as the one
@@ -188,7 +214,7 @@ export function AccountStep({
             setup={setup}
             extra={
               <>
-                {accountField}
+                {connectFields}
                 {/* Keeping the sign-in names it; replacing it names the one it replaces. */}
                 {keeping && <input type="hidden" name="accountGrant" value={grant} />}
                 {replacing && <input type="hidden" name="replacementGrant" value={grant} />}
@@ -202,19 +228,18 @@ export function AccountStep({
               layout="grid"
               className={styles.accountRoutes}
               aria-label="Whose account does it use?"
-              value={plan}
-              onValueChange={(next) => setPlan(next as AccountPlan)}
+              value={activePlan}
+              disabled={inFlight || pending}
+              onValueChange={(next) => {
+                if (!inFlight) setPlan(next as AccountPlan)
+              }}
             >
               <div className={styles.accountColumn}>
                 <Typography.BodyLargeStrong as="h3">
                   {accountLabels.fixed}
                 </Typography.BodyLargeStrong>
                 {held && (
-                  <Radio.Item
-                    variant="card"
-                    value="shared-keep"
-                    description={`${audience.sharedCallers} the account you connected.` + refresh}
-                  >
+                  <Radio.Item variant="card" value="shared-keep" description={kept.shared}>
                     Use this account
                   </Radio.Item>
                 )}
@@ -231,11 +256,7 @@ export function AccountStep({
                   {accountLabels.caller}
                 </Typography.BodyLargeStrong>
                 {held && !setup.holdsSecretReferences && (
-                  <Radio.Item
-                    variant="card"
-                    value="own-keep"
-                    description={'This account becomes yours. ' + audience.others + refresh}
-                  >
+                  <Radio.Item variant="card" value="own-keep" description={kept.own}>
                     Connect now with this account
                   </Radio.Item>
                 )}
@@ -317,7 +338,7 @@ export function AccountStep({
                 form={form}
                 pending={pending}
                 id={secretFormId}
-                extra={accountField}
+                extra={connectFields}
                 secretStores={shared ? secretStores : []}
               />
               <Dialog.Actions>
@@ -330,7 +351,7 @@ export function AccountStep({
                   Cancel
                 </Button.TextButton>
                 <DocumentSubmitButton form={secretFormId} disabled={pending}>
-                  {shared ? 'Save and share the account' : 'Save your account'}
+                  {SAVE_ACTION}
                 </DocumentSubmitButton>
               </Dialog.Actions>
             </Dialog.Popup>
@@ -367,20 +388,30 @@ export function AccountStep({
           </Dialog.Portal>
         </Dialog.Root>
       ) : (
+        // An individual account's sign-in, or Next for an answer that needs none.
+        // The shared account confirms its sign-in in the dialog above.
         <DocumentSubmitButton form={formId} disabled={pending || unstartable}>
-          {signingIn && oauth ? signInLabel(setup) : 'Next'}
+          {signingIn && oauth ? SIGN_IN_ACTION : 'Next'}
         </DocumentSubmitButton>
       )}
     </>
   ) : (
-    // Exchanging finishes on its own; the button stays, but has nothing to do.
+    // Exchanging finishes on its own; while pending, Start over cancels the Setup on Coral.
     <>
-      {back}
+      {authorization?.state === 'pending' && (
+        <Form method="post">
+          <Fields form={form} intent="cancel" />
+          <input type="hidden" name="setup" value={setup.id} />
+          <Button.TextButton type="submit" variant="secondary" disabled={pending}>
+            Start over
+          </Button.TextButton>
+        </Form>
+      )}
       <ContinueSignIn
         setup={setup}
         form={form}
         pending={pending || authorization?.state === 'exchanging'}
-        extra={accountField}
+        extra={connectFields}
       />
     </>
   )

@@ -418,6 +418,11 @@ impl Tracer {
         self.endpoint_for(&self.workspace_a)
     }
 
+    /// The Organization MCP Endpoint.
+    fn organization_endpoint(&self) -> String {
+        format!("http://{}/mcp", self.server.local_addr())
+    }
+
     fn endpoint_for(&self, workspace: &WorkspaceId) -> String {
         format!(
             "http://{}/workspaces/{workspace}/mcp",
@@ -634,35 +639,35 @@ fn authored_call(tool: &str, arguments: &str) -> String {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_organization_endpoint_needs_an_agent_credential_in_local_mode() {
     let tracer = Tracer::start().await;
-    let endpoint = format!("http://{}/mcp", tracer.server.local_addr());
-    let initialize = async |bearer: Option<&str>| {
-        authorized(
-            reqwest::Client::new()
-                .post(&endpoint)
-                .header("Accept", "application/json, text/event-stream")
-                .json(&json!({"jsonrpc":"2.0", "id":1, "method":"initialize", "params":{"protocolVersion":"2025-03-26", "capabilities":{}, "clientInfo":{"name":"local", "version":"1"}}})),
-            bearer,
-        )
-        .send()
-        .await
-        .unwrap()
-    };
-    let refused = initialize(None).await;
-    assert_eq!(refused.status(), reqwest::StatusCode::UNAUTHORIZED);
-    assert_eq!(refused.headers()["www-authenticate"], "Bearer");
-    assert_eq!(
-        refused.text().await.unwrap(),
-        "Use the workspace MCP URL from Coral."
-    );
-    let accepted = initialize(Some(&tracer.agent_credential)).await;
-    assert_eq!(accepted.status(), reqwest::StatusCode::OK);
-    assert_eq!(
-        parse_message(accepted)
+    let organization = tracer.organization_endpoint();
+    let initialize = async |url: &str, bearer: Option<&str>| {
+        authorized(initialize_request(url), bearer)
+            .send()
             .await
+            .unwrap()
+    };
+    let baseline =
+        parse_message(initialize(&organization, Some(&tracer.agent_credential)).await).await;
+    assert_eq!(
+        baseline
             .pointer("/result/serverInfo/title")
             .and_then(Value::as_str),
         Some("Coral · Tracer A")
     );
+    for suffix in ["", "?x=1", "?second", "?"] {
+        let endpoint = format!("{organization}{suffix}");
+        let refused = initialize(&endpoint, None).await;
+        assert_eq!(refused.status(), reqwest::StatusCode::UNAUTHORIZED);
+        assert_eq!(refused.headers()["www-authenticate"], "Bearer");
+        assert_eq!(
+            refused.text().await.unwrap(),
+            "Use the workspace MCP URL from Coral."
+        );
+        let accepted = initialize(&endpoint, Some(&tracer.agent_credential)).await;
+        assert_eq!(accepted.status(), reqwest::StatusCode::OK, "{endpoint}");
+        assert_eq!(parse_message(accepted).await, baseline, "{endpoint}");
+    }
+    check_only_post_is_served(&organization).await;
     let metadata = reqwest::get(format!(
         "http://{}/.well-known/oauth-protected-resource/mcp",
         tracer.server.local_addr()
@@ -824,6 +829,7 @@ async fn requests_are_bound_to_host_credential_workspace_and_protocol_window() {
     );
     check_protocol_window(&endpoint).await;
     check_only_post_is_served(&endpoint).await;
+    check_endpoint_http_guards(&tracer).await;
 
     // A client on Workspace B reaches nothing that belongs to Workspace A.
     let task_id = start_task(&client_a, "Keep Workspace A private").await;
@@ -2711,35 +2717,88 @@ async fn check_raw_numeric_inputs(session: &RawSession, task: &str, tools: &[Val
 /// meaning to, the standalone `GET` stream and `DELETE`, are not served.
 async fn check_only_post_is_served(endpoint: &str) {
     let client = reqwest::Client::new();
-    for (method, with_session) in [
-        (reqwest::Method::GET, false),
-        (reqwest::Method::GET, true),
-        (reqwest::Method::DELETE, true),
-    ] {
-        let mut request = client
-            .request(method.clone(), endpoint)
-            .header("accept", "application/json, text/event-stream")
-            .header(
-                "mcp-protocol-version",
-                ProtocolVersion::V_2025_11_25.as_str(),
+    for query in ["", "?x=1"] {
+        let url = format!("{endpoint}{query}");
+        for (method, with_session) in [
+            (reqwest::Method::GET, false),
+            (reqwest::Method::GET, true),
+            (reqwest::Method::DELETE, true),
+        ] {
+            let mut request = client
+                .request(method.clone(), &url)
+                .header("accept", "application/json, text/event-stream")
+                .header(
+                    "mcp-protocol-version",
+                    ProtocolVersion::V_2025_11_25.as_str(),
+                );
+            if with_session {
+                request = request.header("mcp-session-id", "issued-by-nobody");
+            }
+            let response = request.send().await.expect("request");
+            assert_eq!(
+                response.status(),
+                reqwest::StatusCode::METHOD_NOT_ALLOWED,
+                "{method} {url} (session header: {with_session})"
             );
-        if with_session {
-            request = request.header("mcp-session-id", "issued-by-nobody");
+            assert_eq!(
+                response
+                    .headers()
+                    .get("allow")
+                    .and_then(|v| v.to_str().ok()),
+                Some("POST"),
+                "{method} {url} (session header: {with_session})"
+            );
         }
-        let response = request.send().await.expect("request");
-        assert_eq!(
-            response.status(),
-            reqwest::StatusCode::METHOD_NOT_ALLOWED,
-            "{method} (session header: {with_session})"
-        );
-        assert_eq!(
-            response
-                .headers()
-                .get("allow")
-                .and_then(|v| v.to_str().ok()),
-            Some("POST"),
-            "{method} (session header: {with_session})"
-        );
+    }
+}
+
+/// A query changes neither the `POST` answer nor the `Origin` and path guards
+/// that `coral-mcp` enforces before authentication.
+async fn check_endpoint_http_guards(tracer: &Tracer) {
+    let workspace = tracer.endpoint();
+    let organization = tracer.organization_endpoint();
+
+    let baseline = initialize_request(&workspace)
+        .send()
+        .await
+        .expect("initialize");
+    assert_eq!(baseline.status(), reqwest::StatusCode::OK);
+    let baseline = parse_message(baseline).await;
+    for query in ["?x=1", "?second", "?"] {
+        let queried = initialize_request(&format!("{workspace}{query}"))
+            .send()
+            .await
+            .expect("initialize with query");
+        assert_eq!(queried.status(), reqwest::StatusCode::OK, "{query}");
+        assert_eq!(parse_message(queried).await, baseline, "{query}");
+    }
+
+    for base in [&workspace, &organization] {
+        for query in ["", "?x=1"] {
+            let url = format!("{base}{query}");
+            let forbidden = initialize_request(&url)
+                .header("Origin", "https://attacker.example")
+                .send()
+                .await
+                .expect("Origin check");
+            assert_eq!(
+                forbidden.status(),
+                reqwest::StatusCode::FORBIDDEN,
+                "Origin {url}"
+            );
+        }
+    }
+
+    for unknown_path in [
+        "/unknown",
+        "/mcp/extra",
+        "/workspaces/not-a-workspace-id/mcp",
+    ] {
+        for query in ["", "?x=1"] {
+            let url = format!("http://{}{unknown_path}{query}", tracer.server.local_addr());
+            let missing = initialize_request(&url).send().await.expect("unknown path");
+            assert_eq!(missing.status(), reqwest::StatusCode::NOT_FOUND, "{url}");
+        }
     }
 }
 
@@ -3246,6 +3305,23 @@ impl RawSession {
         tamper(request.headers_mut());
         self.client.execute(request).await.expect("tampered tool")
     }
+}
+
+/// Builds a legacy JSON-RPC `initialize` request to `url`.
+fn initialize_request(url: &str) -> reqwest::RequestBuilder {
+    reqwest::Client::new()
+        .post(url)
+        .header("Accept", "application/json, text/event-stream")
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-03-26",
+                "capabilities": {},
+                "clientInfo": {"name": "local", "version": "1"}
+            }
+        }))
 }
 
 /// Authenticates as the Agent that `bearer` names, if any.

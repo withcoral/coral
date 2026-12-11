@@ -1,0 +1,274 @@
+//! Single-use Credential Links for Built-in Sign-in.
+//!
+//! A Credential Link lets one User set a Sign-in Credential and their profile
+//! name, once, within [`CREDENTIAL_LINK_LIFETIME`] (7 days). Coral stores only
+//! the SHA-256 verifier of the link's value, never the value itself.
+
+mod repository;
+#[cfg(test)]
+mod tests;
+
+use std::fmt;
+use std::time::Duration;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use coral_db::{Database, Transaction, UnixNanos};
+use coral_workspace::{
+    AuthenticatedUser, AuthorityRefusal, ChangeContext, Denial, OrganizationModule,
+    PreparedAccessRemoval, ProfileName,
+};
+use ring::rand::{SecureRandom as _, SystemRandom};
+use sha2::{Digest as _, Sha256};
+use zeroize::Zeroizing;
+
+use crate::UserId;
+use crate::sign_in_credentials::{self, NewPassword, SignInCredentialError};
+use crate::user_tokens;
+
+/// How long a Credential Link remains usable after creation: 7 days, fixed.
+pub const CREDENTIAL_LINK_LIFETIME: Duration = Duration::from_hours(24 * 7);
+
+const CREDENTIAL_LINK_PREFIX: &str = "coral_cl_";
+
+/// The secret value of a newly created Credential Link, returned once.
+pub struct CredentialLinkValue(Zeroizing<String>);
+
+impl CredentialLinkValue {
+    /// The secret link value, returned once to its caller and never stored.
+    #[must_use]
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for CredentialLinkValue {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("CredentialLinkValue(<redacted>)")
+    }
+}
+
+/// Base64url SHA-256 verifier stored in `credential_links`, never logged.
+struct Verifier(String);
+
+impl Verifier {
+    fn of_non_empty(value: &str) -> Self {
+        Self(URL_SAFE_NO_PAD.encode(Sha256::digest(value.as_bytes())))
+    }
+
+    fn parse_link(value: &str) -> Option<Self> {
+        (!value.is_empty()).then(|| Self::of_non_empty(value))
+    }
+
+    fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for Verifier {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("Verifier(<redacted>)")
+    }
+}
+
+/// A newly created Credential Link, returned once.
+#[derive(Debug)]
+pub struct IssuedCredentialLink {
+    /// The secret link value; Coral keeps only its verifier.
+    pub value: CredentialLinkValue,
+    /// Exclusive expiry instant (`now + 7 days`).
+    pub expires_at: UnixNanos,
+}
+
+/// A failure of the Credential Link store. Never holds a link value, verifier,
+/// password, or hash.
+#[derive(Debug, thiserror::Error)]
+pub enum CredentialLinkError {
+    /// The link is unknown, expired, already used, replaced, or its User is no
+    /// longer a current Organization Member.
+    #[error("the Credential Link is invalid or has expired")]
+    InvalidLink,
+    /// The database failed.
+    #[error(transparent)]
+    Database(#[from] coral_db::Error),
+    /// Organization authority, membership, or profile validation failed.
+    #[error(transparent)]
+    Organization(#[from] coral_workspace::Error),
+    /// The Sign-in Credential could not be hashed.
+    #[error("the Sign-in Credential could not be hashed")]
+    Hashing,
+    /// The expiry falls outside the range the database can record.
+    #[error("host time is outside the range Credential Links can record")]
+    ClockOutOfRange,
+    /// The host could not obtain secure randomness.
+    #[error("could not generate Credential Link")]
+    Generation,
+    /// A stored Credential Link row holds data Coral could not have written.
+    #[error("a stored Credential Link is corrupt")]
+    CorruptData,
+}
+
+impl CredentialLinkError {
+    /// The database error behind this one, if any.
+    #[must_use]
+    pub const fn database_error(&self) -> Option<&coral_db::Error> {
+        match self {
+            Self::Database(error) => Some(error),
+            Self::Organization(error) => error.database_error(),
+            Self::InvalidLink
+            | Self::Hashing
+            | Self::ClockOutOfRange
+            | Self::Generation
+            | Self::CorruptData => None,
+        }
+    }
+
+    /// The database error behind this one, by value, or this error back when it
+    /// holds none.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error itself when no database error is behind it.
+    pub fn into_database_error(self) -> Result<coral_db::Error, Self> {
+        match self {
+            Self::Database(error) => Ok(error),
+            Self::Organization(error) => error.into_database_error().map_err(Self::Organization),
+            Self::InvalidLink
+            | Self::Hashing
+            | Self::ClockOutOfRange
+            | Self::Generation
+            | Self::CorruptData => Err(self),
+        }
+    }
+
+    /// The Workspace refusal this error wraps, if any.
+    #[must_use]
+    pub const fn workspace_refusal(&self) -> Option<AuthorityRefusal> {
+        match self {
+            Self::Organization(error) => error.refusal(),
+            Self::InvalidLink
+            | Self::Database(_)
+            | Self::Hashing
+            | Self::ClockOutOfRange
+            | Self::Generation
+            | Self::CorruptData => None,
+        }
+    }
+}
+
+/// Creates a Credential Link for `target` under `actor`'s current Organization
+/// Owner authority, replacing any older live link for `target`.
+///
+/// # Errors
+///
+/// Denies a non-Owner, disabled, or absent `actor` with
+/// [`CredentialLinkError::Organization`] (`PermissionDenied`), refuses an
+/// unknown or removed `target` with `OrganizationMembershipNotFound`, or
+/// returns [`CredentialLinkError::ClockOutOfRange`],
+/// [`CredentialLinkError::Generation`], or [`CredentialLinkError::Database`].
+/// Every denial writes nothing.
+pub async fn create(
+    database: &Database,
+    actor: &AuthenticatedUser,
+    target: &UserId,
+    now: UnixNanos,
+) -> Result<IssuedCredentialLink, CredentialLinkError> {
+    let expires_at = now
+        .checked_add(CREDENTIAL_LINK_LIFETIME)
+        .ok_or(CredentialLinkError::ClockOutOfRange)?;
+    let (value, verifier) = generate_link()?;
+    let mut tx = database.begin().await?;
+    OrganizationModule::hold_owner_target_in_transaction(&mut tx, actor, target).await?;
+    repository::upsert(&mut tx, target, &verifier, expires_at).await?;
+    tx.commit().await?;
+    Ok(IssuedCredentialLink { value, expires_at })
+}
+
+/// Consumes a live Credential Link once, in one transaction: deletes the link,
+/// sets the User's Sign-in Credential (clearing failed attempts), sets the
+/// User's profile name, and ends all of the User's Refresh Grants.
+///
+/// # Errors
+///
+/// Refuses unknown, expired, used, replaced, or removed-User links with
+/// [`CredentialLinkError::InvalidLink`], or returns hashing, corrupt-data,
+/// organization, or database errors. Every denial writes nothing.
+pub async fn consume(
+    database: &Database,
+    link: &str,
+    name: &ProfileName,
+    password: &NewPassword,
+    now: UnixNanos,
+) -> Result<UserId, CredentialLinkError> {
+    let verifier = Verifier::parse_link(link).ok_or(CredentialLinkError::InvalidLink)?;
+    let mut read_tx = database.begin_read_snapshot().await?;
+    let user_id = repository::find_live_user(&mut read_tx, &verifier, now).await?;
+    read_tx.commit().await?;
+    let Some(user_id) = user_id else {
+        return Err(CredentialLinkError::InvalidLink);
+    };
+    let hash = password.hash().await.map_err(map_credential_error)?;
+    let mut tx = database.begin().await?;
+    // Hold the User's Organization Membership before touching `credential_links`,
+    // matching access removal's lock order so concurrent removal, link creation,
+    // and consumption serialize without deadlocking.
+    match OrganizationModule::hold_current_membership_in_transaction(&mut tx, &user_id).await {
+        Ok(()) => {}
+        Err(coral_workspace::Error::PermissionDenied(Denial::NoOrganizationMembership)) => {
+            return Err(CredentialLinkError::InvalidLink);
+        }
+        Err(error) => return Err(CredentialLinkError::Organization(error)),
+    }
+    if !repository::consume(&mut tx, &user_id, &verifier, now).await? {
+        return Err(CredentialLinkError::InvalidLink);
+    }
+    sign_in_credentials::set_in_transaction(&mut tx, &user_id, &hash, now)
+        .await
+        .map_err(map_credential_error)?;
+    OrganizationModule::set_profile_name_in_transaction(&mut tx, &user_id, name).await?;
+    user_tokens::retire_user_grants_in_transaction(&mut tx, &user_id).await?;
+    tx.commit().await?;
+    Ok(user_id)
+}
+
+/// Deletes the Credential Link of the User whose Organization Membership the
+/// removal ends, in the removal's transaction. A removal of a Workspace
+/// Membership or of an Agent deletes nothing.
+///
+/// # Errors
+///
+/// Rejects a removal prepared in another transaction, and returns a database
+/// failure.
+pub async fn delete_for_access_removal_in_transaction(
+    tx: &mut Transaction<'_>,
+    context: &ChangeContext,
+    prepared: &PreparedAccessRemoval,
+) -> Result<(), crate::Error> {
+    prepared.verify_transaction(tx, context)?;
+    if let Some(user) = prepared.departing_organization_member() {
+        repository::delete(tx, user).await?;
+    }
+    Ok(())
+}
+
+fn map_credential_error(error: SignInCredentialError) -> CredentialLinkError {
+    match error {
+        SignInCredentialError::Database(error) => CredentialLinkError::Database(error),
+        SignInCredentialError::Organization(error) => CredentialLinkError::Organization(error),
+        SignInCredentialError::CorruptData => CredentialLinkError::CorruptData,
+        SignInCredentialError::Hashing => CredentialLinkError::Hashing,
+    }
+}
+
+fn generate_link() -> Result<(CredentialLinkValue, Verifier), CredentialLinkError> {
+    let mut bytes = Zeroizing::new([0_u8; 32]);
+    SystemRandom::new()
+        .fill(bytes.as_mut())
+        .map_err(|_error| CredentialLinkError::Generation)?;
+    let value = Zeroizing::new(format!(
+        "{CREDENTIAL_LINK_PREFIX}{}",
+        URL_SAFE_NO_PAD.encode(bytes.as_ref())
+    ));
+    let verifier = Verifier::of_non_empty(&value);
+    Ok((CredentialLinkValue(value), verifier))
+}

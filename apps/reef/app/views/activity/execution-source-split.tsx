@@ -16,12 +16,13 @@ import { SourcePane } from './source-pane'
 import type { ActivityRow, RunDetail } from './types'
 import * as styles from './execution-source-split.css'
 
-const MIN_PANE_HEIGHT = 120
+/** The least either pane keeps, along the direction of the split, in CSS pixels. */
+const MIN_PANE_SIZE = 120
 
 /**
- * The real Activity drawer's balanced split: the selected record's own detail,
- * independently scrollable, above the Run's persistent, read-only accepted
- * source. Mount this once per Run (key it by `context.run.name`); its split
+ * A drawer's balanced split: the selected record's own detail, independently
+ * scrollable, above or beside the Run's persistent, read-only accepted source.
+ * Mount this once per Run (key it by `context.run.name`); its split
  * ratio and the source's DOM and scroll position stay put while the caller swaps
  * `children` for each record the reader selects inside that same Run, because
  * none of that state lives on the record, only on the Run.
@@ -45,7 +46,9 @@ export function ExecutionSourceSplit({
   locatable,
   selectedRow,
   position,
+  compareRecords,
   close,
+  panes,
   children,
 }: {
   context: RunDetail
@@ -64,8 +67,14 @@ export function ExecutionSourceSplit({
    * when known. Between two known positions, the detail slides in that order.
    */
   position?: number
-  /** The drawer's close control. The selected record's own sticky header holds it. */
+  compareRecords?: (from: string, to: string) => number
+  /** Controls that the selected record's own sticky header holds, beside its name. */
   close?: React.ReactNode
+  /**
+   * How the two panes fill a panel that gives them its whole inside, edge to edge.
+   * Left out, they stack inside a padded drawer, whose padding the divider reaches through.
+   */
+  panes?: 'beside' | 'stacked'
   children: React.ReactNode
 }) {
   // The detail pane's share of the split, 0 to 1; the source pane takes the rest.
@@ -84,12 +93,14 @@ export function ExecutionSourceSplit({
     opened.current = record
     detailRef.current?.scrollTo?.({ top: 0 })
   })
-  const resizeSplit = (deltaY: number) => {
-    const total = splitRef.current?.getBoundingClientRect().height
+  const beside = panes === 'beside'
+  const resizeSplit = (delta: number) => {
+    const bounds = splitRef.current?.getBoundingClientRect()
+    const total = beside ? bounds?.width : bounds?.height
     if (!total) return
-    const minRatio = MIN_PANE_HEIGHT / total
+    const minRatio = Math.min(0.5, MIN_PANE_SIZE / total)
     const maxRatio = 1 - minRatio
-    setSplitRatio((current) => Math.min(maxRatio, Math.max(minRatio, current + deltaY / total)))
+    setSplitRatio((current) => Math.min(maxRatio, Math.max(minRatio, current + delta / total)))
   }
 
   const documents = useMemo(() => sourceDocumentsFor(context), [context])
@@ -108,15 +119,15 @@ export function ExecutionSourceSplit({
     !location && selectedRow && madeByCall(selectedRow) ? 'Source location unavailable' : undefined
 
   return (
-    <div className={styles.root}>
-      <div className={styles.split} ref={splitRef}>
+    <div className={panes ? styles.filled : styles.root}>
+      <div className={beside ? styles.columns : styles.split} ref={splitRef}>
         <section
           aria-label="Selected record"
-          className={styles.detailPane}
+          className={beside ? styles.detailColumn : styles.detailPane}
           style={{ flexGrow: splitRatio, flexBasis: 0 }}
         >
           {/* The record's evidence and its decision footer slide together as one card. */}
-          <DetailMotion record={record} position={position}>
+          <DetailMotion record={record} position={position} compareRecords={compareRecords}>
             {/* A labelled Panel, such as a review, names this one region around both its
                 evidence and its decision; without a label it is no region of its own. */}
             <section aria-label={panelLabel} className={styles.detailRegion}>
@@ -146,16 +157,17 @@ export function ExecutionSourceSplit({
             </section>
           </DetailMotion>
         </section>
-        {/* The divider spans the drawer from edge to edge, through its padding. */}
+        {/* The divider spans its drawer or panel from edge to edge. */}
         <Divider
-          className={Dialog.flushInlineClassName}
+          className={panes ? undefined : Dialog.flushInlineClassName}
+          orientation={beside ? 'vertical' : 'horizontal'}
           label="Resize detail and source panes"
           onResize={resizeSplit}
           percent={splitRatio * 100}
         />
         <section
           aria-label="Accepted source"
-          className={styles.sourcePane}
+          className={beside ? styles.sourceColumn : styles.sourcePane}
           style={{ flexGrow: 1 - splitRatio, flexBasis: 0 }}
         >
           <SourcePane

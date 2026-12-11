@@ -591,8 +591,14 @@ describe('secret entry', () => {
   const setup = '29a180e5-397c-4844-92de-8bbea6066235'
   const parent = 'workspaces/11111111-1111-4111-8111-111111111111'
   const basePath = '/providers/new'
+  const requestId = '77777777-7777-4777-8777-777777777777'
+  const publishedProvider = `${parent}/providers/88888888-8888-4888-8888-888888888888`
+  const publishProvider = vi.fn()
   const authorizeProviderSetup = vi.fn()
-  const api = fakeManagement({ setups: { authorizeProviderSetup } })
+  const api = fakeManagement({
+    setups: { authorizeProviderSetup },
+    providers: { publishProvider },
+  })
 
   beforeEach(() => vi.resetAllMocks())
 
@@ -604,7 +610,7 @@ describe('secret entry', () => {
       }),
       context,
       form,
-      { kind: 'workspace', parent, workspacePath: '/', basePath },
+      { kind: 'workspace', parent, workspacePath: `/${parent}`, basePath },
     )
   }
 
@@ -613,6 +619,7 @@ describe('secret entry', () => {
     for (const [key, value] of [
       ['intent', 'secret'],
       ['setup', setup],
+      ['requestId', requestId],
       ['configurationRevision', '2'],
     ])
       form.set(key, value)
@@ -669,6 +676,111 @@ describe('secret entry', () => {
     const [request] = authorizeProviderSetup.mock.calls[0]
     expect(request.secretReferences).toEqual({})
     expect(request.credentialValues).toEqual({ token: 'typed-canary' })
+  })
+
+  // Catches: a save from the account question bouncing through a client-side
+  // auto-submit instead of publishing on Coral in the same POST, or a discovery
+  // save silently committing publication.
+  it.each([
+    ['the shared account', 'fixed', CredentialRoute_Kind.FIXED],
+    ['your own account', 'caller', CredentialRoute_Kind.CALLER],
+  ] as const)(
+    'commits publication with %s and redirects straight to the added provider',
+    async (_, account, kind) => {
+      authorizeProviderSetup.mockResolvedValue(
+        create(ProviderSetupSchema, {
+          state: ProviderSetupState.CONSUMED,
+          publicationResult: {
+            outcome: ProviderPublicationOutcome.SUCCEEDED,
+            provider: publishedProvider,
+          },
+        }),
+      )
+      const form = entry([['token', 'typed-canary']])
+      form.set('account', account)
+      form.set('namespace', 'forecast')
+
+      const response = (await submit(form)) as Response
+
+      expect(authorizeProviderSetup.mock.calls[0][0].publish).toMatchObject({
+        requestId,
+        namespace: 'forecast',
+        credentialRoute: { kind },
+      })
+      expect(publishProvider).not.toHaveBeenCalled()
+      expect(response.headers.get('Location')).toBe(`/${publishedProvider}`)
+    },
+  )
+
+  it('falls back to PublishProvider in the same POST when an older Coral leaves the setup ready', async () => {
+    const grant = '33333333-3333-4333-8333-333333333333'
+    authorizeProviderSetup.mockResolvedValue(
+      create(ProviderSetupSchema, {
+        name: `${parent}/providerSetups/${setup}`,
+        inputKind: ProviderSetupInputKind.OPENAPI,
+        state: ProviderSetupState.READY,
+        authorized: true,
+        provisionalGrantId: grant,
+        configuration: { revision: 2n },
+      }),
+    )
+    publishProvider.mockResolvedValue({
+      outcome: ProviderPublicationOutcome.SUCCEEDED,
+      provider: publishedProvider,
+    })
+    const form = entry([['token', 'typed-canary']])
+    form.set('account', 'fixed')
+
+    const response = (await submit(form)) as Response
+
+    expect(publishProvider).toHaveBeenCalledOnce()
+    expect(publishProvider.mock.calls[0][0]).toMatchObject({
+      parent,
+      setup: `${parent}/providerSetups/${setup}`,
+      requestId,
+      namespace: 'example',
+      credentialRoute: { kind: CredentialRoute_Kind.FIXED },
+      accountGrant: grant,
+    })
+    expect(response.headers.get('Location')).toBe(`/${publishedProvider}`)
+  })
+
+  it('returns to the account step without publishing when Coral holds no grant for the save', async () => {
+    authorizeProviderSetup.mockResolvedValue(
+      create(ProviderSetupSchema, {
+        name: `${parent}/providerSetups/${setup}`,
+        inputKind: ProviderSetupInputKind.OPENAPI,
+        state: ProviderSetupState.READY,
+        authorized: false,
+        provisionalGrantId: '',
+      }),
+    )
+    const form = entry([['token', 'typed-canary']])
+    form.set('account', 'fixed')
+
+    const response = (await submit(form)) as Response
+
+    expect(publishProvider).not.toHaveBeenCalled()
+    const next = new URL(response.headers.get('Location')!, 'http://127.0.0.1').searchParams
+    expect(next.get('account')).toBe('fixed')
+    expect(next.get('accountGrant')).toBeNull()
+  })
+
+  it('leaves discovery secret entry unpublished and omits returnFromConnect', async () => {
+    authorizeProviderSetup.mockResolvedValue(
+      create(ProviderSetupSchema, {
+        authorized: true,
+        provisionalGrantId: '33333333-3333-4333-8333-333333333333',
+      }),
+    )
+
+    const response = (await submit(entry([['token', 'typed-canary']]))) as Response
+
+    expect(authorizeProviderSetup.mock.calls[0][0].publish).toBeUndefined()
+    const next = new URL(response.headers.get('Location')!, 'http://127.0.0.1').searchParams
+    expect(next.has('returnFromConnect')).toBe(false)
+    expect(next.get('accountGrant')).toBeNull()
+    expect(next.get('account')).toBeNull()
   })
 
   // Catches: the setup dialog saying less than the authorization page does.
@@ -748,17 +860,18 @@ describe('consent issuance', () => {
     },
   )
 
-  // Catches: a sign-in that read the tools returning as the account
-  // question's answer because the page URL, such as an agent's link, already
-  // named a route. Reef then adds the provider without asking.
+  // Catches: a discovery sign-in or resumed discovery sign-in committing
+  // publication because the page URL (such as a forged agent link) already named
+  // a route, or consent redirects carrying returnFromConnect.
   it.each([
-    ['oauth-start', 'the account question', { account: 'fixed' }, '1'],
-    ['oauth-resume', 'the account question', { account: 'fixed' }, '1'],
-    ['oauth-start', 'discovery', {}, null],
-    ['oauth-resume', 'discovery', {}, null],
+    ['oauth-start', 'the account question', { account: 'fixed' }, true],
+    ['oauth-resume', 'the account question', { account: 'fixed' }, true],
+    ['oauth-start', 'discovery', {}, false],
+    ['oauth-resume', 'discovery', {}, false],
   ])(
-    'returns %s from %s as an answer only when the question started it',
-    async (intent, _, fields, review) => {
+    'commits publication on %s from %s only when the question started it',
+    async (intent, _, fields, publishes) => {
+      const requestId = '77777777-7777-4777-8777-777777777777'
       const pending = {
         name: `${name}/providerSetups/${setup}`,
         authorization: {
@@ -766,9 +879,10 @@ describe('consent issuance', () => {
           consentNavigation: { url: 'https://provider.test/consent?state=opaque' },
         },
       }
+      const startProviderSetupAuthorization = vi.fn(() => pending)
       const api = fakeManagement({
         setups: {
-          startProviderSetupAuthorization: () => pending,
+          startProviderSetupAuthorization,
           getProviderSetup: () => pending,
         },
       })
@@ -782,6 +896,7 @@ describe('consent issuance', () => {
         formWith({
           intent,
           setup,
+          requestId,
           configurationRevision: '1',
           application: 'automatic',
           ...fields,
@@ -789,12 +904,42 @@ describe('consent issuance', () => {
         target,
       )
       if (!(response instanceof Response)) throw new Error('expected a consent redirect')
+      if (intent === 'oauth-start') {
+        const [started] = startProviderSetupAuthorization.mock.calls[0] as unknown as [
+          { publish?: unknown },
+        ]
+        if (publishes) {
+          expect(started.publish).toMatchObject({
+            requestId,
+            namespace: 'weather',
+            credentialRoute: { kind: CredentialRoute_Kind.FIXED },
+          })
+        } else {
+          expect(started.publish).toBeUndefined()
+        }
+      }
+      const callback = await readCallbackReturn(
+        new Request('http://127.0.0.1:3000/provider-setup/oauth/callback', {
+          headers: { cookie: response.headers.get('Set-Cookie')!.split(';')[0] },
+        }),
+        pending.name,
+        context,
+      )
+      if (publishes) {
+        expect(callback?.publish).toEqual({
+          requestId,
+          namespace: 'weather',
+          account: 'fixed',
+        })
+      } else {
+        expect(callback?.publish).toBeUndefined()
+      }
       const progress = new URL(
         response.headers.get('X-Coral-Authorization-Return-To')!,
         'http://127.0.0.1:3000',
       ).searchParams
       expect(progress.get('account')).toBe('fixed')
-      expect(progress.get('returnFromConnect')).toBe(review)
+      expect(progress.has('returnFromConnect')).toBe(false)
     },
   )
 

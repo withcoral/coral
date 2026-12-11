@@ -18,45 +18,53 @@ _Avoid_: Mutable Organization resource, inherited Workspace authority, Organizat
 private work
 
 **Organization Membership**: The Coral-owned relationship that gives a User an `owner` or `member` role and an `enabled`
-or `disabled` state in one Organization. An eligible first sign-in makes the User an enabled Member. Later sign-ins do
-not overwrite the current role and do not re-enable a disabled Membership. Organization Owners manage roles and
-disablement, and Coral protects the last enabled Organization Owner. Workspace authority needs an enabled Membership,
-but the Membership never grants that authority. The `owner` role adds only Organization administration and Workspace
-governance.
+or `disabled` state in one Organization. An eligible first sign-in makes the User an enabled Member. With Built-in
+Sign-in, an Organization Owner's invite makes the User an enabled Member before any sign-in. Later sign-ins do not
+overwrite the current role and do not re-enable a disabled Membership. Organization Owners manage roles and end access
+by removing a Membership, and Coral protects the last enabled Organization Owner from demotion and removal. An upstream
+identity directory can suspend a Membership, including the last enabled Owner's, and an operator or external control
+plane can designate an Organization Owner to recover. Workspace authority needs an enabled Membership, but the
+Membership never grants that authority. The `owner` role adds only Organization administration and Workspace governance.
 
 Removing a Membership removes the User's Workspace Memberships, stored Provider Account credentials, and current Private
-Tools from every Workspace in the Organization. It does not delete Administrative Lifecycle Events, retained Run
-snapshots, or historical attribution. When the User is the sole designated Owner of a Workspace, removal needs a
-transfer target. The target is one enabled Organization Member, who becomes the designated Owner of every such Workspace
-in the same change.
+Tools from every Workspace in the Organization, and the User's Sign-in Credential. It does not delete Administrative
+Lifecycle Events, retained Run snapshots, or historical attribution. When the User is the sole designated Owner of a
+Workspace, removal needs a transfer target. The target is one enabled Organization Member, who becomes the designated
+Owner of every such Workspace in the same change.
 
 _Avoid_: Workspace Membership, administrator, inherited Workspace authority, role inferred from login metadata
 
-**User Disablement**: An Organization Owner's suspension of a User's Organization Membership. It prevents new
-authenticated requests and later upstream dispatches by that User, including those from already accepted Runs. It does
-not delete the User's stable identity, Workspace Memberships, current Private Tools, or retained history. A disabled
-designated Owner is still the Owner on record. Disablement is distinct from Membership removal, and signing in again
-cannot undo it. It does not disable a Workspace-owned Agent merely because the User created the Agent or provisioned its
-Provider Accounts. _Avoid_: User deletion, automatic session-based reactivation, Agent disablement
+**User Disablement**: The suspension of a User's Organization Membership from an upstream identity directory;
+Organization Owners end access by removing the Membership rather than disabling it in Coral. Disablement prevents new
+authenticated requests and later upstream dispatches by that User, including those from already accepted Runs, and ends
+the User's Refresh Grants and Web Sessions. It does not delete the User's stable identity, Workspace Memberships,
+current Private Tools, or retained history. A disabled designated Owner is still the Owner on record. Disablement is
+distinct from Membership removal, and signing in again cannot undo it. It does not disable a Workspace-owned Agent
+merely because the User created the Agent or provisioned its Provider Accounts. _Avoid_: User deletion, manual Coral
+disablement, automatic session-based reactivation, Agent disablement
 
 **Usage Report**: The anonymous JSON that a self-hosted Coral deployment sends once for each UTC day, while sharing is
 on. It holds only dates, counts and values from fixed lists. A process that an environment variable or a source build
 blocks never makes or sends one, and a day that only blocked processes saw gets none. _Avoid_: telemetry (Coral's traces
 and metrics), analytics event, ping
 
-**Edition**: Whether a Coral deployment runs as the Community Edition or the Enterprise Edition. A License sets it when
-Coral starts. Since a deployment holds one Organization, the Edition is also the Organization's.
+**Edition**: Whether a Coral deployment runs as the Community Edition or the Enterprise Edition. A self-hosted
+deployment sets it from a License or an AWS Marketplace contract, while a managed cloud deployment sets it from the
+control plane over `[cloud]`. Since a deployment holds one Organization, the Edition is also the Organization's.
 _Avoid_: tier, plan, license (for the Edition itself)
 
-**Community Edition**: The Edition with no Enterprise Features enabled. Every build runs as Community until a License
-says otherwise. _Avoid_: OSS edition, core, free edition
+**Community Edition**: The Edition with no Enterprise Features enabled. Every build starts as Community until a
+License, an AWS Marketplace contract, or the control plane over `[cloud]` says otherwise. _Avoid_: OSS edition, core,
+free edition
 
-**Enterprise Edition**: The Edition that enables the Enterprise Features a build contains. _Avoid_: EE (outside code
-paths), commercial edition, pro
+**Enterprise Edition**: The Edition in which Enterprise Features a build contains can be enabled. _Avoid_: EE (outside
+code paths), commercial edition, pro
 
 **Enterprise Feature**: A product feature that only the Enterprise Edition enables, such as External Secret Stores. It
-may cover several kinds of one thing, as External Secret Stores covers every Secret Store kind but `env`. A build that
-contains it enables it only while the Edition is Enterprise. A build that lacks it does not know that it exists.
+may cover several kinds of one thing, as External Secret Stores covers every Secret Store kind but `env`. A self-hosted
+deployment whose License or AWS Marketplace contract sets Enterprise enables every Enterprise Feature the build
+contains, while a managed cloud deployment enables the specific Enterprise Features granted by the control plane over
+`[cloud]`. A build that lacks an Enterprise Feature does not know that it exists.
 _Avoid_: capability (a Program term), entitlement, add-on
 
 **External Secret Stores**: The Enterprise Feature that reads Credential Fields from a Secret Store of any kind but
@@ -95,8 +103,10 @@ sign-in, and a refresh cannot change them.
 
 Each refresh spends one single-use refresh token and returns its successor. Presenting a spent token ends the grant. A
 refresh rechecks enabled Organization Membership and, for a Workspace-scoped grant, Workspace Membership. It never
-consults the upstream identity provider. Removing either Membership ends the grants that it supported, and rejoining
-revives none. Ending a grant stops only refresh: access tokens already issued keep their expiry.
+consults the upstream Identity Provider. Removing either Membership or disabling the User ends the grants that
+it supported, and rejoining or reactivating revives none. A new Sign-in Credential ends every grant of the User, except
+the grant of the Web Session from which the person changed their password. Ending a grant stops only refresh: access
+tokens already issued keep their expiry.
 
 _Avoid_: session, offline access, sliding expiry
 _In Reef_: never named
@@ -105,16 +115,75 @@ _In Reef_: never named
 browser's Reef session cookie carries that handle. Reef resolves the handle into a fresh Reef access token on each
 request, so the session outlives its access tokens. Resolving changes nothing, so any number of requests and Reef
 processes share one session. A Web Session ends at the earlier of its own maximum age and its grant's absolute expiry,
-and never extends. Signing out ends the session and its grant. So do revocation, replay of its spent refresh token, and
-Membership removal. Only a Reef grant can back one. _Avoid_: session token, browser session, refresh cookie
+and never extends. Signing out ends the session and its grant. So do revocation, replay of its spent refresh token,
+Membership removal, User Disablement, and a new Sign-in Credential for the User, unless the person changed their
+password from that session. Only a Reef grant can back one. _Avoid_: session token, browser session, refresh cookie
 _In Reef_: never named
 
-**User Profile**: A User's mutable name and email. Neither is guaranteed unique. The profile is distinct from the stable
-User identity and never grants authority. Conflicting emails do not merge Users or transfer access. Workspace Owners can
-see names and emails in authorized people and Agent-creator views. Members can see their own profile and the names and
-emails of the designated Owners, but not the profiles or private work of other Members. Organization Owners can see the
-designated Owners of every Workspace. _Avoid_: Email as identity, authentication record, Organization-wide directory
-access through Workspace Membership
+**User**: A person in the Organization, known by a Coral-issued User ID that never changes. A User holds a User Profile,
+at most one current Organization Membership, and either User Identifiers from an Identity Provider, a Sign-in
+Credential, or neither before their first sign-in. A User is created by an eligible first sign-in, an Organization
+Owner's invite, or an operator or control-plane Owner designation (or implicitly as the local Organization Owner in
+local mode). At sign-in, an email never finds a User who already holds a User Identifier, and an email never merges two
+Users.
+_Avoid_: account (a Provider Account), member (a role), identity
+
+**User Profile**: A User's mutable name and email. A name is never guaranteed unique, and an email is unique only with
+Built-in Sign-in, as below. The profile is distinct from the stable User identity and never grants authority.
+Conflicting emails do not merge Users or transfer access. Workspace Owners can see names and emails in authorized people
+and Agent-creator views. Members can see their own profile and the names and emails of the designated Owners, but not
+the profiles or private work of other Members. Organization Owners can see the designated Owners of every Workspace.
+
+With Built-in Sign-in, the first Organization Owner sets their own email when they claim the deployment, and an
+Organization Owner sets the email of every other person when they invite them. Only an Organization Owner changes one,
+and Coral does not check that the person holds it. The email is what a person types to sign in, so no two Users with a
+current Organization Membership, enabled or disabled, hold the same one. Coral compares emails without regard to case.
+The User sets their own name.
+
+When a person first signs in through an Identity Provider, the email of that sign-in can find a User with a current
+Organization Membership who has not joined yet. A User who never signed in joins on it, if the email counts as verified:
+an OIDC provider states so or the operator trusts its emails, and a SAML email always counts. A User who holds a Sign-in
+Credential joins once the person types that User's email and password. An email never finds a User who holds a User
+Identifier from an Identity Provider, and it never finds a removed User: an invite creates a new one.
+
+_Avoid_: Email as identity, authentication record, Organization-wide directory access through Workspace Membership
+
+**Identity Provider**: The Organization's directory of people, as one Coral deployment knows it. A deployment has at
+most one, and when configured it signs people in by one protocol, OIDC or SAML; a deployment using Built-in Sign-in or
+local mode has none. Coral treats the one it is configured with as the Identity Provider, and does not know what stands
+behind it. It is not a Provider.
+_Avoid_: IdP (outside code), SSO provider, broker, tenant
+
+**User Identifier**: One name that an Identity Provider uses for a User. Its kinds are the Subject, which is the `sub`
+of an OIDC sign-in, and the NameID, which is the value of a SAML NameID. One User Identifier belongs to at most one
+User, and a User holds at most one of each kind. It finds its User and grants no authority.
+_Avoid_: external ID, login, username, email as identity
+
+**Built-in Sign-in**: A way of signing in where Coral checks a Sign-in Credential itself, with no Identity Provider. A
+deployment that signs people in has one way of signing in at a time, so one that uses Built-in Sign-in has no Identity
+Provider.
+_Avoid_: local sign-in, local accounts
+
+**SAML Sign-in**: The Enterprise Feature that signs people in by SAML 2.0 through an Identity Provider. A deployment
+uses one sign-in mode at a time, so SAML Sign-in runs in place of OIDC or Built-in Sign-in, never beside them.
+_Avoid_: SSO (an OIDC sign-in is single sign-on too), SAML SSO, enterprise login
+
+**Sign-in Credential**: A password that one User sets and that Coral checks itself when the User signs in. Coral keeps a
+one-way hash of the password, never the password. Only Built-in Sign-in signs a User in with one, and a User there holds
+none or one. After a deployment moves to an Identity Provider, a Sign-in Credential signs nobody in. The person types
+the password once more, to join their User to their first sign-in through the Identity Provider, and Coral then deletes
+it. It is distinct from a Provider Account's credentials and from an Agent Registration's credential. It grants no
+authority: the Organization Membership and the Workspace Memberships do. Removing the Organization Membership deletes
+it, and User Disablement keeps it.
+_Avoid_: local account, user account, login
+_In Reef_: "password"
+
+**Credential Link**: A link that lets one User set a Sign-in Credential, once. An Organization Owner makes it for a
+person they invite or for a person who lost their password, and hands it to the person, because Coral sends no email.
+When no Organization Owner can sign in, the operator makes one for an Organization Owner, from the host. Coral shows the
+link once, when it is made. It works for a limited time, and a User has one live link. A password that the User already
+has works until the link is used.
+_Avoid_: invite link, reset link, magic link
 
 **Workspace**: The ownership root, confidentiality boundary, and execution boundary for Coral data and agent work within
 one Organization. It has one immutable identity and a mutable display name. Authority inside a Workspace comes only from
@@ -274,13 +343,18 @@ _Avoid_: Single call, synthetic Run wrapper, Principal-owned Task, Workspace-sha
 aliases for Task
 
 **Sub-agent**: A model that Coral runs to do data work for an agent that calls it. A Sub-agent has no identity and no
-permissions of its own. It runs with the calling agent's permissions, inside the calling agent's Task, and every Run it
-starts is recorded as the calling agent's Run. It keeps its conversation between messages, and the caller addresses it
-by its own ID. _Avoid_: delegate, data agent, worker, treating a Sub-agent as a Principal
+permissions of its own. It runs with the calling agent's permissions inside the calling agent's Task. The calling
+Invoking Principal stays accountable for every Run the Sub-agent starts. Coral records each such Run as the calling
+agent's Run. It keeps its conversation between messages. A Program or MCP caller addresses only the Sub-agent by its
+four-word `sub_agent_id` and never a Turn. Activity history (`ActivityService`) records which Sub-agent (`sub_agent_id`)
+and Turn number (`sub_agent_turn`, starting at `1`) started each Run. _Avoid_: delegate, data agent, worker, treating a
+Sub-agent as a Principal
 
 **Turn**: The work a Sub-agent does between receiving one message and sending its response, including every model call
 and tool call. A message that the caller sends while a Turn runs joins that Turn. A Sub-agent runs at most one Turn at
-a time. A caller addresses the Sub-agent and never a Turn. _Avoid_: Sub-agent Invocation, Run (for a Turn), step
+a time. Coral numbers each Sub-agent's Turns from `1` (`sub_agent_turn`). A Program or MCP caller addresses only the
+Sub-agent (`sub_agent_id`) and never a Turn. Activity history (`ActivityService`) records the 1-based `sub_agent_turn`
+and `sub_agent_id` on each Run that a Turn starts. _Avoid_: Sub-agent Invocation, Run (for a Turn), step
 
 **Task identifier**: The name Coral gives a Task when it starts it: four words from Coral's word list, lowercase and
 joined by hyphens, such as `random-big-business-store`. Coral draws the words at random and inserts the Task with them
@@ -703,6 +777,10 @@ failure is a coded Coral Failure and does not change Account state.
 The Invocation's full authorized detail and its Approval Request can show its exact logical arguments. Summaries, logs,
 notifications, and telemetry omit them. Credentials and host-generated authentication data are never Invocation
 arguments.
+
+With `[outbound] attribution_headers = true` (default `false`), Coral sends `Coral-Run-Id` and `Coral-Invocation-Id` on
+same-origin outbound Provider Tool dispatches. Coral strips both headers on cross-origin redirects and never includes a
+Workspace identifier or credentials.
 
 _Avoid_: Retry attempt, query execution, stored Program
 
@@ -1224,7 +1302,9 @@ reach the Run's stream as wake-ups, not Run Requests.
 _Avoid_: command, signal, mailbox message, request token, idempotency key
 
 **Run Trace**: The Coral-owned trace that every span of one Coral Program Run belongs to. It starts at Run acceptance
-and is separate from the request that started the Run, which it links to. _Avoid_: Run context, worker trace
+and is separate from the request that started the Run, which it links to. Activity history (`ActivityService`) exposes
+`trace_id` on every Run. A Run Update (`RunUpdate`, including its MCP projection) includes `trace_id` only on failed,
+timed-out, and interrupted Runs. _Avoid_: Run context, worker trace
 
 **Run Output Budget**: The limit on the bytes of Program Emissions, Program Logs, Tool Invocation results, and the Final
 Value that one Coral Program Run may produce. The Run Executor counts each Emission, Log and Final Value against the

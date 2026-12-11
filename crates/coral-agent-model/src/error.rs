@@ -101,6 +101,9 @@ impl From<coral_workspace::Error> for Error {
                 | Workspace::RequestAlreadyApplied
                 | Workspace::MembershipAlreadyExists
                 | Workspace::AmbiguousEmail
+                | Workspace::EmailHeld(_)
+                | Workspace::EmailAdmissionOff
+                | Workspace::EmailChangesOff
                 | Workspace::WorkspaceAlreadyActive
                 | Workspace::WorkspaceAlreadyArchived
                 | Workspace::MembershipNotFound
@@ -109,6 +112,7 @@ impl From<coral_workspace::Error> for Error {
                 | Workspace::OwnerTargetNotEnabled
                 | Workspace::OrganizationMembershipNotFound
                 | Workspace::LastOrganizationOwner
+                | Workspace::OrganizationOwnerAlreadyExists
                 | Workspace::MemberTargetNotEnabled
                 | Workspace::AccessRemovalMismatch
                 | Workspace::CredentialGeneration

@@ -59,6 +59,47 @@ port behind it. coral's gRPC Service is never among them.
 {{- end -}}
 {{- end -}}
 
+{{/*
+What Gateway API HTTPRoutes send to each Service. When hosts.mcp equals host,
+MCP and the UI share that host name by path while sign-in keeps hosts.auth.
+*/}}
+{{- define "coral.httpRoutes" -}}
+{{- $mcp := include "coral.host.mcp" . -}}
+{{- if ne $mcp .Values.host -}}
+{{- include "coral.routes" . -}}
+{{- else -}}
+{{- $fullname := include "coral.fullname" . -}}
+{{- $webHost := regexReplaceAll ":[0-9]+$" .Values.host "" -}}
+{{- $authHost := regexReplaceAll ":[0-9]+$" (include "coral.host.auth" .) "" -}}
+{{- if eq $authHost $webHost -}}
+{{- fail (printf "hosts.auth must differ from host: %s is used twice" $authHost) -}}
+{{- end -}}
+- host: {{ $webHost | quote }}
+  service: {{ printf "%s-web" $fullname | quote }}
+  port: {{ include "coral.port.web" . }}
+  matches:
+    - path:
+        type: PathPrefix
+        value: /
+- host: {{ $authHost | quote }}
+  service: {{ printf "%s-auth" $fullname | quote }}
+  port: {{ include "coral.port.auth" . }}
+- host: {{ $webHost | quote }}
+  service: {{ printf "%s-mcp" $fullname | quote }}
+  port: {{ include "coral.port.mcp" . }}
+  matches:
+    - path:
+        type: PathPrefix
+        value: /mcp
+    - path:
+        type: PathPrefix
+        value: /.well-known/oauth-protected-resource
+    - path:
+        type: RegularExpression
+        value: "^/workspaces/[^/]+/mcp(/.*)?$"
+{{- end -}}
+{{- end -}}
+
 {{/* Ports. Coral's listeners bind them; the Services expose them. */}}
 {{- define "coral.port.grpc" -}}14555{{- end -}}
 {{- define "coral.port.mcp" -}}14556{{- end -}}
@@ -69,6 +110,35 @@ port behind it. coral's gRPC Service is never among them.
 {{/* coral-web's Envoy sidecar: gRPC on loopback, and its health check. */}}
 {{- define "coral.port.envoy" -}}14559{{- end -}}
 {{- define "coral.port.envoyHealth" -}}14560{{- end -}}
+
+{{/*
+The port of config.listeners.lifecycle.bind, or empty when no lifecycle
+listener is configured. Fails on a bind without a valid port, or one that
+collides with another listener on coral.
+*/}}
+{{- define "coral.lifecyclePort" -}}
+{{- $bind := dig "listeners" "lifecycle" "bind" nil .Values.config -}}
+{{- if ne $bind nil -}}
+{{- if or (not (kindIs "string" $bind)) (not (regexMatch "^(0\\.0\\.0\\.0|\\[::\\]):[1-9][0-9]*$" $bind)) -}}
+{{- fail (printf "config.listeners.lifecycle.bind (%v) must bind 0.0.0.0:<port> or [::]:<port>, with a non-zero port" $bind) -}}
+{{- end -}}
+{{- $port := int (regexReplaceAll "^.*:" $bind "") -}}
+{{- if or (lt $port 1) (gt $port 65535) -}}
+{{- fail (printf "config.listeners.lifecycle.bind (%s) must name a port from 1 to 65535" $bind) -}}
+{{- end -}}
+{{- $reserved := list
+  (int (include "coral.port.grpc" .))
+  (int (include "coral.port.mcp" .))
+  (int (include "coral.port.auth" .)) -}}
+{{- if .Values.runExecutors.enabled -}}
+{{- $reserved = append $reserved (int (include "coral.port.runExecutor" .)) -}}
+{{- end -}}
+{{- if has $port $reserved -}}
+{{- fail (printf "config.listeners.lifecycle.bind (%s) uses port %d, which another coral listener already binds" $bind $port) -}}
+{{- end -}}
+{{- $port -}}
+{{- end -}}
+{{- end -}}
 
 {{/*
 An image reference. Call with (list $ .Values.coral.image).
@@ -105,6 +175,11 @@ an empty key fails the render.
       key: {{ $key | quote }}
 {{- end -}}
 
+{{/* The sign-in mode in config.auth.provider: oidc by default. */}}
+{{- define "coral.authMode" -}}
+{{- dig "auth" "provider" "mode" "oidc" .Values.config -}}
+{{- end -}}
+
 {{/*
 The config.toml keys the chart writes. Each is chart-owned: the render fails
 when `config` sets one.
@@ -121,6 +196,7 @@ listeners:
     public_url: https://{{ include "coral.host.auth" . }}
   web:
     public_url: https://{{ .Values.host }}
+  {{- if .Values.runExecutors.enabled }}
   run_executor:
     bind: 0.0.0.0:{{ include "coral.port.runExecutor" . }}
     token_env:
@@ -128,8 +204,9 @@ listeners:
       {{- if .Values.runExecutors.previousToken.key }}
       - CORAL_RUN_EXECUTOR_PREVIOUS_TOKEN
       {{- end }}
+  {{- end }}
 runtime:
-  local_run_executors: false
+  local_run_executors: {{ not .Values.runExecutors.enabled }}
 database:
   backend: postgres
   url_env: CORAL_DATABASE_URL
@@ -138,11 +215,19 @@ credentials:
 auth:
   session:
     signing_key_env: CORAL_SESSION_SIGNING_KEY
+  {{- if eq (include "coral.authMode" .) "oidc" }}
   provider:
     client_secret_env: CORAL_OIDC_CLIENT_SECRET
+  {{- end }}
 {{- if .Values.secrets.license.enabled }}
 license:
   key_env: CORAL_LICENSE
+{{- end }}
+{{- with .Values.otel.endpoint }}
+otel:
+  endpoint: {{ . | quote }}
+  service_name: coral
+  trace_sample_ratio: {{ $.Values.otel.samplingRatio | float64 }}
 {{- end }}
 {{- end -}}
 
@@ -164,6 +249,10 @@ take the place of one the chart sets, such as `auth.provider.client_secret`.
 - auth.provider.client_secret_env
 - auth.provider.client_secret
 - license
+- otel.endpoint
+- otel.headers
+- otel.service_name
+- otel.trace_sample_ratio
 {{- end -}}
 
 {{/* Fails the render when `config` sets a chart-owned path. */}}
@@ -370,7 +459,10 @@ static_resources:
                       "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
     # For the kubelet's startup probe only. Any pod in the cluster can reach
     # it, so it has its own limit and drops idle connections: connections held
-    # open here can't use up the cap above.
+    # open here can't use up the cap above. It speaks HTTP/1.1 alone, as the
+    # probe does: over HTTP/2 one connection could hold any number of
+    # unfinished requests, each with its headers, past Envoy's memory limit.
+    # A request must arrive whole, small and soon.
     - name: health
       address:
         socket_address:
@@ -387,6 +479,10 @@ static_resources:
               typed_config:
                 "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
                 stat_prefix: health
+                codec_type: HTTP1
+                max_request_headers_kb: 8
+                request_headers_timeout: 5s
+                request_timeout: 5s
                 common_http_protocol_options:
                   idle_timeout: 10s
                 route_config:
@@ -482,6 +578,9 @@ affinity:
 {{- with $values.priorityClassName }}
 priorityClassName: {{ . | quote }}
 {{- end }}
+{{- with $values.runtimeClassName }}
+runtimeClassName: {{ . | quote }}
+{{- end }}
 {{- end -}}
 
 {{/*
@@ -495,5 +594,71 @@ it with Runs still held.
 {{- $grace := int .Values.coral.terminationGracePeriodSeconds -}}
 {{- if lt $grace $needed -}}
 {{- fail (printf "coral.terminationGracePeriodSeconds (%d) must be at least %d: coral.stopDelaySeconds (%d), the Shutdown Drain (config.runtime.shutdown_drain_seconds, %d) and its 6 s commit grace" $grace $needed (int .Values.coral.stopDelaySeconds) $drain) -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Fails when a stopping coral-web pod's grace period ends with its stop delay:
+Kubernetes would kill it before it finished the requests it holds.
+*/}}
+{{- define "coral.checkWebStopTime" -}}
+{{- $delay := int .Values.web.stopDelaySeconds -}}
+{{- $grace := int .Values.web.terminationGracePeriodSeconds -}}
+{{- if le $grace $delay -}}
+{{- fail (printf "web.terminationGracePeriodSeconds (%d) must be more than web.stopDelaySeconds (%d), so that a stopping pod can finish its requests" $grace $delay) -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+The OpenTelemetry variables of one component, or none while no endpoint is
+set. Call with (list $ "service-name" "coral|web|run-executor"). coral reads
+its endpoint, name and ratio from config.toml. Run Executors get no headers:
+their pods hold no secret but their token.
+*/}}
+{{- define "coral.otelEnv" -}}
+{{- $root := index . 0 -}}
+{{- $component := index . 2 -}}
+{{- $otel := $root.Values.otel -}}
+{{- if $otel.endpoint -}}
+{{- if ne $component "coral" }}
+- name: OTEL_EXPORTER_OTLP_ENDPOINT
+  value: {{ $otel.endpoint | quote }}
+- name: OTEL_SERVICE_NAME
+  value: {{ index . 1 | quote }}
+{{- if eq $component "web" }}
+- name: OTEL_TRACES_SAMPLER
+  value: parentbased_traceidratio
+{{- end }}
+- name: OTEL_TRACES_SAMPLER_ARG
+  value: {{ $otel.samplingRatio | float64 | toString | quote }}
+{{- end }}
+{{- if and $otel.headersSecret.key (ne $component "run-executor") }}
+{{ include "coral.secretEnv" (list $root "OTEL_EXPORTER_OTLP_HEADERS" "otel.headersSecret" $otel.headersSecret) }}
+{{- end }}
+{{- with $otel.resourceAttributes }}
+{{- $pairs := list -}}
+{{- range $key, $value := . -}}
+{{- $pairs = append $pairs (printf "%s=%s" $key $value) -}}
+{{- end }}
+- name: OTEL_RESOURCE_ATTRIBUTES
+  value: {{ join "," $pairs | quote }}
+{{- end }}
+{{- end -}}
+{{- end -}}
+
+{{/* The variables coral.otelEnv may set, which extraEnv may not. */}}
+{{- define "coral.otelEnvNames" -}}
+- OTEL_EXPORTER_OTLP_ENDPOINT
+- OTEL_EXPORTER_OTLP_HEADERS
+- OTEL_SERVICE_NAME
+- OTEL_TRACES_SAMPLER
+- OTEL_TRACES_SAMPLER_ARG
+- OTEL_RESOURCE_ATTRIBUTES
+{{- end -}}
+
+{{/* Fails when a resource attribute would rename a component. */}}
+{{- define "coral.checkOtel" -}}
+{{- if hasKey .Values.otel.resourceAttributes "service.name" -}}
+{{- fail "otel.resourceAttributes sets service.name, which the chart sets: each component names itself" -}}
 {{- end -}}
 {{- end -}}

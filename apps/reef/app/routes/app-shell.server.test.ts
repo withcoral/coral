@@ -2,7 +2,12 @@ import type { ShouldRevalidateFunctionArgs } from 'react-router'
 import { Code, ConnectError } from '@connectrpc/connect'
 import { expect, it, vi } from 'vitest'
 import { authRouteTestArgs } from '@/auth/server-context.test-helper'
-import { Edition, EnterpriseFeatureState } from '@/generated/coral/management/v1/edition_pb'
+import { hostedRuntimeConfig } from '@/auth/test-config'
+import {
+  CloudExecutionsPausedReason,
+  Edition,
+  EnterpriseFeatureState,
+} from '@/generated/coral/management/v1/edition_pb'
 import { OrganizationRole } from '@/generated/coral/management/v1/organization_membership_pb'
 import { WorkspaceRole, WorkspaceState } from '@/generated/coral/management/v1/workspace_pb'
 import { fakeManagementTransport } from '@/lib/management.test-support'
@@ -44,6 +49,9 @@ let edition:
   | {
       edition: Edition
       features: readonly { id: string; displayName: string; state: EnterpriseFeatureState }[]
+      cloudManaged?: boolean
+      executionsPausedReason?: CloudExecutionsPausedReason
+      organizationName?: string
     }
   | 'unavailable' = { edition: Edition.COMMUNITY, features: [] }
 let secretStores: 'none defined' | 'off' | 'unavailable' = 'none defined'
@@ -138,11 +146,43 @@ it.each([
     },
     { edition: 'enterprise', features: [{ ...feature, state: 'enabled' }] },
   ],
+  [
+    'a managed Cloud organization with paused executions',
+    {
+      edition: Edition.ENTERPRISE,
+      features: [{ ...feature, state: EnterpriseFeatureState.ENABLED }],
+      cloudManaged: true,
+      executionsPausedReason: CloudExecutionsPausedReason.SPEND_LIMIT_REACHED,
+      organizationName: 'acme',
+    },
+    {
+      edition: 'enterprise',
+      features: [{ ...feature, state: 'enabled' }],
+      cloudManaged: true,
+      executionsPausedReason: 'spend_limit_reached',
+      organizationName: 'acme',
+    },
+  ],
   ['Coral when it cannot answer', 'unavailable', null],
 ] as const)('gives every page the edition of %s', async (_case, answer, expected) => {
   edition = answer
   const result = await loader(authRouteTestArgs(new Request('http://reef/activity'), {}, null))
   expect(result.data.edition).toEqual(expected)
+})
+
+// Catches: losing the configured console URL between bootstrap runtime context and the shell.
+it.each([
+  [
+    'when configured',
+    { ...hostedRuntimeConfig, consoleUrl: 'https://console.withcoral.com' },
+    'https://console.withcoral.com',
+  ],
+  ['when unset', hostedRuntimeConfig, null],
+] as const)('projects consoleUrl %s', async (_case, runtime, expected) => {
+  const result = await loader(
+    authRouteTestArgs(new Request('http://reef/activity'), {}, 'test-coral-token', runtime),
+  )
+  expect(result.data.consoleUrl).toBe(expected)
 })
 
 // A row opens its review through the query. The sidebar must not reload for it, but a refresh

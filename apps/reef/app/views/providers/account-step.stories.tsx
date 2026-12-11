@@ -232,9 +232,14 @@ export const DeviceSignIn: Story = {
         failure: '',
         clientId: 'manual-client',
         expiresAt: '',
+        publish: {
+          requestId: 'storybook-request',
+          namespace: 'datadog_v1',
+          route: 'caller',
+        },
       },
     },
-    attempt: { ...workspaceAttempt, account: 'caller', returnFromConnect: true },
+    attempt: { ...workspaceAttempt, account: 'caller' },
   },
 }
 
@@ -314,5 +319,36 @@ export const Failed: Story = {
       error: '',
       credential: null,
     },
+  },
+}
+
+/** A sign-in completed on Coral, and its committed publication failed: only Start over applies. */
+export const FailedAfterSignIn: Story = {
+  args: {
+    setup: {
+      ...signedIn,
+      state: 'consumed',
+      authorized: false,
+      provisionalGrantId: 'grant-1',
+      authorization: {
+        state: 'succeeded',
+        requestedScopes: [],
+        bootstrap: 'manual',
+        failure: '',
+        clientId: 'manual-client',
+        expiresAt: '',
+        publish: {
+          requestId: 'storybook-request',
+          namespace: 'datadog_v1',
+          route: 'fixed',
+        },
+      },
+      publicationResult: {
+        outcome: 'failed',
+        provider: '',
+        diagnostic: 'A provider already uses this namespace.',
+      },
+    },
+    attempt: { ...workspaceAttempt, account: 'fixed' },
   },
 }

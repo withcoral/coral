@@ -493,3 +493,29 @@ async fn discovery_sends_configured_service_headers_on_every_catalog_request() {
         assert_eq!(request.headers.get("x-tenant").unwrap(), "example");
     }
 }
+
+#[tokio::test]
+async fn discovery_never_sends_attribution_headers() {
+    let server = authenticated_server().await;
+    let headers = std::collections::BTreeMap::from([
+        ("x-tenant".into(), "example".into()),
+        ("Coral-Run-Id".into(), "spoofed-run".into()),
+        ("Coral-Invocation-Id".into(), "spoofed-invocation".into()),
+    ]);
+    discover_mcp(
+        loopback(),
+        &format!("{}/mcp", server.uri()),
+        Some(&Secret::new(TOKEN.into()).unwrap()),
+        &AuthenticationConfiguration::Bearer.into(),
+        &headers,
+    )
+    .await
+    .unwrap();
+    let requests = server.received_requests().await.unwrap();
+    assert!(!requests.is_empty());
+    for request in requests {
+        assert_eq!(request.headers.get("x-tenant").unwrap(), "example");
+        assert!(!request.headers.contains_key("coral-run-id"));
+        assert!(!request.headers.contains_key("coral-invocation-id"));
+    }
+}

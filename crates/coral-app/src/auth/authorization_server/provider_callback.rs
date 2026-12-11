@@ -132,13 +132,19 @@ mod tests {
         let callback = super::super::start_listener(
             "127.0.0.1:0".parse().unwrap(),
             router(accounts.clone(), Arc::new(coral_db::SystemClock)),
+            None,
         )
         .await
         .unwrap();
         let address = callback.local_addr();
         assert!(
             matches!(
-                super::super::start_listener(address, router(accounts.clone(), Arc::new(coral_db::SystemClock))).await,
+                super::super::start_listener(
+                    address,
+                    router(accounts.clone(), Arc::new(coral_db::SystemClock)),
+                    None,
+                )
+                .await,
                 Err(crate::auth::AuthServerError::Bind { address: attempted, source })
                     if attempted == address && source.kind() == std::io::ErrorKind::AddrInUse
             ),
@@ -203,6 +209,7 @@ mod tests {
         let callback = super::super::start_listener(
             address,
             router(accounts, Arc::new(coral_db::SystemClock)),
+            None,
         )
         .await
         .unwrap();

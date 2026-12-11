@@ -68,63 +68,68 @@ const LONGEST_CODE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 const TOO_LONG_CODE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 /// Each refusal sends its OAuth error and a text that is either fixed or in
-/// the form `<code> <time>`, and a code only in the form of one.
+/// the form `<code> <time>`, and [`RefusalCode::new`] enforces the code's form.
 #[test]
 fn a_refusal_names_its_answer() {
+    const LONGEST: RefusalCode = match RefusalCode::new(LONGEST_CODE) {
+        Ok(code) => code,
+        Err(_) => panic!("longest code is valid"),
+    };
     let now = UnixNanos::new(1_500_000_000);
     let form = "sign_in_refused 1970-01-01T00:00:01Z";
     let longest = format!("{LONGEST_CODE} 1970-01-01T00:00:01Z");
-    for (refusal, error, description, checked, code) in [
+    for (refusal, error, description, names_code, expected_code) in [
         (
-            Refusal::new("sign_in_refused", now),
+            Refusal::new(crate::refusal_code!("sign_in_refused"), now),
             RefusalError::AccessDenied,
             form,
-            Some(form),
-            Some("sign_in_refused"),
+            true,
+            "sign_in_refused",
         ),
         (
-            Refusal::new(LONGEST_CODE, now),
+            Refusal::new(LONGEST, now),
             RefusalError::AccessDenied,
             &*longest,
-            Some(&*longest),
-            Some(LONGEST_CODE),
+            true,
+            LONGEST_CODE,
         ),
         (
-            Refusal::denied("provider_denied"),
+            Refusal::denied(crate::refusal_code!("provider_denied")),
             RefusalError::AccessDenied,
             DENIED,
-            None,
-            Some("provider_denied"),
+            false,
+            "provider_denied",
         ),
         (
-            Refusal::failed("token_exchange"),
+            Refusal::failed(crate::refusal_code!("token_exchange")),
             RefusalError::ServerError,
             "authorization failed",
-            None,
-            Some("token_exchange"),
+            false,
+            "token_exchange",
         ),
         (
-            Refusal::invalid("callback_malformed", "callback request is malformed"),
+            Refusal::invalid(
+                crate::refusal_code!("callback_malformed"),
+                "callback request is malformed",
+            ),
             RefusalError::InvalidRequest,
             "callback request is malformed",
-            None,
-            Some("callback_malformed"),
+            false,
+            "callback_malformed",
         ),
     ] {
         assert_eq!(
             (
                 refusal.error(),
                 refusal.description(),
-                refusal.checked(),
-                refusal.code()
+                refusal.names_code(),
+                refusal.code().as_str()
             ),
-            (error, description, checked, code),
+            (error, description, names_code, expected_code),
             "{refusal:?}"
         );
     }
-    // A code of another form sends none of itself, to the client or the
-    // log.
-    for code in [
+    for invalid in [
         "",
         "Refused",
         "1refused",
@@ -132,12 +137,8 @@ fn a_refusal_names_its_answer() {
         "refused here",
         TOO_LONG_CODE,
     ] {
-        let refusal = Refusal::new(code, now);
-        assert_eq!(
-            (refusal.description(), refusal.checked(), refusal.code()),
-            (DENIED, None, None),
-            "{code}"
-        );
+        assert_eq!(RefusalCode::new(invalid), Err(InvalidCode), "{invalid}");
+        assert!(!RefusalCode::is_code(invalid), "{invalid}");
     }
     assert_eq!(
         [
@@ -201,6 +202,9 @@ fn a_proven_person_keeps_its_profile() {
             )
         );
     }
+    let user_id = UserId::parse("550e8400-e29b-41d4-a716-446655440000").expect("User ID");
+    let coral_user = ProvenPerson::user_id(user_id.clone());
+    assert_eq!(coral_user.identifier(), PersonIdentifier::UserId(&user_id));
 }
 
 #[test]
@@ -258,11 +262,13 @@ fn a_rejected_mode_setting_names_its_field_and_never_its_value() {
     assert!(error.reason().starts_with("unknown field ``"), "{error}");
 }
 
-/// Settings, a request, a sign-in's value and a person can each hold a
-/// secret or personal data, so their `Debug` prints none of it.
+/// Settings, a request, a sign-in's value, a person and a rendered page can
+/// each hold a secret or personal data, so their `Debug` prints none of it.
 #[test]
 fn debug_prints_no_value() {
     let request = ModeRequest {
+        segment: "answer",
+        method: RequestMethod::Post,
         query: "code=SECRET",
         body: b"SECRET",
     };
@@ -278,6 +284,17 @@ fn debug_prints_no_value() {
             format!("{:?}", ProvenPerson::name_id("SECRET".to_owned())),
             "ProvenPerson { .. }",
         ),
+        (
+            format!(
+                "{:?}",
+                ProvenPerson::user_id(UserId::parse("SECRET").expect("User ID"))
+            ),
+            "ProvenPerson { .. }",
+        ),
+        (
+            format!("{:?}", Page::new("SECRET".to_owned())),
+            "Page { .. }",
+        ),
     ] {
         assert_eq!(printed, expected);
     }
@@ -288,6 +305,7 @@ fn debug_prints_no_value() {
 #[test]
 fn a_modes_urls_stay_below_its_name() {
     let name = ModeName::new("test").expect("name");
+    assert_eq!(ModeUrl::get("answer").segment(), "answer");
     assert_eq!(ModeUrl::get("answer").path(name), "/auth/test/answer");
     let asset = |segment| StaticAsset::new(segment, "text/plain", String::new());
     assert_eq!(asset("about").path(name), "/auth/test/about");
@@ -366,7 +384,8 @@ async fn the_test_mode_declares_its_urls_and_cookie() {
         lax.urls(),
         [
             ModeUrl::get("answer"),
-            ModeUrl::post("answer", super::testing::BODY_LIMIT)
+            ModeUrl::post("answer", super::testing::BODY_LIMIT),
+            ModeUrl::get("page"),
         ]
     );
     assert_eq!(lax.same_site(), SameSite::Lax);
@@ -387,17 +406,40 @@ async fn the_test_mode_declares_its_urls_and_cookie() {
     );
 
     let posted = ModeRequest {
+        segment: "answer",
+        method: RequestMethod::Post,
         query: "",
         body: b"sign_in=value-1&person=00u2",
     };
     let Named::SignIn(sign_in) = none.names(&posted, clock.0) else {
         panic!("a form body names its sign-in");
     };
-    let person = none
-        .check(&posted, &sign_in, &clock)
+    let Checked::Person(person) = none
+        .check(&posted, &sign_in, &SignInClient::Web, &clock)
         .await
-        .expect("a person");
+        .expect("a person")
+    else {
+        panic!("expected a person");
+    };
     assert_eq!(person.identifier(), PersonIdentifier::NameId("00u2"));
+
+    let by_user_id = ModeRequest {
+        segment: "answer",
+        method: RequestMethod::Post,
+        query: "",
+        body: b"sign_in=value-1&user_id=user-42",
+    };
+    let Checked::Person(coral_person) = none
+        .check(&by_user_id, &sign_in, &SignInClient::Web, &clock)
+        .await
+        .expect("a Coral User")
+    else {
+        panic!("expected a person");
+    };
+    assert_eq!(
+        coral_person.identifier(),
+        PersonIdentifier::UserId(&UserId::parse("user-42").expect("User ID"))
+    );
 }
 
 /// A clock that always reads one instant.
@@ -407,6 +449,48 @@ struct At(UnixNanos);
 impl Clock for At {
     fn now(&self) -> UnixNanos {
         self.0
+    }
+}
+
+/// `Admission` defaults to `Open`, accepts only `open` or `invited`, and never
+/// echoes a rejected value.
+#[test]
+fn admission_decodes_only_open_or_invited() {
+    #[derive(serde::Deserialize)]
+    struct WithAdmission {
+        #[serde(default)]
+        admission: Admission,
+    }
+    let mode = super::testing::mode("sign_in_url = 'https://idp.example.test/start'");
+    assert_eq!(mode.admission(), Admission::Open);
+    for (raw, expected) in [
+        ("", Admission::Open),
+        ("admission = 'open'", Admission::Open),
+        ("admission = 'invited'", Admission::Invited),
+    ] {
+        let (decoded, _) = settings(raw);
+        assert_eq!(
+            decoded
+                .decode::<WithAdmission>()
+                .expect("admission")
+                .admission,
+            expected,
+            "{raw}"
+        );
+    }
+    for (bad, reason) in [
+        (
+            format!("admission = '{SECRET}'"),
+            "must be `open` or `invited`",
+        ),
+        ("admission = 9".to_owned(), "unsupported value"),
+    ] {
+        let (decoded, _) = settings(&bad);
+        let Err(error) = decoded.decode::<WithAdmission>() else {
+            panic!("{bad}: expected a refusal");
+        };
+        assert_eq!((error.field(), error.reason()), ("admission", reason));
+        assert!(!error.to_string().contains(SECRET));
     }
 }
 
@@ -427,6 +511,8 @@ async fn the_test_mode_begins_names_and_checks() {
     );
 
     let answer = ModeRequest {
+        segment: "answer",
+        method: RequestMethod::Get,
         query: "sign_in=value-1&person=00u1",
         body: b"",
     };
@@ -434,14 +520,19 @@ async fn the_test_mode_begins_names_and_checks() {
         panic!("the answer names its sign-in");
     };
     assert_eq!(named, sign_in);
-    let person = mode
-        .check(&answer, &sign_in, &clock)
+    let Checked::Person(person) = mode
+        .check(&answer, &sign_in, &SignInClient::Web, &clock)
         .await
-        .expect("a person");
+        .expect("a person")
+    else {
+        panic!("expected a person");
+    };
     assert_eq!(person.identifier(), PersonIdentifier::NameId("00u1"));
     assert_eq!(person.observed_at(), Some(clock.0));
 
     let unasked = ModeRequest {
+        segment: "answer",
+        method: RequestMethod::Get,
         query: "person=00u1",
         body: b"",
     };
@@ -449,44 +540,124 @@ async fn the_test_mode_begins_names_and_checks() {
         panic!("an answer with no sign-in names none");
     };
     assert_eq!(
-        refusal.checked(),
-        Some("test_not_requested 1970-01-01T00:00:00Z")
+        refusal.description(),
+        "test_not_requested 1970-01-01T00:00:00Z"
     );
     assert_eq!(
-        mode.no_sign_in_cookie(now).checked(),
-        Some("test_no_sign_in 1970-01-01T00:00:00Z")
+        mode.no_sign_in_cookie(now).description(),
+        "test_no_sign_in 1970-01-01T00:00:00Z"
     );
     let malformed = ModeRequest {
+        segment: "answer",
+        method: RequestMethod::Get,
         query: "sign_in=a&sign_in=b",
         body: b"",
     };
     let Named::Refused(refusal) = mode.names(&malformed, now) else {
         panic!("two sign-ins are refused");
     };
-    assert_eq!(
-        refusal.checked(),
-        Some("test_malformed 1970-01-01T00:00:00Z")
-    );
+    assert_eq!(refusal.description(), "test_malformed 1970-01-01T00:00:00Z");
 
     let other = SignInValue::new("value-2".to_owned());
     let refusal = mode
-        .check(&answer, &other, &clock)
+        .check(&answer, &other, &SignInClient::Web, &clock)
         .await
         .expect_err("mismatch");
-    assert_eq!(
-        refusal.checked(),
-        Some("test_mismatch 1970-01-01T00:00:01Z")
-    );
+    assert_eq!(refusal.description(), "test_mismatch 1970-01-01T00:00:01Z");
     let refusing = super::testing::mode(
         "sign_in_url = 'https://idp.example.test/start'\nrefuse = true\nfirst_owner = '00u9'",
     );
     let refusal = refusing
-        .check(&answer, &sign_in, &clock)
+        .check(&answer, &sign_in, &SignInClient::Web, &clock)
         .await
         .expect_err("refused");
-    assert_eq!(refusal.checked(), Some("test_refused 1970-01-01T00:00:01Z"));
+    assert_eq!(refusal.description(), "test_refused 1970-01-01T00:00:01Z");
     assert_eq!(
         refusing.first_owner(),
         Some(PersonIdentifier::NameId("00u9"))
     );
+}
+
+/// The test mode answers its GET `page` URL and a `retry` POST with an HTML
+/// page that names the client (escaped) and carries the sign-in's value.
+#[tokio::test]
+async fn the_test_mode_renders_a_page_naming_the_client_and_retries() {
+    let clock = At(UnixNanos::new(1_000_000_000));
+    let mode = super::testing::mode("sign_in_url = 'https://idp.example.test/start'");
+    let sign_in = SignInValue::new("value-1".to_owned());
+    let oauth_client = SignInClient::OAuth {
+        name: Some("Claude <script>"),
+    };
+    assert_eq!(SignInClient::Web.name(), None);
+    assert_eq!(oauth_client.name(), Some("Claude <script>"));
+
+    let get_page = ModeRequest {
+        segment: "page",
+        method: RequestMethod::Get,
+        query: "sign_in=value-1",
+        body: b"",
+    };
+    let Checked::Page(oauth_page) = mode
+        .check(&get_page, &sign_in, &oauth_client, &clock)
+        .await
+        .expect("OAuth client page")
+    else {
+        panic!("expected a page");
+    };
+    assert!(oauth_page.html().contains("Claude &lt;script&gt;"));
+    assert!(!oauth_page.html().contains("<script>"));
+    assert!(oauth_page.html().contains("value=\"value-1\""));
+    assert!(oauth_page.html().contains("action=\"/auth/test/answer\""));
+    assert!(
+        oauth_page
+            .html()
+            .contains("<input type=\"text\" name=\"person\" required>")
+    );
+
+    let Checked::Page(web_page) = mode
+        .check(&get_page, &sign_in, &SignInClient::Web, &clock)
+        .await
+        .expect("web page")
+    else {
+        panic!("expected a page");
+    };
+    assert!(web_page.html().contains("Sign in to Coral"));
+    assert!(!web_page.html().contains("Client:"));
+
+    let retry = ModeRequest {
+        segment: "answer",
+        method: RequestMethod::Post,
+        query: "",
+        body: b"sign_in=value-1&retry=Try+again",
+    };
+    let Checked::Page(retry_page) = mode
+        .check(&retry, &sign_in, &oauth_client, &clock)
+        .await
+        .expect("retry page")
+    else {
+        panic!("expected a retry page");
+    };
+    assert!(retry_page.html().contains("Claude &lt;script&gt;"));
+    assert!(retry_page.into_html().contains("Try again"));
+
+    for blank in [
+        b"sign_in=value-1&person=".as_slice(),
+        b"sign_in=value-1&person=+++",
+        b"sign_in=value-1&user_id=",
+        b"sign_in=value-1&user_id=+++",
+        b"sign_in=value-1&user_id=has+space",
+        b"sign_in=value-1&person=00u1&user_id=user-42",
+    ] {
+        let blank_request = ModeRequest {
+            segment: "answer",
+            method: RequestMethod::Post,
+            query: "",
+            body: blank,
+        };
+        let refusal = mode
+            .check(&blank_request, &sign_in, &oauth_client, &clock)
+            .await
+            .expect_err("blank person is refused");
+        assert_eq!(refusal.description(), "test_malformed 1970-01-01T00:00:01Z");
+    }
 }

@@ -251,11 +251,12 @@ async fn upgrade_gives_a_setup_without_a_deadline_the_one_creation_stores() {
         database.clone(),
         workspaces.clone(),
     );
+    // This version writes the columns added after the fixture's schema when it
+    // provisions the Organization Membership and creates the Workspace. The
+    // fixture holds them until the upgrade.
+    coral_test_support::add_resource_version_columns(&fixture).await;
     let actor = organization_user(database.clone(), "user:upgrade", OrganizationRole::Member).await;
     let context = change_context(actor.clone(), 10, '1');
-    // This version writes the columns of the resource version step when it
-    // creates the Workspace. The fixture holds them until the upgrade.
-    coral_test_support::add_resource_version_columns(&fixture).await;
     let workspace = workspaces
         .create(&context, WorkspaceDisplayName::parse("Upgrade").unwrap())
         .await
@@ -292,10 +293,7 @@ async fn upgrade_gives_a_setup_without_a_deadline_the_one_creation_stores() {
     );
 
     coral_test_support::drop_resource_version_columns(&fixture).await;
-    database
-        .migrate(coral_db::migration_plan())
-        .await
-        .expect("apply the upgrade");
+    fixture.upgrade().await.expect("apply the upgrade");
 
     for (setup, deadline) in [(&without, 10 + HOUR), (&moved, 5_000)] {
         let inspected = providers
@@ -4037,6 +4035,7 @@ async fn a_grant_revoked_after_a_setups_read_saves_nothing() {
                     .unwrap(),
                 ),
             )]),
+            None,
         )
         .await;
 

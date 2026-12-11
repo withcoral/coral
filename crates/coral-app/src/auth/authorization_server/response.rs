@@ -11,7 +11,8 @@
 //!
 //! Only four kinds of value reach a response body or a `Location` here: a
 //! `&'static str` chosen by the calling handler, a sign-in mode's
-//! [`Refusal`], whose text is fixed or the checked form `<code> <time>`,
+//! [`Refusal`], whose text is fixed or the compile-time-checked form
+//! `<code> <time>`,
 //! values the client itself supplied and Coral stored, and a URL the
 //! operator configured. Nothing an upstream provider sends is passed in, so a
 //! provider cannot steer a redirect or place text in an error.
@@ -141,11 +142,9 @@ pub(super) fn direct_refusal(refusal: &Refusal) -> Response {
 /// Logs a refusal in the form `<code> <time>` by its code. A fixed
 /// refusal's code is the mode's to log, where it knows what failed.
 fn log_refusal(refusal: &Refusal) {
-    if refusal.checked().is_some()
-        && let Some(code) = refusal.code()
-    {
+    if refusal.names_code() {
         tracing::warn!(
-            error.type = safe::kind(code),
+            error.type = safe::kind(refusal.code().as_str()),
             "The sign-in mode refused the sign-in"
         );
     }
@@ -187,8 +186,8 @@ fn redirect_with(status: StatusCode, location: &str) -> Response {
         .into_response()
 }
 
-/// Headers every authorization-server response except the discovery document
-/// carries.
+/// Headers carried by every authorization-server response except the discovery
+/// and JWKS documents.
 ///
 /// Authorization codes travel in URLs, so `no-store`/`no-cache` keep one out of
 /// a shared cache and `no-referrer` keeps one out of the `Referer` a client's
@@ -197,8 +196,8 @@ fn redirect_with(status: StatusCode, location: &str) -> Response {
 /// whichever handler happened to need it first. Handlers compose these with
 /// that `content-type` rather than listing them again, so a header added here
 /// reaches every response that carries a code, a token, an error, or the
-/// approval page. The discovery metadata document is deliberately not among
-/// them: it is public and meant to be cached.
+/// approval page. The discovery metadata and JWKS documents are deliberately
+/// not among them: they are public and meant to be cached.
 ///
 /// The approval page uses [`approval_page_security_headers`] instead, because
 /// `no-referrer` breaks the form it serves.

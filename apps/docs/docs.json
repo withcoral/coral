@@ -112,6 +112,7 @@
         "pages": [
           "guides/concepts",
           "guides/permissions",
+          "guides/saml-sign-in",
           {
             "group": "Providers",
             "pages": [

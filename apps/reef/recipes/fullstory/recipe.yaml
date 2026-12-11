@@ -27,8 +27,11 @@ inputs:
   endpoint:
     type: url
     label: MCP region
-    default: https://api.na1.fullstory.com/mcp/fullstory
+    # The global URL serves US organizations. It advertises itself as the
+    # protected resource, which sign-in requires; the na1 URL advertises the
+    # global one instead.
+    default: https://api.fullstory.com/mcp/fullstory
     enum:
-      - https://api.na1.fullstory.com/mcp/fullstory
+      - https://api.fullstory.com/mcp/fullstory
       - https://api.eu1.fullstory.com/mcp/fullstory
     documentation_url: https://developer.fullstory.com/mcp/faq/index.html

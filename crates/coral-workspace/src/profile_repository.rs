@@ -111,19 +111,199 @@ pub(super) async fn find_listed(
         .map(|(user, name, email)| (user, ProfileRow { name, email }))
         .collect())
 }
-pub(super) async fn verified_candidates(
+/// The tables of the User directory (`coral-auth`), which this module reads
+/// and never writes.
+#[derive(Iden)]
+enum UserIdentifiers {
+    Table,
+    UserId,
+}
+
+#[derive(Iden)]
+enum DirectoryUsers {
+    #[iden = "users"]
+    Table,
+    UserId,
+    Subject,
+}
+
+/// Stored email facts for one `user_profiles` row matching a lookup key.
+pub(super) struct EmailCandidate {
+    pub user_id: UserId,
+    pub email_verified: bool,
+    pub has_upstream_identity: bool,
+}
+
+/// Every `user_profiles` row whose normalized key equals `email`, paired with
+/// whether `email_verified = 1` and whether the User holds a `user_identifiers`
+/// row or legacy `users.subject`.
+pub(super) async fn email_candidates(
     tx: &mut Transaction<'_>,
     email: &str,
-) -> Result<Vec<UserId>, Error> {
-    let rows: Vec<(String,)> = tx
+) -> Result<Vec<EmailCandidate>, Error> {
+    let identifier = Query::select()
+        .expr(Expr::val(1_i64))
+        .from(UserIdentifiers::Table)
+        .and_where(
+            Expr::col((UserIdentifiers::Table, UserIdentifiers::UserId))
+                .equals((UserProfiles::Table, UserProfiles::UserId)),
+        )
+        .to_owned();
+    let subject = Query::select()
+        .expr(Expr::val(1_i64))
+        .from(DirectoryUsers::Table)
+        .and_where(
+            Expr::col((DirectoryUsers::Table, DirectoryUsers::UserId))
+                .equals((UserProfiles::Table, UserProfiles::UserId)),
+        )
+        .and_where(Expr::col((DirectoryUsers::Table, DirectoryUsers::Subject)).is_not_null())
+        .to_owned();
+    let rows: Vec<(String, Option<i64>, i64)> = tx
         .fetch_all(
             Query::select()
-                .column(UserProfiles::UserId)
+                .columns([UserProfiles::UserId, UserProfiles::EmailVerified])
+                .expr(
+                    Expr::case(Expr::exists(identifier).or(Expr::exists(subject)), 1_i64)
+                        .finally(0_i64),
+                )
                 .from(UserProfiles::Table)
                 .and_where(Expr::col(UserProfiles::EmailKey).eq(email))
-                .and_where(Expr::col(UserProfiles::EmailVerified).eq(1_i64))
                 .to_owned(),
         )
         .await?;
-    rows.into_iter().map(|(id,)| UserId::parse(&id)).collect()
+    rows.into_iter()
+        .map(|(id, verified, has_upstream_identity)| {
+            Ok(EmailCandidate {
+                user_id: UserId::parse(&id)?,
+                email_verified: verified == Some(1),
+                has_upstream_identity: has_upstream_identity == 1,
+            })
+        })
+        .collect()
+}
+
+pub(super) async fn members_by_email(
+    tx: &mut Transaction<'_>,
+    email: &str,
+    users: Users<'_>,
+) -> Result<Vec<(UserId, Option<bool>)>, Error> {
+    let rows: Vec<(String, Option<i64>)> = tx
+        .fetch_all(
+            Query::select()
+                .columns([UserProfiles::UserId, UserProfiles::EmailVerified])
+                .from(UserProfiles::Table)
+                .and_where(Expr::col(UserProfiles::EmailKey).eq(email))
+                .and_where(Expr::col(UserProfiles::UserId).in_subquery(users.ids()))
+                .order_by(UserProfiles::UserId, sea_query::Order::Asc)
+                .to_owned(),
+        )
+        .await?;
+    rows.into_iter()
+        .map(|(id, verified)| Ok((UserId::parse(&id)?, verified.map(|v| v == 1))))
+        .collect()
+}
+
+/// Inserts the initial profile of the first Organization Owner, whose email no
+/// one verified. `observed_at` is zero so a later upstream sign-in refreshes it.
+pub(super) async fn insert_owner_profile(
+    tx: &mut Transaction<'_>,
+    user: &UserId,
+    name: &str,
+    email: &str,
+    key: &str,
+) -> Result<(), Error> {
+    tx.execute(
+        Query::insert()
+            .into_table(UserProfiles::Table)
+            .columns([
+                UserProfiles::UserId,
+                UserProfiles::Name,
+                UserProfiles::Email,
+                UserProfiles::EmailKey,
+                UserProfiles::EmailVerified,
+                UserProfiles::ObservedAt,
+            ])
+            .values_panic([
+                user.as_str().into(),
+                name.into(),
+                email.into(),
+                key.into(),
+                Option::<i64>::None.into(),
+                UnixNanos::new(0).into(),
+            ])
+            .to_owned(),
+    )
+    .await?;
+    Ok(())
+}
+
+/// Writes an email that no one verified, keeping the name. `observed_at` is
+/// zero because no upstream identity-provider token observation has occurred:
+/// the first upstream sign-in (`iat > 0`, even in the same second or under
+/// clock skew) always refreshes the row, while Owner writes serialize on the
+/// administration guard and overwrite unconditionally.
+pub(super) async fn write_owner_email(
+    tx: &mut Transaction<'_>,
+    user: &UserId,
+    email: &str,
+    key: String,
+) -> Result<(), Error> {
+    tx.execute(
+        Query::insert()
+            .into_table(UserProfiles::Table)
+            .columns([
+                UserProfiles::UserId,
+                UserProfiles::Email,
+                UserProfiles::EmailKey,
+                UserProfiles::EmailVerified,
+                UserProfiles::ObservedAt,
+            ])
+            .values_panic([
+                user.as_str().into(),
+                email.into(),
+                key.into(),
+                Option::<i64>::None.into(),
+                UnixNanos::new(0).into(),
+            ])
+            .on_conflict(
+                OnConflict::column(UserProfiles::UserId)
+                    .update_columns([
+                        UserProfiles::Email,
+                        UserProfiles::EmailKey,
+                        UserProfiles::EmailVerified,
+                        UserProfiles::ObservedAt,
+                    ])
+                    .to_owned(),
+            )
+            .to_owned(),
+    )
+    .await?;
+    Ok(())
+}
+
+/// Writes the User's name, keeping any stored email, verification state, and
+/// `observed_at`. Inserts with `observed_at = 0` when no profile row exists yet.
+pub(super) async fn write_name(
+    tx: &mut Transaction<'_>,
+    user: &UserId,
+    name: &str,
+) -> Result<(), Error> {
+    tx.execute(
+        Query::insert()
+            .into_table(UserProfiles::Table)
+            .columns([
+                UserProfiles::UserId,
+                UserProfiles::Name,
+                UserProfiles::ObservedAt,
+            ])
+            .values_panic([user.as_str().into(), name.into(), UnixNanos::new(0).into()])
+            .on_conflict(
+                OnConflict::column(UserProfiles::UserId)
+                    .update_columns([UserProfiles::Name])
+                    .to_owned(),
+            )
+            .to_owned(),
+    )
+    .await?;
+    Ok(())
 }

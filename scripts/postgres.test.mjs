@@ -5,16 +5,17 @@ import { join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import test from 'node:test'
-import { LocalPostgres } from './postgres.ts'
+import { LocalPostgres, provisionSiblingDatabase } from './postgres.ts'
 import { postgresFixture } from './postgres.fixture.ts'
 
 test('provisioning owns container startup and readiness without Make on PATH', async (context) => {
   const fixture = await postgresFixture(context, { readinessFailures: 1 })
   const lease = await new LocalPostgres(fixture.env).provision()
   const state = await fixture.state()
-  assert.deepEqual(state.containers['coral-test-pgvector'], {
+  assert.deepEqual(state.containers['coral-test-pgvector-18'], {
     running: true,
-    image: 'docker.io/pgvector/pgvector:0.8.2-pg17-trixie',
+    image:
+      'docker.io/pgvector/pgvector:0.8.7-pg18-trixie@sha256:ab49524d18df7200b74ac9a475e1db6297fc1eb57da4c214c63d10ecc4b754fa',
     publish: '127.0.0.1::5432',
     port: '55432',
     shm: '1g',
@@ -38,7 +39,7 @@ test('a disposable database is closed once after a failed consumer without remov
   const state = await fixture.state()
   assert.deepEqual(state.databases, [])
   assert.deepEqual(state.dropped, [new URL(lease.url).pathname.slice(1)])
-  assert.equal(state.containers['coral-test-pgvector'].running, true)
+  assert.equal(state.containers['coral-test-pgvector-18'].running, true)
   assert.equal(fixture.env.CORAL_TEST_POSTGRES_URL, undefined)
 })
 
@@ -101,7 +102,7 @@ test('Make shortcuts share container defaults, overrides, reuse and cleanup with
         '--no-print-directory',
         target,
         'LOCAL_POSTGRES_CONTAINER=chosen-postgres',
-        'LOCAL_POSTGRES_IMAGE=fixture:17',
+        'LOCAL_POSTGRES_IMAGE=fixture:18',
         'LOCAL_POSTGRES_PORT=55440',
       ],
       { cwd: resolve(import.meta.dirname, '..'), env: fixture.env, timeout: 15_000 },
@@ -120,7 +121,7 @@ test('Make shortcuts share container defaults, overrides, reuse and cleanup with
   const state = await fixture.state()
   assert.deepEqual(state.containers['chosen-postgres'], {
     running: true,
-    image: 'fixture:17',
+    image: 'fixture:18',
     publish: '127.0.0.1:55440:5432',
     port: '55440',
     shm: '1g',
@@ -298,5 +299,93 @@ test('a failed startup names the engine command and what ended it', async (conte
   await assert.rejects(
     new LocalPostgres({ ...none.env, POSTGRES_CONTAINER_ENGINE: 'absent-engine' }).start(),
     { message: `${startup}\nabsent-engine container ls did not run (ENOENT)` },
+  )
+})
+
+test('sibling provisioning preserves maintenance connection options, keeps passwords off argv, and falls back safely', async (context) => {
+  const noop = await provisionSiblingDatabase(undefined, { PATH: '' })
+  assert.equal(noop.postgresURL, undefined)
+  await noop.close()
+
+  // Without createdb on PATH, a matching local container provisions via Docker/Podman
+  // (including when the default port 5432 is omitted on a 5432 container), while a
+  // remote URL surfaces the install hint even when no local container exists.
+  const none = await postgresFixture(context, {}, [])
+  await assert.rejects(
+    provisionSiblingDatabase('postgres://secret-pw@db.example.test/custom?sslmode=require', none.env),
+    /Install PostgreSQL client tools \(createdb and dropdb\) to provision sibling databases against E2E_POSTGRES_URL/,
+  )
+
+  const localFixture = await postgresFixture(context)
+  await new LocalPostgres({ ...localFixture.env, LOCAL_POSTGRES_PORT: '5432' }).start()
+  const fallback = await provisionSiblingDatabase(
+    'postgres://postgres:postgres@127.0.0.1/reel',
+    localFixture.env,
+  )
+  assert.match(fallback.postgresURL, /^postgres:\/\/postgres:postgres@127\.0\.0\.1:5432\/coral_test_/)
+  await fallback.close()
+
+  // With createdb/dropdb on PATH, --maintenance-db preserves the maintenance DB
+  // and query options while PGPASSWORD carries the password outside argv.
+  const binDir = join(localFixture.directory, 'pg-bin')
+  const logFile = join(localFixture.directory, 'pg-calls.json')
+  const { mkdir, chmod } = await import('node:fs/promises')
+  await mkdir(binDir, { recursive: true })
+  const stubScript = `#!/usr/bin/env node
+import { readFileSync, writeFileSync } from 'node:fs'
+const file = ${JSON.stringify(logFile)}
+const prev = JSON.parse(readFileSync(file, 'utf8'))
+prev.push({ tool: process.argv[1].split('/').pop(), args: process.argv.slice(2), pw: process.env.PGPASSWORD })
+writeFileSync(file, JSON.stringify(prev))
+if (process.env.FAIL_PG === '1') { console.error('postgres://private-canary@host/db'); process.exit(1) }
+`
+  await writeFile(logFile, '[]')
+  for (const tool of ['createdb', 'dropdb']) {
+    const toolPath = join(binDir, tool)
+    await writeFile(toolPath, stubScript)
+    await chmod(toolPath, 0o755)
+  }
+  const clientEnv = { ...localFixture.env, PATH: `${binDir}:${localFixture.env.PATH}` }
+  const sibling = await provisionSiblingDatabase(
+    'postgres://admin:super-secret@[::1]:6432/maint_db?sslmode=verify-full',
+    clientEnv,
+  )
+  const dbName = new URL(sibling.postgresURL).pathname.slice(1)
+  assert.equal(
+    sibling.postgresURL,
+    `postgres://admin:super-secret@[::1]:6432/${dbName}?sslmode=verify-full`,
+  )
+  await sibling.close()
+  await sibling.close()
+  const calls = JSON.parse(await readFile(logFile, 'utf8'))
+  assert.deepEqual(calls, [
+    {
+      tool: 'createdb',
+      args: ['--maintenance-db', 'postgres://admin@[::1]:6432/maint_db?sslmode=verify-full', dbName],
+      pw: 'super-secret',
+    },
+    {
+      tool: 'dropdb',
+      args: [
+        '--if-exists',
+        '--force',
+        '--maintenance-db',
+        'postgres://admin@[::1]:6432/maint_db?sslmode=verify-full',
+        dbName,
+      ],
+      pw: 'super-secret',
+    },
+  ])
+
+  await assert.rejects(
+    provisionSiblingDatabase('postgres://admin:super-secret@127.0.0.1:6432/maint_db', {
+      ...clientEnv,
+      FAIL_PG: '1',
+    }),
+    (error) => {
+      assert.match(error.message, /Postgres setup and cleanup failed; remove disposable database coral_test_/)
+      assert.doesNotMatch(error.message, /super-secret|private-canary|postgres:\/\//)
+      return true
+    },
   )
 })

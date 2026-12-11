@@ -17,9 +17,11 @@ import {
   OAuthPkcePolicy,
   OAuthScopeFormat,
   CredentialMethod,
+  ProviderPublicationOutcome,
   ProviderSetupInputKind,
   ProviderSetupState,
   SetupAuthorizationState,
+  type ProviderPublication,
   type ProviderSetup,
   type ProviderConfiguration,
   ProviderConfigurationSchema,
@@ -42,7 +44,14 @@ import {
 } from '../credential-fields.server'
 import { field, privateHeaders, type ManagementApi } from '../management.server'
 import { safeInternalPath } from '@/auth/safe-path.server'
-import { toolGroup, providerFailure, routeChoice, uuidOr404 } from '../providers.server'
+import {
+  toolGroup,
+  providerFailure,
+  providerPath,
+  routeChoice,
+  routeFromLabel,
+  uuidOr404,
+} from '../providers.server'
 import { OPENAPI_DOCUMENT_MAX_BYTES, OPENAPI_DOCUMENT_SIZE_LABEL } from '../provider-input-limits'
 import { authorizationDiscoveryMessage } from '../authorization-discovery'
 import { recipeDocument } from '../provider-recipes/library.server'
@@ -50,7 +59,6 @@ import {
   accountChoice,
   attemptPath,
   freezeAttempt,
-  isCredentialFree,
   parseAttempt,
   reviseAttempt,
   savesDirectly,
@@ -177,8 +185,29 @@ export function setupView(s: ProviderSetup): SetupView {
           failure: authorization.failureCode,
           clientId: authorization.clientId,
           expiresAt: isoTime(authorization.expireTime),
+          ...(authorization.publish
+            ? {
+                publish: {
+                  requestId: authorization.publish.requestId,
+                  namespace: authorization.publish.namespace,
+                  route: routeChoice(authorization.publish.credentialRoute),
+                },
+              }
+            : {}),
         }
       : null,
+    ...(s.publicationResult
+      ? {
+          publicationResult: {
+            outcome: enumLabel(s.publicationResult.outcome, {
+              [ProviderPublicationOutcome.SUCCEEDED]: 'succeeded',
+              [ProviderPublicationOutcome.FAILED]: 'failed',
+            }),
+            provider: s.publicationResult.provider,
+            diagnostic: s.publicationResult.diagnostic?.message ?? '',
+          },
+        }
+      : {}),
     discoveryFailure: s.discoveryFailure?.message ?? '',
     expiresAt: isoTime(s.expireTime),
     sourceLabel: s.inputUrl || 'Uploaded document',
@@ -591,13 +620,22 @@ export function setupName(parent: string, id: string) {
   return `${parent}/providerSetups/${uuidOr404(id)}`
 }
 
-export function stepperPathFor(name: string, account: AccountChoice | null = null) {
+function setupScope(name: string) {
   const [scope, workspace, resource, id] = name.split('/')
   if (scope !== 'workspaces' || resource !== 'providerSetups' || !id)
     throw new Response('Not found', { status: 404, headers: privateHeaders })
-  const base = `/workspaces/${uuidOr404(workspace ?? '')}/providers/new`
-  const attempt = parseAttempt('workspace', new URLSearchParams({ setup: uuidOr404(id) }))
-  return attemptPath(base, { ...attempt, account })
+  const validatedWorkspace = uuidOr404(workspace ?? '')
+  return {
+    parent: `workspaces/${validatedWorkspace}`,
+    workspacePath: `/workspaces/${validatedWorkspace}`,
+    setupId: uuidOr404(id),
+  }
+}
+
+export function stepperPathFor(name: string, account: AccountChoice | null = null) {
+  const { workspacePath, setupId } = setupScope(name)
+  const attempt = parseAttempt('workspace', new URLSearchParams({ setup: setupId }))
+  return attemptPath(`${workspacePath}/providers/new`, { ...attempt, account })
 }
 
 /**
@@ -722,6 +760,45 @@ const CALLBACK_MAX_AGE_SECONDS = 15 * 60
 export interface CallbackReturn {
   setup: string
   returnTo: string
+  /**
+   * Signed fallback for an older Coral server during a rolling upgrade, used
+   * only when Coral leaves the Setup ready instead of publishing it.
+   */
+  publish?: {
+    requestId: string
+    namespace: string
+    account: 'fixed' | 'caller'
+  }
+}
+const CALLBACK_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+function validCallbackPublish(value: unknown): value is NonNullable<CallbackReturn['publish']> {
+  if (!value || typeof value !== 'object') return false
+  const candidate = value as Record<string, unknown>
+  return (
+    typeof candidate.requestId === 'string' &&
+    CALLBACK_UUID.test(candidate.requestId) &&
+    typeof candidate.namespace === 'string' &&
+    candidate.namespace.length <= 256 &&
+    (candidate.account === 'fixed' || candidate.account === 'caller')
+  )
+}
+export function publicationOutcomeResponse(
+  publication: ProviderPublication,
+  destination: string,
+  updating = false,
+) {
+  if (publication.outcome === ProviderPublicationOutcome.SUCCEEDED)
+    return redirect(destination, { headers: privateHeaders })
+  return data(
+    {
+      error: null,
+      credential: null,
+      failed:
+        publication.diagnostic?.message ||
+        `Start over to ${updating ? 'update' : 'add'} this provider again.`,
+    },
+    { headers: privateHeaders },
+  )
 }
 function callbackCookie(workflow: string, context: Readonly<RouterContextProvider>) {
   const auth: AuthConfig = context.get(runtimeConfigContext).auth
@@ -760,7 +837,9 @@ export async function readCallbackReturn(
     !/^workspaces\/[0-9a-f-]{36}\/(providerSetups|accountAuthorizations)\/[0-9a-f-]{36}$/.test(
       (value as CallbackReturn).setup,
     ) ||
-    !/^\/[^/\\][^\s]*$/.test((value as CallbackReturn).returnTo)
+    !/^\/[^/\\][^\s]*$/.test((value as CallbackReturn).returnTo) ||
+    ((value as CallbackReturn).publish !== undefined &&
+      !validCallbackPublish((value as CallbackReturn).publish))
   )
     return null
   return value as CallbackReturn
@@ -770,6 +849,62 @@ export async function clearCallbackReturn(
   context: Readonly<RouterContextProvider>,
 ) {
   return callbackCookie(workflow, context).serialize('', { maxAge: 0 })
+}
+
+/**
+ * Resolves where a completed ProviderSetup OAuth callback navigates, running
+ * the rolling-upgrade PublishProvider fallback when an older Coral server
+ * leaves a connect sign-in ready instead of publishing it.
+ */
+export async function resolveSetupCallback(
+  api: ManagementApi,
+  workflow: string,
+  pending: CallbackReturn | null,
+): Promise<string> {
+  const { parent, workspacePath, setupId } = setupScope(workflow)
+  const setup = await api.setups.getProviderSetup({ name: workflow })
+  if (
+    setup.publicationResult?.outcome === ProviderPublicationOutcome.SUCCEEDED &&
+    setup.publicationResult.provider
+  )
+    return providerPath(workspacePath, setup.publicationResult.provider)
+  if (
+    !setup.publicationResult &&
+    setup.state === ProviderSetupState.READY &&
+    setup.authorized &&
+    setup.provisionalGrantId &&
+    pending?.publish
+  ) {
+    let publication: ProviderPublication | undefined
+    try {
+      publication = await api.providers.publishProvider({
+        parent,
+        setup: workflow,
+        requestId: pending.publish.requestId,
+        namespace: pending.publish.namespace,
+        credentialRoute: routeFromLabel(pending.publish.account),
+        accountGrant: setup.provisionalGrantId,
+        provider: '',
+        etag: '',
+      })
+    } catch (error) {
+      if (!(error instanceof ConnectError) || error.code === Code.Unavailable) throw error
+    }
+    if (publication?.outcome === ProviderPublicationOutcome.SUCCEEDED && publication.provider)
+      return providerPath(workspacePath, publication.provider)
+    if (publication?.outcome === ProviderPublicationOutcome.FAILED)
+      return attemptPath(`${workspacePath}/providers/new`, {
+        kind: 'workspace',
+        state: 'frozen',
+        setupId,
+        requestId: pending.publish.requestId,
+        configurationRevision: String(setup.configuration?.revision ?? 0n),
+        namespace: pending.publish.namespace,
+        account: pending.publish.account,
+        accountGrant: setup.provisionalGrantId,
+      })
+  }
+  return pending && pending.setup === workflow ? pending.returnTo : stepperPathFor(workflow)
 }
 
 /** Fetch fresh checked issuance; only callback presentation belongs to Reef. */
@@ -900,8 +1035,8 @@ function recipeInputsFrom(form: FormData): Record<string, string> | undefined {
 
 /**
  * Configuration, discovery sign-in, and account choreography, shared by the
- * Add and Update flows. The answer to "Whose account does it use?"
- * travels in the stepper URL; a shared-account sign-in returns to it.
+ * Add and Update flows. Sign-ins and saves started from Add's account question
+ * commit their publication on Coral, so no GET render submits a mutation.
  */
 export async function setupAction<Published = never>(
   api: ManagementApi,
@@ -912,17 +1047,28 @@ export async function setupAction<Published = never>(
   basePath: string,
   attempt: PublicationAttempt,
   cancelPath = basePath,
-  /** Edit configuration's Save: publish a confirmed configuration that needs nothing more. */
-  save?: { account: AccountChoice; publish: (attempt: FrozenAttempt) => Promise<Published> },
+  publication?:
+    | {
+        kind: 'workspace'
+        workspacePath: string
+        publish: (attempt: FrozenAttempt) => Promise<Published>
+      }
+    | {
+        kind: 'update'
+        /** Edit configuration's Save: publish a confirmed configuration that needs nothing more. */
+        account: AccountChoice
+        publish: (attempt: FrozenAttempt) => Promise<Published>
+      },
 ) {
   const intent = field(form, 'intent')
   const name = setupName(parent, field(form, 'setup'))
-  // Carry local choices through setup; only final publication sends them to Coral.
+  // Carry local choices through setup; only an explicit account answer or final
+  // publication commits them to Coral.
   const submittedAccount = accountChoice(form.get('account') as string | null)
   const chosen = submittedAccount ?? attempt.account ?? null
-  // Only the account question's forms carry an account, so only a sign-in it
-  // started answers it. A discovery sign-in leaves the question to the person,
-  // even when the page URL (an agent's link, say) already names a route.
+  // Only the account question's forms carry an account, so only a sign-in or
+  // save it started commits publication. A discovery sign-in leaves the
+  // question to the person, even when the page URL already names a route.
   const answering = Boolean(submittedAccount)
   const draft = reviseAttempt(attempt)
   if (draft.kind === 'update') draft.accountGrant = undefined
@@ -931,20 +1077,35 @@ export async function setupAction<Published = never>(
   draft.setupId = name.split('/').at(-1)!
   const namespace = form.get('namespace')
   if (draft.kind === 'workspace' && typeof namespace === 'string') draft.namespace = namespace
-  const stepper = (
-    account: AccountChoice | null,
-    returning = draft.kind === 'workspace' && Boolean(draft.returnFromConnect),
-  ) =>
+  const stepper = (account: AccountChoice | null) =>
     attemptPath(
       basePath,
       draft.kind === 'update'
         ? { ...draft, ...(account ? { account } : {}) }
-        : {
-            ...draft,
-            account,
-            returnFromConnect: Boolean(account) && returning,
-          },
+        : { ...draft, account },
     )
+  const publishing = () => {
+    if (
+      !answering ||
+      draft.kind !== 'workspace' ||
+      !submittedAccount ||
+      submittedAccount === 'none'
+    )
+      return undefined
+    const requestId = field(form, 'requestId')
+    return {
+      wire: {
+        requestId,
+        namespace: draft.namespace,
+        credentialRoute: routeFromLabel(submittedAccount),
+      },
+      callback: {
+        requestId,
+        namespace: draft.namespace,
+        account: submittedAccount,
+      },
+    }
+  }
   try {
     switch (intent) {
       case 'configure': {
@@ -996,16 +1157,16 @@ export async function setupAction<Published = never>(
         }
         const errors = setup.configuration?.errors ?? {}
         if (Object.keys(errors).length) return rejectConfiguration(submitted, errors)
-        if (save && draft.kind === 'update' && draft.task === 'configuration') {
+        if (
+          publication?.kind === 'update' &&
+          draft.kind === 'update' &&
+          draft.task === 'configuration'
+        ) {
           const view = setupView(setup)
-          if (savesDirectly(view, save.account))
-            return save.publish(freezeAttempt(draft, view, field(form, 'requestId')))
+          if (savesDirectly(view, publication.account))
+            return publication.publish(freezeAttempt(draft, view, field(form, 'requestId')))
         }
-        const returning =
-          draft.kind === 'workspace' &&
-          Boolean(draft.returnFromConnect) &&
-          !isCredentialFree({ allowedRoutes: allowedRoutes(setup) })
-        return redirect(stepper(chosen, returning), { headers: privateHeaders })
+        return redirect(stepper(chosen), { headers: privateHeaders })
       }
       case 'account': {
         if (!chosen)
@@ -1029,9 +1190,10 @@ export async function setupAction<Published = never>(
             headers: privateHeaders,
           })
         if (draft.kind === 'workspace') draft.accountGrant = accountGrant || undefined
-        return redirect(stepper(chosen, false), { headers: privateHeaders })
+        return redirect(stepper(chosen), { headers: privateHeaders })
       }
       case 'secret': {
+        const publish = publishing()
         const setup = await api.setups.authorizeProviderSetup({
           name,
           configurationRevision: BigInt(field(form, 'configurationRevision')),
@@ -1040,20 +1202,39 @@ export async function setupAction<Published = never>(
           ...(submittedAccount === 'fixed'
             ? credentialFieldsFrom(form)
             : { credentialValues: credentialValuesFrom(form) }),
+          ...(publish ? { publish: publish.wire } : {}),
         })
-        // Runtime secret entry explicitly retains this submission's grant for shared or self use.
-        // Discovery forms carry no account choice and must not silently retain credentials.
-        if (draft.kind === 'workspace')
-          draft.accountGrant =
-            submittedAccount && submittedAccount !== 'none' && setup.authorized
-              ? setup.provisionalGrantId || undefined
-              : undefined
-        const returning =
-          !submittedAccount && draft.kind === 'workspace' && Boolean(draft.returnFromConnect)
-        return redirect(stepper(chosen, returning), { headers: privateHeaders })
+        if (publish && publication?.kind === 'workspace' && draft.kind === 'workspace') {
+          if (
+            setup.publicationResult &&
+            (setup.publicationResult.outcome === ProviderPublicationOutcome.FAILED ||
+              setup.publicationResult.provider)
+          )
+            return publicationOutcomeResponse(
+              setup.publicationResult,
+              providerPath(publication.workspacePath, setup.publicationResult.provider),
+            )
+          // An older Coral server during a rolling upgrade leaves the Setup ready;
+          // publish it within this same POST rather than bouncing through GET.
+          if (
+            setup.state !== ProviderSetupState.CONSUMED &&
+            setup.authorized &&
+            setup.provisionalGrantId
+          )
+            return publication.publish(
+              freezeAttempt(
+                { ...draft, account: submittedAccount!, accountGrant: setup.provisionalGrantId },
+                setupView(setup),
+                publish.wire.requestId,
+              ),
+            )
+        }
+        if (draft.kind === 'workspace') draft.accountGrant = undefined
+        return redirect(stepper(chosen), { headers: privateHeaders })
       }
       case 'oauth-start': {
         if (draft.kind === 'workspace') draft.accountGrant = undefined
+        const publish = publishing()
         const started = await api.setups.startProviderSetupAuthorization({
           name,
           redirectUri: callbackRedirectUri(request, context),
@@ -1064,29 +1245,35 @@ export async function setupAction<Published = never>(
             optionalField(form, 'clientSecret'),
           ),
           replacementGrant: optionalField(form, 'replacementGrant'),
+          ...(publish ? { publish: publish.wire } : {}),
         })
         if (started.credentialMethod === CredentialMethod.OAUTH_DEVICE_CODE)
-          return redirect(stepper(chosen, answering), { headers: privateHeaders })
+          return redirect(stepper(chosen), { headers: privateHeaders })
         return await redirectToConsent(
           api,
           {
             setup: name,
-            // Review the resulting grant explicitly before shared or self retention.
-            returnTo: stepper(chosen, answering),
+            returnTo: stepper(chosen),
+            ...(publish ? { publish: publish.callback } : {}),
           },
           context,
         )
       }
       case 'oauth-resume': {
         if (draft.kind === 'workspace') draft.accountGrant = undefined
+        const publish = publishing()
         const setup = await api.setups.getProviderSetup({ name })
         if (setup.authorization?.state === SetupAuthorizationState.PENDING)
           return await redirectToConsent(
             api,
-            { setup: name, returnTo: stepper(chosen, answering) },
+            {
+              setup: name,
+              returnTo: stepper(chosen),
+              ...(publish ? { publish: publish.callback } : {}),
+            },
             context,
           )
-        return redirect(stepper(chosen, answering), { headers: privateHeaders })
+        return redirect(stepper(chosen), { headers: privateHeaders })
       }
       case 'borrow-account':
         await api.setups.retryProviderSetupDiscovery({
@@ -1132,8 +1319,8 @@ export async function setupAction<Published = never>(
       cancel: 'Coral could not start over. ',
     }
     const failure = providerFailure(error, failures[intent])
-    // A refused credential keeps the account question's answer, which only a saved one records.
-    return intent === 'secret' && submittedAccount
+    // A refused credential or sign-in keeps the account question's answer.
+    return (intent === 'secret' || intent === 'oauth-start') && submittedAccount
       ? data({ ...failure.data, connecting: submittedAccount }, failure.init ?? undefined)
       : failure
   }

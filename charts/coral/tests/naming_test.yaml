@@ -13,10 +13,13 @@ templates:
   - templates/envoy.yaml
 tests:
   - it: names every object after the release
+    set:
+      config.listeners.lifecycle.bind: 0.0.0.0:9082
+      config.listeners.lifecycle.token_env: CORAL_LIFECYCLE_TOKEN
     asserts:
       - matchRegex:
           path: metadata.name
-          pattern: ^prod(-(auth|mcp|web|run-executor|headless|envoy))?$
+          pattern: ^prod(-(auth|mcp|web|run-executor|headless|envoy|lifecycle))?$
 
   - it: fails on a release name that cannot name a Service
     release:

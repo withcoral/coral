@@ -2,13 +2,10 @@ import { redirect } from 'react-router'
 
 import type { Route } from './+types/logout'
 
-import { clearCsrfToken, validateCsrfToken } from '@/auth/csrf.server'
+import { validateCsrfToken } from '@/auth/csrf.server'
 import { markAuthResponsePrivate } from '@/auth/response.server'
-import {
-  clearOAuthTransaction,
-  coralWebSessionHandle,
-  signOutCoralWebSession,
-} from '@/auth/session.server'
+import { coralWebSessionHandle } from '@/auth/session.server'
+import { appendSignOutCookies } from '@/auth/sign-out.server'
 import { runtimeConfigContext } from '@/lib/runtime-config.server'
 import { routePath } from '@/routing/routemap'
 
@@ -31,13 +28,10 @@ export async function action({ context, request }: Route.ActionArgs) {
   }
 
   const headers = new Headers()
-  headers.append('Set-Cookie', await clearCsrfToken(config))
-  headers.append('Set-Cookie', await clearOAuthTransaction(config))
   // Ending the session at Coral ends its grant, so it cannot refresh again.
   // When Coral does not answer, the browser still loses the session, and a
   // pending sign-out cookie lets the next visit finish ending it.
-  const signOut = await signOutCoralWebSession(request, config)
-  for (const cookie of signOut.setCookies) headers.append('Set-Cookie', cookie)
+  await appendSignOutCookies(headers, request, config)
 
   // Land on the signed-out screen so sign-in does not start again by itself.
   return markAuthResponsePrivate(redirect(`${routePath('login')}?signedOut=1`, { headers }))

@@ -1,7 +1,16 @@
 import { globalStyle, style } from '@vanilla-extract/css'
 import { utils } from '@/wax/styles/utils'
 import { theme, zIndex } from '@/wax/theme/theme.css'
-export const setupPage = style({ maxWidth: 1120, width: '100%', minWidth: 0 })
+// Takes the page's height, so a status that stands in for a step centres in it,
+// as an ended Setup does. A step's frame keeps its own height at the top.
+export const setupPage = style({
+  display: 'flex',
+  flex: '1 0 auto',
+  flexDirection: 'column',
+  maxWidth: 1120,
+  minWidth: 0,
+  width: '100%',
+})
 export const sourceGrid = style({
   display: 'grid',
   gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 240px), 1fr))',

@@ -12,7 +12,9 @@
 //! begins it, the URLs where its answer arrives ([`ModeUrl`]), the
 //! `SameSite` of the sign-in cookie that answer needs ([`SameSite`]), which
 //! sign-in a request at those URLs names, and the check of that request,
-//! which ends in a [`ProvenPerson`] or a [`Refusal`]. It can also serve
+//! which ends in a [`ProvenPerson`], an HTML [`Page`] to show while the
+//! sign-in stays open, or a [`Refusal`]. Core tells the check which
+//! [`SignInClient`] began the sign-in so a page can name it. It can also serve
 //! static assets that need no sign-in ([`StaticAsset`]), and say at startup
 //! what an operator must know ([`SignInMode::started`]). Core does the rest:
 //! the sign-in cookie, the User, the code and the tokens.
@@ -31,6 +33,8 @@ use std::fmt;
 use std::sync::Arc;
 
 use coral_db::{Clock, UnixNanos};
+pub use coral_workspace::UserId;
+use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use url::Url;
 
@@ -291,6 +295,28 @@ impl SignInModes {
     }
 }
 
+/// Who an identity-provider sign-in mode admits on first sign-in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Admission {
+    /// Any person the identity provider proves can sign in.
+    #[default]
+    Open,
+    /// Only an existing User, the configured bootstrap Owner, or an invited
+    /// Member matched on verified email can sign in.
+    Invited,
+}
+
+impl<'de> Deserialize<'de> for Admission {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = String::deserialize(deserializer)?;
+        match value.as_str() {
+            "open" => Ok(Self::Open),
+            "invited" => Ok(Self::Invited),
+            _ => Err(serde::de::Error::custom("must be `open` or `invited`")),
+        }
+    }
+}
+
 /// The `SameSite` value of a mode's sign-in cookie.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SameSite {
@@ -354,6 +380,12 @@ impl ModeUrl {
             segment,
             method: ModeMethod::Post { body_limit },
         }
+    }
+
+    /// The URL's segment below `/auth/{name}/`.
+    #[must_use]
+    pub const fn segment(self) -> &'static str {
+        self.segment
     }
 
     /// How a browser reaches the URL.
@@ -519,7 +551,9 @@ pub trait SignInMode: Send + Sync {
     fn no_sign_in_cookie(&self, now: UnixNanos) -> Refusal;
 
     /// Checks `request` against the sign-in `sign_in`, whose cookie core
-    /// found and opened, and returns the person it proves.
+    /// found and opened, and returns the person it proves or an HTML page to
+    /// show while the sign-in and its cookie stay open. `client` is the client
+    /// that began the sign-in, for a page to name.
     ///
     /// The mode reads `clock`, the deployment's clock, once, after its last
     /// answer from another server: an instant read before that answer can
@@ -531,14 +565,22 @@ pub trait SignInMode: Send + Sync {
         &self,
         request: &ModeRequest<'_>,
         sign_in: &SignInValue,
+        client: &SignInClient<'_>,
         clock: &dyn Clock,
-    ) -> Result<ProvenPerson, Refusal>;
+    ) -> Result<Checked, Refusal>;
 
     /// The person who signs in as the Organization's first Owner, as the
     /// mode's settings name them, or `None` when they name no one. Core
-    /// reads it once, when the server starts.
+    /// reads it once, when the server starts. A Coral User ID
+    /// ([`PersonIdentifier::UserId`]) is ignored for first-Owner designation;
+    /// core checks the ID against the directory and Membership at sign-in.
     fn first_owner(&self) -> Option<PersonIdentifier<'_>> {
         None
+    }
+
+    /// Who this mode admits on first sign-in.
+    fn admission(&self) -> Admission {
+        Admission::Open
     }
 }
 
@@ -567,20 +609,100 @@ impl SignInValue {
     }
 }
 
+/// How a browser reached one of a mode's URLs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RequestMethod {
+    /// A GET.
+    Get,
+    /// A POST.
+    Post,
+}
+
 /// A request at one of a mode's URLs, as core hands it to the mode.
 #[derive(Clone, Copy)]
 pub struct ModeRequest<'a> {
+    /// The URL segment below `/auth/{name}/` that received the request.
+    pub segment: &'a str,
+    /// How the browser reached the URL.
+    pub method: RequestMethod,
     /// The query, without its `?`.
     pub query: &'a str,
     /// The body.
     pub body: &'a [u8],
 }
 
-/// Prints no field: a request can carry a code or a signed answer.
+/// Prints no field: a request can carry a code, a password or a signed answer.
 impl fmt::Debug for ModeRequest<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ModeRequest").finish_non_exhaustive()
     }
+}
+
+/// The client that began a sign-in, for a mode's page to name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SignInClient<'a> {
+    /// Coral's own web interface.
+    Web,
+    /// Another OAuth Client, such as an MCP client.
+    OAuth {
+        /// The client's self-asserted name, when known.
+        name: Option<&'a str>,
+    },
+}
+
+impl<'a> SignInClient<'a> {
+    /// The name of an OAuth Client other than Coral's web interface, when
+    /// known.
+    #[must_use]
+    pub const fn name(self) -> Option<&'a str> {
+        match self {
+            Self::Web => None,
+            Self::OAuth { name } => name,
+        }
+    }
+}
+
+/// An HTML page rendered by a sign-in mode. Core sends it with the approval
+/// page's security headers and keeps the sign-in and its cookie open.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Page(String);
+
+/// Prints no HTML: a rendered page can carry a sign-in value or personal data.
+impl fmt::Debug for Page {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Page").finish_non_exhaustive()
+    }
+}
+
+impl Page {
+    /// A rendered HTML document.
+    #[must_use]
+    pub const fn new(html: String) -> Self {
+        Self(html)
+    }
+
+    /// The rendered HTML document.
+    #[must_use]
+    pub fn html(&self) -> &str {
+        &self.0
+    }
+
+    /// Consumes the page and returns its rendered HTML document.
+    #[must_use]
+    pub fn into_html(self) -> String {
+        self.0
+    }
+}
+
+/// What [`SignInMode::check`] answers when it does not refuse the sign-in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Checked {
+    /// The person the request proved. Core completes the sign-in and clears
+    /// its cookie.
+    Person(ProvenPerson),
+    /// An HTML page to show the person while the sign-in and its cookie stay
+    /// open so they can try again.
+    Page(Page),
 }
 
 /// Which sign-in a request at a mode's URL names.
@@ -626,63 +748,119 @@ impl RefusalError {
     }
 }
 
+/// The code of a [`Refusal`]: at most 64 lowercase letters, digits or `_`,
+/// starting with a letter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RefusalCode(&'static str);
+
+impl RefusalCode {
+    /// The code `code`.
+    ///
+    /// # Errors
+    /// Returns [`InvalidCode`] unless `code` has the form of a refusal's
+    /// code ([`Self::is_code`]).
+    pub const fn new(code: &'static str) -> Result<Self, InvalidCode> {
+        if Self::is_code(code) {
+            Ok(Self(code))
+        } else {
+            Err(InvalidCode)
+        }
+    }
+
+    /// Whether `value` has the form of a refusal's code: at most 64
+    /// lowercase letters, digits or `_`, starting with a letter.
+    #[must_use]
+    pub const fn is_code(value: &str) -> bool {
+        is_token(value, 64, false)
+    }
+
+    /// The code as logs and `<code> <time>` descriptions write it.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        self.0
+    }
+}
+
+/// A refusal's code that does not have the form of one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "a refusal's code must be at most 64 lowercase letters, digits or `_`, starting with a letter"
+)]
+pub struct InvalidCode;
+
+/// Evaluates [`RefusalCode::new`] at compile time.
+#[macro_export]
+macro_rules! refusal_code {
+    ($code:literal) => {
+        const {
+            match $crate::RefusalCode::new($code) {
+                ::core::result::Result::Ok(code) => code,
+                ::core::result::Result::Err(_) => {
+                    panic!("refusal code must be at most 64 lowercase letters, digits or `_`, starting with a letter")
+                }
+            }
+        }
+    };
+}
+
 /// Why a mode ends a sign-in: the OAuth error and the description that the
-/// client receives, and a code.
+/// client receives, and a [`RefusalCode`].
 ///
 /// A refusal that [`Self::new`] makes is described in the form
 /// `<code> <time>`, which Reef shows, and core logs its code. The others
 /// send a fixed text, and their code is for the mode's own log, written
-/// where the mode knows what failed. Each code is text that the mode's code
-/// fixes, never a request's or a setting's.
+/// where the mode knows what failed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Refusal {
     error: RefusalError,
-    code: &'static str,
+    code: RefusalCode,
     description: Description,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Description {
-    /// `<code> <time>`, sent only when the code has the form of one.
     Form(String),
     Fixed(&'static str),
 }
 
 impl Refusal {
-    /// `access_denied`, described as `<code> <time>` at `now`. The code must
-    /// be at most 64 lowercase letters, digits or `_`, starting with a
-    /// letter: for any other, core sends [`DENIED`] and none of the code.
+    /// `access_denied`, described as `<code> <time>` at `now`, whose code
+    /// core logs.
     #[must_use]
-    pub fn new(code: &'static str, now: UnixNanos) -> Self {
+    pub fn new(code: RefusalCode, now: UnixNanos) -> Self {
         let time = chrono::DateTime::from_timestamp_nanos(now.get());
         Self {
             error: RefusalError::AccessDenied,
             code,
-            description: Description::Form(format!("{code} {}", time.format(TIME_FORMAT))),
+            description: Description::Form(format!(
+                "{} {}",
+                code.as_str(),
+                time.format(TIME_FORMAT)
+            )),
         }
     }
 
     /// `access_denied` with [`DENIED`]: the person or their provider
     /// refused.
     #[must_use]
-    pub const fn denied(code: &'static str) -> Self {
+    pub const fn denied(code: RefusalCode) -> Self {
         Self::fixed(RefusalError::AccessDenied, code, DENIED)
     }
 
     /// `server_error` with "authorization failed": the sign-in failed on
     /// Coral's side or the provider's.
     #[must_use]
-    pub const fn failed(code: &'static str) -> Self {
+    pub const fn failed(code: RefusalCode) -> Self {
         Self::fixed(RefusalError::ServerError, code, FAILED)
     }
 
     /// `invalid_request` with `text`.
     #[must_use]
-    pub const fn invalid(code: &'static str, text: &'static str) -> Self {
+    pub const fn invalid(code: RefusalCode, text: &'static str) -> Self {
         Self::fixed(RefusalError::InvalidRequest, code, text)
     }
 
-    const fn fixed(error: RefusalError, code: &'static str, text: &'static str) -> Self {
+    const fn fixed(error: RefusalError, code: RefusalCode, text: &'static str) -> Self {
         Self {
             error,
             code,
@@ -696,36 +874,28 @@ impl Refusal {
         self.error
     }
 
-    /// The description in the form `<code> <time>`, when [`Self::new`] made
-    /// the refusal and its code has the form of one.
-    #[must_use]
-    pub fn checked(&self) -> Option<&str> {
-        match &self.description {
-            Description::Form(description) => is_code(self.code).then_some(description.as_str()),
-            Description::Fixed(_) => None,
-        }
-    }
-
-    /// The description to send: the checked form, [`DENIED`] in its place
-    /// when the form is wrong, or the fixed text.
+    /// The description to send: `<code> <time>` for [`Self::new`], or the
+    /// fixed text.
     #[must_use]
     pub fn description(&self) -> &str {
         match &self.description {
-            Description::Form(_) => self.checked().unwrap_or(DENIED),
+            Description::Form(description) => description,
             Description::Fixed(text) => text,
         }
     }
 
-    /// The code, when it has the form of one.
+    /// Whether [`Self::description`] carries `<code> <time>`, as
+    /// [`Self::new`] writes, rather than fixed text.
     #[must_use]
-    pub fn code(&self) -> Option<&'static str> {
-        is_code(self.code).then_some(self.code)
+    pub const fn names_code(&self) -> bool {
+        matches!(self.description, Description::Form(_))
     }
-}
 
-/// At most 64 lowercase letters, digits or `_`, starting with a letter.
-const fn is_code(value: &str) -> bool {
-    is_token(value, 64, false)
+    /// The refusal's code.
+    #[must_use]
+    pub const fn code(&self) -> RefusalCode {
+        self.code
+    }
 }
 
 /// The person a mode proved.
@@ -754,10 +924,11 @@ impl fmt::Debug for ProvenPerson {
 enum Identifier {
     Subject { issuer: String, subject: String },
     NameId(String),
+    UserId(UserId),
 }
 
-/// How a proven person is named: the kind and the value of a User
-/// Identifier.
+/// How a proven person is named: a User Identifier from an identity provider,
+/// or Coral's own User ID.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PersonIdentifier<'a> {
     /// A Subject, and the issuer that verified it.
@@ -769,6 +940,8 @@ pub enum PersonIdentifier<'a> {
     },
     /// The value of a `NameID`.
     NameId(&'a str),
+    /// Coral's own User ID.
+    UserId(&'a UserId),
 }
 
 impl ProvenPerson {
@@ -782,6 +955,14 @@ impl ProvenPerson {
     #[must_use]
     pub const fn name_id(value: String) -> Self {
         Self::of(Identifier::NameId(value))
+    }
+
+    /// The person named by Coral's own User ID. Profile or display-name fields
+    /// attached to it may still identify the person on a sign-in page, while
+    /// Coral keeps the User's stored directory profile.
+    #[must_use]
+    pub const fn user_id(user_id: UserId) -> Self {
+        Self::of(Identifier::UserId(user_id))
     }
 
     const fn of(identifier: Identifier) -> Self {
@@ -837,6 +1018,7 @@ impl ProvenPerson {
                 PersonIdentifier::Subject { issuer, subject }
             }
             Identifier::NameId(value) => PersonIdentifier::NameId(value),
+            Identifier::UserId(user_id) => PersonIdentifier::UserId(user_id),
         }
     }
 

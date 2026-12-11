@@ -6,13 +6,46 @@
 /** The test-only domain. `.test` never resolves on a real network. */
 export const INSTALL_DOMAIN = 'reel.test'
 
-/** The Install's three hosts, which the chart's HTTPRoutes serve, and the identity provider's. */
-export const INSTALL_HOSTS = {
+/** The Install's three public hosts, and the identity provider's. */
+export interface InstallHosts {
+  web: string
+  auth: string
+  mcp: string
+  idp: string
+}
+
+/**
+ * The hosts on kind: the Install's three, which the chart's HTTPRoutes serve,
+ * and the identity provider's, which the Reel container serves.
+ */
+export const KIND_INSTALL_HOSTS: InstallHosts = {
   web: `coral.${INSTALL_DOMAIN}`,
   auth: `auth.coral.${INSTALL_DOMAIN}`,
   mcp: `mcp.coral.${INSTALL_DOMAIN}`,
   idp: `idp.${INSTALL_DOMAIN}`,
-} as const
+}
+
+/** Where the host passes each host to the container. */
+const HOST_SETTINGS = {
+  web: 'E2E_INSTALL_WEB_HOST',
+  auth: 'E2E_INSTALL_AUTH_HOST',
+  mcp: 'E2E_INSTALL_MCP_HOST',
+  idp: 'E2E_INSTALL_IDP_HOST',
+} as const satisfies Record<keyof InstallHosts, string>
+
+/** The hosts as the container's settings, for its env file. */
+export function installHostSettings(hosts: InstallHosts) {
+  return Object.entries(HOST_SETTINGS)
+    .map(([key, name]) => `${name}=${hosts[key as keyof InstallHosts]}\n`)
+    .join('')
+}
+
+/**
+ * Where the cluster's OpenTelemetry Collector sends what it receives, as
+ * OTLP/JSON over plain HTTP: a listener in the Reel container, on kind's
+ * network.
+ */
+export const INSTALL_TELEMETRY_SINK = { host: `telemetry.${INSTALL_DOMAIN}`, port: 4318 } as const
 
 /**
  * Where the container finds the install's CA and the identity provider's
@@ -52,8 +85,9 @@ export interface InstallSecrets {
   clientSecret: string
 }
 
-/** The secrets, and where the container finds the TLS files. */
+/** The secrets, the hosts, and where the container finds the TLS files. */
 export interface InstallSettings extends InstallSecrets {
+  hosts: InstallHosts
   /** The CA that signs the Gateway's, the identity provider's and Postgres's certificates. */
   caFile: string
   certFile: string
@@ -71,11 +105,20 @@ export function installSettings(env: NodeJS.ProcessEnv): InstallSettings {
   const clientSecret = env.E2E_INSTALL_CLIENT_SECRET
   if (!ownerSubject || !/^reel-[0-9a-f-]{36}$/.test(ownerSubject) || !clientSecret)
     throw new Error(
-      'E2E_INSTALL_OWNER_SUBJECT must be reel-<uuid> and E2E_INSTALL_CLIENT_SECRET must be set: the helm-install suite runs in the Reel container, against a cluster that install/cluster.ts sets up',
+      'E2E_INSTALL_OWNER_SUBJECT must be reel-<uuid> and E2E_INSTALL_CLIENT_SECRET must be set: the helm-install suite runs in the Reel container, against a cluster that install/cluster.ts or install/eks.ts sets up',
     )
+  const hosts = Object.fromEntries(
+    Object.entries(HOST_SETTINGS).map(([key, name]) => {
+      const host = env[name] ?? ''
+      if (!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/.test(host))
+        throw new Error(`${name} must be a host name, such as coral.example.com`)
+      return [key, host]
+    }),
+  ) as unknown as InstallHosts
   return {
     ownerSubject,
     clientSecret,
+    hosts,
     caFile: `${INSTALL_TLS_DIRECTORY}/${INSTALL_TLS_FILES.ca}`,
     certFile: `${INSTALL_TLS_DIRECTORY}/${INSTALL_TLS_FILES.cert}`,
     keyFile: `${INSTALL_TLS_DIRECTORY}/${INSTALL_TLS_FILES.key}`,

@@ -79,6 +79,8 @@ export async function withBrowserSession(
     purpose?: 'setup' | 'interaction'
     /** Records somewhere other than a fresh headless Chromium. */
     open?: OpenSurface
+    /** SPKI SHA-256 hashes (base64) trusted for ephemeral native HTTPS fixtures. */
+    spkiPins?: readonly string[]
   } = {},
 ) {
   const shared = inject('reel')
@@ -231,7 +233,7 @@ export async function withBrowserSession(
     await mkdir(dir, { recursive: true })
     await snapshotSource(source, join(dir, 'scenario.ts'))
     active()
-    const open = options.open ?? openChromium(options.storageState)
+    const open = options.open ?? openChromium(options.storageState, options.spkiPins)
     surface = await open({
       baseURL: config.target.baseURL,
       videoDir: join(dir, '.video'),
@@ -281,12 +283,18 @@ export async function withBrowserSession(
   }
 }
 
-function openChromium(storageState: BrowserContextOptions['storageState']): OpenSurface {
+function openChromium(
+  storageState: BrowserContextOptions['storageState'],
+  spkiPins?: readonly string[],
+): OpenSurface {
   return async ({ baseURL, videoDir, size, film }) => {
     const browser = await chromium.launch({
       headless: true,
       slowMo: film ? 400 : 0,
       timeout: 15_000,
+      ...(spkiPins?.length
+        ? { args: [`--ignore-certificate-errors-spki-list=${spkiPins.join(',')}`] }
+        : {}),
     })
     try {
       const context = await browser.newContext({

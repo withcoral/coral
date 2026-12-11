@@ -2,7 +2,7 @@
 
 //! The settings of `mode = "saml"` in `[auth.provider]`, and their checks.
 
-use coral_sign_in::{ModeSettings, SettingError};
+use coral_sign_in::{Admission, ModeSettings, SettingError};
 use serde::Deserialize;
 use url::Url;
 
@@ -22,6 +22,8 @@ struct RawSettings {
     name_attribute: String,
     #[serde(default)]
     bootstrap_owner_name_id: Option<String>,
+    #[serde(default)]
+    admission: Admission,
 }
 
 fn default_email_attribute() -> String {
@@ -36,29 +38,19 @@ fn default_name_attribute() -> String {
 pub(crate) struct Settings {
     /// The Identity Provider's entity ID, the `Issuer` of its responses.
     /// Coral's own entity ID is no setting: it is the metadata URL.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the check of a response reads it")
-    )]
     pub(crate) idp_entity_id: String,
     /// Where Coral sends the request: `https` only.
     pub(crate) sign_in_url: Url,
     /// One or two certificates that sign the Identity Provider's responses.
     pub(crate) certificates: Vec<Certificate>,
     /// The attribute that holds the person's email.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the check of a response reads it")
-    )]
     pub(crate) email_attribute: String,
     /// The attribute that holds the person's name.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the check of a response reads it")
-    )]
     pub(crate) name_attribute: String,
     /// The `NameID` of the person who signs in as the first Owner.
     pub(crate) bootstrap_owner_name_id: Option<String>,
+    /// Who this SAML mode admits on first sign-in.
+    pub(crate) admission: Admission,
 }
 
 impl Settings {
@@ -104,12 +96,8 @@ impl Settings {
             .iter()
             .enumerate()
             .map(|(index, pem)| {
-                Certificate::parse(pem).ok_or_else(|| {
-                    SettingError::new(
-                        format!("certificates[{index}]"),
-                        "must be one PEM certificate",
-                    )
-                })
+                Certificate::parse(pem)
+                    .map_err(|reason| SettingError::new(format!("certificates[{index}]"), reason))
             })
             .collect::<Result<_, _>>()?;
         Ok(Self {
@@ -119,6 +107,7 @@ impl Settings {
             email_attribute,
             name_attribute,
             bootstrap_owner_name_id,
+            admission: raw.admission,
         })
     }
 }

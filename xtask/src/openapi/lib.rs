@@ -288,34 +288,13 @@ impl Resolver {
         };
         normalize_same_document_refs(&mut pruned_root, &self.root_uri)?;
 
-        let resources = self
-            .document_cache
-            .iter()
-            .filter(|(uri, _doc)| uri.as_str() != self.root_uri)
-            .map(|(uri, doc)| (uri.as_str(), doc.value.clone()))
-            .collect::<Vec<_>>();
-        let mut registry = jsonschema::Registry::new();
-        for (uri, value) in &resources {
-            registry = registry.add(*uri, value).map_err(|error| {
-                OpenApiToolsError::DereferenceFailure {
-                    message: error.to_string(),
-                }
-            })?;
+        Inliner {
+            root_uri: &self.root_uri,
+            root: &pruned_root,
+            documents: &self.document_cache,
+            inlining: BTreeSet::new(),
         }
-        let registry =
-            registry
-                .prepare()
-                .map_err(|error| OpenApiToolsError::DereferenceFailure {
-                    message: error.to_string(),
-                })?;
-
-        jsonschema::options()
-            .with_registry(&registry)
-            .with_base_uri(self.root_uri.clone())
-            .dereference(&pruned_root)
-            .map_err(|error| OpenApiToolsError::DereferenceFailure {
-                message: error.to_string(),
-            })
+        .inline(&pruned_root, &self.root_uri)
     }
 
     fn load_missing_documents(
@@ -353,6 +332,84 @@ impl Resolver {
         }
 
         Ok(())
+    }
+}
+
+/// Replaces each `$ref` with its target, wherever the `$ref` sits. An OpenAPI
+/// document holds references outside its schemas (a path item, a parameter, a
+/// response), so this pass reads no JSON Schema keyword.
+struct Inliner<'a> {
+    root_uri: &'a str,
+    /// The root document as hydration returns it: pruned, with normalized refs.
+    root: &'a Value,
+    documents: &'a HashMap<String, Document>,
+    /// The targets that enclose the value in hand.
+    inlining: BTreeSet<RefTarget>,
+}
+
+impl<'a> Inliner<'a> {
+    fn inline(&mut self, value: &Value, base_uri: &str) -> Result<Value, OpenApiToolsError> {
+        match value {
+            Value::Object(object) => {
+                let Some(Value::String(reference)) = object.get("$ref") else {
+                    return self.inline_members(object, base_uri).map(Value::Object);
+                };
+                let target = resolve_ref(base_uri, reference)?;
+                if self.inlining.contains(&target) {
+                    // The reference closes a cycle: it stays as written. The
+                    // keys beside it are inlined like any other.
+                    return self.inline_members(object, base_uri).map(Value::Object);
+                }
+                let contents = self.contents(&target).ok_or_else(|| {
+                    OpenApiToolsError::UnresolvedRefTarget {
+                        base: base_uri.to_owned(),
+                        reference: reference.clone(),
+                    }
+                })?;
+                self.inlining.insert(target.clone());
+                let inlined = self.inline(contents, &target.doc_uri);
+                self.inlining.remove(&target);
+
+                // The keys beside the `$ref` join an object target, which keeps
+                // its own. Any other target replaces the reference whole.
+                let mut merged = match inlined? {
+                    Value::Object(merged) => merged,
+                    other => return Ok(other),
+                };
+                for (key, sibling) in object {
+                    if key != "$ref" && !merged.contains_key(key) {
+                        merged.insert(key.clone(), self.inline(sibling, base_uri)?);
+                    }
+                }
+                Ok(Value::Object(merged))
+            }
+            Value::Array(array) => array
+                .iter()
+                .map(|child| self.inline(child, base_uri))
+                .collect::<Result<Vec<_>, _>>()
+                .map(Value::Array),
+            Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => Ok(value.clone()),
+        }
+    }
+
+    fn inline_members(
+        &mut self,
+        object: &Map<String, Value>,
+        base_uri: &str,
+    ) -> Result<Map<String, Value>, OpenApiToolsError> {
+        object
+            .iter()
+            .map(|(key, child)| Ok((key.clone(), self.inline(child, base_uri)?)))
+            .collect()
+    }
+
+    fn contents(&self, target: &RefTarget) -> Option<&'a Value> {
+        let document = if target.doc_uri == self.root_uri {
+            self.root
+        } else {
+            &self.documents.get(&target.doc_uri)?.value
+        };
+        pointer_target(document, &target.fragment)
     }
 }
 

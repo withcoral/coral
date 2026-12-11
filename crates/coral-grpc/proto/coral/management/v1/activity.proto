@@ -135,11 +135,20 @@ message ActivityTask {
   string actor = 8;
   // workspaces/{workspace}/agents/{agent} if an Agent started it; empty for a User.
   string agent = 9;
+  // Set when the read has a query: true if intent contains it, false if only
+  // the intent of one of the Task's Runs does.
+  optional bool intent_matches = 12;
+  // How many of the Task's Run submissions have an intent that contains the
+  // read's query. Zero without a query.
+  uint32 matching_run_count = 13;
+  // The intent of the earliest such submission. Empty if there is none.
+  string matching_run_intent = 14;
 }
 
 // A set of already-loaded records to refresh.
 message ActivityRecords {
-  // Up to page_size resource names. Records that are gone are left out, not replaced.
+  // Up to page_size resource names. Unavailable records and records that do not
+  // match the query are left out, not replaced.
   repeated string names = 1;
 }
 
@@ -196,6 +205,10 @@ message ActivityInteraction {
   string accepted_run = 8;
   // workspaces/{workspace}/agents/{agent} if an Agent made the call; empty for a User.
   string agent = 9;
+  // Bare 4-word Sub-agent ID when a Sub-agent made the call; empty otherwise.
+  string sub_agent_id = 12;
+  // 1-based Turn number on that Sub-agent when a Sub-agent made the call; zero otherwise.
+  uint32 sub_agent_turn = 13;
 }
 
 // One Task and a page of its interactions.
@@ -260,6 +273,14 @@ message ActivityRun {
   // When the Run started executing. Absent while it waits to start, and on a
   // Run that ended before it started.
   optional int64 execution_started_at_unix_nanos = 16;
+  // 32-character lowercase hex W3C trace ID of the Run Trace; empty when no valid Run Trace was stored.
+  string trace_id = 17;
+  // Bare 4-word Sub-agent ID when a Sub-agent started the Run and its Task submission is visible;
+  // empty otherwise and in action or approval lists.
+  string sub_agent_id = 18;
+  // 1-based Turn number on that Sub-agent when a Sub-agent started the Run and its Task submission
+  // is visible; zero otherwise and in action or approval lists.
+  uint32 sub_agent_turn = 19;
 }
 // Summary of one Tool call.
 message ActivityInvocation {
@@ -884,7 +905,7 @@ message ActivityRequiredAction {
   // The request to act on.
   ActivityActionSummary action = 1;
   // A Run that waits on the request. For a shared connection request, the Run whose
-  // deadline comes first. Its action_page is absent.
+  // deadline comes first. Its action_page is absent, sub_agent_id is empty, and sub_agent_turn is zero.
   ActivityRun run = 2;
 }
 // How a settled approval request ended.
@@ -932,7 +953,7 @@ message ActivitySettledApproval {
   string call_path = 6;
   // The Provider's current display name, or "Unavailable provider" if it was removed.
   string provider_label = 7;
-  // The Run that asked. Its action_page is absent.
+  // The Run that asked. Its action_page is absent, sub_agent_id is empty, and sub_agent_turn is zero.
   ActivityRun run = 8;
 }
 // Approves or declines one request, after the caller has reviewed its arguments.
@@ -1058,16 +1079,23 @@ message BrowseActivityRootsRequest {
   // The User's own activity, or one Agent's.
   ActivityScope scope = 1;
   // Return the page before this Task or Run name. Cannot be combined with after or anchor.
+  // The named record must be in scope and match the query, if set.
   string before = 2;
-  // Return the page after this Task or Run name.
+  // Return the page after this Task or Run name, which must also be in scope and match the query.
   string after = 3;
   // 1 to 100; zero means 50.
   uint32 page_size = 4;
   // Start the page at this Task or Run, followed by older ones. Cannot be combined with
-  // before or after. The anchor must be in scope.
+  // before or after. The anchor must be in scope and match the query, if set.
   string anchor = 5;
   // Refresh only these Tasks and Runs. Cannot be combined with before, after or anchor.
   ActivityRecords retained = 6;
+  // Return only the Tasks whose intent, or the intent of one of their Runs,
+  // contains this text. Every character stands for itself, in any case under
+  // Unicode simple case folding. Surrounding whitespace is ignored. 3 to 1024
+  // characters; leave empty to list all activity. Runs started outside a Task
+  // never match.
+  string query = 7;
 }
 // One top-level entry: a Task, or a Run started outside any Task.
 message ActivityRoot {
@@ -1090,7 +1118,7 @@ message BrowseActivityRootsResponse {
   bool has_before = 3;
   // Older entries exist after this page.
   bool has_after = 4;
-  // The anchor, or every record in retained, is gone.
+  // The anchor, or every record in retained, is unavailable or does not match the query.
   bool anchor_unavailable = 5;
 }
 // Selects a page of one Run's children, as summaries.

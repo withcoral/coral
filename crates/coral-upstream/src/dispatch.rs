@@ -9,6 +9,37 @@ use crate::{
     HttpOutcome, McpOutcome, McpResources, PlanError, ReadyHttpDispatch, ReadyMcpDispatch,
 };
 
+/// Non-secret bare Run and Invocation identifiers carried on a planned Tool
+/// dispatch for optional outbound attribution headers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DispatchAttribution {
+    run_id: String,
+    invocation_id: String,
+}
+
+impl DispatchAttribution {
+    /// Creates dispatch attribution from bare Run and Invocation identifiers.
+    #[must_use]
+    pub fn new(run_id: impl Into<String>, invocation_id: impl Into<String>) -> Self {
+        Self {
+            run_id: run_id.into(),
+            invocation_id: invocation_id.into(),
+        }
+    }
+
+    /// Returns the bare Run identifier.
+    #[must_use]
+    pub fn run_id(&self) -> &str {
+        &self.run_id
+    }
+
+    /// Returns the bare Invocation identifier.
+    #[must_use]
+    pub fn invocation_id(&self) -> &str {
+        &self.invocation_id
+    }
+}
+
 /// One prepared request, consumed once by its protocol sender.
 pub enum ReadyDispatch {
     /// One HTTP request and its declared protocol continuations.
@@ -31,13 +62,14 @@ impl ReadyDispatch {
         provider: &str,
         resources: Arc<McpResources>,
         limits: coral_value::ValueLimits,
+        attribution: DispatchAttribution,
     ) -> Result<Self, PlanError> {
         match tool.execution_binding() {
             ExecutionBinding::Http(_) => ReadyHttpDispatch::plan(tool, schemas, arguments, limits)
-                .map(|ready| Self::Http(Box::new(ready))),
+                .map(|ready| Self::Http(Box::new(ready.with_attribution(attribution)))),
             ExecutionBinding::Mcp(_) => {
                 ReadyMcpDispatch::plan(tool, arguments, provider, resources, limits)
-                    .map(|ready| Self::Mcp(Box::new(ready)))
+                    .map(|ready| Self::Mcp(Box::new(ready.with_attribution(attribution))))
             }
             // The Run domain performs built-in and Private Tools itself and
             // never plans one. Planning one anyway settles as a safe Coral

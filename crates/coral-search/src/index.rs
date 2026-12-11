@@ -22,10 +22,10 @@ use crate::indexer::authored_tools::{self, AuthoredToolIndexer, AuthoredToolSync
 use crate::indexer::tools::{self, AttemptedGeneration, ToolIndexer, ToolRemoval};
 use crate::indexer::{self, EntityIndexer, IndexError};
 
-#[cfg(test)]
-pub(crate) use embedder::BATCH_ROWS;
 pub(crate) use embedder::EmbedderModel;
 use embedder::EmbedderState;
+#[cfg(test)]
+pub(crate) use embedder::{BATCH_ROWS, entity_kind};
 
 mod embedder;
 mod reconcile;

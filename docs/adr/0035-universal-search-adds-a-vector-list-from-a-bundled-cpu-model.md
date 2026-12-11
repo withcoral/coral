@@ -66,11 +66,28 @@ merge constants; [#3050](https://github.com/withcoral/coral/issues/3050) has the
 - **Query text: the frozen query alone**, with the model's query prefix, embedded once per request by the engine and
   given to every retriever. The Task's goal added at most 0.8 points, none of it significant, and the bench's stand-in
   for it (the writer's full question, 102 characters at the median) is longer than a real Task intent (80 at most).
-- **Index text.** A Provider Tool: Call Path, title, description and parameter names. A Private or Shared Tool: Call
-  Path, description and input names, by analogy; no bench case targets one yet. Parameter names win on Set B; the signature line costs twice as much to embed for no gain there.
+- **Index text.** A Provider Tool whose text fits the model's token limit: its Provider's display name with the words of
+  its Call Path, its title, its description, and its distinct input and output field names. When that text exceeds the
+  model's token limit, the Embedder keeps only input field names and shallow success-output field names, strips
+  documentation appendices, code blocks, Markdown tables and link URLs from the description copy it embeds, and reserves
+  the tail of the model's token window for those field names before cutting the cleaned description to the room left
+  ([#3654](https://github.com/withcoral/coral/issues/3654)). On the expanded Set B corpus (27,101 Provider Tools), this
+  changes only the 203 over-limit Tools (0.75%), removes all 128 cases where truncation dropped every field name, lifts
+  over-limit hit@10 across every measured surface (+1.11 points on expanded Set B Postgres, p = 0.047; +0.86 points on
+  expanded Set A Postgres; +0.62 points on expanded Set A SQLite; lifting Replicate from 90.91% to 94.32%, above its
+  93.18% lexical floor), and reuses 99.25% of stored vectors unchanged. The stored description stays raw for the Search
+  Hit Description Snippet and lexical search. A Private or Shared Tool: the words of its Call Path, its description and
+  its input field names, with no token-limit shaping; none of the 90 measured production Authored Tools exceed the token
+  limit, and on synthetic long single-line runbooks shaping loses 4.17 points by cutting runbook prose. Field names win
+  on Set B; the signature line costs twice as much to embed for no gain there.
 
 Rejected: weight 1:2 for the vector list (up to 1.4 points lower, and Notion falls below lexical); a strong count tied to
-the limit; a merge in the engine across kinds, which would change ADR 0011's fusion for no measured gain.
+the limit; a merge in the engine across kinds, which would change ADR 0011's fusion for no measured gain; applying
+bounded output field names corpus-wide to within-limit Provider Tools (gains +0.40 points on within-limit expanded Set B
+Postgres at p = 0.103, missing the +1.0 point / p < 0.01 bar while forcing 94.38% of rows to re-embed on CPU and losing
+2.53 points on Set C sentence and alternate-word queries); dropping success-output field names on over-limit Provider
+Tools (inputs-only yields +0.00 points hit@10 and -0.99 points hit@1 across 812 over-limit expanded Set B Postgres
+cases).
 
 ## Search Hits lose their evidence
 
@@ -108,8 +125,9 @@ Windows 10 1903 floor is accepted.
 
 **Manifest.** The model is a manifest compiled into the binary: model id, file names, download URL, SHA-256, size,
 dimension, maximum tokens, query and document prefixes, index text, query text, merge weight and strong count. There is
-no operator override. The Embedder revision is a digest of the fields that change stored vectors, separate from the
-indexer revision, so a model change re-embeds every Entity without re-indexing words.
+no operator override. The Embedder revision is a digest of the model, inference and index-text fields that change stored
+vectors, separate from the indexer revision, so a model or index-text change marks every Entity for the Embedder without
+re-indexing words.
 
 ## The Embedder
 
@@ -140,11 +158,15 @@ overlapping during a rolling upgrade, can embed the same rows; the write checks 
 **Reuse by text.** The model runs only for a text that has no reusable vector in the same Workspace. A new Generation gives
 each Tool a new Search Entity, and a raised indexer revision can give a row a new stamp with the same text; without
 reuse, either one made the vector of every such row again, also when one Tool of many changed or when only the Provider
-Configuration did. Each vector row keeps the SHA-256 of the index text it was made from. A row whose own vector was made
-from its text keeps that vector. Another row's vector of the same text and of the current Embedder revision goes
-through the same write as a model vector. The kind of the Tool plays no part. A digest counts only while the stamp
-written with it equals the vector's source stamp, because an older Coral in a rolling update writes vectors without
-it. The vectors of a replaced Generation are sources until the reconcile pass removes them.
+Configuration did. Each vector row keeps the SHA-256 of the index text it was made from. Stored vectors from any
+Embedder revision that shares the manifest's model and inference fields are reusable: when only the index-text rule
+changes, a row whose own vector holds a valid stamped digest of its current text promotes its revision and source stamp
+in place without running the model or rewriting the vector, while rows whose index text changed or that lack a valid
+stamped digest run the model. Another row's vector of the same text from a reusable revision goes through the same write
+as a model vector. Changing any model or inference field invalidates every prior revision. The kind of the Tool plays no
+part. A digest counts only while the stamp written with it equals the vector's source stamp, because an older Coral in a
+rolling update writes vectors without it. The vectors of a replaced Generation are sources until the reconcile pass
+removes them.
 
 ## Storage
 
@@ -220,10 +242,12 @@ vectors it reused and those the model made.
 - On SQLite, the writes of several Embedder threads wait for the one writer. Under heavy publishing, a write can reach
   the write time limit. The drain then stops until the next wake and skips no row.
 - Self-hosted operators on Postgres install pgvector or turn the setting off.
-- A model change is a code change: a new manifest, a new revision, and every Entity re-embeds. A new dimension recreates
-  the vector table.
+- A model change is a code change: a new manifest, a new revision, and every Entity re-embeds. An index-text change also
+  gives a new Embedder revision so every Entity is checked, while Entities whose shaped text did not change and whose
+  stored vector carries a valid stamped digest promote their existing vectors in place without running the model. A new
+  dimension recreates the vector table.
 - Not decided here: how Workspaces share the Embedder on a busy server, a cap on embedded Workspaces or a larger
   database class, HNSW past a row count, tuning the merge weight on real queries, query text beyond the frozen query
-  (the Task intent, the search `intent` argument), bench cases for Private and Shared Tools, and reuse of vectors
-  across Workspaces, which no case needs now and which needs a rule for the timing signal between Workspaces
+  (the Task intent, the search `intent` argument), and reuse of vectors across Workspaces, which no case needs now and
+  which needs a rule for the timing signal between Workspaces
   ([#3361](https://github.com/withcoral/coral/issues/3361)).

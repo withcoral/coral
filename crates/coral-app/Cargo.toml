@@ -35,6 +35,7 @@ serde_json.workspace = true
 serde_path_to_error.workspace = true
 sea-query.workspace = true
 sha2.workspace = true
+subtle.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 toml.workspace = true
@@ -49,6 +50,7 @@ coral-grpc.workspace = true
 coral-auth.workspace = true
 coral-aws.workspace = true
 coral-catalog.workspace = true
+coral-cloud.workspace = true
 coral-credentials.workspace = true
 coral-db.workspace = true
 coral-edition.workspace = true
@@ -70,6 +72,8 @@ coral-telemetry.workspace = true
 coral-workspace.workspace = true
 
 [dev-dependencies]
+coral-auth = { workspace = true, features = ["test-support"] }
+coral-edition = { workspace = true, features = ["test-fixtures"] }
 coral-sign-in = { workspace = true, features = ["test-support"] }
 coral-run = { workspace = true, features = ["test-support"] }
 coral-telemetry = { workspace = true, features = ["test-support"] }

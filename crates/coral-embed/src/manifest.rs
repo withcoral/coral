@@ -29,7 +29,7 @@ pub const MANIFEST: Manifest = Manifest {
     pooling: Pooling::Cls,
     query_prefix: "Represent this sentence for searching relevant passages: ",
     document_prefix: "",
-    index_text: IndexText::PathTitleDescriptionParameterNames,
+    index_text: IndexText::BoundedProviderPathTitleDescriptionFieldNames,
     query_text: QueryText::FrozenQuery,
     merge: Merge {
         k: 60,
@@ -98,9 +98,17 @@ pub enum Pooling {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IndexText {
     /// For a Provider Tool, the Call Path, title, description and parameter
-    /// names. For a Saved Function, the Call Path, description and input
-    /// names. The bench names it `path_title_desc_params`.
+    /// names. For a Private or Shared Tool, the Call Path, description and
+    /// input names. The bench names it `path_title_desc_params`.
     PathTitleDescriptionParameterNames,
+    /// For a Provider Tool whose baseline text fits the model's token limit,
+    /// the same text as [`Self::PathTitleDescriptionParameterNames`]. When a
+    /// Provider Tool's baseline text exceeds the limit, shapes its embedded
+    /// copy with stripped description boilerplate, input and shallow 2xx
+    /// success-output field names, and a reserved token tail for those field
+    /// names. Private and Shared Tools keep their baseline text. The bench
+    /// names it `bounded_provider_path_title_desc_fields`.
+    BoundedProviderPathTitleDescriptionFieldNames,
 }
 
 /// What text of a search request the engine embeds.
@@ -120,6 +128,27 @@ pub struct Merge {
     pub lexical_weight: u32,
     /// The vector list's weight.
     pub vector_weight: u32,
+}
+
+/// A digest of the manifest fields that change the vector a model makes for
+/// a given text, excluding [`Manifest::index_text`]. Two
+/// [`EmbedderRevision`] values with the same model revision produce identical
+/// vectors for identical text and can reuse stored vectors by text digest.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ModelRevision(String);
+
+impl ModelRevision {
+    /// The revision as 16 lowercase hex characters.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for ModelRevision {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
 }
 
 /// A digest of the manifest fields that change stored vectors. A stored
@@ -143,9 +172,43 @@ impl std::fmt::Display for EmbedderRevision {
 }
 
 impl Manifest {
-    /// The [`EmbedderRevision`] of this manifest.
+    /// The [`ModelRevision`] of this manifest: a 16-hex SHA-256 prefix over
+    /// the seven model and inference fields, excluding [`Self::index_text`].
+    #[must_use]
+    pub fn model_revision(&self) -> ModelRevision {
+        ModelRevision(hex(self.model_digest().finalize().iter().take(8)))
+    }
+
+    /// The [`EmbedderRevision`] of this manifest: the seven [`ModelRevision`]
+    /// fields plus [`Self::index_text`].
     #[must_use]
     pub fn embedder_revision(&self) -> EmbedderRevision {
+        let mut digest = self.model_digest();
+        update_field(&mut digest, "index_text", self.index_text.key().as_bytes());
+        EmbedderRevision(hex(digest.finalize().iter().take(8)))
+    }
+
+    /// Every [`EmbedderRevision`] whose stored vectors this manifest can reuse
+    /// by text digest: [`Self::embedder_revision`] evaluated across
+    /// [`IndexText::ALL`] with this manifest's seven model and inference
+    /// fields. Changing any model or inference field changes every entry in
+    /// the list.
+    #[must_use]
+    pub fn reusable_embedder_revisions(&self) -> Vec<EmbedderRevision> {
+        IndexText::ALL
+            .iter()
+            .map(|&index_text| {
+                let manifest = Self {
+                    index_text,
+                    ..*self
+                };
+                manifest.embedder_revision()
+            })
+            .collect()
+    }
+
+    /// The SHA-256 state after hashing the seven model and inference fields.
+    fn model_digest(&self) -> Sha256 {
         // Every field is named, so a new field does not compile until it is
         // put in the digest or left out on purpose.
         let Self {
@@ -158,7 +221,7 @@ impl Manifest {
             pooling,
             query_prefix: _,
             document_prefix,
-            index_text,
+            index_text: _,
             query_text: _,
             merge: _,
             strong_count: _,
@@ -172,21 +235,24 @@ impl Manifest {
             ("max_tokens", max_tokens.to_string().as_bytes()),
             ("pooling", pooling.key().as_bytes()),
             ("document_prefix", document_prefix.as_bytes()),
-            ("index_text", index_text.key().as_bytes()),
         ] {
-            // Length prefixes keep two different field lists from giving
-            // the same bytes.
-            for part in [label.as_bytes(), value] {
-                digest.update((part.len() as u64).to_le_bytes());
-                digest.update(part);
-            }
+            update_field(&mut digest, label, value);
         }
-        EmbedderRevision(hex(digest.finalize().iter().take(8)))
+        digest
     }
 }
 
-/// `bytes` as lowercase hex: the form of [`ModelFile::sha256`] and of the
-/// [`EmbedderRevision`].
+/// Appends one length-prefixed `(label, value)` pair to `digest` so two
+/// different field lists never produce the same bytes.
+fn update_field(digest: &mut Sha256, label: &str, value: &[u8]) {
+    for part in [label.as_bytes(), value] {
+        digest.update((part.len() as u64).to_le_bytes());
+        digest.update(part);
+    }
+}
+
+/// `bytes` as lowercase hex: the form of [`ModelFile::sha256`],
+/// [`ModelRevision`], and [`EmbedderRevision`].
 pub(crate) fn hex<'a>(bytes: impl IntoIterator<Item = &'a u8>) -> String {
     let mut hex = String::new();
     for byte in bytes {
@@ -205,10 +271,21 @@ impl Pooling {
 }
 
 impl IndexText {
+    /// Every [`IndexText`] shape shipped for Coral. Keep prior variants here
+    /// so [`Manifest::reusable_embedder_revisions`] retains same-model
+    /// revisions across index-text upgrades.
+    pub const ALL: &[Self] = &[
+        Self::PathTitleDescriptionParameterNames,
+        Self::BoundedProviderPathTitleDescriptionFieldNames,
+    ];
+
     /// A stable name for the Embedder revision: the bench's name.
     const fn key(self) -> &'static str {
         match self {
             Self::PathTitleDescriptionParameterNames => "path_title_desc_params",
+            Self::BoundedProviderPathTitleDescriptionFieldNames => {
+                "bounded_provider_path_title_desc_fields"
+            }
         }
     }
 }
@@ -217,14 +294,64 @@ impl IndexText {
 mod tests {
     use super::*;
 
-    /// The revision of the shipped manifest. A change here re-embeds every
-    /// Search Entity of every Workspace, so it must come from a change to
-    /// the model, never from a refactor.
-    const SHIPPED_REVISION: &str = "a7566a6108994f30";
+    /// The revision of the prior shipped index-text shape
+    /// (`PathTitleDescriptionParameterNames`). Keep it pinned so upgrades
+    /// from that shape reuse vectors in place.
+    const PATH_TITLE_DESC_PARAMS_REVISION: &str = "a7566a6108994f30";
+
+    /// The revision of the shipped manifest
+    /// (`BoundedProviderPathTitleDescriptionFieldNames`). A change here
+    /// marks every Search Entity stale for the Embedder, so it must come
+    /// from a change to the model or index text, never from a refactor.
+    const SHIPPED_REVISION: &str = "bb0ac843cf241e25";
+
+    /// The model revision of the shipped manifest: the 16-hex SHA-256 prefix
+    /// of the seven model and inference fields, excluding `index_text`.
+    const SHIPPED_MODEL_REVISION: &str = "e1641eae12f9864e";
 
     #[test]
     fn shipped_manifest_has_a_pinned_revision() {
+        let prior = Manifest {
+            index_text: IndexText::PathTitleDescriptionParameterNames,
+            ..MANIFEST
+        };
+        assert_eq!(
+            prior.embedder_revision().as_str(),
+            PATH_TITLE_DESC_PARAMS_REVISION
+        );
+        assert_eq!(
+            MANIFEST.index_text,
+            IndexText::BoundedProviderPathTitleDescriptionFieldNames
+        );
         assert_eq!(MANIFEST.embedder_revision().as_str(), SHIPPED_REVISION);
+        assert_eq!(MANIFEST.model_revision().as_str(), SHIPPED_MODEL_REVISION);
+        assert_ne!(
+            MANIFEST.model_revision().as_str(),
+            MANIFEST.embedder_revision().as_str()
+        );
+        assert_eq!(
+            MANIFEST.reusable_embedder_revisions(),
+            vec![prior.embedder_revision(), MANIFEST.embedder_revision()]
+        );
+    }
+
+    #[test]
+    fn model_revision_is_constant_across_all_index_text_variants() {
+        assert!(
+            IndexText::ALL.contains(&MANIFEST.index_text),
+            "IndexText::ALL includes the shipped variant"
+        );
+        let shipped_model = MANIFEST.model_revision();
+        let reusable = MANIFEST.reusable_embedder_revisions();
+        assert_eq!(reusable.len(), IndexText::ALL.len());
+        for &index_text in IndexText::ALL {
+            let manifest = Manifest {
+                index_text,
+                ..MANIFEST
+            };
+            assert_eq!(manifest.model_revision(), shipped_model);
+            assert!(reusable.contains(&manifest.embedder_revision()));
+        }
     }
 
     #[test]
@@ -271,14 +398,33 @@ mod tests {
             ("nothing", |_| {}, false),
         ];
         let shipped = MANIFEST.embedder_revision();
+        let shipped_model = MANIFEST.model_revision();
+        let shipped_reusable = MANIFEST.reusable_embedder_revisions();
         for (field, change, changes_vectors) in cases {
             let mut manifest = MANIFEST;
             change(&mut manifest);
             assert_eq!(
                 manifest.embedder_revision() != shipped,
                 changes_vectors,
-                "{field}"
+                "{field}: embedder_revision"
             );
+            assert_eq!(
+                manifest.model_revision() != shipped_model,
+                changes_vectors,
+                "{field}: model_revision"
+            );
+            let reusable = manifest.reusable_embedder_revisions();
+            assert_eq!(reusable.len(), shipped_reusable.len(), "{field}: count");
+            if changes_vectors {
+                assert!(
+                    reusable
+                        .iter()
+                        .all(|revision| !shipped_reusable.contains(revision)),
+                    "{field}: every reusable revision changes"
+                );
+            } else {
+                assert_eq!(reusable, shipped_reusable, "{field}: reusable unchanged");
+            }
         }
     }
 }

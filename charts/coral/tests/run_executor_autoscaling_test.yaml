@@ -98,3 +98,12 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: runExecutors.autoscaling needs runExecutors.resources.requests.cpu above 0
+
+  - it: renders no HorizontalPodAutoscaler when runExecutors.enabled is false
+    template: templates/run-executor-hpa.yaml
+    set:
+      runExecutors.enabled: false
+      runExecutors.autoscaling.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 0

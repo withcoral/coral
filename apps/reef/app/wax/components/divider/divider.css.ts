@@ -6,11 +6,8 @@ export const divider = style({
   display: 'flex',
   alignItems: 'center',
   justifyContent: 'center',
-  height: 13,
-  cursor: 'row-resize',
   touchAction: 'none',
-  borderTop: `1px solid ${theme.stroke.secondary}`,
-  borderBottom: `1px solid ${theme.stroke.secondary}`,
+  userSelect: 'none',
   background: theme.surface.onMainContentSubtle,
   selectors: {
     '&:hover, &:focus-visible': {
@@ -20,7 +17,18 @@ export const divider = style({
     '&:focus-visible': { outline: `2px solid ${theme.stroke.focused}`, outlineOffset: -2 },
   },
 })
+export const horizontal = style({
+  height: 13,
+  cursor: 'row-resize',
+  borderBlock: `1px solid ${theme.stroke.secondary}`,
+})
+export const vertical = style({
+  width: 13,
+  cursor: 'col-resize',
+  borderInline: `1px solid ${theme.stroke.secondary}`,
+})
 export const grip = style({
   display: 'flex',
   color: theme.content.tertiary,
 })
+export const verticalGrip = style({ transform: 'rotate(90deg)' })

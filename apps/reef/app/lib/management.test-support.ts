@@ -17,6 +17,7 @@ import { OrganizationMembershipService } from '@/generated/coral/management/v1/o
 import { OrganizationWorkspaceService } from '@/generated/coral/management/v1/organization_workspace_pb'
 import { ToolPolicyService } from '@/generated/coral/management/v1/policy_pb'
 import { ProviderService, ProviderSetupService } from '@/generated/coral/management/v1/provider_pb'
+import { CloudService } from '@/generated/coral/management/v1/cloud_pb'
 import { EditionService } from '@/generated/coral/management/v1/edition_pb'
 import { ReleaseService } from '@/generated/coral/management/v1/release_pb'
 import { PrivateToolService } from '@/generated/coral/management/v1/private_tool_pb'
@@ -43,6 +44,7 @@ const services = {
   policies: ToolPolicyService,
   privateTools: PrivateToolService,
   sharedTools: SharedToolService,
+  cloud: CloudService,
   editions: EditionService,
   releases: ReleaseService,
   usageData: UsageDataService,

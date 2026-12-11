@@ -3,6 +3,7 @@ mod accounts;
 mod activity;
 mod agents;
 mod authored_tools;
+mod cloud;
 mod editions;
 mod memberships;
 mod organization_memberships;
@@ -30,6 +31,10 @@ use tonic::{Request, Response, Status};
 pub struct Dependencies {
     /// Organization Membership inspection.
     pub organization: coral_workspace::OrganizationModule,
+    /// User directory inspection, Sign-in Credential presence, and User Identifier presence.
+    pub user_directory: coral_auth::UserDirectory,
+    /// Organization Member invitations, invitation resends, and removals, synchronized with `[auth.directory]`.
+    pub organization_people: coral_administration::OrganizationPeopleWorkflow,
     /// Workspace and Organization authority.
     pub workspaces: WorkspaceModule,
     /// Provider setup, publication, and lifecycle.
@@ -72,6 +77,8 @@ pub struct Dependencies {
     pub secret_stores: coral_administration::SecretStoreAdministration,
     /// The model that the Organization's Sub-agents use.
     pub sub_agent_models: coral_administration::SubAgentModelWorkflow,
+    /// Managed Cloud Control Plane client and state; absent when `[cloud]` is unset.
+    pub cloud: Option<coral_cloud::CloudModule>,
 }
 
 /// Resolved transport context supplied by application composition.
@@ -86,6 +93,8 @@ pub struct TransportContext {
     /// Canonical, validated MCP origin, published once after the companion binds.
     /// Until publication, Workspace responses contain an empty MCP endpoint.
     pub mcp_origin: Arc<std::sync::OnceLock<String>>,
+    /// How an Organization Owner invites people in this deployment.
+    pub invite_mode: coral_workspace::InviteMode,
     /// Application-owned readiness calculation, including caching and bounded waiting.
     pub readiness: crate::ReadinessProbe,
     /// True once the application stops the listener; a dropped sender reads
@@ -100,13 +109,9 @@ pub struct TransportContext {
 /// domain modules. Failures become bounded statuses, never raw domain error text.
 #[must_use]
 pub fn routes(dependencies: Dependencies, context: TransportContext) -> tonic::service::Routes {
-    let services = GrpcServices::new(
-        dependencies,
-        context.authentication,
-        context.clock,
-        context.mcp_origin,
-        context.stopping,
-    );
+    let readiness = Arc::clone(&context.readiness);
+    let has_cloud = dependencies.cloud.is_some();
+    let services = GrpcServices::new(dependencies, context);
     let mut routes = tonic::service::Routes::default()
         .add_service(
             management::activity_service_server::ActivityServiceServer::new(services.clone())
@@ -184,21 +189,31 @@ pub fn routes(dependencies: Dependencies, context: TransportContext) -> tonic::s
         .add_service(management::task_service_server::TaskServiceServer::new(
             services.clone(),
         ))
-        .add_service(internal::task_service_server::TaskServiceServer::new(services));
+        .add_service(internal::task_service_server::TaskServiceServer::new(
+            services.clone(),
+        ));
+    if has_cloud {
+        routes = routes.add_service(management::cloud_service_server::CloudServiceServer::new(
+            services,
+        ));
+    }
     let dispatch = routes.axum_router_mut();
     *dispatch = coral_telemetry::trace_grpc_routes(dispatch.clone());
     // Health probes are added after tracing, so they open no span.
     routes.add_service(tonic_health::pb::health_server::HealthServer::new(
-        crate::health::AggregateHealthService::new(context.readiness),
+        crate::health::AggregateHealthService::new(readiness),
     ))
 }
 
 #[derive(Clone)]
 struct GrpcServices {
     organization: coral_workspace::OrganizationModule,
+    user_directory: coral_auth::UserDirectory,
+    organization_people: coral_administration::OrganizationPeopleWorkflow,
     authentication: PrincipalAuthentication,
     clock: Arc<dyn Clock>,
     mcp_origin: Arc<std::sync::OnceLock<String>>,
+    invite_mode: coral_workspace::InviteMode,
     stopping: tokio::sync::watch::Receiver<bool>,
     workspaces: WorkspaceModule,
     providers: coral_provider::ProviderModule,
@@ -219,22 +234,20 @@ struct GrpcServices {
     usage: Option<coral_usage::UsageData>,
     secret_stores: coral_administration::SecretStoreAdministration,
     sub_agent_models: coral_administration::SubAgentModelWorkflow,
+    cloud: Option<coral_cloud::CloudModule>,
 }
 
 impl GrpcServices {
-    fn new(
-        dependencies: Dependencies,
-        authentication: PrincipalAuthentication,
-        clock: Arc<dyn Clock>,
-        mcp_origin: Arc<std::sync::OnceLock<String>>,
-        stopping: tokio::sync::watch::Receiver<bool>,
-    ) -> Self {
+    fn new(dependencies: Dependencies, context: TransportContext) -> Self {
         Self {
             organization: dependencies.organization,
-            authentication,
-            clock,
-            mcp_origin,
-            stopping,
+            user_directory: dependencies.user_directory,
+            organization_people: dependencies.organization_people,
+            authentication: context.authentication,
+            clock: context.clock,
+            mcp_origin: context.mcp_origin,
+            invite_mode: context.invite_mode,
+            stopping: context.stopping,
             workspaces: dependencies.workspaces,
             providers: dependencies.providers,
             provider_workflow: dependencies.provider_workflow,
@@ -254,6 +267,7 @@ impl GrpcServices {
             usage: dependencies.usage,
             secret_stores: dependencies.secret_stores,
             sub_agent_models: dependencies.sub_agent_models,
+            cloud: dependencies.cloud,
         }
     }
 

@@ -429,8 +429,10 @@ pub(super) mod tests {
 
     pub(in crate::auth::authorization_server) const CLIENT: &str =
         "https://client.example.test/oauth/client.json";
-    const REDIRECT: &str = "http://127.0.0.1:14554/oauth/callback";
-    const VERIFIER: &str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ";
+    pub(in crate::auth::authorization_server) const REDIRECT: &str =
+        "http://127.0.0.1:14554/oauth/callback";
+    pub(in crate::auth::authorization_server) const VERIFIER: &str =
+        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ";
     const RESOURCE: &str = "https://api.example.test/mcp";
 
     /// The token route's state over a fresh database of authorization codes.
@@ -446,6 +448,28 @@ pub(super) mod tests {
         let (_settings, session_tokens) =
             crate::auth::test_config::resolved_settings("https://accounts.example.test", "");
         (state, codes, session_tokens, database)
+    }
+
+    /// Signs a test User in by OIDC with `subject` and returns the User's ID.
+    /// A token carries the issuer and the Subject of its User's `users` row, so
+    /// a code names a User who has one.
+    pub(in crate::auth::authorization_server) async fn provisioned_user(
+        workflow: &coral_administration::LoginWorkflow,
+        subject: &str,
+    ) -> String {
+        let coral_auth::LoginProvisioning::Provisioned(user_id) = workflow
+            .provision_login(coral_auth::VerifiedLogin::oidc(
+                "https://accounts.example.test",
+                subject,
+                None,
+                UnixNanos::new(1),
+            ))
+            .await
+            .expect("provision test User")
+        else {
+            panic!("expected provisioned test User");
+        };
+        user_id.to_string()
     }
 
     #[tokio::test]
@@ -492,6 +516,7 @@ pub(super) mod tests {
             ),
         ] {
             let (mut state, codes, _, _database) = state().await;
+            let user_id = provisioned_user(&state.login_workflow, "user").await;
             state.workspace_resource_family = Some(Arc::new(
                 crate::WorkspaceMcpUrls::new(
                     crate::CanonicalOauthUrl::parse("https://mcp.example.test").unwrap(),
@@ -503,7 +528,7 @@ pub(super) mod tests {
                     "code",
                     "sign-in",
                     &AuthorizationGrant {
-                        user_id: "user".into(),
+                        user_id: user_id.clone(),
                         client_id: CLIENT.into(),
                         redirect_uri: REDIRECT.into(),
                         code_challenge: URL_SAFE_NO_PAD.encode(Sha256::digest(VERIFIER.as_bytes())),
@@ -551,7 +576,7 @@ pub(super) mod tests {
                     requested.unwrap_or(resource),
                     "{case}"
                 );
-                assert_eq!(claims.get("sub").unwrap(), "user");
+                assert_eq!(claims.get("sub").unwrap(), &user_id);
                 if requested == Some("mcp") || resource == organization {
                     assert_eq!(
                         claims.get("workspace_id").unwrap(),
@@ -567,13 +592,15 @@ pub(super) mod tests {
     }
 
     /// Issues `code` from a sign-in of its own, for a client proving `verifier`.
-    async fn seed(codes: &AuthorizationCodes, code: &str, verifier: &str) {
-        let issued = codes
+    async fn seed(state: &AuthorizationServerHttpState, code: &str, verifier: &str) -> String {
+        let user_id = provisioned_user(&state.login_workflow, "raw/provider/subject").await;
+        let issued = state
+            .codes
             .issue(
                 code,
                 &format!("sign-in-for-{code}"),
                 &AuthorizationGrant {
-                    user_id: "raw/provider/subject".into(),
+                    user_id: user_id.clone(),
                     client_id: CLIENT.into(),
                     redirect_uri: REDIRECT.into(),
                     code_challenge: URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes())),
@@ -586,6 +613,7 @@ pub(super) mod tests {
             .await
             .expect("seed code");
         assert_eq!(issued, CodeIssue::Issued, "each seeded code is distinct");
+        user_id
     }
 
     fn form(code: &str, client: &str, redirect: &str, verifier: &str) -> String {
@@ -718,13 +746,13 @@ pub(super) mod tests {
 
     #[tokio::test]
     async fn client_auth_grant_and_verifier_failures_do_not_consume_codes() {
-        let (state, codes, _session, _database) = state().await;
+        let (state, _codes, _session, _database) = state().await;
         for (index, client_secret) in [None, Some(""), Some("client-secret-must-not-leak")]
             .into_iter()
             .enumerate()
         {
             let code = format!("client-auth-{index}");
-            seed(&codes, &code, VERIFIER).await;
+            seed(&state, &code, VERIFIER).await;
             let mut body = form(&code, CLIENT, REDIRECT, VERIFIER);
             let mut invalid = request(body.clone());
             if let Some(secret) = client_secret {
@@ -739,7 +767,7 @@ pub(super) mod tests {
             assert!(!body.contains("secret"));
             assert_redeems(state.clone(), &code, VERIFIER).await;
         }
-        seed(&codes, "basic-auth", VERIFIER).await;
+        seed(&state, "basic-auth", VERIFIER).await;
         let mut basic = request(form("basic-auth", CLIENT, REDIRECT, VERIFIER));
         let authorization = HeaderValue::from_static("Basic ");
         let headers = basic.headers_mut();
@@ -772,7 +800,7 @@ pub(super) mod tests {
         ];
         for (index, (field, value, error)) in edits.into_iter().enumerate() {
             let code = format!("required-{index}");
-            seed(&codes, &code, VERIFIER).await;
+            seed(&state, &code, VERIFIER).await;
             let body = set_field(&form(&code, CLIENT, REDIRECT, VERIFIER), field, value);
             expect_error(state.clone(), request(body), error).await;
             assert_redeems(state.clone(), &code, VERIFIER).await;
@@ -789,7 +817,7 @@ pub(super) mod tests {
         .enumerate()
         {
             let code = format!("verifier-{index}");
-            seed(&codes, &code, VERIFIER).await;
+            seed(&state, &code, VERIFIER).await;
             let invalid = request(form(&code, CLIENT, REDIRECT, &verifier));
             expect_error(state.clone(), invalid, "invalid_request").await;
             assert_redeems(state.clone(), &code, VERIFIER).await;
@@ -798,7 +826,7 @@ pub(super) mod tests {
 
     #[tokio::test]
     async fn bindings_are_indistinguishable_and_valid_boundary_verifiers_redeem() {
-        let (state, codes, _session, _database) = state().await;
+        let (state, _codes, _session, _database) = state().await;
         let wrong_verifier = format!("{}B", "a".repeat(42));
         let mut canonical = None;
         for (index, (client, redirect, verifier)) in [
@@ -810,7 +838,7 @@ pub(super) mod tests {
         .enumerate()
         {
             let code = format!("binding-{index}");
-            seed(&codes, &code, VERIFIER).await;
+            seed(&state, &code, VERIFIER).await;
             let invalid = request(form(&code, client, redirect, verifier));
             let body = expect_error(state.clone(), invalid, "invalid_grant").await;
             canonical.get_or_insert(body.clone());
@@ -822,7 +850,7 @@ pub(super) mod tests {
         assert_eq!(canonical, Some(replay));
         assert_eq!(canonical, Some(unknown));
 
-        seed(&codes, "wrong-resource", VERIFIER).await;
+        seed(&state, "wrong-resource", VERIFIER).await;
         let body = set_field(
             &form("wrong-resource", CLIENT, REDIRECT, VERIFIER),
             "resource",
@@ -831,7 +859,7 @@ pub(super) mod tests {
         expect_error(state.clone(), request(body), "invalid_grant").await;
         assert_redeems(state.clone(), "wrong-resource", VERIFIER).await;
 
-        seed(&codes, "invalid-resource", VERIFIER).await;
+        seed(&state, "invalid-resource", VERIFIER).await;
         let body = set_field(
             &form("invalid-resource", CLIENT, REDIRECT, VERIFIER),
             "resource",
@@ -840,7 +868,7 @@ pub(super) mod tests {
         expect_error(state.clone(), request(body), "invalid_target").await;
         assert_redeems(state.clone(), "invalid-resource", VERIFIER).await;
 
-        seed(&codes, "canonical-resource", VERIFIER).await;
+        seed(&state, "canonical-resource", VERIFIER).await;
         let body = set_field(
             &form("canonical-resource", CLIENT, REDIRECT, VERIFIER),
             "resource",
@@ -856,15 +884,15 @@ pub(super) mod tests {
         .enumerate()
         {
             let code = format!("boundary-{index}");
-            seed(&codes, &code, &verifier).await;
+            seed(&state, &code, &verifier).await;
             assert_redeems(state.clone(), &code, &verifier).await;
         }
     }
 
     #[tokio::test]
     async fn success_returns_valid_raw_identity_token_and_is_single_use() {
-        let (state, codes, session, _database) = state().await;
-        seed(&codes, "success-code", VERIFIER).await;
+        let (state, _codes, session, _database) = state().await;
+        let user_id = seed(&state, "success-code", VERIFIER).await;
         let (_status, body) = redeem(state.clone(), "success-code", VERIFIER).await;
         let value: Value = serde_json::from_str(&body).expect("token JSON");
         let get = |key| value.get(key).expect("response field");
@@ -874,24 +902,10 @@ pub(super) mod tests {
             get("expires_in").as_u64(),
             Some(session.access_token_ttl().as_secs())
         );
-        let fixture = database().await;
-        let organization = coral_workspace::OrganizationModule::new(fixture.database());
-        let user = coral_workspace::AuthenticatedUser::organization_member(
-            coral_workspace::UserId::parse("raw/provider/subject").unwrap(),
-            coral_workspace::OrganizationRole::Member,
-        );
-        organization
-            .provision_login(&coral_workspace::ChangeContext::new(
-                user.clone(),
-                UnixNanos::new(1),
-                coral_workspace::TraceId::current_or_new(),
-            ))
-            .await
-            .unwrap();
         let authentication = coral_auth::PrincipalAuthentication::new(
             &session,
-            organization,
-            coral_workspace::WorkspaceModule::new(fixture.database()),
+            state.organization.clone(),
+            state.workspaces.clone(),
             state.clock.clone(),
         );
         let token = get("access_token").as_str().expect("access token");
@@ -905,7 +919,7 @@ pub(super) mod tests {
             )
             .await
             .expect("redeemed token authenticates through the domain Interface");
-        assert_eq!(principal.principal().id().as_str(), user.user_id().as_str());
+        assert_eq!(principal.principal().id().as_str(), user_id.as_str());
         // Wire-format assertions only; authentication above verifies the credential.
         let claims = jsonwebtoken::dangerous::insecure_decode::<Value>(token)
             .unwrap()
@@ -924,7 +938,7 @@ pub(super) mod tests {
         invalid_grant(state, "success-code").await;
     }
 
-    /// A User who can refresh: an enabled Organization Member.
+    /// A canonical Coral User ID for pure response-shaping tests.
     const MEMBER: &str = "0199f7a2-6a6e-7c3d-9a51-2f4e8b7d1c05";
 
     /// `expires_in` is the access token's lifetime from the instant that
@@ -960,26 +974,20 @@ pub(super) mod tests {
         }
     }
 
-    /// Signs `MEMBER` in through a refresh-eligible code for `RESOURCE` and
-    /// returns the token response.
+    /// Signs a test Member in through a refresh-eligible code for `RESOURCE`
+    /// and returns the token response.
     pub(in crate::auth::authorization_server) async fn signed_in(
         state: &AuthorizationServerHttpState,
-        database: &TestDatabase,
         audience: Option<&str>,
     ) -> Value {
-        coral_test_support::provision_user(
-            database.database(),
-            MEMBER,
-            coral_workspace::OrganizationRole::Member,
-        )
-        .await;
+        let member = provisioned_user(&state.login_workflow, "member").await;
         state
             .codes
             .issue(
                 "refreshable",
                 "refreshable-sign-in",
                 &AuthorizationGrant {
-                    user_id: MEMBER.into(),
+                    user_id: member,
                     client_id: CLIENT.into(),
                     redirect_uri: REDIRECT.into(),
                     code_challenge: URL_SAFE_NO_PAD.encode(Sha256::digest(VERIFIER.as_bytes())),
@@ -1017,8 +1025,9 @@ pub(super) mod tests {
     /// are `UserTokens`'.
     #[tokio::test]
     async fn refresh_maps_its_form_and_returns_a_rotated_token_pair() {
-        let (state, _codes, _session, database) = state().await;
-        let issued = signed_in(&state, &database, Some("reef")).await;
+        let (state, _codes, _session, _database) = state().await;
+        let issued = signed_in(&state, Some("reef")).await;
+        let member = provisioned_user(&state.login_workflow, "member").await;
         let mut token = issued["refresh_token"].as_str().unwrap().to_owned();
         assert!(token.starts_with("coral_rt_"));
         for (field, value, error) in [
@@ -1066,7 +1075,7 @@ pub(super) mod tests {
                 claims["exp"].as_u64().unwrap() - claims["iat"].as_u64().unwrap()
             );
             assert_eq!(claims["aud"], "reef");
-            assert_eq!(claims["sub"], MEMBER);
+            assert_eq!(claims["sub"], member);
             let next = value["refresh_token"].as_str().unwrap().to_owned();
             assert_ne!(next, token);
             token = next;
@@ -1074,7 +1083,7 @@ pub(super) mod tests {
     }
 
     /// A `client_secret_post` client and one unspent, refresh-eligible code
-    /// it holds for `MEMBER`.
+    /// it holds for a test Member.
     pub(in crate::auth::authorization_server) struct ConfidentialSignIn {
         pub(in crate::auth::authorization_server) client: String,
         secret: String,
@@ -1102,10 +1111,9 @@ pub(super) mod tests {
     }
 
     /// Registers a `client_secret_post` client and issues it a code that
-    /// signs `MEMBER` in.
+    /// signs a test Member in.
     pub(in crate::auth::authorization_server) async fn confidential_sign_in(
         state: &AuthorizationServerHttpState,
-        database: &TestDatabase,
     ) -> ConfidentialSignIn {
         let registration = serde_json::from_value(serde_json::json!({
             "redirect_uris": [REDIRECT],
@@ -1123,14 +1131,9 @@ pub(super) mod tests {
         .unwrap();
         let client = registered["client_id"].as_str().unwrap().to_owned();
         let secret = registered["client_secret"].as_str().unwrap().to_owned();
-        coral_test_support::provision_user(
-            database.database(),
-            MEMBER,
-            coral_workspace::OrganizationRole::Member,
-        )
-        .await;
+        let member = provisioned_user(&state.login_workflow, "member").await;
         let grant = AuthorizationGrant {
-            user_id: MEMBER.into(),
+            user_id: member,
             client_id: client.clone(),
             redirect_uri: REDIRECT.into(),
             code_challenge: URL_SAFE_NO_PAD.encode(Sha256::digest(VERIFIER.as_bytes())),
@@ -1164,8 +1167,8 @@ pub(super) mod tests {
     /// rule.
     #[tokio::test]
     async fn the_grants_authenticate_a_confidential_client_first() {
-        let (state, _codes, _session, database) = state().await;
-        let sign_in = confidential_sign_in(&state, &database).await;
+        let (state, _codes, _session, _database) = state().await;
+        let sign_in = confidential_sign_in(&state).await;
         let basic = Some("Basic Y2xpZW50OnNlY3JldA==");
         let refused = [
             (sign_in.redeem.clone(), None),
@@ -1211,8 +1214,8 @@ pub(super) mod tests {
 
     #[tokio::test]
     async fn a_client_that_did_not_declare_refresh_gets_no_refresh_token() {
-        let (state, codes, _session, _database) = state().await;
-        seed(&codes, "access-only", VERIFIER).await;
+        let (state, _codes, _session, _database) = state().await;
+        seed(&state, "access-only", VERIFIER).await;
         let (status, body) = redeem(state, "access-only", VERIFIER).await;
         assert_eq!(status, StatusCode::OK);
         let value: Value = serde_json::from_str(&body).unwrap();

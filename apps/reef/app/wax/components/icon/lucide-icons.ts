@@ -1,11 +1,15 @@
 import {
+  MousePointerClick,
   Activity,
+  BrainCog,
   ChartNoAxesColumn,
   Circle,
   CircleArrowUp,
   CircleSlash,
   Clock,
   Crown,
+  Eye,
+  EyeOff,
   FileText,
   Gem,
   GripHorizontal,
@@ -20,7 +24,9 @@ import {
   MapPin,
   MapPinOff,
   MessageSquare,
+  Minimize2,
   Radio,
+  ScanSearch,
   SearchX,
   Server,
   Shield,
@@ -31,6 +37,8 @@ import {
   User,
   UserRound,
   UserRoundKey,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react'
 
 /**
@@ -39,13 +47,17 @@ import {
  * To use another icon, import it above and add it to this map.
  */
 export const lucideIcons = {
+  MousePointerClick,
   Activity,
+  BrainCog,
   ChartNoAxesColumn,
   Circle,
   CircleArrowUp,
   CircleSlash,
   Clock,
   Crown,
+  Eye,
+  EyeOff,
   FileText,
   Gem,
   GripHorizontal,
@@ -60,7 +72,9 @@ export const lucideIcons = {
   MapPin,
   MapPinOff,
   MessageSquare,
+  Minimize2,
   Radio,
+  ScanSearch,
   SearchX,
   Server,
   Shield,
@@ -71,6 +85,8 @@ export const lucideIcons = {
   User,
   UserRound,
   UserRoundKey,
+  ZoomIn,
+  ZoomOut,
 } as const
 
 export type LucideIconName = keyof typeof lucideIcons

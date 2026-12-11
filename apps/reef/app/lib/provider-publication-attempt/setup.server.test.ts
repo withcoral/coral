@@ -13,7 +13,14 @@ import {
 import { authTestContext, localRuntimeConfig } from '@/auth/server-context.test-helper'
 import { recipeDocument } from '../provider-recipes/library.server'
 import { fakeManagement } from '../management.test-support'
-import { callbackRedirectUri, prepareSetup, setupView } from './setup.server'
+import {
+  callbackRedirectUri,
+  commitCallbackReturn,
+  prepareSetup,
+  readCallbackReturn,
+  setupView,
+  type CallbackReturn,
+} from './setup.server'
 
 // A method a newer Coral server offers that this Reef was built without.
 const NEWER_METHOD = 99 as CredentialMethod
@@ -475,5 +482,57 @@ describe('callbackRedirectUri without sign-in', () => {
     }
     expect(thrown).toBeInstanceOf(Response)
     expect((thrown as Response).status).toBe(503)
+  })
+})
+
+// Catches: an unsigned local-mode or tampered callback cookie smuggling a
+// malformed rolling-upgrade publication fallback past readCallbackReturn.
+describe('readCallbackReturn publish fallback validation', () => {
+  const workflow =
+    'workspaces/11111111-1111-4111-8111-111111111111/providerSetups/22222222-2222-4222-8222-222222222222'
+  const returnTo =
+    '/workspaces/11111111-1111-4111-8111-111111111111/providers/new?setup=22222222-2222-4222-8222-222222222222'
+  const requestId = '33333333-3333-4333-8333-333333333333'
+  const context = authTestContext(null)
+
+  async function roundTrip(publish: unknown) {
+    const serialized = await commitCallbackReturn(
+      {
+        setup: workflow,
+        returnTo,
+        ...(publish !== undefined ? { publish: publish as CallbackReturn['publish'] } : {}),
+      },
+      context,
+    )
+    return readCallbackReturn(
+      new Request('http://127.0.0.1:5173/provider-setup/oauth/callback', {
+        headers: { cookie: serialized.split(';')[0] },
+      }),
+      workflow,
+      context,
+    )
+  }
+
+  it.each([
+    ['no publish fallback', undefined],
+    ['a shared-account publish fallback', { requestId, namespace: 'weather', account: 'fixed' }],
+    ['an own-account publish fallback', { requestId, namespace: 'weather', account: 'caller' }],
+  ] as const)('accepts %s', async (_, publish) => {
+    expect(await roundTrip(publish)).toEqual({
+      setup: workflow,
+      returnTo,
+      ...(publish ? { publish } : {}),
+    })
+  })
+
+  it.each([
+    ['a non-object publish payload', 'fixed'],
+    ['a null publish payload', null],
+    ['a non-UUID requestId', { requestId: 'not-a-uuid', namespace: 'weather', account: 'fixed' }],
+    ['an overlong namespace', { requestId, namespace: 'a'.repeat(257), account: 'fixed' }],
+    ['the credential-free route', { requestId, namespace: 'weather', account: 'none' }],
+    ['an unknown route', { requestId, namespace: 'weather', account: 'shared' }],
+  ])('rejects %s', async (_, publish) => {
+    expect(await roundTrip(publish)).toBeNull()
   })
 })

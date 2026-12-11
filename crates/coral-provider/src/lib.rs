@@ -47,8 +47,8 @@ mod repository;
 mod search;
 pub use search::{
     ActiveGeneration, ActiveProvider, GenerationEntries, ToolEntry,
-    active_generations_in_transaction, active_providers_in_transaction,
-    prepare_active_generation_entries_in_transaction,
+    active_generation_declaration_fields_in_transaction, active_generations_in_transaction,
+    active_providers_in_transaction, prepare_active_generation_entries_in_transaction,
     tool_material_by_relative_path_in_transaction, tool_material_in_transaction,
     workspace_active_generations_in_transaction,
 };
@@ -82,6 +82,7 @@ use coral_workspace::{
 pub use account::{
     OAuthClientAuthentication, OAuthClientConfiguration, ProviderSetupInspection,
     SetupAuthentication, SetupAuthorization, SetupAuthorizationState, SetupOAuthClient,
+    SetupPublication,
 };
 pub use coral_catalog::{
     CatalogDiagnostic as PublicationDiagnostic, MCP_DISCOVERY_SNAPSHOT_MAX_BYTES,
@@ -95,7 +96,7 @@ pub mod usage_repository;
 pub use publication::{
     ActivatedGeneration, ProviderPublication, ProviderPublicationId, ProviderPublicationOutcome,
     ProviderRegenerationPublication, ProviderRegenerationRequest, ProviderRenamer,
-    WorkspaceProviderPublicationRequest,
+    WorkspaceProviderPublicationRequest, WorkspaceProviderPublisher,
 };
 pub use types::{
     AdministrativeLifecycleEvent, InvocationToolVerification, LifecycleAction, LifecycleActor,

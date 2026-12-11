@@ -6,12 +6,10 @@
  * it, and throws if it cannot, so a play never passes without the change. Storybook's
  * own UI has no test browser: there each call resolves false (or null, for one that
  * reads) and changes nothing, and the play skips the steps that need it.
- * The Vitest config that runs the stories maps this import to `vitest/browser`, as
- * addon-vitest does.
  */
 async function browser() {
   if (!(globalThis as { __vitest_browser__?: unknown }).__vitest_browser__) return null
-  return import('@vitest/browser/context')
+  return import('vitest/browser')
 }
 
 /** Waits until `applied` holds, or throws after two seconds. */
@@ -73,6 +71,50 @@ export async function click(element: Element) {
   return true
 }
 
+/** Scrolls over an element with the browser's native wheel, without assigning offsets. */
+export async function wheel(element: Element, deltaY: number) {
+  const context = await browser()
+  if (!context) return false
+  const box = element.getBoundingClientRect()
+  await context.cdp().send('Input.dispatchMouseEvent', {
+    type: 'mouseWheel',
+    x: box.left + box.width / 2,
+    y: box.top + box.height / 2,
+    deltaX: 0,
+    deltaY,
+  })
+  return true
+}
+
+/** Drags with the real mouse, including the browser's native text-selection behavior. */
+export async function drag(from: { x: number; y: number }, to: { x: number; y: number }) {
+  const context = await browser()
+  if (!context) return false
+  const cdp = context.cdp()
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...from })
+  await cdp.send('Input.dispatchMouseEvent', {
+    type: 'mousePressed',
+    button: 'left',
+    buttons: 1,
+    clickCount: 1,
+    ...from,
+  })
+  try {
+    for (let step = 1; step <= 10; step++) {
+      await cdp.send('Input.dispatchMouseEvent', {
+        type: 'mouseMoved',
+        button: 'left',
+        buttons: 1,
+        x: from.x + ((to.x - from.x) * step) / 10,
+        y: from.y + ((to.y - from.y) * step) / 10,
+      })
+    }
+  } finally {
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', ...to })
+  }
+  return true
+}
+
 /** Moves the test browser's own mouse onto an element, so CSS `:hover` applies to it. */
 export async function hover(element: Element) {
   const context = await browser()
@@ -86,16 +128,17 @@ export async function hover(element: Element) {
 export async function unhover(element: Element) {
   const context = await browser()
   if (!context) return false
-  await context.userEvent.unhover(element)
+  // The page's corner: its middle, which a plain unhover goes to, can lie on the element.
+  await context.userEvent.hover(element.ownerDocument.body, { position: { x: 1, y: 1 } })
   await confirm('the pointer off the element', () => !element.matches(':hover'))
   return true
 }
 
 /**
- * What the test browser paints inside each of `parts`, as RGBA bytes, from one
- * screenshot of `area`, which holds them all.
+ * What the test browser paints inside each of `parts`, an element or a box on the
+ * page, as RGBA bytes, from one screenshot of `area`, which holds them all.
  */
-export async function paintedPixels(area: Element, parts: Element[]) {
+export async function paintedPixels(area: Element, parts: (Element | DOMRectReadOnly)[]) {
   const context = await browser()
   if (!context) return null
   const base64 = await context.page.screenshot({ element: area, save: false })
@@ -108,7 +151,7 @@ export async function paintedPixels(area: Element, parts: Element[]) {
   const origin = area.getBoundingClientRect()
   const scale = width / origin.width
   return parts.map((part) => {
-    const box = part.getBoundingClientRect()
+    const box = part instanceof Element ? part.getBoundingClientRect() : part
     const left = Math.ceil((box.left - origin.left) * scale)
     const right = Math.floor((box.right - origin.left) * scale)
     const bytes: number[] = []

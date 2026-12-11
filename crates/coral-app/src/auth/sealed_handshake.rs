@@ -31,6 +31,7 @@ const ENVELOPE_VERSION: u8 = 1;
 const SIGN_IN_SESSION_AAD: &[u8] = b"coral-oauth-sign-in-session-v1\0";
 const PENDING_APPROVAL_AAD: &[u8] = b"coral-oauth-pending-approval-v1\0";
 const WORKSPACE_CHOICE_AAD: &[u8] = b"coral-oauth-workspace-choice-v1\0";
+const FIRST_OWNER_CLAIM_AAD: &[u8] = b"coral-first-owner-claim-v1\0";
 
 /// Keys derived from the session signing key for sealing sign-in state.
 pub(crate) struct HandshakeKeys {
@@ -197,8 +198,9 @@ impl ClientRequest {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SignInSession {
     pub(crate) request: ClientRequest,
-    /// The client's self-asserted name, carried only to the Workspace picker
-    /// of an Organization MCP Endpoint sign-in.
+    /// The client's self-asserted name, carried for a sign-in mode's page or
+    /// the Workspace picker of an Organization MCP Endpoint sign-in. Omitted
+    /// for Coral's own web login.
     pub(crate) client_name: Option<String>,
 }
 
@@ -306,13 +308,13 @@ impl PendingApproval {
         })
     }
 
-    /// The sign-in this approval starts once the person allows it. Only a
-    /// sign-in that ends at the Workspace picker keeps the client's name, so
-    /// every other sign-in cookie stays as small as before.
-    pub(crate) fn into_sign_in(self, picks_workspace: bool) -> SignInSession {
+    /// The sign-in this approval starts once the person allows it. Non-web
+    /// clients keep their name so a sign-in mode's page or the Workspace
+    /// picker can name them; Coral's web login omits it.
+    pub(crate) fn into_sign_in(self, keep_client_name: bool) -> SignInSession {
         SignInSession {
             request: self.request,
-            client_name: picks_workspace.then_some(self.client_name),
+            client_name: keep_client_name.then_some(self.client_name),
         }
     }
 }
@@ -366,6 +368,59 @@ impl PendingWorkspaceChoice {
                 user_id: UserId::parse(&reader.str()?).ok()?,
                 sign_in: reader.str()?,
                 request: ClientRequest::read(reader)?,
+            })
+        })
+    }
+}
+
+/// A first-owner claim form awaiting submission, sealed into the form.
+///
+/// The seal is bound to the browser's approval cookie so only the browser shown
+/// the claim page can submit it, and carries this Coral Instance's claim value
+/// so the submission checks it against the running instance.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct PendingFirstOwnerClaim {
+    pub(crate) claim_value: Zeroizing<String>,
+}
+
+impl fmt::Debug for PendingFirstOwnerClaim {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("PendingFirstOwnerClaim(<redacted>)")
+    }
+}
+
+impl PendingFirstOwnerClaim {
+    /// Seals this claim for the browser holding `browser_binding`, to be
+    /// submitted before `expires_at_unix_secs`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SealError`] when the value is too long to frame or randomness
+    /// is unavailable.
+    pub(crate) fn seal(
+        &self,
+        keys: &HandshakeKeys,
+        browser_binding: &[u8],
+        expires_at_unix_secs: u64,
+    ) -> Result<String, SealError> {
+        let frame = Frame::sealing(expires_at_unix_secs, |frame| {
+            frame.put_str(self.claim_value.as_str())
+        })?;
+        keys.seal(&aad(FIRST_OWNER_CLAIM_AAD, browser_binding), &frame.0)
+    }
+
+    /// Opens the claim sealed for `browser_binding`, if it is intact, belongs
+    /// to that browser, and has not expired at `now_unix_secs`.
+    pub(crate) fn open(
+        keys: &HandshakeKeys,
+        browser_binding: &[u8],
+        sealed: &[u8],
+        now_unix_secs: u64,
+    ) -> Option<Self> {
+        let aad = aad(FIRST_OWNER_CLAIM_AAD, browser_binding);
+        open(keys, &aad, sealed, now_unix_secs, |reader| {
+            Some(Self {
+                claim_value: Zeroizing::new(reader.str()?),
             })
         })
     }
@@ -640,6 +695,53 @@ mod tests {
         ] {
             assert_eq!(
                 PendingWorkspaceChoice::open(&keys(), &browser, sealed, now),
+                None,
+                "{case}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_first_owner_claim_opens_only_in_its_browser_within_its_lifetime_and_redacts_debug() {
+        const BROWSER: [u8; 32] = [0x42; 32];
+        const SECRET: &str = "claim-secret-value-never-in-debug";
+        let claim = PendingFirstOwnerClaim {
+            claim_value: Zeroizing::new(SECRET.to_owned()),
+        };
+        assert!(!format!("{claim:?}").contains(SECRET));
+        let sealed = claim
+            .seal(&keys(), &BROWSER, NOW + 300)
+            .expect("sealed claim");
+        assert_eq!(
+            PendingFirstOwnerClaim::open(&keys(), &BROWSER, sealed.as_bytes(), NOW),
+            Some(claim)
+        );
+        let approval = approval()
+            .seal(&keys(), &BROWSER, NOW + 300)
+            .expect("sealed approval");
+        let choice = choice()
+            .seal(&keys(), &BROWSER, NOW + 300)
+            .expect("sealed choice");
+        let session = session()
+            .seal(&keys(), STATE, NOW + 300)
+            .expect("sealed session");
+        let rotated = HandshakeKeys::derive(b"rotated signing key").expect("keys");
+        for (case, keys, browser, sealed, now) in [
+            (
+                "another browser",
+                keys(),
+                [0x43; 32],
+                sealed.as_bytes(),
+                NOW,
+            ),
+            ("at expiry", keys(), BROWSER, sealed.as_bytes(), NOW + 300),
+            ("a rotated key", rotated, BROWSER, sealed.as_bytes(), NOW),
+            ("an approval", keys(), BROWSER, approval.as_bytes(), NOW),
+            ("a choice", keys(), BROWSER, choice.as_bytes(), NOW),
+            ("a sign-in", keys(), BROWSER, session.as_bytes(), NOW),
+        ] {
+            assert_eq!(
+                PendingFirstOwnerClaim::open(&keys, &browser, sealed, now),
                 None,
                 "{case}"
             );

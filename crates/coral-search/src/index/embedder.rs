@@ -13,13 +13,15 @@
 //! each reconcile pass, and it drains once when the model is ready.
 //!
 //! The model runs only for a text that has no reusable vector in the same
-//! Workspace: one of the current Embedder revision whose row keeps the
+//! Workspace: one of a same-model Embedder revision whose row keeps the
 //! SHA-256 of the text it was made from, written with its stamp. Before
 //! the model runs on a batch, a row whose own vector was made from its text
-//! keeps that vector and takes the row's new stamp, and a row whose text
-//! another row's vector was made from takes that vector through the same
-//! write as a model vector. A new Generation of a Provider whose Tools did
-//! not change, or a row written again with the same text, so runs no model.
+//! keeps that vector and promotes its revision and stamp in place, and a row
+//! whose text another row's vector was made from takes that vector through
+//! the same write as a model vector. Unchanged Tools in a new Generation,
+//! unchanged texts after a same-model index-text change, and rows written
+//! again with the same text therefore run no model when a reusable vector
+//! holds a valid matching text digest.
 //!
 //! A batch that fails is retried once after a pause. If the database failed,
 //! the drain starts no other batch, lets the running ones end, and the next
@@ -37,8 +39,10 @@ use std::num::NonZeroUsize;
 use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
 
+use coral_catalog::{PreparedDeclarationFields, ProviderGenerationId, ToolKey};
 use coral_db::UnixNanos;
-use coral_embed::{Embed, EmbedError, MANIFEST};
+use coral_embed::{Embed, EmbedError, EmbedderRevision, IndexText, MANIFEST};
+use coral_provider::ProviderId;
 use coral_telemetry::metric::{self, EmbedBatchOutcome};
 use coral_telemetry::safe;
 use coral_workspace::WorkspaceId;
@@ -49,10 +53,30 @@ use tracing::Instrument as _;
 use tracing::field::Empty;
 
 use super::SearchIndex;
-use crate::index_text::{IndexTextSource, index_text};
+use crate::index_text::{
+    IndexTextSource, bounded_provider_field_names, bounded_provider_index_text, index_text,
+};
 use crate::indexer::{self, IndexError};
 
+#[cfg(test)]
+pub(crate) use repository::entity_kind;
 use repository::{EntityText, EntityVector, StaleEntity, StampMove, TextSha256};
+
+/// Embeds `texts` on the model threads, skipping the round trip when empty and
+/// rejecting model errors or non-finite vectors.
+async fn embed_batch_texts(
+    threads: &EmbedThreads,
+    texts: Vec<String>,
+) -> Result<Result<Vec<Vec<f32>>, BatchError>, ThreadGone> {
+    if texts.is_empty() {
+        return Ok(Ok(Vec::new()));
+    }
+    let vectors = threads.embed(texts).await?;
+    Ok(match vectors.into_iter().collect::<Result<Vec<_>, _>>() {
+        Ok(vectors) if vectors.iter().all(|vector| finite(vector)) => Ok(vectors),
+        Ok(_) | Err(_) => Err(BatchError::Embed),
+    })
+}
 
 /// The rows one write holds at most.
 pub(crate) const BATCH_ROWS: usize = 32;
@@ -466,25 +490,40 @@ impl SearchIndex {
         if rows.is_empty() {
             return Ok(Ok(0));
         }
-        let texts = rows.iter().map(entity_index_text).collect::<Vec<_>>();
+        let prepared = match self
+            .prepare_batch_texts(threads.model(), workspace_id, rows)
+            .await
+        {
+            Ok(prepared) => prepared,
+            Err(error) => return Ok(Err(error)),
+        };
+        if prepared.is_empty() {
+            return Ok(Ok(0));
+        }
+        let (rows, texts): (Vec<_>, Vec<_>) = prepared.into_iter().unzip();
         let digests = texts
             .iter()
             .map(|text| text_sha256(text))
             .collect::<Vec<_>>();
         let revision = MANIFEST.embedder_revision();
-        let reusable = self
+        let reusable_revisions_owned = MANIFEST.reusable_embedder_revisions();
+        let reusable_revisions = reusable_revisions_owned
+            .iter()
+            .map(EmbedderRevision::as_str)
+            .collect::<Vec<_>>();
+        let reusable = match self
             .read_snapshot(async |transaction| {
                 Reusable::read(
                     transaction,
                     workspace_id,
-                    revision.as_str(),
+                    &reusable_revisions,
                     &rows,
                     &digests,
                 )
                 .await
             })
-            .await;
-        let reusable = match reusable {
+            .await
+        {
             Ok(reusable) => reusable,
             Err(error) => return Ok(Err(BatchError::Index(error))),
         };
@@ -494,10 +533,9 @@ impl SearchIndex {
             embedded,
             texts,
         } = reusable.plan(&rows, texts, &digests);
-        let model_vectors = threads.embed(texts).await?;
-        let model_vectors = match model_vectors.into_iter().collect::<Result<Vec<_>, _>>() {
-            Ok(vectors) if vectors.iter().all(|vector| finite(vector)) => vectors,
-            Ok(_) | Err(_) => return Ok(Err(BatchError::Embed)),
+        let model_vectors = match embed_batch_texts(threads, texts).await? {
+            Ok(vectors) => vectors,
+            Err(error) => return Ok(Err(error)),
         };
         let span = tracing::Span::current();
         span.record(
@@ -518,6 +556,7 @@ impl SearchIndex {
             .write_batch(
                 workspace_id,
                 revision.as_str(),
+                &reusable_revisions,
                 &moves,
                 &copies,
                 &model_vectors,
@@ -534,13 +573,114 @@ impl SearchIndex {
             .map_err(BatchError::Index))
     }
 
+    /// Builds the embed text for each row in the batch.
+    ///
+    /// Keeps baseline text for every Private Tool, every Shared Tool, and
+    /// every Provider Tool whose baseline text fits within [`MANIFEST`]'s
+    /// token limit. Only when a batch holds at least one Provider Tool whose
+    /// baseline text exceeds [`MANIFEST`]'s token limit does this read
+    /// `PreparedDeclarationFields` grouped by Generation in a read snapshot
+    /// (dropping the `SchemaGraph` before ONNX runs), skip any row whose
+    /// Generation was replaced or deleted, and shape the remaining oversized
+    /// Provider Tools.
+    async fn prepare_batch_texts(
+        &self,
+        model: &dyn Embed,
+        workspace_id: &WorkspaceId,
+        rows: Vec<EntityText>,
+    ) -> Result<Vec<(EntityText, String)>, BatchError> {
+        let baseline_texts = rows.iter().map(entity_index_text).collect::<Vec<_>>();
+        match MANIFEST.index_text {
+            IndexText::PathTitleDescriptionParameterNames => {
+                return Ok(rows.into_iter().zip(baseline_texts).collect());
+            }
+            IndexText::BoundedProviderPathTitleDescriptionFieldNames => {}
+        }
+
+        let mut needs_shaping = HashSet::new();
+        let mut grouped: HashMap<(ProviderId, ProviderGenerationId), Vec<ToolKey>> = HashMap::new();
+        for (index, (row, baseline_text)) in rows.iter().zip(&baseline_texts).enumerate() {
+            let Some(identity) = &row.provider_tool else {
+                continue;
+            };
+            let Ok(tokens) = model.count_tokens(baseline_text, true) else {
+                return Err(BatchError::Embed);
+            };
+            if tokens <= MANIFEST.max_tokens {
+                continue;
+            }
+            needs_shaping.insert(index);
+            grouped
+                .entry((
+                    identity.provider_id.clone(),
+                    identity.provider_generation_id.clone(),
+                ))
+                .or_default()
+                .push(identity.tool_key.clone());
+        }
+
+        if needs_shaping.is_empty() {
+            return Ok(rows.into_iter().zip(baseline_texts).collect());
+        }
+
+        let fields_by_tool: HashMap<(ProviderGenerationId, ToolKey), PreparedDeclarationFields> =
+            self.read_snapshot(async |transaction| {
+                let mut fields_by_tool = HashMap::new();
+                for ((provider_id, generation_id), tool_keys) in &grouped {
+                    let prepared =
+                        coral_provider::active_generation_declaration_fields_in_transaction(
+                            transaction,
+                            workspace_id,
+                            provider_id,
+                            generation_id,
+                            tool_keys,
+                        )
+                        .await?;
+                    for (tool_key, fields) in prepared {
+                        fields_by_tool.insert((generation_id.clone(), tool_key), fields);
+                    }
+                }
+                Ok(fields_by_tool)
+            })
+            .await
+            .map_err(BatchError::Index)?;
+
+        let mut prepared = Vec::with_capacity(rows.len());
+        for (index, (row, baseline_text)) in rows.into_iter().zip(baseline_texts).enumerate() {
+            if !needs_shaping.contains(&index) {
+                prepared.push((row, baseline_text));
+                continue;
+            }
+            let Some(identity) = &row.provider_tool else {
+                continue;
+            };
+            let Some(fields) = fields_by_tool.get(&(
+                identity.provider_generation_id.clone(),
+                identity.tool_key.clone(),
+            )) else {
+                // The Generation was replaced or deleted before our catalog
+                // snapshot; skip this row cleanly and let reconcile remove it.
+                continue;
+            };
+            let bounded_fields = bounded_provider_field_names(fields.entries());
+            let Ok(shaped) =
+                bounded_provider_index_text(&entity_text_source(&row), &bounded_fields, model)
+            else {
+                return Err(BatchError::Embed);
+            };
+            prepared.push((row, shaped));
+        }
+        Ok(prepared)
+    }
+
     /// Writes one batch in one transaction under the Workspace's index lock:
-    /// moves each stamp of `moves` onto its row's own vector, and writes
+    /// promotes each row of `moves` in place on its own vector, and writes
     /// `copies` and `model_vectors`.
     async fn write_batch(
         &self,
         workspace_id: &WorkspaceId,
         revision: &str,
+        reusable_revisions: &[&str],
         moves: &[StampMove<'_>],
         copies: &[EntityVector<'_>],
         model_vectors: &[EntityVector<'_>],
@@ -548,8 +688,14 @@ impl SearchIndex {
         self.within_limit(async {
             let mut transaction = self.database.begin().await?;
             indexer::lock_workspace(&mut transaction, workspace_id).await?;
-            let restamped =
-                repository::move_stamps(&mut transaction, workspace_id, revision, moves).await?;
+            let restamped = repository::move_stamps(
+                &mut transaction,
+                workspace_id,
+                revision,
+                reusable_revisions,
+                moves,
+            )
+            .await?;
             let taken =
                 repository::write_vectors(&mut transaction, workspace_id, revision, copies).await?;
             let embedded =
@@ -638,17 +784,18 @@ struct Reusable {
 }
 
 impl Reusable {
-    /// Reads, from the vectors of `revision` in the Workspace, the vectors
-    /// `rows` can reuse. `digests` holds the digest of each row's text.
+    /// Reads, from the vectors of `reusable_revisions` in the Workspace, the
+    /// vectors `rows` can reuse. `digests` holds the digest of each row's text.
     async fn read(
         transaction: &mut coral_db::Transaction<'_>,
         workspace_id: &WorkspaceId,
-        revision: &str,
+        reusable_revisions: &[&str],
         rows: &[EntityText],
         digests: &[TextSha256],
     ) -> Result<Self, IndexError> {
         let stored =
-            repository::vectors_of_texts(transaction, workspace_id, revision, digests).await?;
+            repository::vectors_of_texts(transaction, workspace_id, reusable_revisions, digests)
+                .await?;
         let own_matches = rows
             .iter()
             .zip(digests)
@@ -753,15 +900,19 @@ fn text_sha256(text: &str) -> TextSha256 {
     Sha256::digest(text.as_bytes()).into()
 }
 
-fn entity_index_text(row: &EntityText) -> String {
-    index_text(&IndexTextSource {
+fn entity_text_source(row: &EntityText) -> IndexTextSource<'_> {
+    IndexTextSource {
         kind: row.kind,
         qualified_name: &row.qualified_name,
         title: &row.title,
         description: &row.description,
         provider_name: &row.provider_name,
         field_names: &row.field_names,
-    })
+    }
+}
+
+fn entity_index_text(row: &EntityText) -> String {
+    index_text(&entity_text_source(row))
 }
 
 enum BatchOutcome {
@@ -809,6 +960,7 @@ struct ThreadGone;
 /// The OS threads that run the model for the Embedder, at low priority,
 /// each one batch at a time. They stop when the Embedder drops this handle.
 struct EmbedThreads {
+    model: Arc<dyn Embed>,
     jobs: std::sync::mpsc::Sender<EmbedJob>,
 }
 
@@ -846,7 +998,14 @@ impl EmbedThreads {
                     });
                 })?;
         }
-        Ok(Self { jobs })
+        Ok(Self {
+            model: Arc::clone(model),
+            jobs,
+        })
+    }
+
+    fn model(&self) -> &dyn Embed {
+        self.model.as_ref()
     }
 
     async fn embed(

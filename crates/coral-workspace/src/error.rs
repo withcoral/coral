@@ -1,3 +1,5 @@
+use crate::UserId;
+
 /// Workspace Module failure.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -19,6 +21,17 @@ pub enum Error {
     /// Email resolution cannot safely select one stable User.
     #[error("More than one eligible person matches this email. No access was granted.")]
     AmbiguousEmail,
+    /// A current Organization Member, enabled or disabled, already holds the
+    /// email. It names that User.
+    #[error("another person already has this email")]
+    EmailHeld(UserId),
+    /// The deployment does not let an Organization Owner create a Member from an email.
+    #[error("this deployment does not create people from an email")]
+    EmailAdmissionOff,
+    /// The deployment does not let an Organization Owner change an email:
+    /// the identity provider owns it.
+    #[error("this deployment does not change emails")]
+    EmailChangesOff,
     /// The Workspace is absent or concealed from this User.
     #[error("Workspace was not found")]
     WorkspaceNotFound,
@@ -34,6 +47,10 @@ pub enum Error {
     /// enabled Owner.
     #[error("Organization must keep at least one enabled Owner; assign another Owner first")]
     LastOrganizationOwner,
+    /// Creating the first Organization Owner is refused once a current Owner
+    /// exists.
+    #[error("Organization already has an Owner")]
+    OrganizationOwnerAlreadyExists,
     /// A Workspace Membership needs a current enabled Organization Membership.
     #[error("a Workspace Member must have an enabled Organization Membership")]
     MemberTargetNotEnabled,
@@ -109,6 +126,9 @@ impl Error {
             | Self::RequestAlreadyApplied
             | Self::MembershipAlreadyExists
             | Self::AmbiguousEmail
+            | Self::EmailHeld(_)
+            | Self::EmailAdmissionOff
+            | Self::EmailChangesOff
             | Self::WorkspaceAlreadyActive
             | Self::WorkspaceAlreadyArchived
             | Self::MembershipNotFound
@@ -117,6 +137,7 @@ impl Error {
             | Self::OwnerTargetNotEnabled
             | Self::OrganizationMembershipNotFound
             | Self::LastOrganizationOwner
+            | Self::OrganizationOwnerAlreadyExists
             | Self::MemberTargetNotEnabled
             | Self::AccessRemovalMismatch
             | Self::CredentialGeneration
@@ -166,6 +187,9 @@ impl Error {
             | Self::RequestAlreadyApplied
             | Self::MembershipAlreadyExists
             | Self::AmbiguousEmail
+            | Self::EmailHeld(_)
+            | Self::EmailAdmissionOff
+            | Self::EmailChangesOff
             | Self::WorkspaceNotFound
             | Self::PermissionDenied(_)
             | Self::WorkspaceArchived
@@ -177,6 +201,7 @@ impl Error {
             | Self::OwnerTargetNotEnabled
             | Self::OrganizationMembershipNotFound
             | Self::LastOrganizationOwner
+            | Self::OrganizationOwnerAlreadyExists
             | Self::MemberTargetNotEnabled
             | Self::AccessRemovalMismatch
             | Self::AgentNotFound
@@ -389,6 +414,7 @@ mod tests {
             Error::EtagMismatch,
             Error::MembershipNotFound,
             Error::LastWorkspaceOwner,
+            Error::OrganizationOwnerAlreadyExists,
             Error::CorruptData("row".to_owned()),
             Error::Database(coral_db::Error::WriterBusy),
         ] {

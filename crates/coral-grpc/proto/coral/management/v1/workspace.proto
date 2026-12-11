@@ -44,6 +44,18 @@ enum WorkspaceRole {
   WORKSPACE_ROLE_MEMBER = 2;
 }
 
+// How an Organization Owner invites people in this deployment.
+enum InviteMode {
+  // Not supplied or not recognized by this client.
+  INVITE_MODE_UNSPECIFIED = 0;
+  // Sign-in admits people without an invitation, or sign-in is off.
+  INVITE_MODE_NONE = 1;
+  // Built-in Sign-in: an invite issues a one-time Credential Link.
+  INVITE_MODE_CREDENTIAL_LINK = 2;
+  // Identity-provider invitations: an invite creates the User by email before sign-in.
+  INVITE_MODE_IDENTITY_PROVIDER = 3;
+}
+
 // Narrow authorized presentation, never authentication rows or verification evidence.
 message UserProfile {
   // Stable User resource name.
@@ -83,6 +95,8 @@ message Workspace {
   // The deployment's fixed `/mcp` endpoint, where a User picks this or another
   // Workspace when they sign in. Empty when sign-in is not configured.
   string organization_mcp_endpoint = 13;
+  // How an Organization Owner invites people in this deployment.
+  InviteMode invite_mode = 14;
 }
 
 // First-party creation request.

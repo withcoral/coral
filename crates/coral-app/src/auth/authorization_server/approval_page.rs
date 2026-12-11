@@ -5,6 +5,7 @@
 //! person also picks the Workspace. This module renders every byte of it and
 //! escapes every value it is handed.
 
+use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::sync::LazyLock;
 
@@ -60,7 +61,7 @@ static CONTENT_SECURITY_POLICY: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
-pub(super) const APPROVAL_PAGE_STYLES: &str = include_str!("approval_page/approval.css");
+pub(in crate::auth) const APPROVAL_PAGE_STYLES: &str = include_str!("approval_page/approval.css");
 const APPROVAL_PAGE: &str = include_str!("approval_page/approval.html");
 const AUTHORIZE_PATH: &str = "/oauth/authorize";
 
@@ -103,6 +104,57 @@ pub(super) fn browser_binding_for_page(
     Ok(BrowserBinding::from_bytes(*binding))
 }
 
+/// Verified browser-bound POST form envelope shared by authorization-server
+/// HTML pages (approval, Workspace choice, and first-owner claim).
+pub(super) struct BrowserBoundForm {
+    pub(super) browser_binding: BrowserBinding,
+    pub(super) body: axum::body::Bytes,
+}
+
+/// Checks exact `Origin`, the browser-binding cookie, and
+/// `application/x-www-form-urlencoded`, and reads at most `MAX_FORM_BYTES`.
+pub(super) async fn read_browser_bound_form(
+    request: Request,
+    expected_origin: &str,
+    secure_cookie: bool,
+) -> Result<BrowserBoundForm, ()> {
+    let (parts, body) = request.into_parts();
+    if !has_exact_origin(&parts.headers, expected_origin) {
+        return Err(());
+    }
+    let browser_binding = browser_binding_from_headers(&parts.headers, secure_cookie).ok_or(())?;
+    let content_type = parts
+        .headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .map(str::trim);
+    if content_type != Some("application/x-www-form-urlencoded") {
+        return Err(());
+    }
+    let body = to_bytes(body, MAX_FORM_BYTES).await.map_err(|_error| ())?;
+    Ok(BrowserBoundForm {
+        browser_binding,
+        body,
+    })
+}
+
+/// Validates that `ticket` is a non-empty base64url string.
+///
+/// A sealed ticket is base64url; anything else cannot open, so it is rejected
+/// with the rest of the malformed form.
+pub(super) fn parse_base64url_ticket(ticket: Option<String>) -> Result<Zeroizing<String>, ()> {
+    ticket
+        .filter(|ticket| {
+            !ticket.is_empty()
+                && ticket
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        })
+        .map(Zeroizing::new)
+        .ok_or(())
+}
+
 /// The fields of an approval page's submission.
 pub(super) struct Submission {
     pub(super) ticket: Zeroizing<String>,
@@ -120,25 +172,11 @@ pub(super) async fn parse_submission(
     expected_origin: &str,
     secure_cookie: bool,
 ) -> Result<Submission, ()> {
-    let (parts, body) = request.into_parts();
-    if !has_exact_origin(&parts.headers, expected_origin) {
-        return Err(());
-    }
-    let browser_binding = browser_binding_from_headers(&parts.headers, secure_cookie).ok_or(())?;
-    let content_type = parts
-        .headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.split(';').next())
-        .map(str::trim);
-    if content_type != Some("application/x-www-form-urlencoded") {
-        return Err(());
-    }
-    let body = to_bytes(body, MAX_FORM_BYTES).await.map_err(|_error| ())?;
+    let form = read_browser_bound_form(request, expected_origin, secure_cookie).await?;
     let mut ticket = None;
     let mut decision = None;
     let mut workspace = None;
-    for (index, (name, value)) in form_urlencoded::parse(&body).enumerate() {
+    for (index, (name, value)) in form_urlencoded::parse(&form.body).enumerate() {
         if index >= 3 {
             return Err(());
         }
@@ -155,21 +193,9 @@ pub(super) async fn parse_submission(
             _ => return Err(()),
         }
     }
-    // A sealed approval is base64url; anything else cannot open, so it is
-    // rejected here with the rest of the malformed form.
-    let ticket = Zeroizing::new(
-        ticket
-            .filter(|ticket| {
-                !ticket.is_empty()
-                    && ticket
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-            })
-            .ok_or(())?,
-    );
     Ok(Submission {
-        ticket,
-        browser_binding,
+        ticket: parse_base64url_ticket(ticket)?,
+        browser_binding: form.browser_binding,
         decision: decision.ok_or(())?,
         workspace,
     })
@@ -299,6 +325,32 @@ fn choice_rows(choices: &[Choice<'_>]) -> String {
     rows
 }
 
+/// Serves `body` as an authorization-server HTML page with the approval page's
+/// security headers: no script, no framing, no cache, and `same-origin`
+/// referrer policy so a same-origin form POST preserves its `Origin` while
+/// cross-origin navigations leak no referrer.
+pub(super) fn html_page(body: String) -> Response {
+    html_page_with_status(StatusCode::OK, body)
+}
+
+/// [`html_page`] with an explicit HTTP status code.
+pub(super) fn html_page_with_status(status: StatusCode, body: String) -> Response {
+    (
+        status,
+        approval_page_security_headers(),
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (
+                header::CONTENT_SECURITY_POLICY,
+                CONTENT_SECURITY_POLICY.as_str(),
+            ),
+            (header::X_FRAME_OPTIONS, "DENY"),
+        ],
+        body,
+    )
+        .into_response()
+}
+
 /// Renders the approval page for one pending authorization.
 ///
 /// `Cancel` comes before `Allow` in the form because the first submit button
@@ -336,46 +388,24 @@ pub(super) fn response(
                 format!("{redirect_host}:{}", redirect_uri.port_or_known_default()?),
             )
         };
-    // Read slots only from the trusted template. Never rescan substituted
-    // client text: a client named "@@ticket@@" must remain literal, not become
-    // the ticket. An unknown slot fails the whole page.
-    let mut body = String::with_capacity(APPROVAL_PAGE.len() + APPROVAL_PAGE_STYLES.len());
-    for (index, segment) in APPROVAL_PAGE.split("@@").enumerate() {
-        if index % 2 == 0 {
-            body.push_str(segment);
-            continue;
-        }
-        match segment {
-            "styles" => body.push_str(APPROVAL_PAGE_STYLES),
-            "client_name" => body.push_str(&escape_html(client_name)),
-            "client_identity" => body.push_str(&escape_html(&client_identity)),
-            "redirect_label" => body.push_str(redirect_label),
-            "redirect_destination" => body.push_str(&escape_html(&redirect_destination)),
-            "ticket" => body.push_str(&escape_html(ticket)),
-            "access_scope" => body.push_str(scoped.access_scope),
-            "decision_title" => body.push_str(scoped.decision_title),
-            "form_action" => body.push_str(scoped.form_action),
-            "account" => body.push_str(&scoped.account),
-            "choices" => body.push_str(&scoped.choices),
-            "cancel_label" => body.push_str(&scoped.cancel_label),
-            "primary_action" => body.push_str(&scoped.primary_action),
+    let body = render_template(APPROVAL_PAGE, |slot| {
+        Some(match slot {
+            "client_name" => Cow::Owned(escape_html(client_name)),
+            "client_identity" => Cow::Owned(escape_html(&client_identity)),
+            "redirect_label" => Cow::Borrowed(redirect_label),
+            "redirect_destination" => Cow::Owned(escape_html(&redirect_destination)),
+            "ticket" => Cow::Owned(escape_html(ticket)),
+            "access_scope" => Cow::Borrowed(scoped.access_scope),
+            "decision_title" => Cow::Borrowed(scoped.decision_title),
+            "form_action" => Cow::Borrowed(scoped.form_action),
+            "account" => Cow::Borrowed(&scoped.account),
+            "choices" => Cow::Borrowed(&scoped.choices),
+            "cancel_label" => Cow::Borrowed(&scoped.cancel_label),
+            "primary_action" => Cow::Borrowed(&scoped.primary_action),
             _ => return None,
-        }
-    }
-    let mut response = (
-        StatusCode::OK,
-        approval_page_security_headers(),
-        [
-            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
-            (
-                header::CONTENT_SECURITY_POLICY,
-                CONTENT_SECURITY_POLICY.as_str(),
-            ),
-            (header::X_FRAME_OPTIONS, "DENY"),
-        ],
-        body,
-    )
-        .into_response();
+        })
+    })?;
+    let mut response = html_page(body);
     response.headers_mut().insert(
         header::SET_COOKIE,
         approval_cookie_header(browser_binding, secure_cookie)?,
@@ -383,11 +413,36 @@ pub(super) fn response(
     Some(response)
 }
 
+/// Substitutes `@@slot@@` placeholders in one pass over `template`, supplying
+/// [`APPROVAL_PAGE_STYLES`] for `styles` so substituted client text is never
+/// rescanned as template markup. Returns `None` on any unknown slot.
+pub(in crate::auth) fn render_template<'a>(
+    template: &str,
+    mut slot: impl FnMut(&str) -> Option<Cow<'a, str>>,
+) -> Option<String> {
+    let mut body = String::with_capacity(template.len() + APPROVAL_PAGE_STYLES.len());
+    for (index, segment) in template.split("@@").enumerate() {
+        if index % 2 == 0 {
+            body.push_str(segment);
+            continue;
+        }
+        if segment == "styles" {
+            body.push_str(APPROVAL_PAGE_STYLES);
+        } else {
+            body.push_str(&slot(segment)?);
+        }
+    }
+    Some(body)
+}
+
 /// What a person with no Workspace reads in place of the choices.
 const NO_CHOICE: &str = "\n        <div class=\"empty\"><p>You are not a member of a workspace.</p>\
                          <p>Create a workspace in Coral. Then sign in again.</p></div>";
 
-fn approval_cookie_header(browser_binding: &BrowserBinding, secure: bool) -> Option<HeaderValue> {
+pub(super) fn approval_cookie_header(
+    browser_binding: &BrowserBinding,
+    secure: bool,
+) -> Option<HeaderValue> {
     let name = approval_cookie_name(secure);
     let encoded_binding = Zeroizing::new(URL_SAFE_NO_PAD.encode(browser_binding.as_bytes()));
     let secure_attribute = if secure { "; Secure" } else { "" };
@@ -442,7 +497,7 @@ fn display_host(host: &Host<&str>) -> String {
     }
 }
 
-fn escape_html(value: &str) -> String {
+pub(in crate::auth) fn escape_html(value: &str) -> String {
     let mut escaped = String::with_capacity(value.len());
     for character in value.chars() {
         escaped.push_str(match character {

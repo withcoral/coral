@@ -3,7 +3,7 @@ import { createRoutesStub, useSearchParams } from 'react-router'
 import { expect, fn, waitFor, within } from 'storybook/test'
 import { PageLayout } from '@/wax/components/page-layout'
 import { trail } from '@/views/management/layout'
-import { resizeViewport } from '@/wax/storybook/browser'
+import { hover, resizeViewport, unhover } from '@/wax/storybook/browser'
 import { Activity } from './activity'
 import { ProviderMarksContext } from './call-tool'
 import { ActionReviewSession } from '../actions/review'
@@ -116,8 +116,11 @@ async function expectSourceLine(dialog: HTMLElement, line: number) {
   await expect(within(source).getByRole('status')).toHaveTextContent(`Line ${line}`)
 }
 
-const openDrawer = async (canvasElement: HTMLElement, name?: string) =>
-  within(canvasElement.ownerDocument.body).findByRole('dialog', name ? { name } : undefined)
+/** The panel of the drawer that holds a record's details. */
+const openDetails = async (
+  canvasElement: HTMLElement,
+  name: string | RegExp = /^(Activity details|Review action)$/,
+) => within(canvasElement.ownerDocument.body).findByRole('region', { name })
 
 const workspace = 'workspaces/finance'
 const task = `${workspace}/tasks/invoices`
@@ -346,18 +349,20 @@ export default meta
 type Story = StoryObj<typeof meta>
 export const MixedHistory: Story = {
   play: async ({ canvasElement }) => {
-    const dialog = await within(canvasElement.ownerDocument.body).findByRole('dialog')
+    const dialog = await openDetails(canvasElement)
     const drawer = within(dialog)
     // The call shows beside its Run's program, at the line that made it.
     await expectSourceLine(dialog, 4)
     await expect(drawer.getByText('Arguments (3)')).toBeVisible()
-    await expect(drawer.getByRole('button', { name: 'Close details' })).toBeVisible()
+    await expect(
+      within(canvasElement.ownerDocument.body).getByRole('button', { name: 'Close details' }),
+    ).toBeVisible()
     await expect(drawer.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument()
     await expect(drawer.queryByText('Copy link')).not.toBeInTheDocument()
-    await expectAlignedHeaders(await openDrawer(canvasElement))
+    await expectAlignedHeaders(await openDetails(canvasElement))
   },
 }
-/** The live toggle sits right after the list heading, and Tab moves from it to the table. */
+/** The live toggle sits right after the list heading. Tab moves from it to the filter, then into the list. */
 export const LiveToggleOrder: Story = {
   args: { page: { ...page, selected: null, selectedRow: null, detail: null } },
   parameters: { initialEntry: '/workspaces/finance/activity' },
@@ -367,7 +372,11 @@ export const LiveToggleOrder: Story = {
     await expect(heading.nextElementSibling).toContainElement(live)
     live.focus()
     await userEvent.tab()
-    await expect(canvas.getByRole('table', { name: 'Activity records' })).toHaveFocus()
+    await expect(canvas.getByRole('searchbox', { name: 'Filter tasks' })).toHaveFocus()
+    await userEvent.tab()
+    // The list of top-level records comes next, at its first record.
+    const roots = canvas.getByRole('table', { name: 'Tasks and runs' })
+    await expect(within(roots).getAllByRole('link')[0]).toHaveFocus()
   },
 }
 export const CompletionFeedback: Story = {
@@ -383,16 +392,21 @@ export const CompletionFeedback: Story = {
       },
     },
   },
-  // On a phone the Task heading wraps; its status and close control still centre on its first line.
+  // On a phone the Task heading wraps; its status and live toggle still centre on its first
+  // line. The feedback shows as the agent wrote it, in the header above the waterfall.
   globals: shortScreen,
   play: async ({ canvasElement }) => {
-    const dialog = await openDrawer(canvasElement, 'Activity details')
-    const heading = within(dialog).getByRole('heading', { level: 2, name: goal.intent })
+    const body = within(canvasElement.ownerDocument.body)
+    const facts = await body.findByRole('region', { name: 'Task' })
+    const drawer = body.getByRole('dialog', { name: 'Task activity' })
+    await expect(body.queryByRole('region', { name: 'Activity details' })).toBeNull()
+    const heading = within(drawer).getByRole('heading', { level: 2, name: goal.intent })
     const line = parseFloat(getComputedStyle(heading).lineHeight)
     await expect(heading.getBoundingClientRect().height).toBeGreaterThan(line * 2)
-    await expectAlignedHeaders(dialog)
-    // Nothing to decide leaves no footer bar.
-    for (const footer of dialog.querySelectorAll('footer')) await expect(footer).not.toBeVisible()
+    await expectAlignedHeaders(drawer)
+    await expect(
+      within(facts).getByText(/^I could not find a tool to export invoices\./).textContent,
+    ).toBe('I could not find a tool to export invoices.\nSearch returned no matching tools.')
   },
 }
 export const StreamingHistory: Story = {
@@ -486,14 +500,17 @@ export const SingleLineRows: Story = {
     },
   },
   play: async ({ canvasElement }) => {
-    const canvas = within(canvasElement)
+    const canvas = within(canvasElement.ownerDocument.body)
     const table = canvas.getByRole('table', { name: 'Activity records' })
+    // Two lines of set heights: the record's, which never wraps, and its track's.
     for (const row of within(table).getAllByRole('row')) {
-      await expect(row.getBoundingClientRect().height).toBeLessThanOrEqual(44)
+      await expect(row.getBoundingClientRect().height).toBeLessThanOrEqual(61)
     }
-    const label = within(table).getByRole('link', {
+    // The long name is the Task's: its row in the list never wraps.
+    const label = within(canvas.getByRole('table', { name: 'Tasks and runs' })).getByRole('link', {
       name: 'Find overdue invoices and notify their owners. '.repeat(12).trim(),
     }).parentElement!
+    await expect(label.getBoundingClientRect().height).toBeLessThanOrEqual(24)
     await expect(label.scrollWidth).toBeGreaterThan(label.clientWidth)
     await expect(getComputedStyle(label).textOverflow).toBe('ellipsis')
     await expect(within(table).queryByRole('img', { name: /^workspace:/ })).not.toBeInTheDocument()
@@ -600,11 +617,24 @@ export const ProviderTools: Story = {
       </ProviderMarksContext>
     ),
   ],
-  play: async ({ canvas }) => {
-    const table = canvas.getByRole('table', { name: 'Activity records' })
-    // A call of a provider the workspace has: its logo and tool, its full Call Path on hover.
+  play: async ({ canvasElement }) => {
+    const table = await within(canvasElement.ownerDocument.body).findByRole('table', {
+      name: 'Activity records',
+    })
+    // A call of a provider the workspace has: its logo and tool, with a compact summary.
     await expect(within(table).getByRole('link', { name: 'Linear listIssues' })).toBeVisible()
-    await expect(within(table).getByTitle('coral.providers.linear.listIssues')).toBeVisible()
+    const link = within(table).getByRole('link', { name: 'Linear listIssues' })
+    if (await hover(link)) {
+      const summary = await waitFor(() => {
+        const open = within(document.body).getByRole('tooltip')
+        expect(open).toBeVisible()
+        expect(open).toHaveTextContent('listIssues')
+        return open
+      })
+      await expect(summary).toHaveTextContent('completed')
+      await expect(summary).not.toHaveTextContent('coral.providers.linear.listIssues')
+      await unhover(link)
+    }
     // A call whose provider is gone: its kind and its full Call Path.
     await expect(
       within(table).getByRole('link', { name: 'coral.providers.retired.lookup' }),
@@ -624,6 +654,11 @@ const ownerLookup: ParentInvocation = {
   callPath: 'coral.shared.crm.owner',
   toolKind: 'shared',
   sharedToolRevision: '4',
+}
+const archive: ParentInvocation = {
+  invocation: `${workspace}/invocations/archive`,
+  callPath: 'coral.private.billing.archive',
+  toolKind: 'private',
 }
 const nestedCall = (
   name: string,
@@ -654,6 +689,12 @@ export const NestedCalls: Story = {
           nestedCall('remind', remind.callPath, 'private'),
           nestedCall('issues', 'coral.providers.linear.listIssues', 'provider'),
           nestedCall('draft', 'coral.private.billing.draft', 'private'),
+          nestedCall('archive', archive.callPath, 'private'),
+        ]),
+        // Its body made no call.
+        [`${workspace}/invocations/draft`]: holding([]),
+        [archive.invocation]: holding([
+          nestedCall('store', 'coral.providers.drive.store', 'provider', archive),
         ]),
         [remind.invocation]: holding([
           nestedCall('send', 'coral.providers.mail.send', 'provider', remind),
@@ -665,22 +706,67 @@ export const NestedCalls: Story = {
       },
     },
   },
-  play: async ({ canvas }) => {
-    const table = canvas.getByRole('table', { name: 'Activity records' })
+  play: async ({ canvasElement, userEvent }) => {
+    const table = await within(canvasElement.ownerDocument.body).findByRole('table', {
+      name: 'Activity records',
+    })
     const row = (path: string) =>
       within(table)
         .getAllByRole('row')
         .find((candidate) => within(candidate).queryByRole('link', { name: path }))!
-    // An open tool call can close; a closed one can open; a provider tool's call holds none.
+    // An open tool call can close; a provider tool's call holds none, and neither does a
+    // tool call with no recorded call.
     for (const path of [remind.callPath, ownerLookup.callPath])
       await expect(within(row(path)).getByRole('button', { name: 'Collapse record' })).toBeVisible()
-    await expect(
-      within(row('coral.private.billing.draft')).getByRole('button', { name: 'Expand record' }),
-    ).toBeVisible()
-    await expect(within(row('coral.providers.linear.listIssues')).queryByRole('button')).toBeNull()
-    // The calls inside the open ones show.
+    for (const path of ['coral.providers.linear.listIssues', 'coral.private.billing.draft'])
+      await expect(within(row(path)).queryByRole('button')).toBeNull()
+    // The calls inside the open ones show, each one level under the call that made it.
     for (const path of ['coral.providers.mail.send', 'coral.providers.crm.getOwner'])
       await expect(within(table).getByRole('link', { name: path })).toBeVisible()
+    const level = (path: string) => Number(row(path).getAttribute('aria-level'))
+    await expect(level('coral.providers.mail.send')).toBe(level(remind.callPath) + 1)
+    await expect(level('coral.providers.crm.getOwner')).toBe(level(remind.callPath) + 2)
+    // A closed tool call hides the calls its body made, and opens again.
+    await userEvent.click(
+      within(row(ownerLookup.callPath)).getByRole('button', { name: 'Collapse record' }),
+    )
+    await expect(
+      within(table).queryByRole('link', { name: 'coral.providers.crm.getOwner' }),
+    ).toBeNull()
+    await userEvent.click(
+      within(row(ownerLookup.callPath)).getByRole('button', { name: 'Expand record' }),
+    )
+    await expect(
+      within(table).getByRole('link', { name: 'coral.providers.crm.getOwner' }),
+    ).toBeVisible()
+    // An open tool call heads the calls under it. Its toggle and its label stay where a
+    // closed tool call beside it has them.
+    await userEvent.click(
+      within(row(archive.callPath)).getByRole('button', { name: 'Collapse record' }),
+    )
+    const left = (element: Element) => element.getBoundingClientRect().left
+    const [open, closed] = [within(row(remind.callPath)), within(row(archive.callPath))]
+    await expect(left(open.getByRole('button', { name: 'Collapse record' }))).toBe(
+      left(closed.getByRole('button', { name: 'Expand record' })),
+    )
+    await expect(left(open.getByRole('link', { name: remind.callPath }))).toBe(
+      left(closed.getByRole('link', { name: archive.callPath })),
+    )
+    // A heading shares its single line with its track, at a row's height, so
+    // the headings pinned above the rows stack exactly. Its track spans what a row's does.
+    const box = (element: Element) => element.getBoundingClientRect()
+    const heading = row(remind.callPath)
+    await expect(heading).toHaveAttribute('data-pinned-heading')
+    const track = heading.querySelector('[data-timeline-track]')!
+    const link = open.getByRole('link', { name: remind.callPath })
+    await expect(box(track).top).toBeLessThan(box(link).bottom)
+    await expect(box(track).bottom).toBeGreaterThan(box(link).top)
+    await expect(Math.round(box(heading).height)).toBe(
+      Math.round(box(row('coral.providers.mail.send')).height),
+    )
+    const rowTrack = row('coral.providers.mail.send').querySelector('[data-timeline-track]')!
+    await expect(box(track).left).toBe(box(rowTrack).left)
+    await expect(box(track).right).toBe(box(rowTrack).right)
   },
 }
 export const Collapsed: Story = {
@@ -713,7 +799,7 @@ export const ScrollablePage: Story = {
     },
   },
   play: async ({ canvasElement }) => {
-    const list = within(canvasElement).getByRole('table', { name: 'Activity records' })
+    const list = within(canvasElement).getByRole('table', { name: 'Tasks and runs' })
     list.scrollTop = 400
     await expect(list.scrollTop).toBeGreaterThan(0)
   },
@@ -755,56 +841,12 @@ const busyTask = {
   selected: null,
   selectedRow: null,
 } satisfies ActivityPage
-const recordRow = (table: HTMLElement, name: RegExp | string) =>
-  within(table)
-    .getAllByRole('row')
-    .find((row) => within(row).queryByRole('link', { name }))!
 /**
- * Scroll to see an expanded Task pin under its day heading and an expanded Run pin
- * under its Task. Wax tests the pinning; Vitest tests that Activity nests the groups.
+ * A busy Task: scroll its waterfall to see the column headings stay pinned over its records.
+ * Wax tests the pinning; Vitest tests the order of the rows.
  */
 export const PinnedHeadings: Story = {
   args: { page: busyTask },
-}
-const collapsedRun: ActivityRow & { kind: 'run' } = {
-  ...execution,
-  name: `${run}-collapsed`,
-  submission: { ...execution.submission!, intent: 'Archive the paid invoices' },
-}
-/**
- * Expanding a record turns its row into a group heading without moving its toggle
- * or label, at the root and inside a Task. Wax owns the heading's cell layout.
- */
-export const HeadingAlignment: Story = {
-  args: {
-    page: {
-      ...page,
-      rows: [goal, { ...goal, name: `${task}-collapsed`, intent: 'Reconcile the ledger' }],
-      branches: {
-        [task]: { rows: [execution, collapsedRun], next: '', unavailable: false },
-        [run]: { rows: [], next: '', unavailable: false },
-      },
-      expanded: [task, run],
-      detail: null,
-      selected: null,
-      selectedRow: null,
-    },
-  },
-  play: async ({ canvasElement }) => {
-    const row = (name: string) => recordRow(canvasElement, name)
-    const left = (element: Element) => element.getBoundingClientRect().left
-    for (const [expanded, collapsed] of [
-      [goal.intent, 'Reconcile the ledger'],
-      ['Send invoice reminders', 'Archive the paid invoices'],
-    ] as const) {
-      const heading = within(row(expanded))
-      const plain = within(row(collapsed))
-      await expect(left(heading.getByRole('button', { name: 'Collapse record' }))).toBe(
-        left(plain.getByRole('button', { name: 'Expand record' })),
-      )
-      await expect(left(heading.getByRole('link'))).toBe(left(plain.getByRole('link')))
-    }
-  },
 }
 // Enough history to scroll well past 5000px collapsed. Tasks hold 0, 1 or 3
 // executions, and executions hold 0, 1 or 30 tools, in rotation.
@@ -1013,31 +1055,41 @@ export const LoadMoreRecords: Story = {
 export const DrawerNavigation: Story = {
   render: function DrawerNavigation() {
     const [query] = useSearchParams()
-    const rows = Array.from({ length: 40 }, (_, i) => ({
-      ...goal,
-      name: `${task}-${i}`,
-      intent: `Task ${i + 1}`,
-    }))
+    // One open Task whose waterfall lists forty searches.
+    const rows = Array.from(
+      { length: 40 },
+      (_, i) =>
+        ({
+          ...tool(`drawer-${i}`, 'search', 'succeeded', `Task ${i + 1}`),
+          position: i,
+        }) as ActivityRow & { kind: 'tool' },
+    )
     const selected = query.get('record')
     const selectedRow = rows.find((row) => row.name === selected) ?? null
     return (
       <Activity
         page={{
           ...page,
-          rows,
-          branches: {},
-          expanded: [],
+          rows: [goal],
+          branches: { [task]: { rows, total: '40', next: '', unavailable: false } },
+          expanded: [task],
           selected,
           selectedRow,
-          detail: selectedRow ? { kind: 'task', task: selectedRow } : null,
+          detail: selectedRow
+            ? {
+                kind: 'tool',
+                task,
+                interaction: selectedRow,
+                evidence: { kind: 'unknown' },
+              }
+            : null,
         }}
       />
     )
   },
   play: async ({ canvasElement, userEvent }) => {
-    const canvas = within(canvasElement)
     const screen = within(canvasElement.ownerDocument.body)
-    const list = canvas.getByRole('table', { name: 'Activity records' })
+    const list = await screen.findByRole('table', { name: 'Activity records' })
     const heading = within(list).getByRole('columnheader', { name: 'RECORD' })
     const top = heading.getBoundingClientRect().top
     list.scrollTop = list.scrollHeight
@@ -1046,52 +1098,22 @@ export const DrawerNavigation: Story = {
     const before = list.scrollTop
     for (const close of ['escape', 'button']) {
       await userEvent.click(within(list).getByRole('link', { name: 'Task 40' }))
-      const dialog = await screen.findByRole('dialog', { name: 'Activity details' })
-      await expect(within(dialog).getByRole('heading', { name: 'Task 40' })).toBeVisible()
-      await waitFor(() =>
-        expect(dialog.contains(canvasElement.ownerDocument.activeElement)).toBe(true),
+      const details = await screen.findByRole('region', { name: 'Activity details' })
+      await expect(within(details).getByRole('heading', { name: 'Task 40' })).toBeVisible()
+      const closeDetails = screen.getByRole('button', { name: 'Close details' })
+      await waitFor(() => expect(closeDetails).toHaveFocus())
+      // The details open below the waterfall, in the same drawer.
+      await expect(details.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+        list.getBoundingClientRect().bottom,
       )
-      // Once it has slid in, the drawer rests at the list's right, inside the window:
-      // against its edge when it floats, at the page's edge when it docks.
-      await waitFor(() => {
-        expect(dialog.getAnimations()).toHaveLength(0)
-        expect(dialog.getBoundingClientRect().right).toBeLessThanOrEqual(window.innerWidth)
-        expect(dialog.getBoundingClientRect().right).toBeGreaterThan(
-          list.getBoundingClientRect().right,
-        )
-      })
       if (close === 'escape') await userEvent.keyboard('{Escape}')
-      else await userEvent.click(within(dialog).getByRole('button', { name: 'Close details' }))
-      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-      await expect(list.scrollTop).toBe(before)
-      await expect(canvas.getByRole('heading', { name: 'Your recent activity' })).toBeVisible()
+      else await userEvent.click(closeDetails)
+      await waitFor(() =>
+        expect(screen.queryByRole('region', { name: 'Activity details' })).toBeNull(),
+      )
+      await expect(screen.getByRole('dialog', { name: 'Task activity' })).toBeVisible()
+      await waitFor(() => expect(list.scrollTop).toBe(before))
     }
-  },
-}
-export const ExpansionLimit: Story = {
-  args: {
-    page: {
-      ...page,
-      rows: Array.from({ length: 25 }, (_, i) => ({
-        ...goal,
-        name: `${task}-${i}`,
-        intent: `Task ${i + 1}`,
-      })),
-      expanded: Array.from({ length: 20 }, (_, i) => `${task}-${i}`),
-      branches: {},
-      detail: null,
-      selected: null,
-      selectedRow: null,
-    },
-  },
-  play: async ({ canvasElement }) => {
-    const canvas = within(canvasElement)
-    for (const control of canvas.getAllByRole('button', { name: 'Expand record' }))
-      await expect(control).toBeDisabled()
-    for (const control of canvas.getAllByRole('button', { name: 'Collapse record' }))
-      await expect(control).toBeEnabled()
-    await expect(canvas.queryByRole('navigation', { name: 'Activity scope' })).toBeNull()
-    await expect(canvas.queryByRole('link', { name: /Scope to / })).toBeNull()
   },
 }
 export const StandaloneExecution: Story = {
@@ -1116,7 +1138,7 @@ export const StandaloneExecution: Story = {
     },
   },
   play: async ({ canvasElement }) => {
-    await expectAlignedHeaders(await openDrawer(canvasElement, 'Activity details'))
+    await expectAlignedHeaders(await openDetails(canvasElement, 'Activity details'))
   },
 }
 /** An uncaught upstream error shows the response's status and the start of its body. */
@@ -1157,7 +1179,7 @@ export const UpstreamToolError: Story = {
     },
   },
   play: async ({ canvasElement }) => {
-    const drawer = within(await within(canvasElement.ownerDocument.body).findByRole('dialog'))
+    const drawer = within(await openDetails(canvasElement))
     await expect(drawer.getByText('Upstream HTTP status: 404')).toBeVisible()
     const data = drawer.getByRole('region', { name: 'Upstream response data for ToolError' })
     await expect(within(data).getByRole('group', { name: 'Raw' })).toHaveTextContent(
@@ -1232,14 +1254,14 @@ export const FinalValueOnExec: Story = {
     },
   },
   play: async ({ canvasElement }) => {
-    const canvas = within(canvasElement)
+    const canvas = within(canvasElement.ownerDocument.body)
     const table = canvas.queryByRole('table', { name: 'Activity records' })
     // The Run's panel shows its return value, so the table neither marks nor repeats it.
     if (table) {
       await expect(within(table).queryByRole('img', { name: 'return value' })).toBeNull()
       await expect(within(table).queryByRole('link', { name: 'return value' })).toBeNull()
     }
-    const drawer = within(await within(canvasElement.ownerDocument.body).findByRole('dialog'))
+    const drawer = within(await openDetails(canvasElement))
     const value = drawer.getByRole('region', { name: 'Return value' })
     await expect(within(value).getByRole('group', { name: 'Structure' })).toHaveTextContent(
       '"invoices": 24',
@@ -1377,7 +1399,7 @@ export const EmissionAfterFailure: Story = {
     },
   },
   play: async ({ canvasElement }) => {
-    const dialog = await openDrawer(canvasElement, 'Activity details')
+    const dialog = await openDetails(canvasElement, 'Activity details')
     await expectAlignedHeaders(dialog)
     // The emission names its call and record and shows its exact value; no technical details.
     await expect(
@@ -1437,13 +1459,12 @@ function discovery(context: DiscoveryContext, response: string): Story['args'] {
     },
   }
 }
-const openDetail = async (canvasElement: HTMLElement) =>
-  within(await within(canvasElement.ownerDocument.body).findByRole('dialog'))
+const openDetail = async (canvasElement: HTMLElement) => within(await openDetails(canvasElement))
 
 export const HistoricalSearch: Story = {
   args: discovery(searched, stored.complete),
   play: async ({ canvasElement }) => {
-    await expectAlignedHeaders(await openDrawer(canvasElement))
+    await expectAlignedHeaders(await openDetails(canvasElement))
     const opened = await openDetail(canvasElement)
     // The intent titles the panel; the query stays under its own label, once.
     await expect(
@@ -1473,7 +1494,7 @@ export const HistoricalSearch: Story = {
     // A hit names no title, so its path under the namespace heads it.
     await expect(results.getByText('pulls.updateBranch')).toBeVisible()
     // A search shows only its results: no raw response and no technical details.
-    const dialog = await openDrawer(canvasElement)
+    const dialog = await openDetails(canvasElement)
     await expect(dialog).not.toHaveTextContent('Raw response')
     await expect(dialog).not.toHaveTextContent('Technical details')
   },
@@ -1718,7 +1739,7 @@ export const PendingApproval: Story = {
   },
   globals: shortScreen,
   play: async ({ canvasElement, userEvent }) => {
-    const dialog = await openDrawer(canvasElement, 'Review action')
+    const dialog = await openDetails(canvasElement, 'Review action')
     await expectAlignedHeaders(dialog)
     // The review decides this one call: no technical details, program body, history or Run
     // cancel. When the call started closes the list, after who requested it.
@@ -1743,13 +1764,6 @@ export const PendingApproval: Story = {
     scroller.scrollTop = scroller.scrollHeight
     await waitFor(() => expect(fadeBelow(scroller)).toBe(0))
     await expect(within(dialog).getByRole('region', { name: 'Accepted source' })).toBeVisible()
-    // The review's own header holds the drawer's one close control; no Run header sits above it.
-    const close = within(dialog).getByRole('button', { name: 'Close details' })
-    await expect(within(selected).getAllByRole('button', { name: 'Close details' })).toEqual([
-      close,
-    ])
-    const header = within(selected).getByRole('heading', { name: 'mail.send' }).closest('header')
-    await expect(header).toContainElement(close)
   },
 }
 /** An approval for a call a shared tool's body made names that tool and its revision. */
@@ -1776,7 +1790,7 @@ export const PendingApprovalCalledFromSharedTool: Story = {
     })(),
   },
   play: async ({ canvasElement }) => {
-    const dialog = await openDrawer(canvasElement, 'Review action')
+    const dialog = await openDetails(canvasElement, 'Review action')
     const list = within(dialog).getByText('Requested by', { selector: 'dt' }).closest('dl')!
     await expect(
       within(list)
@@ -1797,7 +1811,7 @@ export const ShortPendingApproval: Story = {
   play: async ({ canvasElement }) => {
     // Storybook's own UI cannot resize its viewport, so this play needs the test runner.
     if (!(await resizeViewport(1440, 1800))) return
-    const dialog = await openDrawer(canvasElement, 'Review action')
+    const dialog = await openDetails(canvasElement, 'Review action')
     const selected = within(dialog).getByRole('region', { name: 'Selected record' })
     const scroller = scrollerIn(selected)
     await waitFor(() => expect(scroller.scrollHeight).toBeLessThanOrEqual(scroller.clientHeight))
@@ -1879,7 +1893,7 @@ export const PendingConnectionFooter: Story = {
   },
   play: async ({ canvasElement }) => {
     await expect(canvasElement.ownerDocument.defaultView!.innerHeight).toBeLessThanOrEqual(568)
-    const dialog = await openDrawer(canvasElement, 'Review action')
+    const dialog = await openDetails(canvasElement, 'Review action')
     // The Run's header and the shared connection's own header align alike.
     await expectAlignedHeaders(dialog)
     // A Run panel keeps no long retained source: the decision shows whole in its footer.
@@ -1933,15 +1947,11 @@ export const InvocationWithRunEvidence: Story = {
     },
   },
   play: async ({ canvasElement }) => {
-    const drawer = within(
-      await within(canvasElement.ownerDocument.body).findByRole('dialog', {
-        name: 'Activity details',
-      }),
-    )
+    const drawer = within(await openDetails(canvasElement, 'Activity details'))
     await expect(drawer.getByRole('heading', { level: 2, name: 'mail.send' })).toBeVisible()
-    await expectAlignedHeaders(await openDrawer(canvasElement, 'Activity details'))
+    await expectAlignedHeaders(await openDetails(canvasElement, 'Activity details'))
     await expect(drawer.getByRole('region', { name: 'Provider response' })).toBeVisible()
-    // The call leads; the Run's source shows in its own pane below.
+    // The call leads; the Run's source shows in its own pane beside it.
     const source = drawer.getByRole('region', { name: 'Accepted source' })
     await expect(source.querySelector('[data-line="1"]')).toBeVisible()
   },

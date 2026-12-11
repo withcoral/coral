@@ -1,0 +1,149 @@
+suite: run executor network policy
+release:
+  name: prod
+values:
+  - ../ci/default-values.yaml
+templates:
+  - templates/run-executor-networkpolicy.yaml
+tests:
+  - it: renders no policy by default
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: lets the pods reach only coral's Run Executor port and the cluster's DNS
+    set:
+      runExecutors.networkPolicy.enabled: true
+    asserts:
+      - isKind:
+          of: NetworkPolicy
+      - isAPIVersion:
+          of: networking.k8s.io/v1
+      - equal:
+          path: metadata.name
+          value: prod-run-executor
+      - equal:
+          path: spec
+          value:
+            podSelector:
+              matchLabels:
+                app.kubernetes.io/name: coral
+                app.kubernetes.io/instance: prod
+                app.kubernetes.io/component: run-executor
+            policyTypes:
+              - Egress
+            egress:
+              - to:
+                  - podSelector:
+                      matchLabels:
+                        app.kubernetes.io/name: coral
+                        app.kubernetes.io/instance: prod
+                        app.kubernetes.io/component: coral
+                ports:
+                  - protocol: TCP
+                    port: 14557
+              - to:
+                  - namespaceSelector:
+                      matchLabels:
+                        kubernetes.io/metadata.name: kube-system
+                    podSelector:
+                      matchLabels:
+                        k8s-app: kube-dns
+                ports:
+                  - protocol: UDP
+                    port: 53
+                  - protocol: TCP
+                    port: 53
+
+  - it: finds DNS with the selectors you give it
+    set:
+      runExecutors.networkPolicy:
+        enabled: true
+        dns:
+          namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: dns
+          podSelector:
+            matchExpressions:
+              - key: app
+                operator: In
+                values: [coredns, kube-dns]
+    asserts:
+      - equal:
+          path: spec.egress[1].to
+          value:
+            - namespaceSelector:
+                matchLabels:
+                  kubernetes.io/metadata.name: dns
+              podSelector:
+                matchExpressions:
+                  - key: app
+                    operator: In
+                    values: [coredns, kube-dns]
+
+  - it: adds the egress rules you give it, such as one for a Collector
+    set:
+      runExecutors.networkPolicy:
+        enabled: true
+        extraEgress:
+          - to:
+              - namespaceSelector:
+                  matchLabels:
+                    kubernetes.io/metadata.name: observability
+            ports:
+              - protocol: TCP
+                port: 4318
+    asserts:
+      - lengthEqual:
+          path: spec.egress
+          count: 3
+      - equal:
+          path: spec.egress[2]
+          value:
+            to:
+              - namespaceSelector:
+                  matchLabels:
+                    kubernetes.io/metadata.name: observability
+            ports:
+              - protocol: TCP
+                port: 4318
+
+  # An empty rule, or an empty to list, allows all egress.
+  - it: refuses an empty egress rule
+    set:
+      runExecutors.networkPolicy:
+        enabled: true
+        extraEgress:
+          - {}
+    asserts:
+      - failedTemplate: {}
+
+  - it: refuses an egress rule with an empty to list
+    set:
+      runExecutors.networkPolicy:
+        enabled: true
+        extraEgress:
+          - to: []
+    asserts:
+      - failedTemplate: {}
+
+  - it: refuses a DNS selector with an unknown operator
+    set:
+      runExecutors.networkPolicy:
+        enabled: true
+        dns:
+          podSelector:
+            matchExpressions:
+              - key: app
+                operator: Equals
+                values: [coredns]
+    asserts:
+      - failedTemplate: {}
+
+  - it: renders no NetworkPolicy when runExecutors.enabled is false
+    set:
+      runExecutors.enabled: false
+      runExecutors.networkPolicy.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 0

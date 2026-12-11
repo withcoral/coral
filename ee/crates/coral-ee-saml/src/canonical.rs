@@ -27,13 +27,20 @@
 //!
 //! The form fails where it would write a relative namespace URI, a prefix
 //! bound to no namespace, one prefix with two values on one element, or a
-//! name with an empty prefix.
+//! name with an empty prefix, and once it passes [`MAX_FORM`] bytes.
 
 use std::collections::{HashMap, HashSet};
 
+use coral_sign_in::RefusalCode;
 use roxmltree::{NS_XML_URI, Node, NodeType};
 
 use crate::SIGNATURE;
+
+/// The longest canonical form, in bytes: 1 MiB.
+const MAX_FORM: usize = 1024 * 1024;
+
+/// The most tokens a prefix list may hold.
+const MAX_PREFIXES: usize = 256;
 
 /// The prefixes that an `InclusiveNamespaces` element lists: those that
 /// the form writes wherever they are in scope.
@@ -46,18 +53,28 @@ pub(crate) struct InclusivePrefixes<'a> {
 
 impl<'a> InclusivePrefixes<'a> {
     /// The prefixes of a `PrefixList` value: separated by whitespace, with
-    /// `#default` for the default namespace. A token that names no prefix
-    /// in scope never matches, so it is ignored.
-    pub(crate) fn parse(list: &'a str) -> Self {
+    /// `#default` for the default namespace. `None` when it holds more than
+    /// [`MAX_PREFIXES`] tokens, or a token that can name no prefix: one that
+    /// holds `:`, begins with `#`, or is `xml` or `xmlns`. A prefix that is
+    /// not in scope never matches, so it is ignored.
+    pub(crate) fn parse(list: &'a str) -> Option<Self> {
         let mut inclusive = Self::default();
-        for token in list.split_ascii_whitespace() {
+        for (count, token) in list.split_ascii_whitespace().enumerate() {
+            if count == MAX_PREFIXES {
+                return None;
+            }
             if token == "#default" {
                 inclusive.default = true;
+            } else if token.contains(':')
+                || token.starts_with('#')
+                || matches!(token, "xml" | "xmlns")
+            {
+                return None;
             } else {
                 inclusive.prefixes.insert(token);
             }
         }
-        inclusive
+        Some(inclusive)
     }
 
     /// The prefix, `None` for the default namespace, is listed.
@@ -77,12 +94,13 @@ impl<'a> InclusivePrefixes<'a> {
 /// # Errors
 /// `saml_signature`, where the form would write a relative namespace URI,
 /// a prefix bound to no namespace, one prefix with two values on one
-/// element, or a name with an empty prefix.
+/// element, or a name with an empty prefix, and once it passes
+/// [`MAX_FORM`] bytes.
 pub(crate) fn canonical_form(
     element: Node<'_, '_>,
     omitted: Option<Node<'_, '_>>,
     inclusive: &InclusivePrefixes<'_>,
-) -> Result<String, &'static str> {
+) -> Result<String, RefusalCode> {
     let mut canonicalizer = Canonicalizer {
         source: element.document().input_text(),
         inclusive,
@@ -110,6 +128,11 @@ pub(crate) fn canonical_form(
             // on after it. The loop ends once `element` is closed.
             None => canonicalizer.end().and_then(|closed| closed.next_sibling()),
         };
+        // A check after each step of the walk stops the form within one
+        // node of the size.
+        if canonicalizer.text.len() > MAX_FORM {
+            return Err(SIGNATURE);
+        }
     }
     Ok(canonicalizer.text)
 }
@@ -150,7 +173,7 @@ struct Attribute<'a, 'input> {
 
 impl<'a, 'input: 'a> Canonicalizer<'a, 'input, '_> {
     /// Writes the start tag of `element` and opens it.
-    fn start(&mut self, element: Node<'a, 'input>) -> Result<(), &'static str> {
+    fn start(&mut self, element: Node<'a, 'input>) -> Result<(), RefusalCode> {
         let name = written_name(self.source, element.range().start + 1)?;
         let prefix = prefix_of(name, element.tag_name().name())?;
         let mut used = vec![(prefix, element.tag_name().namespace().unwrap_or(""))];
@@ -289,7 +312,7 @@ impl<'a, 'input: 'a> Canonicalizer<'a, 'input, '_> {
 
 /// The name that starts at byte `start` of `source`, as the input wrote it.
 /// A name ends before whitespace, `=`, `/` or `>`.
-fn written_name(source: &str, start: usize) -> Result<&str, &'static str> {
+fn written_name(source: &str, start: usize) -> Result<&str, RefusalCode> {
     source
         .get(start..)
         .and_then(|rest| {
@@ -303,7 +326,7 @@ fn written_name(source: &str, start: usize) -> Result<&str, &'static str> {
 
 /// The prefix of `name`, as written, whose local part the parse found to
 /// be `local`. A name that does not end so is refused.
-fn prefix_of<'n>(name: &'n str, local: &str) -> Result<Option<&'n str>, &'static str> {
+fn prefix_of<'n>(name: &'n str, local: &str) -> Result<Option<&'n str>, RefusalCode> {
     match name.strip_suffix(local) {
         Some("") => Ok(None),
         Some(rest) => rest

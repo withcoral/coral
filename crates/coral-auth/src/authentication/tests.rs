@@ -21,7 +21,7 @@ async fn user_authentication_reloads_authority_without_provisioning_or_local_fal
         principal.authenticated_user().unwrap().organization_role(),
         Some(OrganizationRole::Owner)
     );
-    let changed = fixture
+    let (changed, _) = fixture
         .organization
         .set_role(
             &fixture.other,
@@ -112,6 +112,113 @@ async fn authentication_rejects_wrong_audience_signature_kind_and_malformed_cred
             Err(AuthenticationError::Unauthenticated)
         );
     }
+}
+
+/// Coral authenticates on `sub` alone: a token without `idp_iss` and `idp_sub`
+/// authenticates as the same Principal, a token carrying another User's or
+/// arbitrary upstream claims still authenticates as the User `sub` names, and a
+/// token carrying a real User's upstream claims with an unknown `sub` is refused.
+#[tokio::test]
+async fn authentication_uses_sub_alone_and_ignores_upstream_identity_claims() {
+    let fixture = Fixture::new().await;
+    let alice = fixture.provision_oidc("alice-at-idp", 10).await;
+    let bob = fixture.provision_oidc("bob-at-idp", 11).await;
+    assert_ne!(alice, bob);
+
+    let workspace = fixture.workspace.to_string();
+    let expected = fixture
+        .authentication
+        .authenticate_user(
+            Some(&fixture.token_with_upstream(
+                alice.as_str(),
+                "reef",
+                None,
+                Some("https://idp.example"),
+                Some("alice-at-idp"),
+            )),
+            "reef",
+        )
+        .await
+        .unwrap()
+        .0;
+    assert_eq!(expected.principal().id().as_str(), alice.as_str());
+
+    for (case, idp_iss, idp_sub) in [
+        ("neither claim present", None, None),
+        (
+            "another User's stored issuer and subject",
+            Some("https://idp.example"),
+            Some("bob-at-idp"),
+        ),
+        (
+            "arbitrary issuer and subject",
+            Some("https://other-idp.example"),
+            Some("someone-else"),
+        ),
+        ("only idp_iss present", Some("https://idp.example"), None),
+        ("only idp_sub present", None, Some("bob-at-idp")),
+    ] {
+        let auth = &fixture.authentication;
+        let unscoped =
+            fixture.token_with_upstream(alice.as_str(), AUDIENCE, None, idp_iss, idp_sub);
+        let org_scoped = fixture.token_with_upstream(
+            alice.as_str(),
+            ORGANIZATION_AUDIENCE,
+            Some(&workspace),
+            idp_iss,
+            idp_sub,
+        );
+        let mcp_scoped = fixture.token_with_upstream(
+            alice.as_str(),
+            AUDIENCE,
+            Some(&workspace),
+            idp_iss,
+            idp_sub,
+        );
+        let reef = fixture.token_with_upstream(alice.as_str(), "reef", None, idp_iss, idp_sub);
+        let observed = [
+            fixture.authenticate(Some(&unscoped)).await,
+            auth.authenticate(
+                WorkspaceFixedBy::Credential,
+                Some(&org_scoped),
+                ORGANIZATION_AUDIENCE,
+            )
+            .await
+            .map(|(principal, chosen, _now)| {
+                assert_eq!(chosen, fixture.workspace);
+                principal
+            }),
+            auth.authenticate_scoped(&fixture.workspace, Some(&mcp_scoped), AUDIENCE)
+                .await
+                .map(|(principal, _now)| principal),
+            auth.authenticate_user(Some(&reef), "reef")
+                .await
+                .map(|(principal, _now)| principal),
+        ];
+        assert_eq!(
+            observed,
+            [
+                Ok(expected.clone()),
+                Ok(expected.clone()),
+                Ok(expected.clone()),
+                Ok(expected.clone()),
+            ],
+            "{case}"
+        );
+    }
+
+    // Real upstream claims never rescue an unknown `sub`.
+    let unknown = fixture.token_with_upstream(
+        "unprovisioned-sub",
+        AUDIENCE,
+        None,
+        Some("https://idp.example"),
+        Some("alice-at-idp"),
+    );
+    assert_eq!(
+        fixture.authenticate(Some(&unknown)).await,
+        Err(AuthenticationError::Unauthenticated)
+    );
 }
 
 #[tokio::test]
@@ -560,6 +667,30 @@ impl Fixture {
             .issue_access_token(user, "untrusted-client", audience, self.clock.now())
             .unwrap()
             .access_token
+    }
+
+    async fn provision_oidc(&self, subject: &str, at: i64) -> UserId {
+        crate::tests::provision_oidc(self.database.database(), "https://idp.example", subject, at)
+            .await
+    }
+
+    fn token_with_upstream(
+        &self,
+        user: &str,
+        audience: &str,
+        workspace: Option<&str>,
+        idp_iss: Option<&str>,
+        idp_sub: Option<&str>,
+    ) -> String {
+        crate::session::test_tokens::user_token_with_upstream_claims(
+            &self.issuer,
+            user,
+            audience,
+            workspace,
+            idp_iss,
+            idp_sub,
+            self.clock.now(),
+        )
     }
 
     async fn authenticate(

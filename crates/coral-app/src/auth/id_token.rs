@@ -56,36 +56,77 @@ pub(super) enum TokenRejection {
 }
 
 impl TokenRejection {
-    /// The rejection of an ID token as a stable kind, for an event's
-    /// `error.type`.
-    pub(super) const fn id_token_code(self) -> &'static str {
+    /// The rejection of an ID token as a stable [`coral_sign_in::RefusalCode`].
+    pub(super) const fn id_token_code(self) -> coral_sign_in::RefusalCode {
         self.codes().0
     }
 
-    /// The rejection of an access token as a stable kind, for an event's
-    /// `error.type`.
-    pub(super) const fn access_token_code(self) -> &'static str {
+    /// The rejection of an access token as a stable [`coral_sign_in::RefusalCode`].
+    pub(super) const fn access_token_code(self) -> coral_sign_in::RefusalCode {
         self.codes().1
     }
 
     /// The code of this rejection for an ID token, then for an access token.
     /// Each is written out whole, so a code read in a log is found here.
-    const fn codes(self) -> (&'static str, &'static str) {
+    const fn codes(self) -> (coral_sign_in::RefusalCode, coral_sign_in::RefusalCode) {
+        use coral_sign_in::refusal_code;
         match self {
-            Self::Missing => ("id_token_missing", "access_token_missing"),
-            Self::Malformed => ("id_token_malformed", "access_token_malformed"),
-            Self::Algorithm => ("id_token_algorithm", "access_token_algorithm"),
-            Self::CriticalHeader => ("id_token_critical_header", "access_token_critical_header"),
-            Self::KeyNotFound => ("id_token_key_not_found", "access_token_key_not_found"),
-            Self::KeyAmbiguous => ("id_token_key_ambiguous", "access_token_key_ambiguous"),
-            Self::Signature => ("id_token_signature", "access_token_signature"),
-            Self::Issuer => ("id_token_issuer", "access_token_issuer"),
-            Self::Audience => ("id_token_audience", "access_token_audience"),
-            Self::Times => ("id_token_times", "access_token_times"),
-            Self::Nonce => ("id_token_nonce", "access_token_nonce"),
-            Self::Subject => ("id_token_subject", "access_token_subject"),
-            Self::RequiredClaim => ("id_token_required_claim", "access_token_required_claim"),
-            Self::DisplayName => ("id_token_display_name", "access_token_display_name"),
+            Self::Missing => (
+                refusal_code!("id_token_missing"),
+                refusal_code!("access_token_missing"),
+            ),
+            Self::Malformed => (
+                refusal_code!("id_token_malformed"),
+                refusal_code!("access_token_malformed"),
+            ),
+            Self::Algorithm => (
+                refusal_code!("id_token_algorithm"),
+                refusal_code!("access_token_algorithm"),
+            ),
+            Self::CriticalHeader => (
+                refusal_code!("id_token_critical_header"),
+                refusal_code!("access_token_critical_header"),
+            ),
+            Self::KeyNotFound => (
+                refusal_code!("id_token_key_not_found"),
+                refusal_code!("access_token_key_not_found"),
+            ),
+            Self::KeyAmbiguous => (
+                refusal_code!("id_token_key_ambiguous"),
+                refusal_code!("access_token_key_ambiguous"),
+            ),
+            Self::Signature => (
+                refusal_code!("id_token_signature"),
+                refusal_code!("access_token_signature"),
+            ),
+            Self::Issuer => (
+                refusal_code!("id_token_issuer"),
+                refusal_code!("access_token_issuer"),
+            ),
+            Self::Audience => (
+                refusal_code!("id_token_audience"),
+                refusal_code!("access_token_audience"),
+            ),
+            Self::Times => (
+                refusal_code!("id_token_times"),
+                refusal_code!("access_token_times"),
+            ),
+            Self::Nonce => (
+                refusal_code!("id_token_nonce"),
+                refusal_code!("access_token_nonce"),
+            ),
+            Self::Subject => (
+                refusal_code!("id_token_subject"),
+                refusal_code!("access_token_subject"),
+            ),
+            Self::RequiredClaim => (
+                refusal_code!("id_token_required_claim"),
+                refusal_code!("access_token_required_claim"),
+            ),
+            Self::DisplayName => (
+                refusal_code!("id_token_display_name"),
+                refusal_code!("access_token_display_name"),
+            ),
         }
     }
 }
@@ -357,9 +398,11 @@ fn validate_claims(
         display_name,
         profile_name: profile_text(claims, &provider.name_claim, MAX_DISPLAY_NAME_BYTES),
         email: profile_text(claims, &provider.email_claim, 320),
-        email_verified: claims
-            .get(&provider.email_verified_claim)
-            .and_then(Value::as_bool),
+        email_verified: match claims.get(&provider.email_verified_claim) {
+            None | Some(Value::Null) => None,
+            Some(Value::Bool(verified)) => Some(*verified),
+            Some(_) => Some(false),
+        },
         hosted_domain: profile_text(claims, "hd", 255),
         profile_observed_at: UnixNanos::new(
             i64::try_from(
@@ -641,8 +684,12 @@ pub(in crate::auth) mod tests {
         );
         let mut hmac = Header::new(Algorithm::HS256);
         hmac.kid = Some("symmetric".into());
-        let hmac_token =
-            encode(&hmac, &claims, &EncodingKey::from_secret(b"secret")).expect("HMAC token");
+        let hmac_token = encode(
+            &hmac,
+            &claims,
+            &EncodingKey::from_secret(b"secret").expect("HMAC key"),
+        )
+        .expect("HMAC token");
         let hmac_key = json!({"kty":"oct", "k":"c2VjcmV0", "kid":"symmetric", "alg":"HS256"});
         assert_eq!(
             validate(&hmac_token, "HS256", &[hmac_key]),
@@ -714,8 +761,8 @@ pub(in crate::auth) mod tests {
         ];
         let mut codes = std::collections::BTreeSet::new();
         for rejection in rejections {
-            let id_token = rejection.id_token_code();
-            let access_token = rejection.access_token_code();
+            let id_token = rejection.id_token_code().as_str();
+            let access_token = rejection.access_token_code().as_str();
             let reason = id_token.strip_prefix("id_token_").expect("ID token code");
             assert_eq!(access_token.strip_prefix("access_token_"), Some(reason));
             assert!(
@@ -854,8 +901,12 @@ pub(in crate::auth) mod tests {
         );
         let mut hmac = Header::new(Algorithm::HS256);
         hmac.kid = Some("key-1".into());
-        let forged = encode(&hmac, &base, &EncodingKey::from_secret(b"not-a-public-key"))
-            .expect("forged token");
+        let forged = encode(
+            &hmac,
+            &base,
+            &EncodingKey::from_secret(b"not-a-public-key").expect("HMAC key"),
+        )
+        .expect("forged token");
         assert_eq!(
             check(Some(&forged), &[rsa_key()]),
             Err(TokenRejection::Algorithm)
@@ -1075,17 +1126,23 @@ pub(in crate::auth) mod tests {
     fn profile_claims_are_separate_and_email_verification_is_not_login_admission() {
         let provider = provider("display_name_claim = 'email'");
         let now = NOW.whole_seconds();
-        for verified in [Value::Null, json!(false), json!(true)] {
+        for (verified, expected) in [
+            (Value::Null, None),
+            (json!(false), Some(false)),
+            (json!(true), Some(true)),
+            (json!("false"), Some(false)),
+            (json!(0), Some(false)),
+        ] {
             let mut claims = claims();
             set_claim(&mut claims, "name", json!("Ada"));
             set_claim(&mut claims, "email", json!("Ada@Example.test"));
-            set_claim(&mut claims, "email_verified", verified.clone());
+            set_claim(&mut claims, "email_verified", verified);
             set_claim(&mut claims, "hd", json!("example.test"));
             let identity = validate_claims(&provider, "expected-nonce", &claims, now)
                 .expect("verification does not gate eligible login");
             assert_eq!(identity.profile_name.as_deref(), Some("Ada"));
             assert_eq!(identity.email.as_deref(), Some("Ada@Example.test"));
-            assert_eq!(identity.email_verified, verified.as_bool());
+            assert_eq!(identity.email_verified, expected);
             assert_eq!(identity.hosted_domain.as_deref(), Some("example.test"));
         }
     }

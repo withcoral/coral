@@ -42,6 +42,7 @@ export function hostedEnv(overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv 
 export const hostedRuntimeConfig: CoralWebRuntimeConfig = {
   auth: requiredAuthConfig,
   endpoint: { authenticatedCleartextOrigin: null, baseUrl: 'https://coral.example.test' },
+  consoleUrl: null,
   upstreamOAuthCallbackUrl: '',
   clientsWithAvailablePlugins: [],
 }

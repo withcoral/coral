@@ -1,5 +1,6 @@
 {{- $fullname := include "coral.fullname" . -}}
-{{- include "coral.checkExtraEnv" (list "web.extraEnv" .Values.web.extraEnv (list "PORT" "CORAL_ENDPOINT" "CORAL_WEB_ALLOW_INSECURE_CORAL_ENDPOINT" "CORAL_WEB_AUTH_MODE" "CORAL_WEB_PUBLIC_URL" "CORAL_WEB_AUTH_ISSUER" "AGENTS_WITH_AVAILABLE_PLUGINS" "CORAL_WEB_SESSION_SECRET" "NODE_EXTRA_CA_CERTS")) -}}
+{{- include "coral.checkWebStopTime" . -}}
+{{- include "coral.checkExtraEnv" (list "web.extraEnv" .Values.web.extraEnv (concat (list "PORT" "CORAL_ENDPOINT" "CORAL_WEB_ALLOW_INSECURE_CORAL_ENDPOINT" "CORAL_WEB_AUTH_MODE" "CORAL_WEB_PUBLIC_URL" "CORAL_WEB_AUTH_ISSUER" "AGENTS_WITH_AVAILABLE_PLUGINS" "CORAL_WEB_SESSION_SECRET" "NODE_EXTRA_CA_CERTS") (include "coral.otelEnvNames" . | fromYamlArray))) -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -34,6 +35,7 @@ spec:
     spec:
       serviceAccountName: {{ $fullname }}-web
       automountServiceAccountToken: false
+      terminationGracePeriodSeconds: {{ .Values.web.terminationGracePeriodSeconds }}
       {{- with include "coral.placement" (list $ .Values.web) }}
       {{- . | nindent 6 }}
       {{- end }}
@@ -82,6 +84,12 @@ spec:
         - name: web
           image: {{ include "coral.image" (list . .Values.web.image) }}
           imagePullPolicy: {{ .Values.web.image.pullPolicy }}
+          {{- with .Values.web.stopDelaySeconds }}
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: {{ . }}
+          {{- end }}
           ports:
             - name: http
               containerPort: {{ include "coral.port.web" . }}
@@ -111,6 +119,9 @@ spec:
             {{- if .Values.tls.extraCABundle.key }}
             - name: NODE_EXTRA_CA_CERTS
               value: /etc/coral/extra-ca/ca.crt
+            {{- end }}
+            {{- with include "coral.otelEnv" (list . "coral-web" "web") }}
+            {{- . | nindent 12 }}
             {{- end }}
             {{- with .Values.web.extraEnv }}
             {{- toYaml . | nindent 12 }}

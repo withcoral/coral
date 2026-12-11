@@ -20,6 +20,12 @@
 //! joins that transaction and returns each one's search change, which the
 //! workflow hands on after the commit.
 //!
+//! [`LoginWorkflow`] owns the transaction that provisions a verified sign-in
+//! through [`coral_auth::UserDirectory`] and, when the sign-in provisions or
+//! matches the configured bootstrap Organization Owner while the Organization
+//! has zero Workspaces, creates the initial `General` Workspace through
+//! [`WorkspaceWorkflow`] in the same transaction.
+//!
 //! [`SharedToolWorkflow`] publishes and removes Shared Tools. Tools owns a
 //! publish's transaction. The workflow types a publish from the Tools its
 //! publishing Owner can discover, owns the transaction that removes a Shared
@@ -31,8 +37,9 @@
 //! exact rule, and hands search the Private Tool's id after the commit.
 //!
 //! [`AccessLifecycleModule`] removes Workspace Membership (including self-service
-//! leave), Organization Membership, or an exact Workspace-owned Agent. Callers
-//! submit one command with its change context and target, not a cleanup scope list.
+//! leave), Organization Membership, or an exact Workspace-owned Agent, and
+//! manually disables or re-enables Organization Memberships. Callers submit one
+//! command with its change context and target, not a cleanup scope list.
 //!
 //! Workspace authorizes and locks the mutation and prepares transaction-bound
 //! lost-access evidence. Provider retires credentials and pending workflows;
@@ -60,14 +67,22 @@
 //! performs network revocation. For access removal, current authority at the
 //! commit is sufficient to block later dispatch at the Policy Enforcement Point;
 //! no post-commit cleanup is required.
+mod logins;
+mod people_directory;
 mod private_tools;
 mod providers;
 mod secret_stores;
 mod shared_tools;
 mod sub_agent_model;
 mod tool_rules;
+mod upstream_lifecycle;
 mod workspaces;
 
+pub use logins::LoginWorkflow;
+pub use people_directory::{
+    DIRECTORY_REQUEST_TIMEOUT, DirectoryHook, DirectoryToken, OrganizationPeopleWorkflow,
+    PeopleError,
+};
 pub use private_tools::PrivateToolWorkflow;
 pub use providers::ProviderWorkflow;
 pub use secret_stores::{
@@ -75,6 +90,10 @@ pub use secret_stores::{
 };
 pub use shared_tools::SharedToolWorkflow;
 pub use sub_agent_model::SubAgentModelWorkflow;
+pub use upstream_lifecycle::{
+    DesignateOwner, DesignatedOwner, LifecycleError, LifecycleTarget, MemberSyncOutcome,
+    SyncMember, UpstreamLifecycleWorkflow,
+};
 pub use workspaces::WorkspaceWorkflow;
 
 use coral_db::{Database, Transaction};
@@ -143,6 +162,37 @@ impl AccessLifecycleModule {
             },
         )
         .await
+    }
+    /// Manually disables or re-enables the Organization Membership that the
+    /// caller read at `if_match`, retiring the User's active Refresh Grants and
+    /// cascading Web Sessions when disabling while preserving retained work and
+    /// `upstream_disabled`.
+    /// # Errors
+    /// Rejects absent authority, a Membership that changed since, and disabling
+    /// the last enabled Organization Owner, rolling back any failed step.
+    pub async fn set_organization_member_enabled(
+        &self,
+        context: &ChangeContext,
+        user: &UserId,
+        if_match: &IfMatch,
+        enabled: bool,
+    ) -> Result<
+        (
+            coral_workspace::OrganizationMembership,
+            coral_workspace::UserProfile,
+        ),
+        Error,
+    > {
+        let mut tx = self.database.begin().await?;
+        let updated = coral_workspace::OrganizationModule::set_enabled_in_transaction(
+            &mut tx, context, user, if_match, enabled,
+        )
+        .await?;
+        if !enabled {
+            coral_auth::user_tokens::retire_user_grants_in_transaction(&mut tx, user).await?;
+        }
+        tx.commit().await?;
+        Ok(updated)
     }
     /// Removes the current work and Registration of the Agent that the caller
     /// read at `if_match`, retaining attribution.
@@ -217,6 +267,14 @@ impl AccessLifecycleModule {
         }
         coral_auth::user_tokens::retire_for_access_removal_in_transaction(tx, context, &prepared)
             .await?;
+        coral_auth::sign_in_credentials::delete_for_access_removal_in_transaction(
+            tx, context, &prepared,
+        )
+        .await?;
+        coral_auth::credential_links::delete_for_access_removal_in_transaction(
+            tx, context, &prepared,
+        )
+        .await?;
         self.workspaces
             .apply_access_removal_in_transaction(tx, context, prepared)
             .await?;
@@ -242,17 +300,67 @@ pub enum Error {
     /// Removing the exact rules of the removed Private Tools failed.
     #[error(transparent)]
     Policy(#[from] coral_policy::Error),
-    /// Refresh Grant retirement failed.
+    /// Refresh Grant retirement or Sign-in Credential deletion failed.
     #[error(transparent)]
     Auth(#[from] coral_auth::Error),
     /// Deployment config defines no Secret Store with this name.
     #[error("deployment config defines no such Secret Store")]
     UndefinedSecretStore,
 }
+
+impl Error {
+    /// The database error behind this failure, if any.
+    #[must_use]
+    pub const fn database_error(&self) -> Option<&coral_db::Error> {
+        match self {
+            Self::Database(error) => Some(error),
+            Self::Workspace(error) => error.database_error(),
+            Self::Provider(error) => error.database_error(),
+            Self::Tools(error) => error.database_error(),
+            Self::Policy(error) => error.database_error(),
+            Self::Auth(error) => error.database_error(),
+            Self::UndefinedSecretStore => None,
+        }
+    }
+
+    /// The database error behind this failure, by value, or this error back
+    /// when it holds none. [`Self::database_error`] says which it is.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error itself when no database error is behind it.
+    pub fn into_database_error(self) -> Result<coral_db::Error, Self> {
+        match self {
+            Self::Database(error) => Ok(error),
+            Self::Workspace(error) => error.into_database_error().map_err(Self::Workspace),
+            Self::Provider(error) => error.into_database_error().map_err(Self::Provider),
+            Self::Tools(error) => error.into_database_error().map_err(Self::Tools),
+            Self::Policy(error) => error.into_database_error().map_err(Self::Policy),
+            Self::Auth(error) => error.into_database_error().map_err(Self::Auth),
+            Self::UndefinedSecretStore => Err(self),
+        }
+    }
+
+    /// The Workspace refusal this error wraps, directly or through another
+    /// module's error.
+    #[must_use]
+    pub const fn workspace_refusal(&self) -> Option<coral_workspace::AuthorityRefusal> {
+        match self {
+            Self::Workspace(error) => error.refusal(),
+            Self::Provider(error) => error.workspace_refusal(),
+            Self::Tools(error) => error.workspace_refusal(),
+            Self::Policy(error) => error.workspace_refusal(),
+            Self::Auth(error) => error.workspace_refusal(),
+            Self::Database(_) | Self::UndefinedSecretStore => None,
+        }
+    }
+}
 #[cfg(test)]
 mod organization_rejoin_tests;
 #[cfg(test)]
 mod refresh_grant_tests;
+#[cfg(test)]
+mod sign_in_credential_tests;
 #[cfg(test)]
 mod tests;
 

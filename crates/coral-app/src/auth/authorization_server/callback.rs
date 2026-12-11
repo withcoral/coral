@@ -9,22 +9,30 @@ use ring::rand::{SecureRandom as _, SystemRandom};
 use zeroize::Zeroizing;
 
 use super::super::sealed_handshake::SignInSession;
+use super::approval_page;
 use super::response::{TrustedRedirect, body_too_large, direct_error, direct_refusal, see_other};
 use super::{AuthorizationServerHttpState, sign_in_cookie};
+use coral_administration::LoginWorkflow;
 use coral_auth::authorization_codes::{AuthorizationGrant, CodeIssue};
-use coral_auth::{LoginProvisioning, UserDirectory, VerifiedLogin};
+use coral_auth::{LoginProvisioning, VerifiedLogin};
 use coral_db::UnixNanos;
-use coral_sign_in::{ModeRequest, Named, PersonIdentifier, ProvenPerson, SignInValue};
+use coral_sign_in::{
+    Checked, ModeRequest, Named, PersonIdentifier, ProvenPerson, Refusal, RefusalCode,
+    RequestMethod, SignInValue, refusal_code,
+};
 use coral_telemetry::safe;
 use coral_workspace::UserId;
 
 /// A GET at one of the sign-in mode's URLs.
 pub(super) async fn mode_get(
     State(state): State<AuthorizationServerHttpState>,
+    segment: &'static str,
     RawQuery(raw_query): RawQuery,
     headers: HeaderMap,
 ) -> Response {
     let request = ModeRequest {
+        segment,
+        method: RequestMethod::Get,
         query: raw_query.as_deref().unwrap_or_default(),
         body: b"",
     };
@@ -35,6 +43,7 @@ pub(super) async fn mode_get(
 /// the mode's limit.
 pub(super) async fn mode_post(
     State(state): State<AuthorizationServerHttpState>,
+    segment: &'static str,
     RawQuery(raw_query): RawQuery,
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
@@ -49,6 +58,8 @@ pub(super) async fn mode_post(
         Err(_) => return direct_error("invalid_request", "request body could not be read"),
     };
     let request = ModeRequest {
+        segment,
+        method: RequestMethod::Post,
         query: raw_query.as_deref().unwrap_or_default(),
         body: &body,
     };
@@ -88,42 +99,65 @@ async fn finish(
         &sealed,
         arrived.whole_seconds(),
     );
-    let mut response = match session {
+    let outcome = match session {
         Some(session) => complete(state, request, &sign_in, session, headers).await,
-        None => direct_refusal(&state.sign_in_mode.no_sign_in_cookie(arrived)),
+        None => Completion::Ended(direct_refusal(
+            &state.sign_in_mode.no_sign_in_cookie(arrived),
+        )),
     };
-    if let Some(clear) = sign_in_cookie::clear_header(&cookie_name, attributes) {
-        response.headers_mut().append(header::SET_COOKIE, clear);
+    match outcome {
+        Completion::Page(response) => response,
+        Completion::Ended(mut response) => {
+            if let Some(clear) = sign_in_cookie::clear_header(&cookie_name, attributes) {
+                response.headers_mut().append(header::SET_COOKIE, clear);
+            }
+            response
+        }
     }
-    response
+}
+
+/// Whether `complete` finished the sign-in or returned a page for the person
+/// to try again.
+enum Completion {
+    /// The sign-in ended (with a code, a Workspace picker, or an error), so
+    /// core clears its cookie.
+    Ended(Response),
+    /// The mode answered with an HTML page, so the sign-in and its cookie
+    /// stay open.
+    Page(Response),
 }
 
 /// Finishes the sign-in `session` describes with the mode's answer in
-/// `request`.
+/// `request`, or renders the HTML page the mode returns while keeping the
+/// sign-in open.
 async fn complete(
     state: &AuthorizationServerHttpState,
     request: &ModeRequest<'_>,
     sign_in: &SignInValue,
     session: SignInSession,
     headers: &HeaderMap,
-) -> Response {
+) -> Completion {
     let Some(trusted) = state.sealed_redirect(&session.request) else {
-        return direct_error("server_error", "authorization failed");
+        return Completion::Ended(direct_error("server_error", "authorization failed"));
     };
+    let client = state.sign_in_client(&session);
     let person = match state
         .sign_in_mode
-        .check(request, sign_in, state.clock.as_ref())
+        .check(request, sign_in, &client, state.clock.as_ref())
         .await
     {
-        Ok(person) => person,
-        Err(refusal) => return trusted.refused(&refusal),
+        Ok(Checked::Person(person)) => person,
+        Ok(Checked::Page(page)) => {
+            return Completion::Page(approval_page::html_page(page.into_html()));
+        }
+        Err(refusal) => return Completion::Ended(trusted.refused(&refusal)),
     };
     // Read after the mode's last answer, `now` dates everything the sign-in
     // decides from here: the login, the Workspace choice and the code.
     let now = state.clock.now();
-    let user_id = match provision(&state.user_directory, &person, now).await {
+    let user_id = match provision(&state.login_workflow, &person, now).await {
         Ok(user_id) => user_id,
-        Err(outcome) => return outcome.into_error(&trusted),
+        Err(outcome) => return Completion::Ended(outcome.into_error(&trusted)),
     };
     // At the Organization MCP Endpoint the User picks the Workspace first;
     // the picker's submission issues the code.
@@ -132,26 +166,30 @@ async fn complete(
         .is_some_and(|target| target.picks_workspace())
     {
         let signed_in_as = person.email().or(person.display_name());
-        return super::workspace_choice::offer(
+        return Completion::Ended(
+            super::workspace_choice::offer(
+                state,
+                headers,
+                &trusted,
+                sign_in.as_str(),
+                user_id,
+                signed_in_as,
+                session,
+                now,
+            )
+            .await,
+        );
+    }
+    Completion::Ended(
+        issue_code(
             state,
-            headers,
             &trusted,
             sign_in.as_str(),
-            user_id,
-            signed_in_as,
-            session,
+            &session.request.grant(&user_id, None),
             now,
         )
-        .await;
-    }
-    issue_code(
-        state,
-        &trusted,
-        sign_in.as_str(),
-        &session.request.grant(&user_id, None),
-        now,
+        .await,
     )
-    .await
 }
 
 /// Stores a new code for `grant`, issued at `now` by the sign-in named
@@ -196,12 +234,16 @@ pub(super) async fn issue_code(
 const ISSUER_MISMATCH_DESCRIPTION: &str = "this account is already registered under a different \
      identity provider; ask your Coral operator to reconcile the user directory";
 
+const NOT_INVITED: RefusalCode = refusal_code!("not_invited");
+
 /// Why a verified login could not be turned into an internal `user_id`.
 enum ProvisioningFailure {
     /// The subject is already bound to a different issuer.
     IssuerMismatch,
     /// Coral-side disablement cannot be undone by upstream sign-in.
     Disabled,
+    /// Invite-only admission refused an uninvited first sign-in.
+    NotInvited(UnixNanos),
     /// Coral could not record the login at all.
     Unavailable,
 }
@@ -212,6 +254,7 @@ impl ProvisioningFailure {
             Self::IssuerMismatch => trusted.error("access_denied", ISSUER_MISMATCH_DESCRIPTION),
             Self::Unavailable => trusted.error("server_error", "authorization failed"),
             Self::Disabled => trusted.error("access_denied", "access is disabled"),
+            Self::NotInvited(now) => trusted.refused(&Refusal::new(NOT_INVITED, now)),
         }
     }
 }
@@ -219,38 +262,34 @@ impl ProvisioningFailure {
 /// Records the verified login and returns the internal `user_id` a stored
 /// authorization code may name.
 ///
-/// This is the boundary the upstream identity stops at: issuer, subject, and
-/// display name reach the user directory and go no further, so the record a
-/// client redeems — and every token and principal id minted from it — carries
-/// only Coral's own identifier. A login that cannot be recorded issues no code.
-/// The login is recorded at `now`.
+/// The authorization code and every Principal identity carry only Coral's own
+/// `user_id`; `display_name` goes no further than the directory. User access
+/// tokens minted later carry `idp_iss` and `idp_sub` for upstream attribution,
+/// and Coral never authenticates on an upstream identifier. A login that cannot
+/// be recorded issues no code. The login is recorded at `now`.
 async fn provision(
-    user_directory: &UserDirectory,
+    login_workflow: &LoginWorkflow,
     person: &ProvenPerson,
     now: UnixNanos,
 ) -> Result<UserId, ProvisioningFailure> {
     let login = match person.identifier() {
-        PersonIdentifier::Subject { issuer, subject } => {
-            VerifiedLogin::oidc(issuer, subject, person.display_name(), now)
-        }
-        PersonIdentifier::NameId(value) => {
-            VerifiedLogin::name_id(value, person.display_name(), now)
-        }
-    }
-    .with_profile(coral_workspace::VerifiedUserProfile::new(
-        person.name(),
-        person.email(),
-        person.email_verified(),
-        person.hosted_domain(),
-    ));
-    let login = match person.observed_at() {
-        Some(observed_at) => login.with_profile_observed_at(observed_at),
-        None => login,
+        PersonIdentifier::UserId(user_id) => VerifiedLogin::user_id(user_id, now),
+        PersonIdentifier::Subject { issuer, subject } => with_person_profile(
+            VerifiedLogin::oidc(issuer, subject, person.display_name(), now),
+            person,
+        ),
+        PersonIdentifier::NameId(value) => with_person_profile(
+            VerifiedLogin::name_id(value, person.display_name(), now),
+            person,
+        ),
     };
-    let provisioning = user_directory.provision_login(login).await;
+    let provisioning = login_workflow.provision_login(login).await;
     match provisioning {
         Ok(LoginProvisioning::Provisioned(user_id)) => Ok(user_id),
-        Ok(LoginProvisioning::Disabled) => Err(ProvisioningFailure::Disabled),
+        Ok(LoginProvisioning::Disabled | LoginProvisioning::NoOrganizationMembership) => {
+            Err(ProvisioningFailure::Disabled)
+        }
+        Ok(LoginProvisioning::NotInvited) => Err(ProvisioningFailure::NotInvited(now)),
         Ok(LoginProvisioning::IssuerMismatch) => {
             tracing::warn!(
                 "Sign-in refused a login whose subject is already bound to a different \
@@ -268,18 +307,41 @@ async fn provision(
     }
 }
 
+fn with_person_profile<'a>(
+    login: VerifiedLogin<'a>,
+    person: &'a ProvenPerson,
+) -> VerifiedLogin<'a> {
+    let login = login.with_profile(coral_workspace::VerifiedUserProfile::new(
+        person.name(),
+        person.email(),
+        person.email_verified(),
+        person.hosted_domain(),
+    ));
+    match person.observed_at() {
+        Some(observed_at) => login.with_profile_observed_at(observed_at),
+        None => login,
+    }
+}
+
 /// The kind of a login that could not be recorded, for an event's
 /// `error.type`. A database failure keeps the database's own code, so an
 /// outage does not read as a corrupt directory row. The error's text can
 /// quote stored data and is never read.
-const fn provisioning_error_code(error: &coral_auth::Error) -> &'static str {
+fn provisioning_error_code(error: &coral_administration::Error) -> &'static str {
+    if let Some(error) = error.database_error() {
+        return error.code();
+    }
     match error {
-        coral_auth::Error::CorruptData { .. } => "corrupt_data",
-        coral_auth::Error::Database(error) => error.code(),
-        coral_auth::Error::Organization(error) => match error.database_error() {
-            Some(error) => error.code(),
-            None => "organization",
-        },
+        coral_administration::Error::Database(error) => error.code(),
+        coral_administration::Error::Workspace(_) => "workspace",
+        coral_administration::Error::Provider(error) => error.code(),
+        coral_administration::Error::Auth(coral_auth::Error::CorruptData(_)) => "corrupt_data",
+        coral_administration::Error::Auth(
+            coral_auth::Error::Database(_) | coral_auth::Error::Organization(_),
+        ) => "organization",
+        coral_administration::Error::Tools(_) => "tools",
+        coral_administration::Error::Policy(_) => "policy",
+        coral_administration::Error::UndefinedSecretStore => "undefined_secret_store",
     }
 }
 
@@ -307,7 +369,7 @@ mod tests {
 
     use super::super::AuthorizationServerHttpState;
     use super::super::test_state::{
-        authenticated, database, http_state, ticket_from_page as ticket,
+        authenticated, database, http_state, sign_in_rows, ticket_from_page as ticket,
     };
     use super::*;
     use crate::auth::id_token::tests::{
@@ -315,6 +377,7 @@ mod tests {
     };
     use crate::auth::sealed_handshake::ClientRequest;
     use crate::auth::test_config::{PROVIDER_SECRET, resolved_settings};
+    use coral_auth::UserDirectory;
     use coral_auth::authorization_codes::{
         AUTHORIZATION_CODE_TTL, AuthorizationCodes, CodeRedemption,
     };
@@ -460,7 +523,7 @@ mod tests {
                 );
             }
         }
-        mode_get(State(state), RawQuery(Some(raw)), headers).await
+        mode_get(State(state), "callback", RawQuery(Some(raw)), headers).await
     }
 
     async fn callback(state: AuthorizationServerHttpState, pairs: &[(&str, &str)]) -> Response {
@@ -616,6 +679,7 @@ mod tests {
         ] {
             let response = mode_get(
                 State(auth_state.clone()),
+                "callback",
                 RawQuery(Some(query(&[
                     ("state", OIDC_STATE),
                     ("code", PROVIDER_CODE),
@@ -662,6 +726,7 @@ mod tests {
         let callback = || {
             mode_get(
                 State(app.clone()),
+                "callback",
                 RawQuery(Some(query(&[
                     ("state", OIDC_STATE),
                     ("code", PROVIDER_CODE),
@@ -982,7 +1047,7 @@ mod tests {
         let unmigrated = unmigrated_database().await;
         let fixture = database().await;
         let mut app = state(&fixture, &server.uri());
-        app.user_directory = UserDirectory::new(unmigrated.database());
+        app.login_workflow = super::super::test_state::login_workflow(&unmigrated);
 
         let (response, captured) =
             callback_with_logs(app, &[("state", OIDC_STATE), ("code", PROVIDER_CODE)]).await;
@@ -1002,20 +1067,40 @@ mod tests {
     fn a_login_that_cannot_be_recorded_is_logged_by_its_kind() {
         for (error, code) in [
             (
-                coral_auth::Error::CorruptData("row text".into()),
+                coral_administration::Error::Auth(coral_auth::Error::CorruptData(
+                    "row text".into(),
+                )),
                 "corrupt_data",
             ),
             (
-                coral_auth::Error::Database(coral_db::Error::WriterBusy),
+                coral_administration::Error::Auth(coral_auth::Error::Database(
+                    coral_db::Error::WriterBusy,
+                )),
                 "writer_busy",
             ),
             (
-                coral_auth::Error::Organization(coral_db::Error::WriterBusy.into()),
+                coral_administration::Error::Auth(coral_auth::Error::Organization(
+                    coral_db::Error::WriterBusy.into(),
+                )),
                 "writer_busy",
             ),
             (
-                coral_auth::Error::Organization(coral_workspace::Error::WorkspaceNotFound),
+                coral_administration::Error::Auth(coral_auth::Error::Organization(
+                    coral_workspace::Error::WorkspaceNotFound,
+                )),
                 "organization",
+            ),
+            (
+                coral_administration::Error::Database(coral_db::Error::WriterBusy),
+                "writer_busy",
+            ),
+            (
+                coral_administration::Error::Workspace(coral_db::Error::WriterBusy.into()),
+                "writer_busy",
+            ),
+            (
+                coral_administration::Error::Provider(coral_db::Error::WriterBusy.into()),
+                "writer_busy",
             ),
         ] {
             assert_eq!(provisioning_error_code(&error), code);
@@ -1255,6 +1340,7 @@ mod tests {
         );
         mode_get(
             State(state.clone()),
+            "callback",
             RawQuery(Some(query(&[
                 ("state", OIDC_STATE),
                 ("code", PROVIDER_CODE),
@@ -1573,6 +1659,7 @@ mod tests {
         headers.append(header::COOKIE, browser_cookie(&state, sign_in, &session()));
         with_logs(mode_get(
             State(state),
+            "answer",
             RawQuery(Some(raw.to_owned())),
             headers,
         ))
@@ -1620,26 +1707,6 @@ mod tests {
         }
     }
 
-    /// How many rows each table that a sign-in writes holds: Users, User
-    /// Identifiers and authorization codes.
-    async fn sign_in_rows(database: &TestDatabase) -> Vec<(&'static str, i64)> {
-        let db = database.database();
-        let mut transaction = db.begin_read_snapshot().await.expect("snapshot");
-        let mut counts = Vec::new();
-        for table in ["users", "user_identifiers", "oauth_authorization_codes"] {
-            let rows: Vec<(i64,)> = transaction
-                .fetch_all_sql(
-                    &format!("SELECT COUNT(*) FROM {table}"),
-                    sea_query::Values(Vec::new()),
-                )
-                .await
-                .expect("count");
-            counts.extend(rows.into_iter().map(|(count,)| (table, count)));
-        }
-        transaction.rollback().await.expect("rollback");
-        counts
-    }
-
     /// Core sends each refusal of a mode with its OAuth error and a text that
     /// is fixed or in the checked form, and logs one the mode described. A
     /// refusal of the check ends the sign-in. A request that the mode refuses
@@ -1654,19 +1721,13 @@ mod tests {
         let form = "sign_in_refused 1970-01-01T00:00:00Z";
         for (refusal, error, description, logged) in [
             (
-                coral_sign_in::Refusal::new("sign_in_refused", epoch),
+                coral_sign_in::Refusal::new(coral_sign_in::refusal_code!("sign_in_refused"), epoch),
                 "access_denied",
                 form,
                 Some("sign_in_refused"),
             ),
             (
-                coral_sign_in::Refusal::new("Not a code", epoch),
-                "access_denied",
-                coral_sign_in::DENIED,
-                None,
-            ),
-            (
-                coral_sign_in::Refusal::failed("mode_failed"),
+                coral_sign_in::Refusal::failed(coral_sign_in::refusal_code!("mode_failed")),
                 "server_error",
                 "authorization failed",
                 None,
@@ -1944,6 +2005,7 @@ mod tests {
                     "GET",
                     with_logs(mode_get(
                         State(state.clone()),
+                        "answer",
                         RawQuery(Some(unasked.to_owned())),
                         headers.clone(),
                     ))
@@ -1953,6 +2015,7 @@ mod tests {
                     "POST",
                     with_logs(mode_post(
                         State(state.clone()),
+                        "answer",
                         RawQuery(None),
                         headers.clone(),
                         Ok(Bytes::from(unasked)),
@@ -2044,7 +2107,13 @@ mod tests {
             headers.append(header::COOKIE, cookie);
             let answer = format!("sign_in={sign_in}&person=00u1");
             let before = sign_in_rows(&database).await;
-            let response = mode_get(State(app), RawQuery(Some(answer.clone())), headers).await;
+            let response = mode_get(
+                State(app),
+                "answer",
+                RawQuery(Some(answer.clone())),
+                headers,
+            )
+            .await;
             assert_eq!(sign_in_rows(&database).await, before, "{held:?}");
             assert_eq!(response.status(), status, "{held:?}");
             assert!(
@@ -2072,6 +2141,515 @@ mod tests {
                     .any(|(key, _)| key == "code"),
                 "{held:?}: {response:?}"
             );
+        }
+    }
+
+    async fn seed_invited_member(
+        db: &Arc<coral_db::Database>,
+        email: &str,
+        epoch: UnixNanos,
+    ) -> coral_workspace::OrganizationMembership {
+        let owner = coral_test_support::provision_user(
+            db.clone(),
+            "owner-sub",
+            coral_workspace::OrganizationRole::Owner,
+        )
+        .await;
+        let invited = UserDirectory::new(db.clone())
+            .create_from_email(
+                &coral_test_support::change(owner.clone(), epoch.get(), '1'),
+                &coral_workspace::RequestId::generate(),
+                email,
+                coral_workspace::EmailAdmission::On,
+            )
+            .await
+            .unwrap()
+            .membership;
+        let workspaces = coral_workspace::WorkspaceModule::new(db.clone());
+        let workspace = workspaces
+            .create(
+                &coral_test_support::change(owner.clone(), epoch.get(), '2'),
+                coral_workspace::WorkspaceDisplayName::parse("General").unwrap(),
+            )
+            .await
+            .unwrap();
+        workspaces
+            .grant_membership_by_email(
+                &coral_test_support::change(owner, epoch.get(), '3'),
+                &coral_workspace::RequestId::generate(),
+                workspace.id(),
+                email,
+                coral_workspace::WorkspaceRole::Member,
+            )
+            .await
+            .unwrap();
+        invited
+    }
+
+    fn claims_with_email(
+        epoch: UnixNanos,
+        email: &str,
+        verified_claim: Option<serde_json::Value>,
+    ) -> serde_json::Value {
+        let mut claims = id_token_claims_at(epoch);
+        claims
+            .as_object_mut()
+            .expect("claims")
+            .remove("email_verified");
+        set_claim(&mut claims, "email", json!(email));
+        if let Some(claim) = verified_claim {
+            set_claim(&mut claims, "email_verified", claim);
+        }
+        claims
+    }
+
+    #[tokio::test]
+    async fn invited_admission_refuses_uninvited_first_sign_in_with_not_invited_code_and_admits_invited_email()
+     {
+        let server = MockServer::start().await;
+        let epoch = UnixNanos::new(1_700_000_000 * 1_000_000_000);
+        let clock = Arc::new(ManualClock::starting_at(epoch));
+
+        for (extra_provider, refused_cases, accepted_verified) in [
+            (
+                "admission = 'invited'\nbootstrap_owner_subject = 'owner-sub'\n",
+                [
+                    (
+                        "uninvited verified email",
+                        "stranger@example.test",
+                        Some(json!(true)),
+                    ),
+                    (
+                        "default trust_emails off, absent claim",
+                        "ADA@example.test",
+                        None,
+                    ),
+                ],
+                Some(json!(true)),
+            ),
+            (
+                "admission = 'invited'\nbootstrap_owner_subject = 'owner-sub'\ntrust_emails = true\n",
+                [
+                    (
+                        "trust_emails on, explicit false",
+                        "ADA@example.test",
+                        Some(json!(false)),
+                    ),
+                    (
+                        "trust_emails on, non-boolean string false",
+                        "ADA@example.test",
+                        Some(json!("false")),
+                    ),
+                ],
+                None,
+            ),
+        ] {
+            let fixture = database().await;
+            let mut app = http_state(&fixture, &server.uri(), extra_provider, &[RESOURCE]);
+            app.clock = clock.clone();
+            let db = fixture.database();
+            let invited = seed_invited_member(&db, "ada@example.test", epoch).await;
+
+            for (label, email, verified_claim) in refused_cases {
+                server.reset().await;
+                let claims = claims_with_email(epoch, email, verified_claim);
+                mount_provider_with(&server, 200, 200, &nonce(), claims).await;
+                let before = sign_in_rows(&fixture).await;
+                let (refused_resp, logs) = callback_with_logs(
+                    app.clone(),
+                    &[("state", OIDC_STATE), ("code", PROVIDER_CODE)],
+                )
+                .await;
+                assert_eq!(sign_in_rows(&fixture).await, before, "{label}");
+                let refused_query = redirect_query(&refused_resp);
+                assert!(
+                    refused_query.contains(&("error".into(), "access_denied".into())),
+                    "{label}"
+                );
+                assert!(
+                    refused_query.contains(&(
+                        "error_description".into(),
+                        "not_invited 2023-11-14T22:13:20Z".into(),
+                    )),
+                    "{label}"
+                );
+                assert_logged_only_the_code(&logs, "not_invited", &[email]);
+            }
+
+            server.reset().await;
+            let invited_claims = claims_with_email(epoch, "ADA@example.test", accepted_verified);
+            mount_provider_with(&server, 200, 200, &nonce(), invited_claims).await;
+            let accepted = callback(app, &[("state", OIDC_STATE), ("code", PROVIDER_CODE)]).await;
+            let code = redirect_query(&accepted)
+                .into_iter()
+                .find(|(key, _)| key == "code")
+                .expect("authorization code")
+                .1;
+            let redeemed_user_id = redeem_at(&db, &code, epoch)
+                .await
+                .expect("authorization")
+                .user_id;
+            assert_eq!(redeemed_user_id, invited.user_id().as_str());
+        }
+    }
+
+    /// Asserts that a mode's rendered HTML page carries every security header
+    /// of the approval page and does not clear the sign-in cookie.
+    fn assert_mode_page_headers(response: &reqwest::Response, case: &str) {
+        assert_eq!(response.status(), StatusCode::OK, "{case}");
+        assert!(!response.headers().contains_key(header::LOCATION), "{case}");
+        assert!(
+            !response.headers().contains_key(header::SET_COOKIE),
+            "{case}: a page keeps the sign-in cookie open"
+        );
+        super::super::test_state::assert_approval_page_headers(response.headers(), case);
+    }
+
+    /// Asserts that `response` is a direct `test_no_sign_in` refusal that sets
+    /// no cookie and redirects nowhere.
+    async fn assert_refused_without_cookie(response: reqwest::Response, case: &str) {
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{case}");
+        assert!(!response.headers().contains_key(header::LOCATION), "{case}");
+        assert!(
+            !response.headers().contains_key(header::SET_COOKIE),
+            "{case}"
+        );
+        let body: Value = response.json().await.expect("JSON refusal");
+        assert_eq!(
+            body.get("error").and_then(Value::as_str),
+            Some("access_denied"),
+            "{case}"
+        );
+        assert!(
+            body.get("error_description")
+                .and_then(Value::as_str)
+                .is_some_and(|text| text.starts_with("test_no_sign_in ")),
+            "{case}: {body}"
+        );
+    }
+
+    /// A sign-in mode's GET URL can answer with an HTML page naming the
+    /// client, served with the approval page's security headers while keeping
+    /// the sign-in and its cookie open. Without the cookie it is refused.
+    #[tokio::test]
+    async fn a_modes_get_page_names_the_client_with_approval_headers_and_needs_the_cookie() {
+        const WEB: &str = "https://reef.example.test";
+        let database = database().await;
+        let state = super::super::test_state::test_mode_state(
+            &database,
+            "",
+            &format!("[listeners.web]\npublic_url = '{WEB}'\n"),
+            &[RESOURCE, WEB],
+        );
+        let oauth_cookie = browser_cookie(
+            &state,
+            "value-1",
+            &SignInSession {
+                client_name: Some("Claude <script>".into()),
+                ..session()
+            },
+        );
+        let web_cookie = browser_cookie(
+            &state,
+            "value-2",
+            &SignInSession {
+                request: ClientRequest {
+                    client_id: format!("{WEB}/.well-known/oauth-client"),
+                    redirect_uri: format!("{WEB}/auth/callback"),
+                    client_state: Some("web-state".into()),
+                    code_challenge: "client-code-challenge".into(),
+                    resource: WEB.into(),
+                    refresh_eligible: true,
+                },
+                client_name: None,
+            },
+        );
+        let server = super::super::test_state::serve(state).await;
+        let endpoint = server.endpoint_uri().to_owned();
+        let browser = super::super::test_state::browser();
+        let before = sign_in_rows(&database).await;
+
+        for (case, sign_in, cookie, expected, forbidden) in [
+            (
+                "GET page (OAuth client)",
+                "value-1",
+                oauth_cookie,
+                "Claude &lt;script&gt;",
+                "<script>",
+            ),
+            (
+                "GET page (web)",
+                "value-2",
+                web_cookie,
+                "Sign in to Coral",
+                "Client:",
+            ),
+        ] {
+            let page = browser
+                .get(format!("{endpoint}/auth/test/page?sign_in={sign_in}"))
+                .header(header::COOKIE, cookie)
+                .send()
+                .await
+                .expect(case);
+            assert_mode_page_headers(&page, case);
+            let html = page.text().await.expect("page HTML");
+            assert!(html.contains(expected), "{case}: {html}");
+            assert!(!html.contains(forbidden), "{case}: {html}");
+            assert!(
+                html.contains(&format!("value=\"{sign_in}\"")),
+                "{case}: {html}"
+            );
+            assert_eq!(sign_in_rows(&database).await, before, "{case}");
+        }
+
+        assert_refused_without_cookie(
+            browser
+                .get(format!("{endpoint}/auth/test/page?sign_in=value-1"))
+                .send()
+                .await
+                .expect("GET page without cookie"),
+            "GET page without cookie",
+        )
+        .await;
+        assert_eq!(sign_in_rows(&database).await, before);
+        server.shutdown().await.expect("shutdown");
+    }
+
+    /// A check that answers with a page keeps the sign-in and its cookie open
+    /// so a later check completes the sign-in; a POST without the sign-in's
+    /// cookie is refused as today.
+    #[tokio::test]
+    async fn a_check_that_shows_a_page_keeps_the_sign_in_open_for_a_later_check() {
+        let database = database().await;
+        let clock = Arc::new(ManualClock::starting_now());
+        let mut state = super::super::test_state::test_mode_state(&database, "", "", &[RESOURCE]);
+        state.clock = clock.clone();
+        let cookie = browser_cookie(
+            &state,
+            "value-1",
+            &SignInSession {
+                client_name: Some("Claude <script>".into()),
+                ..session()
+            },
+        );
+        let server = super::super::test_state::serve(state).await;
+        let answer_url = format!("{}/auth/test/answer", server.endpoint_uri());
+        let browser = super::super::test_state::browser();
+        let before = sign_in_rows(&database).await;
+
+        let retry = browser
+            .post(&answer_url)
+            .header(header::COOKIE, cookie.clone())
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body("sign_in=value-1&retry=Wrong+password")
+            .send()
+            .await
+            .expect("POST retry");
+        assert_mode_page_headers(&retry, "POST retry page");
+        let retry_html = retry.text().await.expect("retry HTML");
+        assert!(retry_html.contains("Claude &lt;script&gt;"), "{retry_html}");
+        assert!(retry_html.contains("Wrong password"), "{retry_html}");
+        assert_eq!(sign_in_rows(&database).await, before);
+
+        assert_refused_without_cookie(
+            browser
+                .post(&answer_url)
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body("sign_in=value-1&person=00u1")
+                .send()
+                .await
+                .expect("POST without cookie"),
+            "POST without cookie",
+        )
+        .await;
+        assert_eq!(sign_in_rows(&database).await, before);
+
+        let completed = browser
+            .post(&answer_url)
+            .header(header::COOKIE, cookie)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body("sign_in=value-1&person=00u1")
+            .send()
+            .await
+            .expect("POST complete");
+        assert_eq!(completed.status(), StatusCode::FOUND);
+        assert!(
+            completed
+                .headers()
+                .get_all(header::SET_COOKIE)
+                .iter()
+                .any(|c| c.to_str().is_ok_and(|value| value.contains("Max-Age=0"))),
+            "completing the sign-in clears the cookie"
+        );
+        let code = Url::parse(
+            completed.headers()[header::LOCATION]
+                .to_str()
+                .expect("location"),
+        )
+        .expect("redirect URL")
+        .query_pairs()
+        .find(|(key, _)| key == "code")
+        .expect("authorization code")
+        .1
+        .into_owned();
+        assert!(
+            redeem_at(&database.database(), &code, clock.now())
+                .await
+                .is_some(),
+            "the completed sign-in issued a redeemable code"
+        );
+        server.shutdown().await.expect("shutdown");
+    }
+
+    async fn users_last_logins(database: &TestDatabase) -> Vec<(String, UnixNanos)> {
+        let db = database.database();
+        let mut snap = db.begin_read_snapshot().await.expect("snapshot");
+        let rows = snap
+            .fetch_all_sql(
+                "SELECT user_id, last_login_at_unix_nanos FROM users ORDER BY user_id",
+                sea_query::Values(Vec::new()),
+            )
+            .await
+            .expect("users last logins");
+        snap.rollback().await.expect("rollback");
+        rows
+    }
+
+    async fn arrange_coral_user_members(db: &Arc<Database>) -> (UserId, UserId, UserId) {
+        let directory = UserDirectory::new(db.clone());
+        let workspaces = coral_workspace::WorkspaceModule::new(db.clone());
+        let lifecycle = coral_administration::AccessLifecycleModule::new(db.clone(), workspaces);
+        let owner = coral_test_support::provision_user(
+            db.clone(),
+            "owner-sub",
+            coral_workspace::OrganizationRole::Owner,
+        )
+        .await;
+        let invite = async |ch: char, email: &str| {
+            directory
+                .create_from_email(
+                    &coral_test_support::change(owner.clone(), 10, ch),
+                    &coral_workspace::RequestId::generate(),
+                    email,
+                    coral_workspace::EmailAdmission::On,
+                )
+                .await
+                .unwrap()
+                .membership
+        };
+        let known = invite('1', "ada@example.test").await;
+        let disabled = invite('2', "disabled@example.test").await;
+        lifecycle
+            .set_organization_member_enabled(
+                &coral_test_support::change(owner.clone(), 11, '3'),
+                disabled.user_id(),
+                &coral_workspace::IfMatch::version(disabled.version()),
+                false,
+            )
+            .await
+            .unwrap();
+        let removed = invite('4', "removed@example.test").await;
+        lifecycle
+            .remove_organization_member(
+                &coral_test_support::change(owner.clone(), 12, '5'),
+                removed.user_id(),
+                &coral_workspace::IfMatch::version(removed.version()),
+                None,
+            )
+            .await
+            .unwrap();
+        (
+            known.user_id().clone(),
+            disabled.user_id().clone(),
+            removed.user_id().clone(),
+        )
+    }
+
+    /// A sign-in mode can prove a User by Coral's own User ID: a known enabled
+    /// Member signs in and records the sign-in without creating a User or User
+    /// Identifier, while a disabled Member, a removed Member, or a User ID
+    /// naming no current Member is refused with `access is disabled` and writes
+    /// nothing.
+    #[tokio::test]
+    async fn a_mode_signs_in_a_coral_user_and_refuses_disabled_removed_or_unknown_ones() {
+        let fixture = database().await;
+        let db = fixture.database();
+        let epoch = UnixNanos::new(1_700_000_000 * 1_000_000_000);
+        let clock = Arc::new(ManualClock::starting_at(epoch));
+        let (known, disabled, removed) = arrange_coral_user_members(&db).await;
+
+        let mut app = mode_state(&fixture, super::super::test_state::test_mode(""));
+        app.clock = clock.clone();
+
+        let before_known = sign_in_rows(&fixture).await;
+        let (ok_response, ok_logs) = mode_answer(
+            app.clone(),
+            "value-known",
+            &format!("sign_in=value-known&user_id={known}"),
+        )
+        .await;
+        assert!(ok_logs.is_empty(), "{ok_logs}");
+        assert!(clears_sign_in_cookie(&ok_response));
+        let [
+            users_before,
+            ids_before,
+            ("oauth_authorization_codes", codes_before),
+        ] = before_known.as_slice()
+        else {
+            panic!("sign_in_rows counts three tables");
+        };
+        assert_eq!(
+            sign_in_rows(&fixture).await,
+            [
+                *users_before,
+                *ids_before,
+                ("oauth_authorization_codes", codes_before + 1),
+            ]
+        );
+        assert!(
+            users_last_logins(&fixture)
+                .await
+                .contains(&(known.as_str().to_owned(), epoch))
+        );
+        let code = redirect_query(&ok_response)
+            .into_iter()
+            .find(|(key, _)| key == "code")
+            .expect("authorization code")
+            .1;
+        let grant = redeem_at(&db, &code, epoch).await.expect("redeemed grant");
+        assert_eq!(grant.user_id, known.as_str());
+
+        clock.advance(Duration::from_secs(10));
+        let expected_refusal = [
+            ("tenant", "one"),
+            ("error", "access_denied"),
+            ("error_description", "access is disabled"),
+            ("state", CLIENT_STATE),
+            ("iss", crate::auth::test_config::AUTH_ISSUER),
+        ]
+        .map(|(key, value)| (key.to_owned(), value.to_owned()));
+        let rows_before = sign_in_rows(&fixture).await;
+        let logins_before = users_last_logins(&fixture).await;
+        for (case, sign_in, target) in [
+            ("disabled member", "value-disabled", disabled.as_str()),
+            ("removed member", "value-removed", removed.as_str()),
+            (
+                "unknown User ID",
+                "value-unknown",
+                "00000000-0000-0000-0000-000000000099",
+            ),
+        ] {
+            let (refused, logs) = mode_answer(
+                app.clone(),
+                sign_in,
+                &format!("sign_in={sign_in}&user_id={target}"),
+            )
+            .await;
+            assert!(logs.is_empty(), "{case}: {logs}");
+            assert!(clears_sign_in_cookie(&refused), "{case}");
+            assert_eq!(redirect_query(&refused), expected_refusal, "{case}");
+            assert_eq!(sign_in_rows(&fixture).await, rows_before, "{case}");
+            assert_eq!(users_last_logins(&fixture).await, logins_before, "{case}");
         }
     }
 }

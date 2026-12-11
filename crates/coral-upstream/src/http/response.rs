@@ -192,16 +192,28 @@ impl HttpOutcome {
 #[derive(Clone)]
 pub struct HttpUpstream {
     client: coral_outbound::Client,
+    attribution_headers: bool,
 }
 
 impl HttpUpstream {
     /// Builds a sender with the deployment-selected outbound policy.
+    /// Outbound attribution headers stay off unless enabled with
+    /// [`Self::with_attribution_headers`].
     /// # Errors
     /// Returns an HTTP client initialization error.
     pub fn new(policy: coral_outbound::DestinationPolicy) -> Result<Self, ClientError> {
         Ok(Self {
             client: crate::http_client(policy)?,
+            attribution_headers: false,
         })
+    }
+
+    /// Controls whether same-origin dispatches send `coral-run-id` and
+    /// `coral-invocation-id` headers.
+    #[must_use]
+    pub const fn with_attribution_headers(mut self, enabled: bool) -> Self {
+        self.attribution_headers = enabled;
+        self
     }
 
     /// Consumes and sends one prepared request exactly once.
@@ -258,7 +270,9 @@ impl HttpUpstream {
             binding,
             schema_graph,
             limits,
+            attribution,
         } = dispatch;
+        let mut attribution = self.attribution_headers.then_some(attribution).flatten();
         // Kept past a cross-origin redirect: a later service may still echo them.
         let credential_names = CredentialNames::new(&credentials, &query_credentials);
         let mut redirects = Vec::new();
@@ -297,7 +311,7 @@ impl HttpUpstream {
                     .then(|| Declared::path_template(&binding)),
                 body.as_ref().map(Vec::len),
             );
-            let request = crate::traced(request, &span)?;
+            let request = crate::prepare_outbound_request(request, &span, attribution.as_ref())?;
             let mut response = request
                 .send()
                 .instrument(span.clone())
@@ -328,6 +342,7 @@ impl HttpUpstream {
                 if cross_origin {
                     credentials.clear();
                     query_credentials.clear();
+                    attribution = None;
                     headers.retain(|(name, _value)| {
                         !caller_header_names
                             .iter()

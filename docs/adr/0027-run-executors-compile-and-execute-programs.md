@@ -191,12 +191,13 @@ above it, in order. A repeat carries the same number and lands once; an Emission
   rows; the Fan-out slots are the count of `dispatching` Invocations; the output total is the committed total with the
   resent requests applied on top. The reconnect's write records the new holder.
 - **The Shutdown Drain finishes dispatches, not Runs.** At its start the Coral Instance reports not ready, answers no
-  ask and accepts no new stream. Each pull stream ends cleanly once its compiles in flight are answered or due, and
-  its Run Executor redials elsewhere. The Coral Instance keeps each open Run stream, dispatching no call the Program
-  makes after the drain starts, until it holds no pull stream and that Run has no dispatch in flight on it, then ends
-  its side of the stream cleanly; the Run Executor reopens it at once and the Run goes on elsewhere. The drain also
-  finishes the requests in flight on the Coral Instance's other listeners, and it ends when nothing is in flight. One
-  length limits all of it
+  ask and accepts no new stream. Each pull stream ends cleanly once its compiles in flight are answered or due, and its
+  Run Executor redials elsewhere. The Coral Instance keeps each open Run stream, dispatching no call the Program makes
+  after the drain starts, until it holds no pull stream and that Run has no dispatch in flight on it, then ends its
+  side of the stream cleanly; the Run Executor reopens it at once and the Run goes on elsewhere. A loop that moved its
+  stream records no request that reaches it afterwards, so the Run Executor resends it above the watermark, and a call
+  still on its way to admission runs where the stream reopens. The drain also finishes the requests in flight on the
+  Coral Instance's other listeners, and it ends when nothing is in flight. One length limits all of it
   ([ADR 0043](0043-an-operator-composes-coral-from-instance-roles-and-upgrades-it-one-process-at-a-time.md)): at that
   length the Coral Instance closes the rest, and the calls in flight of those Runs end `indeterminate`. A local child
   dials only its parent, so its streams cannot move: the drain keeps dispatching for them, and at its length their Runs

@@ -240,8 +240,8 @@ mod tests {
         reason = "one table of malformed starts, then one session's whole life"
     )]
     async fn a_session_starts_mints_and_ends_over_the_wire() {
-        let (state, _codes, _session, database) = state().await;
-        let issued = signed_in(&state, &database, Some("reef")).await;
+        let (state, _codes, _session, _database) = state().await;
+        let issued = signed_in(&state, Some("reef")).await;
         let refresh = issued["refresh_token"].as_str().unwrap();
         for (pairs, expected) in [
             (
@@ -368,7 +368,7 @@ mod tests {
             status
         }
         let (state, _codes, _session, database) = state().await;
-        let issued = signed_in(&state, &database, Some("reef")).await;
+        let issued = signed_in(&state, Some("reef")).await;
         let refresh = issued["refresh_token"].as_str().unwrap();
         let pairs = [
             ("refresh_token", refresh),
@@ -419,8 +419,8 @@ mod tests {
     /// client's secret, and the refusal leaves its grant live.
     #[tokio::test]
     async fn a_session_start_authenticates_a_confidential_client_first() {
-        let (state, _codes, _session, database) = state().await;
-        let sign_in = confidential_sign_in(&state, &database).await;
+        let (state, _codes, _session, _database) = state().await;
+        let sign_in = confidential_sign_in(&state).await;
         let token = sign_in.refresh_token(&state).await;
         let pairs = [
             ("refresh_token", token.as_str()),

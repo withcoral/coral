@@ -108,6 +108,10 @@ struct Composed {
 
 impl Composed {
     async fn start() -> Self {
+        Self::start_with("").await
+    }
+
+    async fn start_with(extra_provider: &str) -> Self {
         let provider = MockServer::start().await;
         mount_provider(&provider).await;
         let temp = TempDir::new().unwrap();
@@ -125,11 +129,14 @@ impl Composed {
                  [listeners.web]\npublic_url = 'http://127.0.0.1:5173'\n\
                  [auth.session]\nsigning_key_file = 'session.key'\n\
                  [auth.provider]\nissuer = '{}'\nclient_id = 'upstream-client'\n\
-                 client_secret = 'test-secret'\n",
+                 client_secret = 'test-secret'\n{extra_provider}",
                 provider.uri()
             ),
         );
         let mut server = ServerBuilder::new()
+            .with_clock(std::sync::Arc::new(
+                coral_test_support::ManualClock::starting_now(),
+            ))
             .with_config_dir(temp.path())
             .start()
             .await
@@ -180,6 +187,47 @@ impl Composed {
                 .and_then(Value::as_str)
                 .expect("access token"),
         )
+    }
+
+    /// Reads the `/mcp` Workspace picker response, selects a Workspace ID with
+    /// `select`, submits `/oauth/workspace`, redeems the resulting code, and
+    /// asserts `aud` and `workspace_id` on the access token.
+    async fn pick_workspace_and_redeem(
+        &self,
+        client_id: &str,
+        picker: reqwest::Response,
+        select: impl FnOnce(&str) -> String,
+    ) -> Value {
+        assert_eq!(picker.status(), 200, "the approval comes before any code");
+        let cookie = cookie_pair(&picker, "__Host-coral_oauth_approval=");
+        let html = picker.text().await.unwrap();
+        let workspace_id = select(&html);
+        let approval_ticket = ticket(&html);
+        let chosen = self
+            .http
+            .post(format!("{}/oauth/workspace", self.endpoint))
+            .header(ORIGIN, AUTH_ISSUER)
+            .header(COOKIE, cookie)
+            .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(format!(
+                "ticket={approval_ticket}&workspace={workspace_id}&decision=continue"
+            ))
+            .send()
+            .await
+            .unwrap();
+        let redirect = location(&chosen);
+        let claims = self
+            .token_claims(client_id, &param(&redirect, "code"), ORGANIZATION_RESOURCE)
+            .await;
+        assert_eq!(
+            claims.get("aud").and_then(Value::as_str),
+            Some(ORGANIZATION_RESOURCE)
+        );
+        assert_eq!(
+            claims.get("workspace_id").and_then(Value::as_str),
+            Some(workspace_id.as_str())
+        );
+        claims
     }
 
     async fn shutdown(self) {
@@ -336,7 +384,7 @@ async fn composed_server_provisions_a_user_through_the_oidc_callback() {
         .to_owned();
     assert_ne!(
         subject, "upstream-subject",
-        "the upstream subject never leaks"
+        "`sub` is Coral's own User ID, not the upstream subject"
     );
     let user = OrganizationModule::new(composed.server.database())
         .resolve_user_authority(&UserId::parse(&subject).unwrap())
@@ -383,36 +431,38 @@ async fn composed_server_issues_an_organization_token_for_the_picked_workspace()
         .clone();
 
     let (client_id, picker) = composed.sign_in(ORGANIZATION_RESOURCE).await;
-    assert_eq!(picker.status(), 200, "the approval comes before any code");
-    let cookie = cookie_pair(&picker, "__Host-coral_oauth_approval=");
-    let ticket = ticket(&picker.text().await.unwrap());
-    let chosen = composed
-        .http
-        .post(format!("{}/oauth/workspace", composed.endpoint))
-        .header(ORIGIN, AUTH_ISSUER)
-        .header(COOKIE, cookie)
-        .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
-        .body(format!(
-            "ticket={ticket}&workspace={workspace}&decision=continue"
-        ))
-        .send()
-        .await
-        .unwrap();
-    let redirect = location(&chosen);
     let claims = composed
-        .token_claims(&client_id, &param(&redirect, "code"), ORGANIZATION_RESOURCE)
+        .pick_workspace_and_redeem(&client_id, picker, |_| workspace.to_string())
         .await;
-    assert_eq!(
-        claims.get("aud").and_then(Value::as_str),
-        Some(ORGANIZATION_RESOURCE)
-    );
-    assert_eq!(
-        claims.get("workspace_id").and_then(Value::as_str),
-        Some(workspace.to_string().as_str())
-    );
     assert_eq!(
         claims.get("sub").and_then(Value::as_str),
         Some(user_id.as_str())
     );
+    composed.shutdown().await;
+}
+
+/// On a fresh deployment with zero Workspaces, the configured bootstrap
+/// Owner's immediate `/mcp` sign-in provisions `General`, presents it on the
+/// workspace-picker page, and issues an access token scoped to it without
+/// visiting Reef first.
+#[tokio::test]
+async fn bootstrap_owner_immediate_mcp_sign_in_presents_general_and_completes_without_reef() {
+    let composed = Composed::start_with("bootstrap_owner_subject = 'upstream-subject'\n").await;
+
+    let (client_id, picker) = composed.sign_in(ORGANIZATION_RESOURCE).await;
+    composed
+        .pick_workspace_and_redeem(&client_id, picker, |html| {
+            assert!(
+                html.contains("<span class=\"choice-name\"><bdi>General</bdi></span>"),
+                "expected General on the workspace-picker page, got: {html}"
+            );
+            html.split("name=\"workspace\" value=\"")
+                .nth(1)
+                .and_then(|tail| tail.split('"').next())
+                .expect("workspace radio input")
+                .to_owned()
+        })
+        .await;
+
     composed.shutdown().await;
 }

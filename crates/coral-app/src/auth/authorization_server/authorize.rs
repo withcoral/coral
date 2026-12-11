@@ -93,7 +93,7 @@ pub(super) async fn oauth_authorize_get(
         },
         client_name,
     };
-    let sign_in = approval.clone().into_sign_in(target.picks_workspace());
+    let sign_in = approval.clone().into_sign_in(web_login.is_none());
     // The sign-in cookie carries these inputs, so they must fit in one.
     if !sign_in_cookie::app_input_fits(&sign_in) {
         let inputs = if sign_in.client_name.is_some() {
@@ -186,12 +186,10 @@ pub(super) async fn oauth_authorize_post(
     if decision == ApprovalDecision::Cancel {
         return trusted.error("access_denied", "authorization was denied");
     }
-    let picks_workspace = state
-        .authorization_resource(&approval.request.resource)
-        .is_some_and(|target| target.picks_workspace());
+    let keep_client_name = !state.is_web_login(&approval.request);
     provider_sign_in(
         &state,
-        approval.into_sign_in(picks_workspace),
+        approval.into_sign_in(keep_client_name),
         &trusted,
         &headers,
     )
@@ -384,7 +382,9 @@ mod tests {
     use super::super::client_metadata::{
         ClientMetadataError, ClientMetadataResolver, OAuthClientRegistration,
     };
-    use super::super::test_state::{cookie_pair, database, http_state, ticket_from_page};
+    use super::super::test_state::{
+        assert_approval_page_headers, cookie_pair, database, http_state, ticket_from_page,
+    };
     use super::*;
     use crate::auth::sealed_handshake::SignInSession;
     use crate::auth::test_config::{AUTH_ISSUER, PROVIDER_SECRET, resolved_settings};
@@ -697,31 +697,15 @@ mod tests {
     #[tokio::test]
     async fn confirmation_is_secure_and_stores_only_validated_data() {
         let database = database().await;
-        let expected_style_src = approval_page_style_src();
-        let expected_csp = format!(
-            "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; {expected_style_src}"
-        );
         let mut request_pairs = pairs();
         request_pairs.push(("approved".into(), "true".into()));
         request_pairs.push(("decision".into(), "continue".into()));
         let response = request(state(&database, "https://provider.invalid"), &request_pairs).await;
         assert_eq!(response.status(), StatusCode::OK);
-        for (name, value) in [
-            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
-            (header::CACHE_CONTROL, "no-store"),
-            (header::PRAGMA, "no-cache"),
-            // No `form-action`: see `approval_page_does_not_restrict_form_action`.
-            (header::CONTENT_SECURITY_POLICY, expected_csp.as_str()),
-            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-            // Not `no-referrer`: that policy makes Chromium submit this page's
-            // own form with `Origin: null`, which the exact-origin check on the
-            // submission can never accept. See
-            // `approval_page_referrer_policy_preserves_the_submission_origin`.
-            (header::REFERRER_POLICY, "same-origin"),
-            (header::X_FRAME_OPTIONS, "DENY"),
-        ] {
-            assert_eq!(response.headers()[name], value);
-        }
+        // No `form-action`: see `approval_page_does_not_restrict_form_action`.
+        // `same-origin` rather than `no-referrer`: see
+        // `approval_page_referrer_policy_preserves_the_submission_origin`.
+        assert_approval_page_headers(response.headers(), "confirmation page");
         let set_cookie = response.headers()[header::SET_COOKIE]
             .to_str()
             .expect("approval cookie")
@@ -1583,6 +1567,7 @@ mod tests {
         assert_eq!(session.request.client_state.as_deref(), Some(CLIENT_STATE));
         assert_eq!(session.request.code_challenge, CHALLENGE);
         assert_eq!(session.request.resource, RESOURCE);
+        assert_eq!(session.client_name.as_deref(), Some("Test Client"));
         let keys = auth_state.settings.handshake_keys();
         let verifier = keys.pkce_verifier(oidc_state);
         assert_eq!(
@@ -1825,17 +1810,38 @@ mod tests {
         let database = database().await;
         let provider = MockServer::start().await;
         mount_discovery(&provider, 200).await;
-        for (case, extra, resource, client_name) in [
-            ("trusted client", trusting(CLIENT_ID), RESOURCE, None),
+        for (case, extra, resource, client_id, redirect_uri, client_name) in [
+            (
+                "trusted client",
+                trusting(CLIENT_ID),
+                RESOURCE,
+                CLIENT_ID,
+                REDIRECT_URI,
+                Some("Test Client"),
+            ),
             (
                 "Organization MCP Endpoint",
                 String::new(),
                 ORGANIZATION_RESOURCE,
+                CLIENT_ID,
+                REDIRECT_URI,
                 Some("Test Client"),
             ),
+            (
+                "web login",
+                "[listeners.web]\npublic_url = 'https://reef.example.test'\n".to_owned(),
+                "https://reef.example.test",
+                "https://reef.example.test/.well-known/oauth-client",
+                "https://reef.example.test/auth/callback",
+                None,
+            ),
         ] {
-            let (resolver, calls) = fake_resolver(Ok(registration(&[REDIRECT_URI])));
+            let (resolver, calls) = fake_resolver(Ok(registration(&[redirect_uri])));
             let mut auth_state = state_with(&database, &provider.uri(), &extra, resolver);
+            auth_state.authorization_resources = Arc::new(BTreeSet::from([
+                RESOURCE.to_owned(),
+                "https://reef.example.test".to_owned(),
+            ]));
             auth_state.workspace_resource_family = Some(Arc::new(
                 crate::WorkspaceMcpUrls::new(
                     crate::CanonicalOauthUrl::parse("https://mcp.example.test").unwrap(),
@@ -1843,6 +1849,8 @@ mod tests {
                 .unwrap(),
             ));
             let mut query = pairs();
+            replace(&mut query, "client_id", Some(client_id));
+            replace(&mut query, "redirect_uri", Some(redirect_uri));
             replace(&mut query, "resource", Some(resource));
             let response = request(auth_state.clone(), &query).await;
             assert_eq!(response.status(), StatusCode::FOUND, "{case}");
@@ -1864,8 +1872,8 @@ mod tests {
                 .collect::<BTreeMap<_, _>>();
             let oidc_state = provider_query.get("state").expect("OIDC state");
             let session = returned_session(&auth_state, &response, oidc_state);
-            assert_eq!(session.request.client_id, CLIENT_ID);
-            assert_eq!(session.request.redirect_uri, REDIRECT_URI);
+            assert_eq!(session.request.client_id, client_id);
+            assert_eq!(session.request.redirect_uri, redirect_uri);
             assert_eq!(session.request.client_state.as_deref(), Some(CLIENT_STATE));
             assert_eq!(session.request.code_challenge, CHALLENGE);
             assert_eq!(session.request.resource, resource);
@@ -1931,7 +1939,7 @@ mod tests {
         }
 
         let refusing = auth_state(Arc::new(super::super::test_state::Refusing(
-            coral_sign_in::Refusal::failed("mode_unavailable"),
+            coral_sign_in::Refusal::failed(coral_sign_in::refusal_code!("mode_unavailable")),
         )));
         let response = request(refusing, &pairs()).await;
         let client = Url::parse(location(&response).expect("redirect")).expect("URL");

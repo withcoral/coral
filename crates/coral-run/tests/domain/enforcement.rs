@@ -1661,7 +1661,8 @@ async fn a_refresh_wait_parked_by_the_enforcement_point_resumes_on_the_next_chec
                 &server.uri(),
             )
             .await;
-        let (_directory, accounts) = oauth_account(&fixture, &tool, &server, &endpoint.url).await;
+        let (_directory, accounts) =
+            Box::pin(oauth_account(&fixture, &tool, &server, &endpoint.url)).await;
         let runs = fixture
             .served(fixture.runs.clone().with_accounts(accounts))
             .await;

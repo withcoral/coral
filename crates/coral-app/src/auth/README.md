@@ -1,9 +1,11 @@
 # Public Principal authentication
 
-The Workspace MCP endpoint is exactly `/workspaces/{workspace_id}/mcp`.
+The Workspace MCP endpoint path is `/workspaces/{workspace_id}/mcp`.
 Its URL fixes the Workspace, not the Principal or authority. The Organization
-MCP Endpoint is exactly `/mcp`; there the credential fixes the Workspace (see
-[below](#organization-mcp-endpoint)).
+MCP Endpoint path is `/mcp`; there the credential fixes the Workspace (see
+[below](#organization-mcp-endpoint)). Both endpoints ignore a URL query; OAuth
+resources, token audiences, and protected-resource metadata use the configured
+address without one.
 
 - Auth-disabled serving is loopback-only. Missing credentials map to the implicit
   local Organization Owner through normal domain authorization. A presented
@@ -28,6 +30,23 @@ each request's credential and endpoint fix its Workspace and canonical
 Principal, and a session header or `clientInfo` cannot select another actor.
 Domain Modules read current Coral-owned Organization Membership or
 Agent/Registration state on every request rather than a retained role.
+
+Every User access token that Coral issues—for the Organization MCP Endpoint, for
+a Workspace MCP endpoint, for Reef, for registered resources, and for the
+private `mcp` and `reef` audiences, whether from code redemption, refresh, or a
+Web Session—carries the User's identity at the identity provider when the User's
+sign-in recorded one:
+
+- `idp_iss`: the issuer of the identity provider.
+- `idp_sub`: the User's subject at that provider.
+
+A token's `sub` is Coral's own User ID, which has meaning only within one
+deployment; `idp_iss` and `idp_sub` let a reverse proxy or resource server that
+knows people by their identity at the provider tell who a token is for without a
+mapping table. Agent Registration credentials are not User access tokens and do
+not change. Coral never authenticates on an upstream identifier: verification
+ignores `idp_iss` and `idp_sub` and authenticates on `sub` alone, and both
+claims are optional when read so tokens minted without them remain valid.
 
 ## Organization MCP Endpoint
 
@@ -209,6 +228,17 @@ loopback and cannot advertise a public OAuth URL. Authentication policy remains
 under `[auth]`, `[auth.session]`, and `[auth.provider]`; manual client-consent
 exceptions are `auth.trusted_clients`.
 
+Every `[auth]` deployment publishes the public part of the ES256 signing key
+that signs Coral User access tokens, with no setting:
+
+- `GET /.well-known/jwks.json` on the auth listener returns the JWK Set
+  (RFC 7517) holding that one public P-256 key (`alg = "ES256"`, `use = "sig"`),
+  whose `kid` is the RFC 7638 SHA-256 thumbprint carried in each access token's
+  header.
+- Authorization-server metadata at `/.well-known/oauth-authorization-server`
+  carries `jwks_uri` set to `{listeners.auth.public_url}/.well-known/jwks.json`.
+- Auth-disabled local mode has no signing key and serves neither endpoint.
+
 ## Hosted web interface
 
 Declare the operator-controlled web interface once in Coral's configuration:
@@ -282,12 +312,38 @@ An eligible first OIDC login atomically provisions a stable Coral User and an
 Organization Member. Set `auth.provider.bootstrap_owner_subject` to the exact
 upstream `sub` **before that identity's first Coral login** to provision the
 initial Organization Owner. The configured provider issuer must also match.
+When that Owner signs in and the Organization has zero Workspaces, Coral also
+creates an active `General` Workspace with that User as designated Workspace
+Owner in the same transaction.
 This is an operator selection, not first-login-wins or an email/client claim.
 
 Subsequent logins do not overwrite roles or re-enable disabled Users, even if
 the bootstrap setting names them. Role changes and disablement belong to
 `coral_workspace::OrganizationModule`, including last-enabled-Owner protection
-and atomic Administrative Lifecycle Events. Reef controls are follow-up work.
+and atomic Administrative Lifecycle Events.
+
+### Inbound lifecycle sync and Owner recovery
+
+An `[auth]` deployment may enable `[listeners.lifecycle]` to synchronize upstream
+directory suspension (`upstream_disabled`) and designate replacement Organization
+Owners:
+
+```toml
+[listeners.lifecycle]
+bind = "127.0.0.1:9082"
+# Required (even on loopback). Accepts one variable name or a two-element
+# array during secret rotation.
+token_env = "CORAL_LIFECYCLE_TOKEN"
+```
+
+When omitted, no lifecycle socket or route is exposed. Every `POST` must carry a
+valid `Authorization: Bearer …` header and `Content-Type: application/json`, and
+requests carrying browser `Origin` or `Sec-Fetch-Site` headers are rejected with
+`403 Forbidden`. Each request targets a person by `(idp_iss, idp_sub)`,
+`name_id`, or `email` (never mixing OIDC and SAML identifiers):
+
+- `POST /lifecycle/v1/members/sync` (`{ idp_iss?, idp_sub?, name_id?, email?, upstream_disabled, removed? }`) sets `upstream_disabled` without altering manual Owner disablement, revokes the User's active Refresh Grants and Web Sessions on suspension while preserving Workspace Memberships, Provider Accounts, Private Tools, and history, and removes unjoined email invitations when `removed = true` (unless the unjoined User is already the sole designated Owner of a Workspace, in which case they are suspended instead).
+- `POST /lifecycle/v1/owners/designate` (`{ idp_iss?, idp_sub?, name_id?, email?, name? }`) ensures the User holds `role = owner` and `upstream_disabled = false` (creating a pre-provisioned User by email when needed).
 
 For Google Workspace, an example provider section is:
 
@@ -309,12 +365,18 @@ hd = "example.com"
 ID token. The older `display_name_claim` remains private authentication metadata
 and is not assumed to be a person's name. Profile refresh preserves the stable
 Coral User, roles, and disabled state; out-of-order logins cannot restore an older
-profile. Names and emails are mutable and non-unique, never identity or linking keys.
+profile. Names and emails are mutable and non-unique under OIDC, never merging two
+Users who already hold User Identifiers. An unjoined current Member holding neither
+a User Identifier nor a Sign-in Credential joins on first OIDC sign-in when the
+login email uniquely matches their stored email and is verified, or when
+`email_verified` is omitted and `auth.provider.trust_emails = true` (off by
+default; an explicit `false` never counts).
 
 Coral adds no email-verification ceremony. Google Workspace admission uses the
-signed `hd` claim above, and email lookup uses the signed `email_verified` evidence.
-Other providers' missing/false verification evidence prevents lookup, not otherwise
-eligible login or existing access. Explicit operator-required admission claims
+signed `hd` claim above, and Workspace email grants use the signed `email_verified`
+evidence (or an Owner-written email before first sign-in). Other providers'
+missing/false verification evidence prevents Workspace email lookup, not otherwise
+eligible open login or existing access. Explicit operator-required admission claims
 remain independent of this lookup policy.
 
 Workspace Owners can see names and emails in People and retained Agent

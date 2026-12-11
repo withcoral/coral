@@ -824,6 +824,7 @@ fn run_failure(error: coral_run::Error) -> ToolCallError {
         | coral_run::Error::CompilerUnavailable
         | coral_run::Error::PackageTooLarge { .. }
         | coral_run::Error::ShuttingDown
+        | coral_run::Error::ExecutionsPaused { .. }
         // `safe_rejection` has no answer for the rest.
         | coral_run::Error::ProgramRuntimeUnavailable(_)
         | coral_run::Error::ProgramWorkerStopped
@@ -883,12 +884,16 @@ fn workspace_tool_failure(error: coral_workspace::Error) -> ToolFailure {
         | coral_workspace::Error::OwnerTargetNotEnabled
         | coral_workspace::Error::OrganizationMembershipNotFound
         | coral_workspace::Error::LastOrganizationOwner
+        | coral_workspace::Error::OrganizationOwnerAlreadyExists
         | coral_workspace::Error::MemberTargetNotEnabled
         | coral_workspace::Error::AccessRemovalMismatch
         | coral_workspace::Error::CorruptData(_)
         | coral_workspace::Error::Database(_)
         | coral_workspace::Error::EventFields(_)
-        | coral_workspace::Error::AmbiguousEmail => ToolFailure::internal(),
+        | coral_workspace::Error::AmbiguousEmail
+        | coral_workspace::Error::EmailHeld(_)
+        | coral_workspace::Error::EmailAdmissionOff
+        | coral_workspace::Error::EmailChangesOff => ToolFailure::internal(),
     }
 }
 

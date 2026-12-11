@@ -26,6 +26,13 @@ pub enum AccessRemovalTarget<'a> {
         /// New designated Owner, required when the User solely owns a Workspace.
         transfer_to: Option<&'a UserId>,
     },
+    /// Remove an unjoined email invitation whose upstream directory invitation
+    /// was removed. Requires [`OrganizationModule::upstream_lifecycle_context`]
+    /// and refuses to orphan a Workspace whose sole designated Owner is `user`.
+    UnjoinedInvitation {
+        /// Invited User with no upstream identifier.
+        user: &'a UserId,
+    },
 }
 
 enum PreparedTarget {
@@ -101,6 +108,28 @@ impl PreparedAccessRemoval {
 }
 
 impl WorkspaceModule {
+    /// Checks in the caller's read snapshot that `actor` may remove `user` at
+    /// `if_match` with `transfer_to`, returning `(membership, stored_email)`
+    /// without writing or holding rows.
+    ///
+    /// # Errors
+    /// Rejects absent Owner authority, missing target Membership, a stale
+    /// `if_match`, loss of the last enabled Organization Owner, and loss of a
+    /// Workspace's sole designated Owner without an enabled transfer target.
+    pub async fn precheck_organization_member_removal_in_transaction(
+        &self,
+        tx: &mut Transaction<'_>,
+        actor: &crate::AuthenticatedUser,
+        user: &UserId,
+        if_match: &IfMatch,
+        transfer_to: Option<&UserId>,
+    ) -> Result<(crate::OrganizationMembership, Option<String>), Error> {
+        let membership = crate::organization::precheck_removal(tx, actor, user, if_match).await?;
+        check_sole_owner_transfer(tx, user, transfer_to).await?;
+        let email = crate::profile::stored_email(tx, user).await?;
+        Ok((membership, email))
+    }
+
     /// Authorizes, locks, and prepares exact access loss without removing authority.
     /// # Errors
     /// Rejects absent authority, a stale precondition, loss of the last enabled Organization
@@ -189,33 +218,31 @@ impl WorkspaceModule {
             } => {
                 crate::organization::prepare_removal(tx, context, user, if_match, transfer_to)
                     .await?;
-                for workspace in crate::repository::all_workspace_ids(tx).await? {
-                    crate::repository::hold_workspace(tx, &workspace).await?;
-                    lost.push(LostWorkspaceAccess {
-                        workspace,
-                        principal: Principal::from_parts(
-                            PrincipalId::parse(user.as_str())?,
-                            PrincipalKind::User,
-                        ),
-                    });
-                }
+                hold_all_workspaces_for_user(tx, user, &mut lost).await?;
                 // Every Workspace is held, so no Membership change can alter the
                 // Owner counts before the transfer commits.
-                let sole = crate::repository::sole_owner_workspace_ids(tx, user).await?;
-                let transfer = match (sole.is_empty(), transfer_to) {
-                    (true, _) => None,
-                    (false, None) => return Err(Error::OwnerTransferRequired),
-                    (false, Some(target)) => {
-                        if target == user || !crate::organization::is_enabled(tx, target).await? {
-                            return Err(Error::OwnerTargetNotEnabled);
-                        }
-                        Some((target.clone(), sole))
-                    }
-                };
+                let transfer = check_sole_owner_transfer(tx, user, transfer_to).await?;
                 (
                     PreparedTarget::OrganizationMember {
                         user: user.clone(),
                         transfer,
+                    },
+                    AuthoritySource::OrganizationOwner,
+                )
+            }
+            AccessRemovalTarget::UnjoinedInvitation { user } => {
+                crate::organization::prepare_unjoined_invitation_removal(tx, context, user).await?;
+                hold_all_workspaces_for_user(tx, user, &mut lost).await?;
+                if !crate::repository::sole_owner_workspace_ids(tx, user)
+                    .await?
+                    .is_empty()
+                {
+                    return Err(Error::OwnerTransferRequired);
+                }
+                (
+                    PreparedTarget::OrganizationMember {
+                        user: user.clone(),
+                        transfer: None,
                     },
                     AuthoritySource::OrganizationOwner,
                 )
@@ -309,4 +336,38 @@ impl WorkspaceModule {
         )
         .await
     }
+}
+
+async fn check_sole_owner_transfer(
+    tx: &mut Transaction<'_>,
+    user: &UserId,
+    transfer_to: Option<&UserId>,
+) -> Result<Option<(UserId, Vec<WorkspaceId>)>, Error> {
+    let sole = crate::repository::sole_owner_workspace_ids(tx, user).await?;
+    match (sole.is_empty(), transfer_to) {
+        (true, _) => Ok(None),
+        (false, None) => Err(Error::OwnerTransferRequired),
+        (false, Some(target)) => {
+            if target == user || !crate::organization::is_enabled(tx, target).await? {
+                return Err(Error::OwnerTargetNotEnabled);
+            }
+            Ok(Some((target.clone(), sole)))
+        }
+    }
+}
+
+async fn hold_all_workspaces_for_user(
+    tx: &mut Transaction<'_>,
+    user: &UserId,
+    lost: &mut Vec<LostWorkspaceAccess>,
+) -> Result<(), Error> {
+    let principal_id = PrincipalId::parse(user.as_str())?;
+    for workspace in crate::repository::all_workspace_ids(tx).await? {
+        crate::repository::hold_workspace(tx, &workspace).await?;
+        lost.push(LostWorkspaceAccess {
+            workspace,
+            principal: Principal::from_parts(principal_id.clone(), PrincipalKind::User),
+        });
+    }
+    Ok(())
 }

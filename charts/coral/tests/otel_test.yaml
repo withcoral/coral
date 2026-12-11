@@ -1,0 +1,227 @@
+suite: otel
+release:
+  name: prod
+values:
+  - ../ci/default-values.yaml
+templates:
+  - templates/configmap.yaml
+  - templates/coral.yaml
+  - templates/web.yaml
+  - templates/run-executor.yaml
+tests:
+  - it: sends no telemetry without an endpoint
+    set:
+      otel.headersSecret.key: OTEL_HEADERS
+      otel.resourceAttributes:
+        team: data
+    asserts:
+      - notMatchRegex:
+          path: data["config.toml"]
+          pattern: '\[otel\]'
+        template: templates/configmap.yaml
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].env[*].name
+          pattern: ^OTEL_
+        template: templates/coral.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].env[*].name
+          pattern: ^OTEL_
+        template: templates/web.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].env[*].name
+          pattern: ^OTEL_
+        template: templates/run-executor.yaml
+
+  - it: writes the endpoint, coral's name and the ratio into coral's config
+    set:
+      otel.endpoint: http://collector.observability:4318
+      otel.samplingRatio: 0.25
+    template: templates/configmap.yaml
+    asserts:
+      - matchRegex:
+          path: data["config.toml"]
+          pattern: '\[otel\]\s+endpoint = "http://collector\.observability:4318"\s+service_name = "coral"\s+trace_sample_ratio = 0\.25\n'
+
+  - it: keeps the other [otel] keys from config
+    set:
+      otel.endpoint: http://collector.observability:4318
+      config.otel.trace_filter: coral=debug
+    template: templates/configmap.yaml
+    asserts:
+      - matchRegex:
+          path: data["config.toml"]
+          pattern: '\[otel\][^\[]*trace_filter = "coral=debug"'
+      - matchRegex:
+          path: data["config.toml"]
+          pattern: '\[otel\][^\[]*endpoint = "http://collector\.observability:4318"'
+
+  - it: sends coral's headers and resource attributes from its environment
+    set:
+      otel.endpoint: http://collector.observability:4318
+      otel.headersSecret:
+        secretName: collector-auth
+        key: HEADERS
+      otel.resourceAttributes:
+        deployment.environment.name: prod
+        team: data
+    template: templates/coral.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OTEL_EXPORTER_OTLP_HEADERS
+            valueFrom:
+              secretKeyRef:
+                name: collector-auth
+                key: HEADERS
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OTEL_RESOURCE_ATTRIBUTES
+            value: deployment.environment.name=prod,team=data
+      # coral reads these from config.toml.
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OTEL_EXPORTER_OTLP_ENDPOINT
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OTEL_SERVICE_NAME
+          any: true
+
+  - it: points coral-web at the same Collector, under its own name
+    set:
+      otel.endpoint: http://collector.observability:4318
+      otel.samplingRatio: 0.25
+      otel.headersSecret.key: OTEL_HEADERS
+      otel.resourceAttributes:
+        team: data
+    template: templates/web.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OTEL_EXPORTER_OTLP_ENDPOINT
+            value: http://collector.observability:4318
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OTEL_SERVICE_NAME
+            value: coral-web
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OTEL_TRACES_SAMPLER
+            value: parentbased_traceidratio
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OTEL_TRACES_SAMPLER_ARG
+            value: "0.25"
+      # An empty secretName means the release's Secret.
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OTEL_EXPORTER_OTLP_HEADERS
+            valueFrom:
+              secretKeyRef:
+                name: prod
+                key: OTEL_HEADERS
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OTEL_RESOURCE_ATTRIBUTES
+            value: team=data
+
+  - it: points Run Executors at the Collector without the headers Secret
+    set:
+      otel.endpoint: http://collector.observability:4318
+      otel.samplingRatio: 0.25
+      otel.headersSecret.key: OTEL_HEADERS
+      otel.resourceAttributes:
+        team: data
+    template: templates/run-executor.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OTEL_TRACES_SAMPLER_ARG
+            value: "0.25"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OTEL_RESOURCE_ATTRIBUTES
+            value: team=data
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OTEL_EXPORTER_OTLP_ENDPOINT
+            value: http://collector.observability:4318
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OTEL_SERVICE_NAME
+            value: coral-run-executor
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: OTEL_EXPORTER_OTLP_HEADERS
+          any: true
+
+  - it: fails when config sets a key the otel values own
+    set:
+      config.otel.service_name: coral-eu
+    template: templates/coral.yaml
+    asserts:
+      - failedTemplate:
+          errorMessage: "config.otel.service_name is set by the chart: remove it from config, and use the chart's values instead"
+
+  - it: fails when extraEnv sets an OpenTelemetry variable the chart sets
+    set:
+      runExecutors.extraEnv:
+        - name: OTEL_EXPORTER_OTLP_ENDPOINT
+          value: http://collector:4318
+    template: templates/run-executor.yaml
+    asserts:
+      - failedTemplate:
+          errorMessage: runExecutors.extraEnv sets OTEL_EXPORTER_OTLP_ENDPOINT, which the chart sets
+
+  - it: fails when a resource attribute names the service
+    set:
+      otel.resourceAttributes:
+        service.name: coral-eu
+    template: templates/coral.yaml
+    asserts:
+      - failedTemplate:
+          errorMessage: "otel.resourceAttributes sets service.name, which the chart sets: each component names itself"
+
+  - it: fails on a resource attribute that the SDKs would read differently
+    set:
+      otel.resourceAttributes:
+        team: a,b
+    template: templates/coral.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: /otel/resourceAttributes/team
+
+  - it: fails on a sampling ratio above 1
+    set:
+      otel.samplingRatio: 2
+    template: templates/coral.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: /otel/samplingRatio

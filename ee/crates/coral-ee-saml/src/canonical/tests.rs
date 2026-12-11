@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: LicenseRef-Coral-Enterprise
 
+use coral_sign_in::RefusalCode;
 use roxmltree::Document;
 
 use super::{InclusivePrefixes, canonical_form};
+use crate::SIGNATURE;
 use crate::response::parsing_options;
-
-const SIGNATURE: &str = "saml_signature";
 
 /// Parses `xml` with check 2's options. The test's documents are no
 /// responses, so the rest of check 2 does not apply.
@@ -15,7 +15,7 @@ fn parse(xml: &str) -> Document<'_> {
 
 /// The canonical form of the first element named `apex` in `xml`, less the
 /// first element named `omitted`, with the prefix list `list`.
-fn form(xml: &str, apex: &str, omitted: Option<&str>, list: &str) -> Result<String, &'static str> {
+fn form(xml: &str, apex: &str, omitted: Option<&str>, list: &str) -> Result<String, RefusalCode> {
     let document = parse(xml);
     let named = |name: &str| {
         document
@@ -26,7 +26,7 @@ fn form(xml: &str, apex: &str, omitted: Option<&str>, list: &str) -> Result<Stri
     canonical_form(
         named(apex),
         omitted.map(named),
-        &InclusivePrefixes::parse(list),
+        &InclusivePrefixes::parse(list).expect("a prefix list"),
     )
 }
 
@@ -109,10 +109,10 @@ fn writes_each_rule() {
             r#"<a xmlns:q="urn:1"><b xmlns:q="urn:2"></b></a>"#,
         ),
         (
-            "a listed prefix or token that is not in scope writes nothing",
+            "a listed prefix that is not in scope writes nothing",
             "<a/>",
             "a",
-            " q #default xml xmlns a:b #other ",
+            " q #default ",
             "<a></a>",
         ),
         (
@@ -266,6 +266,59 @@ fn fails_on_a_namespace_it_cannot_write() {
     ];
     for (case, xml, list) in cases {
         assert_eq!(form(xml, "a", None, list), Err(SIGNATURE), "{case}");
+    }
+}
+
+/// A prefix list holds at most 256 tokens, each `#default` or a prefix
+/// with no `:` that is not `xml` or `xmlns`.
+#[test]
+fn reads_a_prefix_list() {
+    let prefixes = |count: usize| {
+        (0..count)
+            .map(|index| format!("p{index}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let cases = [
+        ("empty", String::new(), true),
+        (
+            "prefixes and the default",
+            " xs  #default\tsaml ".to_owned(),
+            true,
+        ),
+        ("256 prefixes", prefixes(256), true),
+        ("257 prefixes", prefixes(257), false),
+        ("a name with `:`", "xs saml:xs".to_owned(), false),
+        ("a token that begins with `#`", "#other".to_owned(), false),
+        ("`xml`", "xml".to_owned(), false),
+        ("`xmlns`", "xmlns".to_owned(), false),
+    ];
+    for (case, list, read) in cases {
+        assert_eq!(InclusivePrefixes::parse(&list).is_some(), read, "{case}");
+    }
+}
+
+/// A form of 1 MiB is written, and a longer one fails, whether its text or
+/// a start tag passes the size.
+#[test]
+fn fails_past_one_mebibyte() {
+    const MAX: usize = 1024 * 1024;
+    // `<a>`, the text, and `</a>`: 7 bytes beside the text.
+    let text = |length: usize| format!("<a>{}</a>", "x".repeat(length));
+    let tag = |length: usize| format!("<a v=\"{}\"/>", "x".repeat(length));
+    let cases = [
+        ("text, at the size", text(MAX - 7), true),
+        ("text, a byte over", text(MAX - 6), false),
+        ("a start tag, at the size", tag(MAX - 12), true),
+        ("a start tag, a byte over", tag(MAX - 11), false),
+    ];
+    for (case, xml, written) in cases {
+        let form = form(&xml, "a", None, "");
+        assert_eq!(
+            form.as_ref().map(String::len),
+            if written { Ok(MAX) } else { Err(&SIGNATURE) },
+            "{case}"
+        );
     }
 }
 

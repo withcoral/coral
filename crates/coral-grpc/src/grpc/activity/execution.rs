@@ -34,6 +34,17 @@ pub(super) fn run_error(error: coral_run::Error) -> Status {
         coral_run::Error::ShuttingDown => {
             status::safe_status(tonic::Code::Unavailable, "SHUTTING_DOWN")
         }
+        coral_run::Error::ExecutionsPaused {
+            reason,
+            billing_url,
+        } => status::safe_status_with(
+            tonic::Code::FailedPrecondition,
+            "EXECUTIONS_PAUSED",
+            [
+                ("reason", reason.as_str().to_owned()),
+                ("billing_url", billing_url),
+            ],
+        ),
         // Name every remaining variant so a new domain error needs an explicit wire decision.
         coral_run::Error::ProgramAdmission(_)
         | coral_run::Error::CompilationTimedOut
@@ -98,6 +109,36 @@ pub(super) fn task_reference(submission: Option<&coral_task::TaskSubmission>) ->
         )
     })
 }
+pub(super) fn sub_agent_fields(sub_agent: Option<&coral_task::SubAgentOrigin>) -> (String, u32) {
+    match sub_agent {
+        Some(origin) => (origin.sub_agent_id().to_owned(), origin.turn().get()),
+        None => (String::new(), 0),
+    }
+}
+pub(super) fn run_in_task(
+    value: &coral_run::RunSummary,
+    task: String,
+    sub_agent: Option<&coral_task::SubAgentOrigin>,
+) -> wire::ActivityRun {
+    let (sub_agent_id, sub_agent_turn) = sub_agent_fields(sub_agent);
+    let mut projected = run(value);
+    projected.task = task;
+    projected.sub_agent_id = sub_agent_id;
+    projected.sub_agent_turn = sub_agent_turn;
+    projected
+}
+/// Projects a Run with its visible Task link and Sub-agent Turn provenance.
+/// Leaves `intent` empty; callers that expose `intent` set it separately.
+pub(super) fn run_with_task_attribution(
+    value: &coral_run::RunSummary,
+    submission: Option<&coral_task::TaskSubmission>,
+) -> wire::ActivityRun {
+    run_in_task(
+        value,
+        task_reference(submission),
+        submission.and_then(|value| value.interaction.sub_agent.as_ref()),
+    )
+}
 pub(super) fn submission(value: &coral_task::TaskSubmission) -> wire::ActivityInteraction {
     super::interaction(&task_reference(Some(value)), &value.interaction)
 }
@@ -134,6 +175,12 @@ pub(super) fn run(value: &coral_run::RunSummary) -> wire::ActivityRun {
         task: String::new(),
         actor: value.principal.id().to_string(),
         agent: agent(&value.workspace, &value.principal),
+        trace_id: value
+            .trace_id
+            .as_ref()
+            .map_or_else(String::new, |trace| trace.as_str().to_owned()),
+        sub_agent_id: String::new(),
+        sub_agent_turn: 0,
     }
 }
 // Labels for removed or concealed attribution. Domain Modules return `None`;
@@ -506,8 +553,7 @@ pub(super) async fn inspect_run(
         .await
         .map_err(error)?;
     let detail = history.execution;
-    let mut summary = run(&detail.summary);
-    summary.task = task_reference(history.submission.as_ref());
+    let mut summary = run_with_task_attribution(&detail.summary, history.submission.as_ref());
     summary.intent = history
         .submission
         .as_ref()

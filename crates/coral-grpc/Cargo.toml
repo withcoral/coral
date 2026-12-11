@@ -16,6 +16,7 @@ axum.workspace = true
 base64.workspace = true
 coral-auth.workspace = true
 coral-catalog.workspace = true
+coral-cloud.workspace = true
 coral-credentials.workspace = true
 coral-db.workspace = true
 coral-edition.workspace = true
@@ -41,6 +42,7 @@ tokio.workspace = true
 tokio-stream.workspace = true
 
 [dev-dependencies]
+coral-auth = { workspace = true, features = ["test-support"] }
 coral-run = { workspace = true, features = ["test-support"] }
 coral-edition = { workspace = true, features = ["test-fixtures"] }
 coral-telemetry = { workspace = true, features = ["test-support"] }
@@ -59,3 +61,4 @@ uuid.workspace = true
 semver.workspace = true
 url.workspace = true
 wiremock.workspace = true
+zeroize.workspace = true

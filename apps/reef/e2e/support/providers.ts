@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { expect } from 'vitest'
-import type { Locator, Page, Request } from 'playwright'
+import type { Locator, Page } from 'playwright'
 
 import {
   CredentialRoute_Kind,
@@ -169,13 +169,12 @@ export async function addProviderFromFile(
   await page.getByLabel('Namespace', { exact: true }).fill(namespace)
   await confirmConfiguration(page, options.authentication)
   await acceptTools(page)
-  if (options.account) {
-    await chooseAccount(page, options.account)
-    if (options.secret !== undefined) await connectSharedAccount(page, options.secret)
-  }
-  await page.getByRole('button', { name: 'Add provider', exact: true }).waitFor()
   expect(new URL(page.url()).searchParams.get('namespace')).toBe(namespace)
-  await page.getByRole('button', { name: 'Add provider', exact: true }).click()
+  if (options.account) await chooseAccount(page, options.account)
+  // A saved secret answers the account question, so its save adds the provider.
+  if (options.account && options.secret !== undefined)
+    await connectSharedAccount(page, options.secret)
+  else await page.getByRole('button', { name: 'Add provider', exact: true }).click()
   await waitForPublication(page)
   return new URL(page.url()).pathname
 }
@@ -239,22 +238,6 @@ export async function expectArrivalToast(
   await arrived
   await page.waitForURL((url) => !url.searchParams.has(flag))
   await page.getByText(title, { exact: true }).first().waitFor()
-}
-
-const postedForm = (request: Request) => new URLSearchParams(request.postData() ?? '')
-
-/**
- * The form of the next Add provider submission. A sign-in started from the
- * account question adds the provider by itself once it lands, and publication
- * consumes the setup's grant, so a scenario reads the grant from the request.
- * Start waiting before the action that submits.
- */
-export async function nextPublication(page: Page) {
-  return postedForm(
-    await page.waitForRequest(
-      (request) => request.method() === 'POST' && postedForm(request).get('intent') === 'publish',
-    ),
-  )
 }
 
 /**
@@ -541,11 +524,12 @@ export async function signInToReadTools(page: Page) {
 
 /**
  * Starts the shared account's sign-in from the account step. The step confirms
- * that the workspace shares the account before it leaves for the service.
+ * that the workspace shares the account before it leaves for the service, and
+ * the sign-in adds the provider when it lands.
  */
 export async function signInAndShareAccount(page: Page) {
   const dialog = await openDialog(page, page.getByRole('button', { name: /^Sign in/ }))
-  await dialog.getByRole('button', { name: 'Sign in and share the account', exact: true }).click()
+  await dialog.getByRole('button', { name: 'Sign in and add provider', exact: true }).click()
 }
 
 /**
@@ -570,9 +554,14 @@ export async function openDialog(page: Page, trigger: Locator) {
 /**
  * Enters the bearer token for the shared account. The account step asks for it
  * in the confirmation, the same place OAuth confirms before it leaves for the
- * service; an API key would be labelled by its own header.
+ * service; an API key would be labelled by its own header. Add's save also adds
+ * the provider; Edit configuration's save only saves the account.
  */
-export async function connectSharedAccount(page: Page, secret: string) {
+export async function connectSharedAccount(
+  page: Page,
+  secret: string,
+  save: 'Save and add provider' | 'Save and share the account' = 'Save and add provider',
+) {
   const dialog = await openDialog(
     page,
     page.getByRole('button', {
@@ -581,7 +570,7 @@ export async function connectSharedAccount(page: Page, secret: string) {
     }),
   )
   await dialog.getByLabel('Token', { exact: true }).fill(secret)
-  await dialog.getByRole('button', { name: 'Save and share the account', exact: true }).click()
+  await dialog.getByRole('button', { name: save, exact: true }).click()
 }
 
 /**
@@ -901,9 +890,9 @@ export function programRunner(
   }
   const goal = options.taskIntent ?? 'Recorded Provider scenario'
   /** The first exec states the goal and starts the Task; later ones name it. */
-  const execArguments = (program: string) => ({
+  const execArguments = (program: string, intent = 'Call one Tool') => ({
     ...(taskId ? { task_id: taskId } : { goal }),
-    intent: 'Call one Tool',
+    intent,
     program,
     wait_ms: waitMs,
   })
@@ -939,6 +928,7 @@ export function programRunner(
     program: string,
     intent = 'Find tools',
     failed?: (result: ToolResult<RunUpdate>) => void,
+    succeeded?: (update: RunUpdate) => void,
   ): Promise<ToolResult<T> | undefined> => {
     await initialize()
     const counted = { ...calls }
@@ -974,6 +964,7 @@ export function programRunner(
         failed?.(result)
         return undefined
       }
+      succeeded?.(update)
       return { structuredContent: final.value as T }
     } finally {
       for (const name of Object.keys(calls)) delete calls[name]
@@ -987,6 +978,7 @@ export function programRunner(
     description: string,
     declarations: string,
     name: string,
+    succeeded?: (update: RunUpdate) => void,
   ): Promise<ToolResult> => {
     const fields = `path: ${JSON.stringify(path)}, description: ${JSON.stringify(description)}`
     // A failed save keeps its Run's failure, so a scenario can show why.
@@ -997,12 +989,16 @@ export function programRunner(
       (result) => {
         failure = result
       },
+      succeeded,
     )
     return saved ?? { isError: true, structuredContent: failure?.structuredContent ?? {} }
   }
-  const exec = async (program: string): Promise<ToolResult<RunUpdate>> => {
+  /** Runs `program` in the Task; `intent` is the Run's own, as an agent states it. */
+  const exec = async (program: string, intent?: string): Promise<ToolResult<RunUpdate>> => {
     await initialize()
-    return started(await rpc('tools/call', { name: 'exec', arguments: execArguments(program) }))
+    return started(
+      await rpc('tools/call', { name: 'exec', arguments: execArguments(program, intent) }),
+    )
   }
   return Object.assign(async (program: string) => JSON.stringify(await exec(program)), {
     exec,
@@ -1026,8 +1022,9 @@ export function programRunner(
       description: string,
       declarations: string,
       name: string,
+      succeeded?: (update: RunUpdate) => void,
     ): Promise<ToolResult> {
-      return authorTool('addCustomTool', path, description, declarations, name)
+      return authorTool('addCustomTool', path, description, declarations, name, succeeded)
     },
     /** {@link addCustomTool}, but `coral.updateCustomTool` replaces the Private Tool already at `path`. */
     async updateCustomTool(

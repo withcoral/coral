@@ -5,6 +5,10 @@ import { promisify } from 'node:util'
 
 const exec = promisify(execFile)
 
+/** Default Postgres image with pgvector for local tests, CI, and Reel's install cluster. */
+export const POSTGRES_IMAGE =
+  'docker.io/pgvector/pgvector:0.8.7-pg18-trixie@sha256:ab49524d18df7200b74ac9a475e1db6297fc1eb57da4c214c63d10ecc4b754fa'
+
 /**
  * Say what ended an engine command: no answer within its wait, a signal, a
  * spawn error, or its exit code, then the last lines of its stderr.
@@ -36,8 +40,8 @@ export class LocalPostgres {
     this.env = { ...env }
     // A container keeps the image it started with, so the default name changes
     // with the image. Universal Search's vector side needs pgvector.
-    this.container = env.LOCAL_POSTGRES_CONTAINER || 'coral-test-pgvector'
-    this.image = env.LOCAL_POSTGRES_IMAGE || 'docker.io/pgvector/pgvector:0.8.2-pg17-trixie'
+    this.container = env.LOCAL_POSTGRES_CONTAINER || 'coral-test-pgvector-18'
+    this.image = env.LOCAL_POSTGRES_IMAGE || POSTGRES_IMAGE
   }
 
   private selectedEngine() {
@@ -182,14 +186,13 @@ export class LocalPostgres {
       return { url, close: async () => {} }
     }
     const address = new URL(await this.start())
-    const database = `coral_test_${randomUUID().replaceAll('-', '_')}`
+    const database = disposableDatabaseName()
     address.pathname = `/${database}`
-    try {
-      await this.command(['exec', this.container, 'createdb', '-U', 'postgres', database])
-    } catch {
-      // A timed-out client may still have committed CREATE DATABASE.
-      try {
-        await this.command([
+    const close = await provisionManagedDatabase(
+      database,
+      () => this.command(['exec', this.container, 'createdb', '-U', 'postgres', database]),
+      () =>
+        this.command([
           'exec',
           this.container,
           'dropdb',
@@ -197,19 +200,103 @@ export class LocalPostgres {
           'postgres',
           '--if-exists',
           database,
-        ])
-      } catch {
-        throw new Error(`Postgres setup and cleanup failed; remove disposable database ${database}`)
-      }
-      throw new Error('Postgres database creation failed; the disposable database was removed')
-    }
-    let closing: Promise<void> | undefined
-    const close = () =>
-      (closing ??= this.command(['exec', this.container, 'dropdb', '-U', 'postgres', database])
-        .then(() => {})
-        .catch(() => {
-          throw new Error(`Postgres cleanup failed; remove disposable database ${database}`)
-        }))
+        ]),
+      () => this.command(['exec', this.container, 'dropdb', '-U', 'postgres', database]),
+    )
     return { url: address.href, close }
+  }
+}
+
+function disposableDatabaseName() {
+  return `coral_test_${randomUUID().replaceAll('-', '_')}`
+}
+
+async function provisionManagedDatabase(
+  database: string,
+  create: () => Promise<unknown>,
+  dropIfExists: () => Promise<unknown>,
+  drop: () => Promise<unknown>,
+) {
+  try {
+    await create()
+  } catch {
+    // A timed-out client may still have committed CREATE DATABASE.
+    try {
+      await dropIfExists()
+    } catch {
+      throw new Error(`Postgres setup and cleanup failed; remove disposable database ${database}`)
+    }
+    throw new Error('Postgres database creation failed; the disposable database was removed')
+  }
+  let closing: Promise<void> | undefined
+  return () =>
+    (closing ??= drop()
+      .then(() => {})
+      .catch(() => {
+        throw new Error(`Postgres cleanup failed; remove disposable database ${database}`)
+      }))
+}
+
+function normalizedServer(url: URL) {
+  return `${url.hostname.replace(/^\[|\]$/g, '').toLowerCase()}:${url.port || '5432'}`
+}
+
+/**
+ * Provisions an isolated sibling disposable database on the Postgres server
+ * named by `postgresURL` so an independent scenario stack never collides with
+ * the runner's shared stack.
+ */
+export async function provisionSiblingDatabase(
+  postgresURL: string | undefined,
+  env: NodeJS.ProcessEnv,
+): Promise<{ postgresURL: string | undefined; close: () => Promise<void> }> {
+  if (!postgresURL) return { postgresURL: undefined, close: async () => {} }
+  const base = new URL(postgresURL)
+  const password = decodeURIComponent(base.password || '')
+  const maintenance = new URL(postgresURL)
+  maintenance.password = ''
+  const pgEnv = { ...env, ...(password ? { PGPASSWORD: password } : {}) }
+  const database = disposableDatabaseName()
+  let missingClient = false
+  const runDrop = () =>
+    exec(
+      'dropdb',
+      ['--if-exists', '--force', '--maintenance-db', maintenance.href, database],
+      { env: pgEnv, timeout: 120_000 },
+    )
+  try {
+    const close = await provisionManagedDatabase(
+      database,
+      async () => {
+        try {
+          await exec('createdb', ['--maintenance-db', maintenance.href, database], {
+            env: pgEnv,
+            timeout: 120_000,
+          })
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') missingClient = true
+          throw error
+        }
+      },
+      async () => {
+        if (missingClient) return
+        await runDrop()
+      },
+      runDrop,
+    )
+    const isolated = new URL(postgresURL)
+    isolated.pathname = `/${database}`
+    return { postgresURL: isolated.href, close }
+  } catch (error) {
+    if (!missingClient) throw error
+    const local = new LocalPostgres(env)
+    const localUrl = await local.url().catch(() => undefined)
+    if (!localUrl || normalizedServer(new URL(localUrl)) !== normalizedServer(base)) {
+      throw new Error(
+        'Install PostgreSQL client tools (createdb and dropdb) to provision sibling databases against E2E_POSTGRES_URL',
+      )
+    }
+    const provisioned = await local.provision()
+    return { postgresURL: provisioned.url, close: provisioned.close }
   }
 }

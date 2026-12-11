@@ -166,6 +166,7 @@ impl RunModule {
         submission: RunSubmission,
     ) -> Result<PreparedRun, Error> {
         self.admission.check()?;
+        self.check_cloud_unpaused()?;
         self.workspaces
             .check_run_admission(actor, workspace_id, coral_db::UnixNanos::new(self.now()?))
             .await?;
@@ -193,6 +194,7 @@ impl RunModule {
         prepared: PreparedRun,
     ) -> Result<StagedRun, Error> {
         let admitted = self.admission.admit()?;
+        self.check_cloud_unpaused()?;
         let accept = crate::trace::accept_span();
         let trace = coral_telemetry::RunTrace::begin(&accept);
         let PreparedRun {
@@ -259,6 +261,14 @@ impl RunModule {
                 )));
             }
         };
+        if let Some(cloud) = &self.cloud {
+            cloud
+                .record_execution_in_transaction(
+                    transaction,
+                    coral_db::UnixNanos::new(run.accepted_at_unix_nanos),
+                )
+                .await?;
+        }
         accept.record("coral.run.id", safe::id(&run.held_id()));
         Ok(StagedRun {
             run,
@@ -299,6 +309,18 @@ impl RunModule {
         // A waiting Run holds nothing on this Coral Instance.
         drop(admitted);
         Ok(update)
+    }
+
+    fn check_cloud_unpaused(&self) -> Result<(), Error> {
+        if let Some(cloud) = &self.cloud
+            && let Some(reason) = cloud.paused_reason()
+        {
+            return Err(Error::ExecutionsPaused {
+                reason,
+                billing_url: cloud.billing_url().to_owned(),
+            });
+        }
+        Ok(())
     }
 
     /// The wait for a compiler, then [`Self::compile_package`]: both in one

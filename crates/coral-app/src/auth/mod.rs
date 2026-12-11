@@ -1,4 +1,5 @@
 mod authorization_server;
+mod built_in_mode;
 mod config;
 mod error;
 mod id_token;
@@ -11,11 +12,16 @@ pub use request::WorkspaceAuthentication;
 #[cfg(test)]
 mod request_tests;
 
+#[cfg(test)]
+pub(crate) use authorization_server::test_workspace_workflow;
 pub use authorization_server::{CoralAuthorizationServer, RunningCoralAuthorizationServer};
 pub use config::AuthSettings;
 /// Visible to the crate so the bootstrap composition root can build the services
 /// these settings configure; resolution still happens only in this module.
-pub(crate) use config::{AuthListenerSettings, AuthSection, ResolvedAuthSettings, WebSettings};
+pub(crate) use config::{
+    AuthListenerSettings, AuthSection, BuiltInAvailability, ResolvedAuthSettings,
+    ResolvedDirectorySettings, WebSettings,
+};
 pub use error::AuthServerError;
 
 /// A server for tests of what a client does with a connection it has used.
@@ -143,6 +149,19 @@ pub(super) mod test_config {
         )
     }
 
+    /// [`resolved_settings`] for a test configuration that enables `built-in`.
+    pub(crate) fn resolved_built_in_settings(
+        extra: &str,
+    ) -> (ResolvedAuthSettings, SessionTokenIssuer) {
+        let settings = crate::bootstrap::auth_settings_with_built_in(&format!(
+            "[auth.session]\n[listeners.auth]\npublic_url = '{AUTH_ISSUER}'\n\
+             [auth.provider]\nmode = 'built-in'\n{extra}"
+        ))
+        .expect("valid auth config")
+        .expect("auth settings");
+        resolve_runtime(settings)
+    }
+
     /// The modes of a build that registers `coral-sign-in`'s test mode.
     pub(crate) fn test_modes() -> coral_sign_in::SignInModes {
         coral_sign_in::SignInModes::default()
@@ -159,6 +178,12 @@ pub(super) mod test_config {
         )
         .expect("valid auth config")
         .expect("auth settings");
+        resolve_runtime(settings)
+    }
+
+    fn resolve_runtime(
+        settings: super::config::AuthSettings,
+    ) -> (ResolvedAuthSettings, SessionTokenIssuer) {
         let signing_key = STANDARD.encode(&*SIGNING_KEY);
         settings
             .resolve_runtime_dependencies(Path::new("config.toml"), &|name| {

@@ -80,6 +80,7 @@ pub use commands::TaskCommands;
 pub use interaction::{
     AttemptEvidence, AttemptFailure, AttemptKind, AttemptOutcome, AttributedCommand,
     DiscoveryContext, InteractionDetail, InteractionId, InteractionSummary, NewTaskCommand,
+    SubAgentOrigin,
 };
 pub use retention::HISTORY_RETENTION;
 
@@ -94,8 +95,8 @@ use coral_workspace::{
 
 pub use error::Error;
 pub use types::{
-    FoundTaskId, TASK_FEEDBACK_MAX_CHARS, TASK_INTENT_MAX_CHARS, Task, TaskId, TaskIntent,
-    TaskOutcome,
+    FoundTaskId, INTENT_QUERY_MAX_CHARS, INTENT_QUERY_MIN_CHARS, IntentQuery, MatchingRuns,
+    TASK_FEEDBACK_MAX_CHARS, TASK_INTENT_MAX_CHARS, Task, TaskId, TaskIntent, TaskOutcome,
 };
 
 /// Durable Task lifecycle and visibility Module.

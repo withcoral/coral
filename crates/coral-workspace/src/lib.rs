@@ -103,15 +103,23 @@ mod management_repository;
 mod profile;
 mod profile_repository;
 pub use management::{AgentAccessBlocker, AgentInspection, ResourceMetadata, WorkspaceInspections};
-pub use profile::{UserProfile, VerifiedUserProfile};
+pub use profile::{MAX_PROFILE_NAME_CHARS, ProfileName, UserProfile, VerifiedUserProfile};
 mod agent_repository;
 mod agent_types;
 mod error;
 mod organization;
 pub use organization::{
-    OrganizationLifecycleAction, OrganizationLifecycleEvent, OrganizationMembership,
-    OrganizationModule,
+    EmailAdmission, EmailChanges, FirstOwnerProfile, InviteMode, OrganizationLifecycleAction,
+    OrganizationLifecycleEvent, OrganizationMembership, OrganizationModule, OwnerDesignationChange,
+    UpstreamSyncState,
 };
+/// Narrow repository facet for authorized Organization Member directory reads.
+/// Only owning repositories compose SQL with this facet; domain callers receive typed records.
+pub mod organization_member_repository {
+    pub use crate::organization::restrict_current_members;
+}
+#[cfg(test)]
+mod member_email_tests;
 #[cfg(test)]
 mod organization_tests;
 mod principal;
@@ -212,6 +220,10 @@ impl WorkspaceModule {
         request: &RequestId,
         display_name: WorkspaceDisplayName,
     ) -> Result<Workspace, Error> {
+        // Hold the Organization guard before the User row so Workspace creation
+        // serializes with bootstrap Owner sign-in's emptiness check in the same
+        // lock order as access removal and governance.
+        organization::hold_administration(transaction).await?;
         let actor = organization::hold_user(transaction, context.actor().user_id()).await?;
         if actor.organization_role().is_none() {
             return Err(Error::PermissionDenied(
@@ -389,6 +401,23 @@ impl WorkspaceModule {
         user_id: &UserId,
     ) -> Result<Vec<WorkspaceId>, Error> {
         repository::membership_workspace_ids(transaction, user_id).await
+    }
+
+    /// Whether the Organization currently has any Workspace, active or archived,
+    /// inside an owning transaction.
+    ///
+    /// Only host provisioning, such as bootstrap Owner sign-in, uses this; it
+    /// checks no authority.
+    ///
+    /// # Errors
+    ///
+    /// Returns persistence failures.
+    pub async fn has_any_in_transaction(
+        &self,
+        transaction: &mut coral_db::Transaction<'_>,
+    ) -> Result<bool, Error> {
+        organization::hold_administration(transaction).await?;
+        repository::has_any_workspace(transaction).await
     }
 
     /// Lists every Workspace, in any state, inside an owning read snapshot.

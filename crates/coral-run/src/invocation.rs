@@ -29,8 +29,8 @@ use coral_policy::ToolAccessState;
 use coral_provider::{InvocationCaller, ResolvedInvocationTool};
 use coral_telemetry::{metric, safe};
 use coral_upstream::{
-    AuthorizeError, McpRejection, McpResources, PlanError, ReadyDispatch, SendError,
-    UpstreamOutcome,
+    AuthorizeError, DispatchAttribution, McpRejection, McpResources, PlanError, ReadyDispatch,
+    SendError, UpstreamOutcome,
 };
 use coral_workspace::{AuthenticatedPrincipal, Principal};
 use coral_workspace::{WorkspaceId, WorkspaceModule};
@@ -157,6 +157,12 @@ impl ProductionUpstream {
             mcp: coral_upstream::McpUpstream::new(policy).map_err(coral_upstream::Error::from)?,
         })
     }
+
+    pub(crate) fn with_attribution_headers(mut self, enabled: bool) -> Self {
+        self.http = self.http.with_attribution_headers(enabled);
+        self.mcp = self.mcp.with_attribution_headers(enabled);
+        self
+    }
 }
 
 #[async_trait]
@@ -195,6 +201,9 @@ pub(crate) trait InvocationObserver: Send + Sync {
     async fn tool_resolved(&self) -> Result<(), Error> {
         Ok(())
     }
+
+    /// The loop answered a call's admission, whether it admitted it or not.
+    fn admission_answered(&self) {}
 
     fn approval_authority_checked(&self) {}
 
@@ -511,14 +520,18 @@ impl ToolInvoker {
         trace: &crate::trace::InvocationTrace,
         ticket: RequestTicket,
     ) -> Result<(), InvocationHostError> {
-        self.run_loop
+        let answered = self
+            .run_loop
             .admit(
                 Box::new(AdmissionWork {
                     admitted: admitted.clone(),
                 }),
                 ticket,
             )
-            .await?;
+            .await;
+        #[cfg(test)]
+        self.observer.admission_answered();
+        answered?;
         trace.admitted(admitted.target.tool());
         Ok(())
     }
@@ -1014,8 +1027,7 @@ impl ToolInvoker {
         if admitted.performed_in_program() {
             return Ok(Dispatch::Performed);
         }
-        self.plan(&admitted.target, arguments)
-            .map(Dispatch::Upstream)
+        self.plan(admitted, arguments).map(Dispatch::Upstream)
     }
 
     /// Performs a Built-in Tool as the invoking Principal after the enforcement
@@ -1119,16 +1131,17 @@ impl ToolInvoker {
 
     fn plan(
         &self,
-        target: &ResolvedInvocationTool,
+        admitted: &AdmittedInvocation,
         arguments: &serde_json::Value,
     ) -> Result<ReadyDispatch, PlanError> {
         ReadyDispatch::plan(
-            target.tool(),
-            target.schema_graph(),
+            admitted.target.tool(),
+            admitted.target.schema_graph(),
             arguments,
-            &target.provider_access().id().to_string(),
+            &admitted.target.provider_access().id().to_string(),
             self.mcp_resources.clone(),
             self.limits,
+            DispatchAttribution::new(admitted.run_id.as_str(), admitted.id.to_string()),
         )
     }
 

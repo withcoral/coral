@@ -7,6 +7,7 @@ use uuid::Uuid;
 use crate::Error;
 
 const LOCAL_USER_ID: &str = "coral:local";
+const UPSTREAM_LIFECYCLE_USER_ID: &str = "coral:lifecycle";
 
 /// Stable identity of one Coral User.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -25,6 +26,17 @@ impl UserId {
 
     pub(crate) fn local() -> Self {
         Self(LOCAL_USER_ID.to_string())
+    }
+
+    pub(crate) fn upstream_lifecycle() -> Self {
+        Self(UPSTREAM_LIFECYCLE_USER_ID.to_string())
+    }
+
+    /// Whether this identifier is a reserved internal Coral actor (`coral:*`)
+    /// rather than a User identity external credentials may name.
+    #[must_use]
+    pub fn is_internal(&self) -> bool {
+        self.0.starts_with("coral:")
     }
 
     /// Returns the opaque identity.

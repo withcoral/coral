@@ -6,7 +6,8 @@ import { authorizationPath } from '@/lib/accounts.server'
 import {
   clearCallbackReturn,
   readCallbackReturn,
-  stepperPathFor,
+  resolveSetupCallback,
+  type CallbackReturn,
 } from '@/lib/provider-publication-attempt/setup.server'
 
 /** Coral completes the callback. Reef uses the safe workflow reference to return to its page. */
@@ -14,12 +15,27 @@ export async function loader({ request, context }: Route.LoaderArgs) {
   const headers = { ...privateHeaders, 'Referrer-Policy': 'no-referrer' }
   if (request.method !== 'GET')
     throw new Response('Invalid authorization callback', { status: 400, headers })
-  let completion
+  const api = management(context)
+  let workflow: { case: 'accountAuthorization' | 'providerSetup'; value: string } | null = null
+  let pending: CallbackReturn | null = null
+  let returnTo: string | null = null
   try {
-    completion = await management(context).accounts.completeProviderSetupAuthorization({
+    const completion = await api.accounts.completeProviderSetupAuthorization({
       query: new URL(request.url).search.slice(1),
     })
+    if (
+      completion.workflow.case === 'accountAuthorization' ||
+      completion.workflow.case === 'providerSetup'
+    ) {
+      workflow = completion.workflow
+      pending = await readCallbackReturn(request, workflow.value, context)
+      if (workflow.case === 'providerSetup') {
+        returnTo = await resolveSetupCallback(api, workflow.value, pending)
+      }
+    }
   } catch (error) {
+    if (error instanceof Response)
+      throw new Response(await error.text(), { status: error.status, headers })
     const status =
       error instanceof ConnectError
         ? error.code === Code.NotFound
@@ -40,22 +56,16 @@ export async function loader({ request, context }: Route.LoaderArgs) {
       },
     )
   }
-  const { workflow } = completion
-  if (workflow.case !== 'accountAuthorization' && workflow.case !== 'providerSetup')
-    throw new Response('Sign-in could not be completed', { status: 503, headers })
-  const pending = await readCallbackReturn(request, workflow.value, context)
+  if (!workflow) throw new Response('Sign-in could not be completed', { status: 503, headers })
   // Account callbacks always reopen Coral's exact workflow. The cookie carries
   // only a nested, revalidated navigation choice, never outer path/URL authority.
-  const returnTo =
-    workflow.case === 'accountAuthorization'
-      ? authorizationPath(
-          workflow.value,
-          new URL(pending?.returnTo ?? '/', 'https://coral.invalid').searchParams.get('returnTo'),
-        )
-      : pending && pending.setup === workflow.value
-        ? pending.returnTo
-        : stepperPathFor(workflow.value)
-  return redirect(returnTo, {
+  const destination =
+    returnTo ??
+    authorizationPath(
+      workflow.value,
+      new URL(pending?.returnTo ?? '/', 'https://coral.invalid').searchParams.get('returnTo'),
+    )
+  return redirect(destination, {
     headers: { ...headers, 'Set-Cookie': await clearCallbackReturn(workflow.value, context) },
   })
 }
