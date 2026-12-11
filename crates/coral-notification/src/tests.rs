@@ -316,6 +316,22 @@ async fn subscription_renews_last_seen_and_moves_to_another_user_on_same_endpoin
     assert_eq!(renewed.created_at, at(100));
     assert_eq!(renewed.last_seen_at, at(200));
 
+    // An out-of-order older timestamp must not move last_seen_at backwards.
+    let stale_touch = module
+        .save_web_push_subscription(&f.owner, keys.input(OPERATOR_ENDPOINT), at(150))
+        .await
+        .expect("stale touch");
+    assert_eq!(stale_touch.id, created.id);
+    assert_eq!(stale_touch.last_seen_at, at(200));
+
+    let rotated_keys = BrowserKeys::generate();
+    let stale_key_update = module
+        .save_web_push_subscription(&f.owner, rotated_keys.input(OPERATOR_ENDPOINT), at(150))
+        .await
+        .expect("stale key update");
+    assert_eq!(stale_key_update.id, created.id);
+    assert_eq!(stale_key_update.last_seen_at, at(200));
+
     // Another User in the same browser profile takes over the endpoint.
     let moved = module
         .save_web_push_subscription(&f.member, keys.input(OPERATOR_ENDPOINT), at(300))
@@ -392,6 +408,23 @@ async fn disabled_organization_member_is_denied() {
             .save_web_push_subscription(&f.member, keys.input(BUILTIN_ENDPOINT), at(510))
             .await
             .expect_err("disabled member denied"),
+    );
+    assert_membership_required(
+        module
+            .save_web_push_subscription(&f.member, keys.input("not-a-url"), at(510))
+            .await
+            .expect_err("disabled member denied before input validation"),
+    );
+    let unavailable = f.module(WebPushConfig {
+        enabled: false,
+        push_hosts: Vec::new(),
+        web_public_url: None,
+    });
+    assert_membership_required(
+        unavailable
+            .save_web_push_subscription(&f.member, keys.input(BUILTIN_ENDPOINT), at(510))
+            .await
+            .expect_err("disabled member denied before availability check"),
     );
     assert_membership_required(
         module

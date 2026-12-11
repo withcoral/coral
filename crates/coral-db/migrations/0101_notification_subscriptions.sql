@@ -29,7 +29,11 @@ CREATE TABLE notification_subscriptions (
     p256dh TEXT,
     sealed_auth TEXT,
     created_at_unix_nanos BIGINT NOT NULL,
-    last_seen_at_unix_nanos BIGINT NOT NULL
+    last_seen_at_unix_nanos BIGINT NOT NULL,
+    CONSTRAINT notification_subscriptions_web_push_fields CHECK (
+        channel <> 'web_push'
+        OR (endpoint IS NOT NULL AND p256dh IS NOT NULL AND sealed_auth IS NOT NULL)
+    )
 );
 
 CREATE INDEX notification_subscriptions_user_idx

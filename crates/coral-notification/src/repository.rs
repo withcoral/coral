@@ -207,7 +207,7 @@ pub(crate) async fn insert_web_push_subscription(
     Ok(())
 }
 
-/// Renews the `last_seen_at_unix_nanos` mark of one subscription.
+/// Renews the `last_seen_at_unix_nanos` mark of one subscription monotonically.
 pub(crate) async fn touch_web_push_subscription(
     tx: &mut Transaction<'_>,
     subscription_id: &str,
@@ -218,13 +218,14 @@ pub(crate) async fn touch_web_push_subscription(
             .table(NotificationSubscriptions::Table)
             .value(NotificationSubscriptions::LastSeenAtUnixNanos, now)
             .and_where(Expr::col(NotificationSubscriptions::SubscriptionId).eq(subscription_id))
+            .and_where(Expr::col(NotificationSubscriptions::LastSeenAtUnixNanos).lt(now))
             .to_owned(),
     )
     .await?;
     Ok(())
 }
 
-/// Updates the keys and `last_seen_at_unix_nanos` mark of one subscription.
+/// Updates the keys of one subscription and advances `last_seen_at_unix_nanos` monotonically.
 pub(crate) async fn update_web_push_keys_and_seen(
     tx: &mut Transaction<'_>,
     subscription_id: &str,
@@ -237,7 +238,14 @@ pub(crate) async fn update_web_push_keys_and_seen(
             .table(NotificationSubscriptions::Table)
             .value(NotificationSubscriptions::P256dh, p256dh)
             .value(NotificationSubscriptions::SealedAuth, sealed_auth)
-            .value(NotificationSubscriptions::LastSeenAtUnixNanos, now)
+            .value(
+                NotificationSubscriptions::LastSeenAtUnixNanos,
+                Expr::case(
+                    Expr::col(NotificationSubscriptions::LastSeenAtUnixNanos).lt(now),
+                    now,
+                )
+                .finally(Expr::col(NotificationSubscriptions::LastSeenAtUnixNanos)),
+            )
             .and_where(Expr::col(NotificationSubscriptions::SubscriptionId).eq(subscription_id))
             .to_owned(),
     )

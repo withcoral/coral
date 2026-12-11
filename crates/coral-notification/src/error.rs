@@ -54,9 +54,9 @@ impl PushEndpointRefusal {
     #[must_use]
     pub const fn code(self) -> &'static str {
         match self {
-            Self::InvalidUrl => "PUSH_ENDPOINT_INVALID",
-            Self::HttpsRequired => "PUSH_ENDPOINT_HTTPS_REQUIRED",
-            Self::HostNotAllowed => "PUSH_HOST_NOT_ALLOWED",
+            Self::InvalidUrl => "push_endpoint_invalid",
+            Self::HttpsRequired => "push_endpoint_https_required",
+            Self::HostNotAllowed => "push_host_not_allowed",
         }
     }
 
@@ -64,23 +64,10 @@ impl PushEndpointRefusal {
         match error {
             OutboundUrlPolicyError::PushEndpointTransport => Self::HttpsRequired,
             OutboundUrlPolicyError::PushHostNotAllowed => Self::HostNotAllowed,
-            OutboundUrlPolicyError::InvalidUrl(_)
-            | OutboundUrlPolicyError::MissingHost
-            | OutboundUrlPolicyError::ConfiguredEndpointTransport
-            | OutboundUrlPolicyError::DiscoveredEndpointTransport
-            | OutboundUrlPolicyError::PublicMetadataTransport
-            | OutboundUrlPolicyError::ClientMetadataTransport
-            | OutboundUrlPolicyError::ResourceIdentifierTransport
-            | OutboundUrlPolicyError::BrowserRedirectTransport
-            | OutboundUrlPolicyError::InvalidPushHost
-            | OutboundUrlPolicyError::MetadataPathRequired
-            | OutboundUrlPolicyError::CredentialsNotAllowed
-            | OutboundUrlPolicyError::FragmentNotAllowed
-            | OutboundUrlPolicyError::DotPathSegment
-            | OutboundUrlPolicyError::EncodedPathSeparator
-            | OutboundUrlPolicyError::NonPublicHost
-            | OutboundUrlPolicyError::BodyRead(_)
-            | OutboundUrlPolicyError::BodyTooLarge { .. } => Self::InvalidUrl,
+            // Remaining variants cover URL syntax, credentials, fragments, and transport-only
+            // body errors (the `transport` feature on `coral-outbound` adds `BodyRead` during
+            // workspace feature unification).
+            _ => Self::InvalidUrl,
         }
     }
 }

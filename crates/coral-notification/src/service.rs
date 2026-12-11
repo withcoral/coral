@@ -179,6 +179,12 @@ impl NotificationModule {
         input: WebPushSubscriptionInput,
         now: UnixNanos,
     ) -> Result<WebPushSubscription, Error> {
+        let mut tx = self.database.begin_read_snapshot().await?;
+        self.organization
+            .check_inspection_in_transaction(&mut tx, actor)
+            .await?;
+        tx.commit().await?;
+
         if !self.config.is_available() {
             return Err(Error::WebPushUnavailable);
         }
@@ -226,6 +232,7 @@ impl NotificationModule {
                 .await?;
         let subscription = match existing {
             Some(row) if row.user_id == actor.user_id().as_str() => {
+                let effective_last_seen = row.last_seen_at_unix_nanos.max(now);
                 let auth_matches = self
                     .vault
                     .open_sealed(
@@ -234,8 +241,10 @@ impl NotificationModule {
                     )
                     .is_ok_and(|stored| stored.as_str() == input.auth.as_str());
                 if row.p256dh == input.p256dh && auth_matches {
-                    repository::touch_web_push_subscription(&mut tx, &row.subscription_id, now)
-                        .await?;
+                    if now > row.last_seen_at_unix_nanos {
+                        repository::touch_web_push_subscription(&mut tx, &row.subscription_id, now)
+                            .await?;
+                    }
                 } else {
                     let sealed_auth = self
                         .vault
@@ -254,7 +263,7 @@ impl NotificationModule {
                     id: row.subscription_id,
                     endpoint: row.endpoint,
                     created_at: row.created_at_unix_nanos,
-                    last_seen_at: now,
+                    last_seen_at: effective_last_seen,
                 }
             }
             Some(other_user_row) => {
@@ -339,7 +348,6 @@ impl NotificationModule {
                 return Ok(key);
             }
             tracing::warn!(
-                key_id = %row.key_id,
                 "stored VAPID private key could not be decrypted; replacing with a new key"
             );
             return self.replace_unreadable_vapid_key(&row.key_id, now).await;
@@ -359,10 +367,7 @@ impl NotificationModule {
         if let Ok(key) = self.open_vapid_row(&stored) {
             return Ok(key);
         }
-        tracing::warn!(
-            key_id = %stored.key_id,
-            "stored VAPID private key could not be decrypted; replacing with a new key"
-        );
+        tracing::warn!("stored VAPID private key could not be decrypted; replacing with a new key");
         self.replace_unreadable_vapid_key(&stored.key_id, now).await
     }
 
