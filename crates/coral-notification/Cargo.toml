@@ -11,11 +11,13 @@ publish = false
 workspace = true
 
 [dependencies]
+async-trait.workspace = true
 aws-lc-rs.workspace = true
 base64.workspace = true
 coral-credentials.workspace = true
 coral-db.workspace = true
-coral-outbound.workspace = true
+coral-outbound = { workspace = true, features = ["transport"] }
+coral-telemetry.workspace = true
 coral-workspace.workspace = true
 http.workspace = true
 sea-query.workspace = true

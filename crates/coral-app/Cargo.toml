@@ -56,6 +56,7 @@ coral-edition.workspace = true
 chrono.workspace = true
 coral-embed.workspace = true
 coral-mcp.workspace = true
+coral-notification.workspace = true
 coral-policy.workspace = true
 coral-provider.workspace = true
 coral-release.workspace = true

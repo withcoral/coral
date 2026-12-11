@@ -428,12 +428,8 @@ impl PreparedServerBuilder {
             .map(|auth| auth.workspace_authentication(database.clone(), clock.clone()));
         let authentication =
             private_authentication(session_auth.as_ref(), &database, clock.clone()).await?;
-        // Coral publishes its Client ID Metadata Document at Reef's public HTTPS
-        // origin, which is what upstream authorization servers accept as client_id.
-        let client_id_metadata_document = session_auth
-            .as_ref()
-            .and_then(|auth| auth.web_public_url())
-            .map(|origin| format!("{origin}/.well-known/oauth-client"));
+        let (client_id_metadata_document, web_push) =
+            web_surface_settings(&deployment_config, session_auth.as_ref());
         let invite_mode = session_auth.as_ref().map_or(
             coral_workspace::InviteMode::None,
             SessionAuthSettings::invite_mode,
@@ -488,6 +484,7 @@ impl PreparedServerBuilder {
             edition: launcher.extensions.inspection(),
             usage,
             directory_hook,
+            web_push,
         })
         .await?;
         let authorization_server = authorization_server
@@ -509,6 +506,23 @@ impl PreparedServerBuilder {
             clock,
         })
     }
+}
+
+fn web_surface_settings(
+    deployment_config: &DeploymentConfig,
+    session_auth: Option<&SessionAuthSettings>,
+) -> (Option<String>, coral_notification::WebPushConfig) {
+    // Coral publishes its Client ID Metadata Document at Reef's public HTTPS
+    // origin, which is what upstream authorization servers accept as client_id.
+    let web_public_url = session_auth.and_then(SessionAuthSettings::web_public_url);
+    let client_id_metadata_document =
+        web_public_url.map(|origin| format!("{origin}/.well-known/oauth-client"));
+    let web_push = coral_notification::WebPushConfig {
+        enabled: deployment_config.notifications_web_push(),
+        push_hosts: deployment_config.notifications_push_hosts().to_vec(),
+        web_public_url: web_public_url.and_then(|origin| url::Url::parse(origin).ok()),
+    };
+    (client_id_metadata_document, web_push)
 }
 
 /// One composed Coral Instance before its listeners serve: the booted

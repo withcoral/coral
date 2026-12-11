@@ -5,6 +5,7 @@ mod agents;
 mod authored_tools;
 mod editions;
 mod memberships;
+mod notifications;
 mod organization_memberships;
 mod organization_workspaces;
 mod policies;
@@ -76,6 +77,8 @@ pub struct Dependencies {
     pub secret_stores: coral_administration::SecretStoreAdministration,
     /// The model that the Organization's Sub-agents use.
     pub sub_agent_models: coral_administration::SubAgentModelWorkflow,
+    /// Browser Notification Subscriptions and test Web Push delivery.
+    pub notifications: coral_notification::NotificationModule,
 }
 
 /// Resolved transport context supplied by application composition.
@@ -160,6 +163,11 @@ pub fn routes(dependencies: Dependencies, context: TransportContext) -> tonic::s
             management::usage_data_service_server::UsageDataServiceServer::new(services.clone()),
         )
         .add_service(
+            management::notification_service_server::NotificationServiceServer::new(
+                services.clone(),
+            ),
+        )
+        .add_service(
             management::secret_store_service_server::SecretStoreServiceServer::new(
                 services.clone(),
             ),
@@ -223,6 +231,7 @@ struct GrpcServices {
     usage: Option<coral_usage::UsageData>,
     secret_stores: coral_administration::SecretStoreAdministration,
     sub_agent_models: coral_administration::SubAgentModelWorkflow,
+    notifications: coral_notification::NotificationModule,
 }
 
 impl GrpcServices {
@@ -255,6 +264,7 @@ impl GrpcServices {
             usage: dependencies.usage,
             secret_stores: dependencies.secret_stores,
             sub_agent_models: dependencies.sub_agent_models,
+            notifications: dependencies.notifications,
         }
     }
 

@@ -19,6 +19,8 @@ coral-catalog.workspace = true
 coral-credentials.workspace = true
 coral-db.workspace = true
 coral-edition.workspace = true
+coral-notification.workspace = true
+coral-outbound = { workspace = true, features = ["transport"] }
 coral-tools.workspace = true
 coral-policy.workspace = true
 coral-provider.workspace = true
@@ -39,6 +41,7 @@ tonic.workspace = true
 tonic-prost.workspace = true
 tokio.workspace = true
 tokio-stream.workspace = true
+zeroize.workspace = true
 
 [dev-dependencies]
 coral-auth = { workspace = true, features = ["test-support"] }
@@ -49,7 +52,6 @@ coral-workspace = { workspace = true, features = ["test-fixtures"] }
 coral-search = { workspace = true, features = ["test-fixtures"] }
 coral-provider = { workspace = true, features = ["test-fixtures"] }
 coral-task = { workspace = true, features = ["test-fixtures"] }
-coral-outbound.workspace = true
 coral-run-executor = { workspace = true, features = ["test-support"] }
 coral-test-support.workspace = true
 tracing-subscriber.workspace = true
@@ -60,4 +62,3 @@ uuid.workspace = true
 semver.workspace = true
 url.workspace = true
 wiremock.workspace = true
-zeroize.workspace = true

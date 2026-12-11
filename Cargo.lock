@@ -1233,6 +1233,7 @@ dependencies = [
  "coral-embed",
  "coral-grpc",
  "coral-mcp",
+ "coral-notification",
  "coral-outbound",
  "coral-policy",
  "coral-provider",
@@ -1499,6 +1500,7 @@ dependencies = [
  "coral-credentials",
  "coral-db",
  "coral-edition",
+ "coral-notification",
  "coral-outbound",
  "coral-policy",
  "coral-provider",
@@ -1582,11 +1584,13 @@ dependencies = [
 name = "coral-notification"
 version = "1.15.5"
 dependencies = [
+ "async-trait",
  "aws-lc-rs",
  "base64 0.23.1",
  "coral-credentials",
  "coral-db",
  "coral-outbound",
+ "coral-telemetry",
  "coral-test-support",
  "coral-workspace",
  "http",

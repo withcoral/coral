@@ -31,6 +31,7 @@ struct ServerConfigFile {
     listeners: ListenerSettings,
     runtime: RuntimeSettings,
     outbound: OutboundSettings,
+    notifications: NotificationSettings,
     search: SearchSettings,
     credentials: CredentialSettings,
     updates: UpdateSettings,
@@ -184,6 +185,7 @@ impl LoadedServerConfig {
             listeners,
             runtime,
             outbound,
+            notifications,
             search,
             credentials,
             updates,
@@ -194,6 +196,7 @@ impl LoadedServerConfig {
             otel,
             _database: _,
         } = file;
+        let notifications = notifications.resolve()?;
         let local_run_executors =
             runtime.local_run_executors(listeners.run_executor.token_env.is_some())?;
         let runtime_limits = runtime.resolve()?;
@@ -234,6 +237,7 @@ impl LoadedServerConfig {
             local_run_executors,
             runtime_limits,
             outbound,
+            notifications,
             search_reconcile_interval,
             semantic_search_enabled: search.semantic_search_enabled,
             embedder_cores,
@@ -269,6 +273,7 @@ pub(crate) struct DeploymentConfig {
     local_run_executors: Option<LocalRunExecutorSettings>,
     runtime_limits: coral_run::RuntimeLimits,
     outbound: OutboundSettings,
+    notifications: ResolvedNotificationSettings,
     search_reconcile_interval: std::time::Duration,
     semantic_search_enabled: bool,
     embedder_cores: std::num::NonZeroUsize,
@@ -374,6 +379,16 @@ impl DeploymentConfig {
     /// same-origin Provider Tool calls.
     pub(crate) const fn outbound_attribution_headers(&self) -> bool {
         self.outbound.attribution_headers
+    }
+
+    /// Whether `[notifications] web_push` enables browser Web Push.
+    pub(crate) const fn notifications_web_push(&self) -> bool {
+        self.notifications.web_push
+    }
+
+    /// Additional push hosts allowed by `[notifications] push_hosts`.
+    pub(crate) fn notifications_push_hosts(&self) -> &[coral_outbound::PushHost] {
+        &self.notifications.push_hosts
     }
 
     /// How often the search index's reconcile task runs a pass.
@@ -698,6 +713,43 @@ impl OutboundSettings {
             defaults = defaults.with_private_networks(access.into());
         }
         defaults
+    }
+}
+
+/// Browser notification settings (`[notifications]`).
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct NotificationSettings {
+    web_push: bool,
+    push_hosts: Vec<String>,
+}
+
+impl Default for NotificationSettings {
+    fn default() -> Self {
+        Self {
+            web_push: true,
+            push_hosts: Vec::new(),
+        }
+    }
+}
+
+struct ResolvedNotificationSettings {
+    web_push: bool,
+    push_hosts: Vec<coral_outbound::PushHost>,
+}
+
+impl NotificationSettings {
+    fn resolve(self) -> Result<ResolvedNotificationSettings, AppError> {
+        let mut push_hosts = Vec::with_capacity(self.push_hosts.len());
+        for host in &self.push_hosts {
+            let parsed = coral_outbound::PushHost::parse(host)
+                .map_err(|error| refused("notifications.push_hosts", error))?;
+            push_hosts.push(parsed);
+        }
+        Ok(ResolvedNotificationSettings {
+            web_push: self.web_push,
+            push_hosts,
+        })
     }
 }
 
@@ -3282,6 +3334,33 @@ client_secret = 'test-secret'
                 );
             }
             assert_refused(&error, refusal, &raw);
+        }
+    }
+
+    #[test]
+    fn notifications_section_defaults_parses_push_hosts_and_refuses_invalid_entries() {
+        let default = validated(WEB).expect("default config");
+        assert!(default.notifications_web_push());
+        assert_eq!(default.notifications_push_hosts(), []);
+
+        let configured = validated(&format!(
+            "[notifications]\nweb_push = false\npush_hosts = ['push.example.test', '*.push.corp.test', '127.0.0.1']\n{WEB}"
+        ))
+        .expect("configured notifications");
+        assert!(!configured.notifications_web_push());
+        assert_eq!(configured.notifications_push_hosts().len(), 3);
+
+        for invalid in [
+            format!("[notifications]\npush_hosts = ['https://push.example.test']\n{WEB}"),
+            format!("[notifications]\npush_hosts = ['push.example.test:8443']\n{WEB}"),
+            format!("[notifications]\npush_hosts = ['fcm.googleapis.com.']\n{WEB}"),
+        ] {
+            let error = validated(&invalid).expect_err(&invalid);
+            assert_refused(
+                &error,
+                Refused::Setting("notifications.push_hosts"),
+                &invalid,
+            );
         }
     }
 }

@@ -310,6 +310,17 @@ impl Fixture {
             vault.clone(),
             DestinationPolicy::default(),
         );
+        let notifications = coral_notification::NotificationModule::new(
+            database.clone(),
+            OrganizationModule::new(database.clone()),
+            vault.clone(),
+            coral_notification::WebPushConfig {
+                enabled: true,
+                push_hosts: Vec::new(),
+                web_public_url: Some(url::Url::parse("https://reef.example/").unwrap()),
+            },
+            Arc::new(coral_outbound::PushClient::new(DestinationPolicy::default()).unwrap()),
+        );
         let accounts = coral_provider::account::AccountModule::new(providers.clone(), vault)
             .with_secret_stores(secret_stores.clone())
             .with_client_id_metadata_document(
@@ -425,6 +436,7 @@ impl Fixture {
                     workspaces.clone(),
                     secret_stores,
                 ),
+                notifications,
             },
             coral_grpc::TransportContext {
                 authentication,
@@ -506,6 +518,14 @@ impl Fixture {
         &self,
     ) -> management::workspace_service_client::WorkspaceServiceClient<Channel> {
         management::workspace_service_client::WorkspaceServiceClient::new(self.channel.clone())
+    }
+
+    fn notification_service(
+        &self,
+    ) -> management::notification_service_client::NotificationServiceClient<Channel> {
+        management::notification_service_client::NotificationServiceClient::new(
+            self.channel.clone(),
+        )
     }
 
     fn memberships(
@@ -1922,4 +1942,103 @@ async fn grants_cross_the_wire_with_their_availability() {
         ))
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn notification_service_exposes_vapid_key_refuses_disallowed_hosts_and_manages_subscriptions()
+{
+    let fixture = Fixture::new().await;
+    let member = fixture.token(&fixture.member, "reef");
+    let mut client = fixture.notification_service();
+
+    let settings = client
+        .get_web_push_settings(request(
+            management::GetWebPushSettingsRequest {},
+            &member,
+            "reef",
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(settings.available);
+    assert_ne!(settings.vapid_public_key, "");
+
+    let p256dh =
+        "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4";
+    let auth = "BTBZMqHH6r4Tts7J_aSIgg";
+
+    // Disallowed push host is refused with its stable reason code.
+    let refused = client
+        .save_web_push_subscription(request(
+            management::SaveWebPushSubscriptionRequest {
+                endpoint: "https://evil.example.test/push/1".into(),
+                p256dh: p256dh.into(),
+                auth: auth.into(),
+            },
+            &member,
+            "reef",
+        ))
+        .await
+        .expect_err("disallowed host");
+    assert_eq!(refused.code(), tonic::Code::InvalidArgument);
+    assert_eq!(refused.message(), "PUSH_HOST_NOT_ALLOWED");
+
+    // Non-https endpoint is refused with its stable reason code.
+    let insecure = client
+        .save_web_push_subscription(request(
+            management::SaveWebPushSubscriptionRequest {
+                endpoint: "http://fcm.googleapis.com/fcm/send/1".into(),
+                p256dh: p256dh.into(),
+                auth: auth.into(),
+            },
+            &member,
+            "reef",
+        ))
+        .await
+        .expect_err("http endpoint");
+    assert_eq!(insecure.code(), tonic::Code::InvalidArgument);
+    assert_eq!(insecure.message(), "PUSH_ENDPOINT_HTTPS_REQUIRED");
+
+    // Built-in push host saves and removes cleanly.
+    let endpoint = "https://fcm.googleapis.com/fcm/send/token-grpc-test";
+    let saved = client
+        .save_web_push_subscription(request(
+            management::SaveWebPushSubscriptionRequest {
+                endpoint: endpoint.into(),
+                p256dh: p256dh.into(),
+                auth: auth.into(),
+            },
+            &member,
+            "reef",
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_ne!(saved.subscription_id, "");
+    assert_eq!(saved.endpoint, endpoint);
+
+    let removed = client
+        .remove_web_push_subscription(request(
+            management::RemoveWebPushSubscriptionRequest {
+                endpoint: endpoint.into(),
+            },
+            &member,
+            "reef",
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(removed.removed);
+
+    let missing = client
+        .send_test_web_push_notification(request(
+            management::SendTestWebPushNotificationRequest {
+                endpoint: endpoint.into(),
+            },
+            &member,
+            "reef",
+        ))
+        .await
+        .expect_err("removed subscription");
+    assert_eq!(missing.code(), tonic::Code::NotFound);
 }
