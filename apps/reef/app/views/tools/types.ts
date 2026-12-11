@@ -136,11 +136,8 @@ export interface ToolsPageProps {
   recipes?: readonly SourceChoice[]
   /** Every group of tools: Coral, the shared tools, each provider, and the private tools. */
   providers: ProviderView[]
-  /** The loader answer the providers come from, which each reload answers anew,
-   * while their tools arrive one provider at a time. */
-  load?: object
-  /** A load under way reads the catalog again, so it may have read before a change saved now. */
-  reloading?: boolean
+  /** Where the read that `providers` come from started among the catalog reads. */
+  readOrder?: number
   selectedProvider: string | null
   /** The relative path of the open tool. */
   selectedTool: string | null

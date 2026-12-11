@@ -1,13 +1,4 @@
-import {
-  createContext,
-  useCallback,
-  useContext,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-} from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { useFetcher, useFetchers } from 'react-router'
 
@@ -18,6 +9,7 @@ import {
   type SelectedTool,
   type SelectionKey,
 } from './selection'
+import { latestCatalogRead } from '@/lib/catalog-reads'
 import type { ProviderView, ToolOutcome, ToolView, PolicyActionResult } from './types'
 
 type Request = {
@@ -61,8 +53,9 @@ type Mutations = {
 export type ToolFailure = { status: 'failed' | 'unconfirmed'; reason: string }
 const Context = createContext<Mutations | null>(null)
 
-/** A saved change, and the count of loads it outlasts: their reads may have started before it. */
-type Saved<V> = { value: V; outlasts: number }
+/** A saved change, and the newest catalog read that had started when it was saved: a read
+ * that started before it may have read before it. */
+type Saved<V> = { value: V; after: number }
 type SavedPolicies = ReadonlyMap<SelectionKey, Saved<ToolView['policy']>>
 const NOTHING_SAVED: SavedPolicies = new Map()
 type SavedBlockers = ReadonlyMap<string, Saved<string[]> & { sequence: number }>
@@ -74,82 +67,47 @@ function keepWhere<V>(map: ReadonlyMap<string, V>, keep: (key: string, value: V)
   return next.size === map.size ? map : next
 }
 
-/** The entries saved for a load that ended before it published: they outlast only the loads they already did. */
-function withoutUnpublishedLoad<V extends { outlasts: number }>(
-  map: ReadonlyMap<string, V>,
-  loads: number,
-) {
-  if (![...map.values()].some(({ outlasts }) => outlasts > loads)) return map
-  return new Map(
-    [...map].map(([key, value]) => [key, { ...value, outlasts: Math.min(value.outlasts, loads) }]),
-  )
-}
-
 /** Own requests above filtered rows and the conditional bulk toolbar. Only active
  * requests mount a fetcher, rather than allocating one for every catalog row.
  *
  * A saved change does not reload the catalog, so it stays here until Coral's
- * own word replaces it: a provider's tools or blockers from a load that began
- * after the change. A load's tools can arrive long after it began, so tools
- * from the load on screen when the change was saved, or from one already
- * under way, are older than the change and do not replace it. */
+ * own word replaces it: a provider's tools or blockers from a read that
+ * started after the change. A read's tools can arrive long after it started,
+ * so tools from a read that started before the change, on screen or under way,
+ * are older than the change and do not replace it. */
 export function PolicyMutations({
   catalog,
-  load = catalog,
-  reloading = false,
+  readOrder = 0,
   children,
 }: {
   /** The loaded providers. */
   catalog: readonly ProviderView[]
-  /** The loader answer the catalog comes from, which each reload answers anew.
-   * Without it, each catalog is a load of its own. */
-  load?: object
-  /** A load under way reads the catalog again: a change saved now outlasts it too. */
-  reloading?: boolean
+  /** Where the catalog's read started among the catalog reads: see `startCatalogRead`. */
+  readOrder?: number
   children: ReactNode
 }) {
   const [requests, setRequests] = useState<Request[]>([])
   const [failures, setFailures] = useState<ReadonlyMap<SelectionKey, ToolFailure>>(() => new Map())
   const [saved, setSaved] = useState(NOTHING_SAVED)
   const [savedBlockers, setSavedBlockers] = useState(NO_BLOCKERS)
-  const [loaded, setLoaded] = useState({ catalog, load, loads: 0, reloading })
-  if (loaded.catalog !== catalog || loaded.reloading !== reloading) {
-    const loads = loaded.load === load ? loaded.loads : loaded.loads + 1
-    setLoaded({ catalog, load, loads, reloading })
-    // A reload that ends without a new load was canceled, as when another tool
-    // opens: none of its reads lands, so a change saved during it outlasts none.
-    if (loaded.reloading && !reloading && loaded.load === load) {
-      setSaved((current) => withoutUnpublishedLoad(current, loads))
-      setSavedBlockers((current) => withoutUnpublishedLoad(current, loads))
-    }
-    if (loaded.catalog !== catalog) {
-      const before = new Map(loaded.catalog.map((provider) => [provider.id, provider]))
-      const unchanged = (field: 'tools' | 'blockers') =>
-        new Set(catalog.filter((p) => before.get(p.id)?.[field] === p[field]).map((p) => p.id))
-      const sameTools = unchanged('tools')
-      const sameBlockers = unchanged('blockers')
-      setSaved((current) =>
-        keepWhere(
-          current,
-          (key, { outlasts }) =>
-            loads <= outlasts || sameTools.has(parseSelectionKey(key).provider),
-        ),
-      )
-      setSavedBlockers((current) =>
-        keepWhere(
-          current,
-          (provider, { outlasts }) => loads <= outlasts || sameBlockers.has(provider),
-        ),
-      )
-    }
+  const [loaded, setLoaded] = useState(catalog)
+  if (loaded !== catalog) {
+    setLoaded(catalog)
+    const before = new Map(loaded.map((provider) => [provider.id, provider]))
+    const unchanged = (field: 'tools' | 'blockers') =>
+      new Set(catalog.filter((p) => before.get(p.id)?.[field] === p[field]).map((p) => p.id))
+    const sameTools = unchanged('tools')
+    const sameBlockers = unchanged('blockers')
+    setSaved((current) =>
+      keepWhere(
+        current,
+        (key, { after }) => readOrder <= after || sameTools.has(parseSelectionKey(key).provider),
+      ),
+    )
+    setSavedBlockers((current) =>
+      keepWhere(current, (provider, { after }) => readOrder <= after || sameBlockers.has(provider)),
+    )
   }
-  // A load under way when a change is saved may have read before it.
-  const outlastsNow = loaded.loads + (reloading ? 1 : 0)
-  // A request completes in a passive effect, which runs after every layout effect.
-  const savedOutlasts = useRef(outlastsNow)
-  useLayoutEffect(() => {
-    savedOutlasts.current = outlastsNow
-  })
 
   const fetchers = useFetchers()
   const submissions = useRef(0)
@@ -158,11 +116,11 @@ export function PolicyMutations({
 
     const settled = settle(request.targets, result)
     const access = requestedPolicy(request.data.get('access'))
-    const outlasts = savedOutlasts.current
+    const after = latestCatalogRead()
     if (access && settled.confirmed.length > 0)
       setSaved((current) => {
         const next = new Map(current)
-        for (const key of settled.confirmed) next.set(key, { value: access, outlasts })
+        for (const key of settled.confirmed) next.set(key, { value: access, after })
         return next
       })
     const { blockers } = result ?? {}
@@ -172,7 +130,7 @@ export function PolicyMutations({
         // Responses can arrive out of order, and the later submission read later.
         for (const [provider, labels] of Object.entries(blockers))
           if ((current.get(provider)?.sequence ?? -1) < request.sequence)
-            next.set(provider, { sequence: request.sequence, value: labels, outlasts })
+            next.set(provider, { sequence: request.sequence, value: labels, after })
         return next
       })
     // Each row shows its own outcome.

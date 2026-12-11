@@ -177,11 +177,7 @@ export function ToolsPage(props: ToolsPageProps) {
   )
   return (
     <ProviderMarksContext value={marks}>
-      <PolicyMutations
-        catalog={props.providers}
-        load={props.load}
-        reloading={props.reloading ?? false}
-      >
+      <PolicyMutations catalog={props.providers} readOrder={props.readOrder}>
         <SubAgentConsent workspacePath={props.workspace.path} form={props.form}>
           <ToolsContent {...props} />
         </SubAgentConsent>

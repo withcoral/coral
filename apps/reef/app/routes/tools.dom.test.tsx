@@ -19,9 +19,10 @@ function Usage() {
 }
 
 /** The Tools route's props, as its loader answered for `workspace`. */
-const tree = (workspace: typeof workspaceView, toolCalls: Promise<unknown>) =>
+const tree = (workspace: typeof workspaceView, toolCalls: Promise<unknown>, readOrder = 1) =>
   ({
     loaderData: {
+      readOrder,
       workspace,
       providers: [github],
       toolReads: {},
@@ -50,4 +51,28 @@ test('another workspace’s call counts never stand in while this one’s load',
   props = tree(other, new Promise(() => {}))
   await act(async () => router.navigate('/#other'))
   expect(screen.getByText('pending')).toBeInTheDocument()
+})
+
+// Catches: an older read's header arriving after a newer read's, which brings
+// back the page the newer read replaced (#3229).
+test('a read that started earlier never replaces a newer read whose header came first', async () => {
+  let props = tree(workspaceView, Promise.resolve({ days: 30, tools: {} }), 2)
+  const router = createMemoryRouter([
+    {
+      path: '*',
+      Component: () => useLocation() && <ToolsRoute {...props} />,
+      children: [{ index: true, Component: Usage }],
+    },
+  ])
+  onTestFinished(() => router.dispose())
+  render(<RouterProvider router={router} />)
+  expect(await screen.findByText('30 days')).toBeInTheDocument()
+
+  props = tree(workspaceView, Promise.resolve({ days: 7, tools: {} }), 1)
+  await act(async () => router.navigate('/#older'))
+  expect(screen.getByText('30 days')).toBeInTheDocument()
+
+  props = tree(workspaceView, Promise.resolve({ days: 90, tools: {} }), 3)
+  await act(async () => router.navigate('/#newer'))
+  expect(await screen.findByText('90 days')).toBeInTheDocument()
 })

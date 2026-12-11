@@ -1,16 +1,6 @@
 import { ConnectError } from '@connectrpc/connect'
-import {
-  createPath,
-  data,
-  Outlet,
-  useFetchers,
-  useLocation,
-  useNavigation,
-  useRevalidator,
-  type Fetcher,
-  type Location,
-  type ShouldRevalidateFunctionArgs,
-} from 'react-router'
+import { data, Outlet, type ShouldRevalidateFunctionArgs } from 'react-router'
+import { useState } from 'react'
 import type { Route } from './+types/tools'
 import {
   formContext,
@@ -37,6 +27,7 @@ import { authorizedWorkspace } from '@/lib/workspace-route.server'
 import { RECIPE_CHOICES } from '@/lib/provider-recipes/library.server'
 import { CORAL_CALL_TIMEOUT_MS } from '@/lib/coral-request.server'
 import type { PolicyActionResult } from '@/views/providers/types'
+import { startCatalogRead } from '@/lib/catalog-reads'
 import { useArrivedCatalog } from '@/lib/use-arrived-catalog'
 import type { ToolsPageProps } from '@/views/tools/types'
 import { useSettled } from '@/lib/use-settled'
@@ -78,46 +69,6 @@ export function shouldRevalidate({
   if (currentUrl.search !== nextUrl.search || currentUrl.pathname === nextUrl.pathname) return true
   const current = toolsPageWorkspace(currentUrl.pathname)
   return !current || current !== toolsPageWorkspace(nextUrl.pathname)
-}
-
-const urlOf = (location: Pick<Location, 'pathname' | 'search' | 'hash'>) =>
-  new URL(createPath(location), 'https://reef.invalid')
-
-/**
- * Whether a load under way reads the catalog again, as `shouldRevalidate`
- * decides: a Retry, a query change, or a mutation whose result does not patch
- * the page. A change to which tool or group the address names reuses the tree.
- */
-export function reloadsCatalog({
-  location,
-  navigation,
-  revalidation,
-  fetchers,
-}: {
-  location: Location
-  navigation: ReturnType<typeof useNavigation>
-  revalidation: 'idle' | 'loading'
-  fetchers: readonly Fetcher[]
-}) {
-  if (revalidation === 'loading') return true
-  if (
-    navigation.state === 'loading' &&
-    shouldRevalidate({
-      currentUrl: urlOf(location),
-      nextUrl: urlOf(navigation.location),
-      formMethod: navigation.formMethod,
-      formData: navigation.formData,
-    } as ShouldRevalidateFunctionArgs)
-  )
-    return true
-  // A fetcher that is loading after its action is revalidating the page's loaders.
-  return fetchers.some(
-    (fetcher) =>
-      fetcher.state === 'loading' &&
-      fetcher.formMethod !== undefined &&
-      fetcher.formMethod.toUpperCase() !== 'GET' &&
-      !patchesTree(fetcher.formData, fetcher.data as PolicyActionResult | undefined),
-  )
 }
 
 /**
@@ -208,6 +159,8 @@ export async function loader({ context, params, request }: Route.LoaderArgs) {
         toolCalls,
         recipes: RECIPE_CHOICES,
         form: formContext(context),
+        // The browser's loader numbers each read as it starts it.
+        readOrder: 0,
       },
       { headers: privateHeaders },
     )
@@ -215,6 +168,15 @@ export async function loader({ context, params, request }: Route.LoaderArgs) {
     stop.abort()
     managementFailure(error)
   }
+}
+
+/**
+ * Numbers each catalog read as the browser starts it, which no response order
+ * can: an older read's header can arrive after a newer read's. It adds no read.
+ */
+export async function clientLoader({ serverLoader }: Route.ClientLoaderArgs) {
+  const readOrder = startCatalogRead()
+  return { ...(await serverLoader()), readOrder }
 }
 
 /**
@@ -233,42 +195,27 @@ export async function action({ request, context, params }: Route.ActionArgs) {
 /** The tree as each selection page renders it: the catalog and the call counts so far. */
 export type ToolsData = Pick<
   ToolsPageProps,
-  | 'workspace'
-  | 'providers'
-  | 'load'
-  | 'reloading'
-  | 'recipes'
-  | 'form'
-  | 'toolCalls'
-  | 'toolCallsPending'
+  'workspace' | 'providers' | 'readOrder' | 'recipes' | 'form' | 'toolCalls' | 'toolCallsPending'
 >
 
 export default function ToolsRoute({ loaderData }: Route.ComponentProps) {
   // Keyed by workspace, as the Overview is: another workspace's tools and call
   // counts never stand in for this one's while its own load.
-  return <ToolsTree key={loaderData.workspace.name} {...loaderData} />
+  return <ToolsTree key={loaderData.workspace.name} loaded={loaderData} />
 }
 
-function ToolsTree({
-  providers,
-  toolReads,
-  toolCalls,
-  ...tree
-}: Route.ComponentProps['loaderData']) {
+function ToolsTree({ loaded }: { loaded: Route.ComponentProps['loaderData'] }) {
+  // A read that started before the one on screen never replaces it, whenever
+  // its header arrives.
+  const [newest, setNewest] = useState(loaded)
+  if (loaded !== newest && loaded.readOrder >= newest.readOrder) setNewest(loaded)
+  const { providers, toolReads, toolCalls, ...tree } = newest
   const catalog = useArrivedCatalog(providers, toolReads)
-  const reloading = reloadsCatalog({
-    location: useLocation(),
-    navigation: useNavigation(),
-    revalidation: useRevalidator().state,
-    fetchers: useFetchers(),
-  })
   // A reload keeps the counts it replaces until its own arrive.
   const counts = useSettled(toolCalls)
   const context: ToolsData = {
     ...tree,
     providers: catalog,
-    load: toolReads,
-    reloading,
     toolCalls: counts?.value ?? null,
     toolCallsPending: counts === undefined,
   }

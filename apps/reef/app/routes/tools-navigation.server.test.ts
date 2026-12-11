@@ -437,44 +437,6 @@ function decide(from: string, to: string) {
   } as never)
 }
 
-// Catches: a policy saved during a navigation that only opens a tool waiting a
-// load longer before a refresh replaces it, or one saved during a real reload
-// replaced by that reload's older read.
-/** A location of the page, as the router reports it. */
-const at = (path: string) => {
-  const url = new URL(`https://reef.test${path}`)
-  return { pathname: url.pathname, search: url.search, hash: '', state: null, key: path }
-}
-
-type Under = { navigating?: string; revalidation?: 'loading'; fetcher?: string }
-it.each<[string, Under, boolean]>([
-  ['opening a tool', { navigating: `${base}/tools/actions.tool1` }, false],
-  ['changing the query', { navigating: `${base}/tools/actions.tool0?q=x` }, true],
-  ['Retry', { revalidation: 'loading' }, true],
-  ['another change revalidating', { fetcher: 'removeSharedTool' }, true],
-  ['a policy change the page patches', { fetcher: 'policy' }, false],
-])('while %s, a load under way reads the catalog: %s', (_, under, reads) => {
-  const data = new FormData()
-  data.set('intent', under.fetcher ?? '')
-  const patched = {
-    error: null,
-    blockers: {},
-    tools: [{ provider: providerId, tool: 'actions.tool0', status: 'updated' }],
-  }
-  expect(
-    tools.reloadsCatalog({
-      location: at(`${base}/tools/actions.tool0`),
-      navigation: (under.navigating
-        ? { state: 'loading', location: at(under.navigating) }
-        : { state: 'idle' }) as never,
-      revalidation: under.revalidation ?? 'idle',
-      fetchers: (under.fetcher
-        ? [{ state: 'loading', formMethod: 'POST', formData: data, data: patched, key: 'f' }]
-        : []) as never,
-    }),
-  ).toBe(reads)
-})
-
 // Catches: the parent loader re-fetching the whole catalog when the rail or a
 // row only changes which provider or tool the address names.
 it('reuses the tree across selection changes on the page, but not on leaving it', async () => {

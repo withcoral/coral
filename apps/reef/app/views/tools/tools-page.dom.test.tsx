@@ -17,6 +17,7 @@ import {
 import { selectionKey } from '@/views/providers/selection'
 import type { ToolCallCounts, ToolView, ProviderView, WorkspaceView } from '@/views/providers/types'
 import { toolPath } from './addresses'
+import { startCatalogRead } from '@/lib/catalog-reads'
 import { ToolsPage } from './tools-page'
 import type {
   PublishReviewResult,
@@ -96,13 +97,11 @@ function renderPage({
       selectedToolDetail={selectedToolDetail}
       toolCalls={toolCalls}
       toolCallsPending={toolCallsPending}
-      load={load}
-      reloading={reloading}
+      readOrder={readOrder}
       form={{ csrf: 'test-csrf', requestId: 'test-request' }}
     />
   )
-  let load: object | undefined
-  let reloading = false
+  let readOrder = 0
   // Mirrors the route: the URL names the selection, and the loader hands the
   // page the matching provider and tool.
   let element = page(selectedTool)
@@ -123,12 +122,10 @@ function renderPage({
     )
   }
   // The route re-renders the page with what a reload returned, or with the
-  // tools that arrived for the load it names, and whether another load that
-  // reads the catalog is under way.
-  const rerenderProviders = async (next: ProviderView[], from?: object, underWay = false) => {
+  // tools that arrived for the read it names, by where that read started.
+  const rerenderProviders = async (next: ProviderView[], from?: number) => {
     providers = next
-    load = from
-    reloading = underWay
+    readOrder = from ?? readOrder
     element = page(null)
     await act(async () => router.navigate('/workspaces/demo/tools#reloaded'))
   }
@@ -1800,7 +1797,10 @@ test('a saved policy stays, and its blockers apply, without a catalog reload', a
   expect(screen.getByRole('img', { name: 'No tools ready' })).toBeInTheDocument()
 
   // A reload is Coral's own word, which takes over from the saved change.
-  await rerenderProviders([{ ...solo, blockers: [...solo.blockers], tools: [...solo.tools] }])
+  await rerenderProviders(
+    [{ ...solo, blockers: [...solo.blockers], tools: [...solo.tools] }],
+    startCatalogRead(),
+  )
   expect(disabledRadio()).not.toBeChecked()
   expect(screen.queryByRole('img', { name: 'No tools ready' })).not.toBeInTheDocument()
 })
@@ -1832,89 +1832,73 @@ test('a saved policy stays when another provider’s tools arrive', async () => 
   expect(disabledRadio()).toBeChecked()
 })
 
-// Catches: tools read before a saved change, which arrive after it, putting
-// back the policy the change replaced; a saved change that a later load's
-// tools never replace; or one that waits a load longer than it must, so the
-// first refresh after it, with a newer policy, does not show (#3229).
-test.each([
-  ['the load on screen', false, 0],
-  ['a reload under way', true, 1],
-])(
-  'a saved policy outlasts tools read before it, and gives way to a later load: saved during %s',
-  async (_, underWay, staleLoads) => {
-    const solo = provider('00000000-0000-4000-8000-000000000007', 'Solo', 'solo', ['only'])
-    const { rerenderProviders } = renderPage({
-      providers: [solo],
-      action: async (request) => {
-        const target = JSON.parse(
-          (await request.formData()).get('selectedTool') as string,
-        ) as object
-        return {
-          error: null,
-          message: 'Saved.',
-          credential: null,
-          tools: [{ ...target, status: 'updated' }],
-          blockers: {},
-        }
-      },
-    })
-    const retried = {}
-    // Retry answers at once with the tools on screen; its own read is still under way.
-    await rerenderProviders([{ ...solo }], retried, underWay)
-    await choosePolicy('only', 'Block')
-    await settle()
-    expect(disabledRadio()).toBeChecked()
+const soloProvider = () =>
+  provider('00000000-0000-4000-8000-000000000007', 'Solo', 'solo', ['only'])
+const blockAction = (blocked: string) => async (request: Request) => {
+  const target = JSON.parse((await request.formData()).get('selectedTool') as string) as object
+  return {
+    error: null,
+    message: 'Saved.',
+    credential: null,
+    tools: [{ ...target, status: 'updated' as const }],
+    blockers: { [blocked]: ['No tools ready'] },
+  }
+}
 
-    // The read that was under way arrives with the policy from before the change.
-    const stale = () => [{ ...solo, tools: solo.tools.map((tool) => ({ ...tool })) }]
-    await rerenderProviders(stale(), retried, underWay)
-    expect(disabledRadio()).toBeChecked()
-    for (let i = 0; i < staleLoads; i++) {
-      await rerenderProviders(stale(), {})
-      expect(disabledRadio()).toBeChecked()
-    }
-
-    // The first load that began after the change, with a newer policy, replaces it.
-    const allowed = solo.tools.map((tool) => ({ ...tool, policy: 'enabled' as const }))
-    await rerenderProviders([{ ...solo, tools: allowed }], {})
-    expect(within(rowOf('only')).getByRole('radio', { name: 'Allow' })).toBeChecked()
-  },
-)
-
-// Catches: a Retry canceled before it published, as when another tool opens,
-// still counting as a load the saved change outlasts, so the first refresh
-// after it, with a newer policy and blockers, does not show (#3229).
-test('a saved policy and its blockers give way to the first refresh after a canceled reload', async () => {
-  const solo = provider('00000000-0000-4000-8000-000000000008', 'Solo', 'solo', ['only'])
+// Catches: tools of a read that started before a saved change, which arrive
+// after it, putting back the policy the change replaced (#3229).
+test('a saved policy outlasts the tools of a read that started before it', async () => {
+  const only = soloProvider()
   const { rerenderProviders } = renderPage({
-    providers: [solo],
-    action: async (request) => {
-      const target = JSON.parse((await request.formData()).get('selectedTool') as string) as object
-      return {
-        error: null,
-        message: 'Saved.',
-        credential: null,
-        tools: [{ ...target, status: 'updated' }],
-        blockers: { [solo.id]: ['No tools ready'] },
-      }
-    },
+    providers: [only],
+    action: blockAction(only.id),
   })
-  const onScreen = {}
-  await rerenderProviders([{ ...solo }], onScreen, true)
+  // Retry answers at once with the tools on screen; its own read is still under way.
+  const retry = startCatalogRead()
+  await rerenderProviders([{ ...only }], retry)
   await choosePolicy('only', 'Block')
   await settle()
   expect(disabledRadio()).toBeChecked()
   expect(screen.getByRole('img', { name: 'No tools ready' })).toBeInTheDocument()
 
-  // The Retry ends without a catalog of its own.
-  await rerenderProviders([{ ...solo }], onScreen)
+  // The read arrives with the policy from before the change.
+  await rerenderProviders(
+    [{ ...only, blockers: [...only.blockers], tools: only.tools.map((tool) => ({ ...tool })) }],
+    retry,
+  )
   expect(disabledRadio()).toBeChecked()
-
-  const allowed = solo.tools.map((tool) => ({ ...tool, policy: 'enabled' as const }))
-  await rerenderProviders([{ ...solo, blockers: [...solo.blockers], tools: allowed }], {})
-  expect(within(rowOf('only')).getByRole('radio', { name: 'Allow' })).toBeChecked()
-  expect(screen.queryByRole('img', { name: 'No tools ready' })).not.toBeInTheDocument()
+  expect(screen.getByRole('img', { name: 'No tools ready' })).toBeInTheDocument()
 })
+
+// Catches: a saved change that waits out a read that started after it, so the
+// first refresh after it, with a newer policy and blockers, does not show; and
+// one that waits out a Retry that never published, because a newer read
+// replaced it (#3229).
+test.each<[string, boolean]>([
+  ['no read started before it', false],
+  ['a read that never published started before it', true],
+])(
+  'a saved policy and its blockers give way to a read that started after it: %s',
+  async (_, canceled) => {
+    const only = soloProvider()
+    const { rerenderProviders } = renderPage({
+      providers: [only],
+      action: blockAction(only.id),
+    })
+    if (canceled) startCatalogRead()
+    await choosePolicy('only', 'Block')
+    await settle()
+    expect(disabledRadio()).toBeChecked()
+
+    const allowed = only.tools.map((tool) => ({ ...tool, policy: 'enabled' as const }))
+    await rerenderProviders(
+      [{ ...only, blockers: [...only.blockers], tools: allowed }],
+      startCatalogRead(),
+    )
+    expect(within(rowOf('only')).getByRole('radio', { name: 'Allow' })).toBeChecked()
+    expect(screen.queryByRole('img', { name: 'No tools ready' })).not.toBeInTheDocument()
+  },
+)
 
 // Catches: a rejected change undoing the saved one, which no reload would restore.
 test('a rejected policy change falls back to the saved policy, not the loaded one', async () => {
