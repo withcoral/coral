@@ -2,7 +2,7 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { ReactNode } from 'react'
-import type { ActionFunction } from 'react-router'
+import { useLoaderData, type ActionFunction } from 'react-router'
 import { afterEach, expect, it } from 'vitest'
 import { renderRoute } from '@/test-support/route'
 import { dismissAllToasts, ToastContainer } from '@/wax/components/toast'
@@ -49,6 +49,20 @@ function member(
 }
 
 const form = { csrf: 'test-csrf', requestId: '00000000-0000-4000-8000-0000000000aa' }
+
+function LoadedMembersPage() {
+  const memberships = useLoaderData<OrganizationMembershipView[]>()
+  return (
+    <OrganizationMembersPage
+      inviteMode="none"
+      memberships={memberships}
+      candidates={[]}
+      currentUser="users/ada"
+      nextPage=""
+      form={form}
+    />
+  )
+}
 
 function renderPage(inviteMode: InviteModeView, action?: ActionFunction) {
   return renderRoute(
@@ -401,41 +415,30 @@ it('confirms New link with credential-aware copy and reveals the one-time link s
     message: 'New link created.',
   }
 
-  renderRoute(
-    () => (
-      <OrganizationMembersPage
-        inviteMode="none"
-        memberships={rows}
-        candidates={[]}
-        currentUser="users/ada"
-        nextPage=""
-        form={form}
-      />
-    ),
-    {
-      entry: '/organization/members',
-      wrapper: WithToasts,
-      action: async ({ request }) => {
-        const data = await request.formData()
-        submitted.push({
-          intent: data.get('intent'),
-          name: data.get('name'),
-          requestId: data.get('requestId'),
-          csrf: data.get('csrf'),
-        })
-        if (!nextResponse.error && nextResponse.credential) {
-          // Even if revalidation drops the target row, the one-time link must stay visible.
-          rows = rows.filter((row) => row.name !== data.get('name'))
-        }
-        return nextResponse
-      },
+  renderRoute(<LoadedMembersPage />, {
+    entry: '/organization/members',
+    wrapper: WithToasts,
+    loader: () => rows,
+    action: async ({ request }) => {
+      const data = await request.formData()
+      submitted.push({
+        intent: data.get('intent'),
+        name: data.get('name'),
+        requestId: data.get('requestId'),
+        csrf: data.get('csrf'),
+      })
+      if (!nextResponse.error && nextResponse.credential) {
+        // Even if revalidation drops the target row, the one-time link must stay visible.
+        rows = rows.filter((row) => row.name !== data.get('name'))
+      }
+      return nextResponse
     },
-  )
+  })
 
   const user = userEvent.setup()
 
   // Ineligible member (e.g. joined IdP user or email-only post-move user) has no New link action.
-  await user.click(screen.getByRole('button', { name: 'Actions for Dee' }))
+  await user.click(await screen.findByRole('button', { name: 'Actions for Dee' }))
   expect((await screen.findAllByRole('menuitem')).map((item) => item.textContent)).toEqual([
     'Change role',
     'Remove from organization',
@@ -499,6 +502,11 @@ it('confirms New link with credential-aware copy and reveals the one-time link s
   await user.click(within(memberConfirm).getByRole('button', { name: 'Make new link' }))
 
   const linkDialog = await screen.findByRole('dialog', { name: 'Save the one-time link' })
+  // Revalidation has already removed Ben's row from the table behind the open dialog.
+  await waitFor(() =>
+    expect(screen.queryByRole('button', { name: 'Actions for Ben', hidden: true })).toBeNull(),
+  )
+  expect(screen.getByRole('button', { name: 'Actions for Ada', hidden: true })).toBeTruthy()
   expect(submitted).toHaveLength(3)
   expect(submitted[2]).toMatchObject({
     intent: 'makeCredentialLink',
@@ -523,6 +531,8 @@ it('confirms New link with credential-aware copy and reveals the one-time link s
 
   await user.click(within(linkDialog).getByRole('button', { name: 'Close' }))
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(screen.queryByRole('button', { name: 'Actions for Ben' })).toBeNull()
+  expect(screen.getByRole('button', { name: 'Actions for Ada' })).toBeTruthy()
 
   // Self-issued link reveal addresses the owner directly in second person.
   await user.click(screen.getByRole('button', { name: 'Actions for Ada' }))
