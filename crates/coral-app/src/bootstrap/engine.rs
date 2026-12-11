@@ -78,6 +78,8 @@ pub(crate) struct EngineParts {
     pub(crate) usage: Option<UsageReporting>,
     /// Optional outbound directory synchronization hook (`[auth.directory]`).
     pub(crate) directory_hook: Option<coral_administration::DirectoryHook>,
+    /// Optional managed Cloud Control Plane client and state (`[cloud]`).
+    pub(crate) cloud: Option<coral_cloud::CloudModule>,
 }
 
 /// What the Provider Account module is built from.
@@ -320,6 +322,7 @@ struct Modules {
     usage: Option<coral_usage::UsageData>,
     agent_models: coral_agent_model::AgentModels,
     directory_hook: Option<coral_administration::DirectoryHook>,
+    cloud: Option<coral_cloud::CloudModule>,
     readiness: EngineReadiness,
     /// The instance's one clock, which the periodic passes and the modules
     /// each surface builds read.
@@ -390,6 +393,7 @@ impl BootedEngine {
             &modules.accounts,
             modules.releases.clone(),
             usage_reporting,
+            modules.cloud.clone(),
             &modules.clock,
         );
         start_license_recheck(&mut passes, license, &modules.clock);
@@ -469,6 +473,7 @@ impl Engine {
             edition,
             usage,
             directory_hook,
+            cloud,
         } = parts;
         let workspaces = coral_workspace::WorkspaceModule::new(database.clone());
         let prepared = |catalog: Result<_, coral_catalog::Error>| {
@@ -539,6 +544,10 @@ impl Engine {
             &search_index,
         ))
         .with_pull_streams(link.server.streams());
+        let runs = match &cloud {
+            Some(cloud) => runs.with_cloud(cloud.clone()),
+            None => runs,
+        };
         let pull_streams = link.server.streams();
         let link = RunExecutorLink {
             server: link.server.with_run_streams(runs.run_stream_server()),
@@ -564,6 +573,7 @@ impl Engine {
                 usage: usage.as_ref().map(|usage| usage.data.clone()),
                 agent_models,
                 directory_hook,
+                cloud,
                 readiness,
                 clock,
                 local_run_executors,
@@ -604,6 +614,11 @@ impl Engine {
     /// reachability, and not serving once shutdown begins.
     pub(crate) fn readiness(&self) -> EngineReadiness {
         self.modules.readiness.clone()
+    }
+
+    /// The managed Cloud Control Plane client and state, when `[cloud]` is configured.
+    pub(crate) fn cloud(&self) -> Option<coral_cloud::CloudModule> {
+        self.modules.cloud.clone()
     }
 
     /// The state of the search model's files. `None` when `[search]
@@ -688,6 +703,7 @@ impl Engine {
                 workspaces.clone(),
                 self.modules.secret_stores.clone(),
             ),
+            cloud: self.modules.cloud.clone(),
         }
     }
 
@@ -735,6 +751,14 @@ impl Engine {
         // An index write still running when the runtime shuts down panics
         // at its next timer, so the runtime must outlive every one.
         self.modules.search_index.stopped().await;
+        if let Some(cloud) = &self.modules.cloud
+            && let Err(error) = cloud.flush_dirty().await
+        {
+            tracing::warn!(
+                error.type = safe::kind(error.code()),
+                "cloud execution bucket flush failed on shutdown"
+            );
+        }
         if let Err(error) = self.modules.accounts.stop_device_authorizations().await {
             // Workers are already stopped; unreleased leases expire on their own.
             tracing::warn!(
@@ -806,6 +830,7 @@ fn start_passes(
     accounts: &coral_provider::account::AccountModule,
     releases: Option<coral_release::ReleaseCheck>,
     usage: Option<UsageReporting>,
+    cloud: Option<coral_cloud::CloudModule>,
     clock: &Arc<dyn coral_db::Clock>,
 ) {
     {
@@ -869,6 +894,13 @@ fn start_passes(
                     .map_err(|error| error.code())?;
                 Ok(())
             }
+        });
+    }
+    if let Some(cloud) = cloud {
+        let schedule = Schedule::every(coral_cloud::SYNC_PASS_INTERVAL);
+        passes.start("cloud_sync", schedule, move || {
+            let cloud = cloud.clone();
+            async move { cloud.sync_pass().await.map_err(|error| error.code()) }
         });
     }
 }

@@ -182,6 +182,7 @@ export function Container({
     HEADING_HEIGHT_PX[density],
     groupHeadingHeight,
   )
+  const columnStyles = columnStyle(columns, layout)
   if (maxRows !== undefined && !(Number.isInteger(maxRows) && maxRows > 0))
     throw new RangeError('Table maxRows must be a positive integer.')
 
@@ -230,7 +231,7 @@ export function Container({
           onScroll={onScroll}
           style={
             {
-              ...columnStyle(columns, layout),
+              ...columnStyles,
               ...bounds,
               [GROUP_HEADING_HEIGHT_PROPERTY]: `${groupHeadingHeight}px`,
             } as CSSProperties

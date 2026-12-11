@@ -254,6 +254,7 @@ pub struct RunModule {
     private_tools: Option<PrivateTools>,
     /// Shared by every clone, so one call wires them all.
     sub_agents: builtin::SubAgentSlot,
+    cloud: Option<coral_cloud::CloudModule>,
     human_interface: Option<HumanInterfaceUrl>,
     /// What `coral.search` discovers through.
     search: coral_search::UniversalSearchModule,
@@ -336,6 +337,7 @@ impl RunModule {
             provider_renamer: None,
             private_tools: None,
             sub_agents: Arc::default(),
+            cloud: None,
             human_interface: None,
             search: coral_search::UniversalSearchModule::new(database.clone(), workspaces.clone()),
             database,
@@ -383,6 +385,7 @@ impl RunModule {
             provider_renamer: None,
             private_tools: None,
             sub_agents: Arc::default(),
+            cloud: None,
             human_interface: None,
             search: coral_search::UniversalSearchModule::new(database.clone(), workspaces.clone()),
             database,
@@ -474,6 +477,14 @@ impl RunModule {
     #[must_use]
     pub fn with_human_interface(mut self, human_interface: HumanInterfaceUrl) -> Self {
         self.human_interface = Some(human_interface);
+        self
+    }
+
+    /// Wires managed-service (`[cloud]`) upfront pause checks and durable
+    /// 5-minute UTC Execution bucket counting into Program Run acceptance.
+    #[must_use]
+    pub fn with_cloud(mut self, cloud: coral_cloud::CloudModule) -> Self {
+        self.cloud = Some(cloud);
         self
     }
 

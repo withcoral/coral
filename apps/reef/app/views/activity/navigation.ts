@@ -7,6 +7,12 @@ import {
   type ActivityViewport,
 } from '@/lib/activity-live-types'
 import {
+  activityFilter,
+  activityFilterKey,
+  listedRows,
+  trimActivityFilter,
+} from '@/lib/activity-filter'
+import {
   liveScopeOf,
   liveValue,
   MAX_EXPANDED_RECORDS,
@@ -42,6 +48,7 @@ export const selectionKeys = ['record', 'request', 'actionsAfter', 'live', 'live
 const clearSelection = Object.fromEntries(selectionKeys.map((key) => [key, null]))
 const listKeys = new Set<string>([
   ...selectionKeys,
+  activityFilterKey,
   'tree',
   'expand',
   'anchor',
@@ -225,6 +232,23 @@ export function activityNavigation(
    * its selection alone.
    */
   const closeHref = (root: string | null) => href({ ...clearSelection, ...keepOpen(root) })
+  /**
+   * The list filtered by the typed text. It keeps the selection, and names `open`, the
+   * top-level record whose waterfall shows, so the drawer stays on it when the filtered
+   * list leaves it out. Another filter lists other records, from the newest.
+   */
+  const filterHref = (typed: string, open: string | null) => {
+    const expand = context.getAll('expand')
+    return href({
+      [activityFilterKey]: trimActivityFilter(typed) ? typed : null,
+      ...(activityFilter(typed) !== (page.query ?? '') && { anchor: null }),
+      ...(open && {
+        tree: '1',
+        // The record expanded last is the open one.
+        expand: [...expand.filter((name) => name !== open), open].slice(-MAX_EXPANDED_RECORDS),
+      }),
+    })
+  }
   /** What live mode follows, or null while it is off. */
   const liveScope = liveScopeOf(query.get('live'))
   const owned = query.getAll('liveExpanded')
@@ -309,6 +333,7 @@ export function activityNavigation(
     listHref,
     revealHref,
     closeHref,
+    filterHref,
     liveScope,
     liveHref,
     liveRoom,
@@ -388,6 +413,8 @@ export const MIN_LIVE_RECORD_STAY_MS = 5000
  * - `latest`: what `latestTarget` names, recomputed from each snapshot.
  * - `task`: the open record's Run, ended or not, else the open Task's first Run by
  *   submission that has not ended, else its last Run.
+ * Run and task live modes wait while the filter excludes their selected record's
+ * Task or standalone Run.
  */
 export function liveTarget(
   page: ActivityPage,
@@ -396,6 +423,7 @@ export function liveTarget(
   actionable = true,
 ): LiveTarget {
   if (scope === 'latest') return latestTarget(page, now, actionable)
+  if (page.liveExcluded) return { kind: 'wait' }
   const current = liveRun(page.selectedRow)
   if (current) return { kind: 'run', ...current }
   const task = rowTask(page.selectedRow)
@@ -406,7 +434,8 @@ export function liveTarget(
  * What page live mode follows. Only an open Run that runs holds it; a Task never does.
  * In order:
  * 1. The open record's Run while it runs (`liveHold`), whatever arrives. `liveStep`
- *    then picks its oldest action, else its newest record.
+ *    then picks its oldest action, else its newest record. A Run the filter leaves out
+ *    (`liveLatest.heldOutside`) holds nothing.
  * 2. The oldest action you can take in any Run it may follow, as the loader names it
  *    (`liveLatest`). `actionable` is false where you cannot act, such as in an archived
  *    workspace.
@@ -427,9 +456,9 @@ export function liveTarget(
  */
 function latestTarget(page: ActivityPage, now: number, actionable: boolean): LiveTarget {
   const current = liveRun(page.selectedRow)
-  if (current && liveHold(page)) return { kind: 'run', ...current }
+  if (current && liveHold(page) && !page.liveLatest?.heldOutside) return { kind: 'run', ...current }
   if (page.hasBefore) return { kind: 'newest' }
-  const roots = page.rows.filter(
+  const roots = listedRows(page, page.rows).filter(
     (root) => root.kind === 'run' || (root.kind === 'task' && recentTask(root, now)),
   )
   const next = actionable ? page.liveLatest?.action : undefined

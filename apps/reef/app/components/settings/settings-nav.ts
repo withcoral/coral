@@ -16,9 +16,11 @@ export interface SettingsNavItem {
 
 /** Where each section of the organization's settings lives. */
 export const settingsPath = {
+  organizationGeneral: '/organization/general',
   organizationMembers: '/organization/members',
   organizationWorkspaces: '/organization/workspaces',
   secretStores: '/organization/secret-stores',
+  organizationBilling: '/organization/billing',
   usageData: '/usage-data',
 }
 
@@ -28,6 +30,8 @@ export interface SettingsReader {
   people: boolean
   /** False when the deployment turned secret stores off, as Desktop does. */
   secretStoresEnabled: boolean
+  /** True only when Coral runs as a managed Cloud organization (`[cloud]`). */
+  cloudManaged?: boolean
 }
 
 /**
@@ -39,9 +43,16 @@ export function settingsNav({
   organizationOwner,
   people,
   secretStoresEnabled,
+  cloudManaged = false,
 }: SettingsReader): SettingsNavItem[] {
   if (!organizationOwner) return []
   const sections: (SettingsNavItem | false)[] = [
+    cloudManaged && {
+      id: 'general',
+      label: 'General',
+      to: settingsPath.organizationGeneral,
+      icon: 'Building2',
+    },
     people && {
       id: 'members',
       label: 'Members',
@@ -59,6 +70,12 @@ export function settingsNav({
       label: 'Secret stores',
       to: settingsPath.secretStores,
       icon: 'KeyRound',
+    },
+    cloudManaged && {
+      id: 'billing',
+      label: 'Billing & Usage',
+      to: settingsPath.organizationBilling,
+      icon: 'CreditCard',
     },
     {
       id: 'usage-data',

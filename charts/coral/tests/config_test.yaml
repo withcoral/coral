@@ -32,11 +32,28 @@ tests:
           path: data["config.toml"]
           pattern: '\[listeners\.mcp\][^\[]*public_url = "https://tools\.example\.org"'
 
-  - it: turns off local Run Executors
+  - it: turns off local Run Executors by default
     asserts:
       - matchRegex:
           path: data["config.toml"]
           pattern: 'local_run_executors = false'
+      - matchRegex:
+          path: data["config.toml"]
+          pattern: '\[listeners\.run_executor\]'
+
+  - it: uses local Run Executors and omits the Run Executor listener when runExecutors.enabled is false
+    set:
+      runExecutors.enabled: false
+    asserts:
+      - matchRegex:
+          path: data["config.toml"]
+          pattern: 'local_run_executors = true'
+      - notMatchRegex:
+          path: data["config.toml"]
+          pattern: '\[listeners\.run_executor\]'
+      - notMatchRegex:
+          path: data["config.toml"]
+          pattern: 'CORAL_RUN_EXECUTOR_TOKEN'
 
   - it: merges config on top, with whole numbers as integers
     set:

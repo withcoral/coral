@@ -67,3 +67,17 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: /hosts/auth
+
+  - it: fails when OIDC mode sets a SAML field
+    set:
+      config.auth.provider.idp_entity_id: http://www.okta.com/exk123
+    asserts:
+      - failedTemplate:
+          errorPattern: /config/auth/provider/idp_entity_id
+
+  - it: fails on an unknown auth provider mode
+    set:
+      config.auth.provider.mode: kerberos
+    asserts:
+      - failedTemplate:
+          errorPattern: /config/auth/provider/mode

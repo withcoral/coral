@@ -34,6 +34,17 @@ pub(super) fn run_error(error: coral_run::Error) -> Status {
         coral_run::Error::ShuttingDown => {
             status::safe_status(tonic::Code::Unavailable, "SHUTTING_DOWN")
         }
+        coral_run::Error::ExecutionsPaused {
+            reason,
+            billing_url,
+        } => status::safe_status_with(
+            tonic::Code::FailedPrecondition,
+            "EXECUTIONS_PAUSED",
+            [
+                ("reason", reason.as_str().to_owned()),
+                ("billing_url", billing_url),
+            ],
+        ),
         // Name every remaining variant so a new domain error needs an explicit wire decision.
         coral_run::Error::ProgramAdmission(_)
         | coral_run::Error::CompilationTimedOut

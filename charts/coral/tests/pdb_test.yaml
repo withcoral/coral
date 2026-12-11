@@ -59,3 +59,13 @@ tests:
     asserts:
       - hasDocuments:
           count: 0
+
+  - it: omits the Run Executor budget when runExecutors.enabled is false
+    set:
+      runExecutors.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 2
+      - notEqual:
+          path: metadata.name
+          value: prod-run-executor

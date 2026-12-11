@@ -7,7 +7,7 @@ resolver = "2"
 
 [workspace.package]
 edition = "2024"
-version = "1.15.5" # x-release-please-version
+version = "1.16.0" # x-release-please-version
 license = "Apache-2.0"
 rust-version = "1.100"
 
@@ -106,6 +106,7 @@ pasetors = { version = "0.8.1", default-features = false, features = ["v4", "pas
 quick-xml = "0.42"
 # Test certificates only, made with AWS-LC: rcgen's `ring` backend is off.
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+regex-syntax = "0.8"
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "charset", "form", "http2", "json", "query", "rustls", "system-proxy"] }
 ring = "0.17.14"
 rmcp = { version = "3.12.0", features = ["client", "reqwest", "transport-streamable-http-client-reqwest", "transport-streamable-http-server"] }
@@ -174,6 +175,7 @@ coral-app = { path = "crates/coral-app" }
 coral-auth = { path = "crates/coral-auth" }
 coral-aws = { path = "crates/coral-aws" }
 coral-catalog = { path = "crates/coral-catalog" }
+coral-cloud = { path = "crates/coral-cloud" }
 coral-credentials = { path = "crates/coral-credentials" }
 coral-db = { path = "crates/coral-db" }
 coral-edition = { path = "crates/coral-edition" }

@@ -10,6 +10,18 @@ impl wire::edition_service_server::EditionService for GrpcServices {
     ) -> Result<Response<wire::GetEditionResponse>, Status> {
         self.management_user(&request).await?;
         let report = self.edition.report();
+        let (cloud_managed, executions_paused_reason, organization_name) = match &self.cloud {
+            Some(cloud) => (
+                true,
+                super::cloud::paused_reason(cloud.paused_reason()).into(),
+                cloud.organization_name().to_owned(),
+            ),
+            None => (
+                false,
+                wire::CloudExecutionsPausedReason::Unspecified.into(),
+                String::new(),
+            ),
+        };
         Ok(Response::new(wire::GetEditionResponse {
             edition: edition(report.edition).into(),
             features: report
@@ -21,6 +33,9 @@ impl wire::edition_service_server::EditionService for GrpcServices {
                     state: feature_state(state).into(),
                 })
                 .collect(),
+            cloud_managed,
+            executions_paused_reason,
+            organization_name,
         }))
     }
 }

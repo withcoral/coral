@@ -1,5 +1,5 @@
 //! Activity hierarchy: Task owns root grouping and accepted-execution associations.
-use crate::{AttemptKind, Error, InteractionSummary, Task, TaskId, TaskModule};
+use crate::{AttemptKind, Error, IntentQuery, InteractionSummary, Task, TaskId, TaskModule};
 use coral_db::UnixNanos;
 use coral_run::{RunId, RunModule, RunSummary};
 use coral_workspace::{AuthenticatedPrincipal, HistoryScope, WorkspaceId};
@@ -162,6 +162,10 @@ impl TaskModule {
     }
 
     /// Reads a single bounded mixed root window in one authorization snapshot.
+    /// With a query, the window holds only the Tasks whose intent or Run
+    /// submission intent contains it, and each Task records which one matched
+    /// and its matching Runs. Standalone Runs have no intent, so a query never
+    /// keeps them.
     /// # Errors
     /// Rejects invalid windows, inaccessible scopes and persistence failures.
     pub async fn activity_roots(
@@ -171,16 +175,32 @@ impl TaskModule {
         scope: &HistoryScope,
         window: &ActivityWindow,
         limit: u16,
+        query: Option<&IntentQuery>,
     ) -> Result<ActivityRoots, Error> {
         let mut tx = self.database.begin_read_snapshot().await?;
         let authority = self
             .workspaces
             .history_authority_in_transaction(&mut tx, actor, scope)
             .await?;
-        let page = crate::repository::activity::roots(&mut tx, &authority, window, limit).await?;
+        let page =
+            crate::repository::activity::roots(&mut tx, &authority, window, limit, query).await?;
         let anchor_unavailable = page.anchor_unavailable
             || (page.identities.is_empty()
                 && matches!(window, ActivityWindow::Records(ids) if !ids.is_empty()));
+        let mut matching_runs = match query {
+            Some(query) => {
+                let tasks: Vec<_> = page
+                    .identities
+                    .iter()
+                    .filter_map(|identity| match identity {
+                        ActivityIdentity::Task(workspace, id) => Some((workspace, id)),
+                        ActivityIdentity::Run(..) => None,
+                    })
+                    .collect();
+                crate::repository::activity::matching_runs(&mut tx, &tasks, query).await?
+            }
+            None => std::collections::BTreeMap::new(),
+        };
         let mut rows = Vec::with_capacity(page.identities.len());
         for identity in page.identities {
             rows.push(match identity {
@@ -193,6 +213,8 @@ impl TaskModule {
                     )
                     .await?;
                     task.context_impact = Some(context_impact(&totals));
+                    task.intent_match = query.map(|query| query.matches(task.intent()));
+                    task.matching_runs = matching_runs.remove(&(workspace, id));
                     ActivityRoot::Task(task)
                 }
                 ActivityIdentity::Run(workspace, id) => ActivityRoot::Run(
