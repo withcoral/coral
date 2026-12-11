@@ -6,7 +6,7 @@ import {
   matchRoutes,
   type RouteObject,
 } from 'react-router'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest'
 import { authTestContext } from '@/auth/server-context.test-helper'
 import { fakeManagement } from '@/lib/management.test-support'
 import routes from '../routes'
@@ -174,7 +174,7 @@ it.each([
     context: authTestContext(null),
     params: { workspace },
   } as never)
-  const listed = loaded!.data.providers[0]!.tools
+  const listed = await loaded!.data.toolReads[providerId]!
   expect(listed).toHaveLength(count)
   expect(listed.every((tool: { policy: string }) => tool.policy === 'disabled')).toBe(true)
   expect(mocks.tools.mock.calls.filter(([call]) => call.parent === provider)).toHaveLength(reads)
@@ -209,8 +209,9 @@ it('counts calls by provider and Tool Key, and leaves them out when the summary 
     workspace: `workspaces/${workspace}`,
     days: 30,
   })
-  const usage = (key: string) => tree.toolCalls?.tools[selectionKey(providerId, key)]
-  expect(tree.toolCalls?.days).toBe(30)
+  const toolCalls = await tree.toolCalls
+  const usage = (key: string) => toolCalls?.tools[selectionKey(providerId, key)]
+  expect(toolCalls?.days).toBe(30)
   expect([usage('actions/tool0'), usage('actions/tool1')]).toEqual([
     { calls: 5, daily: [1, 0, 4], callers: [] },
     undefined,
@@ -218,32 +219,176 @@ it('counts calls by provider and Tool Key, and leaves them out when the summary 
 
   mocks.summary.mockRejectedValue(new ConnectError('unavailable', Code.Unavailable))
   const unavailable = await loadTree()
-  expect(unavailable.toolCalls).toBeNull()
-  expect(unavailable.providers[0]!.tools).toHaveLength(2)
+  expect(await unavailable.toolCalls).toBeNull()
+  expect(await unavailable.toolReads[providerId]).toHaveLength(2)
 })
 
-// Catches: a failed later page displaying a partial catalog.
-it.each([
-  [Code.Unavailable, 503],
-  [Code.PermissionDenied, 403],
-] as const)('rejects the page when a later read fails with %s', async (code, status) => {
+/** A read that settles only when the test says so. */
+function held<T>() {
+  let settle!: (value: T) => void
+  const read = new Promise<T>((resolve) => {
+    settle = resolve
+  })
+  return { read, settle }
+}
+
+// Catches: the page waiting for the slowest provider's tools or for a slow
+// summary before it shows anything, as it did when Graph's 17,911 tools and a
+// 10-second summary held the whole Tools page.
+it('returns every group before any provider’s tools or the call counts arrive', async () => {
+  const summary = held<object>()
+  const firstPage = held<object>()
+  mocks.summary.mockReturnValue(summary.read)
   const respond = mocks.tools.getMockImplementation()!
-  mocks.tools.mockImplementation((request: { parent: string; pageToken: string }) =>
-    request.parent === provider && request.pageToken
-      ? Promise.reject(new ConnectError('failed', code))
-      : respond(request),
+  mocks.tools.mockImplementation((request: { parent: string }) =>
+    request.parent === provider ? firstPage.read : respond(request),
   )
-  const router = await makeRouter()
-  const [error] = Object.values(router.state.errors ?? {})
-  expect(isRouteErrorResponse(error) && error.status).toBe(status)
-  expect(router.state.loaderData.tools).toBeUndefined()
+  const tree = await loadTree()
+  expect(tree.providers.map((group: { displayName: string }) => group.displayName)).toEqual([
+    'GitHub',
+    'Shared',
+    'Private',
+  ])
+  const pending = Symbol('pending')
+  const now = <T>(read: Promise<T>) => Promise.race([read, Promise.resolve(pending)])
+  expect(await now(tree.toolReads[providerId]!)).toBe(pending)
+  expect(await now(tree.toolCalls)).toBe(pending)
+  summary.settle({})
+  firstPage.settle({ tools: [], nextPageToken: '' })
+  expect(await tree.toolReads[providerId]).toEqual([])
 })
+
+// Catches: the provider the address names waiting for the provider list, or
+// its tools read twice.
+it('starts reading the addressed provider’s tools before the provider list returns', async () => {
+  const list = held<object>()
+  const listed = await mocks.providers()
+  mocks.providers.mockReturnValue(list.read)
+  const loading = tools.loader({
+    request: new Request(`https://reef.test${base}`),
+    context: authTestContext(null),
+    params: { workspace, provider: providerId },
+  } as never)
+  await vi.waitFor(() =>
+    expect(mocks.tools.mock.calls.some(([call]) => call.parent === provider)).toBe(true),
+  )
+  list.settle(listed)
+  const tree = (await loading)!.data
+  expect(await tree.toolReads[providerId]).toHaveLength(TOOL_COUNT)
+  expect(mocks.tools.mock.calls.filter(([call]) => call.parent === provider)).toHaveLength(2)
+})
+
+// Catches: an address that is not found leaving its provider's read running,
+// or starting every other provider's read for a page that does not render.
+it('ends the addressed provider’s read and reads no other provider when the address is not found', async () => {
+  const missing = '22222222-2222-4222-8222-222222222222'
+  const signals: (AbortSignal | undefined)[] = []
+  const respond = mocks.tools.getMockImplementation()!
+  mocks.tools.mockImplementation(
+    (request: { parent: string; pageToken: string }, options?: { signal?: AbortSignal }) => {
+      if (request.parent === privateProvider || request.parent === sharedProvider)
+        return respond(request)
+      signals.push(options?.signal)
+      return new Promise(() => {})
+    },
+  )
+  await expect(
+    tools.loader({
+      request: new Request(`https://reef.test${base}`),
+      context: authTestContext(null),
+      params: { workspace, provider: missing },
+    } as never),
+  ).rejects.toMatchObject({ status: 404 })
+  // A read the loader started reaches the fake service after the client's own promise steps.
+  await new Promise(setImmediate)
+  expect(
+    mocks.tools.mock.calls
+      .map(([call]) => call.parent)
+      .filter((parent) => parent !== privateProvider && parent !== sharedProvider),
+  ).toEqual([`workspaces/${workspace}/providers/${missing}`])
+  expect(signals[0]?.aborted).toBe(true)
+})
+
+// Catches: a reader who left while the provider list loaded costing Coral one
+// tool read for every provider, because a call that starts under an ended
+// signal still goes out.
+it('starts no provider read for a request that ended while the provider list loaded', async () => {
+  const reader = new AbortController()
+  const list = held<object>()
+  const listed = await mocks.providers()
+  mocks.providers.mockReturnValue(list.read)
+  mocks.providers.mockClear()
+  mocks.tools.mockClear()
+  const loading = tools.loader({
+    request: new Request(`https://reef.test${tabs}`, { signal: reader.signal }),
+    context: authTestContext(null),
+    params: { workspace },
+  } as never)
+  await vi.waitFor(() => expect(mocks.providers).toHaveBeenCalled())
+  reader.abort()
+  list.settle(listed)
+  const tree = (await loading)!.data
+  await expect(tree.toolReads[providerId]).rejects.toMatchObject({ code: Code.Canceled })
+  expect(
+    mocks.tools.mock.calls
+      .map(([call]) => call.parent)
+      .filter((parent) => parent !== privateProvider && parent !== sharedProvider),
+  ).toEqual([])
+})
+
+// Catches: a provider read's deadline spent on the reads before it, so a slow
+// provider list leaves every provider little time or none.
+it('starts each provider read’s deadline with that read', async () => {
+  const deadlines: AbortController[] = []
+  const timeout = vi.spyOn(AbortSignal, 'timeout')
+  onTestFinished(() => timeout.mockRestore())
+  timeout.mockImplementation(() => {
+    const deadline = new AbortController()
+    deadlines.push(deadline)
+    return deadline.signal
+  })
+  const list = held<object>()
+  const listed = await mocks.providers()
+  mocks.providers.mockReturnValue(list.read)
+  mocks.providers.mockClear()
+  const loading = tools.loader({
+    request: new Request(`https://reef.test${tabs}`),
+    context: authTestContext(null),
+    params: { workspace },
+  } as never)
+  await vi.waitFor(() => expect(mocks.providers).toHaveBeenCalled())
+  // The list is slow; a deadline that ran out now must not end a read that starts later.
+  expect(deadlines).toHaveLength(0)
+  list.settle(listed)
+  const tree = (await loading)!.data
+  expect(deadlines).toHaveLength(1)
+  expect(await tree.toolReads[providerId]).toHaveLength(TOOL_COUNT)
+})
+
+// Catches: a failed later page showing a provider's first page as its whole
+// catalog, or one provider's failure taking the page down with it.
+it.each([Code.Unavailable, Code.PermissionDenied])(
+  'fails only that provider’s tools when a later read fails with %s',
+  async (code) => {
+    const respond = mocks.tools.getMockImplementation()!
+    mocks.tools.mockImplementation((request: { parent: string; pageToken: string }) =>
+      request.parent === provider && request.pageToken
+        ? Promise.reject(new ConnectError('failed', code))
+        : respond(request),
+    )
+    const router = await makeRouter()
+    expect(router.state.errors).toBeNull()
+    const tree = router.state.loaderData.tools
+    expect(tree.providers.map((group: { id: string }) => group.id)).toContain(providerId)
+    await expect(tree.toolReads[providerId]).rejects.toMatchObject({ code })
+  },
+)
 
 it('keeps the 1,229-tool tree out of tool navigation responses, but reauthorizes each click', async () => {
   const router = await makeRouter()
   expect(router.state.errors).toBeNull()
   const tree = router.state.loaderData.tools
-  expect(tree.providers[0].tools).toHaveLength(TOOL_COUNT)
+  expect(await tree.toolReads[providerId]).toHaveLength(TOOL_COUNT)
   const initialAuthCalls = mocks.workspace.mock.calls.length
   await router.navigate(`${base}/tools/actions.tool1`)
   expect(router.state.errors).toBeNull()

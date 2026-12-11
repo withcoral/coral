@@ -302,6 +302,26 @@ const toolUsage = {
 export const TreeToolCalls: Story = {
   render: () => <ToolsPage {...treeProps} toolCalls={toolUsage} />,
 }
+// Before every provider's tools arrive: Weather's still load and the counts
+// with them, so the policy counts, select all and the usage order wait.
+export const TreeToolsLoading: Story = {
+  render: () => (
+    <ToolsPage
+      {...treeProps}
+      providers={[github, { ...weather, tools: [], toolsRead: 'loading' }]}
+      toolCallsPending
+    />
+  ),
+}
+// A provider whose tools did not arrive, beside the call counts Coral could not give.
+export const TreeToolsFailed: Story = {
+  render: () => (
+    <ToolsPage
+      {...treeProps}
+      providers={[github, { ...weather, tools: [], toolsRead: 'failed' }]}
+    />
+  ),
+}
 // The drawer's usage: the total, each day as a bar, and who called it.
 export const TreeToolUsage: Story = {
   render: () => (

@@ -11,7 +11,8 @@ import { loader as formerListLoader } from './providers-redirect'
 import { loader as selectionLoader } from './tools-selection'
 
 const coral = vi.hoisted(() => ({ transport: undefined as unknown }))
-vi.mock('@/lib/coral-request.server', () => ({
+vi.mock('@/lib/coral-request.server', async (original) => ({
+  ...(await original<typeof import('@/lib/coral-request.server')>()),
   managementTransportForRequest: () => coral.transport,
 }))
 vi.mock('@/views/tools/tools-page', () => ({ ToolsPage: () => null }))
@@ -238,21 +239,32 @@ beforeEach(() => {
 const args = (path = 'tools', params: Record<string, string> = {}) =>
   authRouteTestArgs(new Request(`http://reef${page}/${path}`), { workspace, ...params }, null)
 const load = async () => (await loader(args() as never))!.data
+/** The tree once every streamed read arrived, as the page shows it then. */
+const loadCatalog = async () => {
+  const { providers, toolReads } = await load()
+  return Promise.all(
+    providers.map(async (group) => {
+      const read = toolReads[group.id]
+      if (!read) return group
+      return { ...group, tools: await read, streamed: true }
+    }),
+  )
+}
 const groupOf = async (kind: string) =>
   (await load()).providers.find((provider) => provider.kind === kind)!
 
-// Catches: a tool listed under the wrong group, a group whose count is not
-// its tools, or a page that leaves out the Shared or the Private Provider,
+// Catches: a tool listed under the wrong group, a shared or private group whose
+// count is not its tools, or a page that leaves out the Shared or the Private Provider,
 // which Coral's list does not name.
 it('groups every tool under Coral, Shared, each provider and Private, with its count', async () => {
   serve(WorkspaceRole.OWNER)
-  const { providers } = await load()
+  const providers = await loadCatalog()
   expect(
     providers.map((group) => ({
       kind: group.kind,
       name: group.displayName,
-      total: group.totalCount,
-      ready: group.readyCount,
+      // A provider's tools stream; the page counts them as they arrive.
+      ...('streamed' in group ? {} : { total: group.totalCount, ready: group.readyCount }),
       path: group.path,
       tools: group.tools.map((tool) => tool.relativePath),
     })),
@@ -260,16 +272,12 @@ it('groups every tool under Coral, Shared, each provider and Private, with its c
     {
       kind: 'added',
       name: 'GitHub',
-      total: 3,
-      ready: 2,
       path: `/${github}`,
       tools: ['issues.list', 'issues.greet', 'repos.get'],
     },
     {
       kind: 'coral',
       name: 'Coral',
-      total: 2,
-      ready: 2,
       path: `/${builtin}`,
       tools: ['search', 'addCustomTool'],
     },
