@@ -17,10 +17,13 @@ type Story = StoryObj
 function ReconnectingTable({
   measureFirst = false,
   reading = true,
+  sideways = false,
 }: {
   measureFirst?: boolean
   /** Whether the table keeps a reading position. */
   reading?: boolean
+  /** Too narrow for its column, so it scrolls sideways and has a lane at its foot. */
+  sideways?: boolean
 }) {
   const port = useRef<HTMLDivElement>(null)
   const [concealed, conceal] = useState(false)
@@ -59,10 +62,10 @@ function ReconnectingTable({
       <Button.TextButton onClick={() => select('record-104')}>Select record 104</Button.TextButton>
       <Button.TextButton onClick={() => select('record-108')}>Select record 108</Button.TextButton>
       <Button.TextButton onClick={() => refresh(refreshes + 1)}>Refresh records</Button.TextButton>
-      <div style={{ display: 'flex', height: 200, width: 500 }}>
+      <div style={{ display: 'flex', height: 200, width: sideways ? 300 : 500 }}>
         <Container
           ariaLabel="Reconnecting records"
-          columns={[{ label: 'Record', width: 'fill' }]}
+          columns={[{ label: 'Record', width: sideways ? 400 : 'fill' }]}
           density="compact"
           layout="scroll"
           ref={port}
@@ -297,5 +300,34 @@ export const RefreshKeepsReadingPlace: Story = {
     await waitFor(() => expect(top(108) + 32).toBeLessThanOrEqual(table.clientHeight + 0.5))
     await expect(top(108)).toBeGreaterThanOrEqual(heading() - 0.5)
     await refreshed(108)
+  },
+}
+
+/**
+ * In a table that scrolls sideways, a selected record under the lane at its foot is off
+ * screen. A record that changes height above it keeps the rows you see in place, and
+ * moves the hidden one.
+ */
+export const HiddenSelectionUnderTheLane: Story = {
+  render: () => <ReconnectingTable sideways />,
+  // Catches: a reading position that anchors on the selected record while the lane hides
+  // it, so a change between that record and the rows you see moves those rows.
+  play: async ({ canvasElement }) => {
+    const { canvas, table, row, top, scrollBy } = await readMiddle(canvasElement)
+    await waitFor(() => expect(table.scrollWidth).toBeGreaterThan(table.clientWidth))
+    await userEvent.click(canvas.getByRole('button', { name: 'Select record 104' }))
+    await frames(2)
+    // You leave the selected record's top 10 px above the foot, under the lane.
+    await scrollBy(top(104) - (table.clientHeight - 10))
+    await frames(4)
+    await expect(Math.abs(top(104) - (table.clientHeight - 10))).toBeLessThan(1)
+    const [reading, hidden] = [top(100), top(104)]
+    await userEvent.click(canvas.getByRole('button', { name: 'Resize record 100' }))
+    await waitFor(() => expect(row(100)!.getBoundingClientRect().height).toBe(64))
+    await frames(6)
+    // Record 100 grows down by 32 px: it stays where you read it, and the records under it,
+    // the selected one too, move down.
+    await expect(Math.abs(top(100) - reading)).toBeLessThan(0.5)
+    await expect(Math.abs(top(104) - hidden - 32)).toBeLessThan(0.5)
   },
 }

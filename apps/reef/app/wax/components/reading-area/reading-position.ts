@@ -145,9 +145,10 @@ export class ReadingPosition extends Component<ReadingPositionProps> {
     if (!port || !options.key || options.paused || !this.visible()) return null
     const top = port.getBoundingClientRect().top
     const visibleTop = Math.max(top, this.headingBottom())
+    const visibleBottom = top + shownHeight(port)
     const anchors = this.rows().flatMap((row) => {
       const box = this.anchorBox(row)
-      return box.bottom > visibleTop && box.top < top + shownHeight(port)
+      return box.bottom > visibleTop && box.top < visibleBottom
         ? [{ key: row.dataset.recordKey!, offset: box.top - top }]
         : []
     })
