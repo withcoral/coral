@@ -10,7 +10,7 @@ Runs it holds, and Runs can execute on another runtime for a hosted offering. A 
 as Coral. The in-process V8 engine stays only as a test engine.
 
 A Run Executor dials Coral and takes Runs when it has room. A Run that has not started waits in the database, held by no
-Coral Instance, and any Coral Instance hands it out. The Run Executor numbers its Program's requests and sends them on
+Coral Instance, and any Coral Instance that has the core role hands it out. The Run Executor numbers its Program's requests and sends them on
 one stream per Run; the Coral Instance that holds that stream commits them in chunks, each predicated on the Run's
 head. There is no Run Owner: this ADR supersedes [ADR 0018](0018-run-owner-coordinates-each-run.md), whose Run Ledger,
 head, chunk predicate, budgets, enforcement point and contract it keeps, and
@@ -67,7 +67,7 @@ and no egress except to Coral, DNS and the collector. A bridge also reaches its 
   room.
 - **The lease follows the pull stream.** The Coral Instance that holds a Run Executor's pull stream renews its lease on
   a period shorter than the lease; nothing else renews it. When the stream closes, for any reason, the holder stops
-  renewing; the lease is the Run Executor's grace to reopen the stream on any Coral Instance.
+  renewing; the lease is the Run Executor's grace to reopen the stream on any Coral Instance that has the core role.
 - **Retiring is a report of zero that says it retires.** A Run Executor that must stop, on a signal such as
   Kubernetes' SIGTERM, reports no room and that it retires, and says so again when it redials. It honors what crossed the
   report, keeps the pull stream open while its Runs and the compiles it accepted finish, closes it after the last one
@@ -103,7 +103,9 @@ and no egress except to Coral, DNS and the collector. A bridge also reaches its 
   Program code has run. Coral logs each put-back with the Run Executor's id and tracks nothing else.
 - **Coral never refuses a Run for capacity.** On a full fleet, a new Program compiles and its Run waits in the queue. With no
   room anywhere and work waiting, a Coral Instance that runs local children starts another, up to their limit; an
-  orchestrator scales Run Executors in their own container. A Coral Instance's readiness checks only its database.
+  orchestrator scales Run Executors in their own container. A Coral Instance is ready without a linked Run Executor:
+  [ADR 0043](0043-an-operator-composes-coral-from-instance-roles-and-upgrades-it-one-process-at-a-time.md) says what its
+  readiness checks.
 
 ## The Run stream
 
@@ -194,10 +196,13 @@ above it, in order. A repeat carries the same number and lands once; an Emission
   after the drain starts, until it holds no pull stream and that Run has no dispatch in flight on it, then ends its
   side of the stream cleanly; the Run Executor reopens it at once and the Run goes on elsewhere. A loop that moved its
   stream records no request that reaches it afterwards, so the Run Executor resends it above the watermark, and a call
-  still on its way to admission runs where the stream reopens. At the drain's length it closes the rest, whose calls in
-  flight end `indeterminate`. A local child dials only its parent, so its streams cannot move: the drain keeps
-  dispatching for them, and at its length their Runs end Interrupted. A Run on a dialed Run Executor is never
-  interrupted by the drain, and a rolling deploy loses none of them.
+  still on its way to admission runs where the stream reopens. The drain also finishes the requests in flight on the
+  Coral Instance's other listeners, and it ends when nothing is in flight. One length limits all of it
+  ([ADR 0043](0043-an-operator-composes-coral-from-instance-roles-and-upgrades-it-one-process-at-a-time.md)): at that
+  length the Coral Instance closes the rest, and the calls in flight of those Runs end `indeterminate`. A local child
+  dials only its parent, so its streams cannot move: the drain keeps dispatching for them, and at its length their Runs
+  end Interrupted. A Run on a dialed Run Executor is never interrupted by the drain, and a rolling deploy loses none of
+  them.
 - **The word is reconnect.** A Run Executor reconnects a Run, and the Run's stream moves. Coral never resumes a Run: no
   Program is recreated and no isolate is snapshotted.
 
@@ -226,11 +231,13 @@ above it, in order. A repeat carries the same number and lands once; an Emission
   writes. Its unstarted Runs go back to waiting. A Run Executor that reopens later hears on each Run stream that the Run
   ended, and terminates the Program. The sweeper deletes a lapsed row that holds no Run. The Coral Instance that started
   a local child and sees it exit runs the same write for that child's Runs at once.
-- **One sweeper at a time, elected by a lease row.** Every Coral Instance tries the row on a period; the one whose
-  update lands sweeps that pass and renews on each pass, and another takes over when it dies. The first pass runs at
-  boot before the listeners bind. Each pass, bounded, oldest first: `running` Runs past their deadline, `pending`
-  Approval Requests past theirs, taken Runs that never started, Run Executors past their lease. On SQLite the boot pass
-  ends the Runs that local children held, since the one Coral Instance is their parent.
+- **One sweeper at a time, elected by a lease row.** Every Coral Instance that has the core role
+  ([ADR 0043](0043-an-operator-composes-coral-from-instance-roles-and-upgrades-it-one-process-at-a-time.md)) tries the
+  row on a period; the one whose update lands sweeps that pass and renews on each pass, and another takes over when it
+  dies. The first pass runs at boot before the core role's listeners bind. Each pass, bounded, oldest first: `running`
+  Runs past their deadline, `pending` Approval Requests past theirs, taken Runs that never started, Run Executors past
+  their lease. On SQLite the boot pass ends the Runs that local children held, since the one Coral Instance is their
+  parent.
 
 ## Outside requests and the Run's head
 
@@ -269,10 +276,10 @@ room on the Coral Instance that needs it. A Coral Instance that holds an open pu
 the connection's age, the drain or shutdown, waits for its own compile room, and borrows no idle compiler from another
 Coral Instance. A retiring Run Executor's stream counts as closed here, though it stays open
 for its Runs. A unit frees when a compile answers or its pull stream
-ends. A Coral Instance that holds no open pull stream writes the call to a relay row that any Coral Instance with
-compile room picks up, serves and answers through the database. A Coral Instance whose callers wait for compile room
-holds a place in that line for each relay row waiting, up to 64, so the rows wait in order with its own callers; a row
-past the 64 takes a place as one frees. Coral Instances keep talking only through the database.
+ends. A Coral Instance that holds no open pull stream writes the call to a relay row that any Coral Instance that has
+the core role and compile room picks up, serves and answers through the database. A Coral Instance whose callers wait
+for compile room holds a place in that line for each relay row waiting, up to 64, so the rows wait in order with its
+own callers; a row past the 64 takes a place as one frees. Coral Instances keep talking only through the database.
 A compile that no Run Executor can serve yet waits for one: no Run Executor linked is a state every rollout passes
 through. The compile's own time limit runs once a Run Executor serves it; a compile that waits past a bound fails as a
 missing compiler fails today, and Runs already accepted wait. Only no Run Executor linked, or every compiler busy for
