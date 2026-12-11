@@ -446,7 +446,9 @@ export const groupHeading = recipe({
 
 // `Table.Container rowHighlight="fill"`: the open and the current row take one pale green
 // fill in place of the cursor's ring. The open row keeps its edge bar, beside a status
-// marker when the row has one, so an open row reads apart from a current one.
+// marker when the row has one, so an open row reads apart from a current one. The current
+// row shows by its fill alone, a chosen exception to pairing colour with a shape or text:
+// the rows stay quiet. Forced colors still give it an outline.
 const filledTint = `color-mix(in srgb, ${theme.content.selection} 45%, transparent)`
 export const filledRowHighlight = style({})
 // Three row classes outrank a found row's tint and a group heading's selection, under the
