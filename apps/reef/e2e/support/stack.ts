@@ -182,33 +182,28 @@ async function startProcess(
 
 type StartedProcess = Awaited<ReturnType<typeof startProcess>>
 
-export async function ready(origin: string) {
-  const deadline = Date.now() + 30_000
-  while (Date.now() < deadline) {
-    try {
-      const response = await fetch(`${origin}/readyz`, {
-        signal: AbortSignal.timeout(2500),
-        redirect: 'error',
-      })
-      await response.body?.cancel()
-      if (response.ok) return
-    } catch {
-      /* Startup can briefly refuse connections. */
-    }
-    await delay(100)
-  }
-  throw new Error(`Readiness failed: ${origin}/readyz`)
-}
-
-async function readyHttps(origin: string, caPem: string) {
+export async function ready(origin: string, options: { caPem?: string } = {}) {
   const deadline = Date.now() + 30_000
   let lastCause = 'no response'
   while (Date.now() < deadline) {
     try {
-      const response = await httpsRequestWithCa(`${origin}/readyz`, caPem, { timeoutMs: 2500 })
-      if (response.status >= 200 && response.status < 300) return
-      lastCause = `HTTP ${response.status}`
+      if (options.caPem) {
+        const response = await httpsRequestWithCa(`${origin}/readyz`, options.caPem, {
+          timeoutMs: 2500,
+        })
+        if (response.status >= 200 && response.status < 300) return
+        lastCause = `HTTP ${response.status}`
+      } else {
+        const response = await fetch(`${origin}/readyz`, {
+          signal: AbortSignal.timeout(2500),
+          redirect: 'error',
+        })
+        await response.body?.cancel()
+        if (response.ok) return
+        lastCause = `HTTP ${response.status}`
+      }
     } catch (error) {
+      /* Startup can briefly refuse connections. */
       lastCause = error instanceof Error ? error.message : String(error)
     }
     await delay(100)
@@ -256,6 +251,8 @@ interface StackOptions {
   saml?: boolean
   /** Serves Reef behind an HTTPS TLS terminator using Reel's TLS fixtures (or an ephemeral loopback cert natively). */
   httpsWeb?: boolean
+  /** Additional CA PEMs (e.g. a native fake push service cert) trusted by Coral and Reef via SSL_CERT_FILE / NODE_EXTRA_CA_CERTS. */
+  extraCaPems?: string[]
 }
 
 const STARTUP_ATTEMPTS = 3
@@ -351,10 +348,18 @@ async function startStackOnce(options: StackOptions, attempt: number) {
     if (options.httpsWeb) {
       httpsProxy = await startHttpsProxy({ tlsFixtures })
     }
-    let caFile = options.fixtures?.tls?.caFile ?? httpsProxy?.caFile
-    if (!caFile && httpsProxy) {
-      caFile = join(rootDir, 'https-web-ca.pem')
-      await writeFile(caFile, httpsProxy.caPem, { mode: 0o600 })
+    const extraCaPems = options.extraCaPems?.map((pem) => pem.trim()).filter(Boolean) ?? []
+    const baseCaFile = options.fixtures?.tls?.caFile ?? httpsProxy?.caFile
+    let caFile = baseCaFile
+    if (extraCaPems.length || (!caFile && httpsProxy)) {
+      const pems = [
+        ...(baseCaFile ? [(await readFile(baseCaFile, 'utf8')).trim()] : []),
+        ...(!baseCaFile && httpsProxy ? [httpsProxy.caPem.trim()] : []),
+        ...extraCaPems,
+      ]
+      const uniquePems = [...new Set(pems)]
+      caFile = join(rootDir, 'ca-bundle.pem')
+      await writeFile(caFile, `${uniquePems.join('\n')}\n`, { mode: 0o600 })
     }
     if (caFile) {
       await mkdir(join(rootDir, 'certificates'))
@@ -543,7 +548,7 @@ bind = '127.0.0.1:0'
     if (httpsProxy) {
       httpsProxy.serve(internalWebURL)
       baseURL = httpsProxy.origin
-      await readyHttps(baseURL, httpsProxy.caPem)
+      await ready(baseURL, { caPem: httpsProxy.caPem })
     }
     const spkiPins = [
       ...(httpsProxy?.spkiPinBase64 ? [httpsProxy.spkiPinBase64] : []),

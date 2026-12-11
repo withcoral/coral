@@ -29,6 +29,7 @@ test('An https: Reef loads signed-in pages in Chromium and supplies the fake pus
     runDir,
     authenticated: true,
     httpsWeb: true,
+    extraCaPems: [pushService.caPem],
   })
   context.onTestFinished(() => stack.stop())
 
@@ -156,6 +157,29 @@ test('An https: Reef loads signed-in pages in Chromium and supplies the fake pus
             afterUnsub: null,
           })
           expect(boundary.current()).toBeNull()
+        },
+      )
+
+      await step(
+        'Re-installing the boundary resets Notification.permission to the new setting',
+        async () => {
+          await supplyPushSubscription(page.context(), supplied, { permission: 'denied' })
+          const reloadResponse = await page.reload()
+          expect(reloadResponse?.status()).toBe(200)
+          const state = await page.evaluate(async () => {
+            const registration = await navigator.serviceWorker.getRegistration('/reel-test-sw.js')
+            if (!registration) throw new Error('Missing ServiceWorkerRegistration after reload')
+            return {
+              notificationPermission: Notification.permission,
+              pushPermissionState: await registration.pushManager.permissionState({
+                userVisibleOnly: true,
+              }),
+            }
+          })
+          expect(state).toEqual({
+            notificationPermission: 'denied',
+            pushPermissionState: 'denied',
+          })
         },
       )
     },

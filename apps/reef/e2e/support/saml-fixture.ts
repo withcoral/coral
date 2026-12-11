@@ -4,7 +4,6 @@ import { execFile } from 'node:child_process'
 import {
   createHash,
   createPrivateKey,
-  createPublicKey,
   randomUUID,
   sign as cryptoSign,
   type KeyObject,
@@ -20,7 +19,7 @@ import { inflateRawSync } from 'node:zlib'
 import { escape } from './artifacts.ts'
 import type { FixtureAddress } from './config.ts'
 import { serveFixtureOAuthClient } from './oidc-fixture.ts'
-import { validateFixtureTLS } from './provider-fixtures.ts'
+import { resolveFixtureTls } from './tls-fixture.ts'
 
 const execFileAsync = promisify(execFile)
 
@@ -234,38 +233,33 @@ export function buildSignedSamlResponse(options: BuildSignedSamlResponseOptions)
   return `${responseOpen}${responseIssuer}${responseSignature}${responseRest}`
 }
 
-async function generateSelfSignedCert(options: {
-  subject: string
-  san?: string
-}): Promise<{ keyPem: string; certPem: string }> {
+async function generateSelfSignedCert(subject: string): Promise<{
+  keyPem: string
+  certPem: string
+}> {
   const dir = await mkdtemp(join(tmpdir(), 'reel-saml-cert-'))
   try {
     const keyFile = join(dir, 'key.pem')
     const certFile = join(dir, 'cert.pem')
-    const args = [
-      'req',
-      '-x509',
-      '-newkey',
-      'rsa:2048',
-      '-nodes',
-      '-days',
-      '2',
-      '-subj',
-      options.subject,
-      '-keyout',
-      keyFile,
-      '-out',
-      certFile,
-    ]
-    if (options.san) {
-      args.push(
-        '-addext',
-        `subjectAltName=${options.san}`,
-        '-addext',
-        'extendedKeyUsage=serverAuth',
-      )
-    }
-    await execFileAsync('openssl', args, { timeout: 15_000 })
+    await execFileAsync(
+      'openssl',
+      [
+        'req',
+        '-x509',
+        '-newkey',
+        'rsa:2048',
+        '-nodes',
+        '-days',
+        '2',
+        '-subj',
+        subject,
+        '-keyout',
+        keyFile,
+        '-out',
+        certFile,
+      ],
+      { timeout: 15_000 },
+    )
     const [keyPem, certPem] = await Promise.all([
       readFile(keyFile, 'utf8'),
       readFile(certFile, 'utf8'),
@@ -295,36 +289,10 @@ export async function startSamlIdentityProvider(options: {
   const coralAcsURL = `${options.coralOrigin}/auth/saml/acs`
   const coralEntityId = `${options.coralOrigin}/auth/saml/metadata`
 
-  const signing = await generateSelfSignedCert({ subject: '/CN=saml-signing.example.test' })
+  const signing = await generateSelfSignedCert('/CN=saml-signing.example.test')
   const signingKey = createPrivateKey(signing.keyPem)
 
-  let tlsKey: string | Buffer
-  let tlsCert: string
-  let bindHost: string
-  let advertisedHost: string
-  let spkiPinBase64: string | undefined
-
-  if (options.tlsFixtures?.tls) {
-    // Validate the container's trusted certificate/key/CA and bind its configured fixture host.
-    await validateFixtureTLS(options.tlsFixtures)
-    ;[tlsCert, tlsKey] = await Promise.all([
-      readFile(options.tlsFixtures.tls.certFile, 'utf8'),
-      readFile(options.tlsFixtures.tls.keyFile),
-    ])
-    bindHost = options.tlsFixtures.bindHost
-    advertisedHost = options.tlsFixtures.advertisedHost
-  } else {
-    const ephemeralTls = await generateSelfSignedCert({
-      subject: '/CN=127.0.0.1',
-      san: 'IP:127.0.0.1,DNS:localhost',
-    })
-    tlsKey = ephemeralTls.keyPem
-    tlsCert = ephemeralTls.certPem
-    bindHost = '127.0.0.1'
-    advertisedHost = '127.0.0.1'
-    const spkiDer = createPublicKey(ephemeralTls.certPem).export({ type: 'spki', format: 'der' })
-    spkiPinBase64 = createHash('sha256').update(spkiDer).digest('base64')
-  }
+  const tls = await resolveFixtureTls(options.tlsFixtures)
 
   const owner: SamlUser = {
     nameId: '00u1ada',
@@ -338,7 +306,7 @@ export async function startSamlIdentityProvider(options: {
   const idpListener: RequestListener = (request, response) => {
     try {
       response.setHeader('Cache-Control', 'no-store')
-      const url = new URL(request.url ?? '/', `https://${advertisedHost}`)
+      const url = new URL(request.url ?? '/', `https://${tls.advertisedHost}`)
       if (url.pathname === '/sso/saml' && request.method === 'GET') {
         const param = url.searchParams.get('SAMLRequest')
         if (!param) {
@@ -381,13 +349,13 @@ export async function startSamlIdentityProvider(options: {
     }
   }
 
-  const idpServer = createSecureServer({ key: tlsKey, cert: tlsCert }, idpListener)
+  const idpServer = createSecureServer({ key: tls.keyPem, cert: tls.certPem }, idpListener)
   await new Promise<void>((resolve, reject) => {
     idpServer.once('error', reject)
-    idpServer.listen(0, bindHost, resolve)
+    idpServer.listen(0, tls.bindHost, resolve)
   })
   const idpPort = (idpServer.address() as { port: number }).port
-  const origin = `https://${advertisedHost}:${idpPort}`
+  const origin = `https://${tls.advertisedHost}:${idpPort}`
 
   // Loopback HTTP OAuth client metadata + callback so tests can mint a genuine
   // Reef-audience bearer token for management gRPC inspection, matching oidc-fixture.ts.
@@ -432,9 +400,9 @@ export async function startSamlIdentityProvider(options: {
     tileURL: `${origin}/tile`,
     clientOrigin,
     certificatePem: signing.certPem,
-    tlsCertificatePem: tlsCert,
+    tlsCertificatePem: tls.certPem,
     owner,
-    spkiPinBase64,
+    spkiPinBase64: tls.spkiPinBase64,
     requests: requests as readonly ObservedAuthnRequest[],
     stageUser(user: SamlUser) {
       currentUser = user

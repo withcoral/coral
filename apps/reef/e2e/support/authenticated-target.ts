@@ -122,6 +122,11 @@ bootstrap_owner_subject = ${q(idp.owner.subject)}
     })
     for (const stateDir of stateDirs)
       await writeFile(join(stateDir, 'session.pk8'), privateKey, { mode: 0o600 })
+    const webIsHttps = webURL.startsWith('https://')
+    const allowedAudiences = webIsHttps ? [clientOrigin] : [webURL, clientOrigin]
+    const trustedClients = webIsHttps
+      ? [`${clientOrigin}/.well-known/oauth-client`]
+      : [`${webURL}/.well-known/oauth-client`, `${clientOrigin}/.well-known/oauth-client`]
     const config = (index: number) => `
 [listeners.grpc]
 bind = '127.0.0.1:0'
@@ -134,10 +139,10 @@ public_url = ${q(mcpURL)}
 [listeners.web]
 public_url = ${q(webURL)}
 [auth]
-# Loopback web navigation does not confer HTTPS metadata client trust.
-# OAuth resources and trusted clients remain explicit.
-allowed_audiences = [${q(webURL)}, ${q(clientOrigin)}]
-trusted_clients = [${q(`${webURL}/.well-known/oauth-client`)}, ${q(`${clientOrigin}/.well-known/oauth-client`)}]
+# An https: listeners.web.public_url derives Reef's audience and first-party
+# login trust automatically; loopback http: still lists webURL explicitly.
+allowed_audiences = [${allowedAudiences.map((value) => q(value)).join(', ')}]
+trusted_clients = [${trustedClients.map((value) => q(value)).join(', ')}]
 [auth.session]
 signing_key_file = 'session.pk8'
 access_token_ttl_seconds = ${session.accessTokenTtlSeconds ?? 3600}

@@ -2,6 +2,8 @@
 // Playwright BrowserContext so Reel's Chromium receives a supplied subscription
 // backed by Reel's fake push service instead of calling an unreachable vendor
 // push service. Real HTTPS and ServiceWorkerRegistration stay browser code.
+import { randomUUID } from 'node:crypto'
+
 import type { BrowserContext } from 'playwright'
 
 import type { SuppliedPushSubscription } from './push-service.ts'
@@ -27,12 +29,17 @@ export interface SuppliedPushBoundary {
   permission(): NotificationPermission
 }
 
-interface StoredBrowserSubscription {
+export interface StoredBrowserSubscription {
+  id: number
   subscription: SuppliedPushSubscription
   applicationServerKeyBase64Url: string | null
 }
 
-type BoundaryRequest =
+export type SubscribeBoundaryResult =
+  | { ok: true; state: StoredBrowserSubscription; permission: NotificationPermission }
+  | { ok: false; error: string; message: string; permission: NotificationPermission }
+
+export type BoundaryRequest =
   | { action: 'getSubscription' }
   | { action: 'permissionState' }
   | { action: 'requestPermission' }
@@ -41,18 +48,25 @@ type BoundaryRequest =
       userVisibleOnly: boolean
       applicationServerKeyBase64Url: string | null
     }
-  | { action: 'unsubscribe' }
+  | { action: 'unsubscribe'; id: number }
 
-type BoundaryResponse =
-  | StoredBrowserSubscription
-  | null
-  | boolean
-  | NotificationPermission
-  | 'prompt'
-  | { state: StoredBrowserSubscription; permission: NotificationPermission }
-  | { error: string; message: string; permission: NotificationPermission }
+export interface BoundaryResponseByAction {
+  getSubscription: StoredBrowserSubscription | null
+  permissionState: PermissionState
+  requestPermission: NotificationPermission
+  subscribe: SubscribeBoundaryResult
+  unsubscribe: boolean
+}
 
-type BoundaryHandler = (request: BoundaryRequest) => BoundaryResponse
+type AnyBoundaryResponse = BoundaryResponseByAction[keyof BoundaryResponseByAction]
+
+export type BoundaryHandler = <T extends BoundaryRequest>(
+  request: T,
+) => BoundaryResponseByAction[T['action']]
+
+type AsyncBoundaryBridge = <T extends BoundaryRequest>(
+  request: T,
+) => Promise<BoundaryResponseByAction[T['action']]>
 
 const handlers = new WeakMap<BrowserContext, BoundaryHandler>()
 const exposed = new WeakSet<BrowserContext>()
@@ -63,6 +77,92 @@ function toRecorded(state: StoredBrowserSubscription): RecordedBrowserSubscripti
     applicationServerKey: state.applicationServerKeyBase64Url
       ? Buffer.from(state.applicationServerKeyBase64Url, 'base64url')
       : null,
+  }
+}
+
+/**
+ * Pure state machine behind Reel's PushManager and Notification permission
+ * boundary. Exported separately from Playwright wiring so its permission,
+ * subscription, and error transitions are unit-tested directly.
+ */
+export function createPushBoundaryHandler(
+  subscriptionOrFactory: SuppliedPushSubscription | (() => SuppliedPushSubscription),
+  options: PushSubscriptionBoundaryOptions = {},
+): { handler: BoundaryHandler; boundary: SuppliedPushBoundary } {
+  let permission: NotificationPermission = options.permission ?? 'granted'
+  const requestPermissionResult: NotificationPermission =
+    options.requestPermissionResult ?? 'granted'
+
+  let nextId = 0
+  let active: StoredBrowserSubscription | null = null
+  const history: StoredBrowserSubscription[] = []
+
+  function dispatch(request: BoundaryRequest): AnyBoundaryResponse {
+    switch (request.action) {
+      case 'getSubscription':
+        return active
+      case 'permissionState':
+        return permission === 'default' ? 'prompt' : permission
+      case 'requestPermission':
+        if (permission === 'default') permission = requestPermissionResult
+        return permission
+      case 'unsubscribe':
+        if (!active || active.id !== request.id) return false
+        active = null
+        return true
+      case 'subscribe': {
+        if (permission === 'default') {
+          permission = requestPermissionResult
+        }
+        if (permission !== 'granted') {
+          return {
+            ok: false,
+            error: 'NotAllowedError',
+            message: 'Registration failed - permission denied',
+            permission,
+          }
+        }
+        if (!request.userVisibleOnly) {
+          return {
+            ok: false,
+            error: 'NotAllowedError',
+            message: 'Registration failed - userVisibleOnly must be true',
+            permission,
+          }
+        }
+        if (active) {
+          if (active.applicationServerKeyBase64Url === request.applicationServerKeyBase64Url) {
+            return { ok: true, state: active, permission }
+          }
+          return {
+            ok: false,
+            error: 'InvalidStateError',
+            message: 'A subscription with a different applicationServerKey already exists',
+            permission,
+          }
+        }
+        const subscription =
+          typeof subscriptionOrFactory === 'function'
+            ? subscriptionOrFactory()
+            : subscriptionOrFactory
+        active = {
+          id: ++nextId,
+          subscription,
+          applicationServerKeyBase64Url: request.applicationServerKeyBase64Url,
+        }
+        history.push(active)
+        return { ok: true, state: active, permission }
+      }
+    }
+  }
+
+  return {
+    handler: dispatch as BoundaryHandler,
+    boundary: {
+      current: () => (active ? toRecorded(active) : null),
+      subscriptions: () => history.map(toRecorded),
+      permission: () => permission,
+    },
   }
 }
 
@@ -78,67 +178,12 @@ export async function supplyPushSubscription(
   subscriptionOrFactory: SuppliedPushSubscription | (() => SuppliedPushSubscription),
   options: PushSubscriptionBoundaryOptions = {},
 ): Promise<SuppliedPushBoundary> {
-  let permission: NotificationPermission = options.permission ?? 'granted'
-  const requestPermissionResult: NotificationPermission =
-    options.requestPermissionResult ?? 'granted'
-
-  if (permission === 'granted') {
+  const initialPermission: NotificationPermission = options.permission ?? 'granted'
+  if (initialPermission === 'granted') {
     await context.grantPermissions(['notifications'])
   }
 
-  let active: StoredBrowserSubscription | null = null
-  const history: StoredBrowserSubscription[] = []
-
-  const handler: BoundaryHandler = (request) => {
-    if (request.action === 'getSubscription') return active
-    if (request.action === 'permissionState') {
-      return permission === 'default' ? 'prompt' : permission
-    }
-    if (request.action === 'requestPermission') {
-      if (permission === 'default') permission = requestPermissionResult
-      return permission
-    }
-    if (request.action === 'unsubscribe') {
-      if (!active) return false
-      active = null
-      return true
-    }
-    if (permission === 'default') {
-      permission = requestPermissionResult
-    }
-    if (permission !== 'granted') {
-      return {
-        error: 'NotAllowedError',
-        message: 'Registration failed - permission denied',
-        permission,
-      }
-    }
-    if (!request.userVisibleOnly) {
-      return {
-        error: 'NotAllowedError',
-        message: 'Registration failed - userVisibleOnly must be true',
-        permission,
-      }
-    }
-    if (active) {
-      if (active.applicationServerKeyBase64Url === request.applicationServerKeyBase64Url) {
-        return { state: active, permission }
-      }
-      return {
-        error: 'InvalidStateError',
-        message: 'A subscription with a different applicationServerKey already exists',
-        permission,
-      }
-    }
-    const subscription =
-      typeof subscriptionOrFactory === 'function' ? subscriptionOrFactory() : subscriptionOrFactory
-    active = {
-      subscription,
-      applicationServerKeyBase64Url: request.applicationServerKeyBase64Url,
-    }
-    history.push(active)
-    return { state: active, permission }
-  }
+  const { handler, boundary } = createPushBoundaryHandler(subscriptionOrFactory, options)
 
   handlers.set(context, handler)
 
@@ -151,151 +196,162 @@ export async function supplyPushSubscription(
     })
   }
 
-  await context.addInitScript((initialPermission: NotificationPermission) => {
-    const PERMISSION_KEY = 'reelNotificationPermission'
-    const globalObj = globalThis as typeof globalThis & {
-      reelPushBoundary?: (request: BoundaryRequest) => Promise<BoundaryResponse>
-      reelPushInstalled?: boolean
-      reelPermission?: NotificationPermission
-    }
+  const installToken = randomUUID()
 
-    const readStoredPermission = (): NotificationPermission | null => {
-      try {
-        const stored = globalThis.localStorage?.getItem(PERMISSION_KEY)
-        if (stored === 'granted' || stored === 'denied' || stored === 'default') return stored
-      } catch {
-        // Non-origin documents (e.g. about:blank) disallow localStorage.
+  await context.addInitScript(
+    ({
+      installToken: token,
+      initialPermission: configuredPermission,
+    }: {
+      installToken: string
+      initialPermission: NotificationPermission
+    }) => {
+      const PERMISSION_KEY = 'reelNotificationPermission'
+      const globalObj = globalThis as typeof globalThis & {
+        reelPushBoundary?: AsyncBoundaryBridge
+        reelPushInstalled?: boolean
+        reelPermission?: NotificationPermission
+        reelPermissionToken?: string
       }
-      return null
-    }
-    const writeStoredPermission = (value: NotificationPermission) => {
-      try {
-        globalThis.localStorage?.setItem(PERMISSION_KEY, value)
-      } catch {
-        // Ignore storage errors on opaque origins.
-      }
-    }
 
-    globalObj.reelPermission = readStoredPermission() ?? initialPermission
-    if (globalObj.reelPushInstalled) return
-    globalObj.reelPushInstalled = true
-
-    if (typeof Notification !== 'undefined') {
-      Object.defineProperty(Notification, 'permission', {
-        configurable: true,
-        enumerable: true,
-        get: () => globalObj.reelPermission ?? initialPermission,
-      })
-      Notification.requestPermission = async (callback?: NotificationPermissionCallback) => {
-        const next = (await globalObj.reelPushBoundary!({
-          action: 'requestPermission',
-        })) as NotificationPermission
-        globalObj.reelPermission = next
-        writeStoredPermission(next)
-        callback?.(next)
-        return next
-      }
-    }
-
-    if (typeof PushManager === 'undefined') return
-
-    const codec = {
-      decode(value: string): ArrayBuffer {
-        const padded = value.replaceAll('-', '+').replaceAll('_', '/')
-        const padLength = (4 - (padded.length % 4)) % 4
-        const binary = atob(padded + '='.repeat(padLength))
-        const bytes = new Uint8Array(binary.length)
-        for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
-        return bytes.buffer
-      },
-      encode(input: BufferSource | string | null | undefined): string | null {
-        if (input == null) return null
-        let bytes: Uint8Array
-        if (typeof input === 'string') {
-          bytes = new Uint8Array(codec.decode(input))
-        } else if (ArrayBuffer.isView(input)) {
-          bytes = new Uint8Array(input.buffer, input.byteOffset, input.byteLength)
-        } else {
-          bytes = new Uint8Array(input)
-        }
-        let binary = ''
-        for (const byte of bytes) binary += String.fromCharCode(byte)
-        return btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '')
-      },
-    }
-
-    const buildSubscription = (state: StoredBrowserSubscription) => {
-      const { subscription, applicationServerKeyBase64Url } = state
-      return {
-        endpoint: subscription.endpoint,
-        expirationTime: null,
-        options: {
-          userVisibleOnly: true,
-          applicationServerKey: applicationServerKeyBase64Url
-            ? codec.decode(applicationServerKeyBase64Url)
-            : null,
-        },
-        getKey(name: PushEncryptionKeyName): ArrayBuffer | null {
-          if (name === 'p256dh') return codec.decode(subscription.p256dh)
-          if (name === 'auth') return codec.decode(subscription.auth)
-          return null
-        },
-        toJSON() {
-          return {
-            endpoint: subscription.endpoint,
-            expirationTime: null,
-            keys: {
-              p256dh: subscription.p256dh,
-              auth: subscription.auth,
-            },
+      const readStoredPermission = (expectedToken: string): NotificationPermission | null => {
+        try {
+          const raw = globalThis.localStorage?.getItem(PERMISSION_KEY)
+          if (!raw) return null
+          const parsed = JSON.parse(raw) as { token?: unknown; permission?: unknown }
+          if (
+            parsed.token === expectedToken &&
+            (parsed.permission === 'granted' ||
+              parsed.permission === 'denied' ||
+              parsed.permission === 'default')
+          ) {
+            return parsed.permission
           }
+        } catch {
+          // Non-origin documents (e.g. about:blank) disallow localStorage, and
+          // entries from older installations or formats are ignored.
+        }
+        return null
+      }
+      const writeStoredPermission = (value: NotificationPermission) => {
+        try {
+          globalThis.localStorage?.setItem(
+            PERMISSION_KEY,
+            JSON.stringify({ token: globalObj.reelPermissionToken, permission: value }),
+          )
+        } catch {
+          // Ignore storage errors on opaque origins.
+        }
+      }
+
+      globalObj.reelPermissionToken = token
+      globalObj.reelPermission = readStoredPermission(token) ?? configuredPermission
+      if (globalObj.reelPushInstalled) return
+      globalObj.reelPushInstalled = true
+
+      const callBoundary: AsyncBoundaryBridge = (request) => globalObj.reelPushBoundary!(request)
+
+      if (typeof Notification !== 'undefined') {
+        Object.defineProperty(Notification, 'permission', {
+          configurable: true,
+          enumerable: true,
+          get: () => globalObj.reelPermission ?? 'default',
+        })
+        Notification.requestPermission = async (callback?: NotificationPermissionCallback) => {
+          const next = await callBoundary({ action: 'requestPermission' })
+          globalObj.reelPermission = next
+          writeStoredPermission(next)
+          callback?.(next)
+          return next
+        }
+      }
+
+      if (typeof PushManager === 'undefined') return
+
+      const codec = {
+        decode(value: string): ArrayBuffer {
+          const padded = value.replaceAll('-', '+').replaceAll('_', '/')
+          const padLength = (4 - (padded.length % 4)) % 4
+          const binary = atob(padded + '='.repeat(padLength))
+          const bytes = new Uint8Array(binary.length)
+          for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+          return bytes.buffer
         },
-        async unsubscribe(): Promise<boolean> {
-          return (await globalObj.reelPushBoundary!({ action: 'unsubscribe' })) as boolean
+        encode(input: BufferSource | string | null | undefined): string | null {
+          if (input == null) return null
+          let bytes: Uint8Array
+          if (typeof input === 'string') {
+            bytes = new Uint8Array(codec.decode(input))
+          } else if (ArrayBuffer.isView(input)) {
+            bytes = new Uint8Array(input.buffer, input.byteOffset, input.byteLength)
+          } else {
+            bytes = new Uint8Array(input)
+          }
+          let binary = ''
+          for (const byte of bytes) binary += String.fromCharCode(byte)
+          return btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '')
         },
       }
-    }
 
-    PushManager.prototype.permissionState = async function permissionState() {
-      return (await globalObj.reelPushBoundary!({
-        action: 'permissionState',
-      })) as PermissionState
-    }
-
-    PushManager.prototype.getSubscription = async function getSubscription() {
-      const state = (await globalObj.reelPushBoundary!({
-        action: 'getSubscription',
-      })) as StoredBrowserSubscription | null
-      return state ? (buildSubscription(state) as unknown as PushSubscription) : null
-    }
-
-    PushManager.prototype.subscribe = async function subscribe(
-      subscribeOptions?: PushSubscriptionOptionsInit,
-    ) {
-      const result = (await globalObj.reelPushBoundary!({
-        action: 'subscribe',
-        userVisibleOnly: Boolean(subscribeOptions?.userVisibleOnly),
-        applicationServerKeyBase64Url: codec.encode(subscribeOptions?.applicationServerKey),
-      })) as {
-        state?: StoredBrowserSubscription
-        error?: string
-        message?: string
-        permission?: NotificationPermission
+      const buildSubscription = (state: StoredBrowserSubscription) => {
+        const { id, subscription, applicationServerKeyBase64Url } = state
+        return {
+          endpoint: subscription.endpoint,
+          expirationTime: null,
+          options: {
+            userVisibleOnly: true,
+            applicationServerKey: applicationServerKeyBase64Url
+              ? codec.decode(applicationServerKeyBase64Url)
+              : null,
+          },
+          getKey(name: PushEncryptionKeyName): ArrayBuffer | null {
+            if (name === 'p256dh') return codec.decode(subscription.p256dh)
+            if (name === 'auth') return codec.decode(subscription.auth)
+            return null
+          },
+          toJSON() {
+            return {
+              endpoint: subscription.endpoint,
+              expirationTime: null,
+              keys: {
+                p256dh: subscription.p256dh,
+                auth: subscription.auth,
+              },
+            }
+          },
+          unsubscribe(): Promise<boolean> {
+            return callBoundary({ action: 'unsubscribe', id })
+          },
+        }
       }
-      if (result.permission) {
+
+      PushManager.prototype.permissionState = function permissionState() {
+        return callBoundary({ action: 'permissionState' })
+      }
+
+      PushManager.prototype.getSubscription = async function getSubscription() {
+        const state = await callBoundary({ action: 'getSubscription' })
+        return state ? (buildSubscription(state) as unknown as PushSubscription) : null
+      }
+
+      PushManager.prototype.subscribe = async function subscribe(
+        subscribeOptions?: PushSubscriptionOptionsInit,
+      ) {
+        const result = await callBoundary({
+          action: 'subscribe',
+          userVisibleOnly: Boolean(subscribeOptions?.userVisibleOnly),
+          applicationServerKeyBase64Url: codec.encode(subscribeOptions?.applicationServerKey),
+        })
         globalObj.reelPermission = result.permission
         writeStoredPermission(result.permission)
+        if (!result.ok) {
+          throw new DOMException(result.message, result.error)
+        }
+        return buildSubscription(result.state) as unknown as PushSubscription
       }
-      if (result.error) {
-        throw new DOMException(result.message ?? result.error, result.error)
-      }
-      return buildSubscription(result.state!) as unknown as PushSubscription
-    }
-  }, permission)
+    },
+    { installToken, initialPermission },
+  )
 
-  return {
-    current: () => (active ? toRecorded(active) : null),
-    subscriptions: () => history.map(toRecorded),
-    permission: () => permission,
-  }
+  return boundary
 }
