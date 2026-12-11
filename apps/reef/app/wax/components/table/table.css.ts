@@ -1,6 +1,8 @@
 import { createVar, fallbackVar, globalStyle, recipe, style } from '@/wax/css'
 
 import { theme } from '@/wax/theme/theme.css'
+import { SCROLLBAR_HIT_AREA_PX } from '@/wax/components/scroll-area/scroll-area.css'
+import { SIDEWAYS_ATTRIBUTE } from '@/wax/utils/scroll-padding'
 
 import {
   alignProperty,
@@ -79,10 +81,24 @@ export const scrollTable = style({
   overscrollBehavior: 'contain',
   paddingBlockEnd: `var(${SCROLL_END_ROOM_PROPERTY}, 0px)`,
   selectors: {
-    // The horizontal scrollbar's 20px hit area overlays the port's foot, so
-    // the last row ends above it and keeps its clicks.
-    '&[data-has-overflow-x]': {
-      paddingBlockEnd: `max(20px, var(${SCROLL_END_ROOM_PROPERTY}, 0px))`,
+    // The horizontal scrollbar takes the pointer across the port's foot. Rows
+    // scroll under an opaque lane there, as they do under the head, so no row
+    // shows where a click would reach the scrollbar. The scroll padding stops a
+    // reveal above the lane: the browser's own, and Wax's through `shownHeight`.
+    // The lane counts towards the end room.
+    [`&[${SIDEWAYS_ATTRIBUTE}]`]: {
+      paddingBlockEnd: `max(0px, var(${SCROLL_END_ROOM_PROPERTY}, 0px) - ${SCROLLBAR_HIT_AREA_PX}px)`,
+      scrollPaddingBlockEnd: SCROLLBAR_HIT_AREA_PX,
+    },
+    [`&[${SIDEWAYS_ATTRIBUTE}]::after`]: {
+      backgroundColor: theme.surface.mainContent,
+      blockSize: SCROLLBAR_HIT_AREA_PX,
+      bottom: 0,
+      content: '""',
+      gridColumn: '1 / -1',
+      position: 'sticky',
+      // Group headings stack at 2 and scroll under the lane as rows do.
+      zIndex: 3,
     },
   },
 })

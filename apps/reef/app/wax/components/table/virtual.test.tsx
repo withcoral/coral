@@ -193,7 +193,9 @@ describe('Table virtual rows', () => {
 
   // Catches: a revealed row landing at the scroll port's top edge, under the
   // pinned head and group heading, where the reader cannot see it; or one
-  // head lower, so the heading above it keeps the pinned slot.
+  // head lower, so the heading above it keeps the pinned slot; or a row
+  // revealed from below that ends under the lane at a sideways-scrolling
+  // table's foot, where the horizontal scrollbar takes a click on it.
   it('scrolls a row to sit under the headings pinned above it', async () => {
     let handle: ReturnType<typeof useVirtualRows> | null = null
     render(
@@ -220,5 +222,46 @@ describe('Table virtual rows', () => {
     // A row below the port scrolls only until its bottom edge shows.
     await act(async () => handle!.revealIndex(6, { depth: 1 }))
     expect(scrolls.at(-1)).toBe(top(7) - VIEWPORT)
+    // With scroll padding at the port's foot, as a sideways-scrolling table's lane
+    // sets, the row stops above the padding.
+    const padding = 20
+    table.style.scrollPaddingBottom = `${padding}px`
+    await act(async () => handle!.revealIndex(6, { depth: 1 }))
+    expect(scrolls.at(-1)).toBe(top(7) - (VIEWPORT - padding))
+  })
+
+  // Catches: a table that pins its group headings over the only room a row has above the
+  // lane at a sideways-scrolling table's foot, or a jump that still leaves room for
+  // headings that scroll away with their rows.
+  it('scrolls a row under the head alone once the lane leaves no room to pin headings', async () => {
+    let handle: ReturnType<typeof useVirtualRows> | null = null
+    render(
+      <Catalog
+        groups={3}
+        perGroup={6}
+        onHandle={(next) => {
+          handle = next
+        }}
+      />,
+    )
+    const table = screen.getByRole('table')
+    const scrolls: number[] = []
+    table.scrollTo = ((options: ScrollToOptions) =>
+      scrolls.push(options.top!)) as typeof table.scrollTo
+    Object.defineProperty(table, 'scrollHeight', { get: () => 21 * ROW })
+    // The head, a heading and a row of the heading's height fit with 8 px to spare.
+    const port = HEADING_HEIGHT_PX.default + 2 * GROUP_HEADING_HEIGHT_PX.default + 8
+    Object.defineProperty(table, 'clientHeight', { get: () => port })
+    await act(async () => handle!.scrollToIndex(10, { depth: 1 }))
+    expect(scrolls.at(-1)).toBe(
+      top(10) - HEADING_HEIGHT_PX.default - GROUP_HEADING_HEIGHT_PX.default,
+    )
+    // The table starts to scroll sideways, and its lane takes 20 px of the foot.
+    await act(async () => {
+      table.style.scrollPaddingBottom = '20px'
+      table.setAttribute('data-has-overflow-x', '')
+    })
+    await act(async () => handle!.scrollToIndex(10, { depth: 1 }))
+    expect(scrolls.at(-1)).toBe(top(10) - HEADING_HEIGHT_PX.default)
   })
 })

@@ -7,7 +7,7 @@ import { darkTheme } from '@/wax/theme/theme-dark.css'
 import { lightTheme } from '@/wax/theme/theme-light.css'
 import { theme } from '@/wax/theme/theme.css'
 
-import { hover, paintedPixels, press, unhover } from '@/wax/storybook/browser'
+import { clickAt, hover, paintedPixels, press, unhover } from '@/wax/storybook/browser'
 import { AddRow } from './add-row'
 import { Body } from './body'
 import { Cell } from './cell'
@@ -587,6 +587,22 @@ const PINNED_HEADING_STATES = {
   selected: { selected: true },
 } as const
 
+/** What `area` paints inside `parts` once its transitions, such as a scrollbar's fade, end. */
+async function settledPixels(area: Element, parts: Element[]) {
+  await Promise.all(area.getAnimations({ subtree: true }).map(({ finished }) => finished))
+  return paintedPixels(area, parts)
+}
+
+/**
+ * Scrolls `port`'s rows by 13 px, less than the shortest row's height, so other text
+ * lies where a row's text was.
+ */
+async function scrollPartOfARow(port: HTMLElement) {
+  const from = port.scrollTop
+  port.scrollTop += 13
+  await waitFor(() => expect(port.scrollTop).toBeGreaterThan(from))
+}
+
 /**
  * Pinned record headings in one state and one theme. Rows scroll under a pinned
  * heading, so it paints the same whatever row lies under it, under the pointer
@@ -621,10 +637,7 @@ function pinnedHeadingsHideTheirRows(
       // The headings' cells, not their rows: the scroll area's own scrollbar shows
       // over a row's end under the pointer, and moves as the rows scroll.
       const cells = (label: string) => within(heading(label)).getAllByRole('cell')
-      const paint = async () => {
-        await Promise.all(table.getAnimations({ subtree: true }).map(({ finished }) => finished))
-        return paintedPixels(table, labels.flatMap(cells))
-      }
+      const paint = () => settledPixels(table, labels.flatMap(cells))
       // Every case, so a failure names all the pointers that show rows through.
       const changes = []
       for (const pointer of pointers) {
@@ -637,10 +650,7 @@ function pinnedHeadingsHideTheirRows(
         )
         if (pointer && !(await hover(heading(pointer)))) return
         const before = await paint()
-        // Rows scroll by less than one row's height, so other text lies under it.
-        const from = table.scrollTop
-        table.scrollTop += 13
-        await waitFor(() => expect(table.scrollTop).toBeGreaterThan(from))
+        await scrollPartOfARow(table)
         if (pointer) await expect(heading(pointer).matches(':hover')).toBe(true)
         const after = await paint()
         if (pointer) await unhover(heading(pointer))
@@ -1389,19 +1399,28 @@ export const PinnedReadingAnchor: Story = {
   },
 }
 
-function ResizedPortExample() {
+function ResizedPortExample({
+  sideways = false,
+  narrows = false,
+}: {
+  /** Too narrow for its column, so it scrolls sideways at either height. */
+  sideways?: boolean
+  /** Narrow too when short, so it scrolls sideways only then. */
+  narrows?: boolean
+}) {
   const [height, setHeight] = useState(300)
   const [reveal, setReveal] = useState<string>()
+  const narrow = sideways || (narrows && height !== 300)
   return (
     <>
       <Button.TextButton onClick={() => setReveal('Record 30')}>Reveal Record 30</Button.TextButton>
       <Button.TextButton onClick={() => setHeight((value) => (value === 300 ? 140 : 300))}>
         Resize
       </Button.TextButton>
-      <div style={{ height, display: 'flex' }}>
+      <div style={{ height, display: 'flex', width: narrow ? 300 : narrows ? 500 : undefined }}>
         <Container
           ariaLabel="Resized reading"
-          columns={[{ label: 'Record', width: 'fill' }]}
+          columns={[{ label: 'Record', width: sideways || narrows ? 400 : 'fill' }]}
           density="compact"
           layout="scroll"
           readingKey="resized"
@@ -1460,6 +1479,275 @@ export const RevealedSurvivesResize: Story = {
     await resize()
     await waitFor(() => expect(port.clientHeight).toBe(small))
     await expect(port.scrollTop).toBe(0)
+  },
+}
+
+/**
+ * In a table that scrolls sideways, a lane at the foot hides the rows under it. A
+ * revealed record that the reader left under the lane is off screen, so a resize
+ * leaves it there.
+ */
+export const RevealedUnderTheLaneStaysAway: Story = {
+  render: () => <ResizedPortExample sideways />,
+  // Catches: a resize that scrolls back to a revealed record that the lane hid.
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    const port = canvas.getByRole('table', { name: 'Resized reading' })
+    await waitFor(() => expect(port.scrollWidth).toBeGreaterThan(port.clientWidth))
+    const record = () => within(port).getByText('Record 30').closest('[role=row]')!
+    const foot = () => port.getBoundingClientRect().top + port.clientTop + port.clientHeight
+    await userEvent.click(canvas.getByRole('button', { name: 'Reveal Record 30' }))
+    await waitFor(() =>
+      expect(record().getBoundingClientRect().bottom).toBeLessThanOrEqual(foot() - 19),
+    )
+    // The reader scrolls until the record's top lies under the lane, 10 px above the foot.
+    port.scrollTop += record().getBoundingClientRect().top - (foot() - 10)
+    port.dispatchEvent(new Event('scroll'))
+    const scrolled = port.scrollTop
+    await userEvent.click(canvas.getByRole('button', { name: 'Resize' }))
+    await waitFor(() => expect(port.clientHeight).toBeLessThan(200))
+    // The port's resize observer runs in a frame after the new layout.
+    for (let frame = 0; frame < 2; frame++)
+      await new Promise((resolve) => requestAnimationFrame(resolve))
+    await expect(port.scrollTop).toBe(scrolled)
+  },
+}
+
+/**
+ * A port that shrinks and starts to scroll sideways gains a lane at its foot as it
+ * resizes. A revealed record that the reader left on screen ends above the lane.
+ */
+export const RevealedClearsAnArrivingLane: Story = {
+  render: () => <ResizedPortExample narrows />,
+  // Catches: a resize that misses the lane Base UI marks a render after it, or that
+  // compares the port's heights without their lanes, and so leaves the record under the
+  // lane.
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    const port = canvas.getByRole('table', { name: 'Resized reading' })
+    const record = () => within(port).getByText('Record 30').closest('[role=row]')!
+    const foot = () => port.getBoundingClientRect().top + port.clientTop + port.clientHeight
+    await expect(port.scrollWidth).toBeLessThanOrEqual(port.clientWidth)
+    await userEvent.click(canvas.getByRole('button', { name: 'Reveal Record 30' }))
+    await waitFor(() => expect(record().getBoundingClientRect().bottom).toBeLessThanOrEqual(foot()))
+    // The reader leaves its top 10 px above the foot, where the tall port shows it.
+    port.scrollTop += record().getBoundingClientRect().top - (foot() - 10)
+    port.dispatchEvent(new Event('scroll'))
+    await userEvent.click(canvas.getByRole('button', { name: 'Resize' }))
+    await waitFor(() => expect(port.scrollWidth).toBeGreaterThan(port.clientWidth))
+    await waitFor(() =>
+      expect(record().getBoundingClientRect().bottom).toBeLessThanOrEqual(foot() - 19),
+    )
+    await expect(record().getBoundingClientRect().top).toBeGreaterThanOrEqual(
+      port.getBoundingClientRect().top,
+    )
+  },
+}
+
+const SIDEWAYS_RECORDS = Array.from({ length: 60 }, (_, index) => ({
+  index,
+  name: `Record ${index + 1}`,
+  started: `09:${String(index).padStart(2, '0')}`,
+}))
+
+// Too narrow for its columns, so it scrolls sideways and shows a horizontal scrollbar.
+function SidewaysRecordsExample() {
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const [cursor, setCursor] = useState(0)
+  const [selected, setSelected] = useState<string>()
+  const [opened, setOpened] = useState('Nothing')
+  const [onScreen, setOnScreen] = useState<string[]>([])
+  const virtual = useVirtualRows({
+    count: SIDEWAYS_RECORDS.length,
+    density: 'compact',
+    estimateSize: () => CELL_HEIGHT_PX.compact,
+    scrollRef,
+  })
+  const { revealIndex, scrollToIndex } = virtual
+  useEffect(() => {
+    revealIndex(cursor)
+    // oxlint-disable-next-line react-hooks/exhaustive-deps, react/exhaustive-effect-dependencies -- A cursor move, not a new range of mounted rows, reveals the cursor row.
+  }, [cursor])
+  return (
+    <div
+      onKeyDown={(event) => {
+        if (event.key !== 'ArrowDown') return
+        event.preventDefault()
+        setCursor((value) => Math.min(value + 1, SIDEWAYS_RECORDS.length - 1))
+      }}
+    >
+      <Button.TextButton onClick={() => setSelected('Record 20')}>
+        Select Record 20
+      </Button.TextButton>
+      {/* As Activity's minimap shows a record. */}
+      <Button.TextButton onClick={() => scrollToIndex(20, { keepVisible: true })}>
+        Show Record 21
+      </Button.TextButton>
+      <output aria-label="Opened record">{opened}</output>
+      <output aria-label="Last record on screen">{onScreen.at(-1)}</output>
+      <div style={{ display: 'flex', height: 300, width: 360 }}>
+        <Container
+          ariaLabel="Sideways records"
+          columns={[
+            { label: 'Record', width: 240 },
+            { label: 'Started', width: 240 },
+          ]}
+          density="compact"
+          focusable
+          layout="scroll"
+          onVisibleRecordsChange={setOnScreen}
+          readingKey="sideways"
+          ref={scrollRef}
+          revealRecord={selected}
+        >
+          <Head />
+          <Body>
+            <VirtualRows rows={SIDEWAYS_RECORDS} virtual={virtual}>
+              {({ index, name, started }) => (
+                <Row
+                  key={name}
+                  active={index === cursor}
+                  data-index={index}
+                  onClick={() => setOpened(name)}
+                  recordKey={name}
+                  ref={virtual.measureRow}
+                  selected={name === selected}
+                >
+                  <Cell>{name}</Cell>
+                  <Cell mono>{started}</Cell>
+                </Row>
+              )}
+            </VirtualRows>
+          </Body>
+        </Container>
+      </div>
+    </div>
+  )
+}
+
+/**
+ * A table that scrolls sideways has a horizontal scrollbar, which takes the pointer
+ * across the table's foot while the pointer is over the table. A row that the keyboard
+ * cursor or a selection reveals stops above that foot, so a click on it opens it. Rows
+ * scroll under the foot, so none shows where a click would reach the scrollbar, and a
+ * row there counts as off screen. A click on the part of a row that shows above the foot
+ * opens it.
+ */
+export const SidewaysTableFootKeepsRowClicks: Story = {
+  render: () => <SidewaysRecordsExample />,
+  // Catches: a reveal that leaves a row's name where the scrollbar takes its click, which
+  // then scrolls the table sideways; rows that show where the scrollbar takes the click; or
+  // a row under the foot that counts as on screen.
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    const table = canvas.getByRole('table', { name: 'Sideways records' })
+    await waitFor(() => expect(table.scrollWidth).toBeGreaterThan(table.clientWidth))
+    const area = table.parentElement!
+    const scrollbar = () => area.querySelector<HTMLElement>('[data-orientation="horizontal"]')
+    // The pointer rests over the table, as a person's does, so its scrollbars take it.
+    const pointAtTable = async () => {
+      if (!(await hover(table))) return false
+      await waitFor(() => expect(scrollbar()).toHaveAttribute('data-hovering'))
+      return true
+    }
+    const clickName = async (name: string, point?: { x: number; y: number }) => {
+      const box = within(table).getByText(name).getBoundingClientRect()
+      await clickAt(point ?? { x: box.left + box.width / 2, y: box.top + box.height / 2 })
+      await waitFor(() =>
+        expect(canvas.getByRole('status', { name: 'Opened record' })).toHaveTextContent(name),
+      )
+      await expect(table.scrollLeft).toBe(0)
+    }
+
+    // The Down key moves the cursor to Record 13, below the rows on screen.
+    table.focus()
+    for (let step = 0; step < 12; step++) if (!(await press('{ArrowDown}'))) return
+    const cursorRow = canvas.getByRole('row', { name: /Record 13/ })
+    await waitFor(() => expect(cursorRow).toHaveAttribute('data-active', 'true'))
+    await waitFor(() =>
+      expect(cursorRow.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+        area.getBoundingClientRect().bottom,
+      ),
+    )
+    if (!(await pointAtTable())) return
+    await clickName('Record 13')
+
+    // A selection reveals Record 20, below the rows on screen.
+    await userEvent.click(canvas.getByRole('button', { name: 'Select Record 20' }))
+    const selectedRow = canvas.getByRole('row', { name: /Record 20/ })
+    await waitFor(() =>
+      expect(selectedRow.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+        area.getBoundingClientRect().bottom,
+      ),
+    )
+    await pointAtTable()
+    await clickName('Record 20')
+
+    // Record 21 lies under the foot, 10 px above it. It does not show, so showing it
+    // scrolls it into view.
+    const portFoot = table.getBoundingClientRect().top + table.clientTop + table.clientHeight
+    table.scrollTop +=
+      canvas.getByRole('row', { name: /Record 21/ }).getBoundingClientRect().top - (portFoot - 10)
+    await waitFor(() =>
+      expect(canvas.getByRole('status', { name: 'Last record on screen' })).toHaveTextContent(
+        /^Record 20$/,
+      ),
+    )
+    await userEvent.click(canvas.getByRole('button', { name: 'Show Record 21' }))
+    await pointAtTable()
+    await clickName('Record 21')
+
+    // Where the scrollbar takes the pointer: up from the foot, across the table's middle.
+    const box = area.getBoundingClientRect()
+    const middle = box.left + box.width / 2
+    let top = box.bottom
+    while (scrollbar()!.contains(document.elementFromPoint(middle, top - 1))) top--
+    // The probe below reads at least one line of pixels above the table's border.
+    await expect(box.bottom - top).toBeGreaterThan(1)
+    // Inside the table's rounded corners, and clear of the vertical scrollbar, which
+    // shows while the rows scroll.
+    const probe = document.createElement('div')
+    Object.assign(probe.style, {
+      position: 'fixed',
+      left: `${box.left + 16}px`,
+      top: `${top}px`,
+      width: `${box.width - 48}px`,
+      height: `${box.bottom - 1 - top}px`,
+      pointerEvents: 'none',
+    })
+    document.body.append(probe)
+    try {
+      await unhover(table)
+      await waitFor(() => expect(scrollbar()).not.toHaveAttribute('data-hovering'))
+      // The scrollbars fade as the pointer leaves and as the rows scroll.
+      const before = await settledPixels(area, [probe])
+      await scrollPartOfARow(table)
+      await expect(await settledPixels(area, [probe])).toEqual(before)
+    } finally {
+      probe.remove()
+    }
+
+    // A scroll, with no reveal after it, leaves a row's bottom on the port's foot.
+    const footRow = [...table.querySelectorAll<HTMLElement>('[role=row][data-index]')].find(
+      (row) =>
+        row.getBoundingClientRect().top < portFoot - 1 &&
+        row.getBoundingClientRect().bottom >= portFoot - 1,
+    )!
+    table.scrollTop += footRow.getBoundingClientRect().bottom - portFoot
+    await waitFor(() => expect(footRow.getBoundingClientRect().bottom).toBeCloseTo(portFoot, 0))
+    const name = footRow.querySelector('[role=cell]')!.textContent!
+    const nameBox = within(footRow).getByText(name).getBoundingClientRect()
+    const x = nameBox.left + nameBox.width / 2
+    // With the pointer off the table, the row shows wherever it is the topmost element.
+    let shownBottom = footRow.getBoundingClientRect().bottom
+    while (
+      shownBottom > footRow.getBoundingClientRect().top &&
+      !footRow.contains(document.elementFromPoint(x, shownBottom - 1))
+    )
+      shownBottom--
+    await expect(shownBottom).toBeGreaterThan(footRow.getBoundingClientRect().top)
+    await pointAtTable()
+    await clickName(name, { x, y: (footRow.getBoundingClientRect().top + shownBottom) / 2 })
   },
 }
 
