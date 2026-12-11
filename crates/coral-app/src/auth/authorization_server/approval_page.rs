@@ -104,6 +104,57 @@ pub(super) fn browser_binding_for_page(
     Ok(BrowserBinding::from_bytes(*binding))
 }
 
+/// Verified browser-bound POST form envelope shared by authorization-server
+/// HTML pages (approval, Workspace choice, and first-owner claim).
+pub(super) struct BrowserBoundForm {
+    pub(super) browser_binding: BrowserBinding,
+    pub(super) body: axum::body::Bytes,
+}
+
+/// Checks exact `Origin`, the browser-binding cookie, and
+/// `application/x-www-form-urlencoded`, and reads at most `MAX_FORM_BYTES`.
+pub(super) async fn read_browser_bound_form(
+    request: Request,
+    expected_origin: &str,
+    secure_cookie: bool,
+) -> Result<BrowserBoundForm, ()> {
+    let (parts, body) = request.into_parts();
+    if !has_exact_origin(&parts.headers, expected_origin) {
+        return Err(());
+    }
+    let browser_binding = browser_binding_from_headers(&parts.headers, secure_cookie).ok_or(())?;
+    let content_type = parts
+        .headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .map(str::trim);
+    if content_type != Some("application/x-www-form-urlencoded") {
+        return Err(());
+    }
+    let body = to_bytes(body, MAX_FORM_BYTES).await.map_err(|_error| ())?;
+    Ok(BrowserBoundForm {
+        browser_binding,
+        body,
+    })
+}
+
+/// Validates that `ticket` is a non-empty base64url string.
+///
+/// A sealed ticket is base64url; anything else cannot open, so it is rejected
+/// with the rest of the malformed form.
+pub(super) fn parse_base64url_ticket(ticket: Option<String>) -> Result<Zeroizing<String>, ()> {
+    ticket
+        .filter(|ticket| {
+            !ticket.is_empty()
+                && ticket
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        })
+        .map(Zeroizing::new)
+        .ok_or(())
+}
+
 /// The fields of an approval page's submission.
 pub(super) struct Submission {
     pub(super) ticket: Zeroizing<String>,
@@ -121,25 +172,11 @@ pub(super) async fn parse_submission(
     expected_origin: &str,
     secure_cookie: bool,
 ) -> Result<Submission, ()> {
-    let (parts, body) = request.into_parts();
-    if !has_exact_origin(&parts.headers, expected_origin) {
-        return Err(());
-    }
-    let browser_binding = browser_binding_from_headers(&parts.headers, secure_cookie).ok_or(())?;
-    let content_type = parts
-        .headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.split(';').next())
-        .map(str::trim);
-    if content_type != Some("application/x-www-form-urlencoded") {
-        return Err(());
-    }
-    let body = to_bytes(body, MAX_FORM_BYTES).await.map_err(|_error| ())?;
+    let form = read_browser_bound_form(request, expected_origin, secure_cookie).await?;
     let mut ticket = None;
     let mut decision = None;
     let mut workspace = None;
-    for (index, (name, value)) in form_urlencoded::parse(&body).enumerate() {
+    for (index, (name, value)) in form_urlencoded::parse(&form.body).enumerate() {
         if index >= 3 {
             return Err(());
         }
@@ -156,21 +193,9 @@ pub(super) async fn parse_submission(
             _ => return Err(()),
         }
     }
-    // A sealed approval is base64url; anything else cannot open, so it is
-    // rejected here with the rest of the malformed form.
-    let ticket = Zeroizing::new(
-        ticket
-            .filter(|ticket| {
-                !ticket.is_empty()
-                    && ticket
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-            })
-            .ok_or(())?,
-    );
     Ok(Submission {
-        ticket,
-        browser_binding,
+        ticket: parse_base64url_ticket(ticket)?,
+        browser_binding: form.browser_binding,
         decision: decision.ok_or(())?,
         workspace,
     })
@@ -305,8 +330,13 @@ fn choice_rows(choices: &[Choice<'_>]) -> String {
 /// referrer policy so a same-origin form POST preserves its `Origin` while
 /// cross-origin navigations leak no referrer.
 pub(super) fn html_page(body: String) -> Response {
+    html_page_with_status(StatusCode::OK, body)
+}
+
+/// [`html_page`] with an explicit HTTP status code.
+pub(super) fn html_page_with_status(status: StatusCode, body: String) -> Response {
     (
-        StatusCode::OK,
+        status,
         approval_page_security_headers(),
         [
             (header::CONTENT_TYPE, "text/html; charset=utf-8"),
@@ -409,7 +439,10 @@ pub(in crate::auth) fn render_template<'a>(
 const NO_CHOICE: &str = "\n        <div class=\"empty\"><p>You are not a member of a workspace.</p>\
                          <p>Create a workspace in Coral. Then sign in again.</p></div>";
 
-fn approval_cookie_header(browser_binding: &BrowserBinding, secure: bool) -> Option<HeaderValue> {
+pub(super) fn approval_cookie_header(
+    browser_binding: &BrowserBinding,
+    secure: bool,
+) -> Option<HeaderValue> {
     let name = approval_cookie_name(secure);
     let encoded_binding = Zeroizing::new(URL_SAFE_NO_PAD.encode(browser_binding.as_bytes()));
     let secure_attribute = if secure { "; Secure" } else { "" };
