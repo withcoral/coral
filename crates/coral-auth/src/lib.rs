@@ -455,9 +455,96 @@ impl TransactionLogin {
     }
 }
 
-enum LoginStep {
+/// Outcome of [`UserDirectory::resolve_login_in_transaction`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TransactionLoginResolution {
+    /// The login finished without needing the password-join page.
     Completed(TransactionLogin),
+    /// The login's identifier found no User and joined nobody by email, while
+    /// some current member still holds a Sign-in Credential and no User
+    /// Identifier; caller must roll back `transaction`.
     UnjoinedSignInCredentialRemains,
+}
+
+impl TransactionLoginResolution {
+    /// Commits a completed login (or rolls back a refused one) via
+    /// [`TransactionLogin::finish`], or rolls back when an unjoined Sign-in
+    /// Credential remains.
+    ///
+    /// # Errors
+    ///
+    /// Returns any database commit or rollback failure.
+    pub async fn finish(
+        self,
+        transaction: Transaction<'_>,
+    ) -> Result<LoginResolution, coral_db::Error> {
+        match self {
+            Self::Completed(outcome) => Ok(LoginResolution::Completed(
+                outcome.finish(transaction).await?,
+            )),
+            Self::UnjoinedSignInCredentialRemains => {
+                transaction.rollback().await?;
+                Ok(LoginResolution::UnjoinedSignInCredentialRemains)
+            }
+        }
+    }
+}
+
+/// Outcome of [`UserDirectory::join_with_sign_in_credential_in_transaction`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TransactionCredentialJoin {
+    /// Enabled User joined in the caller's transaction; caller commits.
+    Joined {
+        /// Current enabled Organization authority for this User.
+        actor: AuthenticatedUser,
+        /// Whether the login matched the configured bootstrap Owner identifier.
+        bootstrap_owner: bool,
+    },
+    /// Disabled User joined in the caller's transaction; caller commits so the
+    /// bound identifier and deleted Sign-in Credential persist.
+    Disabled {
+        /// Joined User identity for the structured join log after commit.
+        joined_user: AuthenticatedUser,
+    },
+    /// No single current unjoined Organization Member holding a Sign-in
+    /// Credential matched; caller must roll back.
+    UserNotEligible,
+    /// The sign-in's identifier already belongs to a User; caller must roll back.
+    IdentifierAlreadyBound,
+}
+
+impl TransactionCredentialJoin {
+    /// Commits a joined User (enabled or disabled) and logs the join, or rolls
+    /// back a non-eligible or already-bound outcome.
+    ///
+    /// # Errors
+    ///
+    /// Returns any database commit or rollback failure.
+    pub async fn finish(
+        self,
+        transaction: Transaction<'_>,
+    ) -> Result<SignInCredentialJoin, coral_db::Error> {
+        match self {
+            Self::Joined { actor, .. } => {
+                transaction.commit().await?;
+                log_user_joined(&actor);
+                Ok(SignInCredentialJoin::Joined(actor.user_id().clone()))
+            }
+            Self::Disabled { joined_user } => {
+                transaction.commit().await?;
+                log_user_joined(&joined_user);
+                Ok(SignInCredentialJoin::Disabled)
+            }
+            Self::UserNotEligible => {
+                transaction.rollback().await?;
+                Ok(SignInCredentialJoin::UserNotEligible)
+            }
+            Self::IdentifierAlreadyBound => {
+                transaction.rollback().await?;
+                Ok(SignInCredentialJoin::IdentifierAlreadyBound)
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -675,23 +762,34 @@ impl UserDirectory {
     /// Returns a persistence or corrupt-data error. Failure commits no change.
     pub async fn resolve_login(&self, login: VerifiedLogin<'_>) -> Result<LoginResolution, Error> {
         let mut transaction = self.database.begin().await?;
-        match self
-            .login_in_transaction(
-                &mut transaction,
-                login,
-                TraceId::current_or_new(),
-                UnjoinedCredentialsPolicy::PauseForJoin,
-            )
-            .await?
-        {
-            LoginStep::Completed(outcome) => Ok(LoginResolution::Completed(
-                outcome.finish(transaction).await?,
-            )),
-            LoginStep::UnjoinedSignInCredentialRemains => {
-                transaction.rollback().await?;
-                Ok(LoginResolution::UnjoinedSignInCredentialRemains)
-            }
-        }
+        let outcome = self
+            .resolve_login_in_transaction(&mut transaction, login, TraceId::current_or_new())
+            .await?;
+        Ok(outcome.finish(transaction).await?)
+    }
+
+    /// Resolves one verified login inside `transaction`, without committing.
+    ///
+    /// See [`Self::resolve_login`] for resolution rules and
+    /// [`TransactionLoginResolution::finish`] for commit/rollback handling.
+    ///
+    /// # Errors
+    ///
+    /// Returns a persistence or corrupt-data error. An error may follow writes;
+    /// do not commit `transaction` after one.
+    pub async fn resolve_login_in_transaction(
+        &self,
+        transaction: &mut Transaction<'_>,
+        login: VerifiedLogin<'_>,
+        trace_id: TraceId,
+    ) -> Result<TransactionLoginResolution, Error> {
+        self.login_in_transaction(
+            transaction,
+            login,
+            trace_id,
+            UnjoinedCredentialsPolicy::PauseForJoin,
+        )
+        .await
     }
 
     /// Creates or refreshes the directory mapping and Organization Membership
@@ -720,8 +818,8 @@ impl UserDirectory {
             )
             .await?
         {
-            LoginStep::Completed(outcome) => Ok(outcome),
-            LoginStep::UnjoinedSignInCredentialRemains => {
+            TransactionLoginResolution::Completed(outcome) => Ok(outcome),
+            TransactionLoginResolution::UnjoinedSignInCredentialRemains => {
                 unreachable!("only requested under PauseForJoin")
             }
         }
@@ -744,42 +842,67 @@ impl UserDirectory {
         verified_user: &UserId,
         email: &str,
     ) -> Result<SignInCredentialJoin, Error> {
+        let mut tx = self.database.begin().await?;
+        let outcome = self
+            .join_with_sign_in_credential_in_transaction(
+                &mut tx,
+                login,
+                verified_user,
+                email,
+                TraceId::current_or_new(),
+            )
+            .await?;
+        Ok(outcome.finish(tx).await?)
+    }
+
+    /// Joins `verified_user` holding `email`, a Sign-in Credential, and no User
+    /// Identifier to `login` inside `tx`, without committing.
+    ///
+    /// See [`Self::join_with_sign_in_credential`] and
+    /// [`TransactionCredentialJoin::finish`].
+    ///
+    /// # Errors
+    ///
+    /// Returns a persistence or corrupt-data error. An error may follow writes;
+    /// do not commit `tx` after one.
+    pub async fn join_with_sign_in_credential_in_transaction(
+        &self,
+        tx: &mut Transaction<'_>,
+        login: VerifiedLogin<'_>,
+        verified_user: &UserId,
+        email: &str,
+        trace_id: TraceId,
+    ) -> Result<TransactionCredentialJoin, Error> {
         let occurred_at = login.occurred_at;
         let LoginTarget::Upstream(upstream) = login.target else {
-            return Ok(SignInCredentialJoin::UserNotEligible);
+            return Ok(TransactionCredentialJoin::UserNotEligible);
         };
-        let mut tx = self.database.begin().await?;
-        OrganizationModule::hold_profile_updates_in_transaction(&mut tx).await?;
-        if find_identifier_holder(&mut tx, upstream.identifier)
+        OrganizationModule::hold_profile_updates_in_transaction(tx).await?;
+        if find_identifier_holder(tx, upstream.identifier)
             .await?
             .is_some()
         {
-            tx.rollback().await?;
-            return Ok(SignInCredentialJoin::IdentifierAlreadyBound);
+            return Ok(TransactionCredentialJoin::IdentifierAlreadyBound);
         }
         let UnboundEmailMember::SignInCredential(user_id) =
-            Self::find_member_without_upstream_identity_by_email_in_transaction(&mut tx, email)
-                .await?
+            Self::find_member_without_upstream_identity_by_email_in_transaction(tx, email).await?
         else {
-            tx.rollback().await?;
-            return Ok(SignInCredentialJoin::UserNotEligible);
+            return Ok(TransactionCredentialJoin::UserNotEligible);
         };
         if &user_id != verified_user {
-            tx.rollback().await?;
-            return Ok(SignInCredentialJoin::UserNotEligible);
+            return Ok(TransactionCredentialJoin::UserNotEligible);
         }
-        let deleted = sign_in_credentials::delete_in_transaction(&mut tx, &user_id)
+        let deleted = sign_in_credentials::delete_in_transaction(tx, &user_id)
             .await
             .map_err(|err| match err.into_database_error() {
                 Ok(db_err) => Error::Database(db_err),
                 Err(_) => unreachable!("delete_in_transaction produces only database errors"),
             })?;
         if !deleted {
-            tx.rollback().await?;
-            return Ok(SignInCredentialJoin::UserNotEligible);
+            return Ok(TransactionCredentialJoin::UserNotEligible);
         }
         bind_unjoined_user(
-            &mut tx,
+            tx,
             &user_id,
             upstream.identifier,
             upstream.oidc_issuer,
@@ -787,23 +910,24 @@ impl UserDirectory {
             occurred_at,
         )
         .await?;
-        repository::record_login(&mut tx, &user_id, &upstream, occurred_at).await?;
+        repository::record_login(tx, &user_id, &upstream, occurred_at).await?;
         let bootstrap_owner = self.matches_bootstrap_owner(upstream.identifier);
         let (actor, enabled) = provision_membership_and_profile(
-            &mut tx,
+            tx,
             user_id,
             upstream,
             occurred_at,
             bootstrap_owner,
-            TraceId::current_or_new(),
+            trace_id,
         )
         .await?;
-        tx.commit().await?;
-        log_user_joined(&actor);
         if !enabled {
-            return Ok(SignInCredentialJoin::Disabled);
+            return Ok(TransactionCredentialJoin::Disabled { joined_user: actor });
         }
-        Ok(SignInCredentialJoin::Joined(actor.user_id().clone()))
+        Ok(TransactionCredentialJoin::Joined {
+            actor,
+            bootstrap_owner,
+        })
     }
 
     fn matches_bootstrap_owner(&self, identifier: UserIdentifier<'_>) -> bool {
@@ -818,7 +942,7 @@ impl UserDirectory {
         login: VerifiedLogin<'_>,
         trace_id: TraceId,
         unjoined_credentials: UnjoinedCredentialsPolicy,
-    ) -> Result<LoginStep, Error> {
+    ) -> Result<TransactionLoginResolution, Error> {
         // Every login holds this row before it reads or writes a User, in this
         // release and in the one before it, so two logins never interleave.
         OrganizationModule::hold_profile_updates_in_transaction(transaction).await?;
@@ -826,7 +950,7 @@ impl UserDirectory {
         let upstream = match login.target {
             LoginTarget::Upstream(upstream) => upstream,
             LoginTarget::UserId(user_id) => {
-                return Ok(LoginStep::Completed(
+                return Ok(TransactionLoginResolution::Completed(
                     self.provision_user_id_login_in_transaction(transaction, user_id, occurred_at)
                         .await?,
                 ));
@@ -850,16 +974,20 @@ impl UserDirectory {
             }
             Located::Existing(user_id) => {
                 if issuer_conflicts(transaction, &user_id, upstream.oidc_issuer).await? {
-                    return Ok(LoginStep::Completed(TransactionLogin::IssuerMismatch));
+                    return Ok(TransactionLoginResolution::Completed(
+                        TransactionLogin::IssuerMismatch,
+                    ));
                 }
                 repository::record_login(transaction, &user_id, &upstream, occurred_at).await?;
                 (user_id, false)
             }
             Located::UnjoinedSignInCredentialRemains => {
-                return Ok(LoginStep::UnjoinedSignInCredentialRemains);
+                return Ok(TransactionLoginResolution::UnjoinedSignInCredentialRemains);
             }
             Located::NotInvited => {
-                return Ok(LoginStep::Completed(TransactionLogin::NotInvited));
+                return Ok(TransactionLoginResolution::Completed(
+                    TransactionLogin::NotInvited,
+                ));
             }
         };
         let (actor, enabled) = provision_membership_and_profile(
@@ -872,16 +1000,20 @@ impl UserDirectory {
         )
         .await?;
         if !enabled {
-            return Ok(LoginStep::Completed(TransactionLogin::Disabled {
-                joined_user: joined.then_some(actor),
-            }));
+            return Ok(TransactionLoginResolution::Completed(
+                TransactionLogin::Disabled {
+                    joined_user: joined.then_some(actor),
+                },
+            ));
         }
 
-        Ok(LoginStep::Completed(TransactionLogin::Provisioned {
-            actor,
-            bootstrap_owner,
-            joined,
-        }))
+        Ok(TransactionLoginResolution::Completed(
+            TransactionLogin::Provisioned {
+                actor,
+                bootstrap_owner,
+                joined,
+            },
+        ))
     }
 
     /// Finds the User that holds `login`'s identifier, joins an eligible
