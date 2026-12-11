@@ -70,6 +70,10 @@ COPY . .
 # build when the archive has another digest than RUSTY_V8_ARCHIVE_SHA256. The
 # values repeat [workspace.metadata.v8-archive] in Cargo.toml. A test keeps
 # them equal: xtask/tests/v8_archive.rs.
+#
+# Every checkout that a builder builds shares its coral-cargo-target cache.
+# docker/cargo-from-checkout.sh makes Cargo compile this checkout's files, not
+# another checkout's build of them.
 RUN --mount=type=cache,id=coral-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=coral-cargo-git,target=/usr/local/cargo/git,sharing=locked \
     --mount=type=cache,id=coral-cargo-target-${TARGETARCH},target=/src/target,sharing=locked \
@@ -80,7 +84,7 @@ RUN --mount=type=cache,id=coral-cargo-registry,target=/usr/local/cargo/registry,
     arm64) v8_sha=c40196bbf182532e583f65b7daf0196fdbb3354e6fac59b31d0539c20f931f3d ;; \
     *) echo "unsupported TARGETARCH: $TARGETARCH" >&2; exit 1 ;; \
     esac; \
-    RUSTY_V8_ARCHIVE_SHA256="$v8_sha" cargo build --locked --release -p coral-ee --bin coral-ee; \
+    RUSTY_V8_ARCHIVE_SHA256="$v8_sha" docker/cargo-from-checkout.sh build --locked --release -p coral-ee --bin coral-ee; \
     install -D -m 0755 target/release/coral-ee /coral
 
 FROM scratch AS prebuilt
