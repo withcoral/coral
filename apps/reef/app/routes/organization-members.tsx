@@ -47,6 +47,7 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     return data(
       {
         inviteMode,
+        canChangeEmail: result.canChangeEmail,
         canResendInvitation: result.canResendInvitation,
         memberships: result.memberships.map((m) => {
           const profile = memberProfile(m)
@@ -57,6 +58,8 @@ export async function loader({ request, context }: Route.LoaderArgs) {
             role: organizationRoleLabel(m.role),
             state: organizationMemberState(m, inviteMode),
             upstreamDisabled: m.upstreamDisabled ?? false,
+            canMakeCredentialLink: canMakeCredentialLink(m, inviteMode),
+            hasSignInCredential: m.hasSignInCredential === true,
             soleOwnerOf: soleOwner.get(profile.user) ?? [],
           }
         }),
@@ -89,6 +92,14 @@ function organizationMemberState(
   return 'Enabled'
 }
 
+function canMakeCredentialLink(
+  membership: OrganizationMembership,
+  inviteMode: InviteModeView,
+): boolean {
+  if (inviteMode === 'credential_link') return membership.hasUserIdentifier !== true
+  return membership.hasSignInCredential === true && membership.hasUserIdentifier === false
+}
+
 function memberProfile(membership: OrganizationMembership) {
   const profile = membership.profile
   if (!profile?.user) throw new Response('Missing organization member profile', { status: 503 })
@@ -100,6 +111,8 @@ const MEMBERSHIP_NAME = /^organizationMemberships\/[^/]+$/
 const failurePrefix: Record<string, string> = {
   inviteOrganizationMember: 'Coral could not invite this person. ',
   resendOrganizationMemberInvitation: 'Coral could not resend this invitation. ',
+  makeCredentialLink: 'Coral could not make a new link. ',
+  changeOrganizationMemberEmail: "Coral could not change this person's email. ",
   setOrganizationMemberRole: "Coral could not change this person's role. ",
   removeOrganizationMember: 'Coral cannot remove this organization membership. ',
 }
@@ -153,7 +166,30 @@ export async function action({ request, context }: Route.ActionArgs) {
         { headers: privateHeaders },
       )
     }
+    if (intent === 'makeCredentialLink') {
+      const requestId = field(form, 'requestId')
+      if (!requestId) throw new Response('Invalid form', { status: 400, headers: privateHeaders })
+      const issued = await api.makeCredentialLink({ name, requestId })
+      return data(
+        {
+          error: null,
+          credential: issued.credentialLink || null,
+          message: 'New link created.',
+        },
+        { headers: privateHeaders },
+      )
+    }
     const etag = field(form, 'etag')
+    if (intent === 'changeOrganizationMemberEmail') {
+      const email = field(form, 'email', 320).trim()
+      if (!etag || !email)
+        throw new Response('Invalid form', { status: 400, headers: privateHeaders })
+      await api.changeEmail({ name, etag, email })
+      return data(
+        { error: null, credential: null, message: 'Email changed.' },
+        { headers: privateHeaders },
+      )
+    }
     if (intent === 'setOrganizationMemberRole') {
       const role = organizationMembershipRole(field(form, 'role'))
       const current =
@@ -180,7 +216,7 @@ export async function action({ request, context }: Route.ActionArgs) {
     )
   } catch (error) {
     // During a rolling upgrade, an older Coral Instance does not serve the new
-    // role or invite methods yet (ADR 0046).
+    // people management methods yet (ADR 0046).
     if (error instanceof ConnectError && error.code === Code.Unimplemented)
       return data(
         {
