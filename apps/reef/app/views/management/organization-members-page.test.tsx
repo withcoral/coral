@@ -30,6 +30,10 @@ function member(
   name: string,
   state: MemberState,
   role: OrganizationMembershipView['role'] = 'Member',
+  flags: {
+    canMakeCredentialLink?: boolean
+    hasSignInCredential?: boolean
+  } = {},
 ): OrganizationMembershipView {
   return {
     name: `organizationMemberships/${id}`,
@@ -38,6 +42,8 @@ function member(
     role,
     state,
     upstreamDisabled: state === 'Disabled',
+    canMakeCredentialLink: flags.canMakeCredentialLink,
+    hasSignInCredential: flags.hasSignInCredential,
     soleOwnerOf: [],
   }
 }
@@ -357,4 +363,324 @@ it('offers Resend invitation only on Invited rows when enabled and submits direc
   expect(typeof submitted[0]!.requestId).toBe('string')
   expect(submitted[0]!.requestId).not.toBe('')
   expect(submitted[1]!.requestId).not.toBe(submitted[0]!.requestId)
+})
+
+// Catches: showing New link on ineligible rows, issuing a link without
+// confirming first, showing or omitting the existing-password notice on the
+// wrong branch, losing the revealed link on Escape or revalidation, or minting
+// a second requestId on retry / reusing one across separate opens.
+it('confirms New link with credential-aware copy and reveals the one-time link safely', async () => {
+  const link = 'https://coral.example.com/oauth/credential?token=reissued'
+  let rows = [
+    member('ada', 'Ada', 'Enabled', 'Owner', {
+      canMakeCredentialLink: true,
+      hasSignInCredential: true,
+    }),
+    member('ben', 'Ben', 'Not joined', 'Member', {
+      canMakeCredentialLink: true,
+      hasSignInCredential: true,
+    }),
+    member('cy', 'Cy', 'Invited', 'Member', {
+      canMakeCredentialLink: true,
+      hasSignInCredential: false,
+    }),
+    member('dee', 'Dee', 'Enabled', 'Member', {
+      canMakeCredentialLink: false,
+      hasSignInCredential: false,
+    }),
+  ]
+  const submitted: {
+    intent: FormDataEntryValue | null
+    name: FormDataEntryValue | null
+    requestId: FormDataEntryValue | null
+    csrf: FormDataEntryValue | null
+  }[] = []
+  let nextResponse: { error: string | null; credential: string | null; message?: string } = {
+    error: null,
+    credential: link,
+    message: 'New link created.',
+  }
+
+  renderRoute(
+    () => (
+      <OrganizationMembersPage
+        inviteMode="none"
+        memberships={rows}
+        candidates={[]}
+        currentUser="users/ada"
+        nextPage=""
+        form={form}
+      />
+    ),
+    {
+      entry: '/organization/members',
+      wrapper: WithToasts,
+      action: async ({ request }) => {
+        const data = await request.formData()
+        submitted.push({
+          intent: data.get('intent'),
+          name: data.get('name'),
+          requestId: data.get('requestId'),
+          csrf: data.get('csrf'),
+        })
+        if (!nextResponse.error && nextResponse.credential) {
+          // Even if revalidation drops the target row, the one-time link must stay visible.
+          rows = rows.filter((row) => row.name !== data.get('name'))
+        }
+        return nextResponse
+      },
+    },
+  )
+
+  const user = userEvent.setup()
+
+  // Ineligible member (e.g. joined IdP user or email-only post-move user) has no New link action.
+  await user.click(screen.getByRole('button', { name: 'Actions for Dee' }))
+  expect((await screen.findAllByRole('menuitem')).map((item) => item.textContent)).toEqual([
+    'Change role',
+    'Remove from organization',
+  ])
+  await user.keyboard('{Escape}')
+
+  // Self with an existing password: mentions your current password and cancels cleanly without submitting.
+  await user.click(screen.getByRole('button', { name: 'Actions for Ada' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'New link' }))
+  const selfConfirm = await screen.findByRole('dialog', { name: 'Make a new link' })
+  expect(submitted).toHaveLength(0)
+  expect(within(selfConfirm).getByText(/Any existing link stops working\./)).toBeTruthy()
+  expect(
+    within(selfConfirm).getByText(/Your current password still works until you use the new link\./),
+  ).toBeTruthy()
+  await user.click(within(selfConfirm).getByRole('button', { name: 'Cancel' }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(submitted).toHaveLength(0)
+
+  // Invited user without a password yet: omits the existing-password sentence.
+  await user.click(screen.getByRole('button', { name: 'Actions for Cy' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'New link' }))
+  const invitedConfirm = await screen.findByRole('dialog', { name: 'Make a new link' })
+  expect(within(invitedConfirm).getByText(/Any existing link stops working\./)).toBeTruthy()
+  expect(within(invitedConfirm).queryByText(/password/i)).toBeNull()
+
+  // Refusal keeps the confirmation open and retrying inside it reuses the same requestId.
+  nextResponse = {
+    error: 'Coral could not make a new link. Coral is not available.',
+    credential: null,
+  }
+  await user.click(within(invitedConfirm).getByRole('button', { name: 'Make new link' }))
+  expect(
+    await within(invitedConfirm).findByText(
+      'Coral could not make a new link. Coral is not available.',
+    ),
+  ).toBeTruthy()
+
+  // Missing credential in a non-error response also stays open with recovery guidance.
+  nextResponse = { error: null, credential: null, message: 'New link created.' }
+  await user.click(within(invitedConfirm).getByRole('button', { name: 'Make new link' }))
+  expect(
+    await within(invitedConfirm).findByText('Close this dialog. Make a new link again.'),
+  ).toBeTruthy()
+  expect(submitted).toHaveLength(2)
+  expect(submitted[1]!.requestId).toBe(submitted[0]!.requestId)
+  await user.click(within(invitedConfirm).getByRole('button', { name: 'Cancel' }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+
+  // Member with an existing password: mentions their current password, submits fresh requestId,
+  // reveals the one-time link with focus on Copy link, blocks Escape, and survives revalidation.
+  nextResponse = { error: null, credential: link, message: 'New link created.' }
+  await user.click(screen.getByRole('button', { name: 'Actions for Ben' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'New link' }))
+  const memberConfirm = await screen.findByRole('dialog', { name: 'Make a new link' })
+  expect(
+    within(memberConfirm).getByText(
+      /Their current password still works until they use the new link\./,
+    ),
+  ).toBeTruthy()
+  await user.click(within(memberConfirm).getByRole('button', { name: 'Make new link' }))
+
+  const linkDialog = await screen.findByRole('dialog', { name: 'Save the one-time link' })
+  expect(submitted).toHaveLength(3)
+  expect(submitted[2]).toMatchObject({
+    intent: 'makeCredentialLink',
+    name: 'organizationMemberships/ben',
+    csrf: 'test-csrf',
+  })
+  expect(typeof submitted[2]!.requestId).toBe('string')
+  expect(submitted[2]!.requestId).not.toBe('')
+  expect(submitted[2]!.requestId).not.toBe(submitted[0]!.requestId)
+
+  expect(within(linkDialog).getByText(link)).toBeTruthy()
+  expect(within(linkDialog).getByText(/Give it to the person to set their password\./)).toBeTruthy()
+  const copyButton = within(linkDialog).getByRole('button', { name: 'Copy link' })
+  expect(document.activeElement).toBe(copyButton)
+
+  await user.keyboard('{Escape}')
+  expect(screen.getByRole('dialog', { name: 'Save the one-time link' })).toBe(linkDialog)
+
+  await user.click(copyButton)
+  expect(await navigator.clipboard.readText()).toBe(link)
+  expect(within(linkDialog).getByRole('button', { name: 'Copy link: copied' })).toBeTruthy()
+
+  await user.click(within(linkDialog).getByRole('button', { name: 'Close' }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+
+  // Self-issued link reveal addresses the owner directly in second person.
+  await user.click(screen.getByRole('button', { name: 'Actions for Ada' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'New link' }))
+  const selfConfirmAgain = await screen.findByRole('dialog', { name: 'Make a new link' })
+  await user.click(within(selfConfirmAgain).getByRole('button', { name: 'Make new link' }))
+  const selfLinkDialog = await screen.findByRole('dialog', { name: 'Save the one-time link' })
+  expect(within(selfLinkDialog).getByText(/Open it to set your password\./)).toBeTruthy()
+  await user.click(within(selfLinkDialog).getByRole('button', { name: 'Close' }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+})
+
+// Catches: offering Change email when canChangeEmail is false (after a move to
+// an identity provider), allowing blank/unchanged submissions, dropping etag,
+// closing or wiping input on a named-holder EMAIL_HELD refusal, or hiding the
+// confirmation toast after a successful email change.
+it('offers Change email only when allowed, surfaces named-holder refusal, and submits etag', async () => {
+  const memberships = [
+    member('ada', 'Ada', 'Enabled', 'Owner', {
+      canMakeCredentialLink: true,
+      hasSignInCredential: true,
+    }),
+    member('ben', 'Ben', 'Not joined', 'Member', {
+      canMakeCredentialLink: true,
+      hasSignInCredential: true,
+    }),
+  ]
+  const user = userEvent.setup()
+
+  // After a move to an identity provider, New link stays for unjoined password
+  // holders, while Change email does not appear for anyone.
+  const withoutEmailChange = renderRoute(
+    <OrganizationMembersPage
+      inviteMode="none"
+      canChangeEmail={false}
+      memberships={memberships}
+      candidates={[]}
+      currentUser="users/ada"
+      nextPage=""
+      form={form}
+    />,
+    { entry: '/organization/members', wrapper: WithToasts },
+  )
+  await user.click(screen.getByRole('button', { name: 'Actions for Ben' }))
+  expect((await screen.findAllByRole('menuitem')).map((item) => item.textContent)).toEqual([
+    'New link',
+    'Change role',
+    'Remove from organization',
+  ])
+  withoutEmailChange.unmount()
+
+  const submitted: {
+    intent: FormDataEntryValue | null
+    name: FormDataEntryValue | null
+    etag: FormDataEntryValue | null
+    email: FormDataEntryValue | null
+    csrf: FormDataEntryValue | null
+  }[] = []
+  let failHeld = true
+
+  renderRoute(
+    <OrganizationMembersPage
+      inviteMode="credential_link"
+      canChangeEmail
+      memberships={memberships}
+      candidates={[]}
+      currentUser="users/ada"
+      nextPage=""
+      form={form}
+    />,
+    {
+      entry: '/organization/members',
+      wrapper: WithToasts,
+      action: async ({ request }) => {
+        const data = await request.formData()
+        submitted.push({
+          intent: data.get('intent'),
+          name: data.get('name'),
+          etag: data.get('etag'),
+          email: data.get('email'),
+          csrf: data.get('csrf'),
+        })
+        if (failHeld) {
+          failHeld = false
+          return {
+            error: 'Ada already uses this email address. Enter a different email address.',
+            credential: null,
+          }
+        }
+        return { error: null, credential: null, message: 'Email changed.' }
+      },
+    },
+  )
+
+  // Self dialog uses second-person title and allows a case-only edit.
+  await user.click(screen.getByRole('button', { name: 'Actions for Ada' }))
+  expect((await screen.findAllByRole('menuitem')).map((item) => item.textContent)).toEqual([
+    'New link',
+    'Change email',
+    'Change role',
+    'Remove from organization',
+  ])
+  await user.click(screen.getByRole('menuitem', { name: 'Change email' }))
+  const selfDialog = await screen.findByRole('dialog', { name: 'Change your email' })
+  const selfEmail = within(selfDialog).getByLabelText('Email') as HTMLInputElement
+  const selfSave = within(selfDialog).getByRole('button', { name: 'Save email' })
+  expect(selfEmail.value).toBe('ada@example.com')
+  expect(selfSave).toBeDisabled()
+  await user.clear(selfEmail)
+  await user.type(selfEmail, 'Ada@example.com')
+  expect(selfSave).toBeEnabled()
+  await user.click(within(selfDialog).getByRole('button', { name: 'Cancel' }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+
+  // Another member: starts disabled when unchanged or blank, keeps input on
+  // named-holder refusal, then closes with toast on success.
+  await user.click(screen.getByRole('button', { name: 'Actions for Ben' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'Change email' }))
+  const dialog = await screen.findByRole('dialog', { name: "Change Ben's email" })
+  const email = within(dialog).getByLabelText('Email') as HTMLInputElement
+  const save = within(dialog).getByRole('button', { name: 'Save email' })
+  expect(email.value).toBe('ben@example.com')
+  expect(save).toBeDisabled()
+
+  await user.clear(email)
+  expect(save).toBeDisabled()
+
+  await user.type(email, 'ada@example.com')
+  expect(save).toBeEnabled()
+  await user.click(save)
+
+  expect(
+    await within(dialog).findByText(
+      'Ada already uses this email address. Enter a different email address.',
+    ),
+  ).toBeTruthy()
+  expect(email.value).toBe('ada@example.com')
+
+  await user.clear(email)
+  await user.type(email, 'ben.updated@example.com')
+  await user.click(save)
+
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(await screen.findByText('Email changed.')).toBeTruthy()
+  expect(submitted).toEqual([
+    {
+      intent: 'changeOrganizationMemberEmail',
+      name: 'organizationMemberships/ben',
+      etag: 'ben',
+      email: 'ada@example.com',
+      csrf: 'test-csrf',
+    },
+    {
+      intent: 'changeOrganizationMemberEmail',
+      name: 'organizationMemberships/ben',
+      etag: 'ben',
+      email: 'ben.updated@example.com',
+      csrf: 'test-csrf',
+    },
+  ])
 })
