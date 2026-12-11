@@ -360,16 +360,15 @@ impl NotificationModule {
         endpoint: &str,
         now: UnixNanos,
     ) -> Result<(), Error> {
+        let mut tx = self.database.begin_read_snapshot().await?;
+        self.organization
+            .check_inspection_in_transaction(&mut tx, actor)
+            .await?;
         let contact = self.config.contact_url().ok_or(Error::WebPushUnavailable)?;
         let parsed_endpoint = EndpointUrl::<PushEndpoint>::parse(endpoint, &self.config.push_hosts)
             .map_err(|error| {
                 Error::InvalidPushEndpoint(PushEndpointRefusal::from_outbound(&error))
             })?;
-
-        let mut tx = self.database.begin_read_snapshot().await?;
-        self.organization
-            .check_inspection_in_transaction(&mut tx, actor)
-            .await?;
         let row = repository::find_user_web_push_by_endpoint(
             &mut tx,
             actor.user_id().as_str(),
@@ -408,8 +407,7 @@ impl NotificationModule {
             return Ok(());
         }
         tracing::warn!(
-            status = response.status.as_u16(),
-            reason = response.reason.as_deref().unwrap_or(""),
+            http.response.status_code = coral_telemetry::safe::number(response.status.as_u16()),
             "test Web Push was rejected by the push service"
         );
         Err(Error::PushDeliveryRejected {

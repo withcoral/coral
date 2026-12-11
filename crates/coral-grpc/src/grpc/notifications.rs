@@ -1,6 +1,6 @@
 use super::status::{self, safe_status, safe_status_with};
 use super::{GrpcServices, management as wire};
-use coral_notification::WebPushSubscriptionInput;
+use coral_notification::{PushEndpointRefusal, WebPushSubscriptionInput};
 use coral_outbound::PushError;
 use tonic::{Code, Request, Response, Status};
 use zeroize::Zeroizing;
@@ -9,7 +9,14 @@ fn error(failure: coral_notification::Error) -> Status {
     use coral_notification::Error as E;
     match failure {
         E::WebPushUnavailable => safe_status(Code::FailedPrecondition, "WEB_PUSH_UNAVAILABLE"),
-        E::InvalidPushEndpoint(refusal) => safe_status(Code::InvalidArgument, refusal.code()),
+        E::InvalidPushEndpoint(refusal) => safe_status(
+            Code::InvalidArgument,
+            match refusal {
+                PushEndpointRefusal::InvalidUrl => "PUSH_ENDPOINT_INVALID",
+                PushEndpointRefusal::HttpsRequired => "PUSH_ENDPOINT_HTTPS_REQUIRED",
+                PushEndpointRefusal::HostNotAllowed => "PUSH_HOST_NOT_ALLOWED",
+            },
+        ),
         E::InvalidSubscriptionKeys => {
             safe_status(Code::InvalidArgument, "PUSH_SUBSCRIPTION_KEYS_INVALID")
         }
