@@ -1352,6 +1352,39 @@ export const InviteOrganizationMemberLink: Story = {
     await body.findByRole('dialog', { name: 'Save the one-time link' })
   },
 }
+export const AddOrganizationMemberDialog: Story = {
+  render: () => (
+    <OrganizationMembersPage
+      {...organizationMembers}
+      inviteMode="identity_provider"
+      memberships={[
+        ...organizationMembers.memberships,
+        {
+          name: 'organizationMemberships/priya',
+          etag: 'users/priya',
+          profile: { user: 'users/priya', name: '', email: 'priya@example.com', local: false },
+          role: 'Member',
+          state: 'Not joined',
+          upstreamDisabled: false,
+          soleOwnerOf: [],
+        },
+      ]}
+    />
+  ),
+  play: async ({ canvas, canvasElement }) => {
+    await userEvent.click(canvas.getByRole('button', { name: 'Add member' }))
+    const dialog = await within(canvasElement.ownerDocument.body).findByRole('dialog', {
+      name: 'Add member',
+    })
+    await waitFor(() =>
+      expect(
+        within(dialog).getByText(
+          'Enter their email address. Coral does not send an email or link. They join when they sign in through your identity provider with that email.',
+        ),
+      ).toBeVisible(),
+    )
+  },
+}
 export const DisabledOrganizationMembers: Story = {
   render: () => (
     <OrganizationMembersPage

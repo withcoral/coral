@@ -95,6 +95,7 @@ impl GrpcServices {
             view.organization_mcp_endpoint = format!("{origin}/mcp");
         }
         view.invite_mode = invite_mode(self.invite_mode).into();
+        view.can_resend_invitation = Some(self.organization_people.can_resend_invitation());
         view
     }
 }
@@ -130,6 +131,7 @@ fn workspace(evidence: &WorkspaceEvidence, meta: ResourceMetadata) -> wire::Work
         mcp_endpoint: String::new(),
         organization_mcp_endpoint: String::new(),
         invite_mode: wire::InviteMode::Unspecified.into(),
+        can_resend_invitation: None,
         etag: meta.version.to_string(),
         create_time: meta.created_at.map(timestamp),
         update_time: meta.updated_at.map(timestamp),

@@ -8,13 +8,14 @@ import { ActionDialog, ActionDialogContent, ActionNotice, PersonField, RoleField
 import { ManagementLayout, trail } from './layout'
 import { MembersTable } from './members-table'
 import { personLabel } from './person'
-import type {
-  ActionResult,
-  FormContext,
-  InviteModeView,
-  MemberState,
-  OrganizationPersonView,
-  PersonView,
+import {
+  sendsOrganizationInvitation,
+  type ActionResult,
+  type FormContext,
+  type InviteModeView,
+  type MemberState,
+  type OrganizationPersonView,
+  type PersonView,
 } from './types'
 import * as styles from './management.css'
 
@@ -30,11 +31,11 @@ export interface OrganizationMembershipView {
 }
 
 function organizationStates(
-  inviteMode: InviteModeView,
+  sendsInvitation: boolean,
   memberships: readonly OrganizationMembershipView[],
 ): readonly [MemberState, ...MemberState[]] {
-  const showInvited = inviteMode !== 'none' || memberships.some((m) => m.state === 'Invited')
-  const showNotJoined = inviteMode === 'none' || memberships.some((m) => m.state === 'Not joined')
+  const showInvited = sendsInvitation || memberships.some((m) => m.state === 'Invited')
+  const showNotJoined = !sendsInvitation || memberships.some((m) => m.state === 'Not joined')
   return [
     'Enabled',
     ...(showInvited ? (['Invited'] as const) : []),
@@ -61,6 +62,7 @@ export function OrganizationMembersPage({
   nextPage: string
   form: FormContext
 }) {
+  const sendsInvitation = sendsOrganizationInvitation(inviteMode, canResendInvitation)
   const [inviteOpen, setInviteOpen] = useState(false)
   const inviteTrigger = useRef<HTMLButtonElement>(null)
   const resendFetcher = useFetcher<ActionResult>()
@@ -81,18 +83,21 @@ export function OrganizationMembersPage({
         onOpenChange={setInviteOpen}
         trigger={inviteTrigger}
         inviteMode={inviteMode}
+        sendsInvitation={sendsInvitation}
         form={form}
       />
       <ActionNotice result={resendFetcher.data} />
       <MembersTable
         ariaLabel="Members"
         currentUser={currentUser}
-        states={organizationStates(inviteMode, memberships)}
+        states={organizationStates(sendsInvitation, memberships)}
         action={
           inviteMode !== 'none' ? (
             <Button.Container ref={inviteTrigger} onClick={() => setInviteOpen(true)}>
               <Button.Icon name="Plus" />
-              <Button.Text className={toolbarActionLabel}>Invite</Button.Text>
+              <Button.Text className={toolbarActionLabel}>
+                {sendsInvitation ? 'Invite' : 'Add member'}
+              </Button.Text>
             </Button.Container>
           ) : undefined
         }
@@ -139,12 +144,14 @@ function InviteMemberDialog({
   onOpenChange,
   trigger,
   inviteMode,
+  sendsInvitation,
   form,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
   trigger: React.RefObject<HTMLButtonElement | null>
   inviteMode: InviteModeView
+  sendsInvitation: boolean
   form: FormContext
 }) {
   const [credentialLink, setCredentialLink] = useState<string | null>(null)
@@ -171,6 +178,7 @@ function InviteMemberDialog({
             ) : (
               <InviteFormStep
                 inviteMode={inviteMode}
+                sendsInvitation={sendsInvitation}
                 form={form}
                 onPendingChange={setPending}
                 onClose={closeAll}
@@ -189,29 +197,34 @@ function InviteMemberDialog({
 
 function InviteFormStep({
   inviteMode,
+  sendsInvitation,
   form,
   onPendingChange,
   onClose,
   onCredentialLink,
 }: {
   inviteMode: InviteModeView
+  sendsInvitation: boolean
   form: FormContext
   onPendingChange: (pending: boolean) => void
   onClose: () => void
   onCredentialLink: (link: string) => void
 }) {
   const [mode] = useState(inviteMode)
+  const [isInvite] = useState(sendsInvitation)
   const [email, setEmail] = useState('')
   const emailId = useId()
+  const description =
+    mode === 'credential_link'
+      ? 'Enter their email address. Give them the one-time link to set their password.'
+      : isInvite
+        ? 'Enter their email address.'
+        : 'Enter their email address. Coral does not send an email or link. They join when they sign in through your identity provider with that email.'
   return (
     <ActionDialogContent
-      title="Invite member"
-      submit="Invite"
-      description={
-        mode === 'credential_link'
-          ? 'Enter their email address. Give them the one-time link to set their password.'
-          : 'Enter their email address.'
-      }
+      title={isInvite ? 'Invite member' : 'Add member'}
+      submit={isInvite ? 'Invite' : 'Add member'}
+      description={description}
       intent="inviteOrganizationMember"
       form={form}
       disabled={!email.trim()}
@@ -227,10 +240,13 @@ function InviteFormStep({
           onCredentialLink(result.credential)
           return
         }
-        addToast('success', { title: result.message ?? 'Member invited.' })
+        addToast('success', {
+          title: result.message ?? (isInvite ? 'Member invited.' : 'Member added.'),
+        })
         onClose()
       }}
     >
+      {!isInvite && <input type="hidden" name="mode" value="add" />}
       <div className={styles.field}>
         <Typography.BodySmallStrong as="label" htmlFor={emailId}>
           Email

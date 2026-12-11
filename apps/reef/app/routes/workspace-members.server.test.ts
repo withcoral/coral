@@ -25,12 +25,14 @@ const person = (id: string, email: string, enabled = true) => ({
 let added: { email: string; requestId: string }[]
 let refuse: Set<string>
 let inviteMode: InviteMode
+let canResendInvitation: boolean | undefined
 let listOrganization: () => { memberships: ReturnType<typeof person>[] }
 
 beforeEach(() => {
   added = []
   refuse = new Set()
   inviteMode = InviteMode.UNSPECIFIED
+  canResendInvitation = undefined
   listOrganization = () => ({
     memberships: [
       person('ada', 'ada@example.com'),
@@ -47,6 +49,7 @@ beforeEach(() => {
         effectiveRole: WorkspaceRole.OWNER,
         state: WorkspaceState.ACTIVE,
         inviteMode,
+        canResendInvitation,
       }),
     },
     memberships: {
@@ -151,21 +154,40 @@ it('offers enabled organization members with an email who are not members yet', 
 })
 
 // Catches: a workspace owner who cannot list the organization losing the page,
-// or losing invite_mode needed for the Add members dialog hint.
+// or losing invite_mode / optional can_resend_invitation needed for the Add members dialog hint.
 it.each([
-  ['none (unspecified)', InviteMode.UNSPECIFIED, 'none'],
-  ['credential_link', InviteMode.CREDENTIAL_LINK, 'credential_link'],
-  ['identity_provider', InviteMode.IDENTITY_PROVIDER, 'identity_provider'],
+  ['none (unspecified)', InviteMode.UNSPECIFIED, undefined, 'none'],
+  ['credential_link', InviteMode.CREDENTIAL_LINK, false, 'credential_link'],
+  [
+    'identity_provider (older Coral, field unset)',
+    InviteMode.IDENTITY_PROVIDER,
+    undefined,
+    'identity_provider',
+  ],
+  [
+    'identity_provider (without directory hook)',
+    InviteMode.IDENTITY_PROVIDER,
+    false,
+    'identity_provider',
+  ],
+  [
+    'identity_provider (with directory hook)',
+    InviteMode.IDENTITY_PROVIDER,
+    true,
+    'identity_provider',
+  ],
 ] as const)(
-  'falls back to typed emails and projects invite_mode %s when you cannot list the organization',
-  async (_, mode, expectedMode) => {
+  'falls back to typed emails and projects invite capabilities for %s when you cannot list the organization',
+  async (_, mode, canResend, expectedMode) => {
     inviteMode = mode
+    canResendInvitation = canResend
     listOrganization = () => {
       throw new ConnectError('denied', Code.PermissionDenied)
     }
     const result = await load()
     expect(result.data.candidates).toBeNull()
     expect(result.data.inviteMode).toBe(expectedMode)
+    expect(result.data.canResendInvitation).toBe(canResend)
   },
 )
 

@@ -147,32 +147,68 @@ it('names the role button with the chosen role', async () => {
   expect(within(dialog).getByRole('button', { name: 'Role: Owner' })).toBeTruthy()
 })
 
-// Catches: telling a workspace owner to wait for a sign-in when an organization
-// owner must invite an unjoined person first, or showing the invite hint when invite_mode is none.
-it.each<[InviteModeView, PersonView[] | null, string]>([
+// Catches: telling a workspace owner to wait for a sign-in when an organization owner
+// must add or invite a person who is not in the organization yet, claiming Coral invites
+// people under plain identity-provider admission, dropping rolling-upgrade invite copy
+// when `canResendInvitation` is unset, or showing the hint when invite_mode is none.
+it.each<[InviteModeView, boolean | undefined, PersonView[] | null, string]>([
   [
     'none',
+    false,
     [],
     'Choose people or enter their email. A person appears here after they sign in to Coral.',
   ],
   [
     'none',
+    false,
     null,
     'Enter the email of a member of your organization. They must sign in to Coral before you can add them.',
   ],
   [
     'credential_link',
+    false,
     [],
-    'Choose people or enter their email. If a person has not signed in yet, ask an organization owner to invite them first.',
+    'Choose people or enter their email. If a person is not in your organization yet, ask an organization owner to invite them first.',
+  ],
+  [
+    'credential_link',
+    false,
+    null,
+    'Enter the email of a member of your organization. If a person is not in your organization yet, ask an organization owner to invite them first.',
   ],
   [
     'identity_provider',
+    false,
+    [],
+    'Choose people or enter their email. If a person is not in your organization yet, ask an organization owner to add them first.',
+  ],
+  [
+    'identity_provider',
+    false,
     null,
-    'Enter the email of a member of your organization. If they have not signed in yet, ask an organization owner to invite them first.',
+    'Enter the email of a member of your organization. If a person is not in your organization yet, ask an organization owner to add them first.',
+  ],
+  [
+    'identity_provider',
+    true,
+    [],
+    'Choose people or enter their email. If a person is not in your organization yet, ask an organization owner to invite them first.',
+  ],
+  [
+    'identity_provider',
+    true,
+    null,
+    'Enter the email of a member of your organization. If a person is not in your organization yet, ask an organization owner to invite them first.',
+  ],
+  [
+    'identity_provider',
+    undefined,
+    null,
+    'Enter the email of a member of your organization. If a person is not in your organization yet, ask an organization owner to invite them first.',
   ],
 ])(
-  'shows the %s hint when candidates is %j',
-  async (inviteMode, candidates, expectedDescription) => {
+  'shows the %s hint (canResendInvitation=%s) when candidates is %j',
+  async (inviteMode, canResendInvitation, candidates, expectedDescription) => {
     renderRoute(() => (
       <AddMembersDialog
         candidates={candidates}
@@ -180,6 +216,7 @@ it.each<[InviteModeView, PersonView[] | null, string]>([
         disabled={false}
         form={{ csrf: 'test-csrf', requestId: 'test-request' }}
         inviteMode={inviteMode}
+        canResendInvitation={canResendInvitation}
       />
     ))
     const user = userEvent.setup()

@@ -44,11 +44,16 @@ function member(
 
 const form = { csrf: 'test-csrf', requestId: '00000000-0000-4000-8000-0000000000aa' }
 
-function renderPage(inviteMode: InviteModeView, action?: ActionFunction) {
+function renderPage(
+  inviteMode: InviteModeView,
+  action?: ActionFunction,
+  options: { canResendInvitation?: boolean; memberships?: OrganizationMembershipView[] } = {},
+) {
   return renderRoute(
     <OrganizationMembersPage
       inviteMode={inviteMode}
-      memberships={[member('ada', 'Ada', 'Enabled', 'Owner')]}
+      canResendInvitation={options.canResendInvitation}
+      memberships={options.memberships ?? [member('ada', 'Ada', 'Enabled', 'Owner')]}
       candidates={[]}
       currentUser="users/ada"
       nextPage=""
@@ -107,10 +112,11 @@ it('renders each State with its own icon shape and filters members by State', as
   }
 })
 
-// Catches: offering Invite or the Invited filter when invite_mode is none.
-it('hides Invite and offers Not joined rather than Invited when invite_mode is none', async () => {
+// Catches: offering Invite, Add member, or the Invited filter when invite_mode is none.
+it('hides Invite and Add member and offers Not joined rather than Invited when invite_mode is none', async () => {
   renderPage('none')
   expect(screen.queryByRole('button', { name: 'Invite' })).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Add member' })).toBeNull()
   const user = userEvent.setup()
   await user.click(screen.getByRole('button', { name: 'Filter members by state: All states' }))
   const choices = (await screen.findAllByRole('menuitemradio')).map((item) => item.textContent)
@@ -158,6 +164,11 @@ it('shows the Credential Link once with a copy button in credential_link mode', 
 
   await user.click(screen.getByRole('button', { name: 'Invite' }))
   const dialog = await screen.findByRole('dialog', { name: 'Invite member' })
+  expect(
+    within(dialog).getByText(
+      'Enter their email address. Give them the one-time link to set their password.',
+    ),
+  ).toBeTruthy()
   const submit = within(dialog).getByRole('button', { name: 'Invite' })
   expect(submit).toBeDisabled()
 
@@ -183,24 +194,100 @@ it('shows the Credential Link once with a copy button in credential_link mode', 
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 })
 
-// Catches: identity_provider mode leaving the dialog open, showing a link, or
-// dropping the confirmation after inviting.
-it('closes the dialog with confirmation and shows no link in identity_provider mode', async () => {
-  renderPage('identity_provider', async () => ({
-    error: null,
-    credential: null,
-    message: 'Member invited.',
-  }))
+// Catches: plain identity_provider mode claiming Coral sends an invite/link,
+// showing Invited instead of Not joined in the State filter, or directory-backed
+// identity_provider mode losing Invite copy.
+it.each([
+  {
+    label: 'plain identity_provider pre-addition',
+    canResendInvitation: false,
+    expectedStates: ['All states', 'Enabled', 'Not joined', 'Disabled'],
+    buttonName: 'Add member',
+    absentButtonName: 'Invite',
+    dialogTitle: 'Add member',
+    submitName: 'Add member',
+    description:
+      'Enter their email address. Coral does not send an email or link. They join when they sign in through your identity provider with that email.',
+    expectedMode: 'add',
+    toastMessage: 'Member added.',
+  },
+  {
+    label: 'directory-backed identity_provider invitation',
+    canResendInvitation: true,
+    expectedStates: ['All states', 'Enabled', 'Invited', 'Disabled'],
+    buttonName: 'Invite',
+    absentButtonName: 'Add member',
+    dialogTitle: 'Invite member',
+    submitName: 'Invite',
+    description: 'Enter their email address.',
+    expectedMode: null,
+    toastMessage: 'Member invited.',
+  },
+])(
+  'uses honest copy and closes without a link in $label mode',
+  async ({
+    canResendInvitation,
+    expectedStates,
+    buttonName,
+    absentButtonName,
+    dialogTitle,
+    submitName,
+    description,
+    expectedMode,
+    toastMessage,
+  }) => {
+    const submitted: {
+      intent: FormDataEntryValue | null
+      mode: FormDataEntryValue | null
+      email: FormDataEntryValue | null
+    }[] = []
+    renderPage(
+      'identity_provider',
+      async ({ request }) => {
+        const data = await request.formData()
+        submitted.push({
+          intent: data.get('intent'),
+          mode: data.get('mode'),
+          email: data.get('email'),
+        })
+        return { error: null, credential: null, message: toastMessage }
+      },
+      { canResendInvitation },
+    )
 
+    const user = userEvent.setup()
+    expect(screen.queryByRole('button', { name: absentButtonName })).toBeNull()
+    await user.click(screen.getByRole('button', { name: 'Filter members by state: All states' }))
+    const choices = (await screen.findAllByRole('menuitemradio')).map((item) => item.textContent)
+    expect(choices).toEqual(expectedStates)
+    await user.keyboard('{Escape}')
+
+    await user.click(screen.getByRole('button', { name: buttonName }))
+    const dialog = await screen.findByRole('dialog', { name: dialogTitle })
+    expect(within(dialog).getByText(description)).toBeTruthy()
+    await user.type(within(dialog).getByLabelText('Email'), 'ben@example.com')
+    await user.click(within(dialog).getByRole('button', { name: submitName }))
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(submitted).toEqual([
+      { intent: 'inviteOrganizationMember', mode: expectedMode, email: 'ben@example.com' },
+    ])
+    expect(await screen.findByText(toastMessage)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /Copy link/ })).toBeNull()
+  },
+)
+
+// Catches: hiding the Invited filter option in plain identity_provider mode when a row
+// still carries the Invited state.
+it('keeps Invited in the State filter when a row has that state in plain identity_provider mode', async () => {
+  renderPage('identity_provider', undefined, {
+    canResendInvitation: false,
+    memberships: [member('ada', 'Ada', 'Enabled', 'Owner'), member('ben', 'Ben', 'Invited')],
+  })
   const user = userEvent.setup()
-  await user.click(screen.getByRole('button', { name: 'Invite' }))
-  const dialog = await screen.findByRole('dialog', { name: 'Invite member' })
-  await user.type(within(dialog).getByLabelText('Email'), 'ben@example.com')
-  await user.click(within(dialog).getByRole('button', { name: 'Invite' }))
-
-  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-  expect(await screen.findByText('Member invited.')).toBeTruthy()
-  expect(screen.queryByRole('button', { name: /Copy link/ })).toBeNull()
+  await user.click(screen.getByRole('button', { name: 'Filter members by state: All states' }))
+  const choices = (await screen.findAllByRole('menuitemradio')).map((item) => item.textContent)
+  expect(choices).toEqual(['All states', 'Enabled', 'Invited', 'Not joined', 'Disabled'])
 })
 
 // Catches: a held-email refusal or a missing Credential Link closing the dialog

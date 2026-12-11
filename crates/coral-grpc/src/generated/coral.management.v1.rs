@@ -9229,6 +9229,9 @@ pub struct Workspace {
     /// How an Organization Owner invites people in this deployment.
     #[prost(enumeration = "InviteMode", tag = "14")]
     pub invite_mode: i32,
+    /// Whether an Organization Owner can resend an invitation to an unjoined Member.
+    #[prost(bool, optional, tag = "15")]
+    pub can_resend_invitation: ::core::option::Option<bool>,
 }
 /// First-party creation request.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
