@@ -3,60 +3,23 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
 use coral_credentials::CredentialVault;
 use coral_db::{Database, UnixNanos};
-use coral_outbound::{EndpointUrl, PushEndpoint, PushHost};
+use coral_outbound::{EndpointUrl, PushEndpoint};
 use coral_workspace::{AuthenticatedUser, OrganizationModule};
-use http::header::{HeaderName, HeaderValue};
 use url::Url;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+use crate::channel::{NotificationChannel, WebPushChannel, WebPushSubscriptionTarget};
 use crate::error::PushEndpointRefusal;
 use crate::payload::DeclarativeWebPushPayload;
-use crate::repository::{self, VapidKeyRow, WebPushSubscriptionRow};
-use crate::{Error, PushSender, PushTransport, SubscriptionKeys, VapidKey};
+use crate::repository::{self, WebPushSubscriptionRow};
+use crate::vapid::{WebPushConfig, get_or_create_vapid_key, subscription_auth_record};
+use crate::{Error, PushTransport, SubscriptionKeys};
 
 /// Time-to-live for a test notification sent from Reef's Notifications page.
 const TEST_PUSH_TTL: Duration = Duration::from_secs(60);
-
-/// Web Push deployment settings resolved at bootstrap.
-#[derive(Clone, Debug)]
-pub struct WebPushConfig {
-    /// Whether `[notifications] web_push` is enabled (defaults to `true`).
-    pub enabled: bool,
-    /// Additional operator-allowed push hosts (`[notifications] push_hosts`).
-    pub push_hosts: Vec<PushHost>,
-    /// `listeners.web.public_url`, set only when signed-in Reef is configured on
-    /// an `https:` URL.
-    pub web_public_url: Option<Url>,
-}
-
-impl WebPushConfig {
-    /// Returns the `https:` contact URL for VAPID `sub` when Web Push is
-    /// offered in this deployment, or `None` when disabled or not on `https:`.
-    #[must_use]
-    pub fn contact_url(&self) -> Option<&Url> {
-        if !self.enabled {
-            return None;
-        }
-        let url = self.web_public_url.as_ref()?;
-        (url.scheme() == "https"
-            && url.host().is_some()
-            && url.username().is_empty()
-            && url.password().is_none()
-            && url.fragment().is_none())
-        .then_some(url)
-    }
-
-    /// Reports whether Web Push is offered by this deployment.
-    #[must_use]
-    pub fn is_available(&self) -> bool {
-        self.contact_url().is_some()
-    }
-}
 
 /// Web Push availability and public VAPID key returned to Reef.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -118,14 +81,16 @@ pub struct WebPushSubscription {
     pub last_seen_at: UnixNanos,
 }
 
-/// Owns Coral's VAPID key pair, Notification Subscriptions, and test push delivery.
+/// Owns Coral's VAPID key pair, Notification Subscriptions, test push delivery,
+/// and Required Action Notification delivery across registered channels.
 #[derive(Clone)]
 pub struct NotificationModule {
     database: Arc<Database>,
     organization: OrganizationModule,
     vault: CredentialVault,
     config: WebPushConfig,
-    transport: Arc<dyn PushTransport>,
+    web_push: WebPushChannel,
+    channels: Vec<Arc<dyn NotificationChannel>>,
 }
 
 impl NotificationModule {
@@ -138,13 +103,37 @@ impl NotificationModule {
         config: WebPushConfig,
         transport: Arc<dyn PushTransport>,
     ) -> Self {
+        let web_push = WebPushChannel::new(
+            Arc::clone(&database),
+            vault.clone(),
+            config.clone(),
+            transport,
+        );
+        let channels: Vec<Arc<dyn NotificationChannel>> = vec![Arc::new(web_push.clone())];
         Self {
             database,
             organization,
             vault,
             config,
-            transport,
+            web_push,
+            channels,
         }
+    }
+
+    /// Replaces the registered delivery channels for unit tests.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn with_channels(mut self, channels: Vec<Arc<dyn NotificationChannel>>) -> Self {
+        self.channels = channels;
+        self
+    }
+
+    pub(crate) fn database(&self) -> &Arc<Database> {
+        &self.database
+    }
+
+    pub(crate) fn channels(&self) -> &[Arc<dyn NotificationChannel>] {
+        &self.channels
     }
 
     /// Returns whether Web Push is available and, when available, Coral's VAPID
@@ -168,7 +157,7 @@ impl NotificationModule {
             return Ok(WebPushSettings::unavailable());
         }
 
-        let key = self.get_or_create_vapid_key(now).await?;
+        let key = get_or_create_vapid_key(&self.database, &self.vault, now).await?;
         Ok(WebPushSettings::available(key.public_key()))
     }
 
@@ -364,7 +353,9 @@ impl NotificationModule {
         self.organization
             .check_inspection_in_transaction(&mut tx, actor)
             .await?;
-        let contact = self.config.contact_url().ok_or(Error::WebPushUnavailable)?;
+        if !self.config.is_available() {
+            return Err(Error::WebPushUnavailable);
+        }
         let parsed_endpoint = EndpointUrl::<PushEndpoint>::parse(endpoint, &self.config.push_hosts)
             .map_err(|error| {
                 Error::InvalidPushEndpoint(PushEndpointRefusal::from_outbound(&error))
@@ -378,136 +369,16 @@ impl NotificationModule {
         .ok_or(Error::SubscriptionNotFound)?;
         tx.commit().await?;
 
-        let auth = self
-            .vault
-            .open_sealed(
-                &subscription_auth_record(&row.subscription_id),
-                &row.sealed_auth,
-            )
-            .map_err(|_error| Error::SubscriptionUnreadable)?;
-        let keys = SubscriptionKeys::parse(&row.p256dh, &auth)
-            .map_err(|_error| Error::CorruptData("stored push subscription keys are invalid"))?;
-
-        let vapid = self.get_or_create_vapid_key(now).await?;
-        let sender = PushSender::new(vapid, contact.clone())?;
         let payload = DeclarativeWebPushPayload::test()
             .to_json_bytes()
             .map_err(|_error| Error::CorruptData("test notification payload failed to encode"))?;
-        let mut message = sender.message(&parsed_endpoint, &keys, &payload, TEST_PUSH_TTL, now)?;
-        message.headers.insert(
-            HeaderName::from_static("urgency"),
-            HeaderValue::from_static("high"),
-        );
-
-        let response = self
-            .transport
-            .post(&parsed_endpoint, message.headers, message.body)
-            .await?;
-        if response.status.is_success() {
-            return Ok(());
-        }
-        tracing::warn!(
-            http.response.status_code = coral_telemetry::safe::number(response.status.as_u16()),
-            "test Web Push was rejected by the push service"
-        );
-        Err(Error::PushDeliveryRejected {
-            status: response.status.as_u16(),
-        })
-    }
-
-    async fn get_or_create_vapid_key(&self, now: UnixNanos) -> Result<VapidKey, Error> {
-        let mut tx = self.database.begin_read_snapshot().await?;
-        let existing = repository::read_vapid_key(&mut tx).await?;
-        tx.commit().await?;
-
-        if let Some(row) = existing {
-            if let Ok(key) = self.open_vapid_row(&row) {
-                return Ok(key);
-            }
-            tracing::warn!(
-                "stored VAPID private key could not be decrypted; replacing with a new key"
-            );
-            return self.replace_unreadable_vapid_key(&row.key_id, now).await;
-        }
-
-        let (candidate, candidate_row) = self.generate_sealed_vapid_row(now)?;
-        let mut tx = self.database.begin().await?;
-        repository::insert_vapid_key_if_absent(&mut tx, &candidate_row).await?;
-        let stored = repository::read_vapid_key(&mut tx)
-            .await?
-            .ok_or(Error::CorruptData("VAPID key row missing after insert"))?;
-        tx.commit().await?;
-
-        if stored.key_id == candidate_row.key_id {
-            return Ok(candidate);
-        }
-        if let Ok(key) = self.open_vapid_row(&stored) {
-            return Ok(key);
-        }
-        tracing::warn!("stored VAPID private key could not be decrypted; replacing with a new key");
-        self.replace_unreadable_vapid_key(&stored.key_id, now).await
-    }
-
-    async fn replace_unreadable_vapid_key(
-        &self,
-        unreadable_key_id: &str,
-        now: UnixNanos,
-    ) -> Result<VapidKey, Error> {
-        let (replacement, replacement_row) = self.generate_sealed_vapid_row(now)?;
-        let mut tx = self.database.begin().await?;
-        let replaced =
-            repository::replace_vapid_key_if_matching(&mut tx, unreadable_key_id, &replacement_row)
-                .await?;
-        if replaced {
-            tx.commit().await?;
-            return Ok(replacement);
-        }
-        let current = repository::read_vapid_key(&mut tx)
-            .await?
-            .ok_or(Error::CorruptData(
-                "VAPID key row missing during replacement",
-            ))?;
-        tx.commit().await?;
-        self.open_vapid_row(&current)
-            .map_err(|()| Error::CorruptData("replaced VAPID key could not be opened"))
-    }
-
-    fn generate_sealed_vapid_row(&self, now: UnixNanos) -> Result<(VapidKey, VapidKeyRow), Error> {
-        let key = VapidKey::generate()?;
-        let key_id = Uuid::new_v4().to_string();
-        let pkcs8 = key.to_pkcs8()?;
-        let encoded = Zeroizing::new(STANDARD.encode(pkcs8.as_slice()));
-        let sealed_private_key = self
-            .vault
-            .seal(&vapid_key_record(&key_id), &encoded)
-            .map_err(|_error| Error::Cryptography)?;
-        let row = VapidKeyRow {
-            key_id,
-            public_key: key.public_key(),
-            sealed_private_key,
-            created_at_unix_nanos: now,
+        let target = WebPushSubscriptionTarget {
+            endpoint: row.endpoint,
+            p256dh: row.p256dh,
+            sealed_auth: row.sealed_auth,
         };
-        Ok((key, row))
+        self.web_push
+            .send_payload(&row.subscription_id, &target, &payload, TEST_PUSH_TTL, now)
+            .await
     }
-
-    fn open_vapid_row(&self, row: &VapidKeyRow) -> Result<VapidKey, ()> {
-        let encoded = self
-            .vault
-            .open_sealed(&vapid_key_record(&row.key_id), &row.sealed_private_key)
-            .map_err(|_error| ())?;
-        let der = Zeroizing::new(STANDARD.decode(encoded.as_str()).map_err(|_error| ())?);
-        let key = VapidKey::from_pkcs8(&der).map_err(|_error| ())?;
-        if key.public_key() != row.public_key {
-            return Err(());
-        }
-        Ok(key)
-    }
-}
-
-fn vapid_key_record(key_id: &str) -> String {
-    format!("notification-vapid-keys/{key_id}/private-key")
-}
-
-fn subscription_auth_record(subscription_id: &str) -> String {
-    format!("notification-subscriptions/{subscription_id}/auth")
 }

@@ -19,7 +19,7 @@ pub enum RequiredActor {
 }
 
 /// An opaque request address, granting no inspection or decision authority.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum RequiredActionRequest {
     /// A User-private Account connection.
     AccountConnection(coral_provider::account::ConnectionRequestId),
@@ -41,14 +41,17 @@ impl RequiredActionRequest {
     }
 
     /// Stable kind label shared by cursors and repository rows.
-    pub(crate) const fn storage_kind(&self) -> &'static str {
+    #[must_use]
+    pub const fn storage_kind(&self) -> &'static str {
         match self {
             Self::InvocationApproval(_) => Self::APPROVAL,
             Self::AccountConnection(_) => Self::CONNECTION,
         }
     }
 
-    pub(crate) fn id(&self) -> String {
+    /// Stable identifier within [`Self::storage_kind`].
+    #[must_use]
+    pub fn id(&self) -> String {
         match self {
             Self::InvocationApproval(id) => id.to_string(),
             Self::AccountConnection(id) => id.to_string(),
@@ -56,7 +59,8 @@ impl RequiredActionRequest {
     }
 
     /// Inverse of [`Self::storage_kind`] and [`Self::id`]. `None` for an unknown kind or identity.
-    pub(crate) fn from_parts(kind: &str, id: &str) -> Option<Self> {
+    #[must_use]
+    pub fn from_parts(kind: &str, id: &str) -> Option<Self> {
         match kind {
             Self::APPROVAL => approval::ApprovalId::parse(id)
                 .ok()
@@ -449,6 +453,23 @@ impl crate::RunModule {
         }
         let now = self.now()?;
         crate::required_actions_repository::for_users(tx, users, now).await
+    }
+
+    /// Returns the subset of `requests` whose underlying Approval Request or
+    /// Account Connection Request is still non-terminal, joining the caller's
+    /// read snapshot. Used by notification retention to keep rows until their
+    /// request can no longer return to any User's queue.
+    /// # Errors
+    /// Returns persistence failures; never writes or commits.
+    pub async fn non_terminal_required_actions_in_transaction(
+        &self,
+        tx: &mut Transaction<'_>,
+        requests: &[RequiredActionRequest],
+    ) -> Result<std::collections::HashSet<RequiredActionRequest>, Error> {
+        if requests.is_empty() {
+            return Ok(std::collections::HashSet::new());
+        }
+        crate::required_actions_repository::non_terminal_requests(tx, requests).await
     }
 }
 

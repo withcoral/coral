@@ -1375,6 +1375,40 @@ pub(super) fn pending_connection_statement(
         .to_owned()
 }
 
+/// Returns the subset of `ids` whose Account Connection Request row is still
+/// recorded `pending`. Internal liveness read for notification retention; grants
+/// no inspection or resolution authority.
+pub(super) async fn pending_connection_ids(
+    tx: &mut Transaction<'_>,
+    ids: &[ConnectionRequestId],
+) -> Result<std::collections::HashSet<ConnectionRequestId>, Error> {
+    const CHUNK_SIZE: usize = 500;
+    let mut pending = std::collections::HashSet::new();
+    for chunk in ids.chunks(CHUNK_SIZE) {
+        if chunk.is_empty() {
+            continue;
+        }
+        let values: Vec<String> = chunk.iter().map(ToString::to_string).collect();
+        let rows: Vec<(String,)> = tx
+            .fetch_all(
+                Query::select()
+                    .column(AccountConnectionRequests::Id)
+                    .from(AccountConnectionRequests::Table)
+                    .and_where(Expr::col(AccountConnectionRequests::Id).is_in(values))
+                    .and_where(
+                        Expr::col(AccountConnectionRequests::State)
+                            .eq(ConnectionState::Pending.storage()),
+                    )
+                    .to_owned(),
+            )
+            .await?;
+        for (id,) in rows {
+            pending.insert(ConnectionRequestId::parse(&id)?);
+        }
+    }
+    Ok(pending)
+}
+
 pub(super) async fn pending_connection(
     tx: &mut Transaction<'_>,
     target_provider: &ProviderAccess,

@@ -40,6 +40,7 @@ fn error(failure: coral_notification::Error) -> Status {
             safe_status(Code::Unavailable, "PUSH_SERVICE_UNREACHABLE")
         }
         E::Workspace(workspace) => super::workspaces::error(workspace),
+        E::Run(run) => super::activity::run_error(run),
         E::WebPush(_) | E::Cryptography | E::Database(_) | E::CorruptData(_) => {
             status::unavailable()
         }

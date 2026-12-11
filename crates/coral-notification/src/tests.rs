@@ -700,3 +700,747 @@ async fn disabled_organization_member_is_denied() {
         .expect_err("denied save did not persist");
     assert!(matches!(unsaved, Error::SubscriptionNotFound));
 }
+
+#[derive(Default)]
+struct FakeRequiredActionSource {
+    actions: Mutex<Vec<coral_run::UserRequiredAction>>,
+    non_terminal: Mutex<std::collections::HashSet<coral_run::RequiredActionRequest>>,
+}
+
+impl FakeRequiredActionSource {
+    fn set(
+        &self,
+        actions: Vec<coral_run::UserRequiredAction>,
+        non_terminal: impl IntoIterator<Item = coral_run::RequiredActionRequest>,
+    ) {
+        *self.actions.lock().expect("lock") = actions;
+        *self.non_terminal.lock().expect("lock") = non_terminal.into_iter().collect();
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::RequiredActionSource for FakeRequiredActionSource {
+    async fn required_actions_for_users_in_transaction(
+        &self,
+        _tx: &mut coral_db::Transaction<'_>,
+        users: &[coral_workspace::UserId],
+    ) -> Result<Vec<coral_run::UserRequiredAction>, Error> {
+        let allowed: std::collections::HashSet<&coral_workspace::UserId> = users.iter().collect();
+        Ok(self
+            .actions
+            .lock()
+            .expect("lock")
+            .iter()
+            .filter(|action| allowed.contains(&action.user_id))
+            .cloned()
+            .collect())
+    }
+
+    async fn non_terminal_required_actions_in_transaction(
+        &self,
+        _tx: &mut coral_db::Transaction<'_>,
+        requests: &[coral_run::RequiredActionRequest],
+    ) -> Result<std::collections::HashSet<coral_run::RequiredActionRequest>, Error> {
+        let non_terminal = self.non_terminal.lock().expect("lock");
+        Ok(requests
+            .iter()
+            .filter(|request| non_terminal.contains(*request))
+            .cloned()
+            .collect())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ShownNotification {
+    subscription_id: String,
+    summary: crate::NotificationSummary,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ClearedNotification {
+    subscription_id: String,
+    notification_id: String,
+}
+
+struct FakeChannel {
+    shown: Mutex<Vec<ShownNotification>>,
+    cleared: Mutex<Vec<ClearedNotification>>,
+    fail_next_show: Mutex<Option<u16>>,
+    fail_next_clear: Mutex<bool>,
+    pause_next_show: Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
+}
+
+impl FakeChannel {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            shown: Mutex::new(Vec::new()),
+            cleared: Mutex::new(Vec::new()),
+            fail_next_show: Mutex::new(None),
+            fail_next_clear: Mutex::new(false),
+            pause_next_show: Mutex::new(None),
+        })
+    }
+
+    fn shown(&self) -> Vec<ShownNotification> {
+        self.shown.lock().expect("lock").clone()
+    }
+
+    fn cleared(&self) -> Vec<ClearedNotification> {
+        self.cleared.lock().expect("lock").clone()
+    }
+
+    fn fail_next_show(&self, status: u16) {
+        *self.fail_next_show.lock().expect("lock") = Some(status);
+    }
+
+    fn fail_next_clear(&self) {
+        *self.fail_next_clear.lock().expect("lock") = true;
+    }
+
+    fn pause_next_show(&self) -> (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>) {
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        *self.pause_next_show.lock().expect("lock") =
+            Some((Arc::clone(&entered), Arc::clone(&release)));
+        (entered, release)
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::NotificationChannel for FakeChannel {
+    fn channel_kind(&self) -> &'static str {
+        "web_push"
+    }
+
+    async fn show(
+        &self,
+        subscription: &crate::SubscriptionTarget,
+        notification: &crate::NotificationSummary,
+        _now: UnixNanos,
+    ) -> Result<(), Error> {
+        let pause = self.pause_next_show.lock().expect("lock").take();
+        if let Some((entered, release)) = pause {
+            entered.notify_one();
+            release.notified().await;
+        }
+        self.shown.lock().expect("lock").push(ShownNotification {
+            subscription_id: subscription.subscription_id.clone(),
+            summary: notification.clone(),
+        });
+        if let Some(status) = self.fail_next_show.lock().expect("lock").take() {
+            return Err(Error::PushDeliveryRejected { status });
+        }
+        Ok(())
+    }
+
+    async fn clear(
+        &self,
+        subscription: &crate::SubscriptionTarget,
+        notification_id: &str,
+        _now: UnixNanos,
+    ) -> Result<(), Error> {
+        if std::mem::replace(&mut *self.fail_next_clear.lock().expect("lock"), false) {
+            return Err(Error::PushDeliveryRejected { status: 503 });
+        }
+        self.cleared
+            .lock()
+            .expect("lock")
+            .push(ClearedNotification {
+                subscription_id: subscription.subscription_id.clone(),
+                notification_id: notification_id.to_owned(),
+            });
+        Ok(())
+    }
+}
+
+fn sample_approval(
+    user: &AuthenticatedUser,
+    uuid_suffix: &str,
+    invoker: coral_run::RequiredActionInvoker,
+    deadline: UnixNanos,
+) -> coral_run::UserRequiredAction {
+    let request = coral_run::RequiredActionRequest::parse(&format!(
+        "approval/00000000-0000-4000-8000-000000000{uuid_suffix}"
+    ))
+    .expect("approval request");
+    let id = request.id();
+    coral_run::UserRequiredAction {
+        user_id: user.user_id().clone(),
+        request,
+        provider_label: Some("GitHub".to_owned()),
+        call_path: Some("coral.providers.github.createIssue".to_owned()),
+        invoker,
+        workspace_label: "Platform".to_owned(),
+        deadline,
+        action_path: format!("/workspaces/ws-1/approvals/{id}"),
+    }
+}
+
+fn sample_connection(
+    user: &AuthenticatedUser,
+    uuid_suffix: &str,
+    deadline: UnixNanos,
+) -> coral_run::UserRequiredAction {
+    let id = coral_provider::account::ConnectionRequestId::parse(&format!(
+        "00000000-0000-4000-8000-000000000{uuid_suffix}"
+    ))
+    .expect("connection id");
+    coral_run::UserRequiredAction {
+        user_id: user.user_id().clone(),
+        request: coral_run::RequiredActionRequest::AccountConnection(id),
+        provider_label: Some("Linear".to_owned()),
+        call_path: None,
+        invoker: coral_run::RequiredActionInvoker::User,
+        workspace_label: "Engineering".to_owned(),
+        deadline,
+        action_path: "/workspaces/ws-1/accounts/prov-linear".to_owned(),
+    }
+}
+
+async fn notification_row_count(db: &coral_db::Database) -> usize {
+    let mut tx = db.begin_read_snapshot().await.expect("read");
+    let rows = crate::repository::list_all_notifications(&mut tx)
+        .await
+        .expect("list notifications");
+    tx.commit().await.expect("commit");
+    rows.len()
+}
+
+/// Catches: a Required Action that leaves a User's queue and returns sending a
+/// second notification, or deleting the row before the underlying request is
+/// terminal.
+#[tokio::test]
+async fn required_action_that_leaves_and_returns_sends_nothing_more_until_terminal() {
+    let f = Fixture::new().await;
+    let channel = FakeChannel::new();
+    let module = f.module(Fixture::default_config()).with_channels(vec![
+        Arc::clone(&channel) as Arc<dyn crate::NotificationChannel>
+    ]);
+    let keys = BrowserKeys::generate();
+    let sub = module
+        .save_web_push_subscription(&f.owner, keys.input(OPERATOR_ENDPOINT), at(100))
+        .await
+        .expect("subscribe");
+
+    let action = sample_approval(
+        &f.owner,
+        "001",
+        coral_run::RequiredActionInvoker::Agent {
+            label: Some("Triage".to_owned()),
+        },
+        at(500),
+    );
+    let source = FakeRequiredActionSource::default();
+
+    // First sighting delivers once.
+    source.set(vec![action.clone()], [action.request.clone()]);
+    module
+        .deliver_required_actions(&source, at(110))
+        .await
+        .expect("pass 1");
+    let shown = channel.shown();
+    let [first_shown] = shown.as_slice() else {
+        panic!("expected one shown notification: {shown:?}");
+    };
+    assert_eq!(first_shown.subscription_id, sub.id);
+    assert_eq!(first_shown.summary.action_path, action.action_path);
+    assert_eq!(channel.cleared(), Vec::new());
+    assert_eq!(notification_row_count(&f.db.database()).await, 1);
+
+    // Leaves the User's queue while still non-terminal: cleared, row kept.
+    source.set(vec![], [action.request.clone()]);
+    module
+        .deliver_required_actions(&source, at(120))
+        .await
+        .expect("pass 2");
+    let cleared = channel.cleared();
+    let [first_cleared] = cleared.as_slice() else {
+        panic!("expected one cleared notification: {cleared:?}");
+    };
+    assert_eq!(
+        first_cleared.notification_id,
+        first_shown.summary.notification_id
+    );
+    assert_eq!(
+        notification_row_count(&f.db.database()).await,
+        1,
+        "non-terminal row stays in table so returning sends nothing more"
+    );
+
+    // Returns to the User's queue: sends nothing more.
+    source.set(vec![action.clone()], [action.request.clone()]);
+    module
+        .deliver_required_actions(&source, at(130))
+        .await
+        .expect("pass 3");
+    assert_eq!(channel.shown().len(), 1);
+    assert_eq!(channel.cleared().len(), 1);
+
+    // Leaves again and is now terminal: row is deleted, clear is not repeated.
+    source.set(vec![], []);
+    module
+        .deliver_required_actions(&source, at(140))
+        .await
+        .expect("pass 4");
+    assert_eq!(channel.shown().len(), 1);
+    assert_eq!(channel.cleared().len(), 1);
+    assert_eq!(notification_row_count(&f.db.database()).await, 0);
+}
+
+/// Catches: a Notification Subscription turned on after a Required Action's
+/// first sighting retroactively receiving that earlier Required Action.
+#[tokio::test]
+async fn subscription_turned_on_after_first_sighting_gets_nothing_for_it() {
+    let f = Fixture::new().await;
+    let channel = FakeChannel::new();
+    let module = f.module(Fixture::default_config()).with_channels(vec![
+        Arc::clone(&channel) as Arc<dyn crate::NotificationChannel>
+    ]);
+
+    let sub1 = module
+        .save_web_push_subscription(
+            &f.owner,
+            BrowserKeys::generate().input(OPERATOR_ENDPOINT),
+            at(100),
+        )
+        .await
+        .expect("sub1");
+
+    let first_action = sample_approval(
+        &f.owner,
+        "010",
+        coral_run::RequiredActionInvoker::User,
+        at(500),
+    );
+    let source = FakeRequiredActionSource::default();
+    source.set(vec![first_action.clone()], [first_action.request.clone()]);
+    module
+        .deliver_required_actions(&source, at(110))
+        .await
+        .expect("first sighting");
+    let initial = channel.shown();
+    let [first_shown] = initial.as_slice() else {
+        panic!("expected one shown notification: {initial:?}");
+    };
+    assert_eq!(first_shown.subscription_id, sub1.id);
+
+    // Turn on a second subscription after the first sighting.
+    let sub2 = module
+        .save_web_push_subscription(
+            &f.owner,
+            BrowserKeys::generate().input(BUILTIN_ENDPOINT),
+            at(120),
+        )
+        .await
+        .expect("sub2");
+
+    // Next pass sends nothing to sub2 for first_action.
+    module
+        .deliver_required_actions(&source, at(125))
+        .await
+        .expect("pass after sub2");
+    assert_eq!(channel.shown().len(), 1);
+
+    // A later Required Action first seen after sub2 was turned on reaches both.
+    let second_action = sample_connection(&f.owner, "011", at(600));
+    source.set(
+        vec![first_action.clone(), second_action.clone()],
+        [first_action.request.clone(), second_action.request.clone()],
+    );
+    module
+        .deliver_required_actions(&source, at(130))
+        .await
+        .expect("second action pass");
+
+    let shown = channel.shown();
+    assert_eq!(shown.len(), 3);
+    let second_deliveries: Vec<&ShownNotification> = shown
+        .iter()
+        .filter(|item| item.summary.action_path == second_action.action_path)
+        .collect();
+    let [second_a, second_b] = second_deliveries.as_slice() else {
+        panic!("expected two deliveries for second action: {second_deliveries:?}");
+    };
+    assert_eq!(
+        second_a.summary.notification_id,
+        second_b.summary.notification_id
+    );
+    let recipients: std::collections::HashSet<&str> = second_deliveries
+        .iter()
+        .map(|item| item.subscription_id.as_str())
+        .collect();
+    assert!(recipients.contains(sub1.id.as_str()));
+    assert!(recipients.contains(sub2.id.as_str()));
+}
+
+/// Catches: two concurrent senders racing the same delivery mark and sending
+/// twice.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_senders_that_race_one_delivery_mark_send_once() {
+    let f = Fixture::new().await;
+    let channel = FakeChannel::new();
+    let sender_a = f.module(Fixture::default_config()).with_channels(vec![
+        Arc::clone(&channel) as Arc<dyn crate::NotificationChannel>
+    ]);
+    let sender_b = f.module(Fixture::default_config()).with_channels(vec![
+        Arc::clone(&channel) as Arc<dyn crate::NotificationChannel>
+    ]);
+
+    sender_a
+        .save_web_push_subscription(
+            &f.owner,
+            BrowserKeys::generate().input(OPERATOR_ENDPOINT),
+            at(100),
+        )
+        .await
+        .expect("subscribe");
+
+    let action = sample_approval(
+        &f.owner,
+        "020",
+        coral_run::RequiredActionInvoker::Agent {
+            label: Some("Runner".to_owned()),
+        },
+        at(500),
+    );
+    let source = Arc::new(FakeRequiredActionSource::default());
+    source.set(vec![action.clone()], [action.request.clone()]);
+
+    // Pause sender_a inside channel.show while sender_b runs a full pass.
+    let (entered, release) = channel.pause_next_show();
+    let task_a = {
+        let sender_a = sender_a.clone();
+        let source = Arc::clone(&source);
+        tokio::spawn(async move {
+            sender_a
+                .deliver_required_actions(source.as_ref(), at(110))
+                .await
+        })
+    };
+    entered.notified().await;
+
+    sender_b
+        .deliver_required_actions(source.as_ref(), at(110))
+        .await
+        .expect("racing sender_b");
+
+    release.notify_one();
+    task_a.await.expect("join").expect("sender_a");
+    assert_eq!(channel.shown().len(), 1, "racing senders must send once");
+
+    // Also race two senders directly with tokio::join! on a fresh action.
+    let action_2 = sample_connection(&f.owner, "021", at(600));
+    source.set(
+        vec![action.clone(), action_2.clone()],
+        [action.request.clone(), action_2.request.clone()],
+    );
+    let (res_a, res_b) = tokio::join!(
+        sender_a.deliver_required_actions(source.as_ref(), at(120)),
+        sender_b.deliver_required_actions(source.as_ref(), at(120)),
+    );
+    res_a.expect("concurrent a");
+    res_b.expect("concurrent b");
+    assert_eq!(
+        channel.shown().len(),
+        2,
+        "concurrent passes must deliver the new action once"
+    );
+}
+
+/// Catches: losing a delivery after a channel error or crashed sender, or
+/// changing `notification_id` on a retry.
+#[tokio::test]
+async fn failed_send_and_lapsed_claim_retry_with_same_notification_id() {
+    let f = Fixture::new().await;
+    let channel = FakeChannel::new();
+    let module = f.module(Fixture::default_config()).with_channels(vec![
+        Arc::clone(&channel) as Arc<dyn crate::NotificationChannel>
+    ]);
+
+    let sub = module
+        .save_web_push_subscription(
+            &f.owner,
+            BrowserKeys::generate().input(OPERATOR_ENDPOINT),
+            at(100),
+        )
+        .await
+        .expect("subscribe");
+
+    let action = sample_approval(
+        &f.owner,
+        "030",
+        coral_run::RequiredActionInvoker::User,
+        at(500),
+    );
+    let source = FakeRequiredActionSource::default();
+    source.set(vec![action.clone()], [action.request.clone()]);
+
+    // First send fails -> claim is released, next pass retries with the same notification_id.
+    channel.fail_next_show(503);
+    module
+        .deliver_required_actions(&source, at(110))
+        .await
+        .expect("pass with channel failure");
+    let after_fail = channel.shown();
+    let [first_attempt] = after_fail.as_slice() else {
+        panic!("expected first failed attempt: {after_fail:?}");
+    };
+    let first_id = first_attempt.summary.notification_id.clone();
+
+    module
+        .deliver_required_actions(&source, at(115))
+        .await
+        .expect("retry pass");
+    let after_retry = channel.shown();
+    let [_, second_attempt] = after_retry.as_slice() else {
+        panic!("expected two attempts after retry: {after_retry:?}");
+    };
+    assert_eq!(second_attempt.summary.notification_id, first_id);
+
+    // Once marked sent, subsequent passes do not resend.
+    module
+        .deliver_required_actions(&source, at(120))
+        .await
+        .expect("steady pass");
+    assert_eq!(channel.shown().len(), 2);
+
+    // Simulate a crashed sender that claimed a fresh notification and never marked it sent.
+    let crashed_action = sample_connection(&f.owner, "031", at(600));
+    source.set(
+        vec![action.clone(), crashed_action.clone()],
+        [action.request.clone(), crashed_action.request.clone()],
+    );
+    let crashed_notification_id = "00000000-0000-4000-8000-0000000000cc".to_owned();
+    {
+        let db = f.db.database();
+        let mut tx = db.begin().await.expect("begin");
+        crate::repository::insert_notification_if_absent(
+            &mut tx,
+            &crate::repository::RequiredActionNotification {
+                notification_id: crashed_notification_id.clone(),
+                user_id: f.owner.user_id().clone(),
+                request: crashed_action.request.clone(),
+                first_seen_at: at(130),
+                cleared_at: None,
+            },
+        )
+        .await
+        .expect("insert notification");
+        assert!(
+            crate::repository::try_claim_delivery(
+                &mut tx,
+                crate::repository::DeliveryRef {
+                    notification_id: &crashed_notification_id,
+                    subscription_id: &sub.id,
+                },
+                "crashed-token",
+                at(130).saturating_add(crate::DELIVERY_CLAIM_TTL),
+                at(130),
+            )
+            .await
+            .expect("claim")
+        );
+        tx.commit().await.expect("commit");
+    }
+
+    // Before the claim lapses, another pass does not double-send.
+    module
+        .deliver_required_actions(&source, at(140))
+        .await
+        .expect("pass before claim expiry");
+    assert_eq!(channel.shown().len(), 2);
+
+    // After the claim lapses, the pass reclaims and sends with the exact same notification_id.
+    module
+        .deliver_required_actions(&source, at(130).saturating_add(crate::DELIVERY_CLAIM_TTL))
+        .await
+        .expect("pass after claim expiry");
+    let after_reclaim = channel.shown();
+    let [_, _, reclaimed] = after_reclaim.as_slice() else {
+        panic!("expected reclaimed delivery: {after_reclaim:?}");
+    };
+    assert_eq!(reclaimed.summary.notification_id, crashed_notification_id);
+}
+
+/// Catches: `WebPushChannel` omitting `Urgency: high` or `TTL`, skipping host
+/// re-validation at send time, or sending a push on `clear`.
+#[tokio::test]
+async fn web_push_channel_encrypts_declarative_payload_sets_ttl_rechecks_host_and_never_clears_by_push()
+ {
+    let f = Fixture::new().await;
+    let module = f.module(Fixture::default_config());
+    let keys = BrowserKeys::generate();
+    module
+        .save_web_push_subscription(&f.owner, keys.input(OPERATOR_ENDPOINT), at(100))
+        .await
+        .expect("subscribe");
+
+    let agent_approval = sample_approval(
+        &f.owner,
+        "040",
+        coral_run::RequiredActionInvoker::Agent {
+            label: Some("Deployer".to_owned()),
+        },
+        at(230),
+    );
+    let source = FakeRequiredActionSource::default();
+    source.set(
+        vec![agent_approval.clone()],
+        [agent_approval.request.clone()],
+    );
+
+    module
+        .deliver_required_actions(&source, at(110))
+        .await
+        .expect("deliver via WebPushChannel");
+
+    let pushes = f.transport.recorded();
+    let [push] = pushes.as_slice() else {
+        panic!("expected one recorded push: {pushes:?}");
+    };
+    assert_eq!(push.endpoint, OPERATOR_ENDPOINT);
+    assert_eq!(push.headers.get("urgency").unwrap(), "high");
+    assert_eq!(push.headers.get("ttl").unwrap(), "120");
+    let plaintext = keys.decrypt_aes128gcm(&push.body);
+    let parsed: serde_json::Value = serde_json::from_slice(&plaintext).expect("json");
+    let notification = parsed
+        .get("notification")
+        .and_then(serde_json::Value::as_object)
+        .expect("notification object");
+    assert_eq!(
+        notification
+            .get("navigate")
+            .and_then(serde_json::Value::as_str),
+        Some(agent_approval.action_path.as_str())
+    );
+    assert!(
+        notification
+            .get("tag")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|tag| !tag.is_empty())
+    );
+
+    // Clearing sends no push.
+    source.set(vec![], []);
+    module
+        .deliver_required_actions(&source, at(120))
+        .await
+        .expect("clear pass");
+    assert_eq!(f.transport.recorded().len(), 1);
+
+    // Removing the operator push host prevents any later send to that stored subscription.
+    let restricted = f.module(WebPushConfig {
+        enabled: true,
+        push_hosts: Vec::new(),
+        web_public_url: Some(Url::parse(WEB_PUBLIC_URL).expect("url")),
+    });
+    let next_action = sample_connection(&f.owner, "041", at(300));
+    source.set(vec![next_action.clone()], [next_action.request.clone()]);
+    restricted
+        .deliver_required_actions(&source, at(130))
+        .await
+        .expect("restricted host pass");
+    assert_eq!(
+        f.transport.recorded().len(),
+        1,
+        "disallowed host must not receive a push at send time"
+    );
+}
+
+/// Catches: deleting a terminal notification before `clear` succeeds on a live
+/// subscription, or reclaiming a lapsed claim after the notification was cleared.
+#[tokio::test]
+async fn failed_clear_retries_before_deletion_and_cleared_claim_cannot_be_reclaimed() {
+    let f = Fixture::new().await;
+    let channel = FakeChannel::new();
+    let module = f.module(Fixture::default_config()).with_channels(vec![
+        Arc::clone(&channel) as Arc<dyn crate::NotificationChannel>
+    ]);
+    let sub = module
+        .save_web_push_subscription(
+            &f.owner,
+            BrowserKeys::generate().input(OPERATOR_ENDPOINT),
+            at(100),
+        )
+        .await
+        .expect("subscribe");
+
+    let action = sample_approval(
+        &f.owner,
+        "050",
+        coral_run::RequiredActionInvoker::User,
+        at(500),
+    );
+    let source = FakeRequiredActionSource::default();
+    source.set(vec![action.clone()], [action.request.clone()]);
+    module
+        .deliver_required_actions(&source, at(110))
+        .await
+        .expect("deliver");
+    assert_eq!(channel.shown().len(), 1);
+
+    // Request becomes terminal, but `clear` fails on the first attempt: row stays so next pass retries `clear`.
+    source.set(vec![], []);
+    channel.fail_next_clear();
+    module
+        .deliver_required_actions(&source, at(120))
+        .await
+        .expect("pass with failed clear");
+    assert_eq!(channel.cleared(), Vec::new());
+    assert_eq!(notification_row_count(&f.db.database()).await, 1);
+
+    // Next pass succeeds on `clear` and then deletes the terminal row.
+    module
+        .deliver_required_actions(&source, at(130))
+        .await
+        .expect("retry clear");
+    assert_eq!(channel.cleared().len(), 1);
+    assert_eq!(notification_row_count(&f.db.database()).await, 0);
+
+    // Verify a lapsed claim on an already-cleared notification cannot be reclaimed.
+    let cleared_notification_id = "00000000-0000-4000-8000-0000000000dd".to_owned();
+    let db = f.db.database();
+    let mut tx = db.begin().await.expect("begin");
+    crate::repository::insert_notification_if_absent(
+        &mut tx,
+        &crate::repository::RequiredActionNotification {
+            notification_id: cleared_notification_id.clone(),
+            user_id: f.owner.user_id().clone(),
+            request: action.request.clone(),
+            first_seen_at: at(140),
+            cleared_at: None,
+        },
+    )
+    .await
+    .expect("insert");
+    let cleared_delivery = crate::repository::DeliveryRef {
+        notification_id: &cleared_notification_id,
+        subscription_id: &sub.id,
+    };
+    assert!(
+        crate::repository::try_claim_delivery(
+            &mut tx,
+            cleared_delivery,
+            "tok-1",
+            at(140).saturating_add(crate::DELIVERY_CLAIM_TTL),
+            at(140),
+        )
+        .await
+        .expect("initial claim")
+    );
+    crate::repository::mark_notification_cleared(&mut tx, &cleared_notification_id, at(150))
+        .await
+        .expect("mark cleared");
+    assert!(
+        !crate::repository::try_claim_delivery(
+            &mut tx,
+            cleared_delivery,
+            "tok-2",
+            at(200).saturating_add(crate::DELIVERY_CLAIM_TTL),
+            at(200),
+        )
+        .await
+        .expect("reclaim must be refused once cleared")
+    );
+    tx.commit().await.expect("commit");
+}

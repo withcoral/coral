@@ -1,55 +1,17 @@
-import { mkdir } from 'node:fs/promises'
-import { join } from 'node:path'
-
 import { Code, ConnectError } from '@connectrpc/connect'
-import { expect, inject, test } from 'vitest'
+import { expect, test } from 'vitest'
 
-import { provisionSiblingDatabase } from '../../../../../../scripts/postgres.ts'
 import { loginActor, newUser } from '../../../support/actors.ts'
 import { withBrowserSession } from '../../../support/browser-session.ts'
 import { managementClients } from '../../../support/management.ts'
-import { startPushService } from '../../../support/push-service.ts'
+import { startNotificationStack } from '../../../support/notifications.ts'
 import { supplyPushSubscription } from '../../../support/push-subscription.ts'
-import { startStack } from '../../../support/stack.ts'
-import { trustedTlsFixtures } from '../../../support/tls-fixture.ts'
 
 test('A User turns notifications on from Settings, sends a test push, and a second User in the same browser profile takes over that subscription', async (context) => {
-  const config = inject('reel')
-  const bootstrap = inject('reelBootstrap')
-  const runDir = join(config.runDir, config.target.name, 'notifications-opt-in-and-test')
-  await mkdir(runDir, { recursive: true })
-
-  const isolatedDb = await provisionSiblingDatabase(
-    bootstrap.database === 'postgres' ? bootstrap.postgresURL : undefined,
-    bootstrap.childEnv,
+  const { target, pushService } = await startNotificationStack(
+    context,
+    'notifications-opt-in-and-test',
   )
-  const pushService = await startPushService({
-    tlsFixtures: trustedTlsFixtures(bootstrap.tlsDirectory, bootstrap.fixtures),
-  })
-  let stack: Awaited<ReturnType<typeof startStack>> | undefined
-  context.onTestFinished(async () => {
-    try {
-      await stack?.stop()
-    } finally {
-      await pushService.close()
-      await isolatedDb.close()
-    }
-  })
-
-  const pushHost = new URL(pushService.origin).hostname
-  stack = await startStack({
-    ...bootstrap,
-    postgresURL: isolatedDb.postgresURL,
-    runDir,
-    authenticated: true,
-    httpsWeb: true,
-    loopbackAccess: 'https',
-    privateNetworkAccess: 'https',
-    notifications: { pushHosts: [pushHost] },
-    extraCaPems: [pushService.caPem],
-  })
-
-  const target = { ...stack.target, authentication: stack.target.authentication! }
   const owner = await loginActor(context, target.authentication.owner, target)
   const secondIdentity = await newUser(context, 'Second Member', true, undefined, target)
   const secondUser = await loginActor(context, secondIdentity, target)

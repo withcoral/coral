@@ -1590,6 +1590,8 @@ dependencies = [
  "coral-credentials",
  "coral-db",
  "coral-outbound",
+ "coral-provider",
+ "coral-run",
  "coral-telemetry",
  "coral-test-support",
  "coral-workspace",

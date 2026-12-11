@@ -43,6 +43,9 @@ pub enum Error {
     /// Organization authority check failed.
     #[error(transparent)]
     Workspace(#[from] coral_workspace::Error),
+    /// Reading current Required Actions failed.
+    #[error(transparent)]
+    Run(#[from] coral_run::Error),
     /// Persistence failed.
     #[error("notification storage failed: {0}")]
     Database(#[from] coral_db::Error),
@@ -79,12 +82,33 @@ impl PushEndpointRefusal {
 }
 
 impl Error {
+    /// Stable, safe error code for structured logs and periodic pass reports.
+    #[must_use]
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::WebPushUnavailable => "web_push_unavailable",
+            Self::InvalidPushEndpoint(_) => "invalid_push_endpoint",
+            Self::InvalidSubscriptionKeys => "invalid_subscription_keys",
+            Self::SubscriptionNotFound => "subscription_not_found",
+            Self::SubscriptionUnreadable => "subscription_unreadable",
+            Self::PushDeliveryRejected { .. } => "push_delivery_rejected",
+            Self::PushDeliveryFailed(_) => "push_delivery_failed",
+            Self::WebPush(_) => "web_push_error",
+            Self::Cryptography => "cryptography",
+            Self::Workspace(_) => "workspace",
+            Self::Run(_) => "run",
+            Self::Database(_) => "database",
+            Self::CorruptData(_) => "corrupt_data",
+        }
+    }
+
     /// The database error behind this failure, if any.
     #[must_use]
     pub fn database_error(&self) -> Option<&coral_db::Error> {
         match self {
             Self::Database(error) => Some(error),
             Self::Workspace(error) => error.database_error(),
+            Self::Run(error) => error.database_error(),
             Self::WebPushUnavailable
             | Self::InvalidPushEndpoint(_)
             | Self::InvalidSubscriptionKeys
@@ -105,6 +129,7 @@ impl Error {
         match self {
             Self::Database(error) => Ok(error),
             Self::Workspace(error) => error.into_database_error().map_err(Self::Workspace),
+            Self::Run(error) => error.into_database_error().map_err(Self::Run),
             other @ (Self::WebPushUnavailable
             | Self::InvalidPushEndpoint(_)
             | Self::InvalidSubscriptionKeys
@@ -123,6 +148,7 @@ impl Error {
     pub fn workspace_refusal(&self) -> Option<coral_workspace::AuthorityRefusal> {
         match self {
             Self::Workspace(error) => error.refusal(),
+            Self::Run(error) => error.workspace_refusal(),
             Self::WebPushUnavailable
             | Self::InvalidPushEndpoint(_)
             | Self::InvalidSubscriptionKeys
