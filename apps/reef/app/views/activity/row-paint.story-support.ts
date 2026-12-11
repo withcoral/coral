@@ -5,13 +5,11 @@ export type RowFill = 'green' | 'amber' | 'neutral' | 'other'
 
 /**
  * What the test browser paints for a timeline row, in the part of it on screen: the hue of
- * its fill, and whether the current row's end line shows in the last 12px before the
- * table's visible end: a green stroke, 3:1 or more against the fill, one 14px to 18px
- * run down a column. A ring runs the row's whole height, and text or a bar is no such
- * stroke. And whether a ring shows: the row's second pixel row, left of the end strip, in
+ * its fill; whether the open row's edge bar shows, a neutral colour 3:1 or more against the
+ * fill in the row's first 6px (a status marker, when the row has one, takes the first 3px
+ * and is no neutral, or too faint); and whether a ring shows, the row's second pixel row in
  * another colour than its fill, past the blend of a row placed between two pixels. A group
- * heading's 1px top border lies above it. Null
- * outside the test browser.
+ * heading's 1px top border lies above that row. Null outside the test browser.
  */
 export async function rowPaint(table: HTMLElement, row: HTMLElement) {
   // The screenshot is taken after the boxes are read, so a table that still moves, as the
@@ -23,47 +21,30 @@ export async function rowPaint(table: HTMLElement, row: HTMLElement) {
     const right = Math.min(box.right, port.left + table.clientWidth)
     const top = box.top + 1
     const height = box.height - 2
-    // One part per CSS pixel column, each starting on a whole pixel of the table, so each
-    // holds its own column.
-    const end = Math.floor(right - port.left)
-    const columns = Array.from(
-      { length: 12 },
-      (_, index) => new DOMRect(port.left + end - 12 + index, top, 1, height),
-    )
+    // The edge bar's 3px start at the row's start, or past its status marker.
+    const starts = [1, 4].map((offset) => new DOMRect(box.left + offset, top + 2, 1, height - 4))
     const pixels = await paintedPixels(table, [
       new DOMRect(left, top, right - left, height),
-      new DOMRect(left, top, right - left - 12, 1),
-      ...columns,
+      new DOMRect(left, top, right - left, 1),
+      ...starts,
     ])
     if (!pixels) return null
     const moved = table.getBoundingClientRect()
     if (moved.left !== port.left || moved.top !== port.top) continue
-    const [whole, edge, ...strokes] = pixels
+    const [whole, ring, ...edges] = pixels
     const fill = mostCommon(whole!)
-    const scale = Math.round(strokes[0]!.length / 4 / Math.round(height * devicePixelRatio)) || 1
-    const longest = Math.max(...strokes.map((column) => longestRun(column, scale, fill)))
     return {
       fill: hue(fill),
-      endLine: longest >= 14 * devicePixelRatio && longest <= 18 * devicePixelRatio,
-      ring: distance(mostCommon(edge!), fill) > 8,
+      edge:
+        box.left >= port.left &&
+        edges.some((column) => {
+          const color = mostCommon(column)
+          return hue(color) === 'neutral' && contrast(color, fill) >= 3
+        }),
+      ring: distance(mostCommon(ring!), fill) > 8,
     }
   }
   throw new Error('The table kept moving while its rows were read.')
-}
-
-/** The longest run, in screen pixels, of green rows that stand out from `fill` in a column. */
-function longestRun(column: number[], width: number, fill: Rgb) {
-  const all = colors(column)
-  let longest = 0
-  let run = 0
-  for (let index = 0; index < all.length; index += width) {
-    const stroke = all
-      .slice(index, index + width)
-      .some((color) => hue(color) === 'green' && contrast(color, fill) >= 3)
-    run = stroke ? run + 1 : 0
-    longest = Math.max(longest, run)
-  }
-  return longest
 }
 
 type Rgb = [number, number, number]

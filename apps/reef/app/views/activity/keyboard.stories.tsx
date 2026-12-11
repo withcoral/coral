@@ -202,9 +202,9 @@ type Story = StoryObj<typeof meta>
 
 /** A record's track: a click, or a tap, anywhere on it or its bar opens the record. */
 const barOf = (row: HTMLElement) => row.querySelector<HTMLElement>('[data-timeline-track]')!
-/** The cursor row shows on screen: a green fill, and a line at the table's visible end. */
+/** The cursor row shows on screen: a green fill and no ring. */
 const showsCursor = async (table: HTMLElement, row: HTMLElement) =>
-  expect(await rowPaint(table, row)).toEqual({ fill: 'green', endLine: true, ring: false })
+  expect(await rowPaint(table, row)).toMatchObject({ fill: 'green', ring: false })
 /** Neither the table nor the scroll area around it rings the table, beside a cursor row. */
 const showsNoTableRing = async (table: HTMLElement) => {
   await expect(getComputedStyle(table).outlineStyle).toBe('none')
@@ -731,8 +731,6 @@ export const Mobile: Story = {
     await waitFor(() => expect(table).toHaveFocus())
     // Pick once the close has landed: the details close before the address does.
     await waitFor(() => expect(address()).not.toContain('record='))
-    // The timeline scrolls sideways at this width, and the cursor row's line stays on screen.
-    await expect(table.scrollWidth).toBeGreaterThan(table.clientWidth)
     await showsCursor(table, row('Task 2'))
     await press('{Enter}')
     const reopened = await within(document.body).findByRole('region', { name: 'Activity details' })
@@ -743,7 +741,7 @@ export const Mobile: Story = {
 
 /**
  * The open record and the current match read apart while a step to the match loads: the
- * open row keeps its place, and only the current row shows the end line. Once the step
+ * open row keeps its place and its edge bar, and the current row has none. Once the step
  * lands, the match is open and current at once. Storybook's own UI stops while the step
  * loads, to show both rows.
  */
@@ -766,19 +764,27 @@ export const FindStepWhileLoading: Story = {
     await expect(row('Task 1')).toHaveAttribute('aria-selected', 'true')
     await expect(row('Task 1')).not.toHaveAttribute('data-active')
     if (!(await inTestBrowser())) return
-    await showsCursor(table, row('Task 3'))
+    await expect(await rowPaint(table, row('Task 3'))).toEqual({
+      fill: 'green',
+      edge: false,
+      ring: false,
+    })
     await expect(await rowPaint(table, row('Task 1'))).toEqual({
       fill: 'green',
-      endLine: false,
+      edge: true,
       ring: false,
     })
     loads.open()
     await heading(rail()!, 'Task 3')
     await expect(row('Task 3')).toHaveAttribute('aria-selected', 'true')
-    await showsCursor(table, row('Task 3'))
+    await expect(await rowPaint(table, row('Task 3'))).toEqual({
+      fill: 'green',
+      edge: true,
+      ring: false,
+    })
     await expect(await rowPaint(table, row('Task 1'))).toEqual({
       fill: 'neutral',
-      endLine: false,
+      edge: false,
       ring: false,
     })
   },

@@ -963,25 +963,25 @@ export const FindInTaskChecks: Story = {
     await current('support-audit-1-listComments')
     const first = row('invocations/support-audit-1-listComments')!
     await expect(first.querySelector('mark')).toHaveTextContent('Comments')
-    // The request: the current match takes a green fill in place of a ring, with a line at
-    // its end, under the pointer too. Other matches keep their amber tint.
+    // The request: the current match takes a green fill in place of a ring, under the
+    // pointer too. Other matches keep their amber tint.
     const other = row('invocations/support-audit-2-listComments')!
     if (await inTestBrowser()) {
       await expect(await rowPaint(table, first)).toEqual({
         fill: 'green',
-        endLine: true,
+        edge: false,
         ring: false,
       })
       await expect(await rowPaint(table, other)).toEqual({
         fill: 'amber',
-        endLine: false,
+        edge: false,
         ring: false,
       })
       await expect(getComputedStyle(first).boxShadow).toBe('none')
       await hover(first)
       await expect(await rowPaint(table, first)).toEqual({
         fill: 'green',
-        endLine: true,
+        edge: false,
         ring: false,
       })
       await unhover(first)

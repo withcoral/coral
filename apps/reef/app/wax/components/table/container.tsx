@@ -73,7 +73,7 @@ interface ContainerAutoLayoutProps extends ContainerBaseProps {
   onPinnedGroupChange?: never
   /** The sideways scroll leaves no room for a vertical one. Needs `layout="fixed"`. */
   bounded?: never
-  /** The end line lies in a scroll row's padding. Needs `layout="scroll"`. */
+  /** The open row's edge in forced colors takes a scroll row's padding. Needs `layout="scroll"`. */
   rowHighlight?: never
 }
 
@@ -82,7 +82,7 @@ interface ContainerFixedBaseProps extends ContainerBaseProps {
   layout: 'fixed'
   /** The rows scroll inside `Table.Body`, or an ancestor does; the table never does. */
   onPinnedGroupChange?: never
-  /** The end line lies in a scroll row's padding. Needs `layout="scroll"`. */
+  /** The open row's edge in forced colors takes a scroll row's padding. Needs `layout="scroll"`. */
   rowHighlight?: never
 }
 
@@ -118,9 +118,8 @@ interface ContainerScrollLayoutProps extends ContainerBaseProps {
   bounded?: never
   /**
    * How the open row (`Table.Row selected`) and the current row (`Table.Row active`) show.
-   * `outline` rings the current row. `fill` tints both rows pale green instead, and marks
-   * the current row with a short line at the table's visible end, for a table that shows
-   * them often.
+   * `outline` rings the current row. `fill` tints both rows pale green instead, for a table
+   * that shows them often; the open row's edge bar still sets it apart.
    */
   rowHighlight?: TableRowHighlight
   /**

@@ -446,16 +446,9 @@ export const groupHeading = recipe({
 
 // `Table.Container rowHighlight="fill"`: the open and the current row take one pale green
 // fill in place of the cursor's ring. The open row keeps its edge bar, beside a status
-// marker when the row has one, and the current row takes a short line at the table's
-// visible end, so the two still read apart without their colour.
+// marker when the row has one, so an open row reads apart from a current one.
 const filledTint = `color-mix(in srgb, ${theme.content.selection} 45%, transparent)`
-const filledCue = theme.content.accentContent.secondary
-// Base UI measures how far the rows reach past the scroll area's visible end, on the
-// table, its viewport. The alias inherits, so a row can read it.
-const hiddenEnd = createVar()
-export const filledRowHighlight = style({
-  vars: { [hiddenEnd]: 'var(--scroll-area-overflow-x-end, 0px)' },
-})
+export const filledRowHighlight = style({})
 // Three row classes outrank a found row's tint and a group heading's selection, under the
 // pointer too. The tint lies over the opaque heading colour, so a pinned heading stays opaque.
 const filled = (states: string, part = '') =>
@@ -482,50 +475,6 @@ globalStyle(filled(selectedRow).join(', '), {
 globalStyle(filled(`${selectedRow}${markedRow}`).join(', '), {
   boxShadow: `inset 6px 0 ${theme.content.primary}`,
 })
-// When the rows reach past the visible end, every row leaves the last 12px before that end
-// clear: its cells, bars and marks stop short of it, so the line never lies over them. The
-// strip is empty when the rows end in view, where it would cut the rows' own end padding.
-const clearStrip = `min(${hiddenEnd} * 1000, ${scrollRowPaddingInline}px)`
-const clearFrom = `calc(100% - ${hiddenEnd} - ${clearStrip})`
-// The current row lets its line through the strip: 3px wide, 16px tall, centred, 8px clear
-// of the visible end, past the overlay scrollbar, which takes the last 8px.
-const lineEnd = `max(${clearFrom}, calc(100% - ${hiddenEnd} - 8px))`
-const clearEdge = (notch: string) =>
-  `polygon(-100vw -100vh, ${clearFrom} -100vh, ${notch}${clearFrom} calc(100% + 100vh), -100vw calc(100% + 100vh))`
-// Forced colors draw no line, and the strip would cut the current row's outline.
-const noClearEdge = { '@media': { '(forced-colors: active)': { clipPath: 'none' } } }
-globalStyle(`${filledRowHighlight} ${row}`, { clipPath: clearEdge(''), ...noClearEdge })
-globalStyle(filled(activeRow).join(', '), {
-  clipPath: clearEdge(
-    `${clearFrom} calc(50% - 8px), ${lineEnd} calc(50% - 8px), ${lineEnd} calc(50% + 8px), ${clearFrom} calc(50% + 8px), `,
-  ),
-  ...noClearEdge,
-})
-// The row holds the line: a pinned heading by its sticky place, every other row by a
-// relative one.
-globalStyle(
-  [
-    ...filled(`${activeRow}:not([data-pinned-heading])`),
-    ...filled(activeRow).map((selector) =>
-      selector.replace(filledRowHighlight, `${filledRowHighlight}${unpinnedHeadings}`),
-    ),
-  ].join(', '),
-  { position: 'relative' },
-)
-globalStyle(filled(activeRow, '::after').join(', '), {
-  content: '""',
-  position: 'absolute',
-  // In the row's 12px end padding, or in the clear strip when the rows reach past the end.
-  insetInlineEnd: `calc(8px + ${hiddenEnd})`,
-  insetBlockStart: 'calc(50% - 8px)',
-  width: 3,
-  height: 16,
-  zIndex: 1,
-  pointerEvents: 'none',
-  backgroundColor: filledCue,
-  // Forced colors drop it with the fill; the current row's transparent outline shows.
-  '@media': { '(forced-colors: active)': { display: 'none' } },
-})
 // In forced colors an open row that is also current marks its edge inside the outline, so
 // the two read apart, in place of the border the outline would cover.
 globalStyle(filled(`${selectedRow}${activeRow}`).join(', '), {
@@ -536,6 +485,17 @@ globalStyle(filled(`${selectedRow}${activeRow}`).join(', '), {
     },
   },
 })
+// The row holds the mark: a pinned heading by its sticky place, every other row by a
+// relative one.
+globalStyle(
+  [
+    ...filled(`${selectedRow}${activeRow}:not([data-pinned-heading])`),
+    ...filled(`${selectedRow}${activeRow}`).map((selector) =>
+      selector.replace(filledRowHighlight, `${filledRowHighlight}${unpinnedHeadings}`),
+    ),
+  ].join(', '),
+  { '@media': { '(forced-colors: active)': { position: 'relative' } } },
+)
 globalStyle(filled(`${selectedRow}${activeRow}`, '::before').join(', '), {
   '@media': {
     '(forced-colors: active)': {
