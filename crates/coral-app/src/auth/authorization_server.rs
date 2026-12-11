@@ -36,6 +36,7 @@ mod claim_page;
 mod client_authentication;
 mod client_metadata;
 mod cookies;
+mod password_change_page;
 mod provider_callback;
 mod registration;
 mod response;
@@ -322,6 +323,19 @@ fn auth_router(state: AuthorizationServerHttpState) -> Router {
             claim_page::CLAIM_PATH,
             get(claim_page::claim_get).post(claim_page::claim_post),
         )
+    } else {
+        router
+    };
+    let router = if state.settings.is_built_in() {
+        router
+            .route(
+                "/oauth/session/password-ticket",
+                post(web_session::password_ticket),
+            )
+            .route(
+                password_change_page::PASSWORD_CHANGE_PATH,
+                get(password_change_page::get).post(password_change_page::post),
+            )
     } else {
         router
     };
@@ -891,6 +905,19 @@ pub(in crate::auth) mod test_state {
         state_over(database, settings, session_tokens, resources, mode)
     }
 
+    /// Builds the production state over `database` for a test configuration
+    /// that selects `mode = "built-in"` driven by `clock`.
+    pub(super) fn built_in_http_state(
+        database: &TestDatabase,
+        clock: Arc<dyn coral_db::Clock>,
+        extra: &str,
+        resources: &[&str],
+    ) -> AuthorizationServerHttpState {
+        let mut state = resolved_state(database, resolved_built_in_settings(extra), resources);
+        state.clock = clock;
+        state
+    }
+
     /// Serves a test configuration that selects `mode = "built-in"` on a
     /// loopback port driven by `clock`, resolving the configured HTTPS web
     /// client in-memory so `.test` origins need no external DNS.
@@ -901,13 +928,12 @@ pub(in crate::auth) mod test_state {
         resources: &[&str],
         workspace_family: Option<super::WorkspaceMcpUrls>,
     ) -> super::RunningCoralAuthorizationServer {
-        let mut state = resolved_state(database, resolved_built_in_settings(extra), resources);
-        state.clock = clock;
+        let mut state = built_in_http_state(database, clock, extra, resources);
         let first_owner_claim =
             super::claim_page::FirstOwnerClaim::prepare(&state.settings, &state.organization)
                 .await
                 .expect("prepare first-owner claim");
-        state.first_owner_claim = first_owner_claim.clone();
+        state.first_owner_claim = first_owner_claim;
         if let Some(web_origin) = state.settings.authorization_server().web_public_url() {
             let clients = coral_auth::oauth_clients::OAuthClients::new(
                 database.database(),

@@ -12,6 +12,8 @@
 //! `200 {access_token, token_type, expires_in, session_expires_in}`.
 //! `POST /oauth/session/end` takes `session` and `client_id` and answers an
 //! empty `200`, whether or not the session existed.
+//! `POST /oauth/session/password-ticket` takes `session` and `client_id` under
+//! Built-in Sign-in and answers `200 {ticket, url, expires_in}`.
 //!
 //! `invalid_client` means the client did not authenticate as it registered.
 //! `invalid_grant` means the client must sign in again. `503` means storage
@@ -28,8 +30,10 @@ use axum::response::{IntoResponse, Response};
 use coral_auth::oauth_clients::{AuthenticatedClient, ClientAuthenticationError};
 use coral_auth::user_tokens::TokenRefusal;
 use coral_telemetry::safe;
+use url::Url;
 use zeroize::Zeroizing;
 
+use super::super::sealed_handshake::PasswordChangeTicket;
 use super::AuthorizationServerHttpState;
 use super::client_authentication::{HeaderCredential, authenticate};
 use super::response::security_headers;
@@ -37,6 +41,10 @@ use super::token::{
     FormError, MAX_BODY_BYTES, TokenError, TokenForm, expires_in, json_response, parse_form,
     token_error, valid_content_type,
 };
+
+/// How long a password-change ticket issued from a Web Session lasts at most.
+pub(super) const PASSWORD_TICKET_LIFETIME: Duration = Duration::from_mins(5);
+use super::password_change_page::PASSWORD_CHANGE_PATH;
 
 pub(super) async fn start(
     State(state): State<AuthorizationServerHttpState>,
@@ -110,6 +118,63 @@ pub(super) async fn end(
         Ok(()) => (StatusCode::OK, security_headers()).into_response(),
         Err(refusal) => refused(refusal),
     }
+}
+
+pub(super) async fn password_ticket(
+    State(state): State<AuthorizationServerHttpState>,
+    request: Request,
+) -> Response {
+    if !state.settings.is_built_in() {
+        return (StatusCode::NOT_FOUND, security_headers()).into_response();
+    }
+    let (client, form) = match read_form(&state, request).await {
+        Ok(read) => read,
+        Err(response) => return *response,
+    };
+    let Some(session) = present(form.session.as_ref()) else {
+        return token_error(TokenError::InvalidRequest);
+    };
+    let now = state.clock.now();
+    let prepared = match state
+        .tokens
+        .prepare_web_session_password_change(session, &client, now)
+        .await
+    {
+        Ok(prepared) => prepared,
+        Err(refusal) => return refused(refusal),
+    };
+    let expires_at = now
+        .saturating_add(PASSWORD_TICKET_LIFETIME)
+        .min(prepared.session_expires_at);
+    if expires_at <= now {
+        return refused(TokenRefusal::InvalidGrant);
+    }
+    let Ok(ticket) = (PasswordChangeTicket {
+        binding: prepared.ticket,
+        expires_at,
+    })
+    .seal(state.settings.handshake_keys()) else {
+        return refused(TokenRefusal::Issuance);
+    };
+    let Some(url) = password_change_url(state.issuer(), &ticket) else {
+        return refused(TokenRefusal::Issuance);
+    };
+    json_response(
+        StatusCode::OK,
+        &serde_json::json!({
+            "ticket": ticket,
+            "url": url,
+            "expires_in": seconds_until(expires_at, now),
+        }),
+    )
+}
+
+fn password_change_url(issuer: &str, ticket: &str) -> Option<String> {
+    let mut url = Url::parse(issuer).ok()?;
+    url.set_path(PASSWORD_CHANGE_PATH);
+    url.set_fragment(None);
+    url.query_pairs_mut().clear().append_pair("ticket", ticket);
+    Some(url.into())
 }
 
 /// Reads a bounded OAuth form and authenticates the client it names, or
@@ -444,5 +509,154 @@ mod tests {
             StatusCode::OK,
             "the refusal left the grant live: {body}"
         );
+    }
+
+    /// `POST /oauth/session/password-ticket` issues a short-lived ticket and
+    /// `/change-password?ticket=...` URL only under Built-in Sign-in for an
+    /// authenticated client's live Web Session whose User holds a Sign-in
+    /// Credential, and never echoes the Web Session handle.
+    #[tokio::test]
+    async fn password_ticket_requires_built_in_mode_client_auth_and_live_credentialed_session() {
+        use coral_db::UnixNanos;
+
+        use super::password_ticket;
+        use crate::auth::authorization_server::test_state::authenticated;
+        use crate::auth::sealed_handshake::PasswordChangeTicket;
+        use crate::auth::test_config::AUTH_ISSUER;
+
+        let (oidc_state, _, _, _) = state().await;
+        let (oidc_status, _) =
+            read(password_ticket(State(oidc_state), form(&[("client_id", CLIENT)])).await).await;
+        assert_eq!(oidc_status, StatusCode::NOT_FOUND);
+
+        let now = UnixNanos::new(1_800_000_000_000_000_000);
+        let (fixture, built_in, handle) = built_in_session_fixture(now).await;
+
+        let (status, body) =
+            read(password_ticket(State(built_in.clone()), form(&[("client_id", CLIENT)])).await)
+                .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).unwrap()["error"],
+            "invalid_request"
+        );
+
+        let (status, body) = read(
+            password_ticket(
+                State(built_in.clone()),
+                form(&[("session", &handle), ("client_id", CLIENT)]),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(!body.contains(&handle));
+        let json: Value = serde_json::from_str(&body).unwrap();
+        let ticket = json["ticket"].as_str().unwrap();
+        assert_eq!(
+            json["url"],
+            format!("{AUTH_ISSUER}/change-password?ticket={ticket}")
+        );
+        assert_eq!(json["expires_in"], 300);
+        assert!(
+            PasswordChangeTicket::open(built_in.settings.handshake_keys(), ticket.as_bytes(), now)
+                .is_some()
+        );
+
+        let client = authenticated(fixture.database(), CLIENT).await;
+        built_in
+            .tokens
+            .end_web_session(&handle, &client)
+            .await
+            .unwrap();
+        let (status, body) = read(
+            password_ticket(
+                State(built_in),
+                form(&[("session", &handle), ("client_id", CLIENT)]),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).unwrap()["error"],
+            "invalid_grant"
+        );
+    }
+
+    async fn built_in_session_fixture(
+        now: coral_db::UnixNanos,
+    ) -> (
+        coral_test_support::TestDatabase,
+        super::AuthorizationServerHttpState,
+        String,
+    ) {
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        use coral_auth::UserDirectory;
+        use coral_auth::authorization_codes::{AuthorizationGrant, CodeRedemption};
+        use coral_auth::user_tokens::AccessTarget;
+        use coral_test_support::ManualClock;
+        use coral_workspace::TraceId;
+
+        use crate::auth::authorization_server::test_state::{
+            authenticated, built_in_http_state, database,
+        };
+
+        let fixture = database().await;
+        let clock = Arc::new(ManualClock::starting_at(now));
+        let owner = UserDirectory::new(fixture.database())
+            .create_first_owner(
+                "ada@example.test",
+                "Ada",
+                "correct horse battery",
+                now,
+                TraceId::current_or_new(),
+            )
+            .await
+            .unwrap();
+        let built_in = built_in_http_state(&fixture, clock, "", &["https://reef.example.test"]);
+        built_in
+            .codes
+            .issue(
+                "built-in-code",
+                "built-in-sign-in",
+                &AuthorizationGrant {
+                    user_id: owner.user_id().to_string(),
+                    client_id: CLIENT.to_owned(),
+                    redirect_uri: super::super::token::tests::REDIRECT.to_owned(),
+                    code_challenge: "challenge".to_owned(),
+                    resource: "https://reef.example.test".to_owned(),
+                    workspace_id: None,
+                    refresh_eligible: true,
+                },
+                now,
+            )
+            .await
+            .unwrap();
+        let client = authenticated(fixture.database(), CLIENT).await;
+        let issued = built_in
+            .tokens
+            .redeem_code(
+                "built-in-code",
+                CodeRedemption {
+                    client: &client,
+                    redirect_uri: super::super::token::tests::REDIRECT,
+                    code_challenge: "challenge",
+                    resource: "https://reef.example.test",
+                },
+                AccessTarget::Reef,
+                now,
+            )
+            .await
+            .unwrap();
+        let refresh = issued.refresh_token.unwrap();
+        let started = built_in
+            .tokens
+            .start_web_session(refresh.expose(), &client, Duration::from_secs(3600), now)
+            .await
+            .unwrap();
+        (fixture, built_in, started.handle.expose().to_owned())
     }
 }
