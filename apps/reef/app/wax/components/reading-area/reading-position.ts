@@ -1,5 +1,5 @@
 import { Component, createContext, createElement, type ReactNode, type RefObject } from 'react'
-import { scrollPaddingBottom } from '@/wax/utils/scroll-padding'
+import { shownHeight, SIDEWAYS_ATTRIBUTE } from '@/wax/utils/scroll-padding'
 
 /** The concrete sparse-section protocol shared with Table.Window. */
 interface ReadingWindow {
@@ -71,6 +71,7 @@ export class ReadingPosition extends Component<ReadingPositionProps> {
   private frame = 0
   private intentFrame = 0
   private resize?: ResizeObserver
+  private lane?: MutationObserver
   private portSize?: string
 
   registerWindow = (element: HTMLElement, props: ReadingWindow) => {
@@ -146,7 +147,7 @@ export class ReadingPosition extends Component<ReadingPositionProps> {
     const visibleTop = Math.max(top, this.headingBottom())
     const anchors = this.rows().flatMap((row) => {
       const box = this.anchorBox(row)
-      return box.bottom > visibleTop && box.top < top + port.clientHeight
+      return box.bottom > visibleTop && box.top < top + shownHeight(port)
         ? [{ key: row.dataset.recordKey!, offset: box.top - top }]
         : []
     })
@@ -280,7 +281,7 @@ export class ReadingPosition extends Component<ReadingPositionProps> {
   private bringIntoView(row: HTMLElement) {
     const port = this.props.element.current!
     const box = this.anchorBox(row)
-    const bottom = port.getBoundingClientRect().top + port.clientHeight - scrollPaddingBottom(port)
+    const bottom = port.getBoundingClientRect().top + shownHeight(port)
     const top = this.revealTop(row)
     if (box.top < top || box.height > bottom - top) port.scrollTop += box.top - top
     else if (box.bottom > bottom) port.scrollTop += box.bottom - bottom
@@ -289,7 +290,7 @@ export class ReadingPosition extends Component<ReadingPositionProps> {
    * A port that changes size, as when a panel opens beside it, never cuts the revealed
    * record while it is on screen. A record the reader scrolled away from stays away.
    */
-  private keepRevealed(previousHeight: number) {
+  private keepRevealed(previousShownHeight: number) {
     const port = this.props.element.current
     const { key, paused, reveal } = this.props.options
     if (!port || !key || paused || !reveal || this.revealed !== reveal) return
@@ -297,11 +298,9 @@ export class ReadingPosition extends Component<ReadingPositionProps> {
     if (!row) return
     const box = this.anchorBox(row)
     // A port that shrank may have just left the record below it, so judge by the height
-    // it had too.
+    // it showed before too.
     const bottom =
-      port.getBoundingClientRect().top +
-      Math.max(port.clientHeight, previousHeight) -
-      scrollPaddingBottom(port)
+      port.getBoundingClientRect().top + Math.max(shownHeight(port), previousShownHeight)
     if (box.bottom <= this.headingBottom() || box.top >= bottom) return
     this.bringIntoView(row)
     this.capture()
@@ -384,7 +383,7 @@ export class ReadingPosition extends Component<ReadingPositionProps> {
     if (!port || !onVisible || !key || paused || !this.visible()) return
     const box = port.getBoundingClientRect()
     const top = Math.max(box.top, this.headingBottom())
-    const bottom = box.top + port.clientHeight
+    const bottom = box.top + shownHeight(port)
     const { pinnedSelector } = this.props
     const keys = this.rows().flatMap((row) => {
       // A pinned heading stays on screen while any row of its group is.
@@ -446,8 +445,9 @@ export class ReadingPosition extends Component<ReadingPositionProps> {
     this.sizeWindows()
     this.restore()
     // Rows report here too, and each update observes them anew, which reports them again.
-    // Only a port that changed size brings the revealed record back into view.
-    const size = `${port.clientWidth}x${port.clientHeight}`
+    // Only a port that changed size, or the height it shows, brings the revealed record
+    // back into view.
+    const size = `${port.clientWidth}x${shownHeight(port)}`
     const previous = this.portSize
     this.portSize = size
     if (previous !== undefined && previous !== size)
@@ -465,6 +465,9 @@ export class ReadingPosition extends Component<ReadingPositionProps> {
     // or its rows gives the reader control before the resulting scroll event.
     port.parentElement?.addEventListener('pointerdown', this.intent)
     this.resize = new ResizeObserver(this.resized)
+    // A lane at the port's foot changes the height it shows with no resize.
+    this.lane = new MutationObserver(this.resized)
+    this.lane.observe(port, { attributeFilter: [SIDEWAYS_ATTRIBUTE] })
     this.observeRows()
     this.sizeWindows()
     this.restore()
@@ -499,6 +502,7 @@ export class ReadingPosition extends Component<ReadingPositionProps> {
     port?.removeEventListener('pointerup', this.intent)
     port?.parentElement?.removeEventListener('pointerdown', this.intent)
     this.resize?.disconnect()
+    this.lane?.disconnect()
     cancelAnimationFrame(this.frame)
     cancelAnimationFrame(this.intentFrame)
   }

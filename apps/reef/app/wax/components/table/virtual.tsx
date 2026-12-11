@@ -1,7 +1,7 @@
 import { useVirtualizer } from '@tanstack/react-virtual'
 import type { ReactNode, Ref, RefObject } from 'react'
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
-import { scrollPaddingBottom } from '@/wax/utils/scroll-padding'
+import { shownHeight } from '@/wax/utils/scroll-padding'
 
 import { Cell } from './cell'
 import {
@@ -116,14 +116,16 @@ export function useVirtualRows({
       Number.parseFloat(
         scrollRef.current?.style.getPropertyValue(GROUP_HEADING_HEIGHT_PROPERTY) ?? '',
       ) || GROUP_HEADING_HEIGHT_PX[density]
+    // A table too short to pin its group headings scrolls them with their rows, so only
+    // its head stays above a row.
     const pinnedHeight = (depth: number) =>
-      HEADING_HEIGHT_PX[density] + depth * groupHeadingHeight()
+      HEADING_HEIGHT_PX[density] +
+      (scrollRef.current?.classList.contains(styles.unpinnedHeadings)
+        ? 0
+        : depth * groupHeadingHeight())
     // The head sits above the first row in the scroll port, so a row's estimated
     // offset there is the head's height plus its start in the list.
     const inPort = (offset: number) => HEADING_HEIGHT_PX[density] + offset
-    // Rows show above the scroll padding at the port's foot, such as a table's
-    // lane under its horizontal scrollbar.
-    const shownHeight = (port: HTMLElement) => port.clientHeight - scrollPaddingBottom(port)
     // Where the row at `index` lies in the port, from the DOM. Estimates for
     // rows that never mounted and the head above the rows put the virtualizer's
     // offsets off by many pixels, so a mounted row is the truth.

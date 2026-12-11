@@ -229,4 +229,39 @@ describe('Table virtual rows', () => {
     await act(async () => handle!.revealIndex(6, { depth: 1 }))
     expect(scrolls.at(-1)).toBe(top(7) - (VIEWPORT - padding))
   })
+
+  // Catches: a table that pins its group headings over the only room a row has above the
+  // lane at a sideways-scrolling table's foot, or a jump that still leaves room for
+  // headings that scroll away with their rows.
+  it('scrolls a row under the head alone once the lane leaves no room to pin headings', async () => {
+    let handle: ReturnType<typeof useVirtualRows> | null = null
+    render(
+      <Catalog
+        groups={3}
+        perGroup={6}
+        onHandle={(next) => {
+          handle = next
+        }}
+      />,
+    )
+    const table = screen.getByRole('table')
+    const scrolls: number[] = []
+    table.scrollTo = ((options: ScrollToOptions) =>
+      scrolls.push(options.top!)) as typeof table.scrollTo
+    Object.defineProperty(table, 'scrollHeight', { get: () => 21 * ROW })
+    // The head, a heading and a row of the heading's height fit with 8 px to spare.
+    const port = HEADING_HEIGHT_PX.default + 2 * GROUP_HEADING_HEIGHT_PX.default + 8
+    Object.defineProperty(table, 'clientHeight', { get: () => port })
+    await act(async () => handle!.scrollToIndex(10, { depth: 1 }))
+    expect(scrolls.at(-1)).toBe(
+      top(10) - HEADING_HEIGHT_PX.default - GROUP_HEADING_HEIGHT_PX.default,
+    )
+    // The table starts to scroll sideways, and its lane takes 20 px of the foot.
+    await act(async () => {
+      table.style.scrollPaddingBottom = '20px'
+      table.setAttribute('data-has-overflow-x', '')
+    })
+    await act(async () => handle!.scrollToIndex(10, { depth: 1 }))
+    expect(scrolls.at(-1)).toBe(top(10) - HEADING_HEIGHT_PX.default)
+  })
 })

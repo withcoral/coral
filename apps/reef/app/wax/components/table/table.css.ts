@@ -2,6 +2,7 @@ import { createVar, fallbackVar, globalStyle, recipe, style } from '@/wax/css'
 
 import { theme } from '@/wax/theme/theme.css'
 import { SCROLLBAR_HIT_AREA_PX } from '@/wax/components/scroll-area/scroll-area.css'
+import { SIDEWAYS_ATTRIBUTE } from '@/wax/utils/scroll-padding'
 
 import {
   alignProperty,
@@ -83,13 +84,13 @@ export const scrollTable = style({
     // The horizontal scrollbar takes the pointer across the port's foot. Rows
     // scroll under an opaque lane there, as they do under the head, so no row
     // shows where a click would reach the scrollbar. The scroll padding stops a
-    // reveal above the lane: the browser's own, and Wax's through
-    // `scrollPaddingBottom`. The lane counts towards the end room.
-    '&[data-has-overflow-x]': {
+    // reveal above the lane: the browser's own, and Wax's through `shownHeight`.
+    // The lane counts towards the end room.
+    [`&[${SIDEWAYS_ATTRIBUTE}]`]: {
       paddingBlockEnd: `max(0px, var(${SCROLL_END_ROOM_PROPERTY}, 0px) - ${SCROLLBAR_HIT_AREA_PX}px)`,
       scrollPaddingBlockEnd: SCROLLBAR_HIT_AREA_PX,
     },
-    '&[data-has-overflow-x]::after': {
+    [`&[${SIDEWAYS_ATTRIBUTE}]::after`]: {
       backgroundColor: theme.surface.mainContent,
       blockSize: SCROLLBAR_HIT_AREA_PX,
       bottom: 0,
