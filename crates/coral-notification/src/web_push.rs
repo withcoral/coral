@@ -85,10 +85,20 @@ pub struct PushSender {
 
 impl PushSender {
     /// `contact` is the token's `sub` claim: where a push service's operator
-    /// can reach Coral's, which is Reef's public URL.
-    #[must_use]
-    pub fn new(vapid: VapidKey, contact: Url) -> Self {
-        Self { vapid, contact }
+    /// can reach Coral's, which is Reef's `https:` public URL (ADR 0048).
+    /// # Errors
+    /// Refuses a contact URL that is not an `https:` URL with a host and no
+    /// credentials or fragment.
+    pub fn new(vapid: VapidKey, contact: Url) -> Result<Self, WebPushError> {
+        if contact.scheme() != "https"
+            || contact.host().is_none()
+            || !contact.username().is_empty()
+            || contact.password().is_some()
+            || contact.fragment().is_some()
+        {
+            return Err(WebPushError::InvalidContactUrl);
+        }
+        Ok(Self { vapid, contact })
     }
 
     /// Makes the message that asks the push service at `endpoint` to deliver
@@ -186,7 +196,7 @@ pub struct SubscriptionKeys {
     /// The browser's ECDH public key, an uncompressed P-256 point.
     p256dh: [u8; PUBLIC_KEY_LEN],
     /// The browser's authentication secret.
-    auth: [u8; 16],
+    auth: Zeroizing<[u8; 16]>,
 }
 
 impl SubscriptionKeys {
@@ -204,11 +214,13 @@ impl SubscriptionKeys {
             .map_err(|_bytes| WebPushError::InvalidSubscriptionKeys)?;
         agreement::ParsedPublicKey::try_from(UnparsedPublicKey::new(&ECDH_P256, p256dh))
             .map_err(|_error| WebPushError::InvalidSubscriptionKeys)?;
-        let auth = URL_SAFE_NO_PAD
-            .decode(auth)
-            .map_err(invalid)?
-            .try_into()
-            .map_err(|_bytes| WebPushError::InvalidSubscriptionKeys)?;
+        let auth_bytes = Zeroizing::new(URL_SAFE_NO_PAD.decode(auth).map_err(invalid)?);
+        let auth: Zeroizing<[u8; 16]> = Zeroizing::new(
+            auth_bytes
+                .as_slice()
+                .try_into()
+                .map_err(|_error| WebPushError::InvalidSubscriptionKeys)?,
+        );
         Ok(Self { p256dh, auth })
     }
 }
@@ -232,6 +244,10 @@ pub enum WebPushError {
     /// A stored VAPID key is not a P-256 private key in PKCS #8.
     #[error("VAPID key is invalid")]
     InvalidVapidKey,
+    /// The VAPID contact URL is not an `https:` URL with a host and no
+    /// credentials or fragment.
+    #[error("VAPID contact URL must be https:")]
+    InvalidContactUrl,
     /// The cryptographic library failed.
     #[error("push message encryption failed")]
     Crypto,
@@ -254,27 +270,27 @@ fn encrypt(
     let sender_public = sender_key.compute_public_key()?;
     let sender_public = sender_public.as_ref();
     // IKM = HKDF(auth, ecdh_secret, "WebPush: info" || 0x00 || ua_public || as_public)
-    let mut ikm = [0; 32];
+    let mut ikm = Zeroizing::new([0; 32]);
     agreement::agree(
         sender_key,
         UnparsedPublicKey::new(&ECDH_P256, keys.p256dh),
         WebPushError::InvalidSubscriptionKeys,
         |ecdh_secret| {
-            Salt::new(HKDF_SHA256, &keys.auth)
+            Salt::new(HKDF_SHA256, keys.auth.as_ref())
                 .extract(ecdh_secret)
                 .expand(
                     &[b"WebPush: info\0", &keys.p256dh, sender_public],
                     Length(ikm.len()),
                 )?
-                .fill(&mut ikm)?;
+                .fill(ikm.as_mut())?;
             Ok(())
         },
     )?;
-    let content = Salt::new(HKDF_SHA256, &salt).extract(&ikm);
-    let mut key = [0; 16];
+    let content = Salt::new(HKDF_SHA256, &salt).extract(ikm.as_ref());
+    let mut key = Zeroizing::new([0; 16]);
     content
         .expand(&[b"Content-Encoding: aes128gcm\0"], Length(key.len()))?
-        .fill(&mut key)?;
+        .fill(key.as_mut())?;
     let mut nonce = [0; 12];
     content
         .expand(&[b"Content-Encoding: nonce\0"], Length(nonce.len()))?
@@ -290,7 +306,7 @@ fn encrypt(
     record.extend_from_slice(payload);
     // The delimiter of the last record, and no padding.
     record.push(2);
-    LessSafeKey::new(UnboundKey::new(&AES_128_GCM, &key)?).seal_in_place_append_tag(
+    LessSafeKey::new(UnboundKey::new(&AES_128_GCM, key.as_ref())?).seal_in_place_append_tag(
         // One record: sequence number zero leaves the nonce as derived.
         Nonce::assume_unique_for_key(nonce),
         Aad::empty(),
@@ -338,7 +354,8 @@ mod tests {
         let sender = PushSender::new(
             vapid,
             url::Url::parse("https://coral.example.test/").unwrap(),
-        );
+        )
+        .unwrap();
         let now = UnixNanos::new(1_765_000_000_000_000_000);
 
         let message = sender
@@ -437,6 +454,28 @@ mod tests {
         }
     }
 
+    /// Web Push exists only where Reef's public URL is `https:`, with no
+    /// credentials or fragment (ADR 0048).
+    #[test]
+    fn push_sender_requires_an_https_contact_url() {
+        for invalid in [
+            "http://coral.example.test/",
+            "mailto:ops@coral.example.test",
+            "https://user:pass@coral.example.test/",
+            "https://coral.example.test/#section",
+        ] {
+            let vapid = VapidKey::generate().unwrap();
+            let contact = url::Url::parse(invalid).unwrap();
+            assert!(
+                matches!(
+                    PushSender::new(vapid, contact),
+                    Err(WebPushError::InvalidContactUrl)
+                ),
+                "{invalid}"
+            );
+        }
+    }
+
     /// A push service need not take a body over 4096 bytes, which leaves
     /// 3993 bytes for the payload (RFC 8291, Section 4).
     #[test]
@@ -444,7 +483,8 @@ mod tests {
         let sender = PushSender::new(
             VapidKey::generate().unwrap(),
             url::Url::parse("https://coral.example.test/").unwrap(),
-        );
+        )
+        .unwrap();
         let endpoint = push_endpoint("https://push.example.test/push/token");
         let message = |length| {
             sender.message(
@@ -466,7 +506,8 @@ mod tests {
         let sender = PushSender::new(
             VapidKey::generate().unwrap(),
             url::Url::parse("https://coral.example.test/").unwrap(),
-        );
+        )
+        .unwrap();
         let endpoint = push_endpoint("https://push.example.test/push/token");
         let body = || {
             sender
