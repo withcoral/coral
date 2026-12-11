@@ -908,3 +908,166 @@ fn credential_link_issuance_follows_sign_in_and_invite_mode() {
         assert_eq!(Policy::for_sign_in(signs_in, mode), expected);
     }
 }
+
+async fn seed_owner_recovery_people(fixture: &Fixture) {
+    let db = fixture.database.database();
+    let org = OrganizationModule::new(db.clone());
+    let manually_disabled =
+        provision_user(db.clone(), "user:disabled-owner", OrganizationRole::Owner).await;
+    let upstream_disabled = provision_user(
+        db.clone(),
+        "user:upstream-disabled-owner",
+        OrganizationRole::Owner,
+    )
+    .await;
+    let removed_owner =
+        provision_user(db.clone(), "user:removed-owner", OrganizationRole::Owner).await;
+    let dup_owner_a = provision_user(db.clone(), "user:dup-owner-a", OrganizationRole::Owner).await;
+    let dup_owner_b = provision_user(db.clone(), "user:dup-owner-b", OrganizationRole::Owner).await;
+
+    let mut tx = db.begin().await.unwrap();
+    OrganizationModule::hold_profile_updates_in_transaction(&mut tx)
+        .await
+        .unwrap();
+    for (user, email) in [
+        (fixture.owner.user_id(), "Owner@Example.Test"),
+        (fixture.member.user_id(), "member@example.test"),
+        (manually_disabled.user_id(), "disabled@example.test"),
+        (upstream_disabled.user_id(), "suspended@example.test"),
+        (removed_owner.user_id(), "removed@example.test"),
+        (dup_owner_a.user_id(), "dup@example.test"),
+        (dup_owner_b.user_id(), "DUP@example.test"),
+    ] {
+        OrganizationModule::refresh_profile_in_transaction(
+            &mut tx,
+            user,
+            coral_workspace::VerifiedUserProfile::new(Some("Person"), Some(email), None, None),
+            UnixNanos::new(10),
+        )
+        .await
+        .unwrap();
+    }
+    OrganizationModule::set_upstream_disabled_in_transaction(
+        &mut tx,
+        upstream_disabled.user_id(),
+        true,
+        UnixNanos::new(11),
+        &coral_workspace::TraceId::parse(&"a".repeat(32)).unwrap(),
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    org.set_enabled(
+        &change(fixture.owner.clone(), 2, '2'),
+        manually_disabled.user_id(),
+        &IfMatch::any(),
+        false,
+    )
+    .await
+    .unwrap();
+    fixture.remove_member(removed_owner.user_id()).await;
+}
+
+#[tokio::test]
+async fn recover_owner_issues_a_consumable_link_replaces_older_and_refusals_write_nothing() {
+    let fixture = Fixture::new().await;
+    let db = fixture.database.database();
+    seed_owner_recovery_people(&fixture).await;
+
+    // Seed an existing password for the enabled Owner.
+    let first = super::recover_owner(&db, "  owner@EXAMPLE.test  ", fixture.clock.now())
+        .await
+        .unwrap();
+    assert_eq!(
+        first.expires_at,
+        NOW.checked_add(CREDENTIAL_LINK_LIFETIME).unwrap()
+    );
+    assert_eq!(
+        fixture
+            .consume(first.value.expose(), "Owner Name", FIRST_PW)
+            .await
+            .unwrap(),
+        *fixture.owner.user_id()
+    );
+    assert_eq!(
+        fixture.check_pw(fixture.owner.user_id(), FIRST_PW).await,
+        PasswordCheck::Matches
+    );
+
+    // Issue a recovery link, verify existing password still works until used.
+    let old_recovery = super::recover_owner(&db, "owner@example.test", fixture.clock.now())
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture.check_pw(fixture.owner.user_id(), FIRST_PW).await,
+        PasswordCheck::Matches
+    );
+    let rows_before_refusals = fixture.stored_rows().await;
+
+    // Refusals write nothing and leave the existing link intact.
+    for unknown in [
+        "",
+        "nobody@example.test",
+        "member@example.test",
+        "removed@example.test",
+    ] {
+        assert!(
+            matches!(
+                super::recover_owner(&db, unknown, fixture.clock.now()).await,
+                Err(super::OwnerRecoveryError::NoOwner)
+            ),
+            "{unknown:?}"
+        );
+    }
+    for disabled in ["disabled@example.test", "suspended@example.test"] {
+        assert!(
+            matches!(
+                super::recover_owner(&db, disabled, fixture.clock.now()).await,
+                Err(super::OwnerRecoveryError::OwnerDisabled)
+            ),
+            "{disabled:?}"
+        );
+    }
+    assert!(matches!(
+        super::recover_owner(&db, "dup@example.test", fixture.clock.now()).await,
+        Err(super::OwnerRecoveryError::AmbiguousEmail)
+    ));
+    assert!(matches!(
+        super::recover_owner(&db, "owner@example.test", UnixNanos::new(i64::MAX)).await,
+        Err(super::OwnerRecoveryError::ClockOutOfRange)
+    ));
+    assert_eq!(fixture.stored_rows().await, rows_before_refusals);
+
+    // A second recovery link replaces the first and consumes cleanly to set a new password.
+    fixture.clock.advance(Duration::from_secs(60));
+    let replacement = super::recover_owner(&db, "OWNER@example.test", fixture.clock.now())
+        .await
+        .unwrap();
+    assert_ne!(old_recovery.value.expose(), replacement.value.expose());
+    assert_eq!(fixture.stored_rows().await.len(), 1);
+    assert!(matches!(
+        fixture
+            .consume(old_recovery.value.expose(), "Owner", SECOND_PW)
+            .await,
+        Err(CredentialLinkError::InvalidLink)
+    ));
+    assert_eq!(
+        fixture
+            .consume(replacement.value.expose(), "Owner Recovered", SECOND_PW)
+            .await
+            .unwrap(),
+        *fixture.owner.user_id()
+    );
+    assert_eq!(
+        fixture.check_pw(fixture.owner.user_id(), SECOND_PW).await,
+        PasswordCheck::Matches
+    );
+
+    let db_err = super::OwnerRecoveryError::Database(coral_db::Error::WriterBusy);
+    assert!(db_err.database_error().is_some());
+    assert!(db_err.workspace_refusal().is_none());
+    let _inner = db_err.into_database_error().unwrap();
+    let _other = super::OwnerRecoveryError::NoOwner
+        .into_database_error()
+        .unwrap_err();
+}

@@ -135,6 +135,25 @@ impl Error {
             _ => false,
         }
     }
+    /// Reports whether the backend rejected a query because a table, column,
+    /// or column type did not match the shape the statement expected.
+    ///
+    /// Permission failures (`42501`), connection failures, and other backend
+    /// errors return `false`.
+    #[must_use]
+    pub fn is_schema_shape_error(&self) -> bool {
+        match self {
+            Self::Sqlx(sqlx::Error::Database(error)) => error
+                .code()
+                .is_some_and(|code| matches!(code.as_ref(), "42703" | "42P01" | "42804" | "42809")),
+            Self::Sqlx(
+                sqlx::Error::ColumnNotFound(_)
+                | sqlx::Error::ColumnDecode { .. }
+                | sqlx::Error::Decode(_),
+            ) => true,
+            _ => false,
+        }
+    }
 }
 
 /// Reports whether the Postgres driver refused a statement that binds more

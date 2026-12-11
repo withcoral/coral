@@ -227,6 +227,14 @@ impl AuthSettings {
         &self.authorization_server.issuer
     }
 
+    /// The authorization server's validated public URL when `[auth.provider]`
+    /// selects Built-in Sign-in (`mode = "built-in"`).
+    pub(crate) fn built_in_issuer_url(&self) -> Option<Url> {
+        matches!(self.sign_in, SignIn::BuiltIn(_))
+            .then(|| Url::parse(&self.authorization_server.issuer).ok())
+            .flatten()
+    }
+
     /// Returns additional public-surface audiences, including the derived web
     /// resource when configured. Server bootstrap canonicalizes explicit entries
     /// alongside the other public-surface identifiers it composes.
