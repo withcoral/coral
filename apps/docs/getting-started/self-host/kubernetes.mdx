@@ -409,6 +409,30 @@ coral:
 
 Coral sends an anonymous [usage report](/reference/configuration#usage-data) each day. To stop it, set `usageReports.enabled: false`.
 
+### Lifecycle listener
+
+To turn on the [lifecycle listener](/reference/configuration#listeners-lifecycle), set `bind` and `token_env` under `config.listeners.lifecycle`. The bind must be `0.0.0.0:<port>` or `[::]:<port>`, with a port from 1 to 65535. The port cannot be one that another Coral listener binds: 14555, 14556, 8779 or 14557. Otherwise the install fails.
+
+The chart does not set the token variable. Add it to `coral.extraEnv` from a Secret:
+
+```yaml
+config:
+  listeners:
+    lifecycle:
+      bind: 0.0.0.0:9082
+      token_env: CORAL_LIFECYCLE_TOKEN
+
+coral:
+  extraEnv:
+    - name: CORAL_LIFECYCLE_TOKEN
+      valueFrom:
+        secretKeyRef:
+          name: coral
+          key: CORAL_LIFECYCLE_TOKEN
+```
+
+The chart then adds a `lifecycle` port to the `coral` pods, and a ClusterIP Service named `<release>-lifecycle` that targets it. The chart's Ingress and HTTPRoutes do not route to this Service, so callers reach it from inside the cluster.
+
 ## Run Executors
 
 By default, Run Executors run your users' programs, each in its own pod, apart from Coral's secrets. Each Run Executor pod holds only its token, and runs as a non-root user on a read-only file system, with no capabilities, no service account token and no volumes. While `runExecutors.enabled` is `true`, no value loosens these pod restrictions.
