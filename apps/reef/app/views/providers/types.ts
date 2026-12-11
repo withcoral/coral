@@ -134,6 +134,11 @@ export interface ProviderView {
   path: string
   enabled: boolean
   tools: ToolView[]
+  /**
+   * Absent once the provider's tools arrived. While they load, or after their
+   * read failed, `tools` is empty and the counts are zero: neither is the catalog.
+   */
+  toolsRead?: 'loading' | 'failed'
   /** The logo that stands for the provider; a lettermark shows without one. */
   icons?: ProviderLogo
 }

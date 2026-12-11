@@ -1,3 +1,4 @@
+import { ConnectError } from '@connectrpc/connect'
 import { data, Outlet, type ShouldRevalidateFunctionArgs } from 'react-router'
 import type { Route } from './+types/tools'
 import {
@@ -8,7 +9,14 @@ import {
 } from '@/lib/management.server'
 import { deletePrivateTool, privateGroup } from '@/lib/private-tools.server'
 import { removeSharedTool, sharedGroup } from '@/lib/shared-tools.server'
-import { providerView, listAllProviders, toolUsage, uuidOr404 } from '@/lib/providers.server'
+import {
+  listAllProviders,
+  providerHeader,
+  providerName,
+  providerTools,
+  toolUsage,
+  uuidOr404,
+} from '@/lib/providers.server'
 import type { SummaryDays } from '@/lib/activity-summary'
 import { glimpseActivitySummary } from '@/lib/activity-summary.server'
 import { personalAccountStates } from '@/lib/accounts.server'
@@ -16,6 +24,9 @@ import { applyProviderChange } from '@/lib/provider-changes.server'
 import { authorizedWorkspace } from '@/lib/workspace-route.server'
 import { RECIPE_CHOICES } from '@/lib/provider-recipes/library.server'
 import type { PolicyActionResult } from '@/views/providers/types'
+import { useArrivedCatalog } from '@/lib/use-arrived-catalog'
+import type { ToolsPageProps } from '@/views/tools/types'
+import { useSettled } from '@/lib/use-settled'
 import {
   addressedTool,
   PRIVATE_GROUP,
@@ -56,50 +67,79 @@ export function shouldRevalidate({
   return !current || current !== toolsPageWorkspace(nextUrl.pathname)
 }
 
-/** Loads the Workspace tree independently of tool selection. */
+/**
+ * A Coral failure of a streamed read shows on the page, as an unavailable
+ * summary or a provider's failed tools. A defect in Reef itself must not hide
+ * behind it.
+ */
+function logUnexpected<T>(read: Promise<T>) {
+  read.catch((error: unknown) => {
+    if (!(error instanceof ConnectError))
+      console.error('Unexpected failure in a Reef loader:', error)
+  })
+  return read
+}
+
+/**
+ * Loads the Workspace tree independently of tool selection. Only the groups
+ * are awaited: each provider's tools and the call counts stream, so the page
+ * never waits for the slowest provider or a slow summary.
+ */
 export async function loader({ context, params, request }: Route.LoaderArgs) {
   try {
     const { api, workspace: w } = await authorizedWorkspace(context, params.workspace)
     const days: SummaryDays = 30
-    const [listed, personalAccounts, summary, sharedToolsGroup, privateToolsGroup] =
-      await Promise.all([
-        listAllProviders(api, w.name),
-        personalAccountStates(api, w.name),
-        glimpseActivitySummary(api, w.name, days, request.signal),
-        sharedGroup(api, w),
-        privateGroup(api, w),
-      ])
+    const toolCalls = logUnexpected(
+      glimpseActivitySummary(api, w.name, days, request.signal).then(
+        (summary) => summary && { days, tools: toolUsage(summary.tools) },
+      ),
+    )
+    // The provider the address names is read first: its read starts before the list returns.
+    const addressed = params.provider === undefined ? undefined : uuidOr404(params.provider)
+    const early = addressed && logUnexpected(providerTools(api, providerName(w.name, addressed)))
+    const [listed, personalAccounts, sharedToolsGroup, privateToolsGroup] = await Promise.all([
+      listAllProviders(api, w.name),
+      personalAccountStates(api, w.name),
+      sharedGroup(api, w),
+      privateGroup(api, w),
+    ])
+    const headers = listed.map((provider) => providerHeader(provider, w.path, personalAccounts))
+    const toolReads = Object.fromEntries(
+      headers.map(({ id }, i) => [
+        id,
+        id === addressed && early ? early : logUnexpected(providerTools(api, listed[i]!.name)),
+      ]),
+    )
     // The page orders the groups; the shared and the private one are not in Coral's list.
-    const providers = [
-      ...(await Promise.all(
-        listed.map((provider) => providerView(api, provider, w.path, personalAccounts)),
-      )),
-      sharedToolsGroup,
-      privateToolsGroup,
-    ]
-    // An address that names a group or a tool the catalog does not hold is not found.
+    const providers = [...headers, sharedToolsGroup, privateToolsGroup]
+    // An address that names a group the catalog does not hold is not found. A
+    // provider's tools are not read yet, so the selection loader's own read of a
+    // provider's tool answers for it.
     const namesGroup = params.group !== undefined || params.provider !== undefined
     const group =
       params.group === PRIVATE_GROUP
         ? privateToolsGroup
         : params.group === SHARED_GROUP
           ? sharedToolsGroup
-          : params.provider === undefined
+          : addressed === undefined
             ? undefined
-            : providers.find((i) => i.id === uuidOr404(params.provider!))
+            : providers.find((i) => i.id === addressed)
     const { tool, agent } = params
     // Only the private group holds an agent's tools.
     if (
       (namesGroup && !group) ||
       (agent !== undefined && group !== privateToolsGroup) ||
-      (tool !== undefined && !(group && addressedTool(group, tool, agent ?? null)))
+      (tool !== undefined &&
+        params.group !== undefined &&
+        !(group && addressedTool(group, tool, agent ?? null)))
     )
       throw new Response('Not found', { status: 404, headers: privateHeaders })
     return data(
       {
         workspace: w,
         providers,
-        toolCalls: summary && { days, tools: toolUsage(summary.tools) },
+        toolReads,
+        toolCalls,
         recipes: RECIPE_CHOICES,
         form: formContext(context),
       },
@@ -123,8 +163,22 @@ export async function action({ request, context, params }: Route.ActionArgs) {
   return applyProviderChange(context, params, form)
 }
 
-export type ToolsData = Route.ComponentProps['loaderData']
+/** The tree as each selection page renders it: the catalog and the call counts so far. */
+export type ToolsData = Pick<
+  ToolsPageProps,
+  'workspace' | 'providers' | 'recipes' | 'form' | 'toolCalls' | 'toolCallsPending'
+>
 
 export default function ToolsRoute({ loaderData }: Route.ComponentProps) {
-  return <Outlet context={loaderData} />
+  const { providers, toolReads, toolCalls, ...tree } = loaderData
+  const catalog = useArrivedCatalog(providers, toolReads)
+  // A reload keeps the counts it replaces until its own arrive.
+  const counts = useSettled(toolCalls)
+  const context: ToolsData = {
+    ...tree,
+    providers: catalog,
+    toolCalls: counts?.value ?? null,
+    toolCallsPending: counts === undefined,
+  }
+  return <Outlet context={context} />
 }

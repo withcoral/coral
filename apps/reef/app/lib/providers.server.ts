@@ -4,6 +4,7 @@ import { activityPageFetchKey } from './activity-page-fetch'
 import { SECRET_STORE_PROBLEMS } from './credential-fields.server'
 import { recipeChoiceById } from './provider-recipes/library.server'
 import type { ProviderLogo } from '@/views/providers/types'
+import { toolCounts } from '@/views/tools/catalog'
 import { Code, ConnectError } from '@connectrpc/connect'
 import { data } from 'react-router'
 import {
@@ -359,19 +360,27 @@ export function searchIndexView(provider: Provider): SearchIndexView | null {
   }
 }
 
-export async function providerView(
-  api: ManagementApi,
+/**
+ * A provider's group of the Tools page without its tools: the page shows it
+ * at once, and reads its tools apart with `providerTools`.
+ */
+export function providerHeader(
   provider: Provider,
   workspacePath: string,
   /** Your own account's state for each separate-account provider, by provider name. */
   personalAccounts: ReadonlyMap<string, PersonalAccountState>,
-): Promise<ProviderView> {
+): ProviderView {
   return {
-    ...groupView(provider, (await listAllToolAccess(api, provider.name)).map(toolView)),
+    ...groupView(provider, []),
     kind: provider.builtin ? 'coral' : 'added',
     path: providerPath(workspacePath, provider.name),
     personalAccountAction: personalAccountAction(provider, personalAccounts),
   }
+}
+
+/** Every tool of the provider with this resource name, as the Tools page lists them. */
+export async function providerTools(api: Pick<ManagementApi, 'policies'>, provider: string) {
+  return (await listAllToolAccess(api, provider)).map(toolView)
 }
 
 /**
@@ -391,8 +400,7 @@ export function groupView(
     account: accountLabel(provider.credentialRoute),
     blockers: provider.blockers.map(blockerLabel),
     searchIndex: searchIndexView(provider),
-    readyCount: tools.filter((tool) => tool.available).length,
-    totalCount: tools.length,
+    ...toolCounts(tools),
     etag: provider.etag,
     enabled: enabled(provider.state),
     tools,

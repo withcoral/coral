@@ -10,7 +10,7 @@ import {
   useRef,
   useState,
 } from 'react'
-import { Link, useLocation, useNavigate } from 'react-router'
+import { Link, useLocation, useNavigate, useRevalidator } from 'react-router'
 
 import { ActionBar, Banner, Button, Dialog, Inputs, Typography } from '@/wax/components'
 import { animations } from '@/wax/animations'
@@ -194,6 +194,7 @@ function ToolsContent({
   selectedToolAgent = null,
   selectedToolDetail = null,
   toolCalls = null,
+  toolCallsPending = false,
   form,
   result,
   pending = false,
@@ -302,6 +303,7 @@ function ToolsContent({
           setRailFilter={setRailFilter}
           workspace={w}
           toolCalls={toolCalls}
+          toolCallsPending={toolCallsPending}
         />
       )}
     </PageLayout>
@@ -483,11 +485,16 @@ type SearchableProvider = {
   sorted: ToolView[]
 }
 
+// Keyed by a provider's tools, which keep their identity while the provider
+// does not read them again, so one provider's arrival sorts only its own.
+const sortedTools = new WeakMap<ToolView[], ToolView[]>()
+
 function searchableProviders(providers: ProviderView[]): SearchableProvider[] {
-  return providers.map((provider) => ({
-    provider,
-    sorted: sortTools(provider.tools),
-  }))
+  return providers.map((provider) => {
+    let sorted = sortedTools.get(provider.tools)
+    if (!sorted) sortedTools.set(provider.tools, (sorted = sortTools(provider.tools)))
+    return { provider, sorted }
+  })
 }
 
 /**
@@ -613,6 +620,7 @@ function ToolsTableScreen({
   selectedToolDetail,
   setRailFilter,
   toolCalls,
+  toolCallsPending,
   workspace,
 }: {
   /** An info tip beside the title. */
@@ -636,8 +644,9 @@ function ToolsTableScreen({
   selectedTool: ToolView | null
   selectedToolDetail: ToolDetailView | null
   setRailFilter: (value: string) => void
-  /** Null hides the Calls column. */
+  /** Null while the counts load or when they are unavailable. */
   toolCalls: ToolCallCounts | null
+  toolCallsPending: boolean
   workspace: ToolsPageProps['workspace']
 }) {
   const navigate = useNavigate()
@@ -651,7 +660,6 @@ function ToolsTableScreen({
   const [policyFilter, setPolicyFilter] = useState<PolicyFilter | null>(null)
   // Off, rows sort by name under their headings; on, every tool ranks in one list.
   const [sortByUsage, setSortByUsage] = useState(false)
-  const usageOrder = sortByUsage && toolCalls ? toolCalls : null
   const [selected, setSelected] = useState<Set<SelectionKey>>(new Set())
   // "Show selected" lists the selection as it was when clicked, like a policy
   // filter, so a row the reader unchecks or applies a policy to stays in view.
@@ -688,6 +696,14 @@ function ToolsTableScreen({
   const routeTab = keepsTab ? undefined : selectedProviderId
   if (routeTab !== undefined && routeTab !== lastTab) setLastTab(routeTab)
   const tab = routeTab === undefined ? lastTab : routeTab
+  // The tab's providers whose tools have not arrived. Until none is left, the
+  // policy counts, select all and the usage order would leave their tools out,
+  // so they wait; the filter lists these providers with their status instead.
+  const complete = useMemo(
+    () => !providers.some((p) => p.toolsRead && (tab === null || p.id === tab)),
+    [providers, tab],
+  )
+  const usageOrder = sortByUsage && toolCalls && complete ? toolCalls : null
   // The toolbar filter counts the tab and the search, not what the filter keeps.
   const { policies } = mutations
   const filterCounts = useMemo(() => {
@@ -722,8 +738,12 @@ function ToolsTableScreen({
           listed: listedTools(entry, matching, linked),
         }
       })
-    // A filter, a search or the selected view lists only the providers it leaves a tool in.
-    return filtering ? entries.filter(({ listed }) => listed.length > 0) : entries
+    // A filter, a search or the selected view lists only the providers it leaves a
+    // tool in, and each provider whose tools have not arrived, so the result says
+    // what it does not cover yet.
+    return filtering
+      ? entries.filter(({ provider, listed }) => listed.length > 0 || provider.toolsRead)
+      : entries
   }, [
     filtering,
     policyFilter,
@@ -803,13 +823,17 @@ function ToolsTableScreen({
       tree.push(section)
       flat.push({ kind: 'provider', key, provider })
       if (section.collapsed) continue
-      if (provider.tools.length === 0) {
+      if (provider.toolsRead || provider.tools.length === 0) {
         section.status =
-          provider.kind === 'private'
-            ? 'No private tools yet. Ask your agent to create one.'
-            : provider.kind === 'shared'
-              ? emptySharedStatus
-              : 'No tools yet. Settings remain available.'
+          provider.toolsRead === 'loading'
+            ? LOADING_TOOLS
+            : provider.toolsRead === 'failed'
+              ? FAILED_TOOLS
+              : provider.kind === 'private'
+                ? 'No private tools yet. Ask your agent to create one.'
+                : provider.kind === 'shared'
+                  ? emptySharedStatus
+                  : 'No tools yet. Settings remain available.'
         section.statusIndex = flat.length
         flat.push({
           kind: 'status',
@@ -932,7 +956,10 @@ function ToolsTableScreen({
     selectedToolKey,
     revealIndex,
   )
-  const toolCount = providers.reduce((count, provider) => count + provider.tools.length, 0)
+  // Counted once every provider's tools arrived.
+  const toolCount = providers.some((provider) => provider.toolsRead)
+    ? undefined
+    : providers.reduce((count, provider) => count + provider.tools.length, 0)
   const tabPath = (id: string | null) =>
     providers.find((provider) => provider.id === id)?.path ?? toolsPath
 
@@ -1218,7 +1245,7 @@ function ToolsTableScreen({
         picker={
           <PolicyFilterBar
             value={policyFilter?.value ?? null}
-            counts={filterCounts}
+            counts={complete ? filterCounts : null}
             onChange={(value) => {
               setSelectedView(null)
               setPolicyFilter(value ? policyFilterFor(value, mutations) : null)
@@ -1251,7 +1278,7 @@ function ToolsTableScreen({
               columns={[
                 { width: 44 },
                 { width: 'minmax(340px, 1fr)' },
-                ...(toolCalls ? [{ width: 'content' } as const] : []),
+                { width: 'content' },
                 { width: 'max-content' },
               ]}
             >
@@ -1262,7 +1289,12 @@ function ToolsTableScreen({
                       fill
                       checked={allVisibleSelected}
                       indeterminate={visibleSelectedCount > 0 && !allVisibleSelected}
-                      disabled={!canChange || mutations.bulkPending || visibleTools.length === 0}
+                      disabled={
+                        !canChange ||
+                        mutations.bulkPending ||
+                        visibleTools.length === 0 ||
+                        !complete
+                      }
                       onCheckedChange={(checked) => toggleTools(visibleTools, checked)}
                     >
                       <span className={visuallyHidden}>Select all matching tools</span>
@@ -1282,26 +1314,38 @@ function ToolsTableScreen({
                     />
                     Tool name
                   </span>
-                  {toolCalls && (
-                    <Table.Heading
-                      align="center"
-                      className={styles.callsColumn}
-                      sort={sortByUsage ? 'descending' : 'none'}
-                    >
-                      <span className={styles.callsHeading}>
+                  <Table.Heading
+                    align="center"
+                    className={styles.callsColumn}
+                    sort={usageOrder ? 'descending' : 'none'}
+                  >
+                    <span className={styles.callsHeading}>
+                      {toolCalls ? (
                         <Table.SortButton
                           label="Sort by usage"
-                          sort={sortByUsage ? 'descending' : 'none'}
+                          sort={usageOrder ? 'descending' : 'none'}
+                          disabled={!complete}
                           onClick={() => setSortByUsage((on) => !on)}
                         >
                           Usage
                         </Table.SortButton>
-                        <InfoTip ariaLabel="About usage">
-                          {`Your calls and your agents' calls in the last ${toolCalls.days} days.`}
-                        </InfoTip>
-                      </span>
-                    </Table.Heading>
-                  )}
+                      ) : (
+                        <>
+                          Usage
+                          <Typography.BodySmall as="span" variant="tertiary">
+                            {toolCallsPending ? 'Loading…' : 'Unavailable'}
+                          </Typography.BodySmall>
+                        </>
+                      )}
+                      <InfoTip ariaLabel="About usage">
+                        {toolCalls
+                          ? `Your calls and your agents' calls in the last ${toolCalls.days} days.`
+                          : toolCallsPending
+                            ? 'The call counts are loading.'
+                            : 'The call counts are not available now. Reload the page to try again.'}
+                      </InfoTip>
+                    </span>
+                  </Table.Heading>
                   <span role="columnheader" className={styles.policyHeader}>
                     Policy
                   </span>
@@ -1567,7 +1611,7 @@ const TableSections = memo(function TableSections({
           className={styles.providerGroupLabel}
           collapsed={section.collapsed}
           onToggle={() => onToggleCollapsed(section.key, section.index, 0)}
-          count={section.tools.length}
+          count={section.provider.toolsRead ? undefined : section.tools.length}
           total={section.provider.totalCount}
           label={
             <>
@@ -1599,7 +1643,7 @@ const TableSections = memo(function TableSections({
           ref={virtual.measureRow}
           data-index={section.statusIndex ?? undefined}
         >
-          {section.status}
+          {section.provider.toolsRead === 'failed' ? <FailedToolsStatus /> : section.status}
         </Table.Status>
       )}
       <Table.VirtualGroups groups={section.groups} virtual={virtual}>
@@ -1662,6 +1706,29 @@ const TableSections = memo(function TableSections({
 
 const TOOL_FILTER_ID = 'tool-filter'
 
+const LOADING_TOOLS = 'Loading tools…'
+const FAILED_TOOLS = 'Could not load these tools.'
+
+/** A provider whose tools did not arrive. Retry reads the whole catalog again. */
+function FailedToolsStatus() {
+  const { revalidate, state } = useRevalidator()
+  return (
+    <span className={styles.noMatchStatus}>
+      <span>{FAILED_TOOLS}</span>
+      <Button.Container
+        type="button"
+        variant="secondary"
+        size="22"
+        disabled={state !== 'idle'}
+        onClick={() => void revalidate()}
+      >
+        <Button.Icon name="RefreshCw" />
+        <Button.Text>Retry</Button.Text>
+      </Button.Container>
+    </span>
+  )
+}
+
 // The flags an action's redirect lands on this page with, and what each says.
 const ARRIVAL_FLAGS = [PRIVATE_TOOL_DELETED, SHARED_TOOL_PUBLISHED, SHARED_TOOL_REMOVED] as const
 const ARRIVALS: Record<(typeof ARRIVAL_FLAGS)[number], string> = {
@@ -1700,7 +1767,7 @@ function GroupHeading({
   collapsed,
   onToggle,
   count,
-  total = count,
+  total = count ?? 0,
   label,
   name,
   members,
@@ -1714,8 +1781,8 @@ function GroupHeading({
   canChange: boolean
   collapsed: boolean
   onToggle: () => void
-  /** The tools the heading counts; the checkbox covers `members`. */
-  count: number
+  /** The tools the heading counts; the checkbox covers `members`. None while they load. */
+  count: number | undefined
   /** Every tool under the heading; while a filter hides some, the heading shows both. */
   total?: number
   label: ReactNode
@@ -1759,11 +1826,13 @@ function GroupHeading({
       <span role="cell" className={cell.className}>
         <Table.GroupToggle collapsed={collapsed} label={name} onToggle={onToggle} />
         {label}
-        <Typography.BodySmall as="span" variant="tertiary">
-          {count === total
-            ? countLabel(count, 'tool')
-            : `${count.toLocaleString('en-US')} of ${countLabel(total, 'tool')}`}
-        </Typography.BodySmall>
+        {count !== undefined && (
+          <Typography.BodySmall as="span" variant="tertiary">
+            {count === total
+              ? countLabel(count, 'tool')
+              : `${count.toLocaleString('en-US')} of ${countLabel(total, 'tool')}`}
+          </Typography.BodySmall>
+        )}
         {notices}
       </span>
     </>
@@ -2176,7 +2245,8 @@ type FilterCounts = Record<PolicyState | 'all' | 'unavailable', number>
 /**
  * Narrows the table to the tools one policy covers, or the unavailable ones. It
  * counts each choice's tools in the tab and the search, and a choice with none
- * is disabled unless it applies.
+ * is disabled unless it applies. Without counts, while tools still load, it
+ * waits: a choice would leave their tools out.
  */
 function PolicyFilterBar({
   value,
@@ -2184,12 +2254,12 @@ function PolicyFilterBar({
   onChange,
 }: {
   value: PolicyFilter['value'] | null
-  counts: FilterCounts
+  counts: FilterCounts | null
   onChange: (value: PolicyFilter['value'] | null) => void
 }) {
   const choices = [
     ...policyOptions,
-    ...(counts.unavailable > 0 || value === 'unavailable'
+    ...((counts?.unavailable ?? 0) > 0 || value === 'unavailable'
       ? [{ value: 'unavailable' as const, label: 'Unavailable', icon: 'CircleAlert' as const }]
       : []),
   ]
@@ -2198,15 +2268,16 @@ function PolicyFilterBar({
       label="Filter tools by policy"
       value={value ?? 'all'}
       onChange={(next) => onChange(next === 'all' ? null : next)}
+      disabled={counts === null}
       options={[
-        { value: 'all', label: 'All', count: counts.all },
+        { value: 'all', label: 'All', count: counts?.all },
         ...choices.map(({ value: choice, label, icon }) => ({
           value: choice,
           label,
           icon,
           withLabel: true,
-          count: counts[choice],
-          disabled: counts[choice] === 0 && value !== choice,
+          count: counts?.[choice],
+          disabled: counts?.[choice] === 0 && value !== choice,
         })),
       ]}
     />

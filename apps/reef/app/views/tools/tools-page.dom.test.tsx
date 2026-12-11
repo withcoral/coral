@@ -67,9 +67,13 @@ function renderPage({
   selectedTool = null,
   selectedToolDetail = null,
   toolCalls,
+  toolCallsPending,
+  loader,
   workspace = workspaceView,
 }: {
   action?: Action
+  /** Answers the route's reloads, such as Retry. */
+  loader?: () => null
   entry?: string
   providers?: ProviderView[]
   recipes?: SourceChoice[]
@@ -78,6 +82,7 @@ function renderPage({
   selectedTool?: ToolView | null
   selectedToolDetail?: ToolDetailView | null
   toolCalls?: ToolCallCounts | null
+  toolCallsPending?: boolean
   workspace?: WorkspaceView
 } = {}) {
   const page = (selected: ToolView | null, owner = providerOf(selected, providers)) => (
@@ -90,6 +95,7 @@ function renderPage({
       selectedToolAgent={selected?.agent?.id ?? null}
       selectedToolDetail={selectedToolDetail}
       toolCalls={toolCalls}
+      toolCallsPending={toolCallsPending}
       form={{ csrf: 'test-csrf', requestId: 'test-request' }}
     />
   )
@@ -99,6 +105,7 @@ function renderPage({
   const { router } = renderRoute(() => element, {
     entry,
     action: action ? ({ request }) => action(request) : undefined,
+    loader,
     routes,
   })
   // The route re-renders the page with what the URL now selects.
@@ -336,8 +343,8 @@ test('lists every provider in one table, and keeps an empty one with its setting
 })
 
 // Catches: a tool's calls shown on another tool's row, a bar that leaves a screen
-// reader no count, a removed tool that sets the bars' scale, or a Usage column
-// shown when Coral cannot count calls.
+// reader no count, a removed tool that sets the bars' scale, or zero calls
+// shown while the counts load or when Coral cannot count calls (#3229).
 test.each([
   [
     'a count',
@@ -351,26 +358,34 @@ test.each([
     },
     ['0 calls', '1,234 calls', '0 calls'],
   ],
-  ['no count', null, []],
-])('shows the calls to each tool under the Usage column, given %s', (_, toolCalls, counts) => {
-  renderPage({ toolCalls })
-  const headers = within(table()).getAllByRole('columnheader')
-  const column = headers.findIndex((header) => header.textContent === 'Usage')
-  const cells =
-    column < 0
-      ? []
-      : ['issues.list', 'repos.get', 'getForecast'].map((name) => {
-          const row = within(table()).getByRole('link', { name }).closest('[role="row"]')!
-          return within(row as HTMLElement).getAllByRole('cell')[column]!.textContent
-        })
-  expect(cells).toEqual(counts)
-  // The busiest tool in the catalog fills its bar, whatever a removed tool called.
-  if (column >= 0) {
-    const row = within(table()).getByRole('link', { name: 'repos.get' }).closest('[role="row"]')!
-    const cell = within(row as HTMLElement).getAllByRole('cell')[column]!
-    expect(cell.querySelector('[style]')).toHaveStyle({ width: '100%' })
-  }
-})
+  ['loading counts', 'pending', ['', '', '']],
+  ['no count', null, ['', '', '']],
+] as const)(
+  'shows the calls to each tool under the Usage column, given %s',
+  (_, toolCalls, counts) => {
+    renderPage(
+      toolCalls === 'pending'
+        ? { toolCalls: null, toolCallsPending: true }
+        : { toolCalls, toolCallsPending: false },
+    )
+    const headers = within(table()).getAllByRole('columnheader')
+    const column = headers.findIndex((header) => header.textContent?.startsWith('Usage'))
+    expect(headers[column]!.textContent).toBe(
+      toolCalls === 'pending' ? 'UsageLoading…' : toolCalls ? 'Usage' : 'UsageUnavailable',
+    )
+    const cells = ['issues.list', 'repos.get', 'getForecast'].map((name) => {
+      const row = within(table()).getByRole('link', { name }).closest('[role="row"]')!
+      return within(row as HTMLElement).getAllByRole('cell')[column]!.textContent
+    })
+    expect(cells).toEqual(counts)
+    // The busiest tool in the catalog fills its bar, whatever a removed tool called.
+    if (toolCalls && toolCalls !== 'pending') {
+      const row = within(table()).getByRole('link', { name: 'repos.get' }).closest('[role="row"]')!
+      const cell = within(row as HTMLElement).getAllByRole('cell')[column]!
+      expect(cell.querySelector('[style]')).toHaveStyle({ width: '100%' })
+    }
+  },
+)
 
 // Catches: a usage sort that ranks tools only within their provider or group,
 // leaves a ranked row without its provider's name, keeps no way back to the
@@ -1772,9 +1787,36 @@ test('a saved policy stays, and its blockers apply, without a catalog reload', a
   expect(screen.getByRole('img', { name: 'No tools ready' })).toBeInTheDocument()
 
   // A reload is Coral's own word, which takes over from the saved change.
-  await rerenderProviders([{ ...solo, tools: [...solo.tools] }])
+  await rerenderProviders([{ ...solo, blockers: [...solo.blockers], tools: [...solo.tools] }])
   expect(disabledRadio()).not.toBeChecked()
   expect(screen.queryByRole('img', { name: 'No tools ready' })).not.toBeInTheDocument()
+})
+
+// Catches: another provider's tools arriving wiping a change saved on an
+// arrived one, so its row snaps back to the policy Coral no longer holds.
+test('a saved policy stays when another provider’s tools arrive', async () => {
+  const solo = provider('00000000-0000-4000-8000-000000000003', 'Solo', 'solo', ['only'])
+  const late = provider('00000000-0000-4000-8000-000000000006', 'Late', 'late', ['later'])
+  const { rerenderProviders } = renderPage({
+    providers: [solo, { ...late, tools: [], toolsRead: 'loading' }],
+    action: async (request) => {
+      const target = JSON.parse((await request.formData()).get('selectedTool') as string) as object
+      return {
+        error: null,
+        message: 'Saved.',
+        credential: null,
+        tools: [{ ...target, status: 'updated' }],
+        blockers: {},
+      }
+    },
+  })
+  await choosePolicy('only', 'Block')
+  await settle()
+  expect(disabledRadio()).toBeChecked()
+
+  await rerenderProviders([solo, late])
+  expect(rowNames()).toContain('later')
+  expect(disabledRadio()).toBeChecked()
 })
 
 // Catches: a rejected change undoing the saved one, which no reload would restore.
@@ -2114,4 +2156,55 @@ test.each([
   )
   // What was not sent stays selected.
   if (toasts) expect(checkbox('Select agent')).toBeChecked()
+})
+
+const loadingWeather: ProviderView = { ...weather, tools: [], toolsRead: 'loading' }
+
+// Catches: counts, select all or a usage order that leave out a provider whose
+// tools have not arrived, or a filter that hides that provider and so reads as
+// complete (#3229).
+test('waits on the counts, select all and the usage order until every provider’s tools arrive', async () => {
+  const { rerenderProviders, show } = renderPage({
+    providers: [github, loadingWeather],
+    toolCalls: { days: 30, tools: {} },
+  })
+  const heading = within(table()).getByRole('rowgroup', { name: 'Weather' })
+  expect(heading).toHaveTextContent('Loading tools…')
+  expect(heading).not.toHaveTextContent('0 tools')
+  expect(filterChoices()).toEqual(['All (off)', 'Allow (off)', 'Ask (off)', 'Block (off)'])
+  expect(checkbox('Select all matching tools')).toBeDisabled()
+  expect(within(table()).getByRole('button', { name: 'Sort by usage' })).toBeDisabled()
+  expect(screen.getByRole('link', { name: 'All tools' }).textContent).not.toMatch(/\d/)
+
+  await filterTools('issues')
+  expect(rowNames()).toEqual(['issues.list'])
+  expect(providerGroups()).toEqual(['GitHub', 'Weather'])
+
+  // A tab whose provider arrived is complete, whatever another provider does.
+  await filterTools('')
+  await show(null, github.id)
+  expect(checkbox('Select all matching tools')).toBeEnabled()
+  expect(filterChoices()).toEqual(['All 2', 'Allow 0 (off)', 'Ask 2', 'Block 0 (off)'])
+
+  await show(null)
+  await rerenderProviders([github, weather])
+  expect(checkbox('Select all matching tools')).toBeEnabled()
+  expect(within(table()).getByRole('button', { name: 'Sort by usage' })).toBeEnabled()
+  expect(filterChoices()).toEqual(['All 3', 'Allow 0 (off)', 'Ask 3', 'Block 0 (off)'])
+  expect(rowNames()).toContain('getForecast')
+})
+
+// Catches: a provider whose read failed showing no tools as if it had none,
+// or a Retry that does not read the catalog again.
+test('a provider whose tools did not arrive says so and reads the catalog again on Retry', async () => {
+  const loader = vi.fn(() => null)
+  renderPage({ providers: [github, { ...weather, tools: [], toolsRead: 'failed' }], loader })
+  const group = within(await screen.findByRole('table', { name: 'Tools' })).getByRole('rowgroup', {
+    name: 'Weather',
+  })
+  expect(group).toHaveTextContent('Could not load these tools.')
+  expect(rowNames()).toEqual(['issues.list', 'repos.get'])
+  const reads = loader.mock.calls.length
+  await user.click(within(group).getByRole('button', { name: 'Retry' }))
+  await waitFor(() => expect(loader.mock.calls.length).toBeGreaterThan(reads))
 })

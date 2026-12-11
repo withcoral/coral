@@ -143,8 +143,10 @@ export interface ToolsPageProps {
   selectedToolAgent?: string | null
   /** What the drawer shows of `selectedTool`, which `providers` leaves out. */
   selectedToolDetail?: ToolDetailView | null
-  /** Absent when Coral cannot count calls now; the page then shows no counts. */
+  /** Null while the counts load, and when Coral cannot count calls now: never zeros. */
   toolCalls?: ToolCallCounts | null
+  /** The counts have not arrived yet; otherwise a null `toolCalls` is unavailable. */
+  toolCallsPending?: boolean
   form: FormContext
   result?: ActionResult
   pending?: boolean

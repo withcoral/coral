@@ -71,9 +71,13 @@ export default function ToolsSelectionRoute({ loaderData, actionData }: Route.Co
   const provider = group
     ? tree.providers.find((i) => i.kind === group)
     : tree.providers.find((i) => i.id === loaderData.selectedProvider)
+  // A provider whose tools have not arrived cannot say its tool is missing:
+  // this route's loader read the tool, and answered 404 for one Coral does not hold.
   if (
     ((group || loaderData.selectedProvider) && !provider) ||
-    (selectedTool && !(provider && addressedTool(provider, selectedTool, selectedToolAgent)))
+    (selectedTool &&
+      !provider?.toolsRead &&
+      !(provider && addressedTool(provider, selectedTool, selectedToolAgent)))
   )
     throw new Response('Not found', { status: 404 })
   return (

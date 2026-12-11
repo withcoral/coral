@@ -9,6 +9,7 @@ import { coralRefusal, fakeManagementTransport } from '@/lib/management.test-sup
 import { action, loader } from './tools'
 import { loader as formerListLoader } from './providers-redirect'
 import { loader as selectionLoader } from './tools-selection'
+import { toolCounts } from '@/views/tools/catalog'
 
 const coral = vi.hoisted(() => ({ transport: undefined as unknown }))
 vi.mock('@/lib/coral-request.server', () => ({
@@ -238,6 +239,18 @@ beforeEach(() => {
 const args = (path = 'tools', params: Record<string, string> = {}) =>
   authRouteTestArgs(new Request(`http://reef${page}/${path}`), { workspace, ...params }, null)
 const load = async () => (await loader(args() as never))!.data
+/** The tree once every streamed read arrived, as the page shows it then. */
+const loadCatalog = async () => {
+  const { providers, toolReads } = await load()
+  return Promise.all(
+    providers.map(async (group) => {
+      const read = toolReads[group.id]
+      if (!read) return group
+      const tools = await read
+      return { ...group, ...toolCounts(tools), tools }
+    }),
+  )
+}
 const groupOf = async (kind: string) =>
   (await load()).providers.find((provider) => provider.kind === kind)!
 
@@ -246,7 +259,7 @@ const groupOf = async (kind: string) =>
 // which Coral's list does not name.
 it('groups every tool under Coral, Shared, each provider and Private, with its count', async () => {
   serve(WorkspaceRole.OWNER)
-  const { providers } = await load()
+  const providers = await loadCatalog()
   expect(
     providers.map((group) => ({
       kind: group.kind,

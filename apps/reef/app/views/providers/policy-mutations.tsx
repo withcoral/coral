@@ -4,6 +4,7 @@ import { useFetcher, useFetchers } from 'react-router'
 
 import {
   decodeSelectedTools,
+  parseSelectionKey,
   selectionKey,
   type SelectedTool,
   type SelectionKey,
@@ -56,11 +57,19 @@ const NOTHING_SAVED: SavedPolicies = new Map()
 type SavedBlockers = ReadonlyMap<string, { sequence: number; blockers: string[] }>
 const NO_BLOCKERS: SavedBlockers = new Map()
 
+/** The entries whose key passes, or the map itself when every one does. */
+function keepWhere<V>(map: ReadonlyMap<string, V>, keep: (key: string) => boolean) {
+  const next = new Map([...map].filter(([key]) => keep(key)))
+  return next.size === map.size ? map : next
+}
+
 /** Own requests above filtered rows and the conditional bulk toolbar. Only active
  * requests mount a fetcher, rather than allocating one for every catalog row.
  *
- * A saved change does not reload the catalog, so it stays here until `catalog`
- * next changes, which is Coral's own word on every tool. */
+ * A saved change does not reload the catalog, so it stays here until Coral's
+ * own word replaces it: a provider's tools read again, or its blockers. A
+ * provider whose tools arrive while another still loads keeps what was saved
+ * on the others. */
 export function PolicyMutations({
   catalog,
   children,
@@ -76,8 +85,15 @@ export function PolicyMutations({
   const [loaded, setLoaded] = useState(catalog)
   if (loaded !== catalog) {
     setLoaded(catalog)
-    setSaved(NOTHING_SAVED)
-    setSavedBlockers(NO_BLOCKERS)
+    const before = new Map(loaded.map((provider) => [provider.id, provider]))
+    const unchanged = (field: 'tools' | 'blockers') =>
+      new Set(catalog.filter((p) => before.get(p.id)?.[field] === p[field]).map((p) => p.id))
+    const sameTools = unchanged('tools')
+    const sameBlockers = unchanged('blockers')
+    setSaved((current) =>
+      keepWhere(current, (key) => sameTools.has(parseSelectionKey(key).provider)),
+    )
+    setSavedBlockers((current) => keepWhere(current, (provider) => sameBlockers.has(provider)))
   }
 
   const fetchers = useFetchers()
