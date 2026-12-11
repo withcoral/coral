@@ -54,9 +54,10 @@ const PARAMS: Params = match Params::new(19 * 1024, 2, 1, None) {
 };
 
 /// A dummy Argon2id PHC string with [`PARAMS`], used when an email matches no
-/// single current member, a member has no Sign-in Credential, or a password is
-/// over [`MAX_PASSWORD_CHARS`], so those refusals do the same work as a wrong
-/// password. Its verification result is never accepted.
+/// single eligible current member without an upstream identity, a member has no
+/// Sign-in Credential, or a password is over [`MAX_PASSWORD_CHARS`], so those
+/// refusals do the same work as a wrong password. Its verification result is
+/// never accepted.
 const DUMMY_HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
 /// Failed attempts in a row before a wait begins.
@@ -191,10 +192,11 @@ pub enum PasswordCheck {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SignInCheck {
     /// The email and password match this current Organization Member's Sign-in
-    /// Credential.
+    /// Credential, and the Member holds no upstream identity.
     Matched(UserId),
-    /// The email matched no single current Organization Member, the Member
-    /// holds no Sign-in Credential, or the password did not match.
+    /// The email matched no single current Organization Member without an
+    /// upstream identity, the Member holds no Sign-in Credential, or the
+    /// password did not match.
     Invalid,
     /// Too many failed attempts in a row; wait the given span before trying
     /// again.
@@ -247,16 +249,18 @@ pub async fn check(
 }
 
 /// Checks `email` and `presented` at `now` against the one current
-/// Organization Member with that email, trimming spaces and ignoring ASCII
-/// case.
+/// Organization Member without an upstream identity who holds that email,
+/// trimming spaces and ignoring ASCII case.
 ///
-/// A wrong email, an ambiguous email, a Member with no Sign-in Credential, and
-/// a wrong password each return [`SignInCheck::Invalid`] after the same
-/// Argon2id work, computed off the Tokio runtime and never inside a database
-/// transaction. Failed attempts in a row are counted per User: after 5, the
-/// next attempt waits 1 second, doubling up to 1 minute. An attempt during the
-/// wait is refused with [`SignInCheck::Wait`] carrying the time that is left,
-/// without changing the count. A match resets the count.
+/// Current Members who already hold a User Identifier or legacy `users.subject`
+/// are excluded before matching. A wrong email, an ambiguous email among
+/// remaining eligible Members, a Member with no Sign-in Credential, and a wrong
+/// password each return [`SignInCheck::Invalid`] after the same Argon2id work,
+/// computed off the Tokio runtime and never inside a database transaction.
+/// Failed attempts in a row are counted per User: after 5, the next attempt
+/// waits 1 second, doubling up to 1 minute. An attempt during the wait is
+/// refused with [`SignInCheck::Wait`] carrying the time that is left, without
+/// changing the count. A match resets the count.
 ///
 /// # Errors
 ///
@@ -374,8 +378,33 @@ async fn hold_unique_email_member(
         }
         Err(error) => return Err(SignInCredentialError::Organization(error)),
     }
-    let members = OrganizationModule::current_members_by_email_in_transaction(tx, email).await?;
-    Ok(matches!(members.as_slice(), [(id, _)] if id == user_id))
+    let members = eligible_email_members(tx, email).await?;
+    Ok(matches!(members.as_slice(), [id] if id == user_id))
+}
+
+async fn eligible_email_members(
+    tx: &mut Transaction<'_>,
+    email: &str,
+) -> Result<Vec<UserId>, SignInCredentialError> {
+    let members: Vec<UserId> =
+        OrganizationModule::current_members_by_email_in_transaction(tx, email)
+            .await?
+            .into_iter()
+            .map(|(candidate, _)| candidate)
+            .collect();
+    if members.is_empty() {
+        return Ok(members);
+    }
+    let with_upstream = crate::repository::current_member_identifier_holders_with_email(tx, email)
+        .await
+        .map_err(|error| match error.into_database_error() {
+            Ok(database_error) => SignInCredentialError::Database(database_error),
+            Err(_) => SignInCredentialError::CorruptData,
+        })?;
+    Ok(members
+        .into_iter()
+        .filter(|candidate| !with_upstream.contains(candidate))
+        .collect())
 }
 
 fn same_credential(
@@ -412,10 +441,9 @@ async fn read_sign_in_candidate(
     email: &str,
 ) -> Result<Option<(UserId, repository::StoredCredential)>, SignInCredentialError> {
     let mut tx = database.begin_read_snapshot().await?;
-    let mut members =
-        OrganizationModule::current_members_by_email_in_transaction(&mut tx, email).await?;
+    let mut members = eligible_email_members(&mut tx, email).await?;
     let candidate = if members.len() == 1 {
-        let (user_id, _) = members.remove(0);
+        let user_id = members.remove(0);
         repository::find_credential(&mut tx, &user_id, RowLock::None)
             .await?
             .map(|credential| (user_id, credential))
