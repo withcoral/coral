@@ -79,6 +79,7 @@ flate2 = "1"
 futures-util = "0.3"
 http = "1"
 http-body = "1"
+httpdate = "1"
 hyper-util = "0.1"
 indexmap = "2"
 jsonschema = { version = "0.64.0", default-features = false }
@@ -139,6 +140,7 @@ thiserror = "2"
 thread-priority = "3.1.1"
 tokio = { version = "1", features = ["full"] }
 tokenizers = { version = "=0.23.2", default-features = false, features = ["onig"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs"] }
 tokio-stream = "0.1"
 toml = "1.2"
 tonic = "0.14.9"

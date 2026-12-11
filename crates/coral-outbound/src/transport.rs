@@ -6,7 +6,13 @@ use std::time::Duration;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use url::Url;
 
-use crate::{ClientMetadata, DestinationPolicy, DestinationRejected, EndpointUrl, NetworkAccess};
+use crate::{
+    ClientMetadata, DestinationPolicy, DestinationRejected, EndpointUrl, NetworkAccess,
+    PushEndpoint,
+};
+
+/// The time a push service has to answer one send.
+const PUSH_SEND_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// HTTP client that checks every request and every DNS answer before connecting.
 /// Redirects, retries, and proxies are disabled. Callers explicitly handle continuation.
@@ -51,6 +57,32 @@ impl Client {
         )
     }
 
+    fn client_builder(
+        policy: DestinationPolicy,
+        timeout: Duration,
+        resolver: Arc<dyn Resolve>,
+        idle_connections: IdleConnections,
+        https: bool,
+    ) -> reqwest::ClientBuilder {
+        let builder = reqwest::Client::builder()
+            .user_agent("Coral")
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .connect_timeout(timeout)
+            .timeout(timeout)
+            .https_only(https)
+            .dns_resolver(GuardedResolver {
+                policy,
+                https,
+                resolver,
+            });
+        match idle_connections {
+            IdleConnections::Keep => builder,
+            IdleConnections::Close => builder.pool_max_idle_per_host(0),
+        }
+    }
+
     fn with_resolver(
         policy: DestinationPolicy,
         timeout: Duration,
@@ -59,25 +91,35 @@ impl Client {
     ) -> Result<Self, reqwest::Error> {
         // Resolve has no scheme argument. Separate connector pools bind the
         // scheme to every lookup, including reconnects and mixed DNS answers.
+        Ok(Self {
+            http: Self::client_builder(
+                policy,
+                timeout,
+                Arc::clone(&resolver),
+                idle_connections,
+                false,
+            )
+            .build()?,
+            https: Self::client_builder(policy, timeout, resolver, idle_connections, true)
+                .build()?,
+            policy,
+        })
+    }
+
+    /// Builds a guarded client that trusts only `roots`, so a test can reach
+    /// its own loopback TLS server without altering process certificate state.
+    #[cfg(test)]
+    fn with_resolver_and_roots(
+        policy: DestinationPolicy,
+        timeout: Duration,
+        resolver: Arc<dyn Resolve>,
+        idle_connections: IdleConnections,
+        roots: &[reqwest::Certificate],
+    ) -> Result<Self, reqwest::Error> {
         let build = |https, resolver| {
-            let builder = reqwest::Client::builder()
-                .user_agent("Coral")
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .retry(reqwest::retry::never())
-                .connect_timeout(timeout)
-                .timeout(timeout)
-                .https_only(https)
-                .dns_resolver(GuardedResolver {
-                    policy,
-                    https,
-                    resolver,
-                });
-            match idle_connections {
-                IdleConnections::Keep => builder,
-                IdleConnections::Close => builder.pool_max_idle_per_host(0),
-            }
-            .build()
+            Self::client_builder(policy, timeout, resolver, idle_connections, https)
+                .tls_certs_only(roots.iter().cloned())
+                .build()
         };
         Ok(Self {
             http: build(false, Arc::clone(&resolver))?,
@@ -185,6 +227,202 @@ impl MetadataClient {
     }
 }
 
+/// HTTP client for Web Push sends, and the only way Coral sends to a push
+/// endpoint.
+///
+/// It takes only an [`EndpointUrl<PushEndpoint>`], sends only `POST`, follows
+/// no redirect, and gives each send ten seconds. A built-in vendor
+/// push host is reached only at public addresses, whatever `[outbound]` says:
+/// that setting is trust in Provider administrators (ADR 0008), and a push
+/// endpoint comes from any User. A push host the operator added follows
+/// `[outbound]`, because the operator wrote it (ADR 0048).
+#[derive(Clone)]
+pub struct PushClient {
+    /// For the built-in vendor push hosts: public addresses only.
+    vendor: Client,
+    /// For the push hosts the operator added: the deployment policy.
+    operator: Client,
+}
+
+impl PushClient {
+    /// Builds the client from the deployment policy, which only a push host
+    /// the operator added follows.
+    /// # Errors
+    /// Returns a client initialization error.
+    pub fn new(policy: DestinationPolicy) -> Result<Self, reqwest::Error> {
+        let resolver: Arc<dyn Resolve> = Arc::new(SystemResolver);
+        let build = |policy, resolver| {
+            Client::with_resolver(policy, PUSH_SEND_TIMEOUT, resolver, IdleConnections::Keep)
+        };
+        Ok(Self {
+            vendor: build(DestinationPolicy::default(), Arc::clone(&resolver))?,
+            operator: build(policy, resolver)?,
+        })
+    }
+
+    #[cfg(test)]
+    fn with_resolver_and_roots(
+        policy: DestinationPolicy,
+        resolver: Arc<dyn Resolve>,
+        roots: &[reqwest::Certificate],
+    ) -> Result<Self, reqwest::Error> {
+        let build = |policy, resolver| {
+            Client::with_resolver_and_roots(
+                policy,
+                PUSH_SEND_TIMEOUT,
+                resolver,
+                IdleConnections::Keep,
+                roots,
+            )
+        };
+        Ok(Self {
+            vendor: build(DestinationPolicy::default(), Arc::clone(&resolver))?,
+            operator: build(policy, resolver)?,
+        })
+    }
+
+    /// Sends `body` with `headers` to a push endpoint as one `POST`.
+    /// # Errors
+    /// Returns a refused destination, a timeout, or a connection failure.
+    /// Any answer from the push service, a redirect included, is a
+    /// [`PushResponse`].
+    pub async fn post(
+        &self,
+        endpoint: &EndpointUrl<PushEndpoint>,
+        headers: reqwest::header::HeaderMap,
+        body: Vec<u8>,
+    ) -> Result<PushResponse, PushError> {
+        let client = if endpoint.names_built_in_push_host() {
+            &self.vendor
+        } else {
+            &self.operator
+        };
+        let response = client
+            .post(endpoint.as_url())
+            .map_err(|DestinationRejected| PushError::DestinationRejected)?
+            .headers(headers)
+            .body(body)
+            .send()
+            .await
+            .map_err(PushError::from)?;
+        PushResponse::read(response).await
+    }
+}
+
+/// A push service's answer to one send.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PushResponse {
+    /// The HTTP status.
+    pub status: reqwest::StatusCode,
+    /// The wait that `Retry-After` asks for. A date counts from the
+    /// answer's own `Date`, and reads as none without one.
+    pub retry_after: Option<Duration>,
+    /// A short reason from the body of an answer that is not a success.
+    pub reason: Option<String>,
+}
+
+/// The most body bytes a reason is read from.
+const REASON_BODY_LIMIT: usize = 1024;
+/// The most characters a reason keeps.
+const REASON_LIMIT: usize = 160;
+
+impl PushResponse {
+    async fn read(mut response: reqwest::Response) -> Result<Self, PushError> {
+        let status = response.status();
+        let retry_after = retry_after(response.headers());
+        let reason = if status.is_success() {
+            None
+        } else {
+            let mut body = Vec::new();
+            // A body that breaks off keeps the part read before it, unless
+            // the send's overall timeout elapsed.
+            while body.len() < REASON_BODY_LIMIT {
+                match response.chunk().await {
+                    Ok(Some(chunk)) => body.extend_from_slice(&chunk),
+                    Err(error) if error.is_timeout() => return Err(PushError::TimedOut),
+                    Ok(None) | Err(_) => break,
+                }
+            }
+            bounded_reason(&body)
+        };
+        Ok(Self {
+            status,
+            retry_after,
+            reason,
+        })
+    }
+}
+
+/// Reads `Retry-After` as a wait. A date is read against the push service's
+/// own `Date`, so Coral's clock plays no part, and without one it reads as
+/// none.
+fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
+    let header = |name| headers.get(name)?.to_str().ok().map(str::trim);
+    let value = header(reqwest::header::RETRY_AFTER)?;
+    if let Ok(seconds) = value.parse() {
+        return Some(Duration::from_secs(seconds));
+    }
+    let until = httpdate::parse_http_date(value).ok()?;
+    let now = httpdate::parse_http_date(header(reqwest::header::DATE)?).ok()?;
+    Some(until.duration_since(now).unwrap_or_default())
+}
+
+/// Keeps the printable ASCII words of a body, one space apart and at most
+/// [`REASON_LIMIT`] characters long, so that a push service's text cannot
+/// forge a log line or fill a log.
+fn bounded_reason(body: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(body);
+    let mut reason = text
+        .split(|character: char| !character.is_ascii_graphic())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    reason.truncate(REASON_LIMIT);
+    (!reason.is_empty()).then_some(reason)
+}
+
+/// A send that got no answer from the push service.
+#[derive(Debug)]
+pub enum PushError {
+    /// The destination rule refused the push host or an address it resolved
+    /// to. Nothing was sent.
+    DestinationRejected,
+    /// The push service did not answer within ten seconds.
+    TimedOut,
+    /// The connection to the push service failed.
+    Unreachable(reqwest::Error),
+}
+
+impl From<reqwest::Error> for PushError {
+    fn from(error: reqwest::Error) -> Self {
+        match FetchError::from(error) {
+            FetchError::DestinationRejected => Self::DestinationRejected,
+            FetchError::Http(error) if error.is_timeout() => Self::TimedOut,
+            // The endpoint's path is the subscription's secret: keep it out of logs.
+            FetchError::Http(error) => Self::Unreachable(error.without_url()),
+        }
+    }
+}
+
+impl std::fmt::Display for PushError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::DestinationRejected => f.write_str("push destination is not permitted"),
+            Self::TimedOut => f.write_str("push service did not answer in time"),
+            Self::Unreachable(_) => f.write_str("push service could not be reached"),
+        }
+    }
+}
+
+impl std::error::Error for PushError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Unreachable(error) => Some(error),
+            Self::DestinationRejected | Self::TimedOut => None,
+        }
+    }
+}
+
 /// What a client does with a connection once its response is complete.
 #[derive(Clone, Copy)]
 enum IdleConnections {
@@ -268,6 +506,7 @@ impl Resolve for GuardedResolver {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::PushHost;
     use std::net::SocketAddr;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use wiremock::matchers::method;
@@ -526,6 +765,416 @@ mod tests {
         let provider_reuses = requests_on_a_used_connection(|url| provider.get(url).unwrap()).await;
 
         assert_eq!((metadata_reuses, provider_reuses), (0, 1));
+    }
+
+    /// A push service on loopback. It serves TLS for `localhost` and
+    /// `127.0.0.1` and gives every request the same raw HTTP/1.1 answer.
+    struct PushService {
+        address: SocketAddr,
+        root: reqwest::Certificate,
+        connections: Arc<AtomicUsize>,
+        requests: Arc<std::sync::Mutex<Vec<String>>>,
+        server: tokio::task::JoinHandle<()>,
+    }
+
+    impl PushService {
+        async fn start(answer: &str) -> Self {
+            Self::start_with(answer, false).await
+        }
+
+        async fn start_stalling(prefix: &str) -> Self {
+            Self::start_with(prefix, true).await
+        }
+
+        async fn start_with(answer: &str, keep_open: bool) -> Self {
+            use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+            use tokio_rustls::rustls;
+
+            let certified = rcgen::generate_simple_self_signed(vec![
+                "localhost".to_owned(),
+                "127.0.0.1".to_owned(),
+            ])
+            .unwrap();
+            let root = reqwest::Certificate::from_der(certified.cert.der()).unwrap();
+            let key = rustls::pki_types::PrivateKeyDer::Pkcs8(
+                certified.signing_key.serialize_der().into(),
+            );
+            let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+                rustls::crypto::aws_lc_rs::default_provider(),
+            ))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![certified.cert.der().clone()], key)
+            .unwrap();
+            let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let connections = Arc::new(AtomicUsize::new(0));
+            let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let answer = answer.as_bytes().to_vec();
+            let server = tokio::spawn({
+                let connections = Arc::clone(&connections);
+                let requests = Arc::clone(&requests);
+                async move {
+                    let mut tasks = tokio::task::JoinSet::new();
+                    loop {
+                        let (stream, _peer) = listener.accept().await.unwrap();
+                        connections.fetch_add(1, Ordering::Relaxed);
+                        let (acceptor, requests, answer) =
+                            (acceptor.clone(), Arc::clone(&requests), answer.clone());
+                        tasks.spawn(async move {
+                            let Ok(mut stream) = acceptor.accept(stream).await else {
+                                return;
+                            };
+                            let mut head = Vec::new();
+                            while !head.ends_with(b"\r\n\r\n") {
+                                let Ok(byte) = stream.read_u8().await else {
+                                    return;
+                                };
+                                head.push(byte);
+                            }
+                            let head = String::from_utf8(head).unwrap();
+                            let length = head
+                                .lines()
+                                .filter_map(|line| line.split_once(':'))
+                                .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+                                .map_or(0, |(_, value)| value.trim().parse().unwrap());
+                            let mut body = vec![0; length];
+                            stream.read_exact(&mut body).await.unwrap();
+                            requests.lock().unwrap().push(head);
+                            stream.write_all(&answer).await.unwrap();
+                            if keep_open {
+                                stream.flush().await.unwrap();
+                                std::future::pending::<()>().await;
+                            }
+                            stream.shutdown().await.unwrap();
+                        });
+                    }
+                }
+            });
+            Self {
+                address,
+                root,
+                connections,
+                requests,
+                server,
+            }
+        }
+
+        fn connections(&self) -> usize {
+            self.connections.load(Ordering::Relaxed)
+        }
+    }
+
+    impl Drop for PushService {
+        fn drop(&mut self) {
+            self.server.abort();
+        }
+    }
+
+    const CREATED: &str = "HTTP/1.1 201 Created\r\ncontent-length: 0\r\n\r\n";
+
+    fn push_endpoint(value: &str, operator_hosts: &[&str]) -> EndpointUrl<PushEndpoint> {
+        let operator_hosts = operator_hosts
+            .iter()
+            .map(|host| PushHost::parse(host).unwrap())
+            .collect::<Vec<_>>();
+        EndpointUrl::<PushEndpoint>::parse(value, &operator_hosts).unwrap()
+    }
+
+    /// `[outbound]` is trust in Provider administrators, and a push endpoint
+    /// comes from any User. A built-in push host is reached only at public
+    /// addresses under every value of it, and an operator who lists the
+    /// host again does not change that.
+    #[tokio::test]
+    async fn built_in_push_hosts_resolve_to_public_addresses_under_every_operator_policy() {
+        use crate::NetworkAccess::{Deny, HttpAndHttps, Https};
+        let service = PushService::start(CREATED).await;
+        let port = service.address.port();
+        let endpoints = [
+            "fcm.googleapis.com",
+            "updates.push.services.mozilla.com",
+            "web.push.apple.com",
+            "wns2-par02p.notify.windows.com",
+        ]
+        .map(|host| {
+            push_endpoint(
+                &format!("https://{host}:{port}/token"),
+                &[host, "*.push.apple.com", "*.notify.windows.com"],
+            )
+        });
+        for loopback in [Deny, Https, HttpAndHttps] {
+            for private_networks in [Deny, Https, HttpAndHttps] {
+                for answers in [
+                    vec![service.address.to_string()],
+                    vec![format!("10.0.0.1:{port}")],
+                    vec![format!("[fd00::1]:{port}")],
+                    vec![format!("8.8.8.8:{port}"), format!("192.168.1.1:{port}")],
+                ] {
+                    let client = PushClient::with_resolver_and_roots(
+                        DestinationPolicy::new(loopback, private_networks),
+                        Arc::new(Answers(
+                            answers.iter().map(|v| v.parse().unwrap()).collect(),
+                        )),
+                        std::slice::from_ref(&service.root),
+                    )
+                    .unwrap();
+                    for endpoint in &endpoints {
+                        let error = client
+                            .post(endpoint, reqwest::header::HeaderMap::new(), Vec::new())
+                            .await
+                            .unwrap_err();
+                        assert!(
+                            matches!(error, PushError::DestinationRejected),
+                            "{endpoint:?} {loopback:?} {private_networks:?} {answers:?}: {error:?}"
+                        );
+                    }
+                }
+            }
+        }
+        assert_eq!(service.connections(), 0);
+    }
+
+    /// The operator wrote the push host, so `[outbound]` decides: a push
+    /// service on loopback is reached exactly when the loopback setting admits
+    /// HTTPS, whatever the private-network setting says.
+    #[tokio::test]
+    async fn an_operator_push_host_on_loopback_follows_the_operator_policy() {
+        use crate::NetworkAccess::{Deny, HttpAndHttps, Https};
+        for loopback in [Deny, Https, HttpAndHttps] {
+            for private_networks in [Deny, Https, HttpAndHttps] {
+                for host in ["localhost", "127.0.0.1"] {
+                    let service = PushService::start(CREATED).await;
+                    let endpoint = push_endpoint(
+                        &format!("https://{host}:{}/push/token", service.address.port()),
+                        &[host],
+                    );
+                    let client = PushClient::with_resolver_and_roots(
+                        DestinationPolicy::new(loopback, private_networks),
+                        Arc::new(Answers(vec![service.address])),
+                        std::slice::from_ref(&service.root),
+                    )
+                    .unwrap();
+                    let result = client
+                        .post(
+                            &endpoint,
+                            reqwest::header::HeaderMap::new(),
+                            b"payload".to_vec(),
+                        )
+                        .await;
+                    let case = format!("{host} {loopback:?} {private_networks:?}");
+                    if loopback == Deny {
+                        assert!(
+                            matches!(result, Err(PushError::DestinationRejected)),
+                            "{case}: {result:?}"
+                        );
+                        assert_eq!(service.connections(), 0, "{case}");
+                    } else {
+                        assert_eq!(result.unwrap().status, 201, "{case}");
+                        let requests = service.requests.lock().unwrap().clone();
+                        let [request] = requests.as_slice() else {
+                            panic!("{case}: {requests:?}");
+                        };
+                        assert!(
+                            request.starts_with("POST /push/token HTTP/1.1\r\n"),
+                            "{case}: {request}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// A redirect could aim the send at any host, so it reaches the caller as
+    /// an answer and the client goes nowhere else.
+    #[tokio::test]
+    async fn a_push_send_does_not_follow_a_redirect() {
+        let target = PushService::start(CREATED).await;
+        let service = PushService::start(&format!(
+            "HTTP/1.1 307 Temporary Redirect\r\nlocation: https://127.0.0.1:{}/token\r\ncontent-length: 0\r\n\r\n",
+            target.address.port()
+        ))
+        .await;
+        let endpoint = push_endpoint(
+            &format!("https://127.0.0.1:{}/token", service.address.port()),
+            &["127.0.0.1"],
+        );
+        let client = PushClient::with_resolver_and_roots(
+            DestinationPolicy::default().with_loopback(crate::NetworkAccess::Https),
+            Arc::new(SystemResolver),
+            &[service.root.clone(), target.root.clone()],
+        )
+        .unwrap();
+        let response = client
+            .post(&endpoint, reqwest::header::HeaderMap::new(), Vec::new())
+            .await
+            .unwrap();
+        assert_eq!(response.status, 307);
+        assert_eq!(service.connections(), 1);
+        assert_eq!(target.connections(), 0);
+    }
+
+    /// A push service that takes no part in the exchange ends the send as a
+    /// timeout after ten seconds. The clock is paused, so the test waits for
+    /// none of them.
+    #[tokio::test(start_paused = true)]
+    async fn a_push_send_with_no_answer_times_out_after_ten_seconds() {
+        // The listener accepts no connection, so nothing ever answers.
+        let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = push_endpoint(
+            &format!(
+                "https://127.0.0.1:{}/token",
+                silent.local_addr().unwrap().port()
+            ),
+            &["127.0.0.1"],
+        );
+        let client = PushClient::new(
+            DestinationPolicy::default().with_loopback(crate::NetworkAccess::Https),
+        )
+        .unwrap();
+        let start = tokio::time::Instant::now();
+        let result = client
+            .post(&endpoint, reqwest::header::HeaderMap::new(), Vec::new())
+            .await;
+        assert!(matches!(result, Err(PushError::TimedOut)), "{result:?}");
+        assert_eq!(start.elapsed(), Duration::from_secs(10));
+    }
+
+    /// A push service that sends error headers and then stalls mid-body still
+    /// hits the ten-second send timeout instead of returning a partial answer.
+    #[tokio::test(start_paused = true)]
+    async fn a_push_send_stalling_mid_error_body_times_out_after_ten_seconds() {
+        let service = PushService::start_stalling(
+            "HTTP/1.1 503 Service Unavailable\r\ncontent-length: 100\r\n\r\n",
+        )
+        .await;
+        let endpoint = push_endpoint(
+            &format!("https://127.0.0.1:{}/token", service.address.port()),
+            &["127.0.0.1"],
+        );
+        let client = PushClient::with_resolver_and_roots(
+            DestinationPolicy::default().with_loopback(crate::NetworkAccess::Https),
+            Arc::new(SystemResolver),
+            std::slice::from_ref(&service.root),
+        )
+        .unwrap();
+        let start = tokio::time::Instant::now();
+        let result = client
+            .post(&endpoint, reqwest::header::HeaderMap::new(), Vec::new())
+            .await;
+        assert!(matches!(result, Err(PushError::TimedOut)), "{result:?}");
+        assert_eq!(start.elapsed(), Duration::from_secs(10));
+    }
+
+    /// Sends one push to a push service on loopback that gives `answer`.
+    async fn answer_of_push_service(answer: &str) -> PushResponse {
+        let service = PushService::start(answer).await;
+        let endpoint = push_endpoint(
+            &format!("https://localhost:{}/token", service.address.port()),
+            &["localhost"],
+        );
+        let client = PushClient::with_resolver_and_roots(
+            DestinationPolicy::default().with_loopback(crate::NetworkAccess::Https),
+            Arc::new(Answers(vec![service.address])),
+            std::slice::from_ref(&service.root),
+        )
+        .unwrap();
+        client
+            .post(&endpoint, reqwest::header::HeaderMap::new(), Vec::new())
+            .await
+            .unwrap()
+    }
+
+    /// The caller gets the status, the wait that `Retry-After` asks for, and
+    /// a short reason that is safe to log.
+    #[tokio::test]
+    async fn a_push_answer_gives_its_status_retry_after_and_a_bounded_reason() {
+        let (long_body, cut_body) = ("x".repeat(4096), "x".repeat(REASON_LIMIT));
+        for (head, body, status, retry_after, reason) in [
+            ("201 Created\r\n", "", 201, None, None),
+            ("201 Created\r\n", "{\"id\":\"1\"}", 201, None, None),
+            (
+                "429 Too Many Requests\r\nretry-after: 120\r\n",
+                "Too many requests",
+                429,
+                Some(Duration::from_secs(120)),
+                Some("Too many requests"),
+            ),
+            // A date is read against the push service's own `Date`, so
+            // Coral's clock plays no part.
+            (
+                "503 Service Unavailable\r\ndate: Fri, 31 Dec 2027 23:58:59 GMT\r\nretry-after: Fri, 31 Dec 2027 23:59:59 GMT\r\n",
+                "",
+                503,
+                Some(Duration::from_secs(60)),
+                None,
+            ),
+            (
+                "503 Service Unavailable\r\ndate: Fri, 31 Dec 2027 23:59:59 GMT\r\nretry-after: Fri, 31 Dec 2027 23:58:59 GMT\r\n",
+                "",
+                503,
+                Some(Duration::ZERO),
+                None,
+            ),
+            (
+                "503 Service Unavailable\r\nretry-after: Fri, 31 Dec 2027 23:59:59 GMT\r\n",
+                "",
+                503,
+                None,
+                None,
+            ),
+            (
+                "429 Too Many Requests\r\nretry-after: soon\r\n",
+                "",
+                429,
+                None,
+                None,
+            ),
+            (
+                "410 Gone\r\n",
+                "{\"code\": 410,\n  \"errno\": 106,\n  \"message\": \"Subscription expired\"}",
+                410,
+                None,
+                Some("{\"code\": 410, \"errno\": 106, \"message\": \"Subscription expired\"}"),
+            ),
+            // Control characters cannot forge a log line.
+            (
+                "400 Bad Request\r\n",
+                "bad\r\nlevel=ERROR forged \u{1b}[31mred\u{0} end",
+                400,
+                None,
+                Some("bad level=ERROR forged [31mred end"),
+            ),
+            (
+                "403 Forbidden\r\n",
+                "\u{e9}t\u{e9}  \t ",
+                403,
+                None,
+                Some("t"),
+            ),
+            (
+                "413 Payload Too Large\r\n",
+                &long_body,
+                413,
+                None,
+                Some(cut_body.as_str()),
+            ),
+        ] {
+            let answer = format!(
+                "HTTP/1.1 {head}content-length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            assert_eq!(
+                answer_of_push_service(&answer).await,
+                PushResponse {
+                    status: reqwest::StatusCode::from_u16(status).unwrap(),
+                    retry_after,
+                    reason: reason.map(str::to_owned),
+                },
+                "{answer}"
+            );
+        }
     }
 
     #[tokio::test]

@@ -76,6 +76,8 @@
   [ADR 0008](docs/adr/0008-outbound-network-permissions.md) for composition defaults.
   That policy is for Providers. Fetch a client metadata URL through
   `coral_outbound::MetadataClient`, which resolves public addresses only.
+  Send a Web Push only through `coral_outbound::PushClient`, which reaches
+  allowed push hosts only (ADR 0048).
 - Keep cross-crate W3C propagation, safe telemetry fields, the `coral.*`
   metric catalog, and export filtering in `coral-telemetry`. Domain modules own
   signal timing and record metrics through `coral_telemetry::metric`.
