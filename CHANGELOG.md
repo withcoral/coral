@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.18.0](https://github.com/withcoral/coral/compare/v1.17.0...v1.18.0) (2026-12-11)
+
+
+### Features
+
+* **search:** bound &gt;512-token Provider Tool index text and update ADR 0035 ([#3847](https://github.com/withcoral/coral/issues/3847)) ([4bbf0fc](https://github.com/withcoral/coral/commit/4bbf0fc5ceaa1150659cf5cdf24a949c2dcb5da3))
+* **ui:** always show the Activity timeline marks ([#3855](https://github.com/withcoral/coral/issues/3855)) ([190b51d](https://github.com/withcoral/coral/commit/190b51d5e500fc66513c874c1f3b433387b3ee6b))
+* **ui:** highlight Activity timeline rows with a quiet green fill ([#3891](https://github.com/withcoral/coral/issues/3891)) ([6a8ae54](https://github.com/withcoral/coral/commit/6a8ae547906a5a00abacdaa584f7ba56d4897b45))
+
+
+### Bug Fixes
+
+* **run:** finish a Tool call made during the Shutdown Drain on the next Coral Instance ([#3894](https://github.com/withcoral/coral/issues/3894)) ([400d34a](https://github.com/withcoral/coral/commit/400d34a2b1a34058925ff158065fe4dddc553da7))
+
 ## [1.17.0](https://github.com/withcoral/coral/compare/v1.16.0...v1.17.0) (2026-12-11)
 
 
