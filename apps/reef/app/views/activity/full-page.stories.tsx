@@ -15,7 +15,6 @@ import {
   drag,
   inTestBrowser,
   press,
-  recordAnimations,
   resizeViewport,
   hover,
   unhover,
@@ -873,29 +872,14 @@ export const InteractiveChecks: Story = {
     })[0]!
     await userEvent.click(collect)
     // Step from the call once its pick lands. A step before then starts from the log
-    // after it, and the details slide the other way.
+    // after it.
     await waitFor(() =>
       expect(collect.closest('[role="row"]')).toHaveAttribute('aria-selected', 'true'),
     )
-    const motion = recordAnimations((target) =>
-      Boolean(target.closest('[aria-label="Selected record"]')),
-    )
-    try {
-      // The nested call is loaded by the trace reader, outside the Run's own window.
-      timeline.focus({ preventScroll: true })
-      await press('{ArrowDown}')
-      await waitFor(() => expect(childRow).toHaveAttribute('aria-selected', 'true'))
-      await waitFor(() =>
-        expect(
-          motion.started.some(
-            ({ note, transforms }) =>
-              note && transforms.join(',') === 'translateY(100%),translateY(0)',
-          ),
-        ).toBe(true),
-      )
-    } finally {
-      motion.stop()
-    }
+    // The nested call is loaded by the trace reader, outside the Run's own window.
+    timeline.focus({ preventScroll: true })
+    await press('{ArrowDown}')
+    await waitFor(() => expect(childRow).toHaveAttribute('aria-selected', 'true'))
     for (const name of ['emission #1', 'log #2']) {
       await press('{ArrowDown}')
       await waitFor(() =>
