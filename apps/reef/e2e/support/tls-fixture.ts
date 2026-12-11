@@ -112,6 +112,23 @@ export function httpsRequestWithCa(
         ? Buffer.from(options.body, 'utf8')
         : options.body
   return new Promise((resolve, reject) => {
+    let settled = false
+    const succeed = (result: {
+      status: number
+      headers: Record<string, string | string[] | undefined>
+      body: string
+    }) => {
+      if (settled) return
+      settled = true
+      agent.destroy()
+      resolve(result)
+    }
+    const fail = (error: unknown) => {
+      if (settled) return
+      settled = true
+      agent.destroy()
+      reject(error)
+    }
     const req = httpsRequest(
       url,
       {
@@ -128,18 +145,20 @@ export function httpsRequestWithCa(
         res.setEncoding('utf8')
         res.on('data', (chunk) => (text += chunk))
         res.on('end', () => {
-          agent.destroy()
-          resolve({ status: res.statusCode ?? 0, headers: res.headers, body: text })
+          succeed({ status: res.statusCode ?? 0, headers: res.headers, body: text })
+        })
+        res.on('error', fail)
+        res.on('close', () => {
+          if (!res.complete) {
+            fail(new Error(`HTTPS response from ${url} closed before completing`))
+          }
         })
       },
     )
     req.on('timeout', () => {
       req.destroy(new Error(`HTTPS request to ${url} timed out`))
     })
-    req.on('error', (error) => {
-      agent.destroy()
-      reject(error)
-    })
+    req.on('error', fail)
     req.end(payload)
   })
 }

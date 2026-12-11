@@ -70,3 +70,33 @@ test('the HTTPS proxy answers 503 before serve, then terminates TLS and forwards
     body: 'hello reef',
   })
 })
+
+test('dropping a backend response mid-body closes the proxied response and rejects httpsRequestWithCa', async (scenario) => {
+  const proxy = await startHttpsProxy()
+  scenario.after(() => proxy.stop())
+
+  let sawRequest = false
+  const backend = createHttpServer((_request, response) => {
+    sawRequest = true
+    response.writeHead(200, { 'content-length': '100', 'content-type': 'text/plain' })
+    response.write('partial')
+    response.flushHeaders()
+    setTimeout(() => response.socket?.destroy(), 10)
+  })
+  await new Promise<void>((resolve) => backend.listen(0, '127.0.0.1', resolve))
+  scenario.after(
+    () =>
+      new Promise<void>((resolve) => {
+        backend.closeAllConnections()
+        backend.close(() => resolve())
+      }),
+  )
+  const backendPort = (backend.address() as { port: number }).port
+  proxy.serve(`http://127.0.0.1:${backendPort}`)
+
+  await assert.rejects(
+    httpsRequestWithCa(`${proxy.origin}/truncated`, proxy.caPem, { timeoutMs: 2_000 }),
+    (error: unknown) => error instanceof Error && !error.message.includes('timed out'),
+  )
+  assert.equal(sawRequest, true)
+})

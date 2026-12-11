@@ -23,7 +23,7 @@ export interface RecordedBrowserSubscription {
 export interface SuppliedPushBoundary {
   /** The active subscription currently held by this browser context, or null. */
   current(): RecordedBrowserSubscription | null
-  /** Every subscribe() call made by this browser context, oldest first. */
+  /** Every subscription successfully created by this browser context, oldest first. */
   subscriptions(): RecordedBrowserSubscription[]
   /** Current Notification permission state in this browser context. */
   permission(): NotificationPermission

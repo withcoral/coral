@@ -48,6 +48,10 @@ export async function startHttpsProxy(options: { tlsFixtures?: FixtureAddress } 
       },
       (answer) => {
         response.writeHead(answer.statusCode ?? 502, forwardable(answer.headers))
+        answer.on('error', () => response.destroy())
+        answer.on('close', () => {
+          if (!answer.complete) response.destroy()
+        })
         answer.pipe(response)
       },
     )
