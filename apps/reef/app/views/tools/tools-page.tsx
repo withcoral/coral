@@ -102,6 +102,7 @@ import type {
   ToolUsage,
 } from '@/views/providers/types'
 import type { ToolDetailView, ToolsPageProps } from './types'
+import type { ProviderToolDetailView } from '@/views/providers/types'
 import { visuallyHidden } from '@/wax/components/visually-hidden.css'
 import * as styles from './tools.css'
 
@@ -176,7 +177,11 @@ export function ToolsPage(props: ToolsPageProps) {
   )
   return (
     <ProviderMarksContext value={marks}>
-      <PolicyMutations catalog={props.providers} load={props.load}>
+      <PolicyMutations
+        catalog={props.providers}
+        load={props.load}
+        reloading={props.reloading ?? false}
+      >
         <SubAgentConsent workspacePath={props.workspace.path} form={props.form}>
           <ToolsContent {...props} />
         </SubAgentConsent>
@@ -299,6 +304,15 @@ function ToolsContent({
           selectedTool={tool ?? null}
           selectedToolDetail={
             tool && detailOf(selectedToolDetail, tool) ? selectedToolDetail : null
+          }
+          // The loader found this provider tool, but its row has not arrived.
+          unlistedTool={
+            selected &&
+            !tool &&
+            selectedToolDetail?.kind === 'provider' &&
+            selectedToolDetail.relativePath === selectedToolPath
+              ? selectedToolDetail
+              : null
           }
           setRailFilter={setRailFilter}
           workspace={w}
@@ -646,6 +660,7 @@ function ToolsTableScreen({
   selectedProvider,
   selectedTool,
   selectedToolDetail,
+  unlistedTool,
   setRailFilter,
   toolCalls,
   toolCallsPending,
@@ -671,6 +686,8 @@ function ToolsTableScreen({
   selectedProvider: ProviderView | null
   selectedTool: ToolView | null
   selectedToolDetail: ToolDetailView | null
+  /** A provider tool the address names and Coral holds, which the provider's rows do not list yet. */
+  unlistedTool: ProviderToolDetailView | null
   setRailFilter: (value: string) => void
   /** Null while the counts load or when they are unavailable. */
   toolCalls: ToolCallCounts | null
@@ -1443,6 +1460,7 @@ function ToolsTableScreen({
         <ToolDetailsDrawer
           tool={selectedTool}
           detail={selectedToolDetail}
+          unlisted={unlistedTool}
           toolCalls={toolCalls}
           provider={selectedProvider ?? undefined}
           canChange={canChange}
@@ -1726,6 +1744,7 @@ const TOOL_FILTER_ID = 'tool-filter'
 
 const LOADING_TOOLS = 'Loading tools…'
 const FAILED_TOOLS = 'Could not load these tools.'
+const UNLISTED_TOOL = 'Could not load the policy of this tool.'
 
 /** A provider whose tools did not arrive. */
 function FailedToolsStatus() {
@@ -2514,6 +2533,7 @@ function ToolDetailsDrawer({
   detail: routedDetail,
   form,
   tool: routed,
+  unlisted,
   toolCalls,
   onClose,
   onKeyDown,
@@ -2529,6 +2549,8 @@ function ToolDetailsDrawer({
   toolCalls: ToolCallCounts | null
   form: FormContext
   tool: ToolView | null
+  /** The routed provider tool when its row is not listed yet: no policy to show. */
+  unlisted: ProviderToolDetailView | null
   /** Runs as the close starts, so the URL and the keys follow it at once. */
   onClose: () => void
   onKeyDown: (event: KeyboardEvent) => void
@@ -2571,7 +2593,7 @@ function ToolDetailsDrawer({
     // On a wide screen the drawer docks, as the activity page's does.
     <Dialog.Rail
       docked
-      open={routed !== null}
+      open={routed !== null || unlisted !== null}
       onOpenChange={(open) => {
         if (!open) onClose()
       }}
@@ -2587,7 +2609,36 @@ function ToolDetailsDrawer({
           fullWidthOnMobile
           onKeyDown={(event) => onKeyDown(event.nativeEvent)}
         >
-          {tool && provider ? (
+          {!routed && unlisted && routedProvider ? (
+            <div key={unlisted.relativePath} ref={scrollToTop} className={styles.stack}>
+              <ToolDrawerHeader
+                group={{
+                  label: providerLabel(routedProvider),
+                  logo: providerLabel(routedProvider),
+                  icons: routedProvider.icons,
+                }}
+                title={unlisted.relativePath}
+              />
+              {routedProvider.toolsRead === 'loading' ? (
+                <Typography.BodySmall as="p" variant="secondary">
+                  {LOADING_TOOLS}
+                </Typography.BodySmall>
+              ) : (
+                <span className={styles.noMatchStatus}>
+                  <span>{UNLISTED_TOOL}</span>
+                  <RetryToolsButton />
+                </span>
+              )}
+              {unlisted.description.trim() &&
+              unlisted.description.trim() !== unlisted.summary.trim() ? (
+                <Markdown>{unlisted.description}</Markdown>
+              ) : (
+                unlisted.summary.trim() && (
+                  <Typography.BodySmall as="p">{unlisted.summary}</Typography.BodySmall>
+                )
+              )}
+            </div>
+          ) : tool && provider ? (
             // Two private tools can have one call path: your own and an agent's.
             <div key={`${callPath}:${tool.key}`} ref={scrollToTop} className={styles.stack}>
               <ToolDrawerHeader

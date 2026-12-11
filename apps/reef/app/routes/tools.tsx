@@ -1,11 +1,23 @@
 import { ConnectError } from '@connectrpc/connect'
-import { data, Outlet, type ShouldRevalidateFunctionArgs } from 'react-router'
+import {
+  createPath,
+  data,
+  Outlet,
+  useFetchers,
+  useLocation,
+  useNavigation,
+  useRevalidator,
+  type Fetcher,
+  type Location,
+  type ShouldRevalidateFunctionArgs,
+} from 'react-router'
 import type { Route } from './+types/tools'
 import {
   formContext,
   managementFailure,
   mutationForm,
   privateHeaders,
+  type ManagementApi,
 } from '@/lib/management.server'
 import { deletePrivateTool, privateGroup } from '@/lib/private-tools.server'
 import { removeSharedTool, sharedGroup } from '@/lib/shared-tools.server'
@@ -68,6 +80,46 @@ export function shouldRevalidate({
   return !current || current !== toolsPageWorkspace(nextUrl.pathname)
 }
 
+const urlOf = (location: Pick<Location, 'pathname' | 'search' | 'hash'>) =>
+  new URL(createPath(location), 'https://reef.invalid')
+
+/**
+ * Whether a load under way reads the catalog again, as `shouldRevalidate`
+ * decides: a Retry, a query change, or a mutation whose result does not patch
+ * the page. A change to which tool or group the address names reuses the tree.
+ */
+export function reloadsCatalog({
+  location,
+  navigation,
+  revalidation,
+  fetchers,
+}: {
+  location: Location
+  navigation: ReturnType<typeof useNavigation>
+  revalidation: 'idle' | 'loading'
+  fetchers: readonly Fetcher[]
+}) {
+  if (revalidation === 'loading') return true
+  if (
+    navigation.state === 'loading' &&
+    shouldRevalidate({
+      currentUrl: urlOf(location),
+      nextUrl: urlOf(navigation.location),
+      formMethod: navigation.formMethod,
+      formData: navigation.formData,
+    } as ShouldRevalidateFunctionArgs)
+  )
+    return true
+  // A fetcher that is loading after its action is revalidating the page's loaders.
+  return fetchers.some(
+    (fetcher) =>
+      fetcher.state === 'loading' &&
+      fetcher.formMethod !== undefined &&
+      fetcher.formMethod.toUpperCase() !== 'GET' &&
+      !patchesTree(fetcher.formData, fetcher.data as PolicyActionResult | undefined),
+  )
+}
+
 /**
  * A Coral failure of a streamed read shows on the page, as an unavailable
  * summary or a provider's failed tools. A defect in Reef itself must not hide
@@ -87,15 +139,19 @@ function logUnexpected<T>(read: Promise<T>) {
  * never waits for the slowest provider or a slow summary.
  */
 export async function loader({ context, params, request }: Route.LoaderArgs) {
-  // Ends every provider's read: when the reader leaves, when the address is not
-  // found, or at a deadline that comes before React Router stops streaming
-  // (`streamTimeout`), so a read that runs late fails as its provider's own.
+  // Ends a provider's read when the reader leaves, when the address is not
+  // found, or at a deadline from the read's start. Every read starts before the
+  // loader returns, and React Router's `streamTimeout` runs from then, so the
+  // deadline comes first, and a read that runs late fails as its provider's own.
   const stop = new AbortController()
-  const reads = AbortSignal.any([
-    request.signal,
-    stop.signal,
-    AbortSignal.timeout(CORAL_CALL_TIMEOUT_MS),
-  ])
+  const readTools = (api: Pick<ManagementApi, 'policies'>, provider: string) =>
+    logUnexpected(
+      providerTools(
+        api,
+        provider,
+        AbortSignal.any([request.signal, stop.signal, AbortSignal.timeout(CORAL_CALL_TIMEOUT_MS)]),
+      ),
+    )
   try {
     const { api, workspace: w } = await authorizedWorkspace(context, params.workspace)
     const days: SummaryDays = 30
@@ -106,8 +162,7 @@ export async function loader({ context, params, request }: Route.LoaderArgs) {
     )
     // The provider the address names is read first: its read starts before the list returns.
     const addressed = params.provider === undefined ? undefined : uuidOr404(params.provider)
-    const early =
-      addressed && logUnexpected(providerTools(api, providerName(w.name, addressed), reads))
+    const early = addressed && readTools(api, providerName(w.name, addressed))
     const [listed, personalAccounts, sharedToolsGroup, privateToolsGroup] = await Promise.all([
       listAllProviders(api, w.name),
       personalAccountStates(api, w.name),
@@ -142,9 +197,7 @@ export async function loader({ context, params, request }: Route.LoaderArgs) {
     const toolReads = Object.fromEntries(
       headers.map(({ id }, i) => [
         id,
-        id === addressed && early
-          ? early
-          : logUnexpected(providerTools(api, listed[i]!.name, reads)),
+        id === addressed && early ? early : readTools(api, listed[i]!.name),
       ]),
     )
     return data(
@@ -180,18 +233,32 @@ export async function action({ request, context, params }: Route.ActionArgs) {
 /** The tree as each selection page renders it: the catalog and the call counts so far. */
 export type ToolsData = Pick<
   ToolsPageProps,
-  'workspace' | 'providers' | 'load' | 'recipes' | 'form' | 'toolCalls' | 'toolCallsPending'
+  | 'workspace'
+  | 'providers'
+  | 'load'
+  | 'reloading'
+  | 'recipes'
+  | 'form'
+  | 'toolCalls'
+  | 'toolCallsPending'
 >
 
 export default function ToolsRoute({ loaderData }: Route.ComponentProps) {
   const { providers, toolReads, toolCalls, ...tree } = loaderData
   const catalog = useArrivedCatalog(providers, toolReads)
+  const reloading = reloadsCatalog({
+    location: useLocation(),
+    navigation: useNavigation(),
+    revalidation: useRevalidator().state,
+    fetchers: useFetchers(),
+  })
   // A reload keeps the counts it replaces until its own arrive.
   const counts = useSettled(toolCalls)
   const context: ToolsData = {
     ...tree,
     providers: catalog,
     load: toolReads,
+    reloading,
     toolCalls: counts?.value ?? null,
     toolCallsPending: counts === undefined,
   }

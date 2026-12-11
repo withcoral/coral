@@ -9,7 +9,7 @@ import {
   useState,
 } from 'react'
 import type { ReactNode } from 'react'
-import { useFetcher, useFetchers, useNavigation, useRevalidator } from 'react-router'
+import { useFetcher, useFetchers } from 'react-router'
 
 import {
   decodeSelectedTools,
@@ -85,6 +85,7 @@ function keepWhere<V>(map: ReadonlyMap<string, V>, keep: (key: string, value: V)
 export function PolicyMutations({
   catalog,
   load = catalog,
+  reloading = false,
   children,
 }: {
   /** The loaded providers. */
@@ -92,6 +93,8 @@ export function PolicyMutations({
   /** The loader answer the catalog comes from, which each reload answers anew.
    * Without it, each catalog is a load of its own. */
   load?: object
+  /** A load under way reads the catalog again: a change saved now outlasts it too. */
+  reloading?: boolean
   children: ReactNode
 }) {
   const [requests, setRequests] = useState<Request[]>([])
@@ -121,9 +124,7 @@ export function PolicyMutations({
     )
   }
   // A load under way when a change is saved may have read before it.
-  const navigation = useNavigation().state
-  const revalidation = useRevalidator().state
-  const outlastsNow = loaded.loads + (navigation === 'loading' || revalidation === 'loading' ? 1 : 0)
+  const outlastsNow = loaded.loads + (reloading ? 1 : 0)
   // A request completes in a passive effect, which runs after every layout effect.
   const savedOutlasts = useRef(outlastsNow)
   useLayoutEffect(() => {

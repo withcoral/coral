@@ -6,7 +6,7 @@ import {
   matchRoutes,
   type RouteObject,
 } from 'react-router'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest'
 import { authTestContext } from '@/auth/server-context.test-helper'
 import { fakeManagement } from '@/lib/management.test-support'
 import routes from '../routes'
@@ -309,6 +309,34 @@ it('ends the addressed provider’s read and reads no other provider when the ad
   expect(signals[0]?.aborted).toBe(true)
 })
 
+// Catches: a provider read's deadline spent on the reads before it, so a slow
+// provider list leaves every provider little time or none.
+it('starts each provider read’s deadline with that read', async () => {
+  const deadlines: AbortController[] = []
+  const timeout = vi.spyOn(AbortSignal, 'timeout')
+  onTestFinished(() => timeout.mockRestore())
+  timeout.mockImplementation(() => {
+    const deadline = new AbortController()
+    deadlines.push(deadline)
+    return deadline.signal
+  })
+  const list = held<object>()
+  const listed = await mocks.providers()
+  mocks.providers.mockReturnValue(list.read)
+  const loading = tools.loader({
+    request: new Request(`https://reef.test${tabs}`),
+    context: authTestContext(null),
+    params: { workspace },
+  } as never)
+  await vi.waitFor(() => expect(mocks.providers).toHaveBeenCalled())
+  // The list is slow; a deadline that ran out now must not end a read that starts later.
+  expect(deadlines).toHaveLength(0)
+  list.settle(listed)
+  const tree = (await loading)!.data
+  expect(deadlines).toHaveLength(1)
+  expect(await tree.toolReads[providerId]).toHaveLength(TOOL_COUNT)
+})
+
 // Catches: a failed later page showing a provider's first page as its whole
 // catalog, or one provider's failure taking the page down with it.
 it.each([Code.Unavailable, Code.PermissionDenied])(
@@ -408,6 +436,44 @@ function decide(from: string, to: string) {
     defaultShouldRevalidate: true,
   } as never)
 }
+
+// Catches: a policy saved during a navigation that only opens a tool waiting a
+// load longer before a refresh replaces it, or one saved during a real reload
+// replaced by that reload's older read.
+/** A location of the page, as the router reports it. */
+const at = (path: string) => {
+  const url = new URL(`https://reef.test${path}`)
+  return { pathname: url.pathname, search: url.search, hash: '', state: null, key: path }
+}
+
+type Under = { navigating?: string; revalidation?: 'loading'; fetcher?: string }
+it.each<[string, Under, boolean]>([
+  ['opening a tool', { navigating: `${base}/tools/actions.tool1` }, false],
+  ['changing the query', { navigating: `${base}/tools/actions.tool0?q=x` }, true],
+  ['Retry', { revalidation: 'loading' }, true],
+  ['another change revalidating', { fetcher: 'removeSharedTool' }, true],
+  ['a policy change the page patches', { fetcher: 'policy' }, false],
+])('while %s, a load under way reads the catalog: %s', (_, under, reads) => {
+  const data = new FormData()
+  data.set('intent', under.fetcher ?? '')
+  const patched = {
+    error: null,
+    blockers: {},
+    tools: [{ provider: providerId, tool: 'actions.tool0', status: 'updated' }],
+  }
+  expect(
+    tools.reloadsCatalog({
+      location: at(`${base}/tools/actions.tool0`),
+      navigation: (under.navigating
+        ? { state: 'loading', location: at(under.navigating) }
+        : { state: 'idle' }) as never,
+      revalidation: under.revalidation ?? 'idle',
+      fetchers: (under.fetcher
+        ? [{ state: 'loading', formMethod: 'POST', formData: data, data: patched, key: 'f' }]
+        : []) as never,
+    }),
+  ).toBe(reads)
+})
 
 // Catches: the parent loader re-fetching the whole catalog when the rail or a
 // row only changes which provider or tool the address names.

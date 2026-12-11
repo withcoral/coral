@@ -139,6 +139,8 @@ export interface ToolsPageProps {
   /** The loader answer the providers come from, which each reload answers anew,
    * while their tools arrive one provider at a time. */
   load?: object
+  /** A load under way reads the catalog again, so it may have read before a change saved now. */
+  reloading?: boolean
   selectedProvider: string | null
   /** The relative path of the open tool. */
   selectedTool: string | null

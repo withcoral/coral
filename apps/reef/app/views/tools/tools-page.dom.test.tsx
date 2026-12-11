@@ -97,10 +97,12 @@ function renderPage({
       toolCalls={toolCalls}
       toolCallsPending={toolCallsPending}
       load={load}
+      reloading={reloading}
       form={{ csrf: 'test-csrf', requestId: 'test-request' }}
     />
   )
   let load: object | undefined
+  let reloading = false
   // Mirrors the route: the URL names the selection, and the loader hands the
   // page the matching provider and tool.
   let element = page(selectedTool)
@@ -121,10 +123,12 @@ function renderPage({
     )
   }
   // The route re-renders the page with what a reload returned, or with the
-  // tools that arrived for the load it names.
-  const rerenderProviders = async (next: ProviderView[], from?: object) => {
+  // tools that arrived for the load it names, and whether another load that
+  // reads the catalog is under way.
+  const rerenderProviders = async (next: ProviderView[], from?: object, underWay = false) => {
     providers = next
     load = from
+    reloading = underWay
     element = page(null)
     await act(async () => router.navigate('/workspaces/demo/tools#reloaded'))
   }
@@ -1829,41 +1833,53 @@ test('a saved policy stays when another provider’s tools arrive', async () => 
 })
 
 // Catches: tools read before a saved change, which arrive after it, putting
-// back the policy the change replaced; or a saved change that a later load's
-// tools never replace (#3229).
-test('a saved policy outlasts tools read before it, and gives way to a later load', async () => {
-  const solo = provider('00000000-0000-4000-8000-000000000007', 'Solo', 'solo', ['only'])
-  const shown = { first: {}, retried: {}, later: {} }
-  const { rerenderProviders } = renderPage({
-    providers: [solo],
-    action: async (request) => {
-      const target = JSON.parse((await request.formData()).get('selectedTool') as string) as object
-      return {
-        error: null,
-        message: 'Saved.',
-        credential: null,
-        tools: [{ ...target, status: 'updated' }],
-        blockers: {},
-      }
-    },
-  })
-  await rerenderProviders([solo], shown.first)
-  // Retry answers at once with the tools on screen; its own read is still under way.
-  await rerenderProviders([{ ...solo }], shown.retried)
-  await choosePolicy('only', 'Block')
-  await settle()
-  expect(disabledRadio()).toBeChecked()
+// back the policy the change replaced; a saved change that a later load's
+// tools never replace; or one that waits a load longer than it must, so the
+// first refresh after it, with a newer policy, does not show (#3229).
+test.each([
+  ['the load on screen', false, 0],
+  ['a reload under way', true, 1],
+])(
+  'a saved policy outlasts tools read before it, and gives way to a later load: saved during %s',
+  async (_, underWay, staleLoads) => {
+    const solo = provider('00000000-0000-4000-8000-000000000007', 'Solo', 'solo', ['only'])
+    const { rerenderProviders } = renderPage({
+      providers: [solo],
+      action: async (request) => {
+        const target = JSON.parse(
+          (await request.formData()).get('selectedTool') as string,
+        ) as object
+        return {
+          error: null,
+          message: 'Saved.',
+          credential: null,
+          tools: [{ ...target, status: 'updated' }],
+          blockers: {},
+        }
+      },
+    })
+    const retried = {}
+    // Retry answers at once with the tools on screen; its own read is still under way.
+    await rerenderProviders([{ ...solo }], retried, underWay)
+    await choosePolicy('only', 'Block')
+    await settle()
+    expect(disabledRadio()).toBeChecked()
 
-  await rerenderProviders(
-    [{ ...solo, tools: solo.tools.map((tool) => ({ ...tool })) }],
-    shown.retried,
-  )
-  expect(disabledRadio()).toBeChecked()
+    // The read that was under way arrives with the policy from before the change.
+    const stale = () => [{ ...solo, tools: solo.tools.map((tool) => ({ ...tool })) }]
+    await rerenderProviders(stale(), retried)
+    expect(disabledRadio()).toBeChecked()
+    for (let i = 0; i < staleLoads; i++) {
+      await rerenderProviders(stale(), {})
+      expect(disabledRadio()).toBeChecked()
+    }
 
-  const allowed = solo.tools.map((tool) => ({ ...tool, policy: 'enabled' as const }))
-  await rerenderProviders([{ ...solo, tools: allowed }], shown.later)
-  expect(within(rowOf('only')).getByRole('radio', { name: 'Allow' })).toBeChecked()
-})
+    // The first load that began after the change, with a newer policy, replaces it.
+    const allowed = solo.tools.map((tool) => ({ ...tool, policy: 'enabled' as const }))
+    await rerenderProviders([{ ...solo, tools: allowed }], {})
+    expect(within(rowOf('only')).getByRole('radio', { name: 'Allow' })).toBeChecked()
+  },
+)
 
 // Catches: a rejected change undoing the saved one, which no reload would restore.
 test('a rejected policy change falls back to the saved policy, not the loaded one', async () => {
@@ -2252,6 +2268,37 @@ test('a policy filter takes in the matching tools of a provider that arrives lat
   expect(rowNames()).toEqual(['issues.list', 'repos.get', 'getForecast'])
   expect(policyChoice('Ask')).toBeChecked()
 })
+
+// Catches: a provider tool the selection loader found that opens no drawer,
+// or one that shows a policy, while its provider's rows do not list it (#3229).
+test.each([
+  ['still loading', { ...weather, tools: [], toolsRead: 'loading' as const }, 'Loading tools…'],
+  ['listed without it', weather, 'Could not load the policy of this tool.'],
+])(
+  'opens a found provider tool whose row is not listed, its provider %s',
+  async (_, owner, status) => {
+    renderRoute(
+      <ToolsPage
+        workspace={workspaceView}
+        providers={[github, owner]}
+        selectedProvider={weather.id}
+        selectedTool="getAlerts"
+        selectedToolDetail={{
+          kind: 'provider',
+          relativePath: 'getAlerts',
+          summary: 'Active weather alerts.',
+          description: '',
+        }}
+        form={{ csrf: 'test-csrf', requestId: 'test-request' }}
+      />,
+      { entry: `${weather.path}/tools/getAlerts` },
+    )
+    const drawer = await screen.findByRole('dialog', { name: 'getAlerts' })
+    expect(drawer).toHaveTextContent(status)
+    expect(drawer).toHaveTextContent('Active weather alerts.')
+    expect(within(drawer).queryByRole('radio')).toBeNull()
+  },
+)
 
 // Catches: a provider whose read failed showing no tools as if it had none,
 // a collapsed provider that hides it, or a Retry that does not read the
