@@ -1,6 +1,6 @@
 /** @vitest-environment happy-dom */
 
-import { renderHook, waitFor } from '@testing-library/react'
+import { act, renderHook, waitFor } from '@testing-library/react'
 import { expect, test } from 'vitest'
 import { provider } from '@/views/providers/fixtures'
 import type { ProviderView, ToolView } from '@/views/providers/types'
@@ -36,16 +36,18 @@ const shown = (result: { current: ProviderView[] }) => {
 }
 
 // Catches: a provider that shows no tools as if it had none while they load, or
-// its count left at the header's zero once they arrive.
-test('shows a provider loading until its tools arrive, then with their count', async () => {
+// its counts left at the header's zero, or the ready count taken for the total,
+// once they arrive.
+test('shows a provider loading until its tools arrive, then with their counts', async () => {
   const first = held()
   const { result } = render({ [github.id]: first.read })
   expect(shown(result)).toEqual({ read: 'loading', tools: [] })
-  first.resolve(github.tools)
+  const [listed, unavailable] = github.tools
+  first.resolve([listed!, { ...unavailable!, available: false, reasons: ['Sign in first.'] }])
   await waitFor(() =>
     expect(shown(result)).toEqual({ read: undefined, tools: ['issues.list', 'repos.get'] }),
   )
-  expect(result.current[0]!.totalCount).toBe(2)
+  expect(result.current[0]).toMatchObject({ totalCount: 2, readyCount: 1 })
 })
 
 // Catches: a reload that blanks the tools on screen until its read arrives, or
@@ -64,7 +66,9 @@ test('a reload keeps the tools on screen, and an older read never replaces a new
   newer.resolve(github.tools.slice(0, 1))
   await waitFor(() => expect(shown(result).tools).toEqual(['issues.list']))
   older.resolve(github.tools)
-  await new Promise((resolve) => requestAnimationFrame(resolve))
+  // The hook hears of the read before this test does, and lands it on the next frame.
+  await older.read
+  await act(() => new Promise((resolve) => requestAnimationFrame(resolve)))
   expect(shown(result).tools).toEqual(['issues.list'])
 })
 

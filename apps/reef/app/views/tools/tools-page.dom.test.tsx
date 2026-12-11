@@ -96,9 +96,11 @@ function renderPage({
       selectedToolDetail={selectedToolDetail}
       toolCalls={toolCalls}
       toolCallsPending={toolCallsPending}
+      load={load}
       form={{ csrf: 'test-csrf', requestId: 'test-request' }}
     />
   )
+  let load: object | undefined
   // Mirrors the route: the URL names the selection, and the loader hands the
   // page the matching provider and tool.
   let element = page(selectedTool)
@@ -118,9 +120,11 @@ function renderPage({
       ),
     )
   }
-  // The route re-renders the page with what a reload returned.
-  const rerenderProviders = async (next: ProviderView[]) => {
+  // The route re-renders the page with what a reload returned, or with the
+  // tools that arrived for the load it names.
+  const rerenderProviders = async (next: ProviderView[], from?: object) => {
     providers = next
+    load = from
     element = page(null)
     await act(async () => router.navigate('/workspaces/demo/tools#reloaded'))
   }
@@ -373,9 +377,14 @@ test.each([
     expect(headers[column]!.textContent).toBe(
       toolCalls === 'pending' ? 'UsageLoading…' : toolCalls ? 'Usage' : 'UsageUnavailable',
     )
+    const policy = headers.findIndex((header) => header.textContent === 'Policy')
     const cells = ['issues.list', 'repos.get', 'getForecast'].map((name) => {
       const row = within(table()).getByRole('link', { name }).closest('[role="row"]')!
-      return within(row as HTMLElement).getAllByRole('cell')[column]!.textContent
+      const rowCells = within(row as HTMLElement).getAllByRole('cell')
+      // The policy control stays under Policy, whatever the Usage cell holds.
+      expect(rowCells[column]!.querySelector('button, select, input')).toBeNull()
+      expect(rowCells[policy]!.querySelector('button, select, input')).not.toBeNull()
+      return rowCells[column]!.textContent
     })
     expect(cells).toEqual(counts)
     // The busiest tool in the catalog fills its bar, whatever a removed tool called.
@@ -1819,6 +1828,43 @@ test('a saved policy stays when another provider’s tools arrive', async () => 
   expect(disabledRadio()).toBeChecked()
 })
 
+// Catches: tools read before a saved change, which arrive after it, putting
+// back the policy the change replaced; or a saved change that a later load's
+// tools never replace (#3229).
+test('a saved policy outlasts tools read before it, and gives way to a later load', async () => {
+  const solo = provider('00000000-0000-4000-8000-000000000007', 'Solo', 'solo', ['only'])
+  const shown = { first: {}, retried: {}, later: {} }
+  const { rerenderProviders } = renderPage({
+    providers: [solo],
+    action: async (request) => {
+      const target = JSON.parse((await request.formData()).get('selectedTool') as string) as object
+      return {
+        error: null,
+        message: 'Saved.',
+        credential: null,
+        tools: [{ ...target, status: 'updated' }],
+        blockers: {},
+      }
+    },
+  })
+  await rerenderProviders([solo], shown.first)
+  // Retry answers at once with the tools on screen; its own read is still under way.
+  await rerenderProviders([{ ...solo }], shown.retried)
+  await choosePolicy('only', 'Block')
+  await settle()
+  expect(disabledRadio()).toBeChecked()
+
+  await rerenderProviders(
+    [{ ...solo, tools: solo.tools.map((tool) => ({ ...tool })) }],
+    shown.retried,
+  )
+  expect(disabledRadio()).toBeChecked()
+
+  const allowed = solo.tools.map((tool) => ({ ...tool, policy: 'enabled' as const }))
+  await rerenderProviders([{ ...solo, tools: allowed }], shown.later)
+  expect(within(rowOf('only')).getByRole('radio', { name: 'Allow' })).toBeChecked()
+})
+
 // Catches: a rejected change undoing the saved one, which no reload would restore.
 test('a rejected policy change falls back to the saved policy, not the loaded one', async () => {
   const solo = provider('00000000-0000-4000-8000-000000000004', 'Solo', 'solo', ['only'])
@@ -2194,17 +2240,32 @@ test('waits on the counts, select all and the usage order until every provider�
   expect(rowNames()).toContain('getForecast')
 })
 
+// Catches: a policy filter chosen while a provider loads that leaves out that
+// provider's matching tools once they arrive, with nothing to say so (#3229).
+test('a policy filter takes in the matching tools of a provider that arrives later', async () => {
+  const { rerenderProviders, show } = renderPage({ providers: [github, loadingWeather] })
+  await show(null, github.id)
+  await choosePolicyFilter('Ask')
+  await show(null)
+  expect(rowNames()).toEqual(['issues.list', 'repos.get'])
+  await rerenderProviders([github, weather])
+  expect(rowNames()).toEqual(['issues.list', 'repos.get', 'getForecast'])
+  expect(policyChoice('Ask')).toBeChecked()
+})
+
 // Catches: a provider whose read failed showing no tools as if it had none,
-// or a Retry that does not read the catalog again.
+// a collapsed provider that hides it, or a Retry that does not read the
+// catalog again.
 test('a provider whose tools did not arrive says so and reads the catalog again on Retry', async () => {
   const loader = vi.fn(() => null)
   renderPage({ providers: [github, { ...weather, tools: [], toolsRead: 'failed' }], loader })
-  const group = within(await screen.findByRole('table', { name: 'Tools' })).getByRole('rowgroup', {
-    name: 'Weather',
-  })
-  expect(group).toHaveTextContent('Could not load these tools.')
+  const weatherGroup = () => within(table()).getByRole('rowgroup', { name: 'Weather' })
+  await screen.findByRole('table', { name: 'Tools' })
+  expect(weatherGroup()).toHaveTextContent('Could not load these tools.')
   expect(rowNames()).toEqual(['issues.list', 'repos.get'])
+  await user.click(within(table()).getByRole('button', { name: 'Collapse all' }))
+  expect(weatherGroup()).toHaveTextContent('Could not load these tools.')
   const reads = loader.mock.calls.length
-  await user.click(within(group).getByRole('button', { name: 'Retry' }))
+  await user.click(within(weatherGroup()).getByRole('button', { name: 'Retry' }))
   await waitFor(() => expect(loader.mock.calls.length).toBeGreaterThan(reads))
 })

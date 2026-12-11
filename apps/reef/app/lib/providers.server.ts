@@ -307,16 +307,20 @@ export async function toolDetail(
 // Coral bounds a page of tools with their decisions to this many.
 const TOOL_ACCESS_PAGE_SIZE = 1000
 
-/** Every tool of a provider with its decision. The page groups and filters them all. */
-export async function listAllToolAccess(api: Pick<ManagementApi, 'policies'>, parent: string) {
+/** Every tool of a provider with its decision. The page groups and filters them all.
+ * `signal` ends the whole read, every page of it. */
+export async function listAllToolAccess(
+  api: Pick<ManagementApi, 'policies'>,
+  parent: string,
+  signal?: AbortSignal,
+) {
   const tools: ToolAccess[] = []
   let pageToken = ''
   do {
-    const page = await api.policies.listToolAccess({
-      parent,
-      pageSize: TOOL_ACCESS_PAGE_SIZE,
-      pageToken,
-    })
+    const page = await api.policies.listToolAccess(
+      { parent, pageSize: TOOL_ACCESS_PAGE_SIZE, pageToken },
+      { signal },
+    )
     tools.push(...page.tools)
     pageToken = page.nextPageToken
   } while (pageToken)
@@ -379,8 +383,12 @@ export function providerHeader(
 }
 
 /** Every tool of the provider with this resource name, as the Tools page lists them. */
-export async function providerTools(api: Pick<ManagementApi, 'policies'>, provider: string) {
-  return (await listAllToolAccess(api, provider)).map(toolView)
+export async function providerTools(
+  api: Pick<ManagementApi, 'policies'>,
+  provider: string,
+  signal?: AbortSignal,
+) {
+  return (await listAllToolAccess(api, provider, signal)).map(toolView)
 }
 
 /**

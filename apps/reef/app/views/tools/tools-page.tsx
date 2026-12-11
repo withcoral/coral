@@ -176,7 +176,7 @@ export function ToolsPage(props: ToolsPageProps) {
   )
   return (
     <ProviderMarksContext value={marks}>
-      <PolicyMutations catalog={props.providers}>
+      <PolicyMutations catalog={props.providers} load={props.load}>
         <SubAgentConsent workspacePath={props.workspace.path} form={props.form}>
           <ToolsContent {...props} />
         </SubAgentConsent>
@@ -501,8 +501,36 @@ function searchableProviders(providers: ProviderView[]): SearchableProvider[] {
  * A summary count the reader clicked: the tools it covered at that
  * moment. A later policy change does not move a row out of the filter, so the
  * row the reader just changed stays where it is until the filter changes.
+ * A provider whose tools arrive later adds its matching tools as they arrive.
  */
-type PolicyFilter = { value: PolicyState | 'unavailable'; keys: ReadonlySet<SelectionKey> }
+type PolicyFilter = {
+  value: PolicyState | 'unavailable'
+  keys: ReadonlySet<SelectionKey>
+  /** The providers whose tools the keys were read from. */
+  read: ReadonlySet<string>
+}
+
+/** The filter with the matching tools of the providers it has not read yet and that arrived. */
+function policyFilterWith(
+  filter: Pick<PolicyFilter, 'value'> & Partial<PolicyFilter>,
+  providers: readonly ProviderView[],
+  policies: ReadonlyMap<SelectionKey, PolicyState>,
+): PolicyFilter {
+  const keys = new Set(filter.keys)
+  const read = new Set(filter.read)
+  for (const provider of providers) {
+    if (provider.toolsRead || read.has(provider.id)) continue
+    read.add(provider.id)
+    for (const tool of provider.tools)
+      if (
+        filter.value === 'unavailable'
+          ? !tool.available
+          : effectivePolicy(policies, provider, tool) === filter.value
+      )
+        keys.add(selectionKey(provider.id, tool.key))
+  }
+  return { value: filter.value, keys, read }
+}
 
 function matchingTools(
   { provider, sorted }: SearchableProvider,
@@ -963,22 +991,10 @@ function ToolsTableScreen({
   const tabPath = (id: string | null) =>
     providers.find((provider) => provider.id === id)?.path ?? toolsPath
 
-  // A click reads the policies the summary shows, changes in flight included.
-  const policyFilterFor = useCallback(
-    (value: PolicyFilter['value'], inFlight: ReturnType<typeof usePolicyMutations>) => {
-      const keys = new Set<SelectionKey>()
-      for (const provider of providers)
-        for (const tool of provider.tools)
-          if (
-            value === 'unavailable'
-              ? !tool.available
-              : effectivePolicy(inFlight.policies, provider, tool) === value
-          )
-            keys.add(selectionKey(provider.id, tool.key))
-      return { value, keys }
-    },
-    [providers],
-  )
+  // A filter reads the policies the summary shows, changes in flight included.
+  // Tools that arrive after the reader chose it join it; the rows it holds stay.
+  if (policyFilter && providers.some((p) => !p.toolsRead && !policyFilter.read.has(p.id)))
+    setPolicyFilter(policyFilterWith(policyFilter, providers, mutations.policies))
 
   // The selected view clears the searches and opens every provider's tab, so
   // it shows the whole selection.
@@ -1248,7 +1264,9 @@ function ToolsTableScreen({
             counts={complete ? filterCounts : null}
             onChange={(value) => {
               setSelectedView(null)
-              setPolicyFilter(value ? policyFilterFor(value, mutations) : null)
+              setPolicyFilter(
+                value ? policyFilterWith({ value }, providers, mutations.policies) : null,
+              )
             }}
           />
         }
@@ -1631,7 +1649,7 @@ const TableSections = memo(function TableSections({
           members={section.tools}
           name={providerLabel(section.provider)}
           provider={section.provider}
-          notices={<ProviderNotices provider={section.provider} />}
+          notices={<ProviderNotices provider={section.provider} collapsed={section.collapsed} />}
           selected={selected}
           toggleTools={toggleTools}
         />
@@ -1709,23 +1727,30 @@ const TOOL_FILTER_ID = 'tool-filter'
 const LOADING_TOOLS = 'Loading tools…'
 const FAILED_TOOLS = 'Could not load these tools.'
 
-/** A provider whose tools did not arrive. Retry reads the whole catalog again. */
+/** A provider whose tools did not arrive. */
 function FailedToolsStatus() {
-  const { revalidate, state } = useRevalidator()
   return (
     <span className={styles.noMatchStatus}>
       <span>{FAILED_TOOLS}</span>
-      <Button.Container
-        type="button"
-        variant="secondary"
-        size="22"
-        disabled={state !== 'idle'}
-        onClick={() => void revalidate()}
-      >
-        <Button.Icon name="RefreshCw" />
-        <Button.Text>Retry</Button.Text>
-      </Button.Container>
+      <RetryToolsButton />
     </span>
+  )
+}
+
+/** Reads the whole catalog again. */
+function RetryToolsButton() {
+  const { revalidate, state } = useRevalidator()
+  return (
+    <Button.Container
+      type="button"
+      variant="secondary"
+      size="22"
+      disabled={state !== 'idle'}
+      onClick={() => void revalidate()}
+    >
+      <Button.Icon name="RefreshCw" />
+      <Button.Text>Retry</Button.Text>
+    </Button.Container>
   )
 }
 
@@ -1981,7 +2006,7 @@ const ToolRow = memo(function ToolRow({
   provider: ProviderView
   measure: Ref<HTMLDivElement>
   tool: ToolView
-  /** The tool's calls; null while the table has no Usage column. */
+  /** The tool's calls; null while the counts load or are not available, so the cell stays empty. */
   usage: ToolUsage | null
   /** The busiest tool's calls, which a full bar stands for. */
   maxCalls: number
@@ -2078,16 +2103,16 @@ const ToolRow = memo(function ToolRow({
           </Tooltip>
         )}
       </span>
-      {usage && (
-        <Table.Cell className={styles.callsColumn}>
+      <Table.Cell className={styles.callsColumn}>
+        {usage && (
           <Tooltip content={countLabel(usage.calls, 'call')}>
             <span className={styles.callsBar}>
               <Meter value={usage.calls} max={maxCalls} size="small" />
               <span className={visuallyHidden}>{countLabel(usage.calls, 'call')}</span>
             </span>
           </Tooltip>
-        </Table.Cell>
-      )}
+        )}
+      </Table.Cell>
       <span role="cell" className={styles.policyCell}>
         <PolicySelect canChange={canChange} compact form={form} provider={provider} tool={tool} />
       </span>
@@ -2296,10 +2321,26 @@ function effectivePolicy(
  * The provider's state beside its name: search indexing and its unavailable
  * tools. Each pairs an icon or words with its color.
  */
-function ProviderNotices({ provider }: { provider: ProviderView }) {
+function ProviderNotices({ provider, collapsed }: { provider: ProviderView; collapsed: boolean }) {
   const unavailable = provider.totalCount - provider.readyCount
   return (
     <>
+      {/* A collapsed provider hides its status row, so its heading tells what did not arrive. */}
+      {collapsed && provider.toolsRead === 'loading' && (
+        <Pill size="small" color="gray">
+          <Icon name="Hourglass" size="14" color="inherit" />
+          {LOADING_TOOLS}
+        </Pill>
+      )}
+      {collapsed && provider.toolsRead === 'failed' && (
+        <>
+          <Pill size="small" color="amber">
+            <Icon name="TriangleAlert" size="14" color="inherit" />
+            {FAILED_TOOLS}
+          </Pill>
+          <RetryToolsButton />
+        </>
+      )}
       {provider.searchIndex?.state === 'pending' && (
         <Tooltip content="Search cannot find these tools yet. Agents can still call them.">
           <span className={styles.inlineTooltipTarget} tabIndex={0}>

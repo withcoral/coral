@@ -23,6 +23,7 @@ import { personalAccountStates } from '@/lib/accounts.server'
 import { applyProviderChange } from '@/lib/provider-changes.server'
 import { authorizedWorkspace } from '@/lib/workspace-route.server'
 import { RECIPE_CHOICES } from '@/lib/provider-recipes/library.server'
+import { CORAL_CALL_TIMEOUT_MS } from '@/lib/coral-request.server'
 import type { PolicyActionResult } from '@/views/providers/types'
 import { useArrivedCatalog } from '@/lib/use-arrived-catalog'
 import type { ToolsPageProps } from '@/views/tools/types'
@@ -86,6 +87,15 @@ function logUnexpected<T>(read: Promise<T>) {
  * never waits for the slowest provider or a slow summary.
  */
 export async function loader({ context, params, request }: Route.LoaderArgs) {
+  // Ends every provider's read: when the reader leaves, when the address is not
+  // found, or at a deadline that comes before React Router stops streaming
+  // (`streamTimeout`), so a read that runs late fails as its provider's own.
+  const stop = new AbortController()
+  const reads = AbortSignal.any([
+    request.signal,
+    stop.signal,
+    AbortSignal.timeout(CORAL_CALL_TIMEOUT_MS),
+  ])
   try {
     const { api, workspace: w } = await authorizedWorkspace(context, params.workspace)
     const days: SummaryDays = 30
@@ -96,7 +106,8 @@ export async function loader({ context, params, request }: Route.LoaderArgs) {
     )
     // The provider the address names is read first: its read starts before the list returns.
     const addressed = params.provider === undefined ? undefined : uuidOr404(params.provider)
-    const early = addressed && logUnexpected(providerTools(api, providerName(w.name, addressed)))
+    const early =
+      addressed && logUnexpected(providerTools(api, providerName(w.name, addressed), reads))
     const [listed, personalAccounts, sharedToolsGroup, privateToolsGroup] = await Promise.all([
       listAllProviders(api, w.name),
       personalAccountStates(api, w.name),
@@ -104,12 +115,6 @@ export async function loader({ context, params, request }: Route.LoaderArgs) {
       privateGroup(api, w),
     ])
     const headers = listed.map((provider) => providerHeader(provider, w.path, personalAccounts))
-    const toolReads = Object.fromEntries(
-      headers.map(({ id }, i) => [
-        id,
-        id === addressed && early ? early : logUnexpected(providerTools(api, listed[i]!.name)),
-      ]),
-    )
     // The page orders the groups; the shared and the private one are not in Coral's list.
     const providers = [...headers, sharedToolsGroup, privateToolsGroup]
     // An address that names a group the catalog does not hold is not found. A
@@ -134,6 +139,14 @@ export async function loader({ context, params, request }: Route.LoaderArgs) {
         !(group && addressedTool(group, tool, agent ?? null)))
     )
       throw new Response('Not found', { status: 404, headers: privateHeaders })
+    const toolReads = Object.fromEntries(
+      headers.map(({ id }, i) => [
+        id,
+        id === addressed && early
+          ? early
+          : logUnexpected(providerTools(api, listed[i]!.name, reads)),
+      ]),
+    )
     return data(
       {
         workspace: w,
@@ -146,6 +159,7 @@ export async function loader({ context, params, request }: Route.LoaderArgs) {
       { headers: privateHeaders },
     )
   } catch (error) {
+    stop.abort()
     managementFailure(error)
   }
 }
@@ -166,7 +180,7 @@ export async function action({ request, context, params }: Route.ActionArgs) {
 /** The tree as each selection page renders it: the catalog and the call counts so far. */
 export type ToolsData = Pick<
   ToolsPageProps,
-  'workspace' | 'providers' | 'recipes' | 'form' | 'toolCalls' | 'toolCallsPending'
+  'workspace' | 'providers' | 'load' | 'recipes' | 'form' | 'toolCalls' | 'toolCallsPending'
 >
 
 export default function ToolsRoute({ loaderData }: Route.ComponentProps) {
@@ -177,6 +191,7 @@ export default function ToolsRoute({ loaderData }: Route.ComponentProps) {
   const context: ToolsData = {
     ...tree,
     providers: catalog,
+    load: toolReads,
     toolCalls: counts?.value ?? null,
     toolCallsPending: counts === undefined,
   }

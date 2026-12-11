@@ -278,6 +278,37 @@ it('starts reading the addressed provider’s tools before the provider list ret
   expect(mocks.tools.mock.calls.filter(([call]) => call.parent === provider)).toHaveLength(2)
 })
 
+// Catches: an address that is not found leaving its provider's read running,
+// or starting every other provider's read for a page that does not render.
+it('ends the addressed provider’s read and reads no other provider when the address is not found', async () => {
+  const missing = '22222222-2222-4222-8222-222222222222'
+  const signals: (AbortSignal | undefined)[] = []
+  const respond = mocks.tools.getMockImplementation()!
+  mocks.tools.mockImplementation(
+    (request: { parent: string; pageToken: string }, options?: { signal?: AbortSignal }) => {
+      if (request.parent === privateProvider || request.parent === sharedProvider)
+        return respond(request)
+      signals.push(options?.signal)
+      return new Promise(() => {})
+    },
+  )
+  await expect(
+    tools.loader({
+      request: new Request(`https://reef.test${base}`),
+      context: authTestContext(null),
+      params: { workspace, provider: missing },
+    } as never),
+  ).rejects.toMatchObject({ status: 404 })
+  // A read the loader started reaches the fake service after the client's own promise steps.
+  await new Promise(setImmediate)
+  expect(
+    mocks.tools.mock.calls
+      .map(([call]) => call.parent)
+      .filter((parent) => parent !== privateProvider && parent !== sharedProvider),
+  ).toEqual([`workspaces/${workspace}/providers/${missing}`])
+  expect(signals[0]?.aborted).toBe(true)
+})
+
 // Catches: a failed later page showing a provider's first page as its whole
 // catalog, or one provider's failure taking the page down with it.
 it.each([Code.Unavailable, Code.PermissionDenied])(

@@ -1,6 +1,15 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import type { ReactNode } from 'react'
-import { useFetcher, useFetchers } from 'react-router'
+import { useFetcher, useFetchers, useNavigation, useRevalidator } from 'react-router'
 
 import {
   decodeSelectedTools,
@@ -52,14 +61,16 @@ type Mutations = {
 export type ToolFailure = { status: 'failed' | 'unconfirmed'; reason: string }
 const Context = createContext<Mutations | null>(null)
 
-type SavedPolicies = ReadonlyMap<SelectionKey, ToolView['policy']>
+/** A saved change, and the count of loads it outlasts: their reads may have started before it. */
+type Saved<V> = { value: V; outlasts: number }
+type SavedPolicies = ReadonlyMap<SelectionKey, Saved<ToolView['policy']>>
 const NOTHING_SAVED: SavedPolicies = new Map()
-type SavedBlockers = ReadonlyMap<string, { sequence: number; blockers: string[] }>
+type SavedBlockers = ReadonlyMap<string, Saved<string[]> & { sequence: number }>
 const NO_BLOCKERS: SavedBlockers = new Map()
 
-/** The entries whose key passes, or the map itself when every one does. */
-function keepWhere<V>(map: ReadonlyMap<string, V>, keep: (key: string) => boolean) {
-  const next = new Map([...map].filter(([key]) => keep(key)))
+/** The entries that pass, or the map itself when every one does. */
+function keepWhere<V>(map: ReadonlyMap<string, V>, keep: (key: string, value: V) => boolean) {
+  const next = new Map([...map].filter(([key, value]) => keep(key, value)))
   return next.size === map.size ? map : next
 }
 
@@ -67,34 +78,57 @@ function keepWhere<V>(map: ReadonlyMap<string, V>, keep: (key: string) => boolea
  * requests mount a fetcher, rather than allocating one for every catalog row.
  *
  * A saved change does not reload the catalog, so it stays here until Coral's
- * own word replaces it: a provider's tools read again, or its blockers. A
- * provider whose tools arrive while another still loads keeps what was saved
- * on the others. */
+ * own word replaces it: a provider's tools or blockers from a load that began
+ * after the change. A load's tools can arrive long after it began, so tools
+ * from the load on screen when the change was saved, or from one already
+ * under way, are older than the change and do not replace it. */
 export function PolicyMutations({
   catalog,
+  load = catalog,
   children,
 }: {
   /** The loaded providers. */
   catalog: readonly ProviderView[]
+  /** The loader answer the catalog comes from, which each reload answers anew.
+   * Without it, each catalog is a load of its own. */
+  load?: object
   children: ReactNode
 }) {
   const [requests, setRequests] = useState<Request[]>([])
   const [failures, setFailures] = useState<ReadonlyMap<SelectionKey, ToolFailure>>(() => new Map())
   const [saved, setSaved] = useState(NOTHING_SAVED)
   const [savedBlockers, setSavedBlockers] = useState(NO_BLOCKERS)
-  const [loaded, setLoaded] = useState(catalog)
-  if (loaded !== catalog) {
-    setLoaded(catalog)
-    const before = new Map(loaded.map((provider) => [provider.id, provider]))
+  const [loaded, setLoaded] = useState({ catalog, load, loads: 0 })
+  if (loaded.catalog !== catalog) {
+    const loads = loaded.load === load ? loaded.loads : loaded.loads + 1
+    setLoaded({ catalog, load, loads })
+    const before = new Map(loaded.catalog.map((provider) => [provider.id, provider]))
     const unchanged = (field: 'tools' | 'blockers') =>
       new Set(catalog.filter((p) => before.get(p.id)?.[field] === p[field]).map((p) => p.id))
     const sameTools = unchanged('tools')
     const sameBlockers = unchanged('blockers')
     setSaved((current) =>
-      keepWhere(current, (key) => sameTools.has(parseSelectionKey(key).provider)),
+      keepWhere(
+        current,
+        (key, { outlasts }) => loads <= outlasts || sameTools.has(parseSelectionKey(key).provider),
+      ),
     )
-    setSavedBlockers((current) => keepWhere(current, (provider) => sameBlockers.has(provider)))
+    setSavedBlockers((current) =>
+      keepWhere(
+        current,
+        (provider, { outlasts }) => loads <= outlasts || sameBlockers.has(provider),
+      ),
+    )
   }
+  // A load under way when a change is saved may have read before it.
+  const navigation = useNavigation().state
+  const revalidation = useRevalidator().state
+  const outlastsNow = loaded.loads + (navigation === 'loading' || revalidation === 'loading' ? 1 : 0)
+  // A request completes in a passive effect, which runs after every layout effect.
+  const savedOutlasts = useRef(outlastsNow)
+  useLayoutEffect(() => {
+    savedOutlasts.current = outlastsNow
+  })
 
   const fetchers = useFetchers()
   const submissions = useRef(0)
@@ -103,10 +137,11 @@ export function PolicyMutations({
 
     const settled = settle(request.targets, result)
     const access = requestedPolicy(request.data.get('access'))
+    const outlasts = savedOutlasts.current
     if (access && settled.confirmed.length > 0)
       setSaved((current) => {
         const next = new Map(current)
-        for (const key of settled.confirmed) next.set(key, access)
+        for (const key of settled.confirmed) next.set(key, { value: access, outlasts })
         return next
       })
     const { blockers } = result ?? {}
@@ -116,7 +151,7 @@ export function PolicyMutations({
         // Responses can arrive out of order, and the later submission read later.
         for (const [provider, labels] of Object.entries(blockers))
           if ((current.get(provider)?.sequence ?? -1) < request.sequence)
-            next.set(provider, { sequence: request.sequence, blockers: labels })
+            next.set(provider, { sequence: request.sequence, value: labels, outlasts })
         return next
       })
     // Each row shows its own outcome.
@@ -168,7 +203,7 @@ export function PolicyMutations({
   }, [fetchers, requests])
   // A pending change wins over a saved one, until it fails.
   const policies = useMemo(() => {
-    const merged = new Map(saved)
+    const merged = new Map([...saved].map(([key, { value }]) => [key, value]))
     for (const [key, { policy }] of pending) if (policy) merged.set(key as SelectionKey, policy)
     return merged
   }, [pending, saved])
@@ -187,7 +222,7 @@ export function PolicyMutations({
         supersede: (provider, tool) => forget([{ provider, tool }]),
         state,
         policies,
-        blockers: (provider) => savedBlockers.get(provider.id)?.blockers ?? provider.blockers,
+        blockers: (provider) => savedBlockers.get(provider.id)?.value ?? provider.blockers,
       }}
     >
       {requests.map((request) => (
