@@ -1584,14 +1584,23 @@ version = "1.15.5"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
+ "coral-credentials",
  "coral-db",
  "coral-outbound",
+ "coral-test-support",
+ "coral-workspace",
  "http",
  "jsonwebtoken",
+ "sea-query",
  "serde",
  "serde_json",
+ "sqlx",
+ "tempfile",
  "thiserror",
+ "tokio",
+ "tracing",
  "url",
+ "uuid",
  "zeroize",
 ]
 
