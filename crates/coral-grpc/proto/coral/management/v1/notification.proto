@@ -1,0 +1,72 @@
+syntax = "proto3";
+package coral.management.v1;
+
+// Browser Notification Subscriptions and test Web Push delivery (ADR 0048).
+// Any signed-in User with an enabled Organization Membership may call these
+// methods for their own subscriptions.
+service NotificationService {
+  // Returns whether Web Push is available in this deployment and Coral's VAPID
+  // public key when it is.
+  rpc GetWebPushSettings(GetWebPushSettingsRequest) returns (WebPushSettings) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  // Records or renews one browser Web Push subscription for the caller, and
+  // updates its last-seen timestamp.
+  rpc SaveWebPushSubscription(SaveWebPushSubscriptionRequest) returns (WebPushSubscription);
+  // Removes the caller's Web Push subscription at the given endpoint, if any.
+  rpc RemoveWebPushSubscription(RemoveWebPushSubscriptionRequest) returns (RemoveWebPushSubscriptionResponse);
+  // Sends one test notification to the caller's Web Push subscription outside
+  // the Required Actions queue.
+  rpc SendTestWebPushNotification(SendTestWebPushNotificationRequest) returns (SendTestWebPushNotificationResponse);
+}
+
+// Asks whether Web Push is available and for Coral's VAPID public key.
+message GetWebPushSettingsRequest {}
+
+// Web Push availability and public VAPID key for browser subscriptions.
+message WebPushSettings {
+  // True when Web Push is enabled and Reef has an https: public URL.
+  bool available = 1;
+  // Base64url uncompressed P-256 VAPID public key (applicationServerKey).
+  // Empty when `available` is false.
+  string vapid_public_key = 2;
+}
+
+// A browser's PushSubscription details to record or renew.
+message SaveWebPushSubscriptionRequest {
+  // The browser push endpoint URL. Must be https: on an allowed push host.
+  string endpoint = 1;
+  // The browser's base64url uncompressed P-256 public key.
+  string p256dh = 2;
+  // The browser's base64url 16-byte authentication secret.
+  string auth = 3;
+}
+
+// A persisted browser Web Push Notification Subscription.
+message WebPushSubscription {
+  // Stable identifier of the stored subscription.
+  string subscription_id = 1;
+  // Canonical push endpoint URL.
+  string endpoint = 2;
+}
+
+// Removes the caller's Web Push subscription at `endpoint`.
+message RemoveWebPushSubscriptionRequest {
+  // The browser push endpoint URL to remove.
+  string endpoint = 1;
+}
+
+// Whether a matching subscription owned by the caller was removed.
+message RemoveWebPushSubscriptionResponse {
+  // True if a subscription owned by the caller was deleted.
+  bool removed = 1;
+}
+
+// Sends one test Web Push notification to the caller's subscription.
+message SendTestWebPushNotificationRequest {
+  // The browser push endpoint URL to send the test notification to.
+  string endpoint = 1;
+}
+
+// Returned when the push service accepted the test notification.
+message SendTestWebPushNotificationResponse {}

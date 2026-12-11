@@ -1,6 +1,6 @@
 //! Errors returned by `coral-notification`.
 
-use coral_outbound::OutboundUrlPolicyError;
+use coral_outbound::{OutboundUrlPolicyError, PushError};
 
 use crate::WebPushError;
 
@@ -18,6 +18,24 @@ pub enum Error {
     /// A browser supplied invalid `p256dh` or `auth` subscription keys.
     #[error("push subscription keys are invalid")]
     InvalidSubscriptionKeys,
+    /// The caller has no Notification Subscription at this endpoint.
+    #[error("notification subscription was not found")]
+    SubscriptionNotFound,
+    /// The stored subscription's sealed secret could not be opened under the
+    /// current `[credentials]` key; the browser must subscribe again.
+    #[error("notification subscription must be renewed")]
+    SubscriptionUnreadable,
+    /// The push service answered with a non-2xx status.
+    #[error("push service rejected the notification with HTTP {status}")]
+    PushDeliveryRejected {
+        /// The HTTP status the push service returned.
+        status: u16,
+        /// A short bounded reason from the response body, if any.
+        reason: Option<String>,
+    },
+    /// Sending to the push service failed before receiving an HTTP response.
+    #[error("push delivery failed: {0}")]
+    PushDeliveryFailed(#[from] PushError),
     /// Signing or encrypting the Web Push message failed.
     #[error("web push encoding failed: {0}")]
     WebPush(#[from] WebPushError),
@@ -82,6 +100,10 @@ impl Error {
             Self::WebPushUnavailable
             | Self::InvalidPushEndpoint(_)
             | Self::InvalidSubscriptionKeys
+            | Self::SubscriptionNotFound
+            | Self::SubscriptionUnreadable
+            | Self::PushDeliveryRejected { .. }
+            | Self::PushDeliveryFailed(_)
             | Self::WebPush(_)
             | Self::Cryptography
             | Self::CorruptData(_) => None,
@@ -98,6 +120,10 @@ impl Error {
             other @ (Self::WebPushUnavailable
             | Self::InvalidPushEndpoint(_)
             | Self::InvalidSubscriptionKeys
+            | Self::SubscriptionNotFound
+            | Self::SubscriptionUnreadable
+            | Self::PushDeliveryRejected { .. }
+            | Self::PushDeliveryFailed(_)
             | Self::WebPush(_)
             | Self::Cryptography
             | Self::CorruptData(_)) => Err(other),
@@ -112,6 +138,10 @@ impl Error {
             Self::WebPushUnavailable
             | Self::InvalidPushEndpoint(_)
             | Self::InvalidSubscriptionKeys
+            | Self::SubscriptionNotFound
+            | Self::SubscriptionUnreadable
+            | Self::PushDeliveryRejected { .. }
+            | Self::PushDeliveryFailed(_)
             | Self::WebPush(_)
             | Self::Cryptography
             | Self::Database(_)

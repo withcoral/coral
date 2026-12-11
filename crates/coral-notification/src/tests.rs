@@ -1,19 +1,24 @@
 use std::sync::{Arc, Mutex};
 
-use aws_lc_rs::agreement::{ECDH_P256, PrivateKey};
+use aws_lc_rs::aead::{AES_128_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
+use aws_lc_rs::agreement::{self, ECDH_P256, PrivateKey, UnparsedPublicKey};
+use aws_lc_rs::hkdf::{HKDF_SHA256, KeyType, Salt};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use coral_credentials::CredentialVault;
 use coral_db::UnixNanos;
-use coral_outbound::PushHost;
+use coral_outbound::{EndpointUrl, PushEndpoint, PushError, PushHost, PushResponse};
 use coral_test_support::{TestDatabase, provision_user};
 use coral_workspace::{AuthenticatedUser, Denial, OrganizationModule, OrganizationRole};
+use http::{HeaderMap, StatusCode};
 use tracing::instrument::WithSubscriber as _;
 use url::Url;
 use zeroize::Zeroizing;
 
 use crate::{
-    Error, NotificationModule, PushEndpointRefusal, WebPushConfig, WebPushSubscriptionInput,
+    Error, NotificationModule, PushEndpointRefusal, PushTransport, TEST_NOTIFICATION_BODY,
+    TEST_NOTIFICATION_PATH, TEST_NOTIFICATION_TAG, TEST_NOTIFICATION_TITLE, WebPushConfig,
+    WebPushSubscriptionInput,
 };
 
 const WEB_PUBLIC_URL: &str = "https://coral.example.test/";
@@ -21,8 +26,67 @@ const OPERATOR_PUSH_HOST: &str = "push.operator.test";
 const OPERATOR_ENDPOINT: &str = "https://push.operator.test/sub/one";
 const BUILTIN_ENDPOINT: &str = "https://fcm.googleapis.com/fcm/send/token-1";
 
+#[derive(Clone, Debug)]
+struct RecordedPush {
+    endpoint: String,
+    headers: HeaderMap,
+    body: Vec<u8>,
+}
+
+struct FakePushTransport {
+    sent: Mutex<Vec<RecordedPush>>,
+    next_response: Mutex<Result<PushResponse, ()>>,
+}
+
+impl FakePushTransport {
+    fn ok() -> Arc<Self> {
+        Arc::new(Self {
+            sent: Mutex::new(Vec::new()),
+            next_response: Mutex::new(Ok(PushResponse {
+                status: StatusCode::CREATED,
+                retry_after: None,
+                reason: None,
+            })),
+        })
+    }
+
+    fn set_status(&self, status: StatusCode, reason: Option<&str>) {
+        *self.next_response.lock().expect("lock") = Ok(PushResponse {
+            status,
+            retry_after: None,
+            reason: reason.map(str::to_owned),
+        });
+    }
+
+    fn recorded(&self) -> Vec<RecordedPush> {
+        self.sent.lock().expect("lock").clone()
+    }
+}
+
+#[async_trait::async_trait]
+impl PushTransport for FakePushTransport {
+    async fn post(
+        &self,
+        endpoint: &EndpointUrl<PushEndpoint>,
+        headers: HeaderMap,
+        body: Vec<u8>,
+    ) -> Result<PushResponse, PushError> {
+        self.sent.lock().expect("lock").push(RecordedPush {
+            endpoint: endpoint.as_url().as_str().to_owned(),
+            headers,
+            body,
+        });
+        match &*self.next_response.lock().expect("lock") {
+            Ok(response) => Ok(response.clone()),
+            Err(()) => Err(PushError::TimedOut),
+        }
+    }
+}
+
 struct BrowserKeys {
+    private_key: PrivateKey,
     p256dh: String,
+    auth_bytes: [u8; 16],
     auth: String,
 }
 
@@ -33,7 +97,9 @@ impl BrowserKeys {
         let mut auth_bytes = [0_u8; 16];
         aws_lc_rs::rand::fill(&mut auth_bytes).expect("random auth");
         Self {
+            private_key,
             p256dh: URL_SAFE_NO_PAD.encode(public.as_ref()),
+            auth_bytes,
             auth: URL_SAFE_NO_PAD.encode(auth_bytes),
         }
     }
@@ -45,6 +111,63 @@ impl BrowserKeys {
             auth: Zeroizing::new(self.auth.clone()),
         }
     }
+
+    fn decrypt_aes128gcm(&self, body: &[u8]) -> Vec<u8> {
+        struct Len(usize);
+        impl KeyType for Len {
+            fn len(&self) -> usize {
+                self.0
+            }
+        }
+        let salt: [u8; 16] = body.get(..16).expect("salt").try_into().expect("salt");
+        let id_len = usize::from(*body.get(20).expect("idlen"));
+        assert_eq!(id_len, 65, "uncompressed P-256 sender key");
+        let sender_pub = body.get(21..21 + id_len).expect("sender key");
+        let mut ciphertext = body.get(21 + id_len..).expect("ciphertext").to_vec();
+
+        let own_pub = self.private_key.compute_public_key().expect("own pub");
+        let mut ikm = [0_u8; 32];
+        agreement::agree(
+            &self.private_key,
+            UnparsedPublicKey::new(&ECDH_P256, sender_pub),
+            (),
+            |ecdh| {
+                Salt::new(HKDF_SHA256, &self.auth_bytes)
+                    .extract(ecdh)
+                    .expand(&[b"WebPush: info\0", own_pub.as_ref(), sender_pub], Len(32))
+                    .expect("ikm")
+                    .fill(&mut ikm)
+                    .expect("fill");
+                Ok(())
+            },
+        )
+        .expect("agree");
+        let prk = Salt::new(HKDF_SHA256, &salt).extract(&ikm);
+        let mut cek = [0_u8; 16];
+        prk.expand(&[b"Content-Encoding: aes128gcm\0"], Len(16))
+            .expect("cek")
+            .fill(&mut cek)
+            .expect("fill cek");
+        let mut nonce = [0_u8; 12];
+        prk.expand(&[b"Content-Encoding: nonce\0"], Len(12))
+            .expect("nonce")
+            .fill(&mut nonce)
+            .expect("fill nonce");
+        let plaintext = LessSafeKey::new(UnboundKey::new(&AES_128_GCM, &cek).expect("key"))
+            .open_in_place(
+                Nonce::assume_unique_for_key(nonce),
+                Aad::empty(),
+                &mut ciphertext,
+            )
+            .expect("decrypt");
+        // Strip trailing 0x02 final-record delimiter and any trailing zero padding.
+        let end = plaintext
+            .iter()
+            .rposition(|byte| *byte != 0)
+            .expect("delimiter");
+        assert_eq!(plaintext.get(end), Some(&2), "final record delimiter");
+        plaintext.get(..end).expect("payload").to_vec()
+    }
 }
 
 struct Fixture {
@@ -52,6 +175,7 @@ struct Fixture {
     vault_dir: tempfile::TempDir,
     vault: CredentialVault,
     organization: OrganizationModule,
+    transport: Arc<FakePushTransport>,
     owner: AuthenticatedUser,
     member: AuthenticatedUser,
 }
@@ -71,6 +195,7 @@ impl Fixture {
             vault_dir,
             vault,
             organization,
+            transport: FakePushTransport::ok(),
             owner,
             member,
         }
@@ -82,6 +207,7 @@ impl Fixture {
             self.organization.clone(),
             self.vault.clone(),
             config,
+            Arc::clone(&self.transport) as Arc<dyn PushTransport>,
         )
     }
 
@@ -178,6 +304,7 @@ async fn vapid_key_is_created_on_first_request_reused_and_replaced_when_undecryp
         f.organization.clone(),
         new_vault,
         Fixture::default_config(),
+        Arc::clone(&f.transport) as Arc<dyn PushTransport>,
     );
     let warnings = Arc::new(Mutex::new(Vec::new()));
     let subscriber = WarningRecorder {
@@ -215,9 +342,9 @@ async fn web_push_requires_enabled_config_and_https_web_public_url() {
     let keys = BrowserKeys::generate();
 
     // First save a subscription while enabled so we also verify `web_push = false`
-    // keeps existing rows intact while refusing new subscriptions.
+    // keeps existing rows intact while refusing new subscriptions and test sends.
     let enabled = f.module(Fixture::default_config());
-    let created = enabled
+    enabled
         .save_web_push_subscription(&f.member, keys.input(OPERATOR_ENDPOINT), at(100))
         .await
         .expect("initial save");
@@ -254,16 +381,21 @@ async fn web_push_requires_enabled_config_and_https_web_public_url() {
             .await
             .expect_err("save refused");
         assert!(matches!(save_err, Error::WebPushUnavailable));
-    }
 
-    // Turning web_push back on still finds the kept row and renews it in place.
-    let renewed = enabled
-        .save_web_push_subscription(&f.member, keys.input(OPERATOR_ENDPOINT), at(120))
+        let send_err = module
+            .send_test_web_push(&f.member, OPERATOR_ENDPOINT, at(110))
+            .await
+            .expect_err("test refused");
+        assert!(matches!(send_err, Error::WebPushUnavailable));
+    }
+    assert!(f.transport.recorded().is_empty());
+
+    // Turning web_push back on still finds the kept row and delivers a test push.
+    enabled
+        .send_test_web_push(&f.member, OPERATOR_ENDPOINT, at(120))
         .await
         .expect("existing row survived");
-    assert_eq!(renewed.id, created.id);
-    assert_eq!(renewed.created_at, at(100));
-    assert_eq!(renewed.last_seen_at, at(120));
+    assert_eq!(f.transport.recorded().len(), 1);
 }
 
 #[tokio::test]
@@ -340,7 +472,15 @@ async fn subscription_renews_last_seen_and_moves_to_another_user_on_same_endpoin
     assert_ne!(moved.id, created.id);
     assert_eq!(moved.created_at, at(300));
 
-    // The first User cannot delete the second User's subscription.
+    // A test sent for the first User finds no subscription and sends nothing.
+    let err = module
+        .send_test_web_push(&f.owner, OPERATOR_ENDPOINT, at(310))
+        .await
+        .expect_err("first user no longer owns subscription");
+    assert!(matches!(err, Error::SubscriptionNotFound));
+    assert!(f.transport.recorded().is_empty());
+
+    // The first User cannot delete the second User's subscription either.
     assert!(
         !module
             .remove_web_push_subscription(&f.owner, OPERATOR_ENDPOINT)
@@ -348,13 +488,107 @@ async fn subscription_renews_last_seen_and_moves_to_another_user_on_same_endpoin
             .expect("owner remove")
     );
 
-    // The second User owns it and can remove it.
-    assert!(
-        module
-            .remove_web_push_subscription(&f.member, OPERATOR_ENDPOINT)
-            .await
-            .expect("member remove")
+    // The second User owns it and receives the test push.
+    module
+        .send_test_web_push(&f.member, OPERATOR_ENDPOINT, at(320))
+        .await
+        .expect("member receives test");
+    assert_eq!(f.transport.recorded().len(), 1);
+}
+
+#[tokio::test]
+async fn send_test_web_push_encrypts_declarative_payload_and_signs_vapid_token() {
+    let f = Fixture::new().await;
+    let module = f.module(Fixture::default_config());
+    let keys = BrowserKeys::generate();
+
+    let vapid_public = module
+        .web_push_settings(&f.member, at(1_765_000_000))
+        .await
+        .expect("settings")
+        .vapid_public_key
+        .expect("vapid key");
+    module
+        .save_web_push_subscription(&f.member, keys.input(OPERATOR_ENDPOINT), at(1_765_000_010))
+        .await
+        .expect("subscribe");
+    module
+        .send_test_web_push(&f.member, OPERATOR_ENDPOINT, at(1_765_000_020))
+        .await
+        .expect("send test");
+
+    let recorded = f.transport.recorded();
+    assert_eq!(recorded.len(), 1);
+    let push = recorded.first().expect("one push");
+    assert_eq!(push.endpoint, OPERATOR_ENDPOINT);
+    assert_eq!(
+        push.headers
+            .get("content-encoding")
+            .and_then(|v| v.to_str().ok()),
+        Some("aes128gcm")
     );
+    assert_eq!(
+        push.headers.get("urgency").and_then(|v| v.to_str().ok()),
+        Some("high")
+    );
+    let auth = push
+        .headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .expect("authorization header");
+    let (token, key) = auth
+        .strip_prefix("vapid t=")
+        .and_then(|value| value.split_once(", k="))
+        .expect("vapid header");
+    assert_eq!(key, vapid_public);
+
+    let key_bytes = URL_SAFE_NO_PAD.decode(key).expect("decode key");
+    let (x, y) = key_bytes.get(1..).expect("coords").split_at(32);
+    let decoding = jsonwebtoken::DecodingKey::from_ec_components(
+        &URL_SAFE_NO_PAD.encode(x),
+        &URL_SAFE_NO_PAD.encode(y),
+    )
+    .expect("decoding key");
+    let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::ES256);
+    validation.set_audience(&["https://push.operator.test"]);
+    validation.validate_exp = false;
+    let claims = jsonwebtoken::decode::<serde_json::Value>(token, &decoding, &validation)
+        .expect("valid VAPID JWT")
+        .claims;
+    assert_eq!(
+        claims.get("sub").and_then(serde_json::Value::as_str),
+        Some(WEB_PUBLIC_URL)
+    );
+
+    let decrypted = keys.decrypt_aes128gcm(&push.body);
+    let payload: serde_json::Value = serde_json::from_slice(&decrypted).expect("JSON payload");
+    assert_eq!(
+        payload,
+        serde_json::json!({
+            "web_push": 8030,
+            "notification": {
+                "title": TEST_NOTIFICATION_TITLE,
+                "body": TEST_NOTIFICATION_BODY,
+                "navigate": TEST_NOTIFICATION_PATH,
+                "tag": TEST_NOTIFICATION_TAG,
+            }
+        })
+    );
+
+    // Non-2xx from the push service reports PushDeliveryRejected with status & reason.
+    f.transport
+        .set_status(StatusCode::GONE, Some("subscription expired"));
+    let rejected = module
+        .send_test_web_push(&f.member, OPERATOR_ENDPOINT, at(1_765_000_030))
+        .await
+        .expect_err("rejected");
+    assert!(matches!(
+        rejected,
+        Error::PushDeliveryRejected {
+            status: 410,
+            reason: Some(ref reason)
+        } if reason == "subscription expired"
+    ));
 }
 
 #[tokio::test]
@@ -364,7 +598,7 @@ async fn disabled_organization_member_is_denied() {
     let keys = BrowserKeys::generate();
 
     // Save a subscription before disabling so we can prove denied writes change nothing.
-    let saved = module
+    module
         .save_web_push_subscription(&f.member, keys.input(OPERATOR_ENDPOINT), at(490))
         .await
         .expect("initial save");
@@ -432,6 +666,13 @@ async fn disabled_organization_member_is_denied() {
             .await
             .expect_err("disabled member denied"),
     );
+    assert_membership_required(
+        module
+            .send_test_web_push(&f.member, OPERATOR_ENDPOINT, at(510))
+            .await
+            .expect_err("disabled member denied"),
+    );
+    assert!(f.transport.recorded().is_empty());
 
     // Re-enable `member`: the original subscription survived and the denied save did not land.
     let reenable_context = coral_workspace::ChangeContext::new(
@@ -449,15 +690,14 @@ async fn disabled_organization_member_is_denied() {
         .await
         .expect("re-enable member");
 
-    let renewed = module
-        .save_web_push_subscription(&f.member, keys.input(OPERATOR_ENDPOINT), at(530))
+    module
+        .send_test_web_push(&f.member, OPERATOR_ENDPOINT, at(530))
         .await
         .expect("original subscription survived denied remove");
-    assert_eq!(renewed.id, saved.id);
-    assert!(
-        !module
-            .remove_web_push_subscription(&f.member, BUILTIN_ENDPOINT)
-            .await
-            .expect("denied save did not persist")
-    );
+    assert_eq!(f.transport.recorded().len(), 1);
+    let unsaved = module
+        .send_test_web_push(&f.member, BUILTIN_ENDPOINT, at(530))
+        .await
+        .expect_err("denied save did not persist");
+    assert!(matches!(unsaved, Error::SubscriptionNotFound));
 }

@@ -118,6 +118,19 @@ When you set `attribution_headers = true`, Coral attaches two non-secret headers
 
 Coral drops both headers if an HTTP redirect crosses to another origin. Coral does not send either header during MCP provider setup discovery.
 
+### `[notifications]`
+
+This section controls browser Web Push notifications. Coral offers Web Push only when `[listeners.web] public_url` is set and uses `https:`.
+
+| Key          | Description                                                                                                                                      | Required | Default |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ | -------- | ------- |
+| `web_push`   | Enables browser Web Push notifications when `true`. With `false`, Coral sends no Web Push and refuses new subscriptions; existing rows stay.     | No       | `true`  |
+| `push_hosts` | Additional push service hosts besides the built-in vendor hosts (`fcm.googleapis.com`, `updates.push.services.mozilla.com`, `*.push.apple.com`, `*.notify.windows.com`). Each entry is a host name, IP address, or `*.domain`, and follows `[outbound]`. | No       | `[]`    |
+
+Push sends ignore `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY` and connect directly.
+
+Coral does not detect a push service it cannot reach; send a test notification from **Settings** to verify delivery.
+
 ### `[runtime]`
 
 Write byte sizes as plain numbers. For example, write `134217728` for 128MiB.

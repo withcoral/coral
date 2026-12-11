@@ -78,6 +78,8 @@ pub(crate) struct EngineParts {
     pub(crate) usage: Option<UsageReporting>,
     /// Optional outbound directory synchronization hook (`[auth.directory]`).
     pub(crate) directory_hook: Option<coral_administration::DirectoryHook>,
+    /// Web Push settings resolved from `[notifications]` and `listeners.web.public_url`.
+    pub(crate) web_push: coral_notification::WebPushConfig,
 }
 
 /// What the Provider Account module is built from.
@@ -319,6 +321,7 @@ struct Modules {
     edition: coral_edition::EditionInspection,
     usage: Option<coral_usage::UsageData>,
     agent_models: coral_agent_model::AgentModels,
+    notifications: coral_notification::NotificationModule,
     directory_hook: Option<coral_administration::DirectoryHook>,
     readiness: EngineReadiness,
     /// The instance's one clock, which the periodic passes and the modules
@@ -469,6 +472,7 @@ impl Engine {
             edition,
             usage,
             directory_hook,
+            web_push,
         } = parts;
         let workspaces = coral_workspace::WorkspaceModule::new(database.clone());
         let prepared = |catalog: Result<_, coral_catalog::Error>| {
@@ -495,6 +499,15 @@ impl Engine {
             database.clone(),
             credentials.vault.clone(),
             policy,
+        );
+        let push_client = coral_outbound::PushClient::new(policy)
+            .map_err(|error| AppError::engine_boot(error.to_string()))?;
+        let notifications = coral_notification::NotificationModule::new(
+            database.clone(),
+            coral_workspace::OrganizationModule::new(database.clone()),
+            credentials.vault.clone(),
+            web_push,
+            Arc::new(push_client),
         );
         let (accounts, secret_stores) = credentials.accounts(providers.clone(), clock.clone());
         let (search_index, search_module, embedder_slot) =
@@ -563,6 +576,7 @@ impl Engine {
                 edition,
                 usage: usage.as_ref().map(|usage| usage.data.clone()),
                 agent_models,
+                notifications,
                 directory_hook,
                 readiness,
                 clock,
@@ -688,6 +702,7 @@ impl Engine {
                 workspaces.clone(),
                 self.modules.secret_stores.clone(),
             ),
+            notifications: self.modules.notifications.clone(),
         }
     }
 

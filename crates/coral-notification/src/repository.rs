@@ -173,6 +173,23 @@ pub(crate) async fn find_web_push_by_endpoint_locked(
     Ok(row)
 }
 
+/// Finds a Web Push subscription owned by `user_id` at `endpoint`.
+pub(crate) async fn find_user_web_push_by_endpoint(
+    tx: &mut Transaction<'_>,
+    user_id: &str,
+    endpoint: &str,
+) -> Result<Option<WebPushSubscriptionRow>, Error> {
+    let row = tx
+        .fetch_optional(
+            select_web_push_subscriptions()
+                .and_where(Expr::col(NotificationSubscriptions::UserId).eq(user_id))
+                .and_where(Expr::col(NotificationSubscriptions::Endpoint).eq(endpoint))
+                .to_owned(),
+        )
+        .await?;
+    Ok(row)
+}
+
 /// Inserts a new Web Push subscription row.
 pub(crate) async fn insert_web_push_subscription(
     tx: &mut Transaction<'_>,

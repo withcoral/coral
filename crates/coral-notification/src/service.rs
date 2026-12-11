@@ -1,6 +1,7 @@
 //! Domain interface for Notification Subscriptions and test Web Push delivery.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -8,13 +9,18 @@ use coral_credentials::CredentialVault;
 use coral_db::{Database, UnixNanos};
 use coral_outbound::{EndpointUrl, PushEndpoint, PushHost};
 use coral_workspace::{AuthenticatedUser, OrganizationModule};
+use http::header::{HeaderName, HeaderValue};
 use url::Url;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::error::PushEndpointRefusal;
+use crate::payload::DeclarativeWebPushPayload;
 use crate::repository::{self, VapidKeyRow, WebPushSubscriptionRow};
-use crate::{Error, SubscriptionKeys, VapidKey};
+use crate::{Error, PushSender, PushTransport, SubscriptionKeys, VapidKey};
+
+/// Time-to-live for a test notification sent from Reef's Notifications page.
+const TEST_PUSH_TTL: Duration = Duration::from_secs(60);
 
 /// Web Push deployment settings resolved at bootstrap.
 #[derive(Clone, Debug)]
@@ -112,29 +118,32 @@ pub struct WebPushSubscription {
     pub last_seen_at: UnixNanos,
 }
 
-/// Owns Coral's VAPID key pair and Notification Subscriptions.
+/// Owns Coral's VAPID key pair, Notification Subscriptions, and test push delivery.
 #[derive(Clone)]
 pub struct NotificationModule {
     database: Arc<Database>,
     organization: OrganizationModule,
     vault: CredentialVault,
     config: WebPushConfig,
+    transport: Arc<dyn PushTransport>,
 }
 
 impl NotificationModule {
-    /// Constructs a notification module backed by `database` and `vault`.
+    /// Constructs a notification module backed by `database`, `vault`, and `transport`.
     #[must_use]
     pub fn new(
         database: Arc<Database>,
         organization: OrganizationModule,
         vault: CredentialVault,
         config: WebPushConfig,
+        transport: Arc<dyn PushTransport>,
     ) -> Self {
         Self {
             database,
             organization,
             vault,
             config,
+            transport,
         }
     }
 
@@ -336,6 +345,77 @@ impl NotificationModule {
         .await?;
         tx.commit().await?;
         Ok(removed)
+    }
+
+    /// Sends one test notification to `actor`'s Web Push subscription at
+    /// `endpoint`, outside the Required Actions queue, in the Declarative Web
+    /// Push shape encrypted with `aes128gcm`.
+    /// # Errors
+    /// Refuses when Web Push is unavailable, the endpoint host is no longer
+    /// allowed, `actor` does not own a subscription at `endpoint`, the stored
+    /// secret cannot be opened, or the push service rejects/fails the send.
+    pub async fn send_test_web_push(
+        &self,
+        actor: &AuthenticatedUser,
+        endpoint: &str,
+        now: UnixNanos,
+    ) -> Result<(), Error> {
+        let contact = self.config.contact_url().ok_or(Error::WebPushUnavailable)?;
+        let parsed_endpoint = EndpointUrl::<PushEndpoint>::parse(endpoint, &self.config.push_hosts)
+            .map_err(|error| {
+                Error::InvalidPushEndpoint(PushEndpointRefusal::from_outbound(&error))
+            })?;
+
+        let mut tx = self.database.begin_read_snapshot().await?;
+        self.organization
+            .check_inspection_in_transaction(&mut tx, actor)
+            .await?;
+        let row = repository::find_user_web_push_by_endpoint(
+            &mut tx,
+            actor.user_id().as_str(),
+            parsed_endpoint.as_url().as_str(),
+        )
+        .await?
+        .ok_or(Error::SubscriptionNotFound)?;
+        tx.commit().await?;
+
+        let auth = self
+            .vault
+            .open_sealed(
+                &subscription_auth_record(&row.subscription_id),
+                &row.sealed_auth,
+            )
+            .map_err(|_error| Error::SubscriptionUnreadable)?;
+        let keys = SubscriptionKeys::parse(&row.p256dh, &auth)
+            .map_err(|_error| Error::CorruptData("stored push subscription keys are invalid"))?;
+
+        let vapid = self.get_or_create_vapid_key(now).await?;
+        let sender = PushSender::new(vapid, contact.clone())?;
+        let payload = DeclarativeWebPushPayload::test()
+            .to_json_bytes()
+            .map_err(|_error| Error::CorruptData("test notification payload failed to encode"))?;
+        let mut message = sender.message(&parsed_endpoint, &keys, &payload, TEST_PUSH_TTL, now)?;
+        message.headers.insert(
+            HeaderName::from_static("urgency"),
+            HeaderValue::from_static("high"),
+        );
+
+        let response = self
+            .transport
+            .post(&parsed_endpoint, message.headers, message.body)
+            .await?;
+        if response.status.is_success() {
+            return Ok(());
+        }
+        tracing::warn!(
+            status = response.status.as_u16(),
+            reason = response.reason.as_deref().unwrap_or(""),
+            "test Web Push was rejected by the push service"
+        );
+        Err(Error::PushDeliveryRejected {
+            status: response.status.as_u16(),
+            reason: response.reason,
+        })
     }
 
     async fn get_or_create_vapid_key(&self, now: UnixNanos) -> Result<VapidKey, Error> {

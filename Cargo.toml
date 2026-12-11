@@ -184,6 +184,7 @@ coral-tools = { path = "crates/coral-tools" }
 coral-grpc = { path = "crates/coral-grpc" }
 coral-identifier = { path = "crates/coral-identifier" }
 coral-mcp = { path = "crates/coral-mcp" }
+coral-notification = { path = "crates/coral-notification" }
 coral-outbound = { path = "crates/coral-outbound" }
 coral-policy = { path = "crates/coral-policy" }
 coral-provider = { path = "crates/coral-provider" }
