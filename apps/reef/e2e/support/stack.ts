@@ -242,7 +242,10 @@ interface StackOptions {
   postgresURL?: string
   fixtures?: FixtureAddress
   tlsDirectory?: string
+  loopbackAccess?: 'deny' | 'https' | 'http-and-https'
   privateNetworkAccess?: 'deny' | 'https' | 'http-and-https'
+  /** Configures `[notifications]` (`web_push` and operator-added `push_hosts`). */
+  notifications?: { webPush?: boolean; pushHosts?: string[] }
   /** Two Coral Instances share one Postgres database behind a round-robin proxy. */
   multiInstance?: boolean
   /** Shortened sign-in lifetimes for a scenario's own stack. */
@@ -416,6 +419,26 @@ async function startStackOnce(options: StackOptions, attempt: number) {
     const instances: Backend[] = []
     // The Coral Instance id each printed, which the Runs it holds record.
     const instanceIds: string[] = []
+    const outboundLines = [
+      ...(options.loopbackAccess ? [`loopback = ${JSON.stringify(options.loopbackAccess)}`] : []),
+      ...(options.privateNetworkAccess
+        ? [`private_networks = ${JSON.stringify(options.privateNetworkAccess)}`]
+        : []),
+    ]
+    const outboundConfig = outboundLines.length ? `[outbound]\n${outboundLines.join('\n')}\n` : ''
+    const notificationLines = [
+      ...(options.notifications?.webPush !== undefined
+        ? [`web_push = ${options.notifications.webPush}`]
+        : []),
+      ...(options.notifications?.pushHosts?.length
+        ? [
+            `push_hosts = [${options.notifications.pushHosts.map((h) => JSON.stringify(h)).join(', ')}]`,
+          ]
+        : []),
+    ]
+    const notificationsConfig = notificationLines.length
+      ? `[notifications]\n${notificationLines.join('\n')}\n`
+      : ''
     for (const [index, stateDir] of stateDirs.entries()) {
       await writeFile(
         join(stateDir, 'config.toml'),
@@ -429,9 +452,8 @@ async function startStackOnce(options: StackOptions, attempt: number) {
           // With semantic search on, each instance downloads the model
           // (133 MB) from GitHub and runs the Embedder.
           '[search]\nsemantic_search_enabled = false\n' +
-          (options.privateNetworkAccess
-            ? `[outbound]\nprivate_networks = "${options.privateNetworkAccess}"\n`
-            : '') +
+          outboundConfig +
+          notificationsConfig +
           (options.postgresURL
             ? "[database]\nbackend = 'postgres'\nurl_env = 'E2E_STACK_POSTGRES_URL'\n"
             : '') +
