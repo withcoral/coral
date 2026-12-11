@@ -439,7 +439,10 @@ async fn sign_in_ignores_members_who_already_hold_a_user_identifier() {
     fixture.set_email(&legacy_user, ALICE).await;
 
     let before_large = fixture.database.statements_sent();
-    assert_eq!(fixture.attempt(ALICE, RIGHT).await, Matched(built_in));
+    assert_eq!(
+        fixture.attempt("  ALICE@EXAMPLE.COM  ", RIGHT).await,
+        Matched(built_in)
+    );
     let large_statements = fixture.database.statements_sent() - before_large;
     assert_eq!(
         small_statements, large_statements,

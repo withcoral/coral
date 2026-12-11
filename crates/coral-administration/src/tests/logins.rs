@@ -701,7 +701,8 @@ async fn resolve_login_pauses_for_unjoined_credentials_joins_and_provisions_gene
         "pausing for unjoined Sign-in Credential must create no Workspace"
     );
 
-    // Joining with the Sign-in Credential binds the bootstrap Owner and creates General.
+    // Joining with the Sign-in Credential binds the bootstrap Owner, deletes
+    // their password credential, and creates General.
     assert_eq!(
         workflow
             .join_with_sign_in_credential(
@@ -712,6 +713,25 @@ async fn resolve_login_pauses_for_unjoined_credentials_joins_and_provisions_gene
             .await
             .unwrap(),
         SignInCredentialJoin::Joined(owner_id.clone())
+    );
+    assert_eq!(
+        coral_auth::sign_in_credentials::check(
+            &f.db.database(),
+            &owner_id,
+            "correct horse battery",
+        )
+        .await
+        .unwrap(),
+        coral_auth::sign_in_credentials::PasswordCheck::NoCredential,
+        "joining with a Sign-in Credential must delete the password credential"
+    );
+    assert_eq!(
+        workflow
+            .resolve_login(subject_login("owner-sub", 35))
+            .await
+            .unwrap(),
+        LoginResolution::Completed(LoginProvisioning::Provisioned(owner_id.clone())),
+        "post-join resolve_login must complete directly without pausing"
     );
     f.index.settled().await;
     f.assert_general_workspace_ready(&owner_actor, &owner_id, "joined bootstrap owner")

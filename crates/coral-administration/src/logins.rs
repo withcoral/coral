@@ -59,31 +59,13 @@ impl LoginWorkflow {
         login: VerifiedLogin<'_>,
     ) -> Result<LoginProvisioning, Error> {
         let occurred_at = login.occurred_at();
-        let trace_id = TraceId::current_or_new();
-        let mut transaction = self.database.begin().await?;
+        let (mut transaction, trace_id) = self.begin_login_transaction().await?;
         let outcome = self
             .directory
             .provision_login_in_transaction(&mut transaction, login, trace_id.clone())
             .await?;
-        let created = match &outcome {
-            TransactionLogin::Provisioned {
-                actor,
-                bootstrap_owner: true,
-                ..
-            } => {
-                self.create_initial_workspace_if_eligible(
-                    &mut transaction,
-                    actor,
-                    occurred_at,
-                    trace_id,
-                )
-                .await?
-            }
-            _ => None,
-        };
-        let provisioned = outcome.finish(transaction).await?;
-        self.finish_initial_workspace(created).await;
-        Ok(provisioned)
+        self.finish_login_transaction(transaction, outcome, occurred_at, trace_id)
+            .await
     }
 
     /// Resolves one verified sign-in before offering the password-join page:
@@ -98,31 +80,13 @@ impl LoginWorkflow {
     /// failures. Failure commits nothing.
     pub async fn resolve_login(&self, login: VerifiedLogin<'_>) -> Result<LoginResolution, Error> {
         let occurred_at = login.occurred_at();
-        let trace_id = TraceId::current_or_new();
-        let mut transaction = self.database.begin().await?;
+        let (mut transaction, trace_id) = self.begin_login_transaction().await?;
         let outcome = self
             .directory
             .resolve_login_in_transaction(&mut transaction, login, trace_id.clone())
             .await?;
-        let created = match &outcome {
-            TransactionLoginResolution::Completed(TransactionLogin::Provisioned {
-                actor,
-                bootstrap_owner: true,
-                ..
-            }) => {
-                self.create_initial_workspace_if_eligible(
-                    &mut transaction,
-                    actor,
-                    occurred_at,
-                    trace_id,
-                )
-                .await?
-            }
-            _ => None,
-        };
-        let resolved = outcome.finish(transaction).await?;
-        self.finish_initial_workspace(created).await;
-        Ok(resolved)
+        self.finish_login_transaction(transaction, outcome, occurred_at, trace_id)
+            .await
     }
 
     /// Joins the current Organization Member `verified_user` holding `email`,
@@ -142,8 +106,7 @@ impl LoginWorkflow {
         email: &str,
     ) -> Result<SignInCredentialJoin, Error> {
         let occurred_at = login.occurred_at();
-        let trace_id = TraceId::current_or_new();
-        let mut transaction = self.database.begin().await?;
+        let (mut transaction, trace_id) = self.begin_login_transaction().await?;
         let outcome = self
             .directory
             .join_with_sign_in_credential_in_transaction(
@@ -154,24 +117,37 @@ impl LoginWorkflow {
                 trace_id.clone(),
             )
             .await?;
-        let created = match &outcome {
-            TransactionCredentialJoin::Joined {
+        self.finish_login_transaction(transaction, outcome, occurred_at, trace_id)
+            .await
+    }
+
+    async fn begin_login_transaction(&self) -> Result<(Transaction<'_>, TraceId), Error> {
+        let trace_id = TraceId::current_or_new();
+        let transaction = self.database.begin().await?;
+        Ok((transaction, trace_id))
+    }
+
+    async fn finish_login_transaction<O: LoginTransactionOutcome>(
+        &self,
+        mut transaction: Transaction<'_>,
+        outcome: O,
+        occurred_at: UnixNanos,
+        trace_id: TraceId,
+    ) -> Result<O::Output, Error> {
+        let created = if let Some(actor) = outcome.bootstrap_owner() {
+            self.create_initial_workspace_if_eligible(
+                &mut transaction,
                 actor,
-                bootstrap_owner: true,
-            } => {
-                self.create_initial_workspace_if_eligible(
-                    &mut transaction,
-                    actor,
-                    occurred_at,
-                    trace_id,
-                )
-                .await?
-            }
-            _ => None,
+                occurred_at,
+                trace_id,
+            )
+            .await?
+        } else {
+            None
         };
-        let joined = outcome.finish(transaction).await?;
+        let finished = outcome.finish(transaction).await?;
         self.finish_initial_workspace(created).await;
-        Ok(joined)
+        Ok(finished)
     }
 
     async fn create_initial_workspace_if_eligible(
@@ -195,5 +171,65 @@ impl LoginWorkflow {
         if let Some(created) = created {
             let _workspace = self.workspace_workflow.finish_created(created).await;
         }
+    }
+}
+
+trait LoginTransactionOutcome: Sized {
+    type Output;
+
+    fn bootstrap_owner(&self) -> Option<&AuthenticatedUser>;
+
+    async fn finish(self, transaction: Transaction<'_>) -> Result<Self::Output, coral_db::Error>;
+}
+
+impl LoginTransactionOutcome for TransactionLogin {
+    type Output = LoginProvisioning;
+
+    fn bootstrap_owner(&self) -> Option<&AuthenticatedUser> {
+        match self {
+            Self::Provisioned {
+                actor,
+                bootstrap_owner: true,
+                ..
+            } => Some(actor),
+            _ => None,
+        }
+    }
+
+    async fn finish(self, transaction: Transaction<'_>) -> Result<Self::Output, coral_db::Error> {
+        Self::finish(self, transaction).await
+    }
+}
+
+impl LoginTransactionOutcome for TransactionLoginResolution {
+    type Output = LoginResolution;
+
+    fn bootstrap_owner(&self) -> Option<&AuthenticatedUser> {
+        match self {
+            Self::Completed(login) => login.bootstrap_owner(),
+            Self::UnjoinedSignInCredentialRemains => None,
+        }
+    }
+
+    async fn finish(self, transaction: Transaction<'_>) -> Result<Self::Output, coral_db::Error> {
+        Self::finish(self, transaction).await
+    }
+}
+
+impl LoginTransactionOutcome for TransactionCredentialJoin {
+    type Output = SignInCredentialJoin;
+
+    fn bootstrap_owner(&self) -> Option<&AuthenticatedUser> {
+        match self {
+            Self::Joined {
+                actor,
+                bootstrap_owner: true,
+            } => Some(actor),
+            _ => None,
+        }
+    }
+
+    async fn finish(self, transaction: Transaction<'_>) -> Result<Self::Output, coral_db::Error> {
+        Self::finish(self, transaction).await
     }
 }
