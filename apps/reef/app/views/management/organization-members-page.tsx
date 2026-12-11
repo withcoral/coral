@@ -464,25 +464,33 @@ function OrganizationMembershipActions({
       submit: 'Save email',
       intent: 'changeOrganizationMemberEmail',
       destructive: false,
+      disabled: !email.trim() || email.trim() === m.profile.email,
       description: self
         ? 'Enter your new email address. You use it to sign in.'
         : 'Enter their new email address. They use it to sign in.',
+      onSuccess: (result: ActionResult) => {
+        addToast('success', { title: result.message ?? 'Email changed.' })
+      },
     },
     role: {
       title: self ? 'Change your role' : `Change ${label}'s role`,
       submit: 'Save role',
       intent: 'setOrganizationMemberRole',
       destructive: false,
+      disabled: false,
       description: self
         ? 'Choose your role in this organization.'
         : 'Choose their role in this organization.',
+      onSuccess: undefined,
     },
     remove: {
       title: 'Remove from organization',
       submit: 'Remove from organization',
       intent: 'removeOrganizationMember',
       destructive: true,
+      disabled: transfer && !transferTo,
       description: `Remove ${label} from every workspace. This removes their accounts and current private tools. Historical runs remain.`,
+      onSuccess: undefined,
     },
   }[action ?? 'remove']
   return (
@@ -553,15 +561,8 @@ function OrganizationMembershipActions({
         name={m.name}
         etag={m.etag}
         form={form}
-        disabled={
-          (action === 'email' && (!email.trim() || email.trim() === m.profile.email)) ||
-          (action === 'remove' && transfer && !transferTo)
-        }
-        onSuccess={(result) => {
-          if (action === 'email') {
-            addToast('success', { title: result.message ?? 'Email changed.' })
-          }
-        }}
+        disabled={dialog.disabled}
+        onSuccess={dialog.onSuccess}
       >
         {action === 'email' && <EmailField value={email} onChange={setEmail} />}
         {action === 'role' && editableRole !== null && (

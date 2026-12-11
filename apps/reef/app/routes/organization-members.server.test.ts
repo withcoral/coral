@@ -718,7 +718,6 @@ it.each([
     {
       error: null,
       credential: 'https://coral.example.com/oauth/credential?token=fresh',
-      message: 'New link created.',
     },
   ],
   [
@@ -727,7 +726,6 @@ it.each([
     {
       error: null,
       credential: null,
-      message: 'New link created.',
     },
   ],
 ] as const)(

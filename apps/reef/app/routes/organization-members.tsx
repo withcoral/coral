@@ -171,11 +171,7 @@ export async function action({ request, context }: Route.ActionArgs) {
       if (!requestId) throw new Response('Invalid form', { status: 400, headers: privateHeaders })
       const issued = await api.makeCredentialLink({ name, requestId })
       return data(
-        {
-          error: null,
-          credential: issued.credentialLink || null,
-          message: 'New link created.',
-        },
+        { error: null, credential: issued.credentialLink || null },
         { headers: privateHeaders },
       )
     }
