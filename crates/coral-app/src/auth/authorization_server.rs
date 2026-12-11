@@ -36,6 +36,7 @@ mod claim_page;
 mod client_authentication;
 mod client_metadata;
 mod cookies;
+mod password_join_page;
 mod provider_callback;
 mod registration;
 mod response;
@@ -316,6 +317,10 @@ fn auth_router(state: AuthorizationServerHttpState) -> Router {
         .route(
             workspace_choice::WORKSPACE_CHOICE_PATH,
             post(workspace_choice::oauth_workspace_post),
+        )
+        .route(
+            password_join_page::PASSWORD_JOIN_PATH,
+            post(password_join_page::oauth_join_post),
         );
     let router = if state.first_owner_claim.is_some() {
         router.route(
@@ -532,7 +537,8 @@ struct AuthorizationServerHttpState {
     /// Provisions stable User identities and, when the bootstrap Owner signs in
     /// to an empty Organization, the initial `General` Workspace.
     login_workflow: coral_administration::LoginWorkflow,
-    /// User directory for Built-in Sign-in's first-owner claim.
+    /// User directory for Built-in Sign-in's first-owner claim and
+    /// password-join Sign-in Credential checks.
     user_directory: UserDirectory,
     /// This Coral Instance's in-memory first-owner claim state, present only
     /// under Built-in Sign-in.
@@ -998,6 +1004,14 @@ pub(in crate::auth) mod test_state {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .expect("client")
+    }
+
+    /// Builds the traced HTTP router for `state` for in-process route tests.
+    pub(super) fn router(state: AuthorizationServerHttpState) -> super::Router {
+        coral_telemetry::trace_http_routes(
+            super::auth_router(state),
+            coral_telemetry::metric::Interface::Auth,
+        )
     }
 
     /// Serves `state` on a loopback port, as the server does.

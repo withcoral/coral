@@ -25,6 +25,8 @@ use sha2::{Digest as _, Sha256};
 use zeroize::Zeroizing;
 
 use coral_auth::authorization_codes::AuthorizationGrant;
+use coral_db::UnixNanos;
+use coral_sign_in::{PersonIdentifier, ProvenPerson};
 use coral_workspace::{UserId, WorkspaceId};
 
 const ENVELOPE_VERSION: u8 = 1;
@@ -32,6 +34,7 @@ const SIGN_IN_SESSION_AAD: &[u8] = b"coral-oauth-sign-in-session-v1\0";
 const PENDING_APPROVAL_AAD: &[u8] = b"coral-oauth-pending-approval-v1\0";
 const WORKSPACE_CHOICE_AAD: &[u8] = b"coral-oauth-workspace-choice-v1\0";
 const FIRST_OWNER_CLAIM_AAD: &[u8] = b"coral-first-owner-claim-v1\0";
+const PASSWORD_JOIN_AAD: &[u8] = b"coral-oauth-password-join-v1\0";
 
 /// Keys derived from the session signing key for sealing sign-in state.
 pub(crate) struct HandshakeKeys {
@@ -426,6 +429,145 @@ impl PendingFirstOwnerClaim {
     }
 }
 
+/// An identity-provider sign-in awaiting the person's password join or
+/// new-User choice, sealed into the join form.
+///
+/// The seal is bound to the browser's approval cookie, so only the browser
+/// that finished the identity-provider step can submit it, and keeps the
+/// sign-in's value so at most one authorization code can be issued.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct PendingPasswordJoin {
+    pub(crate) sign_in: String,
+    pub(crate) session: SignInSession,
+    pub(crate) person: ProvenPerson,
+}
+
+impl fmt::Debug for PendingPasswordJoin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PendingPasswordJoin")
+            .field("sign_in", &"<redacted>")
+            .field("session", &self.session)
+            .field("person", &self.person)
+            .finish()
+    }
+}
+
+impl PendingPasswordJoin {
+    /// Seals this join state for the browser holding `browser_binding`, to be
+    /// submitted before `expires_at_unix_secs`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SealError`] when the proven person is not from an identity
+    /// provider, a field is too long to frame, or randomness is unavailable.
+    pub(crate) fn seal(
+        &self,
+        keys: &HandshakeKeys,
+        browser_binding: &[u8],
+        expires_at_unix_secs: u64,
+    ) -> Result<String, SealError> {
+        let frame = Frame::sealing(expires_at_unix_secs, |frame| {
+            frame.put_str(&self.sign_in)?;
+            self.session.request.put(frame)?;
+            frame.put_optional_str(self.session.client_name.as_deref())?;
+            put_proven_person(frame, &self.person)
+        })?;
+        keys.seal(&aad(PASSWORD_JOIN_AAD, browser_binding), &frame.0)
+    }
+
+    /// Opens the join state sealed for `browser_binding`, if it is intact,
+    /// belongs to that browser, and has not expired at `now_unix_secs`.
+    pub(crate) fn open(
+        keys: &HandshakeKeys,
+        browser_binding: &[u8],
+        sealed: &[u8],
+        now_unix_secs: u64,
+    ) -> Option<Self> {
+        let aad = aad(PASSWORD_JOIN_AAD, browser_binding);
+        open(keys, &aad, sealed, now_unix_secs, |reader| {
+            let sign_in = reader.str()?;
+            let request = ClientRequest::read(reader)?;
+            let client_name = reader.optional_str().ok()?;
+            let person = read_proven_person(reader)?;
+            Some(Self {
+                sign_in,
+                session: SignInSession {
+                    request,
+                    client_name,
+                },
+                person,
+            })
+        })
+    }
+}
+
+fn put_proven_person(frame: &mut Frame, person: &ProvenPerson) -> Result<(), SealError> {
+    match person.identifier() {
+        PersonIdentifier::Subject { issuer, subject } => {
+            frame.0.push(0);
+            frame.put_str(issuer)?;
+            frame.put_str(subject)?;
+        }
+        PersonIdentifier::NameId(value) => {
+            frame.0.push(1);
+            frame.put_str(value)?;
+        }
+        PersonIdentifier::UserId(_) => return Err(SealError::Seal),
+    }
+    frame.put_optional_str(person.display_name())?;
+    frame.put_optional_str(person.name())?;
+    frame.put_optional_str(person.email())?;
+    frame.0.push(match person.email_verified() {
+        None => 0,
+        Some(false) => 1,
+        Some(true) => 2,
+    });
+    frame.put_optional_str(person.hosted_domain())?;
+    match person.observed_at() {
+        None => frame.0.push(0),
+        Some(observed_at) => {
+            frame.0.push(1);
+            frame.0.extend_from_slice(&observed_at.get().to_be_bytes());
+        }
+    }
+    Ok(())
+}
+
+fn read_proven_person(reader: &mut Reader<'_>) -> Option<ProvenPerson> {
+    let person = match reader.take(1)? {
+        [0] => ProvenPerson::subject(reader.str()?, reader.str()?),
+        [1] => ProvenPerson::name_id(reader.str()?),
+        _ => return None,
+    };
+    let display_name = reader.optional_str().ok()?;
+    let name = reader.optional_str().ok()?;
+    let email = reader.optional_str().ok()?;
+    let email_verified = match reader.take(1)? {
+        [0] => None,
+        [1] => Some(false),
+        [2] => Some(true),
+        _ => return None,
+    };
+    let hosted_domain = reader.optional_str().ok()?;
+    let observed_at = match reader.take(1)? {
+        [0] => None,
+        [1] => Some(UnixNanos::new(i64::from_be_bytes(
+            reader.take(8)?.try_into().ok()?,
+        ))),
+        _ => return None,
+    };
+    let person = person.with_display_name(display_name).with_profile(
+        name,
+        email,
+        email_verified,
+        hosted_domain,
+    );
+    Some(match observed_at {
+        Some(observed_at) => person.with_observed_at(observed_at),
+        None => person,
+    })
+}
+
 /// Binds a seal to `purpose` and to what it belongs to: a sign-in's value or
 /// a browser binding.
 fn aad(purpose: &[u8], binding: &[u8]) -> Vec<u8> {
@@ -695,6 +837,84 @@ mod tests {
         ] {
             assert_eq!(
                 PendingWorkspaceChoice::open(&keys(), &browser, sealed, now),
+                None,
+                "{case}"
+            );
+        }
+    }
+
+    fn join_subject() -> PendingPasswordJoin {
+        PendingPasswordJoin {
+            sign_in: STATE.into(),
+            session: SignInSession {
+                request: request("https://mcp.example.test/mcp"),
+                client_name: Some("Claude Code".into()),
+            },
+            person: coral_sign_in::ProvenPerson::subject(
+                "https://idp.example.test".into(),
+                "sub-123".into(),
+            )
+            .with_display_name(Some("Ada Lovelace".into()))
+            .with_profile(
+                Some("Ada".into()),
+                Some("ada@idp.example.test".into()),
+                Some(true),
+                Some("example.test".into()),
+            )
+            .with_observed_at(coral_db::UnixNanos::new(1_700_000_000_123_456_789)),
+        }
+    }
+
+    #[test]
+    fn a_password_join_opens_only_in_its_browser_within_its_lifetime() {
+        const BROWSER: [u8; 32] = [0x42; 32];
+        let debug = format!("{:?}", join_subject());
+        assert!(!debug.contains(STATE), "Debug leaked sign_in: {debug}");
+        assert!(
+            !debug.contains("ada@example.test") && !debug.contains("sub-ada"),
+            "Debug leaked person identity: {debug}"
+        );
+        let name_id_join = PendingPasswordJoin {
+            sign_in: STATE.into(),
+            session: session(),
+            person: coral_sign_in::ProvenPerson::name_id("ada@saml.example.test".into())
+                .with_profile(
+                    None,
+                    Some("ada@saml.example.test".into()),
+                    Some(false),
+                    None,
+                ),
+        };
+        let minimal_join = PendingPasswordJoin {
+            sign_in: STATE.into(),
+            session: session(),
+            person: coral_sign_in::ProvenPerson::name_id("bare-name-id".into()),
+        };
+        for candidate in [join_subject(), name_id_join, minimal_join] {
+            let sealed = candidate
+                .seal(&keys(), &BROWSER, NOW + 300)
+                .expect("sealed");
+            assert_eq!(
+                PendingPasswordJoin::open(&keys(), &BROWSER, sealed.as_bytes(), NOW),
+                Some(candidate)
+            );
+        }
+
+        let sealed = join_subject()
+            .seal(&keys(), &BROWSER, NOW + 300)
+            .expect("sealed");
+        let approval = approval()
+            .seal(&keys(), &BROWSER, NOW + 300)
+            .expect("sealed");
+        let choice = choice().seal(&keys(), &BROWSER, NOW + 300).expect("sealed");
+        for (case, browser, token, now) in [
+            ("another browser", [0x43; 32], sealed.as_bytes(), NOW),
+            ("at expiry", BROWSER, sealed.as_bytes(), NOW + 300),
+            ("an approval", BROWSER, approval.as_bytes(), NOW),
+            ("a workspace choice", BROWSER, choice.as_bytes(), NOW),
+        ] {
+            assert_eq!(
+                PendingPasswordJoin::open(&keys(), &browser, token, now),
                 None,
                 "{case}"
             );
