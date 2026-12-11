@@ -554,3 +554,455 @@ async fn a_web_session_mints_short_lived_tokens() {
         "a Web Session token lasts {lifetime}s"
     );
 }
+
+impl Fixture {
+    async fn seed_email_and_password(
+        &self,
+        email: &str,
+        password: &str,
+        now: coral_db::UnixNanos,
+    ) -> crate::sign_in_credentials::PasswordHash {
+        let db = self.database.database();
+        let mut tx = db.begin().await.unwrap();
+        coral_workspace::OrganizationModule::hold_profile_updates_in_transaction(&mut tx)
+            .await
+            .unwrap();
+        coral_workspace::OrganizationModule::refresh_profile_in_transaction(
+            &mut tx,
+            self.user.user_id(),
+            coral_workspace::VerifiedUserProfile::new(Some("Ada"), Some(email), None, None),
+            now,
+        )
+        .await
+        .unwrap();
+        let hash = crate::sign_in_credentials::NewPassword::parse(password)
+            .unwrap()
+            .hash()
+            .await
+            .unwrap();
+        crate::sign_in_credentials::set_in_transaction(&mut tx, self.user.user_id(), &hash, now)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        hash
+    }
+
+    async fn other_user_reef_refresh(&self, now: coral_db::UnixNanos) -> String {
+        let other =
+            crate::tests::provision_oidc(self.database.database(), IDP_ISSUER, "other-person", 1)
+                .await;
+        let grant = crate::authorization_codes::AuthorizationGrant {
+            user_id: other.to_string(),
+            client_id: CLIENT.to_owned(),
+            redirect_uri: "http://127.0.0.1:14554/callback".to_owned(),
+            code_challenge: "challenge".to_owned(),
+            resource: REEF.to_owned(),
+            workspace_id: None,
+            refresh_eligible: true,
+        };
+        self.codes
+            .issue("code-other-user", "sign-in-other-user", &grant, now)
+            .await
+            .unwrap();
+        let redemption = crate::authorization_codes::CodeRedemption {
+            client: &self.client,
+            redirect_uri: "http://127.0.0.1:14554/callback",
+            code_challenge: "challenge",
+            resource: REEF,
+        };
+        refresh_token(
+            &self
+                .tokens
+                .redeem_code("code-other-user", redemption, AccessTarget::Reef, now)
+                .await
+                .unwrap(),
+        )
+    }
+
+    async fn prepare_pw(
+        &self,
+        handle: &str,
+        now: coral_db::UnixNanos,
+    ) -> super::PreparedWebSessionPasswordChange {
+        self.tokens
+            .prepare_web_session_password_change(handle, &self.client, now)
+            .await
+            .unwrap()
+    }
+
+    async fn inspect_pw(
+        &self,
+        ticket: &super::WebSessionPasswordTicket,
+        now: coral_db::UnixNanos,
+    ) -> bool {
+        self.tokens
+            .inspect_web_session_password_change(ticket, now)
+            .await
+            .unwrap()
+    }
+
+    async fn change_pw(
+        &self,
+        ticket: &super::WebSessionPasswordTicket,
+        current: &str,
+        new_pw: &str,
+        now: coral_db::UnixNanos,
+    ) -> super::PasswordChangeOutcome {
+        self.tokens
+            .change_web_session_password(ticket, current, new_pw, now)
+            .await
+            .unwrap()
+    }
+
+    async fn assert_pw(&self, expected_password: &str) {
+        let check = crate::sign_in_credentials::check(
+            &self.database.database(),
+            self.user.user_id(),
+            expected_password,
+        )
+        .await
+        .unwrap();
+        assert_eq!(check, crate::sign_in_credentials::PasswordCheck::Matches);
+    }
+}
+
+/// Changing a password from a Web Session replaces the Sign-in Credential,
+/// clears failed attempts, keeps that Web Session live, ends every other
+/// Refresh Grant and Web Session of that User (leaving another User's grants
+/// untouched), and invalidates the used ticket at the same clock instant.
+#[tokio::test]
+async fn changing_a_password_from_a_web_session_ends_every_other_grant_of_that_user() {
+    use super::{PasswordChangeOutcome, RefreshRequest};
+    use crate::sign_in_credentials::{self, PasswordCheck, SignInCheck};
+
+    let fixture = Fixture::new().await;
+    let db = fixture.database.database();
+    let now = coral_db::UnixNanos::new(NOW + 2 * SECOND);
+    fixture
+        .seed_email_and_password("ada@example.test", "old-horse-battery", now)
+        .await;
+    for _ in 0..3 {
+        assert_eq!(
+            sign_in_credentials::check_sign_in(&db, "ada@example.test", "wrong-pass", now)
+                .await
+                .unwrap(),
+            SignInCheck::Invalid
+        );
+    }
+
+    let kept_session = fixture.web_session_at(HOUR, NOW).await;
+    let other_web_session = fixture.web_session_at(HOUR, NOW).await;
+    let mcp_refresh = fixture.refreshable().await;
+    let other_user_refresh = fixture.other_user_reef_refresh(now).await;
+
+    let prepared = fixture.prepare_pw(&kept_session, now).await;
+    assert_eq!(
+        format!("{:?}", prepared.ticket),
+        "WebSessionPasswordTicket(<redacted>)"
+    );
+    assert!(fixture.inspect_pw(&prepared.ticket, now).await);
+    assert_eq!(
+        fixture
+            .change_pw(
+                &prepared.ticket,
+                "old-horse-battery",
+                "new-staple-correct",
+                now
+            )
+            .await,
+        PasswordChangeOutcome::Changed
+    );
+
+    fixture
+        .session_token(&kept_session, now.get())
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture
+            .session_token(&other_web_session, now.get())
+            .await
+            .err(),
+        Some(TokenRefusal::InvalidGrant)
+    );
+    assert_eq!(
+        fixture.refresh(&mcp_refresh, now.get()).await.err(),
+        Some(TokenRefusal::InvalidGrant)
+    );
+    let other_req = RefreshRequest {
+        client: &fixture.client,
+        resource: Some(REEF),
+        audience: Some(crate::PrivateAudience::Reef),
+    };
+    fixture
+        .tokens
+        .refresh(&other_user_refresh, other_req, now)
+        .await
+        .unwrap();
+
+    fixture.assert_pw("new-staple-correct").await;
+    assert_eq!(
+        sign_in_credentials::check(&db, fixture.user.user_id(), "old-horse-battery")
+            .await
+            .unwrap(),
+        PasswordCheck::DoesNotMatch
+    );
+    for _ in 0..5 {
+        assert_eq!(
+            sign_in_credentials::check_sign_in(&db, "ada@example.test", "wrong-pass", now)
+                .await
+                .unwrap(),
+            SignInCheck::Invalid
+        );
+    }
+    assert!(!fixture.inspect_pw(&prepared.ticket, now).await);
+    assert_eq!(
+        fixture
+            .change_pw(&prepared.ticket, "new-staple-correct", "another-pw", now)
+            .await,
+        PasswordChangeOutcome::SessionInactive
+    );
+}
+
+/// Preparing, inspecting, and applying a Web Session password change refuse
+/// noncanonical digests, missing credentials, wrong clients, final-second or
+/// ended sessions, disabled members, and storage/data faults without mutating.
+#[tokio::test]
+async fn password_change_refuses_missing_credential_wrong_client_disabled_member_and_ended_session()
+{
+    use super::PasswordChangeOutcome;
+
+    let fixture = Fixture::new().await;
+    let now = coral_db::UnixNanos::new(NOW + 2 * SECOND);
+    let handle = fixture
+        .web_session_at(Duration::from_secs(60), NOW + 500_000_000)
+        .await;
+    let mcp_refresh = fixture.refreshable().await;
+
+    assert!(
+        super::WebSessionPasswordTicket::try_from_parts(
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB".to_owned(),
+            [0_u8; 32],
+        )
+        .is_none()
+    );
+    assert_eq!(
+        fixture
+            .tokens
+            .prepare_web_session_password_change(&handle, &fixture.client, now)
+            .await
+            .unwrap_err(),
+        TokenRefusal::InvalidGrant
+    );
+
+    let hash = fixture
+        .seed_email_and_password("ada@example.test", "initial-password", now)
+        .await;
+    let prepared = fixture.prepare_pw(&handle, now).await;
+    let expired = prepared.session_expires_at;
+    let final_subsecond = coral_db::UnixNanos::new(expired.get() - 400_000_000);
+    for (presented_handle, client, at) in [
+        ("", &fixture.client, now),
+        ("coral_ws_unknown", &fixture.client, now),
+        (handle.as_str(), &fixture.other, now),
+        (handle.as_str(), &fixture.client, final_subsecond),
+        (handle.as_str(), &fixture.client, expired),
+    ] {
+        assert_eq!(
+            fixture
+                .tokens
+                .prepare_web_session_password_change(presented_handle, client, at)
+                .await
+                .unwrap_err(),
+            TokenRefusal::InvalidGrant
+        );
+    }
+    for at in [final_subsecond, expired] {
+        assert!(!fixture.inspect_pw(&prepared.ticket, at).await);
+        assert_eq!(
+            fixture
+                .change_pw(&prepared.ticket, "initial-password", "new-pass", at)
+                .await,
+            PasswordChangeOutcome::SessionInactive
+        );
+    }
+    fixture.assert_pw("initial-password").await;
+
+    assert_disablement_and_faults_refuse(&fixture, &handle, &hash, now).await;
+
+    let prepared = fixture.prepare_pw(&handle, now).await;
+    fixture
+        .tokens
+        .end_web_session(&handle, &fixture.client)
+        .await
+        .unwrap();
+    assert!(!fixture.inspect_pw(&prepared.ticket, now).await);
+    assert_eq!(
+        fixture
+            .change_pw(&prepared.ticket, "initial-password", "new-pass", now)
+            .await,
+        PasswordChangeOutcome::SessionInactive
+    );
+    fixture.assert_pw("initial-password").await;
+    fixture.refresh(&mcp_refresh, now.get()).await.unwrap();
+}
+
+async fn assert_disablement_and_faults_refuse(
+    fixture: &Fixture,
+    handle: &str,
+    hash: &crate::sign_in_credentials::PasswordHash,
+    now: coral_db::UnixNanos,
+) {
+    use super::{PasswordChangeError, PasswordChangeOutcome};
+    use crate::sign_in_credentials;
+
+    let db = fixture.database.database();
+    let user_id = fixture.user.user_id();
+    let prepared = fixture.prepare_pw(handle, now).await;
+
+    let owner = coral_test_support::provision_user(
+        db.clone(),
+        "0199f7a2-6a6e-7c3d-9a51-2f4e8b7d1c09",
+        coral_workspace::OrganizationRole::Owner,
+    )
+    .await;
+    let organization = coral_workspace::OrganizationModule::new(db.clone());
+    let change = coral_test_support::change(owner, 5, '2');
+    organization
+        .set_enabled(&change, user_id, &IfMatch::any(), false)
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture
+            .tokens
+            .prepare_web_session_password_change(handle, &fixture.client, now)
+            .await
+            .unwrap_err(),
+        TokenRefusal::InvalidGrant
+    );
+    assert!(!fixture.inspect_pw(&prepared.ticket, now).await);
+    assert_eq!(
+        fixture
+            .change_pw(&prepared.ticket, "initial-password", "new-pass", now)
+            .await,
+        PasswordChangeOutcome::SessionInactive
+    );
+    fixture.assert_pw("initial-password").await;
+    organization
+        .set_enabled(&change, user_id, &IfMatch::any(), true)
+        .await
+        .unwrap();
+
+    fixture
+        .database
+        .execute_fixture_sql("UPDATE sign_in_credentials SET password_hash = 'not-phc'")
+        .await
+        .unwrap();
+    let corrupt_ticket = fixture.prepare_pw(handle, now).await;
+    let corrupt = fixture
+        .tokens
+        .change_web_session_password(&corrupt_ticket.ticket, "initial-password", "new-pass", now)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        corrupt,
+        PasswordChangeError::Corrupt("corrupt_sign_in_credential")
+    ));
+    assert!(corrupt.database_error().is_none());
+    assert_eq!(corrupt.code(), "corrupt_sign_in_credential");
+    let _ = corrupt.into_database_error().unwrap_err();
+
+    let mut tx = db.begin().await.unwrap();
+    sign_in_credentials::set_in_transaction(&mut tx, user_id, hash, now)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+
+    fixture
+        .database
+        .execute_fixture_sql("ALTER TABLE oauth_web_sessions RENAME TO web_sessions_away")
+        .await
+        .unwrap();
+    let db_err = fixture
+        .tokens
+        .inspect_web_session_password_change(&prepared.ticket, now)
+        .await
+        .unwrap_err();
+    assert!(db_err.database_error().is_some());
+    let _ = db_err.into_database_error().unwrap();
+    fixture
+        .database
+        .execute_fixture_sql("ALTER TABLE web_sessions_away RENAME TO oauth_web_sessions")
+        .await
+        .unwrap();
+}
+
+/// Failed current-password checks share the User's wait counter with sign-in,
+/// clamp backward clocks even on invalid new passwords, and refuse invalid new
+/// passwords without mutating credentials or Refresh Grants.
+#[tokio::test]
+async fn password_change_shares_failed_attempt_waits_and_validates_new_password_rules() {
+    use super::PasswordChangeOutcome;
+    use crate::sign_in_credentials::{self, PasswordRefusal, SignInCheck};
+
+    let fixture = Fixture::new().await;
+    let db = fixture.database.database();
+    let mut now = coral_db::UnixNanos::new(NOW + 2 * SECOND);
+    fixture
+        .seed_email_and_password("ada@example.test", "right-current-pw", now)
+        .await;
+    let handle = fixture.web_session_at(HOUR, NOW).await;
+    let mcp_refresh = fixture.refreshable().await;
+    let prepared = fixture.prepare_pw(&handle, now).await;
+
+    for _ in 0..3 {
+        assert_eq!(
+            sign_in_credentials::check_sign_in(&db, "ada@example.test", "wrong-pw", now)
+                .await
+                .unwrap(),
+            SignInCheck::Invalid
+        );
+    }
+    for _ in 0..2 {
+        assert_eq!(
+            fixture
+                .change_pw(&prepared.ticket, "wrong-pw", "valid-new-pw", now)
+                .await,
+            PasswordChangeOutcome::WrongCurrentPassword
+        );
+    }
+    assert_eq!(
+        fixture
+            .change_pw(&prepared.ticket, "right-current-pw", "valid-new-pw", now)
+            .await,
+        PasswordChangeOutcome::Wait(Duration::from_secs(1))
+    );
+    now = now.saturating_add(Duration::from_millis(400));
+    assert_eq!(
+        sign_in_credentials::check_sign_in(&db, "ada@example.test", "right-current-pw", now)
+            .await
+            .unwrap(),
+        SignInCheck::Wait(Duration::from_millis(600))
+    );
+
+    let stepped_back = coral_db::UnixNanos::new(NOW + SECOND);
+    assert_eq!(
+        fixture
+            .change_pw(&prepared.ticket, "right-current-pw", "short", stepped_back)
+            .await,
+        PasswordChangeOutcome::Wait(Duration::from_secs(1))
+    );
+    now = stepped_back.saturating_add(Duration::from_secs(1));
+    for (bad_new, expected) in [
+        ("short77", PasswordRefusal::TooShort),
+        (&"a".repeat(257), PasswordRefusal::TooLong),
+    ] {
+        assert_eq!(
+            fixture
+                .change_pw(&prepared.ticket, "right-current-pw", bad_new, now)
+                .await,
+            PasswordChangeOutcome::InvalidNewPassword(expected)
+        );
+    }
+    fixture.assert_pw("right-current-pw").await;
+    fixture.refresh(&mcp_refresh, now.get()).await.unwrap();
+}
