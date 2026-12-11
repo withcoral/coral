@@ -8,13 +8,13 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ring::rand::{SecureRandom as _, SystemRandom};
 use zeroize::Zeroizing;
 
-use super::super::sealed_handshake::SignInSession;
+use super::super::sealed_handshake::{PendingPasswordJoin, SignInSession};
 use super::approval_page;
 use super::response::{TrustedRedirect, body_too_large, direct_error, direct_refusal, see_other};
 use super::{AuthorizationServerHttpState, sign_in_cookie};
 use coral_administration::LoginWorkflow;
 use coral_auth::authorization_codes::{AuthorizationGrant, CodeIssue};
-use coral_auth::{LoginProvisioning, VerifiedLogin};
+use coral_auth::{LoginProvisioning, LoginResolution, VerifiedLogin};
 use coral_db::UnixNanos;
 use coral_sign_in::{
     Checked, ModeRequest, Named, PersonIdentifier, ProvenPerson, Refusal, RefusalCode,
@@ -155,41 +155,76 @@ async fn complete(
     // Read after the mode's last answer, `now` dates everything the sign-in
     // decides from here: the login, the Workspace choice and the code.
     let now = state.clock.now();
-    let user_id = match provision(&state.login_workflow, &person, now).await {
-        Ok(user_id) => user_id,
+    let user_id = match resolve(&state.login_workflow, &person, now).await {
+        Ok(ResolvedPerson::Provisioned(user_id)) => user_id,
+        Ok(ResolvedPerson::OfferPasswordJoin) => {
+            let pending = PendingPasswordJoin {
+                sign_in: sign_in.as_str().to_owned(),
+                session,
+                person,
+            };
+            return Completion::Ended(super::password_join_page::offer(
+                state, headers, &trusted, &pending, now,
+            ));
+        }
         Err(outcome) => return Completion::Ended(outcome.into_error(&trusted)),
     };
+    let signed_in_as = person
+        .email()
+        .or_else(|| person.display_name())
+        .map(str::to_owned);
+    let completed = CompletedSignIn {
+        sign_in: sign_in.as_str(),
+        session,
+        signed_in_as: signed_in_as.as_deref(),
+    };
+    Completion::Ended(finish_for_user(state, headers, &trusted, completed, user_id, now).await)
+}
+
+/// A sign-in that has resolved to a Coral `UserId` and is ready to either offer
+/// the Workspace picker or issue its single authorization code.
+pub(super) struct CompletedSignIn<'a> {
+    pub(super) sign_in: &'a str,
+    pub(super) session: SignInSession,
+    pub(super) signed_in_as: Option<&'a str>,
+}
+
+/// Completes a provisioned sign-in for `user_id`: offers the Workspace picker
+/// at the Organization MCP Endpoint, or issues the authorization code directly.
+pub(super) async fn finish_for_user(
+    state: &AuthorizationServerHttpState,
+    headers: &HeaderMap,
+    trusted: &TrustedRedirect<'_>,
+    completed: CompletedSignIn<'_>,
+    user_id: UserId,
+    now: UnixNanos,
+) -> Response {
     // At the Organization MCP Endpoint the User picks the Workspace first;
     // the picker's submission issues the code.
     if state
-        .authorization_resource(&session.request.resource)
+        .authorization_resource(&completed.session.request.resource)
         .is_some_and(|target| target.picks_workspace())
     {
-        let signed_in_as = person.email().or(person.display_name());
-        return Completion::Ended(
-            super::workspace_choice::offer(
-                state,
-                headers,
-                &trusted,
-                sign_in.as_str(),
-                user_id,
-                signed_in_as,
-                session,
-                now,
-            )
-            .await,
-        );
-    }
-    Completion::Ended(
-        issue_code(
+        return super::workspace_choice::offer(
             state,
-            &trusted,
-            sign_in.as_str(),
-            &session.request.grant(&user_id, None),
+            headers,
+            trusted,
+            completed.sign_in,
+            user_id,
+            completed.signed_in_as,
+            completed.session,
             now,
         )
-        .await,
+        .await;
+    }
+    issue_code(
+        state,
+        trusted,
+        completed.sign_in,
+        &completed.session.request.grant(&user_id, None),
+        now,
     )
+    .await
 }
 
 /// Stores a new code for `grant`, issued at `now` by the sign-in named
@@ -237,7 +272,7 @@ const ISSUER_MISMATCH_DESCRIPTION: &str = "this account is already registered un
 const NOT_INVITED: RefusalCode = refusal_code!("not_invited");
 
 /// Why a verified login could not be turned into an internal `user_id`.
-enum ProvisioningFailure {
+pub(super) enum ProvisioningFailure {
     /// The subject is already bound to a different issuer.
     IssuerMismatch,
     /// Coral-side disablement cannot be undone by upstream sign-in.
@@ -249,7 +284,7 @@ enum ProvisioningFailure {
 }
 
 impl ProvisioningFailure {
-    fn into_error(self, trusted: &TrustedRedirect<'_>) -> Response {
+    pub(super) fn into_error(self, trusted: &TrustedRedirect<'_>) -> Response {
         match self {
             Self::IssuerMismatch => trusted.error("access_denied", ISSUER_MISMATCH_DESCRIPTION),
             Self::Unavailable => trusted.error("server_error", "authorization failed"),
@@ -259,20 +294,39 @@ impl ProvisioningFailure {
     }
 }
 
-/// Records the verified login and returns the internal `user_id` a stored
-/// authorization code may name.
+enum ResolvedPerson {
+    Provisioned(UserId),
+    OfferPasswordJoin,
+}
+
+/// Resolves the verified login, returning the internal `user_id` an
+/// authorization code may name or pausing when an unjoined Sign-in Credential
+/// remains.
 ///
 /// The authorization code and every Principal identity carry only Coral's own
 /// `user_id`; `display_name` goes no further than the directory. User access
 /// tokens minted later carry `idp_iss` and `idp_sub` for upstream attribution,
 /// and Coral never authenticates on an upstream identifier. A login that cannot
 /// be recorded issues no code. The login is recorded at `now`.
-async fn provision(
+async fn resolve(
     login_workflow: &LoginWorkflow,
     person: &ProvenPerson,
     now: UnixNanos,
-) -> Result<UserId, ProvisioningFailure> {
-    let login = match person.identifier() {
+) -> Result<ResolvedPerson, ProvisioningFailure> {
+    let login = verified_login(person, now);
+    match login_workflow.resolve_login(login).await {
+        Ok(LoginResolution::Completed(provisioning)) => {
+            map_provisioning(Ok(provisioning), now).map(ResolvedPerson::Provisioned)
+        }
+        Ok(LoginResolution::UnjoinedSignInCredentialRemains) => {
+            Ok(ResolvedPerson::OfferPasswordJoin)
+        }
+        Err(error) => map_provisioning(Err(error), now).map(ResolvedPerson::Provisioned),
+    }
+}
+
+pub(super) fn verified_login(person: &ProvenPerson, now: UnixNanos) -> VerifiedLogin<'_> {
+    match person.identifier() {
         PersonIdentifier::UserId(user_id) => VerifiedLogin::user_id(user_id, now),
         PersonIdentifier::Subject { issuer, subject } => with_person_profile(
             VerifiedLogin::oidc(issuer, subject, person.display_name(), now),
@@ -282,8 +336,13 @@ async fn provision(
             VerifiedLogin::name_id(value, person.display_name(), now),
             person,
         ),
-    };
-    let provisioning = login_workflow.provision_login(login).await;
+    }
+}
+
+pub(super) fn map_provisioning(
+    provisioning: Result<LoginProvisioning, coral_administration::Error>,
+    now: UnixNanos,
+) -> Result<UserId, ProvisioningFailure> {
     match provisioning {
         Ok(LoginProvisioning::Provisioned(user_id)) => Ok(user_id),
         Ok(LoginProvisioning::Disabled | LoginProvisioning::NoOrganizationMembership) => {
@@ -327,7 +386,7 @@ fn with_person_profile<'a>(
 /// `error.type`. A database failure keeps the database's own code, so an
 /// outage does not read as a corrupt directory row. The error's text can
 /// quote stored data and is never read.
-fn provisioning_error_code(error: &coral_administration::Error) -> &'static str {
+pub(super) fn provisioning_error_code(error: &coral_administration::Error) -> &'static str {
     if let Some(error) = error.database_error() {
         return error.code();
     }
