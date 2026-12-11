@@ -159,8 +159,22 @@ fn limit(value: u32) -> Result<u16, Status> {
         _ => Err(status::invalid()),
     }
 }
+/// An empty query lists all activity.
+fn intent_query(value: &str) -> Result<Option<coral_task::IntentQuery>, Status> {
+    if value.is_empty() {
+        return Ok(None);
+    }
+    coral_task::IntentQuery::parse(value)
+        .map(Some)
+        .map_err(error)
+}
 fn task(task: &coral_task::Task) -> wire::ActivityTask {
+    let matching = task.matching_runs();
     wire::ActivityTask {
+        intent_matches: task.intent_matches(),
+        matching_run_count: matching.map_or(0, |matching| matching.count),
+        matching_run_intent: matching
+            .map_or_default(|matching| matching.intent.as_str().to_owned()),
         context_impact_bytes: task.context_impact_bytes(),
         context_impact_partial: task.context_impact_partial(),
         name: format!("workspaces/{}/tasks/{}", task.workspace_id(), task.id()),

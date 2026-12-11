@@ -5,6 +5,10 @@ import { promisify } from 'node:util'
 
 const exec = promisify(execFile)
 
+/** Default Postgres image with pgvector for local tests, CI, and Reel's install cluster. */
+export const POSTGRES_IMAGE =
+  'docker.io/pgvector/pgvector:0.8.7-pg18-trixie@sha256:ab49524d18df7200b74ac9a475e1db6297fc1eb57da4c214c63d10ecc4b754fa'
+
 /**
  * Say what ended an engine command: no answer within its wait, a signal, a
  * spawn error, or its exit code, then the last lines of its stderr.
@@ -36,8 +40,8 @@ export class LocalPostgres {
     this.env = { ...env }
     // A container keeps the image it started with, so the default name changes
     // with the image. Universal Search's vector side needs pgvector.
-    this.container = env.LOCAL_POSTGRES_CONTAINER || 'coral-test-pgvector'
-    this.image = env.LOCAL_POSTGRES_IMAGE || 'docker.io/pgvector/pgvector:0.8.2-pg17-trixie'
+    this.container = env.LOCAL_POSTGRES_CONTAINER || 'coral-test-pgvector-18'
+    this.image = env.LOCAL_POSTGRES_IMAGE || POSTGRES_IMAGE
   }
 
   private selectedEngine() {

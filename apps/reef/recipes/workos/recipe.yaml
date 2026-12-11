@@ -1,8 +1,12 @@
 # yaml-language-server: $schema=../schema.json
+# Official brand asset: https://workos.com/brand-guidelines
 schema_version: 1
 id: workos
 display_name: WorkOS
 description: Organizations, users, SSO connections, directories, roles and audit logs from WorkOS.
+icons:
+  light: logo.svg
+  dark: logo-dark.svg
 
 # WorkOS publishes this document in its own repository.
 source:

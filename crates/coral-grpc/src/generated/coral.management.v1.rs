@@ -5785,11 +5785,23 @@ pub struct ActivityTask {
     /// workspaces/{workspace}/agents/{agent} if an Agent started it; empty for a User.
     #[prost(string, tag = "9")]
     pub agent: ::prost::alloc::string::String,
+    /// Set when the read has a query: true if intent contains it, false if only
+    /// the intent of one of the Task's Runs does.
+    #[prost(bool, optional, tag = "12")]
+    pub intent_matches: ::core::option::Option<bool>,
+    /// How many of the Task's Run submissions have an intent that contains the
+    /// read's query. Zero without a query.
+    #[prost(uint32, tag = "13")]
+    pub matching_run_count: u32,
+    /// The intent of the earliest such submission. Empty if there is none.
+    #[prost(string, tag = "14")]
+    pub matching_run_intent: ::prost::alloc::string::String,
 }
 /// A set of already-loaded records to refresh.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ActivityRecords {
-    /// Up to page_size resource names. Records that are gone are left out, not replaced.
+    /// Up to page_size resource names. Unavailable records and records that do not
+    /// match the query are left out, not replaced.
     #[prost(string, repeated, tag = "1")]
     pub names: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
 }
@@ -6975,21 +6987,29 @@ pub struct BrowseActivityRootsRequest {
     #[prost(message, optional, tag = "1")]
     pub scope: ::core::option::Option<ActivityScope>,
     /// Return the page before this Task or Run name. Cannot be combined with after or anchor.
+    /// The named record must be in scope and match the query, if set.
     #[prost(string, tag = "2")]
     pub before: ::prost::alloc::string::String,
-    /// Return the page after this Task or Run name.
+    /// Return the page after this Task or Run name, which must also be in scope and match the query.
     #[prost(string, tag = "3")]
     pub after: ::prost::alloc::string::String,
     /// 1 to 100; zero means 50.
     #[prost(uint32, tag = "4")]
     pub page_size: u32,
     /// Start the page at this Task or Run, followed by older ones. Cannot be combined with
-    /// before or after. The anchor must be in scope.
+    /// before or after. The anchor must be in scope and match the query, if set.
     #[prost(string, tag = "5")]
     pub anchor: ::prost::alloc::string::String,
     /// Refresh only these Tasks and Runs. Cannot be combined with before, after or anchor.
     #[prost(message, optional, tag = "6")]
     pub retained: ::core::option::Option<ActivityRecords>,
+    /// Return only the Tasks whose intent, or the intent of one of their Runs,
+    /// contains this text. Every character stands for itself, in any case under
+    /// Unicode simple case folding. Surrounding whitespace is ignored. 3 to 1024
+    /// characters; leave empty to list all activity. Runs started outside a Task
+    /// never match.
+    #[prost(string, tag = "7")]
+    pub query: ::prost::alloc::string::String,
 }
 /// One top-level entry: a Task, or a Run started outside any Task.
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -7023,7 +7043,7 @@ pub struct BrowseActivityRootsResponse {
     /// Older entries exist after this page.
     #[prost(bool, tag = "4")]
     pub has_after: bool,
-    /// The anchor, or every record in retained, is gone.
+    /// The anchor, or every record in retained, is unavailable or does not match the query.
     #[prost(bool, tag = "5")]
     pub anchor_unavailable: bool,
 }
@@ -11496,6 +11516,15 @@ pub struct GetEditionResponse {
     /// Each Enterprise Feature this build contains. A build lists none it lacks.
     #[prost(message, repeated, tag = "2")]
     pub features: ::prost::alloc::vec::Vec<EnterpriseFeature>,
+    /// True when Coral runs with `\[cloud\]` configured.
+    #[prost(bool, tag = "3")]
+    pub cloud_managed: bool,
+    /// Why new Program Run Executions are paused, when `cloud_managed` is true.
+    #[prost(enumeration = "CloudExecutionsPausedReason", tag = "4")]
+    pub executions_paused_reason: i32,
+    /// The managed Cloud Organization Name (`<name>`), when `cloud_managed` is true.
+    #[prost(string, tag = "5")]
+    pub organization_name: ::prost::alloc::string::String,
 }
 /// An Enterprise Feature this build contains.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -11509,6 +11538,45 @@ pub struct EnterpriseFeature {
     /// Whether it works now, in `edition`.
     #[prost(enumeration = "EnterpriseFeatureState", tag = "3")]
     pub state: i32,
+}
+/// Why new Program Run Executions are paused in a managed Cloud deployment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum CloudExecutionsPausedReason {
+    /// Executions are live, or the deployment is not paused for a known reason.
+    Unspecified = 0,
+    /// Billing retries were exhausted or the Subscription was canceled.
+    PaymentRequired = 1,
+    /// Current-period spend reached the configured monthly spend limit.
+    SpendLimitReached = 2,
+}
+impl CloudExecutionsPausedReason {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "CLOUD_EXECUTIONS_PAUSED_REASON_UNSPECIFIED",
+            Self::PaymentRequired => "CLOUD_EXECUTIONS_PAUSED_REASON_PAYMENT_REQUIRED",
+            Self::SpendLimitReached => {
+                "CLOUD_EXECUTIONS_PAUSED_REASON_SPEND_LIMIT_REACHED"
+            }
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "CLOUD_EXECUTIONS_PAUSED_REASON_UNSPECIFIED" => Some(Self::Unspecified),
+            "CLOUD_EXECUTIONS_PAUSED_REASON_PAYMENT_REQUIRED" => {
+                Some(Self::PaymentRequired)
+            }
+            "CLOUD_EXECUTIONS_PAUSED_REASON_SPEND_LIMIT_REACHED" => {
+                Some(Self::SpendLimitReached)
+            }
+            _ => None,
+        }
+    }
 }
 /// Whether the deployment runs as the Community or the Enterprise Edition.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
@@ -11879,6 +11947,866 @@ pub(crate) mod edition_service_server {
     /// Generated gRPC service name
     pub const SERVICE_NAME: &str = "coral.management.v1.EditionService";
     impl<T> tonic::server::NamedService for EditionServiceServer<T> {
+        const NAME: &'static str = SERVICE_NAME;
+    }
+}
+/// Asks for the Organization's managed Cloud billing summary.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GetCloudBillingRequest {}
+/// Switches the Organization's self-serve Subscription Plan.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SwitchCloudPlanRequest {
+    /// Target Plan (`CLOUD_PLAN_TEAM` or `CLOUD_PLAN_ENTERPRISE`).
+    #[prost(enumeration = "CloudPlan", tag = "1")]
+    pub plan: i32,
+}
+/// Sets or clears the Organization's optional monthly spend cap.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SetCloudSpendLimitRequest {
+    /// Total monthly spend cap in cents, or unset to remove the cap.
+    #[prost(uint64, optional, tag = "1")]
+    pub monthly_spend_limit_cents: ::core::option::Option<u64>,
+}
+/// Opens a Stripe Billing Portal session returning to the Organization Host.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct CreateCloudBillingPortalSessionRequest {
+    /// Return URL on the Organization Host; empty defaults to `/organization/billing`.
+    #[prost(string, tag = "1")]
+    pub return_url: ::prost::alloc::string::String,
+}
+/// Redirect target for the Stripe Billing Portal session.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct CreateCloudBillingPortalSessionResponse {
+    /// HTTPS Stripe Billing Portal session URL.
+    #[prost(string, tag = "1")]
+    pub url: ::prost::alloc::string::String,
+}
+/// Requests permanent deletion of the managed Cloud Organization.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct DeleteCloudOrganizationRequest {
+    /// Exact Organization Name typed by the Organization Owner to confirm deletion.
+    #[prost(string, tag = "1")]
+    pub confirm_name: ::prost::alloc::string::String,
+}
+/// Confirms that the Control Plane accepted Organization deletion.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct DeleteCloudOrganizationResponse {}
+/// Current billing summary and Execution usage of a managed Cloud Organization.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct CloudBilling {
+    /// Current active Plan.
+    #[prost(enumeration = "CloudPlan", tag = "1")]
+    pub plan: i32,
+    /// Enabled Enterprise Feature ids granted by the Control Plane.
+    #[prost(string, repeated, tag = "2")]
+    pub features: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    /// Scheduled period-end Plan switch, or `CLOUD_PLAN_UNSPECIFIED` when none is scheduled.
+    #[prost(enumeration = "CloudPlan", tag = "3")]
+    pub scheduled_plan: i32,
+    /// Current Subscription lifecycle state.
+    #[prost(enumeration = "CloudSubscriptionState", tag = "4")]
+    pub state: i32,
+    /// ISO-8601 trial end timestamp when `state` is `CLOUD_SUBSCRIPTION_STATE_TRIALING`.
+    #[prost(string, tag = "5")]
+    pub trial_ends_at: ::prost::alloc::string::String,
+    /// ISO-8601 current billing-period start timestamp.
+    #[prost(string, tag = "6")]
+    pub current_period_start: ::prost::alloc::string::String,
+    /// ISO-8601 current billing-period end timestamp.
+    #[prost(string, tag = "7")]
+    pub current_period_end: ::prost::alloc::string::String,
+    /// True when Organization Owners can self-serve Plan switches and card management.
+    #[prost(bool, tag = "8")]
+    pub self_serve: bool,
+    /// Payment collection method (`Card` vs `Invoice`).
+    #[prost(enumeration = "CloudCollectionMethod", tag = "9")]
+    pub collection_method: i32,
+    /// Current billing-period Execution counts and estimated overage.
+    #[prost(message, optional, tag = "10")]
+    pub executions: ::core::option::Option<CloudExecutionUsage>,
+    /// Optional total monthly spend cap in cents; unset when uncapped.
+    #[prost(uint64, optional, tag = "11")]
+    pub monthly_spend_limit_cents: ::core::option::Option<u64>,
+    /// Current Execution pause reason, or `CLOUD_EXECUTIONS_PAUSED_REASON_UNSPECIFIED` when live.
+    #[prost(enumeration = "CloudExecutionsPausedReason", tag = "12")]
+    pub executions_paused_reason: i32,
+}
+/// Current billing-period Execution usage and estimated overage.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct CloudExecutionUsage {
+    /// Executions used in the current billing period.
+    #[prost(uint64, tag = "1")]
+    pub used: u64,
+    /// Executions pre-paid in the Plan's base fee (`25,000` Team / `100,000` Enterprise).
+    #[prost(uint64, tag = "2")]
+    pub included: u64,
+    /// Estimated overage charges in cents (`$4.00 / 1,000` above `included`).
+    #[prost(uint64, tag = "3")]
+    pub estimated_overage_cents: u64,
+}
+/// Managed Cloud Subscription Plan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum CloudPlan {
+    /// Unknown or unset Plan.
+    Unspecified = 0,
+    /// Team Plan (`$99/month`, Community Edition).
+    Team = 1,
+    /// Enterprise Plan (`$499/month`, Enterprise Edition).
+    Enterprise = 2,
+}
+impl CloudPlan {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "CLOUD_PLAN_UNSPECIFIED",
+            Self::Team => "CLOUD_PLAN_TEAM",
+            Self::Enterprise => "CLOUD_PLAN_ENTERPRISE",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "CLOUD_PLAN_UNSPECIFIED" => Some(Self::Unspecified),
+            "CLOUD_PLAN_TEAM" => Some(Self::Team),
+            "CLOUD_PLAN_ENTERPRISE" => Some(Self::Enterprise),
+            _ => None,
+        }
+    }
+}
+/// Managed Cloud Subscription lifecycle state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum CloudSubscriptionState {
+    /// Unknown to this client.
+    Unspecified = 0,
+    /// Free trial period.
+    Trialing = 1,
+    /// Paid and current.
+    Active = 2,
+    /// Payment retry in progress; Executions stay live.
+    PastDue = 3,
+    /// Payment retries exhausted; Executions paused (`payment_required`).
+    Unpaid = 4,
+    /// Subscription canceled; Executions paused (`payment_required`).
+    Canceled = 5,
+    /// Staff billing-exempt Organization.
+    Exempt = 6,
+}
+impl CloudSubscriptionState {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "CLOUD_SUBSCRIPTION_STATE_UNSPECIFIED",
+            Self::Trialing => "CLOUD_SUBSCRIPTION_STATE_TRIALING",
+            Self::Active => "CLOUD_SUBSCRIPTION_STATE_ACTIVE",
+            Self::PastDue => "CLOUD_SUBSCRIPTION_STATE_PAST_DUE",
+            Self::Unpaid => "CLOUD_SUBSCRIPTION_STATE_UNPAID",
+            Self::Canceled => "CLOUD_SUBSCRIPTION_STATE_CANCELED",
+            Self::Exempt => "CLOUD_SUBSCRIPTION_STATE_EXEMPT",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "CLOUD_SUBSCRIPTION_STATE_UNSPECIFIED" => Some(Self::Unspecified),
+            "CLOUD_SUBSCRIPTION_STATE_TRIALING" => Some(Self::Trialing),
+            "CLOUD_SUBSCRIPTION_STATE_ACTIVE" => Some(Self::Active),
+            "CLOUD_SUBSCRIPTION_STATE_PAST_DUE" => Some(Self::PastDue),
+            "CLOUD_SUBSCRIPTION_STATE_UNPAID" => Some(Self::Unpaid),
+            "CLOUD_SUBSCRIPTION_STATE_CANCELED" => Some(Self::Canceled),
+            "CLOUD_SUBSCRIPTION_STATE_EXEMPT" => Some(Self::Exempt),
+            _ => None,
+        }
+    }
+}
+/// How payments are collected for the Organization's Subscription.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum CloudCollectionMethod {
+    /// Unknown to this client.
+    Unspecified = 0,
+    /// Self-serve card or automatic payment method.
+    ChargeAutomatically = 1,
+    /// Custom invoiced Subscription.
+    SendInvoice = 2,
+}
+impl CloudCollectionMethod {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "CLOUD_COLLECTION_METHOD_UNSPECIFIED",
+            Self::ChargeAutomatically => "CLOUD_COLLECTION_METHOD_CHARGE_AUTOMATICALLY",
+            Self::SendInvoice => "CLOUD_COLLECTION_METHOD_SEND_INVOICE",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "CLOUD_COLLECTION_METHOD_UNSPECIFIED" => Some(Self::Unspecified),
+            "CLOUD_COLLECTION_METHOD_CHARGE_AUTOMATICALLY" => {
+                Some(Self::ChargeAutomatically)
+            }
+            "CLOUD_COLLECTION_METHOD_SEND_INVOICE" => Some(Self::SendInvoice),
+            _ => None,
+        }
+    }
+}
+/// Generated client implementations.
+pub mod cloud_service_client {
+    #![allow(
+        unused_variables,
+        dead_code,
+        missing_docs,
+        clippy::wildcard_imports,
+        clippy::let_unit_value,
+    )]
+    use tonic::codegen::*;
+    use tonic::codegen::http::Uri;
+    /// Managed Cloud Organization billing, usage, and lifecycle controls.
+    /// Registered only when Coral runs with `[cloud]` configured.
+    #[derive(Debug, Clone)]
+    pub struct CloudServiceClient<T> {
+        inner: tonic::client::Grpc<T>,
+    }
+    impl CloudServiceClient<tonic::transport::Channel> {
+        /// Attempt to create a new client by connecting to a given endpoint.
+        pub async fn connect<D>(dst: D) -> Result<Self, tonic::transport::Error>
+        where
+            D: TryInto<tonic::transport::Endpoint>,
+            D::Error: Into<StdError>,
+        {
+            let conn = tonic::transport::Endpoint::new(dst)?.connect().await?;
+            Ok(Self::new(conn))
+        }
+    }
+    impl<T> CloudServiceClient<T>
+    where
+        T: tonic::client::GrpcService<tonic::body::Body>,
+        T::Error: Into<StdError>,
+        T::ResponseBody: Body<Data = Bytes> + std::marker::Send + 'static,
+        <T::ResponseBody as Body>::Error: Into<StdError> + std::marker::Send,
+    {
+        pub fn new(inner: T) -> Self {
+            let inner = tonic::client::Grpc::new(inner);
+            Self { inner }
+        }
+        pub fn with_origin(inner: T, origin: Uri) -> Self {
+            let inner = tonic::client::Grpc::with_origin(inner, origin);
+            Self { inner }
+        }
+        pub fn with_interceptor<F>(
+            inner: T,
+            interceptor: F,
+        ) -> CloudServiceClient<InterceptedService<T, F>>
+        where
+            F: tonic::service::Interceptor,
+            T::ResponseBody: Default,
+            T: tonic::codegen::Service<
+                http::Request<tonic::body::Body>,
+                Response = http::Response<
+                    <T as tonic::client::GrpcService<tonic::body::Body>>::ResponseBody,
+                >,
+            >,
+            <T as tonic::codegen::Service<
+                http::Request<tonic::body::Body>,
+            >>::Error: Into<StdError> + std::marker::Send + std::marker::Sync,
+        {
+            CloudServiceClient::new(InterceptedService::new(inner, interceptor))
+        }
+        /// Compress requests with the given encoding.
+        ///
+        /// This requires the server to support it otherwise it might respond with an
+        /// error.
+        #[must_use]
+        pub fn send_compressed(mut self, encoding: CompressionEncoding) -> Self {
+            self.inner = self.inner.send_compressed(encoding);
+            self
+        }
+        /// Enable decompressing responses.
+        #[must_use]
+        pub fn accept_compressed(mut self, encoding: CompressionEncoding) -> Self {
+            self.inner = self.inner.accept_compressed(encoding);
+            self
+        }
+        /// Limits the maximum size of a decoded message.
+        ///
+        /// Default: `4MB`
+        #[must_use]
+        pub fn max_decoding_message_size(mut self, limit: usize) -> Self {
+            self.inner = self.inner.max_decoding_message_size(limit);
+            self
+        }
+        /// Limits the maximum size of an encoded message.
+        ///
+        /// Default: `usize::MAX`
+        #[must_use]
+        pub fn max_encoding_message_size(mut self, limit: usize) -> Self {
+            self.inner = self.inner.max_encoding_message_size(limit);
+            self
+        }
+        /// Reads the Organization's current Plan, Subscription state, Execution usage,
+        /// and monthly spend limit, refreshing Coral's cached Cloud state.
+        pub async fn get_cloud_billing(
+            &mut self,
+            request: impl tonic::IntoRequest<super::GetCloudBillingRequest>,
+        ) -> std::result::Result<tonic::Response<super::CloudBilling>, tonic::Status> {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/coral.management.v1.CloudService/GetCloudBilling",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new(
+                        "coral.management.v1.CloudService",
+                        "GetCloudBilling",
+                    ),
+                );
+            self.inner.unary(req, path, codec).await
+        }
+        /// Switches a self-serve Subscription between Team and Enterprise, or cancels
+        /// a scheduled period-end downgrade.
+        pub async fn switch_cloud_plan(
+            &mut self,
+            request: impl tonic::IntoRequest<super::SwitchCloudPlanRequest>,
+        ) -> std::result::Result<tonic::Response<super::CloudBilling>, tonic::Status> {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/coral.management.v1.CloudService/SwitchCloudPlan",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new(
+                        "coral.management.v1.CloudService",
+                        "SwitchCloudPlan",
+                    ),
+                );
+            self.inner.unary(req, path, codec).await
+        }
+        /// Sets or clears the Organization's optional monthly spend limit.
+        pub async fn set_cloud_spend_limit(
+            &mut self,
+            request: impl tonic::IntoRequest<super::SetCloudSpendLimitRequest>,
+        ) -> std::result::Result<tonic::Response<super::CloudBilling>, tonic::Status> {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/coral.management.v1.CloudService/SetCloudSpendLimit",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new(
+                        "coral.management.v1.CloudService",
+                        "SetCloudSpendLimit",
+                    ),
+                );
+            self.inner.unary(req, path, codec).await
+        }
+        /// Creates an Organization-Host-locked Stripe Billing Portal session.
+        pub async fn create_cloud_billing_portal_session(
+            &mut self,
+            request: impl tonic::IntoRequest<
+                super::CreateCloudBillingPortalSessionRequest,
+            >,
+        ) -> std::result::Result<
+            tonic::Response<super::CreateCloudBillingPortalSessionResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/coral.management.v1.CloudService/CreateCloudBillingPortalSession",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new(
+                        "coral.management.v1.CloudService",
+                        "CreateCloudBillingPortalSession",
+                    ),
+                );
+            self.inner.unary(req, path, codec).await
+        }
+        /// Permanently deletes the managed Cloud Organization after exact name confirmation.
+        pub async fn delete_cloud_organization(
+            &mut self,
+            request: impl tonic::IntoRequest<super::DeleteCloudOrganizationRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::DeleteCloudOrganizationResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/coral.management.v1.CloudService/DeleteCloudOrganization",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new(
+                        "coral.management.v1.CloudService",
+                        "DeleteCloudOrganization",
+                    ),
+                );
+            self.inner.unary(req, path, codec).await
+        }
+    }
+}
+/// Generated server implementations.
+#[allow(dead_code, unreachable_pub)]
+pub(crate) mod cloud_service_server {
+    #![allow(
+        unused_variables,
+        dead_code,
+        missing_docs,
+        clippy::wildcard_imports,
+        clippy::let_unit_value,
+    )]
+    use tonic::codegen::*;
+    /// Generated trait containing gRPC methods that should be implemented for use with CloudServiceServer.
+    #[async_trait]
+    pub trait CloudService: std::marker::Send + std::marker::Sync + 'static {
+        /// Reads the Organization's current Plan, Subscription state, Execution usage,
+        /// and monthly spend limit, refreshing Coral's cached Cloud state.
+        async fn get_cloud_billing(
+            &self,
+            request: tonic::Request<super::GetCloudBillingRequest>,
+        ) -> std::result::Result<tonic::Response<super::CloudBilling>, tonic::Status>;
+        /// Switches a self-serve Subscription between Team and Enterprise, or cancels
+        /// a scheduled period-end downgrade.
+        async fn switch_cloud_plan(
+            &self,
+            request: tonic::Request<super::SwitchCloudPlanRequest>,
+        ) -> std::result::Result<tonic::Response<super::CloudBilling>, tonic::Status>;
+        /// Sets or clears the Organization's optional monthly spend limit.
+        async fn set_cloud_spend_limit(
+            &self,
+            request: tonic::Request<super::SetCloudSpendLimitRequest>,
+        ) -> std::result::Result<tonic::Response<super::CloudBilling>, tonic::Status>;
+        /// Creates an Organization-Host-locked Stripe Billing Portal session.
+        async fn create_cloud_billing_portal_session(
+            &self,
+            request: tonic::Request<super::CreateCloudBillingPortalSessionRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::CreateCloudBillingPortalSessionResponse>,
+            tonic::Status,
+        >;
+        /// Permanently deletes the managed Cloud Organization after exact name confirmation.
+        async fn delete_cloud_organization(
+            &self,
+            request: tonic::Request<super::DeleteCloudOrganizationRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::DeleteCloudOrganizationResponse>,
+            tonic::Status,
+        >;
+    }
+    /// Managed Cloud Organization billing, usage, and lifecycle controls.
+    /// Registered only when Coral runs with `[cloud]` configured.
+    #[derive(Debug)]
+    pub struct CloudServiceServer<T> {
+        inner: Arc<T>,
+        accept_compression_encodings: EnabledCompressionEncodings,
+        send_compression_encodings: EnabledCompressionEncodings,
+        max_decoding_message_size: Option<usize>,
+        max_encoding_message_size: Option<usize>,
+    }
+    impl<T> CloudServiceServer<T> {
+        pub fn new(inner: T) -> Self {
+            Self::from_arc(Arc::new(inner))
+        }
+        pub fn from_arc(inner: Arc<T>) -> Self {
+            Self {
+                inner,
+                accept_compression_encodings: Default::default(),
+                send_compression_encodings: Default::default(),
+                max_decoding_message_size: None,
+                max_encoding_message_size: None,
+            }
+        }
+        pub fn with_interceptor<F>(
+            inner: T,
+            interceptor: F,
+        ) -> InterceptedService<Self, F>
+        where
+            F: tonic::service::Interceptor,
+        {
+            InterceptedService::new(Self::new(inner), interceptor)
+        }
+        /// Enable decompressing requests with the given encoding.
+        #[must_use]
+        pub fn accept_compressed(mut self, encoding: CompressionEncoding) -> Self {
+            self.accept_compression_encodings.enable(encoding);
+            self
+        }
+        /// Compress responses with the given encoding, if the client supports it.
+        #[must_use]
+        pub fn send_compressed(mut self, encoding: CompressionEncoding) -> Self {
+            self.send_compression_encodings.enable(encoding);
+            self
+        }
+        /// Limits the maximum size of a decoded message.
+        ///
+        /// Default: `4MB`
+        #[must_use]
+        pub fn max_decoding_message_size(mut self, limit: usize) -> Self {
+            self.max_decoding_message_size = Some(limit);
+            self
+        }
+        /// Limits the maximum size of an encoded message.
+        ///
+        /// Default: `usize::MAX`
+        #[must_use]
+        pub fn max_encoding_message_size(mut self, limit: usize) -> Self {
+            self.max_encoding_message_size = Some(limit);
+            self
+        }
+    }
+    impl<T, B> tonic::codegen::Service<http::Request<B>> for CloudServiceServer<T>
+    where
+        T: CloudService,
+        B: Body + std::marker::Send + 'static,
+        B::Error: Into<StdError> + std::marker::Send + 'static,
+    {
+        type Response = http::Response<tonic::body::Body>;
+        type Error = std::convert::Infallible;
+        type Future = BoxFuture<Self::Response, Self::Error>;
+        fn poll_ready(
+            &mut self,
+            _cx: &mut Context<'_>,
+        ) -> Poll<std::result::Result<(), Self::Error>> {
+            Poll::Ready(Ok(()))
+        }
+        fn call(&mut self, req: http::Request<B>) -> Self::Future {
+            match req.uri().path() {
+                "/coral.management.v1.CloudService/GetCloudBilling" => {
+                    #[allow(non_camel_case_types)]
+                    struct GetCloudBillingSvc<T: CloudService>(pub Arc<T>);
+                    impl<
+                        T: CloudService,
+                    > tonic::server::UnaryService<super::GetCloudBillingRequest>
+                    for GetCloudBillingSvc<T> {
+                        type Response = super::CloudBilling;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::GetCloudBillingRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as CloudService>::get_cloud_billing(&inner, request)
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = GetCloudBillingSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/coral.management.v1.CloudService/SwitchCloudPlan" => {
+                    #[allow(non_camel_case_types)]
+                    struct SwitchCloudPlanSvc<T: CloudService>(pub Arc<T>);
+                    impl<
+                        T: CloudService,
+                    > tonic::server::UnaryService<super::SwitchCloudPlanRequest>
+                    for SwitchCloudPlanSvc<T> {
+                        type Response = super::CloudBilling;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::SwitchCloudPlanRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as CloudService>::switch_cloud_plan(&inner, request)
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = SwitchCloudPlanSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/coral.management.v1.CloudService/SetCloudSpendLimit" => {
+                    #[allow(non_camel_case_types)]
+                    struct SetCloudSpendLimitSvc<T: CloudService>(pub Arc<T>);
+                    impl<
+                        T: CloudService,
+                    > tonic::server::UnaryService<super::SetCloudSpendLimitRequest>
+                    for SetCloudSpendLimitSvc<T> {
+                        type Response = super::CloudBilling;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::SetCloudSpendLimitRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as CloudService>::set_cloud_spend_limit(&inner, request)
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = SetCloudSpendLimitSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/coral.management.v1.CloudService/CreateCloudBillingPortalSession" => {
+                    #[allow(non_camel_case_types)]
+                    struct CreateCloudBillingPortalSessionSvc<T: CloudService>(
+                        pub Arc<T>,
+                    );
+                    impl<
+                        T: CloudService,
+                    > tonic::server::UnaryService<
+                        super::CreateCloudBillingPortalSessionRequest,
+                    > for CreateCloudBillingPortalSessionSvc<T> {
+                        type Response = super::CreateCloudBillingPortalSessionResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<
+                                super::CreateCloudBillingPortalSessionRequest,
+                            >,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as CloudService>::create_cloud_billing_portal_session(
+                                        &inner,
+                                        request,
+                                    )
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = CreateCloudBillingPortalSessionSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/coral.management.v1.CloudService/DeleteCloudOrganization" => {
+                    #[allow(non_camel_case_types)]
+                    struct DeleteCloudOrganizationSvc<T: CloudService>(pub Arc<T>);
+                    impl<
+                        T: CloudService,
+                    > tonic::server::UnaryService<super::DeleteCloudOrganizationRequest>
+                    for DeleteCloudOrganizationSvc<T> {
+                        type Response = super::DeleteCloudOrganizationResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<
+                                super::DeleteCloudOrganizationRequest,
+                            >,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as CloudService>::delete_cloud_organization(
+                                        &inner,
+                                        request,
+                                    )
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = DeleteCloudOrganizationSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                _ => {
+                    Box::pin(async move {
+                        let mut response = http::Response::new(
+                            tonic::body::Body::default(),
+                        );
+                        let headers = response.headers_mut();
+                        headers
+                            .insert(
+                                tonic::Status::GRPC_STATUS,
+                                (tonic::Code::Unimplemented as i32).into(),
+                            );
+                        headers
+                            .insert(
+                                http::header::CONTENT_TYPE,
+                                tonic::metadata::GRPC_CONTENT_TYPE,
+                            );
+                        Ok(response)
+                    })
+                }
+            }
+        }
+    }
+    impl<T> Clone for CloudServiceServer<T> {
+        fn clone(&self) -> Self {
+            let inner = self.inner.clone();
+            Self {
+                inner,
+                accept_compression_encodings: self.accept_compression_encodings,
+                send_compression_encodings: self.send_compression_encodings,
+                max_decoding_message_size: self.max_decoding_message_size,
+                max_encoding_message_size: self.max_encoding_message_size,
+            }
+        }
+    }
+    /// Generated gRPC service name
+    pub const SERVICE_NAME: &str = "coral.management.v1.CloudService";
+    impl<T> tonic::server::NamedService for CloudServiceServer<T> {
         const NAME: &'static str = SERVICE_NAME;
     }
 }

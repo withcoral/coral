@@ -40,6 +40,8 @@ interface SidebarProps {
   organizationOwner?: boolean
   /** False when the deployment turned secret stores off. */
   secretStoresEnabled?: boolean
+  /** True only when Coral runs as a managed Cloud organization (`[cloud]`). */
+  cloudManaged?: boolean
   /** External organization console base URL without a trailing slash; null when unset. */
   consoleUrl?: string | null
   userName?: string
@@ -212,6 +214,7 @@ function SidebarContents({
   area = 'work',
   organizationOwner = false,
   secretStoresEnabled = true,
+  cloudManaged = false,
   consoleUrl,
   userName,
   workspaces = [],
@@ -230,7 +233,7 @@ function SidebarContents({
   const accountLabel = auth.mode === 'disabled' ? 'Local user' : name || 'Account'
   const people = auth.mode === 'required'
   const inSettings = area === 'settings'
-  const reader = { organizationOwner, people, secretStoresEnabled }
+  const reader = { organizationOwner, people, secretStoresEnabled, cloudManaged }
   // The section Settings opens: the first one this reader has.
   const firstSection = settingsNav(reader)[0]
   const switchOrganizationUrl = people && consoleUrl ? `${consoleUrl}/organizations` : undefined

@@ -34,6 +34,7 @@ async fn activity_roots_page_tasks_and_standalone_runs_without_duplicating_accep
             &scope,
             &crate::ActivityWindow::Edge,
             1,
+            None,
         )
         .await
         .unwrap();
@@ -47,6 +48,7 @@ async fn activity_roots_page_tasks_and_standalone_runs_without_duplicating_accep
             &scope,
             &crate::ActivityWindow::At(page.rows.first().unwrap().identity()),
             2,
+            None,
         )
         .await
         .unwrap();
@@ -70,6 +72,7 @@ async fn activity_roots_page_tasks_and_standalone_runs_without_duplicating_accep
             &scope,
             &crate::ActivityWindow::After(page.rows.first().unwrap().identity()),
             1,
+            None,
         )
         .await
         .unwrap();
@@ -86,6 +89,7 @@ async fn activity_roots_page_tasks_and_standalone_runs_without_duplicating_accep
             &scope,
             &crate::ActivityWindow::Before(next.rows.first().unwrap().identity()),
             1,
+            None,
         )
         .await
         .unwrap();
@@ -103,6 +107,7 @@ async fn activity_roots_page_tasks_and_standalone_runs_without_duplicating_accep
                 coral_run::RunId::parse("00000000-0000-4000-8000-000000000099").unwrap(),
             )),
             1,
+            None,
         )
         .await
         .unwrap();
@@ -120,6 +125,7 @@ async fn activity_roots_page_tasks_and_standalone_runs_without_duplicating_accep
             &scope,
             &crate::ActivityWindow::Edge,
             10,
+            None,
         )
         .await
         .unwrap();
@@ -355,6 +361,7 @@ async fn scoped_task_children_and_exact_execution_reads_keep_associations_privat
             &scope,
             &ActivityWindow::Edge,
             25,
+            None,
         )
         .await
         .unwrap();

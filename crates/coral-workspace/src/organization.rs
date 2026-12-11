@@ -13,7 +13,7 @@ mod member_email;
 #[path = "organization_repository.rs"]
 mod repository;
 
-pub use member_email::{EmailAdmission, EmailChanges, InviteMode};
+pub use member_email::{EmailAdmission, EmailChanges, FirstOwnerProfile, InviteMode};
 
 pub use repository::restrict_current_members;
 
@@ -260,6 +260,17 @@ impl OrganizationModule {
         Ok(user)
     }
 
+    /// Checks whether the Organization has at least one current Owner (enabled
+    /// or disabled, never removed).
+    /// # Errors
+    /// Returns persistence failures.
+    pub async fn has_owner(&self) -> Result<bool, Error> {
+        let mut tx = self.database.begin_read_snapshot().await?;
+        let exists = repository::has_current_owner(&mut tx).await?;
+        tx.commit().await?;
+        Ok(exists)
+    }
+
     /// Checks current Organization Owner authority without granting resource visibility.
     /// # Errors
     /// Denies missing, disabled, and non-Owner Membership.
@@ -327,6 +338,22 @@ impl OrganizationModule {
         user_id: &UserId,
     ) -> Result<(), Error> {
         hold_user(tx, user_id).await.map(|_held| ())
+    }
+
+    /// Authorizes `actor` as a current enabled Organization Owner and holds
+    /// `target`'s current Organization Membership (enabled or disabled)
+    /// through the caller's commit.
+    /// # Errors
+    /// Denies a caller who is not a current enabled Owner with
+    /// [`Error::PermissionDenied`] before inspecting `target`, and refuses an
+    /// unknown or removed `target` with [`Error::OrganizationMembershipNotFound`].
+    pub async fn hold_owner_target_in_transaction(
+        tx: &mut Transaction<'_>,
+        actor: &AuthenticatedUser,
+        target: &UserId,
+    ) -> Result<(), Error> {
+        hold_owner_target(tx, actor, target).await?;
+        Ok(())
     }
 
     /// Holds current Owner authority through the caller's administrative commit.
@@ -408,11 +435,7 @@ impl OrganizationModule {
         role: Option<OrganizationRole>,
         enabled: Option<bool>,
     ) -> Result<(OrganizationMembership, crate::UserProfile), Error> {
-        // All Organization administrators take this hold before User row holds.
-        repository::hold_administration(tx).await?;
-        require_owner(tx, context.actor()).await?;
-        hold_target(tx, context.actor(), user_id).await?;
-        let mut membership = read_membership(tx, user_id).await.map_err(absent_target)?;
+        let mut membership = hold_owner_target(tx, context.actor(), user_id).await?;
         if !if_match.admits(membership.version) {
             return Err(Error::OrganizationAuthorityConflict);
         }
@@ -765,6 +788,21 @@ pub(crate) async fn hold_user(
             crate::Denial::NoOrganizationMembership,
         ))
         .map(|membership| membership.authenticated())
+}
+
+/// Serializes on the Organization administration guard, requires `actor` to be
+/// a current enabled Owner, holds `target`, and returns `target`'s current
+/// Organization Membership.
+async fn hold_owner_target(
+    tx: &mut Transaction<'_>,
+    actor: &AuthenticatedUser,
+    target: &UserId,
+) -> Result<OrganizationMembership, Error> {
+    // All Organization administrators take this hold before User row holds.
+    repository::hold_administration(tx).await?;
+    require_owner(tx, actor).await?;
+    hold_target(tx, actor, target).await?;
+    read_membership(tx, target).await.map_err(absent_target)
 }
 
 /// Holds a User that a request names, and says whether there was a row to

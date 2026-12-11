@@ -41,13 +41,13 @@ npm run e2e:serve --prefix apps/reef
 
 ### One product suite, plus small tests for the differences
 
-| Suite            | What it proves                                                                                                             | Discovery                               |
-| ---------------- | -------------------------------------------------------------------------------------------------------------------------- | --------------------------------------- |
-| `main` (default) | Provider, Account, Workspace, Agent, activity, identity and permission journeys, with genuine sign-in                      | `scenarios/main/**/*.test.ts`           |
-| `local-mode`     | No sign-in ceremony, implicit Owner Membership, lifecycle fences, loopback access and parity scenarios                     | `scenarios/local-mode/**/*.test.ts`     |
-| `desktop`        | The packaged Desktop app: its supervisor, its window, background, quit and relaunch                                        | `scenarios/desktop/**/*.test.ts`        |
-| `multi-instance` | Two Coral Instances and two dialed Run Executors on one Postgres database share its waiting Runs                           | `scenarios/multi-instance/**/*.test.ts` |
-| `helm-install`   | An Install from the Helm chart on kind runs a program and sends telemetry; given an earlier chart, upgrades and rolls back | `scenarios/helm-install/**/*.test.ts`   |
+| Suite            | What it proves                                                                                                                    | Discovery                               |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------- |
+| `main` (default) | Provider, Account, Workspace, Agent, activity, identity and permission journeys, with genuine sign-in                             | `scenarios/main/**/*.test.ts`           |
+| `local-mode`     | No sign-in ceremony, implicit Owner Membership, lifecycle fences, loopback access and parity scenarios                            | `scenarios/local-mode/**/*.test.ts`     |
+| `desktop`        | The packaged Desktop app: its supervisor, its window, background, quit and relaunch                                               | `scenarios/desktop/**/*.test.ts`        |
+| `multi-instance` | Two Coral Instances and two dialed Run Executors on one Postgres database share its waiting Runs                                  | `scenarios/multi-instance/**/*.test.ts` |
+| `helm-install`   | An Install from the Helm chart on kind or EKS runs a program and sends telemetry; given an earlier chart, upgrades and rolls back | `scenarios/helm-install/**/*.test.ts`   |
 
 `main` is the default; `--suite main` selects it explicitly. `local-mode` means the
 no-sign-in deployment, not tests running on your machine.
@@ -286,7 +286,10 @@ Supported host options are `REEL_CONTAINER_ENGINE` (`docker` or `podman`),
 `REEL_INSTALL_CORAL_IMAGE`, `REEL_INSTALL_WEB_IMAGE`, `REEL_INSTALL_KUBERNETES`,
 `REEL_INSTALL_CHART`, `REEL_INSTALL_IMAGES_TXT`, `REEL_INSTALL_UPGRADE_FROM`,
 `REEL_INSTALL_UPGRADE_FROM_VERSION` and `REEL_KEEP_INSTALL=1` (see
-[The Helm chart on kind](#the-helm-chart-on-kind)). Other developer credentials, database URLs,
+[The Helm chart on kind](#the-helm-chart-on-kind)), and on EKS
+`REEL_INSTALL_PLATFORM=eks`, `REEL_INSTALL_EKS_RUN` and
+`REEL_INSTALL_UPGRADE_FROM_IMAGES_TXT` (see
+[The Helm chart on EKS](#the-helm-chart-on-eks)). Other developer credentials, database URLs,
 fixture settings and TLS-disable variables do not cross into the container.
 Viewer settings remain `E2E_RESULTS_PORT` and `E2E_RESULTS_ORIGIN` as described above.
 
@@ -450,6 +453,58 @@ and every pod's log, in every namespace, under
 `install/cluster/` in the run directory, then deletes the cluster. Set
 `REEL_KEEP_INSTALL=1` to keep it; Reel prints its kubeconfig. The Install's
 logs are in that folder, not beside the scenario.
+
+## The Helm chart on EKS
+
+`REEL_INSTALL_PLATFORM=eks` runs the same suite on the documented reference
+platform: Amazon EKS, with the database on RDS and routing through an
+`Ingress` on the AWS Load Balancer Controller. The workflow
+`.github/workflows/chart-eks.yml` runs it in withcoral/coral-cloud's
+`k8s-install-test` account, whose `infra/k8s-install-test` README is the
+contract for what a run may do. `release.yml` calls it on each release.
+
+To try a change to the check without a release, dispatch **Chart on EKS** on
+your branch, and give it a published version whose chart and images to test.
+The run waits until a reviewer of the environment `chart-test-manual` approves
+it: it runs your branch's code with the account's role.
+
+`install/eks.ts` sets up the run on the host. `REEL_INSTALL_EKS_RUN` names it:
+
+- It finds the zone `k8s-install.ci.withcoral.com` and its issued ACM
+  certificate `*.k8s-install.ci.withcoral.com` by name, before it makes
+  anything.
+- It scales the node group up, and makes the namespace `chart-test-<run>`.
+- A pod there, as the RDS administrator, makes the role and the database
+  `chart_test_<run>`, with pgvector and `pg_trgm`. Coral connects with
+  `sslmode=verify-full` and the RDS CA bundle, as the docs say.
+- The chart installs with the release's images, by the digests in
+  `REEL_INSTALL_IMAGES_TXT`, the default sizes, and the docs' ALB
+  annotations. The ALB serves that certificate. It answers only the runner's
+  address and the one the cluster's pods leave by.
+- An upgrade rehearsal first installs the chart in `REEL_INSTALL_UPGRADE_FROM`,
+  a `.tgz` on disk, never an `oci://` reference, with the images that
+  `REEL_INSTALL_UPGRADE_FROM_IMAGES_TXT` pins by digest. The job pulls that
+  chart and checks it and both images with cosign against the earlier
+  release's identity first.
+- Once the ALB exists, an A and an AAAA alias in the zone point each of
+  `chart-test-<run>`, `chart-test-<run>-auth` and `chart-test-<run>-mcp` at
+  it.
+
+The Install's pods can't reach the runner, which sits behind NAT. A chisel
+server in the namespace carries their calls back: the runner reaches it with
+`kubectl port-forward` on the Docker network's gateway, and a chisel client on
+that network sends them on to the Reel container, as `reel`. The pods call the
+identity provider at `reel-idp.chart-test-<run>.svc.cluster.local`, the
+telemetry sink at `reel-telemetry`, and the provider fixtures at
+`reel-fixtures`, on the ports in `E2E_FIXTURE_PORTS`. The container maps the
+identity provider's name to itself, so the browser uses the same issuer.
+The host needs Linux for the gateway's address.
+
+At the end the host saves the namespace's objects, events and pod logs under
+`install/cluster/`, then `install/eks-cleanup.ts` drops the database and the
+role, deletes the records and the namespace, and scales the nodes to 0. It
+changes nothing that is already gone, and the release workflow runs it again
+whatever happened. coral-cloud's daily sweep removes what a killed run left.
 
 ## Authenticated multi-User fixture
 

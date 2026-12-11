@@ -109,6 +109,21 @@ describe('Activity record tooltip', () => {
     },
   )
 
+  // Intent: the task filter says in a Task's tooltip what matched in its Runs.
+  // Catches: a Task listed for a Run with nothing that says which Run, a count that
+  // includes the Run shown, or a match claimed for a Task that has none.
+  it.each<[name: string, count: number | undefined, more: string | undefined]>([
+    ['several Runs', 3, 'and 2 more'],
+    ['one Run', 1, undefined],
+    ['no Run', undefined, undefined],
+  ])('says what the filter matched in a Task with %s that match', (_, count, more) => {
+    const matchingRun = count ? { intent: 'Export invoices', count } : undefined
+    render(<RecordTooltip row={traceTask({ matchingRun })} />)
+    expect(screen.queryByText('Matching run') !== null).toBe(Boolean(count))
+    expect(screen.queryByText('Export invoices') !== null).toBe(Boolean(count))
+    expect(screen.queryByText(/ more$/)?.textContent).toBe(more)
+  })
+
   it('omits a zero wait after dispatch instead of adding an empty metadata row', () => {
     render(<RecordTooltip row={traceCall(run, 'immediate', [2000, 2000, 3000])} />)
     expect(screen.queryByText('Waiting')).not.toBeInTheDocument()

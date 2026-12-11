@@ -13,13 +13,15 @@
 //! each reconcile pass, and it drains once when the model is ready.
 //!
 //! The model runs only for a text that has no reusable vector in the same
-//! Workspace: one of the current Embedder revision whose row keeps the
+//! Workspace: one of a same-model Embedder revision whose row keeps the
 //! SHA-256 of the text it was made from, written with its stamp. Before
 //! the model runs on a batch, a row whose own vector was made from its text
-//! keeps that vector and takes the row's new stamp, and a row whose text
-//! another row's vector was made from takes that vector through the same
-//! write as a model vector. A new Generation of a Provider whose Tools did
-//! not change, or a row written again with the same text, so runs no model.
+//! keeps that vector and promotes its revision and stamp in place, and a row
+//! whose text another row's vector was made from takes that vector through
+//! the same write as a model vector. Unchanged Tools in a new Generation,
+//! unchanged texts after a same-model index-text change, and rows written
+//! again with the same text therefore run no model when a reusable vector
+//! holds a valid matching text digest.
 //!
 //! A batch that fails is retried once after a pause. If the database failed,
 //! the drain starts no other batch, lets the running ones end, and the next
@@ -472,12 +474,17 @@ impl SearchIndex {
             .map(|text| text_sha256(text))
             .collect::<Vec<_>>();
         let revision = MANIFEST.embedder_revision();
+        let reusable_revisions = self
+            .embedder_reusable_revisions
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>();
         let reusable = self
             .read_snapshot(async |transaction| {
                 Reusable::read(
                     transaction,
                     workspace_id,
-                    revision.as_str(),
+                    &reusable_revisions,
                     &rows,
                     &digests,
                 )
@@ -518,6 +525,7 @@ impl SearchIndex {
             .write_batch(
                 workspace_id,
                 revision.as_str(),
+                &reusable_revisions,
                 &moves,
                 &copies,
                 &model_vectors,
@@ -535,12 +543,13 @@ impl SearchIndex {
     }
 
     /// Writes one batch in one transaction under the Workspace's index lock:
-    /// moves each stamp of `moves` onto its row's own vector, and writes
+    /// promotes each row of `moves` in place on its own vector, and writes
     /// `copies` and `model_vectors`.
     async fn write_batch(
         &self,
         workspace_id: &WorkspaceId,
         revision: &str,
+        reusable_revisions: &[&str],
         moves: &[StampMove<'_>],
         copies: &[EntityVector<'_>],
         model_vectors: &[EntityVector<'_>],
@@ -548,8 +557,14 @@ impl SearchIndex {
         self.within_limit(async {
             let mut transaction = self.database.begin().await?;
             indexer::lock_workspace(&mut transaction, workspace_id).await?;
-            let restamped =
-                repository::move_stamps(&mut transaction, workspace_id, revision, moves).await?;
+            let restamped = repository::move_stamps(
+                &mut transaction,
+                workspace_id,
+                revision,
+                reusable_revisions,
+                moves,
+            )
+            .await?;
             let taken =
                 repository::write_vectors(&mut transaction, workspace_id, revision, copies).await?;
             let embedded =
@@ -638,17 +653,18 @@ struct Reusable {
 }
 
 impl Reusable {
-    /// Reads, from the vectors of `revision` in the Workspace, the vectors
-    /// `rows` can reuse. `digests` holds the digest of each row's text.
+    /// Reads, from the vectors of `reusable_revisions` in the Workspace, the
+    /// vectors `rows` can reuse. `digests` holds the digest of each row's text.
     async fn read(
         transaction: &mut coral_db::Transaction<'_>,
         workspace_id: &WorkspaceId,
-        revision: &str,
+        reusable_revisions: &[&str],
         rows: &[EntityText],
         digests: &[TextSha256],
     ) -> Result<Self, IndexError> {
         let stored =
-            repository::vectors_of_texts(transaction, workspace_id, revision, digests).await?;
+            repository::vectors_of_texts(transaction, workspace_id, reusable_revisions, digests)
+                .await?;
         let own_matches = rows
             .iter()
             .zip(digests)

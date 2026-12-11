@@ -193,6 +193,7 @@ impl LifecycleListener {
         database: Arc<coral_db::Database>,
         readiness: ListenerReadiness,
         clock: Arc<dyn Clock>,
+        cloud: Option<coral_cloud::CloudModule>,
     ) -> Result<RunningLifecycleServer, LifecycleServerError> {
         let listener =
             TcpListener::bind(self.bind)
@@ -205,12 +206,14 @@ impl LifecycleListener {
             .local_addr()
             .map_err(LifecycleServerError::LocalAddr)?;
         let workspaces = WorkspaceModule::new(Arc::clone(&database));
+        let has_cloud = cloud.is_some();
         let state = LifecycleHttpState {
             credentials: self.credentials,
             workflow: UpstreamLifecycleWorkflow::new(database, workspaces),
             clock,
+            cloud,
         };
-        let api_routes = Router::new()
+        let mut api_routes = Router::new()
             .route(
                 "/lifecycle/v1/members/sync",
                 post(sync_member).layer(DefaultBodyLimit::max(BODY_LIMIT_BYTES)),
@@ -218,8 +221,14 @@ impl LifecycleListener {
             .route(
                 "/lifecycle/v1/owners/designate",
                 post(designate_owner).layer(DefaultBodyLimit::max(BODY_LIMIT_BYTES)),
-            )
-            .with_state(state);
+            );
+        if has_cloud {
+            api_routes = api_routes.route(
+                "/lifecycle/v1/cloud/state",
+                post(push_cloud_state).layer(DefaultBodyLimit::max(BODY_LIMIT_BYTES)),
+            );
+        }
+        let api_routes = api_routes.with_state(state);
         let router = health_routes(
             coral_telemetry::trace_http_routes(
                 api_routes,
@@ -307,6 +316,7 @@ struct LifecycleHttpState {
     credentials: LifecycleCredentials,
     workflow: UpstreamLifecycleWorkflow,
     clock: Arc<dyn Clock>,
+    cloud: Option<coral_cloud::CloudModule>,
 }
 
 #[derive(Deserialize)]
@@ -369,6 +379,20 @@ struct DesignateOwnerResponse {
     user_id: String,
     created: bool,
     enabled: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PushCloudStateRequest {
+    plan: coral_cloud::CloudPlan,
+    features: Vec<String>,
+    #[serde(default)]
+    executions_paused_reason: Option<coral_cloud::ExecutionsPausedReason>,
+}
+
+#[derive(Serialize)]
+struct PushCloudStateResponse {
+    outcome: &'static str,
 }
 
 #[derive(Serialize)]
@@ -589,19 +613,71 @@ async fn designate_owner(State(state): State<LifecycleHttpState>, request: Reque
     }
 }
 
-fn map_lifecycle_error(error: &LifecycleError) -> Response {
-    if let Some(db_error) = error.database_error()
-        && db_error.is_unanswered()
-    {
-        tracing::warn!(
-            error.type = coral_telemetry::safe::kind(db_error.code()),
-            "the database did not answer the lifecycle listener"
-        );
+async fn push_cloud_state(State(state): State<LifecycleHttpState>, request: Request) -> Response {
+    let Some(cloud) = &state.cloud else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if let Some(rejected) = admit_lifecycle_post(request.headers(), &state.credentials) {
+        return rejected;
+    }
+    let Ok(body) = to_bytes(request.into_body(), BODY_LIMIT_BYTES).await else {
         return error_response(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "unavailable",
-            "lifecycle storage is temporarily unavailable",
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "payload_too_large",
+            "request body must be at most 16 KiB",
         );
+    };
+    let Ok(payload) = serde_json::from_slice::<PushCloudStateRequest>(&body) else {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "request body must be valid JSON matching the cloud-state schema",
+        );
+    };
+    let snapshot = coral_cloud::CloudStateSnapshot {
+        plan: payload.plan,
+        features: payload.features,
+        executions_paused_reason: payload.executions_paused_reason,
+    };
+    match cloud.apply_pushed_state(snapshot, state.clock.now()).await {
+        Ok(()) => (
+            StatusCode::OK,
+            json_response(&PushCloudStateResponse { outcome: "updated" }),
+        )
+            .into_response(),
+        Err(error) => {
+            if let Some(response) = unanswered_database_response(error.database_error()) {
+                return response;
+            }
+            tracing::error!(
+                error.type = coral_telemetry::safe::kind(error.code()),
+                "cloud state push failed"
+            );
+            error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal",
+                "lifecycle operation failed",
+            )
+        }
+    }
+}
+
+fn unanswered_database_response(db_error: Option<&coral_db::Error>) -> Option<Response> {
+    let db_error = db_error.filter(|err| err.is_unanswered())?;
+    tracing::warn!(
+        error.type = coral_telemetry::safe::kind(db_error.code()),
+        "the database did not answer the lifecycle listener"
+    );
+    Some(error_response(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "unavailable",
+        "lifecycle storage is temporarily unavailable",
+    ))
+}
+
+fn map_lifecycle_error(error: &LifecycleError) -> Response {
+    if let Some(response) = unanswered_database_response(error.database_error()) {
+        return response;
     }
     match error {
         LifecycleError::InvalidInput(message) => {

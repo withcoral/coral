@@ -62,7 +62,7 @@ During a rotation, Coral accepts a token from either variable. For example, `tok
 
 Optional section. Your identity directory or your own tooling calls this listener to suspend members who leave upstream, and to recover the organization when no organization owner can sign in. Without this section, Coral opens no lifecycle listener. It needs [`[auth]`](#auth).
 
-Coral serves this listener over plaintext HTTP. Keep it on a private network.
+Coral serves this listener over plaintext HTTP. Keep it on a private network. To turn it on with the Helm chart, see [Lifecycle listener](/getting-started/self-host/kubernetes#lifecycle-listener).
 
 | Key         | Description                                                                                                                                                                                     | Required                         | Default |
 | ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------- | ------- |
@@ -641,20 +641,33 @@ The Coral UI keeps your users signed in through a web session that Coral holds. 
 
 ### `[auth.provider]`
 
-| Key                       | Description                                                                                                                   | Required                                                                                                                | Default                          |
-| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- | -------------------------------- |
-| `issuer`                  | URL of the OIDC issuer. Must be https, or loopback http.                                                                      | Yes, if `[auth]` section is present                                                                                     | N/A                              |
-| `client_id`               | Client ID used to connect to the OIDC issuer.                                                                                 | Yes, if `[auth]` section is present                                                                                     | N/A                              |
-| `client_secret`           | Client secret used to connect to the OIDC issuer.                                                                             | Yes, if `[auth]` section is present and if `client_secret_env` is absent. Do not set both.                              | N/A                              |
-| `client_secret_env`       | Name of the environment variable that holds the client secret used to connect to the OIDC issuer                              | Yes, if `[auth]` section is present and if `client_secret` is absent. Do not set both.                                  | N/A                              |
-| `scopes`                  | Array of scopes to request from the OIDC issuer. Must include `openid`. An empty array uses the default.                      | No                                                                                                                      | `["openid", "email", "profile"]` |
-| `display_name_claim`      | Name of the claim from the OIDC token used for user display names                                                             | No                                                                                                                      | `email`                          |
-| `name_claim`              | Name of the claim from the OIDC token used for user names                                                                     | No                                                                                                                      | `name`                           |
-| `email_claim`             | Name of the claim from the OIDC token used for user emails                                                                    | No                                                                                                                      | `email`                          |
-| `email_verified_claim`    | Name of the claim from the OIDC token used to check if user email is verified                                                 | No                                                                                                                      | `email_verified`                 |
+`mode` sets how your users sign in. A deployment uses one sign-in mode at a time.
+
+- Without `mode`, or with `mode = "oidc"`, Coral signs users in through an OIDC identity provider. See [Sign in with OIDC](#sign-in-with-oidc).
+- With `mode = "saml"`, Coral signs users in with SAML 2.0. See [Sign in with SAML](#sign-in-with-saml).
+
+Each mode accepts only its own keys. If `[auth.provider]` holds a key that the mode does not know, such as a key of another mode, Coral does not start. The error names the key and the mode. For example, `required_claims` and `[auth.provider.access_token]` apply to OIDC only.
+
+#### Sign in with OIDC
+
+These keys apply when `mode` is omitted or set to `"oidc"`.
+
+| Key                       | Description                                                                                                                   | Required                                                                                                           | Default                          |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | -------------------------------- |
+| `mode`                    | Set it to `"oidc"`, or omit it, to sign users in through an OIDC identity provider.                                           | No                                                                                                                 | `oidc`                           |
+| `issuer`                  | URL of the OIDC issuer. Must be https, or loopback http.                                                                      | Yes                                                                                                                | N/A                              |
+| `client_id`               | Client ID used to connect to the OIDC issuer.                                                                                 | Yes                                                                                                                | N/A                              |
+| `client_secret`           | Client secret used to connect to the OIDC issuer.                                                                             | Yes, when `client_secret_env` is absent. Do not set both.                                                          | N/A                              |
+| `client_secret_env`       | Name of the environment variable that holds the client secret used to connect to the OIDC issuer                              | Yes, when `client_secret` is absent. Do not set both.                                                              | N/A                              |
+| `scopes`                  | Array of scopes to request from the OIDC issuer. Must include `openid`. An empty array uses the default.                      | No                                                                                                                 | `["openid", "email", "profile"]` |
+| `display_name_claim`      | Name of the claim from the OIDC token used for user display names                                                             | No                                                                                                                 | `email`                          |
+| `name_claim`              | Name of the claim from the OIDC token used for user names                                                                     | No                                                                                                                 | `name`                           |
+| `email_claim`             | Name of the claim from the OIDC token used for user emails                                                                    | No                                                                                                                 | `email`                          |
+| `email_verified_claim`    | Name of the claim from the OIDC token used to check if user email is verified                                                 | No                                                                                                                 | `email_verified`                 |
 | `bootstrap_owner_subject` | Value of the `sub` claim of the user who gets Coral's organization owner role. Coral applies it at that user's first sign-in, and creates a `General` workspace when that owner signs in before any workspace exists. | No, but without it, Coral disables organization owner admin operations. Omit the key. Do not set it to an empty string. | N/A                              |
-| `auth_params`             | Extra parameters that Coral passes in the OIDC authorization request. See the reserved names below.                           | No                                                                                                                      | `{}`                             |
-| `required_claims`         | Claim values that must be present on the OIDC ID token to allow sign-in to Coral. See the value types below.                  | No                                                                                                                      | `{}`                             |
+| `admission`               | Who can sign in for the first time. With `"open"`, anyone your OIDC issuer signs in gets a Coral user and organization membership automatically. With `"invited"`, an organization owner must add the person's email in Coral first (Coral does not send an email or create an invite link); Coral admits only existing users, the user of `bootstrap_owner_subject`, and pre-added members whose verified email matches, and refuses anyone else with `not_invited`. | No                                                                                                                 | `open`                           |
+| `auth_params`             | Extra parameters that Coral passes in the OIDC authorization request. See the reserved names below.                           | No                                                                                                                 | `{}`                             |
+| `required_claims`         | Claim values that must be present on the OIDC ID token to allow sign-in to Coral. See the value types below.                  | No                                                                                                                 | `{}`                             |
 
 Register `<listeners.auth.public_url>/auth/oidc/callback` as the redirect URI at the OIDC issuer.
 
@@ -662,9 +675,54 @@ Register `<listeners.auth.public_url>/auth/oidc/callback` as the redirect URI at
 
 Each `required_claims` value is a string, a boolean, a number, or an array of those. Write the value as the ID token spells it: `3` does not match `3.0`. Put a date or a time in quotes.
 
+#### Sign in with SAML
+
+<EnterpriseBadge />
+
+With `mode = "saml"`, your users sign in with SAML 2.0, in the Coral UI and in MCP clients. SAML sign-in needs the [Enterprise Edition](/reference/editions) with a valid License.
+
+For step-by-step identity provider setup, certificate rotation, rollout and refusal codes, see the [SAML sign-in guide](/guides/saml-sign-in).
+
+```toml
+[auth.provider]
+mode = "saml"
+idp_entity_id = "https://idp.example.com/entity"
+sign_in_url = "https://idp.example.com/sso/saml"
+certificates = ["""
+-----BEGIN CERTIFICATE-----
+...
+-----END CERTIFICATE-----
+"""]
+bootstrap_owner_name_id = "00u1abcd"
+```
+
+| Key                       | Description                                                                                                                                                                                                                                                                                                   | Required                                                                                                                | Default |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- | ------- |
+| `mode`                    | Set it to `"saml"` to sign users in with SAML 2.0. Without `mode`, Coral uses `"oidc"`.                                                                                                                                                                                                                       | Yes, for SAML                                                                                                           | `oidc`  |
+| `idp_entity_id`           | Entity ID of your identity provider. The `Issuer` of each assertion must match it exactly. So must the `Issuer` of the response, when the response has one.                                                                                                                                                   | Yes                                                                                                                     | N/A     |
+| `sign_in_url`             | Sign-in URL of your identity provider, often labeled **Single sign-on URL**. Coral sends an unsigned `AuthnRequest` there by the HTTP-Redirect binding. Must be `https`, with no fragment, username or password.                                                                                              | Yes                                                                                                                     | N/A     |
+| `certificates`            | Array of one or two PEM-encoded X.509 certificates that sign your identity provider's responses. Each certificate must hold an RSA key (2048 to 8192 bits, PKCS#1 v1.5) or an ECDSA key (P-256, P-384 or P-521). Set two while you [rotate certificates](/guides/saml-sign-in#rotate-signing-certificates). | Yes                                                                                                                     | N/A     |
+| `email_attribute`         | Name of the SAML attribute that holds the user's email address. Map it to a value that the user cannot edit. See the warning below.                                                                                                                                                                           | No                                                                                                                      | `email` |
+| `name_attribute`          | Name of the SAML attribute that holds the user's name.                                                                                                                                                                                                                                                        | No                                                                                                                      | `name`  |
+| `bootstrap_owner_name_id` | Exact `NameID` of the user who gets Coral's organization owner role. Coral applies it at that user's first sign-in, and creates a `General` workspace when that owner signs in before any workspace exists.                                                                                                   | No, but without it, Coral disables organization owner admin operations. Omit the key. Do not set it to an empty string. | N/A     |
+| `admission`               | Who can sign in for the first time. With `"open"`, anyone your identity provider signs in gets a Coral user and organization membership automatically. With `"invited"`, an organization owner must add the person's email in Coral first (Coral does not send an email or create an invite link); Coral admits only existing users, the user of `bootstrap_owner_name_id`, and pre-added members whose email matches, and refuses anyone else with `not_invited`. | No                                                                                                                      | `open`  |
+
+<Warning>
+  Coral treats the email address in `email_attribute` as verified at every
+  sign-in, for the user's profile, matching a member added by email before their
+  first sign-in, and adding members to a workspace by email. Map
+  `email_attribute` to an attribute that your identity provider controls and
+  that the user cannot edit, such as `user.email` in Okta.
+</Warning>
+
+- **Endpoints.** Coral serves its SAML 2.0 metadata at `<listeners.auth.public_url>/auth/saml/metadata` (also Coral's entity ID) and receives responses at `<listeners.auth.public_url>/auth/saml/acs` (HTTP-POST, up to 256 KiB).
+- **Startup checks.** Coral does not start on empty string values, a non-`https` `sign_in_url` (including plain `http` on loopback), unknown keys (including OIDC keys such as `required_claims` or `[auth.provider.access_token]`), or unusable entries in `certificates`. An expired certificate does not stop Coral from starting: at startup, Coral warns for each certificate that has expired or expires within 30 days.
+- **Edition behavior.** Without a License (Community Edition), Coral starts with a warning, returns 404 on `/auth/saml/metadata`, and refuses every sign-in with `saml_needs_enterprise`. Plain source builds (`cargo build`) have no `saml` mode and do not start with `mode = "saml"`. See [Run without a License](/reference/editions#run-without-a-license).
+- **Refusal codes.** Refused SAML sign-ins report a `saml_*` code (or `not_invited`) and a UTC time in the Coral UI, in MCP client redirects, as direct HTTP `400` responses, and in Coral's `warn` logs under `error.type`. See [Refusal codes](/guides/saml-sign-in#refusal-codes).
+
 ### `[auth.provider.access_token]`
 
-Optional section. Use it to require certain values on the OIDC access token.
+Optional section, for OIDC only. Use it to require certain values on the OIDC access token.
 
 | Key               | Description                                                                                                                                  | Required | Default |
 | ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | -------- | ------- |

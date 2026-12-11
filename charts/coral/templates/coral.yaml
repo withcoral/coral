@@ -1,4 +1,5 @@
 {{- $fullname := include "coral.fullname" . -}}
+{{- $lifecyclePort := include "coral.lifecyclePort" . -}}
 {{- include "coral.checkCABundle" (list "tls.extraCABundle" .Values.tls.extraCABundle) -}}
 {{- include "coral.checkStopTime" . -}}
 {{- include "coral.checkOtel" . -}}
@@ -66,8 +67,14 @@ spec:
               containerPort: {{ include "coral.port.mcp" . }}
             - name: auth
               containerPort: {{ include "coral.port.auth" . }}
+            {{- if .Values.runExecutors.enabled }}
             - name: run-executor
               containerPort: {{ include "coral.port.runExecutor" . }}
+            {{- end }}
+            {{- with $lifecyclePort }}
+            - name: lifecycle
+              containerPort: {{ int . }}
+            {{- end }}
           env:
             - name: CORAL_CONFIG
               valueFrom:
@@ -77,10 +84,14 @@ spec:
             {{- include "coral.secretEnv" (list . "CORAL_DATABASE_URL" "secrets.databaseUrl" .Values.secrets.databaseUrl) | nindent 12 }}
             {{- include "coral.secretEnv" (list . "CORAL_CREDENTIALS_KEY" "secrets.credentialsKey" .Values.secrets.credentialsKey) | nindent 12 }}
             {{- include "coral.secretEnv" (list . "CORAL_SESSION_SIGNING_KEY" "secrets.sessionSigningKey" .Values.secrets.sessionSigningKey) | nindent 12 }}
+            {{- if eq (include "coral.authMode" .) "oidc" }}
             {{- include "coral.secretEnv" (list . "CORAL_OIDC_CLIENT_SECRET" "secrets.oidcClientSecret" .Values.secrets.oidcClientSecret) | nindent 12 }}
+            {{- end }}
+            {{- if .Values.runExecutors.enabled }}
             {{- include "coral.secretEnv" (list . "CORAL_RUN_EXECUTOR_TOKEN" "runExecutors.token" .Values.runExecutors.token) | nindent 12 }}
             {{- if .Values.runExecutors.previousToken.key }}
             {{- include "coral.secretEnv" (list . "CORAL_RUN_EXECUTOR_PREVIOUS_TOKEN" "runExecutors.previousToken" .Values.runExecutors.previousToken) | nindent 12 }}
+            {{- end }}
             {{- end }}
             {{- if .Values.tls.extraCABundle.key }}
             # coral's TLS loads both: the image's own bundle, and every file
@@ -175,10 +186,12 @@ spec:
       port: {{ include "coral.port.grpc" . }}
       targetPort: grpc
       appProtocol: kubernetes.io/h2c
+    {{- if .Values.runExecutors.enabled }}
     - name: run-executor
       port: {{ include "coral.port.runExecutor" . }}
       targetPort: run-executor
       appProtocol: kubernetes.io/h2c
+    {{- end }}
 {{- if .Values.web.envoy.enabled }}
 ---
 # Every ready coral pod's address, for coral-web's Envoy sidecar to spread
@@ -235,3 +248,22 @@ spec:
     - name: http
       port: {{ include "coral.port.mcp" . }}
       targetPort: mcp
+{{- with $lifecyclePort }}
+---
+# Inbound lifecycle sync and Owner recovery, when [listeners.lifecycle] is set.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullname }}-lifecycle
+  labels:
+    {{- include "coral.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: coral
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "coral.selectorLabels" (list $ "coral") | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ int . }}
+      targetPort: lifecycle
+{{- end }}

@@ -47,8 +47,8 @@ mod repository;
 mod search;
 pub use search::{
     ActiveGeneration, ActiveProvider, GenerationEntries, ToolEntry,
-    active_generations_in_transaction, active_providers_in_transaction,
-    prepare_active_generation_entries_in_transaction,
+    active_generation_declaration_fields_in_transaction, active_generations_in_transaction,
+    active_providers_in_transaction, prepare_active_generation_entries_in_transaction,
     tool_material_by_relative_path_in_transaction, tool_material_in_transaction,
     workspace_active_generations_in_transaction,
 };

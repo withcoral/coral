@@ -247,10 +247,11 @@ export const FocusOrder: Story = {
     // cursor row does.
     await press('{Tab}')
     await expect(canvas.getByRole('button', { name: 'Live' })).toHaveFocus()
-    // Each stop on the way, in order: the list's record, the Task's live toggle, the drawer's
-    // controls, the time breakdown's controls, the controls of the axis, the overview, the buttons
+    // Each stop on the way, in order: the list's filter and record, the Task's live toggle, the
+    // drawer's controls, the time breakdown's controls, the controls of the axis, the overview, the buttons
     // that expand or collapse every record, Find, then the table.
     const stops = [
+      canvas.getByRole('searchbox', { name: 'Filter tasks' }),
       canvas.getByRole('table', { name: 'Tasks and runs' }).querySelector('a[href]'),
       canvas.getByRole('button', { name: 'Follow this task' }),
       canvas.getByRole('button', { name: 'Full screen' }),
@@ -324,7 +325,8 @@ export const FocusOrder: Story = {
     await expect(cursor()).toBe('Task 3')
     await press('{ArrowUp}')
     await expect(cursor()).toBe('Task 2')
-    await expect(address()).not.toContain('record=')
+    // The details close before the address does.
+    await waitFor(() => expect(address()).not.toContain('record='))
   },
 }
 
@@ -638,8 +640,9 @@ export const KeysDuringLoads: Story = {
         await waitFor(() => expect(rail()).toBeNull())
         loads.open()
         await landed(started + 1)
+        // The details close before the address does.
+        await waitFor(() => expect(address()).not.toContain('record='))
         await expect(rail()).toBeNull()
-        await expect(address()).not.toContain('record=')
         // Focus and the cursor return to the record the details last showed.
         await waitFor(() => expect(table.contains(document.activeElement)).toBe(true))
         await expect(cursor()).toBe('Task 1')
@@ -717,6 +720,8 @@ export const Mobile: Story = {
     await press('{Escape}')
     await waitFor(() => expect(rail()).toBeNull())
     await waitFor(() => expect(table).toHaveFocus())
+    // Pick once the close has landed: the details close before the address does.
+    await waitFor(() => expect(address()).not.toContain('record='))
     await press('{Enter}')
     const reopened = await within(document.body).findByRole('region', { name: 'Activity details' })
     await heading(reopened, 'Task 2')

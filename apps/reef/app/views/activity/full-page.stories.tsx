@@ -29,6 +29,8 @@ import {
 } from './approval-stats.story-support'
 import type { ActivityPage, ActivityRow, RunDetail } from './types'
 import type { ProviderMark } from './call-tool'
+import { activityFilter, activityFilterKey } from '@/lib/activity-filter'
+import { filterQuery } from '@/wax/utils/filter-query'
 
 // Fictional data. Add a Task and its Runs here; each parent key owns its child window.
 const providers: readonly ProviderMark[] = [
@@ -236,10 +238,35 @@ const runContext = (run: Extract<ActivityRow, { kind: 'run' }>): RunDetail => ({
       ? { kind: 'unavailable' }
       : { kind: 'succeeded', finalValue: '{"count":20}' },
 })
+/** The list as Coral filters it: each Task whose own intent or whose Run's intent matches. */
+function filtered(page: ActivityPage, query: string): ActivityPage {
+  if (!query) return page
+  const filter = filterQuery(query)
+  const rows = page.rows.flatMap((row): ActivityRow[] => {
+    if (row.kind !== 'task') return []
+    const matching = (children[row.name] ?? []).flatMap((run) =>
+      run.kind === 'run' && run.intent && filter.matches(run.intent)
+        ? [{ intent: run.intent }]
+        : [],
+    )
+    const first = matching[0]
+    if (!filter.matches(row.intent) && !first) return []
+    return [
+      {
+        ...row,
+        intentMatches: filter.matches(row.intent),
+        ...(first && {
+          matchingRun: { intent: first.intent, count: matching.length },
+        }),
+      },
+    ]
+  })
+  return { ...page, query, rows }
+}
 /** The same loader serves route navigation and the trace reader's fetcher. */
 function load(request: Request): ActivityPage {
   const query = new URL(request.url).searchParams
-  const page = fake.load(query)
+  const page = filtered(fake.load(query), activityFilter(query.get(activityFilterKey)))
   const row = allRows.find((item) => item.name === query.get('record'))
   if (!row) return page
   const parent =
@@ -408,6 +435,26 @@ export const DonutStats: Story = {
     initialEntry: `/workspaces/finance/activity?tree=1&record=${encodeURIComponent(completed.name)}&expand=${encodeURIComponent(completed.name)}`,
   },
 }
+/**
+ * The task list filtered by what its Runs were asked to do, beside the waterfall of a Task
+ * that does not match. A Task's tooltip shows its earliest matching Run.
+ */
+export const FilteredList: Story = {
+  args: {
+    initialEntry: `/workspaces/finance/activity?tree=1&record=${encodeURIComponent(audit.name)}&expand=${encodeURIComponent(audit.name)}`,
+  },
+  play: async ({ canvasElement, userEvent }) => {
+    if (!(await inTestBrowser())) return
+    const canvas = within(canvasElement)
+    const tasks = within(await canvas.findByRole('table', { name: 'Tasks and runs' }))
+    await userEvent.type(canvas.getByRole('searchbox', { name: 'Filter tasks' }), 'batch')
+    await userEvent.hover(await tasks.findByRole('link', { name: ongoing.intent }))
+    const body = within(canvasElement.ownerDocument.body)
+    await waitFor(() =>
+      expect(body.getByRole('tooltip')).toHaveTextContent('Inspect support batch 1'),
+    )
+  },
+}
 /** Current full-page review, with a fixed clock and the exact recorded approval selected. */
 function approvalStatsStory(state: ApprovalStatsState): Story {
   const example = approvalExamples[state]
@@ -515,10 +562,11 @@ export const TaskDrawerChecks: Story = {
     await shows('Audit support history')
     await expect(body.getByRole('dialog', { name: 'Task activity' })).toBe(drawer)
 
-    const records = within(drawer).getByRole('table', { name: 'Activity records' })
+    // Find the row in the drawer: the table can mount anew while the new task loads.
     const row = () =>
-      records.querySelector<HTMLElement>('[data-record-key$="/support-audit-1-listIssues"]')!
+      drawer.querySelector<HTMLElement>('[data-record-key$="/support-audit-1-listIssues"]')!
     await waitFor(() => expect(row()).not.toBeNull())
+    const records = within(drawer).getByRole('table', { name: 'Activity records' })
     await userEvent.click(within(row()).getByRole('link'))
     const details = await within(drawer).findByRole('region', { name: 'Activity details' })
     const program = await within(details).findByRole('region', { name: 'Accepted source' })
@@ -574,10 +622,19 @@ export const TaskDrawerChecks: Story = {
     await expect(drawer).toHaveTextContent('Summarize the open support queue')
     await waitFor(() => expect(body.queryByRole('dialog')).toBeNull())
     await expect(link('Summarize the open support queue')).toHaveFocus()
-
-    // A full-screen drawer that the window narrows around has no full screen left to
-    // leave, so the first press closes the details.
-    await userEvent.click(link('Audit support history'))
+  },
+}
+/**
+ * A full-screen drawer that the window narrows around has no full screen left to leave,
+ * so the first Escape closes the details.
+ */
+export const NarrowedFullScreenChecks: Story = {
+  play: async ({ canvasElement, userEvent }) => {
+    if (!(await inTestBrowser())) return
+    await resizeViewport(1440, 900)
+    const body = within(canvasElement.ownerDocument.body)
+    const tasks = within(await body.findByRole('table', { name: 'Tasks and runs' }))
+    await userEvent.click(tasks.getByRole('link', { name: 'Audit support history' }))
     const reopened = await settledDrawer(canvasElement.ownerDocument)
     const first = () =>
       reopened.querySelector<HTMLElement>('[data-record-key$="/support-audit-1-listIssues"]')!
@@ -747,10 +804,9 @@ export const OneLineTableChecks: Story = {
     await userEvent.click(group.getByRole('button', { name: 'Expand record' }))
     await waitFor(() => expect(child()).toBeInTheDocument())
     await userEvent.click(run)
-    // The drawer animates in, so check it until it shows, not once.
-    await waitFor(() =>
-      expect(within(canvasElement.ownerDocument.body).getByRole('dialog')).toBeVisible(),
-    )
+    // The task drawer was open before the click, so wait for the pick itself to land:
+    // until then Space reaches a table whose cursor is not on the run.
+    await waitFor(() => expect(row).toHaveAttribute('aria-selected', 'true'))
     await expect(table).toHaveFocus()
     await press('[Space]')
     await waitFor(() => expect(child()).not.toBeInTheDocument())
@@ -809,8 +865,14 @@ export const InteractiveChecks: Story = {
     await expect(
       await within(canvasElement.ownerDocument.body).findByText('Collected issues 20'),
     ).toBeVisible()
-    await userEvent.click(
-      within(timeline).getAllByRole('link', { name: 'coral.private.collectIssues' })[0]!,
+    const collect = within(timeline).getAllByRole('link', {
+      name: 'coral.private.collectIssues',
+    })[0]!
+    await userEvent.click(collect)
+    // Step from the call once its pick lands. A step before then starts from the log
+    // after it, and the details slide the other way.
+    await waitFor(() =>
+      expect(collect.closest('[role="row"]')).toHaveAttribute('aria-selected', 'true'),
     )
     const motion = recordAnimations((target) =>
       Boolean(target.closest('[aria-label="Selected record"]')),

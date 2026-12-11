@@ -1,6 +1,6 @@
 {{- if .Values.httpRoute.enabled -}}
 {{- $parentRefs := required "httpRoute.parentRefs is required: name the Gateway to attach the routes to" (.Values.httpRoute.parentRefs | default nil) -}}
-{{- range $i, $route := include "coral.routes" . | fromYamlArray }}
+{{- range $i, $route := include "coral.httpRoutes" . | fromYamlArray }}
 {{- if $i }}
 ---
 {{- end }}
@@ -20,8 +20,16 @@ spec:
   hostnames:
     - {{ $route.host | quote }}
   rules:
+    {{- if $route.matches }}
+    - matches:
+        {{- toYaml $route.matches | nindent 8 }}
+      backendRefs:
+        - name: {{ $route.service | quote }}
+          port: {{ $route.port }}
+    {{- else }}
     - backendRefs:
         - name: {{ $route.service | quote }}
           port: {{ $route.port }}
+    {{- end }}
 {{- end }}
 {{- end }}

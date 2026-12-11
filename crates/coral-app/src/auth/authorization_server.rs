@@ -29,7 +29,7 @@ use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
-mod approval_page;
+pub(in crate::auth) mod approval_page;
 mod authorize;
 mod callback;
 mod client_authentication;
@@ -257,7 +257,10 @@ impl CoralAuthorizationServer {
             )
         })?;
         let bind_addr = self.settings.bind_addr();
-        let sign_in_mode = self.settings.sign_in_mode(self.outbound_policy)?;
+        let sign_in_mode = self.settings.sign_in_mode(
+            self.outbound_policy,
+            UserDirectory::new(self.database.clone()),
+        )?;
         let state = AuthorizationServerHttpState::new(
             self.settings,
             self.session_tokens,
@@ -311,12 +314,28 @@ fn auth_router(state: AuthorizationServerHttpState) -> Router {
     let router = state
         .sign_in_routes
         .iter()
-        .fold(router, |router, (path, method)| match *method {
-            ModeMethod::Get => router.route(path, get(callback::mode_get)),
-            ModeMethod::Post { body_limit } => router.route(
-                path,
-                post(callback::mode_post.layer(DefaultBodyLimit::max(body_limit))),
-            ),
+        .fold(router, |router, route| match route.method {
+            ModeMethod::Get => {
+                let segment = route.segment;
+                router.route(
+                    &route.path,
+                    get(move |state, query, headers| {
+                        callback::mode_get(state, segment, query, headers)
+                    }),
+                )
+            }
+            ModeMethod::Post { body_limit } => {
+                let segment = route.segment;
+                router.route(
+                    &route.path,
+                    post(
+                        (move |state, query, headers, body| {
+                            callback::mode_post(state, segment, query, headers, body)
+                        })
+                        .layer(DefaultBodyLimit::max(body_limit)),
+                    ),
+                )
+            }
         });
     // A static asset needs no sign-in, so it reads nothing of the request.
     // The mode says at each request whether it serves its assets.
@@ -451,6 +470,13 @@ impl Drop for RunningCoralAuthorizationServer {
     }
 }
 
+/// One route registered from the sign-in mode's declared URLs.
+struct SignInRoute {
+    segment: &'static str,
+    path: String,
+    method: ModeMethod,
+}
+
 #[derive(Clone)]
 struct AuthorizationServerHttpState {
     settings: Arc<ResolvedAuthSettings>,
@@ -462,9 +488,9 @@ struct AuthorizationServerHttpState {
     tokens: coral_auth::user_tokens::UserTokens,
     /// Begins each sign-in and proves its person.
     sign_in_mode: Arc<dyn coral_sign_in::SignInMode>,
-    /// The path and method of each of the sign-in mode's URLs, read once
-    /// and checked.
-    sign_in_routes: Arc<[(String, ModeMethod)]>,
+    /// The segment, path and method of each of the sign-in mode's URLs, read
+    /// once and checked.
+    sign_in_routes: Arc<[SignInRoute]>,
     /// The path, `Content-Type` and body of each of the sign-in mode's
     /// static assets, read once and checked.
     sign_in_static_assets: Arc<[(String, header::HeaderValue, axum::body::Bytes)]>,
@@ -513,7 +539,11 @@ impl AuthorizationServerHttpState {
         })?;
         let sign_in_routes = urls
             .into_iter()
-            .map(|url| (url.path(sign_in_name), url.method()))
+            .map(|url| SignInRoute {
+                segment: url.segment(),
+                path: url.path(sign_in_name),
+                method: url.method(),
+            })
             .collect();
         // `check_all` refused a media type that is not a header value.
         let sign_in_static_assets = assets
@@ -557,7 +587,8 @@ impl AuthorizationServerHttpState {
         // Registered clients resolve from the database; every other client ID
         // falls through to its metadata document.
         let clients = OAuthClients::new(database.clone(), Arc::new(client_metadata_resolver));
-        let user_directory = user_directory(database.clone(), sign_in_mode.as_ref());
+        let user_directory =
+            settings.user_directory(database.clone(), sign_in_name, sign_in_mode.as_ref());
         let workspaces = coral_workspace::WorkspaceModule::new(database.clone());
         let organization = coral_workspace::OrganizationModule::new(database.clone());
         let providers = workspace_workflow.providers().clone();
@@ -632,6 +663,29 @@ impl AuthorizationServerHttpState {
         )
     }
 
+    /// Whether `request` is Coral's own web login, rather than another OAuth
+    /// Client such as an MCP client.
+    pub(super) fn is_web_login(&self, request: &super::sealed_handshake::ClientRequest) -> bool {
+        self.settings
+            .authorization_server()
+            .web_login(&request.client_id, &request.redirect_uri)
+            .is_some()
+    }
+
+    /// Which client began `session`, for a sign-in mode's page to name.
+    pub(super) fn sign_in_client<'a>(
+        &self,
+        session: &'a super::sealed_handshake::SignInSession,
+    ) -> coral_sign_in::SignInClient<'a> {
+        if self.is_web_login(&session.request) {
+            coral_sign_in::SignInClient::Web
+        } else {
+            coral_sign_in::SignInClient::OAuth {
+                name: session.client_name.as_deref(),
+            }
+        }
+    }
+
     /// Whether the browser cookies this server sets carry `Secure` and the
     /// `__Host-` prefix, which only an HTTPS issuer can use.
     pub(super) fn secure_cookies(&self) -> bool {
@@ -662,30 +716,6 @@ impl AuthorizationResource {
     }
 }
 
-/// The User directory, with the admission rule and first Owner that `mode` names.
-fn user_directory(
-    database: Arc<coral_db::Database>,
-    mode: &dyn coral_sign_in::SignInMode,
-) -> UserDirectory {
-    let admission = match mode.admission() {
-        coral_sign_in::Admission::Open => coral_auth::LoginAdmission::Open,
-        coral_sign_in::Admission::Invited => coral_auth::LoginAdmission::Invited,
-    };
-    let directory = UserDirectory::new(database).with_login_admission(admission);
-    let Some(person) = mode.first_owner() else {
-        return directory;
-    };
-    let (kind, value) = match person {
-        coral_sign_in::PersonIdentifier::Subject { subject, .. } => {
-            (coral_auth::UserIdentifierKind::Subject, subject)
-        }
-        coral_sign_in::PersonIdentifier::NameId(value) => {
-            (coral_auth::UserIdentifierKind::NameId, value)
-        }
-    };
-    directory.with_bootstrap_owner(coral_auth::UserIdentifier::new(kind, value))
-}
-
 /// Builds a test [`coral_administration::WorkspaceWorkflow`] with an inert
 /// `SearchIndex` for authorization-server tests started outside `Engine`
 /// composition.
@@ -709,16 +739,17 @@ pub(crate) fn test_workspace_workflow(
     )
 }
 
-/// Handler state for the route tests in this module's children.
+/// Handler state for the route tests in this module's children and sibling
+/// sign-in modes.
 #[cfg(test)]
-mod test_state {
+pub(in crate::auth) mod test_state {
     use std::sync::Arc;
 
     use coral_test_support::TestDatabase;
 
     use super::AuthorizationServerHttpState;
     use crate::auth::test_config::{
-        loopback_policy, resolved_settings, resolved_test_mode_settings,
+        loopback_policy, resolved_built_in_settings, resolved_settings, resolved_test_mode_settings,
     };
 
     /// The public URL client `client_id`, authenticated as a token request
@@ -753,7 +784,7 @@ mod test_state {
     }
 
     /// Opens a migrated database for the server to record its sign-ins in.
-    pub(super) async fn database() -> TestDatabase {
+    pub(in crate::auth) async fn database() -> TestDatabase {
         TestDatabase::new(coral_db::migration_plan())
             .await
             .expect("test database")
@@ -770,11 +801,11 @@ mod test_state {
         extra: &str,
         resources: &[&str],
     ) -> AuthorizationServerHttpState {
-        let (settings, session_tokens) = resolved_settings(provider_issuer, extra);
-        let mode = settings
-            .sign_in_mode(loopback_policy())
-            .expect("OIDC sign-in");
-        state_over(database, settings, session_tokens, resources, mode)
+        resolved_state(
+            database,
+            resolved_settings(provider_issuer, extra),
+            resources,
+        )
     }
 
     /// [`http_state`] with `mode` as the sign-in mode, named `test`.
@@ -800,15 +831,97 @@ mod test_state {
         extra: &str,
         resources: &[&str],
     ) -> AuthorizationServerHttpState {
-        let (settings, session_tokens) = resolved_test_mode_settings(settings, extra);
+        resolved_state(
+            database,
+            resolved_test_mode_settings(settings, extra),
+            resources,
+        )
+    }
+
+    fn resolved_state(
+        database: &TestDatabase,
+        (settings, session_tokens): (super::ResolvedAuthSettings, coral_auth::SessionTokenIssuer),
+        resources: &[&str],
+    ) -> AuthorizationServerHttpState {
         let mode = settings
-            .sign_in_mode(loopback_policy())
-            .expect("the test mode");
+            .sign_in_mode(
+                loopback_policy(),
+                super::UserDirectory::new(database.database()),
+            )
+            .expect("sign-in mode");
         state_over(database, settings, session_tokens, resources, mode)
     }
 
+    /// Serves a test configuration that selects `mode = "built-in"` on a
+    /// loopback port driven by `clock`, resolving the configured HTTPS web
+    /// client in-memory so `.test` origins need no external DNS.
+    pub(in crate::auth) async fn serve_built_in_mode(
+        database: &TestDatabase,
+        clock: Arc<dyn coral_db::Clock>,
+        extra: &str,
+        resources: &[&str],
+        workspace_family: Option<super::WorkspaceMcpUrls>,
+    ) -> super::RunningCoralAuthorizationServer {
+        let mut state = resolved_state(database, resolved_built_in_settings(extra), resources);
+        state.clock = clock;
+        if let Some(web_origin) = state.settings.authorization_server().web_public_url() {
+            let clients = coral_auth::oauth_clients::OAuthClients::new(
+                database.database(),
+                Arc::new(ConfiguredWebClient(web_origin.to_owned())),
+            );
+            state.client_metadata_resolver = Arc::new(clients.clone());
+            state.clients = clients;
+        }
+        state.workspace_resource_family = workspace_family.map(Arc::new);
+        serve(state).await
+    }
+
+    struct ConfiguredWebClient(String);
+
+    #[async_trait::async_trait]
+    impl super::ClientMetadataResolver for ConfiguredWebClient {
+        async fn resolve(
+            &self,
+            client_id: &str,
+        ) -> Result<
+            coral_auth::oauth_clients::OAuthClientRegistration,
+            coral_auth::oauth_clients::ClientMetadataError,
+        > {
+            let expected = format!("{}/.well-known/oauth-client", self.0);
+            if client_id == expected {
+                Ok(coral_auth::oauth_clients::OAuthClientRegistration {
+                    redirect_uris: vec![format!("{}/auth/callback", self.0)],
+                    client_name: "Coral".into(),
+                    refresh_eligible: true,
+                })
+            } else {
+                Err(coral_auth::oauth_clients::ClientMetadataError::InvalidClientId)
+            }
+        }
+    }
+
+    /// How many rows each table that a sign-in writes holds: Users, User
+    /// Identifiers and authorization codes.
+    pub(in crate::auth) async fn sign_in_rows(database: &TestDatabase) -> Vec<(&'static str, i64)> {
+        let db = database.database();
+        let mut transaction = db.begin_read_snapshot().await.expect("snapshot");
+        let mut counts = Vec::new();
+        for table in ["users", "user_identifiers", "oauth_authorization_codes"] {
+            let rows: Vec<(i64,)> = transaction
+                .fetch_all_sql(
+                    &format!("SELECT COUNT(*) FROM {table}"),
+                    sea_query::Values(Vec::new()),
+                )
+                .await
+                .expect("count");
+            counts.extend(rows.into_iter().map(|(count,)| (table, count)));
+        }
+        transaction.rollback().await.expect("rollback");
+        counts
+    }
+
     /// A browser that follows no redirect.
-    pub(super) fn browser() -> reqwest::Client {
+    pub(in crate::auth) fn browser() -> reqwest::Client {
         reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .build()
@@ -858,8 +971,45 @@ mod test_state {
         )
     }
 
+    /// Asserts that `headers` carry every security header of the approval
+    /// page: HTML content type, no cache, `same-origin` referrer policy,
+    /// `nosniff`, `X-Frame-Options: DENY`, and the CSP pinned to the approval
+    /// stylesheet.
+    pub(in crate::auth) fn assert_approval_page_headers(
+        headers: &axum::http::HeaderMap,
+        case: &str,
+    ) {
+        use axum::http::header;
+        use base64::Engine as _;
+        use base64::engine::general_purpose::STANDARD;
+        use sha2::{Digest as _, Sha256};
+
+        let style_hash = STANDARD.encode(Sha256::digest(
+            super::approval_page::APPROVAL_PAGE_STYLES.as_bytes(),
+        ));
+        let expected_csp = format!(
+            "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; \
+             style-src 'sha256-{style_hash}'"
+        );
+        for (name, value) in [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+            (header::PRAGMA, "no-cache"),
+            (header::REFERRER_POLICY, "same-origin"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (header::CONTENT_SECURITY_POLICY, expected_csp.as_str()),
+            (header::X_FRAME_OPTIONS, "DENY"),
+        ] {
+            assert_eq!(
+                headers.get(&name).and_then(|v| v.to_str().ok()),
+                Some(value),
+                "{case}: header {name}"
+            );
+        }
+    }
+
     /// Extracts the sealed `ticket` hidden input from an approval or picker page.
-    pub(super) fn ticket_from_page(page: &str) -> String {
+    pub(in crate::auth) fn ticket_from_page(page: &str) -> String {
         page.split("name=\"ticket\" value=\"")
             .nth(1)
             .and_then(|tail| tail.split('"').next())
@@ -868,7 +1018,7 @@ mod test_state {
     }
 
     /// The first `name=value` pair a response sets whose name starts with `prefix`.
-    pub(super) fn cookie_pair(response: &reqwest::Response, prefix: &str) -> String {
+    pub(in crate::auth) fn cookie_pair(response: &reqwest::Response, prefix: &str) -> String {
         response
             .headers()
             .get_all(reqwest::header::SET_COOKIE)
@@ -923,8 +1073,9 @@ mod test_state {
             &self,
             _request: &coral_sign_in::ModeRequest<'_>,
             _sign_in: &coral_sign_in::SignInValue,
+            _client: &coral_sign_in::SignInClient<'_>,
             _clock: &dyn coral_db::Clock,
-        ) -> Result<coral_sign_in::ProvenPerson, coral_sign_in::Refusal> {
+        ) -> Result<coral_sign_in::Checked, coral_sign_in::Refusal> {
             Err(self.0.clone())
         }
     }
@@ -1119,7 +1270,10 @@ mod tests {
 
         let sign_in_mode = prepared
             .settings
-            .sign_in_mode(prepared.outbound_policy)
+            .sign_in_mode(
+                prepared.outbound_policy,
+                super::UserDirectory::new(prepared.database.clone()),
+            )
             .expect("OIDC sign-in");
         let state = super::AuthorizationServerHttpState::new(
             prepared.settings,

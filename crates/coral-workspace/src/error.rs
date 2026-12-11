@@ -47,6 +47,10 @@ pub enum Error {
     /// enabled Owner.
     #[error("Organization must keep at least one enabled Owner; assign another Owner first")]
     LastOrganizationOwner,
+    /// Creating the first Organization Owner is refused once a current Owner
+    /// exists.
+    #[error("Organization already has an Owner")]
+    OrganizationOwnerAlreadyExists,
     /// A Workspace Membership needs a current enabled Organization Membership.
     #[error("a Workspace Member must have an enabled Organization Membership")]
     MemberTargetNotEnabled,
@@ -133,6 +137,7 @@ impl Error {
             | Self::OwnerTargetNotEnabled
             | Self::OrganizationMembershipNotFound
             | Self::LastOrganizationOwner
+            | Self::OrganizationOwnerAlreadyExists
             | Self::MemberTargetNotEnabled
             | Self::AccessRemovalMismatch
             | Self::CredentialGeneration
@@ -196,6 +201,7 @@ impl Error {
             | Self::OwnerTargetNotEnabled
             | Self::OrganizationMembershipNotFound
             | Self::LastOrganizationOwner
+            | Self::OrganizationOwnerAlreadyExists
             | Self::MemberTargetNotEnabled
             | Self::AccessRemovalMismatch
             | Self::AgentNotFound
@@ -408,6 +414,7 @@ mod tests {
             Error::EtagMismatch,
             Error::MembershipNotFound,
             Error::LastWorkspaceOwner,
+            Error::OrganizationOwnerAlreadyExists,
             Error::CorruptData("row".to_owned()),
             Error::Database(coral_db::Error::WriterBusy),
         ] {

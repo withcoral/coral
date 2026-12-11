@@ -2,30 +2,34 @@
 //! Feature makes before it works.
 //!
 //! This crate owns the Edition's type and its check. What sets the Edition,
-//! such as a License, lives elsewhere and plugs in as an [`EditionSource`].
-//! Startup hands the source the License the deployment configures, once,
-//! through [`EditionCheck::apply_license`], and a periodic pass asks it,
-//! through [`EditionCheck::recheck_license`], whether Coral may keep
-//! running: an Evaluation License stops Coral when it expires. An Enterprise
-//! Feature still asks [`EditionCheck::is_enterprise`] each time it is used,
-//! not once at startup.
+//! such as a License or a managed cloud control plane, lives elsewhere and
+//! plugs in as an [`EditionSource`]. Startup hands the source the License the
+//! deployment configures, once, through [`EditionCheck::apply_license`] (or
+//! configures `[cloud]` through [`EditionCheck::configure_cloud`]), and a
+//! periodic pass asks it, through [`EditionCheck::recheck_license`], whether
+//! Coral may keep running: an Evaluation License stops Coral when it expires.
+//! An Enterprise Feature still asks [`EditionCheck::is_enabled`] each time it
+//! is used, not once at startup.
 //!
 //! A launching binary registers the Enterprise Features it contains as
 //! [`EnterpriseFeatures`], and [`EditionInspection::report`] says what state each
 //! is in, for Reef to show.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::Arc;
 
 use coral_credentials::Secret;
+use url::Url;
 
 /// Whether a deployment runs as the Community Edition or the Enterprise
 /// Edition.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Edition {
     /// No Enterprise Feature works. Every build starts here.
+    #[default]
     Community,
-    /// The Enterprise Features the build contains work.
+    /// Enterprise Features granted to the deployment work.
     Enterprise,
 }
 
@@ -46,10 +50,68 @@ impl fmt::Display for Edition {
     }
 }
 
-/// Decides the deployment's Edition each time it is asked.
+/// The Edition and enabled Enterprise Features of a `[cloud]` deployment.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CloudEdition {
+    edition: Edition,
+    features: BTreeSet<String>,
+}
+
+impl CloudEdition {
+    /// `edition`, with `features` enabled while `edition` is
+    /// [`Edition::Enterprise`].
+    #[must_use]
+    pub fn new(edition: Edition, features: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        Self {
+            edition,
+            features: features.into_iter().map(Into::into).collect(),
+        }
+    }
+
+    /// The Edition this state grants.
+    #[must_use]
+    pub const fn edition(&self) -> Edition {
+        self.edition
+    }
+
+    /// Whether `feature` works in this state. [`Edition::Community`] enables
+    /// no Enterprise Feature.
+    #[must_use]
+    pub fn feature_state(&self, feature: EnterpriseFeatureId) -> FeatureState {
+        if self.edition == Edition::Enterprise && self.features.contains(feature.as_str()) {
+            FeatureState::Enabled
+        } else {
+            FeatureState::NeedsEnterprise
+        }
+    }
+}
+
+/// Decides the deployment's Edition and which Enterprise Features work each
+/// time it is asked.
 pub trait EditionSource: Send + Sync {
     /// The Edition right now.
     fn edition(&self) -> Edition;
+
+    /// Whether `feature` works right now.
+    ///
+    /// By default, [`Edition::Enterprise`] enables every feature and
+    /// [`Edition::Community`] enables none.
+    fn feature_state(&self, feature: EnterpriseFeatureId) -> FeatureState {
+        let _ = feature;
+        match self.edition() {
+            Edition::Community => FeatureState::NeedsEnterprise,
+            Edition::Enterprise => FeatureState::Enabled,
+        }
+    }
+
+    /// The Edition and each feature's state at one moment.
+    ///
+    /// By default, asks [`Self::edition`] and [`Self::feature_state`] for each
+    /// feature. A source whose state changes under a lock overrides this to
+    /// read both under one hold.
+    fn report(&self, features: &[EnterpriseFeature]) -> EditionReport {
+        EditionReport::from_features(self.edition(), features, |id| self.feature_state(id))
+    }
 
     /// Takes the License the deployment configures, once at startup and
     /// before anything asks for the Edition, and returns what startup should
@@ -93,6 +155,32 @@ pub trait EditionSource: Send + Sync {
         let _ = today;
         Ok(())
     }
+
+    /// Configures `[cloud]` at startup with control-plane endpoint `url` and
+    /// any `initial` cached state.
+    ///
+    /// The default is a source that ignores `[cloud]`, keeping fixed
+    /// [`Edition::Community`] builds unchanged (ADR 0033).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LicenseRefusal`] when Coral must not start with `url`.
+    fn configure_cloud(
+        &self,
+        url: &Url,
+        initial: Option<CloudEdition>,
+    ) -> Result<(), LicenseRefusal> {
+        let _ = (url, initial);
+        Ok(())
+    }
+
+    /// Updates the `[cloud]` Edition and active feature set while Coral runs.
+    ///
+    /// The default is a source that ignores `[cloud]`, keeping fixed
+    /// [`Edition::Community`] builds unchanged (ADR 0033).
+    fn set_cloud_edition(&self, state: CloudEdition) {
+        let _ = state;
+    }
 }
 
 /// How loudly startup logs a [`LicenseNotice`].
@@ -133,8 +221,8 @@ impl LicenseNotice {
     }
 }
 
-/// Why Coral must not start with the configured License. It says what is
-/// wrong and what the operator can do about it.
+/// Why Coral must not start, or stops, with the configured License or `[cloud]`
+/// source. It says what is wrong and what the operator can do about it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LicenseRefusal(String);
 
@@ -204,10 +292,40 @@ impl EditionCheck {
         self.0.recheck_license(today)
     }
 
-    /// Whether Enterprise Features work right now.
+    /// Whether `feature` works right now.
     #[must_use]
-    pub fn is_enterprise(&self) -> bool {
-        self.current() == Edition::Enterprise
+    pub fn feature_state(&self, feature: EnterpriseFeatureId) -> FeatureState {
+        self.0.feature_state(feature)
+    }
+
+    /// Whether `feature` is enabled right now.
+    #[must_use]
+    pub fn is_enabled(&self, feature: EnterpriseFeatureId) -> bool {
+        self.feature_state(feature) == FeatureState::Enabled
+    }
+
+    /// Configures `[cloud]` at startup with control-plane endpoint `url` and
+    /// any `initial` cached state. See [`EditionSource::configure_cloud`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LicenseRefusal`] when Coral must not start with `url`.
+    pub fn configure_cloud(
+        &self,
+        url: &Url,
+        initial: Option<CloudEdition>,
+    ) -> Result<(), LicenseRefusal> {
+        self.0.configure_cloud(url, initial)
+    }
+
+    /// Updates the `[cloud]` Edition and active feature set while Coral runs.
+    /// See [`EditionSource::set_cloud_edition`].
+    pub fn set_cloud_edition(&self, state: CloudEdition) {
+        self.0.set_cloud_edition(state);
+    }
+
+    fn report(&self, features: &[EnterpriseFeature]) -> EditionReport {
+        self.0.report(features)
     }
 }
 
@@ -226,24 +344,10 @@ impl EditionInspection {
         Self { check, features }
     }
 
-    /// The Edition right now, and the state of each feature in it. It asks
-    /// the source once, so every feature agrees with the Edition.
+    /// The Edition right now, and the state of each registered feature in it.
     #[must_use]
     pub fn report(&self) -> EditionReport {
-        let edition = self.check.current();
-        let state = match edition {
-            Edition::Community => FeatureState::NeedsEnterprise,
-            Edition::Enterprise => FeatureState::Enabled,
-        };
-        EditionReport {
-            edition,
-            features: self
-                .features
-                .0
-                .iter()
-                .map(|feature| (feature.clone(), state))
-                .collect(),
-        }
+        self.check.report(&self.features.0)
     }
 }
 
@@ -269,6 +373,12 @@ impl EnterpriseFeatureId {
 impl fmt::Display for EnterpriseFeatureId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.0)
+    }
+}
+
+impl From<EnterpriseFeatureId> for String {
+    fn from(id: EnterpriseFeatureId) -> Self {
+        id.0.to_owned()
     }
 }
 
@@ -319,9 +429,9 @@ impl EnterpriseFeatures {
 /// Whether an Enterprise Feature works right now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FeatureState {
-    /// The Edition is Enterprise, so the feature works.
+    /// The feature is enabled, so it works.
     Enabled,
-    /// The Edition is Community, so the feature fails closed.
+    /// The feature is not enabled, so it fails closed.
     NeedsEnterprise,
 }
 
@@ -332,6 +442,25 @@ pub struct EditionReport {
     pub edition: Edition,
     /// Each registered feature, in the order registered, with its state.
     pub features: Vec<(EnterpriseFeature, FeatureState)>,
+}
+
+impl EditionReport {
+    /// Builds a report for `edition` by asking `feature_state` for each of
+    /// `features` in registration order.
+    #[must_use]
+    pub fn from_features(
+        edition: Edition,
+        features: &[EnterpriseFeature],
+        mut feature_state: impl FnMut(EnterpriseFeatureId) -> FeatureState,
+    ) -> Self {
+        Self {
+            edition,
+            features: features
+                .iter()
+                .map(|feature| (feature.clone(), feature_state(feature.id())))
+                .collect(),
+        }
+    }
 }
 
 impl Default for EditionCheck {
@@ -351,29 +480,87 @@ impl fmt::Debug for EditionCheck {
 /// Sources a test drives.
 #[cfg(any(test, feature = "test-fixtures"))]
 pub mod test_fixtures {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{PoisonError, RwLock};
 
-    use super::{Edition, EditionSource};
+    use super::{
+        CloudEdition, Edition, EditionReport, EditionSource, EnterpriseFeature,
+        EnterpriseFeatureId, FeatureState,
+    };
 
-    /// An Edition a test changes while Coral runs, as a License can.
+    #[derive(Debug)]
+    enum State {
+        All(Edition),
+        Cloud(CloudEdition),
+    }
+
+    impl State {
+        const fn edition(&self) -> Edition {
+            match self {
+                Self::All(edition) => *edition,
+                Self::Cloud(state) => state.edition(),
+            }
+        }
+
+        fn feature_state(&self, feature: EnterpriseFeatureId) -> FeatureState {
+            match self {
+                Self::All(Edition::Community) => FeatureState::NeedsEnterprise,
+                Self::All(Edition::Enterprise) => FeatureState::Enabled,
+                Self::Cloud(state) => state.feature_state(feature),
+            }
+        }
+    }
+
+    impl Default for State {
+        fn default() -> Self {
+            Self::All(Edition::Community)
+        }
+    }
+
+    /// An Edition a test changes while Coral runs, as a License or `[cloud]`
+    /// can.
     #[derive(Debug, Default)]
-    pub struct SwitchedEdition(AtomicBool);
+    pub struct SwitchedEdition(RwLock<State>);
 
     impl SwitchedEdition {
-        /// Makes the Edition `edition` from the next read on.
+        /// Makes the Edition `edition`, enabling every feature while
+        /// [`Edition::Enterprise`] and none while [`Edition::Community`].
         pub fn set(&self, edition: Edition) {
-            self.0
-                .store(edition == Edition::Enterprise, Ordering::SeqCst);
+            *self.0.write().unwrap_or_else(PoisonError::into_inner) = State::All(edition);
         }
     }
 
     impl EditionSource for SwitchedEdition {
         fn edition(&self) -> Edition {
-            if self.0.load(Ordering::SeqCst) {
-                Edition::Enterprise
-            } else {
-                Edition::Community
-            }
+            self.0
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .edition()
+        }
+
+        fn feature_state(&self, feature: EnterpriseFeatureId) -> FeatureState {
+            self.0
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .feature_state(feature)
+        }
+
+        fn report(&self, features: &[EnterpriseFeature]) -> EditionReport {
+            let state = self.0.read().unwrap_or_else(PoisonError::into_inner);
+            EditionReport::from_features(state.edition(), features, |id| state.feature_state(id))
+        }
+
+        fn configure_cloud(
+            &self,
+            _url: &url::Url,
+            initial: Option<CloudEdition>,
+        ) -> Result<(), super::LicenseRefusal> {
+            *self.0.write().unwrap_or_else(PoisonError::into_inner) =
+                State::Cloud(initial.unwrap_or_default());
+            Ok(())
+        }
+
+        fn set_cloud_edition(&self, state: CloudEdition) {
+            *self.0.write().unwrap_or_else(PoisonError::into_inner) = State::Cloud(state);
         }
     }
 }
@@ -401,7 +588,10 @@ mod tests {
             ),
         ] {
             assert_eq!(check.current(), expected);
-            assert_eq!(check.is_enterprise(), expected == Edition::Enterprise);
+            assert_eq!(
+                check.is_enabled(id("example")),
+                expected == Edition::Enterprise
+            );
         }
     }
 
@@ -469,12 +659,77 @@ mod tests {
     fn check_follows_a_source_that_changes() {
         let switch = Arc::new(SwitchedEdition::default());
         let check = EditionCheck::new(Arc::clone(&switch) as Arc<dyn EditionSource>);
-        assert!(!check.is_enterprise());
+        assert!(!check.is_enabled(id("one")));
 
         switch.set(Edition::Enterprise);
-        assert!(check.is_enterprise());
+        assert!(check.is_enabled(id("one")));
 
         switch.set(Edition::Community);
-        assert!(!check.is_enterprise());
+        assert!(!check.is_enabled(id("one")));
+    }
+
+    #[test]
+    fn report_and_check_enable_only_the_granted_feature_subset() {
+        let switch = Arc::new(SwitchedEdition::default());
+        let check = EditionCheck::new(Arc::clone(&switch) as Arc<dyn EditionSource>);
+        let inspection = EditionInspection::new(
+            check.clone(),
+            EnterpriseFeatures::default()
+                .with(EnterpriseFeature::new(id("one"), "One"))
+                .with(EnterpriseFeature::new(id("two"), "Two")),
+        );
+
+        check.set_cloud_edition(CloudEdition::new(Edition::Enterprise, ["one"]));
+        assert_eq!(check.current(), Edition::Enterprise);
+        assert!(check.is_enabled(id("one")));
+        assert!(!check.is_enabled(id("two")));
+        assert_eq!(
+            inspection.report(),
+            EditionReport {
+                edition: Edition::Enterprise,
+                features: vec![
+                    (
+                        EnterpriseFeature::new(id("one"), "One"),
+                        FeatureState::Enabled
+                    ),
+                    (
+                        EnterpriseFeature::new(id("two"), "Two"),
+                        FeatureState::NeedsEnterprise
+                    ),
+                ],
+            }
+        );
+
+        check.set_cloud_edition(CloudEdition::new(Edition::Community, ["one"]));
+        assert_eq!(check.current(), Edition::Community);
+        assert!(!check.is_enabled(id("one")));
+        assert_eq!(
+            inspection.report().features,
+            vec![
+                (
+                    EnterpriseFeature::new(id("one"), "One"),
+                    FeatureState::NeedsEnterprise
+                ),
+                (
+                    EnterpriseFeature::new(id("two"), "Two"),
+                    FeatureState::NeedsEnterprise
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_fixed_community_source_ignores_cloud_grants() {
+        let check = EditionCheck::default();
+        let url = url::Url::parse("https://api.withcoral.com/internal/v1/cell").expect("url");
+        check
+            .configure_cloud(&url, Some(CloudEdition::new(Edition::Enterprise, ["one"])))
+            .expect("community source accepts cloud configuration as a no-op");
+        assert_eq!(check.current(), Edition::Community);
+        assert!(!check.is_enabled(id("one")));
+
+        check.set_cloud_edition(CloudEdition::new(Edition::Enterprise, ["one"]));
+        assert_eq!(check.current(), Edition::Community);
+        assert!(!check.is_enabled(id("one")));
     }
 }

@@ -1,0 +1,141 @@
+syntax = "proto3";
+package coral.management.v1;
+
+import "coral/management/v1/edition.proto";
+
+// Managed Cloud Organization billing, usage, and lifecycle controls.
+// Registered only when Coral runs with `[cloud]` configured.
+service CloudService {
+  // Reads the Organization's current Plan, Subscription state, Execution usage,
+  // and monthly spend limit, refreshing Coral's cached Cloud state.
+  rpc GetCloudBilling(GetCloudBillingRequest) returns (CloudBilling) {
+    option idempotency_level = IDEMPOTENT;
+  }
+
+  // Switches a self-serve Subscription between Team and Enterprise, or cancels
+  // a scheduled period-end downgrade.
+  rpc SwitchCloudPlan(SwitchCloudPlanRequest) returns (CloudBilling);
+
+  // Sets or clears the Organization's optional monthly spend limit.
+  rpc SetCloudSpendLimit(SetCloudSpendLimitRequest) returns (CloudBilling) {
+    option idempotency_level = IDEMPOTENT;
+  }
+
+  // Creates an Organization-Host-locked Stripe Billing Portal session.
+  rpc CreateCloudBillingPortalSession(CreateCloudBillingPortalSessionRequest) returns (CreateCloudBillingPortalSessionResponse);
+
+  // Permanently deletes the managed Cloud Organization after exact name confirmation.
+  rpc DeleteCloudOrganization(DeleteCloudOrganizationRequest) returns (DeleteCloudOrganizationResponse);
+}
+
+// Asks for the Organization's managed Cloud billing summary.
+message GetCloudBillingRequest {}
+
+// Switches the Organization's self-serve Subscription Plan.
+message SwitchCloudPlanRequest {
+  // Target Plan (`CLOUD_PLAN_TEAM` or `CLOUD_PLAN_ENTERPRISE`).
+  CloudPlan plan = 1;
+}
+
+// Sets or clears the Organization's optional monthly spend cap.
+message SetCloudSpendLimitRequest {
+  // Total monthly spend cap in cents, or unset to remove the cap.
+  optional uint64 monthly_spend_limit_cents = 1;
+}
+
+// Opens a Stripe Billing Portal session returning to the Organization Host.
+message CreateCloudBillingPortalSessionRequest {
+  // Return URL on the Organization Host; empty defaults to `/organization/billing`.
+  string return_url = 1;
+}
+
+// Redirect target for the Stripe Billing Portal session.
+message CreateCloudBillingPortalSessionResponse {
+  // HTTPS Stripe Billing Portal session URL.
+  string url = 1;
+}
+
+// Requests permanent deletion of the managed Cloud Organization.
+message DeleteCloudOrganizationRequest {
+  // Exact Organization Name typed by the Organization Owner to confirm deletion.
+  string confirm_name = 1;
+}
+
+// Confirms that the Control Plane accepted Organization deletion.
+message DeleteCloudOrganizationResponse {}
+
+// Current billing summary and Execution usage of a managed Cloud Organization.
+message CloudBilling {
+  // Current active Plan.
+  CloudPlan plan = 1;
+  // Enabled Enterprise Feature ids granted by the Control Plane.
+  repeated string features = 2;
+  // Scheduled period-end Plan switch, or `CLOUD_PLAN_UNSPECIFIED` when none is scheduled.
+  CloudPlan scheduled_plan = 3;
+  // Current Subscription lifecycle state.
+  CloudSubscriptionState state = 4;
+  // ISO-8601 trial end timestamp when `state` is `CLOUD_SUBSCRIPTION_STATE_TRIALING`.
+  string trial_ends_at = 5;
+  // ISO-8601 current billing-period start timestamp.
+  string current_period_start = 6;
+  // ISO-8601 current billing-period end timestamp.
+  string current_period_end = 7;
+  // True when Organization Owners can self-serve Plan switches and card management.
+  bool self_serve = 8;
+  // Payment collection method (`Card` vs `Invoice`).
+  CloudCollectionMethod collection_method = 9;
+  // Current billing-period Execution counts and estimated overage.
+  CloudExecutionUsage executions = 10;
+  // Optional total monthly spend cap in cents; unset when uncapped.
+  optional uint64 monthly_spend_limit_cents = 11;
+  // Current Execution pause reason, or `CLOUD_EXECUTIONS_PAUSED_REASON_UNSPECIFIED` when live.
+  CloudExecutionsPausedReason executions_paused_reason = 12;
+}
+
+// Current billing-period Execution usage and estimated overage.
+message CloudExecutionUsage {
+  // Executions used in the current billing period.
+  uint64 used = 1;
+  // Executions pre-paid in the Plan's base fee (`25,000` Team / `100,000` Enterprise).
+  uint64 included = 2;
+  // Estimated overage charges in cents (`$4.00 / 1,000` above `included`).
+  uint64 estimated_overage_cents = 3;
+}
+
+// Managed Cloud Subscription Plan.
+enum CloudPlan {
+  // Unknown or unset Plan.
+  CLOUD_PLAN_UNSPECIFIED = 0;
+  // Team Plan (`$99/month`, Community Edition).
+  CLOUD_PLAN_TEAM = 1;
+  // Enterprise Plan (`$499/month`, Enterprise Edition).
+  CLOUD_PLAN_ENTERPRISE = 2;
+}
+
+// Managed Cloud Subscription lifecycle state.
+enum CloudSubscriptionState {
+  // Unknown to this client.
+  CLOUD_SUBSCRIPTION_STATE_UNSPECIFIED = 0;
+  // Free trial period.
+  CLOUD_SUBSCRIPTION_STATE_TRIALING = 1;
+  // Paid and current.
+  CLOUD_SUBSCRIPTION_STATE_ACTIVE = 2;
+  // Payment retry in progress; Executions stay live.
+  CLOUD_SUBSCRIPTION_STATE_PAST_DUE = 3;
+  // Payment retries exhausted; Executions paused (`payment_required`).
+  CLOUD_SUBSCRIPTION_STATE_UNPAID = 4;
+  // Subscription canceled; Executions paused (`payment_required`).
+  CLOUD_SUBSCRIPTION_STATE_CANCELED = 5;
+  // Staff billing-exempt Organization.
+  CLOUD_SUBSCRIPTION_STATE_EXEMPT = 6;
+}
+
+// How payments are collected for the Organization's Subscription.
+enum CloudCollectionMethod {
+  // Unknown to this client.
+  CLOUD_COLLECTION_METHOD_UNSPECIFIED = 0;
+  // Self-serve card or automatic payment method.
+  CLOUD_COLLECTION_METHOD_CHARGE_AUTOMATICALLY = 1;
+  // Custom invoiced Subscription.
+  CLOUD_COLLECTION_METHOD_SEND_INVOICE = 2;
+}

@@ -308,7 +308,7 @@ pub struct RunningRuntime {
     auth_support: Option<RunningCoralAuthorizationServer>,
     mcp_http: RunningMcpHttpServer,
     lifecycle: Option<RunningLifecycleServer>,
-    grpc_authentication_enabled: bool,
+    sign_in_mode: Option<coral_sign_in::ModeName>,
 }
 
 impl RunningRuntime {
@@ -362,7 +362,8 @@ impl RunningRuntime {
     /// The local Provider OAuth callback, when sign-in is off.
     #[must_use]
     pub fn provider_oauth_callback_url(&self) -> Option<String> {
-        (!self.grpc_authentication_enabled)
+        self.sign_in_mode
+            .is_none()
             .then(|| {
                 self.auth_support
                     .as_ref()
@@ -374,7 +375,14 @@ impl RunningRuntime {
     /// Whether the private gRPC listener authenticates its clients.
     #[must_use]
     pub fn grpc_authentication_enabled(&self) -> bool {
-        self.grpc_authentication_enabled
+        self.sign_in_mode.is_some()
+    }
+
+    /// The sign-in mode configured in `[auth.provider]` (such as `"oidc"`,
+    /// `"built-in"`, or a registered mode), or `None` when `[auth]` is absent.
+    #[must_use]
+    pub fn sign_in_mode(&self) -> Option<&'static str> {
+        self.sign_in_mode.map(coral_sign_in::ModeName::as_str)
     }
 
     /// The state of the search model's files. `None` when `[search]
@@ -429,7 +437,7 @@ impl RunningRuntime {
                 auth_support,
                 mcp_http,
                 lifecycle,
-                grpc_authentication_enabled: _,
+                sign_in_mode: _,
             } = self;
             grpc.drain_runs().await;
             shutdown_components(grpc, auth_support, Some(mcp_http), lifecycle)
@@ -470,7 +478,9 @@ async fn start_inner(builder: PreparedServerBuilder) -> Result<RunningRuntime, R
     let auth_bind_addr = settings.auth_bind_addr();
     let session_auth = settings.take_session_auth();
     let lifecycle_listener = settings.take_lifecycle_listener();
-    let grpc_authentication_enabled = session_auth.is_some();
+    let sign_in_mode = session_auth
+        .as_ref()
+        .map(super::server_config::SessionAuthSettings::sign_in_mode);
 
     // The `Engine` first, then each listener over it.
     let Composition {
@@ -513,7 +523,12 @@ async fn start_inner(builder: PreparedServerBuilder) -> Result<RunningRuntime, R
         };
     let lifecycle = match lifecycle_listener {
         Some(listener) => match listener
-            .start(grpc.database(), grpc.engine().readiness().clone(), clock)
+            .start(
+                grpc.database(),
+                grpc.engine().readiness().clone(),
+                clock,
+                grpc.engine().cloud(),
+            )
             .await
         {
             Ok(server) => Some(server),
@@ -534,7 +549,7 @@ async fn start_inner(builder: PreparedServerBuilder) -> Result<RunningRuntime, R
         auth_support,
         mcp_http,
         lifecycle,
-        grpc_authentication_enabled,
+        sign_in_mode,
     })
 }
 

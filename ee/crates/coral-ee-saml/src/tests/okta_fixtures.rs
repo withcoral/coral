@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-Coral-Enterprise
 
 use coral_db::Clock as _;
-use coral_sign_in::{ModeEnvironment, Named, SignInModeFactory as _, SignInValue};
+use coral_sign_in::{ModeEnvironment, Named, SignInClient, SignInModeFactory as _, SignInValue};
 use coral_test_support::ManualClock;
 use url::Url;
 
@@ -72,7 +72,8 @@ async fn checks_recorded_okta_responses() {
     assert_eq!(sign_in, SignInValue::new(SIGN_IN.to_owned()));
 
     assert_proven(
-        mode.check(&request(&post), &sign_in, &clock).await,
+        mode.check(&request(&post), &sign_in, &SignInClient::Web, &clock)
+            .await,
         Person {
             name_id: "00u0example000000001",
             name: Some("Ada Lovelace"),
@@ -93,7 +94,10 @@ async fn checks_recorded_okta_responses() {
     );
 
     let tampered = form(OKTA_RESPONSE.replace("00u0example000000001", "00u0example000000002"));
-    let Err(refusal) = mode.check(&request(&tampered), &sign_in, &clock).await else {
+    let Err(refusal) = mode
+        .check(&request(&tampered), &sign_in, &SignInClient::Web, &clock)
+        .await
+    else {
         panic!("a tampered NameID refuses the recorded Okta response");
     };
     assert_refused_as(

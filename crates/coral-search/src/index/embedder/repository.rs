@@ -367,29 +367,37 @@ pub(super) struct StoredVector {
     pub(super) vector: Vec<f32>,
 }
 
-/// The Workspace's vectors of `revision` made from a text whose digest is
-/// among `digests`. A digest counts only while its check column equals the
-/// vector's source stamp: a Coral older than vector reuse writes a vector
-/// without the digest, and leaves the digest of the vector before beside it.
+/// The Workspace's vectors of any revision in `reusable_revisions` made from
+/// a text whose digest is among `digests`. A digest counts only while its
+/// check column equals the vector's source stamp: a Coral older than vector
+/// reuse writes a vector without the digest, and leaves the digest of the
+/// vector before beside it.
 pub(super) async fn vectors_of_texts(
     transaction: &mut Transaction<'_>,
     workspace_id: &WorkspaceId,
-    revision: &str,
+    reusable_revisions: &[&str],
     digests: &[TextSha256],
 ) -> Result<Vec<StoredDigest>, IndexError> {
-    if digests.is_empty() {
+    if reusable_revisions.is_empty() || digests.is_empty() {
         return Ok(Vec::new());
     }
+    let digest_first = 2 + reusable_revisions.len();
     let sql = format!(
         "SELECT doc_id, text_sha256 FROM search_entity_embeddings \
-         WHERE workspace_id = {} AND embedder_revision = {} \
+         WHERE workspace_id = {} AND embedder_revision IN ({}) \
          AND text_sha256_source_indexed_at_unix_nanos = source_indexed_at_unix_nanos \
          AND text_sha256 IN ({})",
         bind(transaction, 1),
-        bind(transaction, 2),
-        binds(transaction, 3, digests.len())
+        binds(transaction, 2, reusable_revisions.len()),
+        binds(transaction, digest_first, digests.len())
     );
-    let mut values = vec![Value::from(workspace_id.to_string()), Value::from(revision)];
+    let mut values = Vec::with_capacity(1 + reusable_revisions.len() + digests.len());
+    values.push(Value::from(workspace_id.to_string()));
+    values.extend(
+        reusable_revisions
+            .iter()
+            .map(|revision| Value::from(*revision)),
+    );
     values.extend(digests.iter().map(|digest| Value::from(digest.to_vec())));
     let rows: Vec<(String, Vec<u8>)> = transaction.fetch_all_sql(&sql, Values(values)).await?;
     rows.into_iter()
@@ -488,48 +496,58 @@ fn float32_vector(bytes: &[u8]) -> Result<Vec<f32>, IndexError> {
         .collect())
 }
 
-/// Moves each row's stamp of `moves` onto the row's own vector, when the row
-/// still holds that stamp, and the vector is of `revision`, was made from
-/// the same text and is still stale. Returns the vectors whose stamp moved.
+/// Promotes each row of `moves` in place on its own vector to
+/// `current_revision` and the row's stamp. Updates a row only when its
+/// Search Entity still holds that stamp, its stored vector belongs to
+/// `reusable_revisions` with a matching valid text digest, and its revision
+/// or stamp is still stale. Never reads or rewrites Postgres `halfvec` or
+/// `SQLite` `vec0` vectors. Returns the updated row count.
 pub(super) async fn move_stamps(
     transaction: &mut Transaction<'_>,
     workspace_id: &WorkspaceId,
-    revision: &str,
+    current_revision: &str,
+    reusable_revisions: &[&str],
     moves: &[StampMove<'_>],
 ) -> Result<u64, Error> {
+    if moves.is_empty() || reusable_revisions.is_empty() {
+        return Ok(0);
+    }
     let [
         workspace_bind,
         doc_id_bind,
-        revision_bind,
+        current_revision_bind,
         stamp_bind,
         digest_bind,
     ] = [1, 2, 3, 4, 5].map(|position| bind(transaction, position));
+    let reusable_binds = binds(transaction, 6, reusable_revisions.len());
     let sql = format!(
         "UPDATE search_entity_embeddings SET \
+            embedder_revision = {current_revision_bind}, \
             source_indexed_at_unix_nanos = {stamp_bind}, \
             text_sha256_source_indexed_at_unix_nanos = {stamp_bind} \
          WHERE workspace_id = {workspace_bind} AND doc_id = {doc_id_bind} \
-         AND embedder_revision = {revision_bind} AND text_sha256 = {digest_bind} \
+         AND embedder_revision IN ({reusable_binds}) AND text_sha256 = {digest_bind} \
          AND text_sha256_source_indexed_at_unix_nanos = source_indexed_at_unix_nanos \
-         AND source_indexed_at_unix_nanos <> {stamp_bind} \
+         AND (embedder_revision <> {current_revision_bind} \
+             OR source_indexed_at_unix_nanos <> {stamp_bind}) \
          AND EXISTS (SELECT 1 FROM search_entities s \
              WHERE s.workspace_id = {workspace_bind} AND s.doc_id = {doc_id_bind} \
              AND s.indexed_at_unix_nanos = {stamp_bind})"
     );
     let mut restamped = 0;
     for stamp_move in moves {
-        restamped += transaction
-            .execute_sql(
-                &sql,
-                Values(vec![
-                    workspace_id.to_string().into(),
-                    stamp_move.doc_id.into(),
-                    revision.into(),
-                    stamp_move.indexed_at.into(),
-                    stamp_move.text_sha256.to_vec().into(),
-                ]),
-            )
-            .await?;
+        let mut values = Vec::with_capacity(5 + reusable_revisions.len());
+        values.push(workspace_id.to_string().into());
+        values.push(stamp_move.doc_id.into());
+        values.push(current_revision.into());
+        values.push(stamp_move.indexed_at.into());
+        values.push(stamp_move.text_sha256.to_vec().into());
+        values.extend(
+            reusable_revisions
+                .iter()
+                .map(|revision| Value::from(*revision)),
+        );
+        restamped += transaction.execute_sql(&sql, Values(values)).await?;
     }
     Ok(restamped)
 }

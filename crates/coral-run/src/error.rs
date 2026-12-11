@@ -523,6 +523,15 @@ pub enum Error {
     /// one.
     #[error("the server is shutting down and accepts no new Program Run; retry")]
     ShuttingDown,
+    /// Managed-service (`[cloud]`) Executions are paused due to overdue payment
+    /// or a reached monthly spend limit.
+    #[error("{}", executions_paused_message(*reason, billing_url))]
+    ExecutionsPaused {
+        /// Why Executions are paused.
+        reason: coral_cloud::ExecutionsPausedReason,
+        /// Organization Billing & Usage URL for Organization Owners.
+        billing_url: String,
+    },
     /// A fatal Program host failure stopped execution.
     #[error("Program host terminated execution")]
     ProgramHostTerminated,
@@ -579,6 +588,7 @@ impl Error {
             Self::OwnerLost { .. } => "owner_lost",
             Self::RunRequestNotYetRecorded { .. } => "run_request_not_yet_recorded",
             Self::ShuttingDown { .. } => "shutting_down",
+            Self::ExecutionsPaused { .. } => "executions_paused",
             Self::ProgramHostTerminated { .. } => "program_host_terminated",
             Self::Provider { .. } => "provider",
             Self::Policy { .. } => "policy",
@@ -639,6 +649,7 @@ impl Error {
             | Self::OwnerLost
             | Self::RunRequestNotYetRecorded
             | Self::ShuttingDown
+            | Self::ExecutionsPaused { .. }
             | Self::ProgramHostTerminated
             | Self::Upstream(_)
             | Self::CorruptData(_) => None,
@@ -703,6 +714,7 @@ impl Error {
             | Self::OwnerLost
             | Self::RunRequestNotYetRecorded
             | Self::ShuttingDown
+            | Self::ExecutionsPaused { .. }
             | Self::ProgramHostTerminated
             | Self::Upstream(_)
             | Self::CorruptData(_) => None,
@@ -732,6 +744,7 @@ impl Error {
             Self::Tools(error) => return error.safe_rejection(),
             Self::PermissionDenied(_) => "permission_denied",
             Self::ShuttingDown => "shutting_down",
+            Self::ExecutionsPaused { .. } => "executions_paused",
             _ => return None,
         };
         Some((
@@ -743,6 +756,20 @@ impl Error {
 
 const PROGRAM_ADMISSION_FAILED: &str = "program_admission_failed";
 const PROGRAM_COMPILATION_TIMED_OUT: &str = "program_compilation_timed_out";
+
+fn executions_paused_message(
+    reason: coral_cloud::ExecutionsPausedReason,
+    billing_url: &str,
+) -> String {
+    match reason {
+        coral_cloud::ExecutionsPausedReason::PaymentRequired => format!(
+            "Executions are paused because a payment is overdue. Ask an organization owner to update the payment method at {billing_url}."
+        ),
+        coral_cloud::ExecutionsPausedReason::SpendLimitReached => format!(
+            "Executions are paused because this organization reached its monthly spend limit. Ask an organization owner to adjust the spend limit at {billing_url}."
+        ),
+    }
+}
 
 #[cfg(test)]
 mod tests {

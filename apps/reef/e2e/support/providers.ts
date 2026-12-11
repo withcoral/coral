@@ -890,9 +890,9 @@ export function programRunner(
   }
   const goal = options.taskIntent ?? 'Recorded Provider scenario'
   /** The first exec states the goal and starts the Task; later ones name it. */
-  const execArguments = (program: string) => ({
+  const execArguments = (program: string, intent = 'Call one Tool') => ({
     ...(taskId ? { task_id: taskId } : { goal }),
-    intent: 'Call one Tool',
+    intent,
     program,
     wait_ms: waitMs,
   })
@@ -928,6 +928,7 @@ export function programRunner(
     program: string,
     intent = 'Find tools',
     failed?: (result: ToolResult<RunUpdate>) => void,
+    succeeded?: (update: RunUpdate) => void,
   ): Promise<ToolResult<T> | undefined> => {
     await initialize()
     const counted = { ...calls }
@@ -963,6 +964,7 @@ export function programRunner(
         failed?.(result)
         return undefined
       }
+      succeeded?.(update)
       return { structuredContent: final.value as T }
     } finally {
       for (const name of Object.keys(calls)) delete calls[name]
@@ -976,6 +978,7 @@ export function programRunner(
     description: string,
     declarations: string,
     name: string,
+    succeeded?: (update: RunUpdate) => void,
   ): Promise<ToolResult> => {
     const fields = `path: ${JSON.stringify(path)}, description: ${JSON.stringify(description)}`
     // A failed save keeps its Run's failure, so a scenario can show why.
@@ -986,12 +989,16 @@ export function programRunner(
       (result) => {
         failure = result
       },
+      succeeded,
     )
     return saved ?? { isError: true, structuredContent: failure?.structuredContent ?? {} }
   }
-  const exec = async (program: string): Promise<ToolResult<RunUpdate>> => {
+  /** Runs `program` in the Task; `intent` is the Run's own, as an agent states it. */
+  const exec = async (program: string, intent?: string): Promise<ToolResult<RunUpdate>> => {
     await initialize()
-    return started(await rpc('tools/call', { name: 'exec', arguments: execArguments(program) }))
+    return started(
+      await rpc('tools/call', { name: 'exec', arguments: execArguments(program, intent) }),
+    )
   }
   return Object.assign(async (program: string) => JSON.stringify(await exec(program)), {
     exec,
@@ -1015,8 +1022,9 @@ export function programRunner(
       description: string,
       declarations: string,
       name: string,
+      succeeded?: (update: RunUpdate) => void,
     ): Promise<ToolResult> {
-      return authorTool('addCustomTool', path, description, declarations, name)
+      return authorTool('addCustomTool', path, description, declarations, name, succeeded)
     },
     /** {@link addCustomTool}, but `coral.updateCustomTool` replaces the Private Tool already at `path`. */
     async updateCustomTool(

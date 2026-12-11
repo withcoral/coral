@@ -48,6 +48,11 @@ impl InitializedState {
         (self.database, self.lock)
     }
 
+    /// The migrated database, for read-only startup checks before composition.
+    pub(crate) fn database(&self) -> &Database {
+        &self.database
+    }
+
     /// The key file the host credential subsystem uses unless the deployment
     /// names a secret-held key instead; bootstrap makes that choice.
     pub(crate) fn credential_key_path(&self) -> &std::path::Path {

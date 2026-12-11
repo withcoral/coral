@@ -372,10 +372,14 @@ export interface ActivityPage {
   liveAction?: LiveAction
   /**
    * What page live mode needs that the list and its loaded windows do not show. Read
-   * only while it follows the newest activity with no Run that runs open.
+   * while it follows the newest activity and no listed running Run holds it.
    */
   liveLatest?: LiveLatest
+  /** The filter excludes the selected record's Task or standalone Run from live mode. */
+  liveExcluded?: boolean
   selectedRow: ActivityRow | null
+  /** The filter the list was read with. Absent while it lists all activity. */
+  query?: string
   listPath: string
 }
 
@@ -396,6 +400,11 @@ export type RunRow = Extract<ActivityRow, { kind: 'run' }>
 
 /** What page live mode knows past the list and its loaded windows. */
 export interface LiveLatest {
+  /**
+   * The filter leaves out the Task or Run of the Run you have open, which then holds
+   * nothing: page live mode chooses among the records the filter lists.
+   */
+  heldOutside?: boolean
   /**
    * The oldest action you can take in any Run page live mode may follow, timed by when
    * the tool that waits on it started, not by when the request was made. `task`
@@ -452,6 +461,13 @@ export function liveScopeOf(value: string | null): LiveScope | null {
 }
 
 export interface TaskRow {
+  /**
+   * Set on a Task that Coral listed under a filter: true if its own intent matches,
+   * false if only the intent of one of its Runs does.
+   */
+  intentMatches?: boolean
+  /** Under a filter, the intent of the earliest Run that matches, and how many do. */
+  matchingRun?: { intent: string; count: number }
   contextImpactBytes?: string
   /** A child execution is still running, so the total covers only finished children. */
   contextImpactPartial?: boolean

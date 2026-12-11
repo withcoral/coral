@@ -5,6 +5,7 @@
 //! person also picks the Workspace. This module renders every byte of it and
 //! escapes every value it is handed.
 
+use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::sync::LazyLock;
 
@@ -60,7 +61,7 @@ static CONTENT_SECURITY_POLICY: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
-pub(super) const APPROVAL_PAGE_STYLES: &str = include_str!("approval_page/approval.css");
+pub(in crate::auth) const APPROVAL_PAGE_STYLES: &str = include_str!("approval_page/approval.css");
 const APPROVAL_PAGE: &str = include_str!("approval_page/approval.html");
 const AUTHORIZE_PATH: &str = "/oauth/authorize";
 
@@ -299,6 +300,27 @@ fn choice_rows(choices: &[Choice<'_>]) -> String {
     rows
 }
 
+/// Serves `body` as an authorization-server HTML page with the approval page's
+/// security headers: no script, no framing, no cache, and `same-origin`
+/// referrer policy so a same-origin form POST preserves its `Origin` while
+/// cross-origin navigations leak no referrer.
+pub(super) fn html_page(body: String) -> Response {
+    (
+        StatusCode::OK,
+        approval_page_security_headers(),
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (
+                header::CONTENT_SECURITY_POLICY,
+                CONTENT_SECURITY_POLICY.as_str(),
+            ),
+            (header::X_FRAME_OPTIONS, "DENY"),
+        ],
+        body,
+    )
+        .into_response()
+}
+
 /// Renders the approval page for one pending authorization.
 ///
 /// `Cancel` comes before `Allow` in the form because the first submit button
@@ -336,51 +358,51 @@ pub(super) fn response(
                 format!("{redirect_host}:{}", redirect_uri.port_or_known_default()?),
             )
         };
-    // Read slots only from the trusted template. Never rescan substituted
-    // client text: a client named "@@ticket@@" must remain literal, not become
-    // the ticket. An unknown slot fails the whole page.
-    let mut body = String::with_capacity(APPROVAL_PAGE.len() + APPROVAL_PAGE_STYLES.len());
-    for (index, segment) in APPROVAL_PAGE.split("@@").enumerate() {
-        if index % 2 == 0 {
-            body.push_str(segment);
-            continue;
-        }
-        match segment {
-            "styles" => body.push_str(APPROVAL_PAGE_STYLES),
-            "client_name" => body.push_str(&escape_html(client_name)),
-            "client_identity" => body.push_str(&escape_html(&client_identity)),
-            "redirect_label" => body.push_str(redirect_label),
-            "redirect_destination" => body.push_str(&escape_html(&redirect_destination)),
-            "ticket" => body.push_str(&escape_html(ticket)),
-            "access_scope" => body.push_str(scoped.access_scope),
-            "decision_title" => body.push_str(scoped.decision_title),
-            "form_action" => body.push_str(scoped.form_action),
-            "account" => body.push_str(&scoped.account),
-            "choices" => body.push_str(&scoped.choices),
-            "cancel_label" => body.push_str(&scoped.cancel_label),
-            "primary_action" => body.push_str(&scoped.primary_action),
+    let body = render_template(APPROVAL_PAGE, |slot| {
+        Some(match slot {
+            "client_name" => Cow::Owned(escape_html(client_name)),
+            "client_identity" => Cow::Owned(escape_html(&client_identity)),
+            "redirect_label" => Cow::Borrowed(redirect_label),
+            "redirect_destination" => Cow::Owned(escape_html(&redirect_destination)),
+            "ticket" => Cow::Owned(escape_html(ticket)),
+            "access_scope" => Cow::Borrowed(scoped.access_scope),
+            "decision_title" => Cow::Borrowed(scoped.decision_title),
+            "form_action" => Cow::Borrowed(scoped.form_action),
+            "account" => Cow::Borrowed(&scoped.account),
+            "choices" => Cow::Borrowed(&scoped.choices),
+            "cancel_label" => Cow::Borrowed(&scoped.cancel_label),
+            "primary_action" => Cow::Borrowed(&scoped.primary_action),
             _ => return None,
-        }
-    }
-    let mut response = (
-        StatusCode::OK,
-        approval_page_security_headers(),
-        [
-            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
-            (
-                header::CONTENT_SECURITY_POLICY,
-                CONTENT_SECURITY_POLICY.as_str(),
-            ),
-            (header::X_FRAME_OPTIONS, "DENY"),
-        ],
-        body,
-    )
-        .into_response();
+        })
+    })?;
+    let mut response = html_page(body);
     response.headers_mut().insert(
         header::SET_COOKIE,
         approval_cookie_header(browser_binding, secure_cookie)?,
     );
     Some(response)
+}
+
+/// Substitutes `@@slot@@` placeholders in one pass over `template`, supplying
+/// [`APPROVAL_PAGE_STYLES`] for `styles` so substituted client text is never
+/// rescanned as template markup. Returns `None` on any unknown slot.
+pub(in crate::auth) fn render_template<'a>(
+    template: &str,
+    mut slot: impl FnMut(&str) -> Option<Cow<'a, str>>,
+) -> Option<String> {
+    let mut body = String::with_capacity(template.len() + APPROVAL_PAGE_STYLES.len());
+    for (index, segment) in template.split("@@").enumerate() {
+        if index % 2 == 0 {
+            body.push_str(segment);
+            continue;
+        }
+        if segment == "styles" {
+            body.push_str(APPROVAL_PAGE_STYLES);
+        } else {
+            body.push_str(&slot(segment)?);
+        }
+    }
+    Some(body)
 }
 
 /// What a person with no Workspace reads in place of the choices.
@@ -442,7 +464,7 @@ fn display_host(host: &Host<&str>) -> String {
     }
 }
 
-fn escape_html(value: &str) -> String {
+pub(in crate::auth) fn escape_html(value: &str) -> String {
     let mut escaped = String::with_capacity(value.len());
     for character in value.chars() {
         escaped.push_str(match character {

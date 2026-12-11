@@ -1,5 +1,86 @@
 # Changelog
 
+## [1.16.0](https://github.com/withcoral/coral/compare/v1.15.5...v1.16.0) (2026-12-10)
+
+
+### Features
+
+* **auth:** print sign-in mode at start and refuse reverting to built-in ([#3828](https://github.com/withcoral/coral/issues/3828)) ([15dcc79](https://github.com/withcoral/coral/commit/15dcc79fc6b008deded1a05ef021067d81b85078))
+* **chart:** add runtimeClassName, single-host HTTPRoutes, and lifecycle Service ([#3833](https://github.com/withcoral/coral/issues/3833)) ([1cc431a](https://github.com/withcoral/coral/commit/1cc431a97906e735d9fb8db06cb67d055d4b42ee))
+* **enterprise:** gate Enterprise Features individually and configure [cloud] ([#3821](https://github.com/withcoral/coral/issues/3821)) ([e975085](https://github.com/withcoral/coral/commit/e9750856e18b9fdb274a4764c953a595676099a5))
+
+
+### Bug Fixes
+
+* **chart:** keep a stopping web pod serving while the load balancer moves off it ([#3799](https://github.com/withcoral/coral/issues/3799)) ([baa3f9a](https://github.com/withcoral/coral/commit/baa3f9a2f6af297dd7f59de3b1de7f8e7540f4e2))
+* **docs:** say the Kubernetes deployment needs Postgres in the self-host overview ([#3851](https://github.com/withcoral/coral/issues/3851)) ([e19e84c](https://github.com/withcoral/coral/commit/e19e84c1c56cf2b73a426e682c90204d6949a589))
+* **docs:** say the Kubernetes guide needs Postgres ([#3849](https://github.com/withcoral/coral/issues/3849)) ([2cffdc7](https://github.com/withcoral/coral/commit/2cffdc7f2af663667ef2eb1a5eafe9db48682614))
+* **providers:** read the Oura OpenAPI document at version 1.43 ([#3772](https://github.com/withcoral/coral/issues/3772)) ([7dcfada](https://github.com/withcoral/coral/commit/7dcfada6a6723491306ca1246a9b18e2ec4c6f5e))
+* **providers:** sign US organizations in to Fullstory through the global URL ([#3771](https://github.com/withcoral/coral/issues/3771)) ([487979e](https://github.com/withcoral/coral/commit/487979e61b4507e270672c2295f3603b9d36bc04))
+* **recipes:** add the WorkOS logo ([#3800](https://github.com/withcoral/coral/issues/3800)) ([d848d63](https://github.com/withcoral/coral/commit/d848d6306d69780ebd9e092365f0df917bae4b34))
+* **recipes:** connect LaunchDarkly to its current MCP URL ([#3775](https://github.com/withcoral/coral/issues/3775)) ([d9d9a97](https://github.com/withcoral/coral/commit/d9d9a975a47ffb4b4843e21de7000a45be8061d0)), closes [#3725](https://github.com/withcoral/coral/issues/3725)
+* **recipes:** make sign-in the default for Zendesk ([#3774](https://github.com/withcoral/coral/issues/3774)) ([17a0ef2](https://github.com/withcoral/coral/commit/17a0ef2d2ca48fc9fbd3d778d9648cc1a0eaa681)), closes [#3710](https://github.com/withcoral/coral/issues/3710)
+* **recipes:** move Microsoft Entra to the IT Admins MCP endpoint ([#3777](https://github.com/withcoral/coral/issues/3777)) ([eed9667](https://github.com/withcoral/coral/commit/eed9667230065dafd9de8642d760f16eb75f39e9)), closes [#3712](https://github.com/withcoral/coral/issues/3712)
+* **recipes:** request the Fabric IQ V2 toolset for Power BI ([#3776](https://github.com/withcoral/coral/issues/3776)) ([18b69ea](https://github.com/withcoral/coral/commit/18b69ea08bc2774710e8ef76a738000a3b47ec79)), closes [#3741](https://github.com/withcoral/coral/issues/3741)
+* **recipes:** send Buildkite API tokens to its /direct endpoint ([#3778](https://github.com/withcoral/coral/issues/3778)) ([d19b399](https://github.com/withcoral/coral/commit/d19b399a91032a6839fb37790f6a7c8dc638cae2)), closes [#3734](https://github.com/withcoral/coral/issues/3734)
+* **ui:** guide onboarding agents through exec ([54e32c1](https://github.com/withcoral/coral/commit/54e32c1a12be8ecd32174d886389fb3bd653aae8))
+* **ui:** use magnifier icons for Activity zoom ([b88abcb](https://github.com/withcoral/coral/commit/b88abcb9a0b31a0115da691f80e36df5548b7ce8))
+
+## [1.15.5](https://github.com/withcoral/coral/compare/v1.15.4...v1.15.5) (2026-12-08)
+
+
+### Bug Fixes
+
+* **chart:** publish releases while the EKS gate only reports ([#3794](https://github.com/withcoral/coral/issues/3794)) ([ad1aaf2](https://github.com/withcoral/coral/commit/ad1aaf2dab8a163fa62ca29641745ff28b43d32e))
+
+## [1.15.4](https://github.com/withcoral/coral/compare/v1.15.3...v1.15.4) (2026-12-08)
+
+
+### Bug Fixes
+
+* **docs:** give the ALB a health check path in the Kubernetes guide ([#3792](https://github.com/withcoral/coral/issues/3792)) ([ff3c328](https://github.com/withcoral/coral/commit/ff3c328a49b275832af962ed2448e252c07a4382))
+
+## [1.15.3](https://github.com/withcoral/coral/compare/v1.15.2...v1.15.3) (2026-12-08)
+
+
+### Bug Fixes
+
+* **chart:** wait for the EKS gate's ALB before testing through it ([#3790](https://github.com/withcoral/coral/issues/3790)) ([85cf463](https://github.com/withcoral/coral/commit/85cf4632856c713a9e88a7a29f9737be78ea580f))
+
+## [1.15.2](https://github.com/withcoral/coral/compare/v1.15.1...v1.15.2) (2026-12-08)
+
+
+### Bug Fixes
+
+* **chart:** let the RDS admin keep the EKS gate's database ([#3787](https://github.com/withcoral/coral/issues/3787)) ([bc1876f](https://github.com/withcoral/coral/commit/bc1876f7ee5540adfaef1929cda6759cece67871))
+
+## [1.15.1](https://github.com/withcoral/coral/compare/v1.15.0...v1.15.1) (2026-12-08)
+
+
+### Bug Fixes
+
+* **chart:** let the EKS gate make its database on RDS ([#3784](https://github.com/withcoral/coral/issues/3784)) ([4960d53](https://github.com/withcoral/coral/commit/4960d532a816e3bee21f433da00b8c1db25fb62c))
+
+## [1.15.0](https://github.com/withcoral/coral/compare/v1.14.0...v1.15.0) (2026-12-08)
+
+
+### Features
+
+* **auth:** add invited IdP admission and outbound directory hook ([#3736](https://github.com/withcoral/coral/issues/3736)) ([b9c386f](https://github.com/withcoral/coral/commit/b9c386f3dc2636a134feb61cb9515dc3241b17bc))
+* **ui:** add an interactive activity timeline ([#3616](https://github.com/withcoral/coral/issues/3616)) ([068e4c5](https://github.com/withcoral/coral/commit/068e4c5de9b6813f8e622acb4e96f6828aaae36b))
+* **ui:** find and step through matches in a task ([#3705](https://github.com/withcoral/coral/issues/3705)) ([9ae914a](https://github.com/withcoral/coral/commit/9ae914a50573fe211abfb16b415cb03c344034c0))
+* **ui:** integrate macOS window controls and frosted split shell ([#3728](https://github.com/withcoral/coral/issues/3728)) ([bbd2f26](https://github.com/withcoral/coral/commit/bbd2f2608c1de13d9d0cb2c937507688a7729408))
+* **ui:** remove manual Disable and Enable actions from Members page ([#3721](https://github.com/withcoral/coral/issues/3721)) ([e14423f](https://github.com/withcoral/coral/commit/e14423fd21fac7d0507de8c354b2320d3e3c45f1))
+* **ui:** show a task's activity in a stacked drawer ([#3729](https://github.com/withcoral/coral/issues/3729)) ([0e72efa](https://github.com/withcoral/coral/commit/0e72efafce6e12fa79cc07774372c655590470f6))
+* **ui:** show unaccepted members and invite people on Members page ([#3732](https://github.com/withcoral/coral/issues/3732)) ([287b3ab](https://github.com/withcoral/coral/commit/287b3abb37acf6ef6326d96e91070721ff3f5ee1))
+
+
+### Bug Fixes
+
+* **auth:** guard Sign-in Credential users from unjoined email auto-bind and removal ([#3676](https://github.com/withcoral/coral/issues/3676)) ([06d6405](https://github.com/withcoral/coral/commit/06d64052eabce7c1bab311ace86094c6e0359c96))
+* **chart:** accept only HTTP/1.1 on the Envoy health port ([#3757](https://github.com/withcoral/coral/issues/3757)) ([43c7e99](https://github.com/withcoral/coral/commit/43c7e995a5599a79739fbe26d55b2a0ae28dc71c))
+* **provider:** commit setup publication on Coral instead of client auto-submit ([#3702](https://github.com/withcoral/coral/issues/3702)) ([8cbd009](https://github.com/withcoral/coral/commit/8cbd0090cdfb7dd83879e43c14e1717e1a700edb))
+
 ## [1.14.0](https://github.com/withcoral/coral/compare/v1.13.1...v1.14.0) (2026-12-03)
 
 

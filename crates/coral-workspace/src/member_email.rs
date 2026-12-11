@@ -1,23 +1,26 @@
-//! An Organization Owner creates a Member from an email, and changes a User's email.
+//! Creating the first Organization Owner, creating a Member from an email, and
+//! changing a User's email.
 //!
-//! The email is what an Owner wrote: Coral does not check that the person
-//! holds it, so it never marks it verified. No two current members, enabled or
-//! disabled, hold one email, compared with spaces trimmed and ASCII case
-//! ignored. Both operations hold the Organization administration guard before
-//! they compare, as every sign-in does before it writes a profile, so two of
-//! them cannot give one email to two Users.
+//! The email is what an Owner wrote (or the first Owner wrote at claim): Coral
+//! does not check that the person holds it, so it never marks it verified. No
+//! two current members, enabled or disabled, hold one email, compared with
+//! spaces trimmed and ASCII case ignored. Every operation here holds the
+//! Organization administration guard before it compares, as every sign-in does
+//! before it writes a profile, so two of them cannot race.
 //!
 //! The caller says what the deployment's sign-in allows. This module reads no
 //! configuration.
 
-use coral_db::Transaction;
+use coral_db::{Transaction, UnixNanos};
 
 use super::{
     OrganizationLifecycleAction, OrganizationMembership, OrganizationModule, absent_target,
     hold_target, next_version, read_membership, repository, require_owner,
 };
-use crate::profile::MAX_EMAIL_BYTES;
-use crate::{ChangeContext, Error, IfMatch, OrganizationRole, RequestId, UserId};
+use crate::profile::{MAX_EMAIL_BYTES, ProfileName};
+use crate::{
+    AuthenticatedUser, ChangeContext, Error, IfMatch, OrganizationRole, RequestId, TraceId, UserId,
+};
 
 /// How an Organization Owner invites people in this deployment.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -60,6 +63,41 @@ pub enum EmailChanges {
     On,
     /// No one may change one: [`Error::EmailChangesOff`].
     Off,
+}
+
+/// Validated email and display name for the first Organization Owner.
+/// Intentionally not `Debug` so raw profile input stays out of debug logs.
+pub struct FirstOwnerProfile<'a> {
+    email: OwnerEmail<'a>,
+    name: ProfileName,
+}
+
+impl<'a> FirstOwnerProfile<'a> {
+    /// Trims and validates `email` and `name`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidInput`] for an invalid email or a name that
+    /// [`ProfileName::parse`] refuses.
+    pub fn parse(email: &'a str, name: &str) -> Result<Self, Error> {
+        let email = OwnerEmail::parse(email)?;
+        let name = ProfileName::parse(name)?;
+        Ok(Self { email, name })
+    }
+
+    /// The trimmed display name, as written.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        self.name.as_str()
+    }
+
+    pub(crate) const fn email(&self) -> &'a str {
+        self.email.text
+    }
+
+    pub(crate) fn email_key(&self) -> &str {
+        &self.email.key
+    }
 }
 
 impl OrganizationModule {
@@ -125,6 +163,47 @@ impl OrganizationModule {
         crate::management::claim_request(&mut tx, actor.user_id(), request).await?;
         tx.commit().await?;
         Ok(())
+    }
+
+    /// Makes `user` the first Organization Owner with `profile`, when the
+    /// Organization has no current Owner. Holds the Organization administration
+    /// guard first so concurrent claims serialize cleanly on SQLite and
+    /// Postgres.
+    ///
+    /// `user` is a new User ID that the caller made; the caller writes the
+    /// User directory row and Sign-in Credential in the same transaction.
+    ///
+    /// # Errors
+    ///
+    /// Refuses with [`Error::OrganizationOwnerAlreadyExists`] once any current
+    /// Owner exists (enabled or disabled), [`Error::EmailHeld`] if a current
+    /// Member already holds the email, or a persistence/corrupt-data error;
+    /// never commits independently.
+    pub async fn create_first_owner_in_transaction(
+        tx: &mut Transaction<'_>,
+        user: &UserId,
+        profile: &FirstOwnerProfile<'_>,
+        occurred_at: UnixNanos,
+        trace_id: TraceId,
+    ) -> Result<OrganizationMembership, Error> {
+        repository::hold_administration(tx).await?;
+        if repository::has_current_owner(tx).await? {
+            return Err(Error::OrganizationOwnerAlreadyExists);
+        }
+        refuse_held(tx, &profile.email, None).await?;
+        if !repository::insert_membership_if_absent(tx, user, OrganizationRole::Owner).await? {
+            return Err(Error::CorruptData(
+                "a new User already has an Organization Membership".into(),
+            ));
+        }
+        let context = ChangeContext::new(
+            AuthenticatedUser::organization_member(user.clone(), OrganizationRole::Owner),
+            occurred_at,
+            trace_id,
+        );
+        repository::record_event(tx, &context, user, OrganizationLifecycleAction::Created).await?;
+        crate::profile::insert_owner_profile(tx, user, profile).await?;
+        read_membership(tx, user).await
     }
 
     /// Makes `user` an enabled Member whose profile holds `email`, for an

@@ -10,7 +10,8 @@ use coral_edition::test_fixtures::SwitchedEdition;
 use coral_edition::{Edition, EditionCheck};
 use coral_sign_in::{
     Admission, ModeEnvironment, ModeRequest, ModeSettings, Named, PersonIdentifier, RefusalError,
-    SameSite, SettingError, SignInMode, SignInModeFactory as _, SignInValue,
+    RequestMethod, SameSite, SettingError, SignInClient, SignInMode, SignInModeFactory as _,
+    SignInValue,
 };
 use coral_test_support::ManualClock;
 use url::Url;
@@ -383,50 +384,99 @@ async fn begin_sends_an_unsigned_request_by_redirect() {
     }
 }
 
-/// While the Edition is Community, each sign-in ends before the browser
-/// leaves Coral with `saml_needs_enterprise`, each response is refused with
-/// it before Coral reads it, and the mode serves no static asset. The mode
-/// asks at each use, so a License makes it work, and its loss stops it
-/// again.
+/// While [`crate::SAML_SIGN_IN`] is not enabled (whether the Edition is
+/// Community, or Enterprise with only other features enabled), each sign-in
+/// ends before the browser leaves Coral with `saml_needs_enterprise`, each
+/// response is refused with it before Coral reads it, and the mode serves no
+/// static asset. The mode asks at each use, so enabling `saml-sign-in` makes it
+/// work, and removing it stops it again.
 #[tokio::test]
-async fn refuses_each_sign_in_while_community() {
+async fn refuses_each_sign_in_while_saml_sign_in_is_not_enabled() {
+    use coral_edition::CloudEdition;
+
     let clock = ManualClock::starting_at(instant());
     let source = Arc::new(SwitchedEdition::default());
+    let check = EditionCheck::new(source.clone());
     let mode = build(
         &settings_toml(&[certificate_ending(2030, 1, 1)], ""),
-        EditionCheck::new(source.clone()),
+        check.clone(),
     )
-    .expect("the mode starts while the Edition is Community");
+    .expect("the mode starts while SAML Sign-in is not enabled");
     let sign_in = SignInValue::new(SIGN_IN.to_owned());
     let good = form(response());
     let malformed = form("not XML");
-    for (edition, refused) in [
-        (Edition::Community, true),
-        (Edition::Enterprise, false),
-        (Edition::Community, true),
+    for (case, apply, refused) in [
+        (
+            "community",
+            Box::new(|s: &SwitchedEdition, _c: &EditionCheck| s.set(Edition::Community))
+                as Box<dyn Fn(&SwitchedEdition, &EditionCheck)>,
+            true,
+        ),
+        (
+            "enterprise without saml-sign-in",
+            Box::new(|_s, c| {
+                c.set_cloud_edition(CloudEdition::new(
+                    Edition::Enterprise,
+                    ["external-secret-stores"],
+                ));
+            }),
+            true,
+        ),
+        (
+            "enterprise with saml-sign-in",
+            Box::new(|_s, c| {
+                c.set_cloud_edition(CloudEdition::new(
+                    Edition::Enterprise,
+                    [crate::SAML_SIGN_IN.id()],
+                ));
+            }),
+            false,
+        ),
+        (
+            "enterprise after saml-sign-in removed",
+            Box::new(|_s, c| {
+                c.set_cloud_edition(CloudEdition::new(
+                    Edition::Enterprise,
+                    ["external-secret-stores"],
+                ));
+            }),
+            true,
+        ),
+        (
+            "licensed enterprise",
+            Box::new(|s, _c| s.set(Edition::Enterprise)),
+            false,
+        ),
+        (
+            "community again",
+            Box::new(|s, _c| s.set(Edition::Community)),
+            true,
+        ),
     ] {
-        source.set(edition);
-        assert_eq!(mode.serves_static_assets(), !refused, "{edition:?}");
+        apply(&source, &check);
+        assert_eq!(mode.serves_static_assets(), !refused, "{case}");
         let begun = mode.begin(&sign_in, clock.now()).await;
         let named = mode.names(&request(&malformed), clock.now());
-        let Err(checked) = mode.check(&request(&good), &sign_in, &clock).await else {
-            panic!("{edition:?}: the mode proves a person");
+        let Err(checked) = mode
+            .check(&request(&good), &sign_in, &SignInClient::Web, &clock)
+            .await
+        else {
+            panic!("{case}: the mode proves a person");
         };
         let Named::Refused(named) = named else {
-            panic!("{edition:?}: the mode names no sign-in: {named:?}");
+            panic!("{case}: the mode names no sign-in: {named:?}");
         };
-        let case = format!("{edition:?}");
         match begun {
             Err(refusal) => {
                 assert!(refused, "{case}");
-                assert_refused(&refusal, "saml_needs_enterprise", &case);
-                assert_refused(&named, "saml_needs_enterprise", &case);
-                assert_refused(&checked, "saml_needs_enterprise", &case);
+                assert_refused(&refusal, "saml_needs_enterprise", case);
+                assert_refused(&named, "saml_needs_enterprise", case);
+                assert_refused(&checked, "saml_needs_enterprise", case);
             }
             Ok(url) => {
                 assert!(!refused, "{case}: {url}");
-                assert_refused(&named, "saml_malformed", &case);
-                assert_refused(&checked, "saml_signature", &case);
+                assert_refused(&named, "saml_malformed", case);
+                assert_refused(&checked, "saml_signature", case);
             }
         }
     }
@@ -818,6 +868,8 @@ fn response_signed(edits: &[(&str, &str)]) -> String {
 /// A POST of `body` at the URL that receives the response.
 fn request(body: &str) -> ModeRequest<'_> {
     ModeRequest {
+        segment: "acs",
+        method: RequestMethod::Post,
         query: "",
         body: body.as_bytes(),
     }
@@ -2272,7 +2324,10 @@ async fn checks_each_fault() {
             (Named::NoSignIn(refusal), NotRequested) => (refusal, NOT_REQUESTED),
             (Named::SignIn(named), Checked(code)) => {
                 assert_eq!(named, sign_in, "{row}");
-                let Err(refusal) = mode.check(&request(&body), &sign_in, &clock).await else {
+                let Err(refusal) = mode
+                    .check(&request(&body), &sign_in, &SignInClient::Web, &clock)
+                    .await
+                else {
                     panic!("{row}: the mode proves a person");
                 };
                 (refusal, code)
@@ -2280,7 +2335,8 @@ async fn checks_each_fault() {
             (Named::SignIn(named), Proven(person)) => {
                 assert_eq!(named, sign_in, "{row}");
                 assert_proven(
-                    mode.check(&request(&body), &sign_in, &clock).await,
+                    mode.check(&request(&body), &sign_in, &SignInClient::Web, &clock)
+                        .await,
                     person,
                     row,
                 );
@@ -2297,6 +2353,8 @@ async fn checks_each_fault() {
 
     // Only the body counts: a response in the query is no response.
     let in_query = ModeRequest {
+        segment: "acs",
+        method: RequestMethod::Post,
         query: &good,
         body: b"",
     };
@@ -2315,7 +2373,10 @@ async fn checks_each_fault() {
     // `check` reads the request again, and finds the same sign-in that
     // `names` gave core.
     let other = SignInValue::new(SIGN_IN.replace('A', "B"));
-    let Err(refusal) = mode.check(&request(&good), &other, &clock).await else {
+    let Err(refusal) = mode
+        .check(&request(&good), &other, &SignInClient::Web, &clock)
+        .await
+    else {
         panic!("another sign-in proves a person");
     };
     assert_refused(&refusal, NO_SIGN_IN, "another sign-in");
@@ -2325,12 +2386,13 @@ async fn checks_each_fault() {
 /// the name Coral shows, and its email, which counts as verified when there
 /// is one. A failure names `case`.
 fn assert_proven(
-    checked: Result<coral_sign_in::ProvenPerson, coral_sign_in::Refusal>,
+    checked: Result<coral_sign_in::Checked, coral_sign_in::Refusal>,
     person: Person,
     case: &str,
 ) {
     let proven = match checked {
-        Ok(proven) => proven,
+        Ok(coral_sign_in::Checked::Person(proven)) => proven,
+        Ok(coral_sign_in::Checked::Page(_)) => panic!("{case}: returned a page, not a person"),
         Err(refusal) => panic!("{case}: refused, {}", refusal.description()),
     };
     assert_eq!(
@@ -2402,7 +2464,8 @@ async fn reads_the_configured_attributes() {
     ];
     for (case, body, person) in cases {
         assert_proven(
-            mode.check(&request(&body), &sign_in, &clock).await,
+            mode.check(&request(&body), &sign_in, &SignInClient::Web, &clock)
+                .await,
             person,
             case,
         );
@@ -2464,7 +2527,12 @@ async fn allows_a_minute_of_skew() {
             };
             let case = format!("{bound}, {seconds}s outside");
             let checked = mode
-                .check(&request(&body), &sign_in, &ManualClock::starting_at(now))
+                .check(
+                    &request(&body),
+                    &sign_in,
+                    &SignInClient::Web,
+                    &ManualClock::starting_at(now),
+                )
                 .await;
             if passes {
                 assert_proven(checked, ADA, &case);
@@ -2545,7 +2613,9 @@ async fn reads_the_clock_once() {
     let ticking = Ticking(std::sync::atomic::AtomicI64::new(last.get()));
     let second_after = ManualClock::starting_at(day_start(2030, 1, 2));
     assert_proven(
-        dated.check(&request(&body), &sign_in, &ticking).await,
+        dated
+            .check(&request(&body), &sign_in, &SignInClient::Web, &ticking)
+            .await,
         ADA,
         "at its last instant, with a clock past it after its first reading",
     );
@@ -2561,7 +2631,10 @@ async fn reads_the_clock_once() {
             "saml_validity 2030-01-02T00:00:00Z",
         ),
     ] {
-        let Err(refusal) = mode.check(&request(&body), &sign_in, &second_after).await else {
+        let Err(refusal) = mode
+            .check(&request(&body), &sign_in, &SignInClient::Web, &second_after)
+            .await
+        else {
             panic!("{case}: the mode proves a person");
         };
         assert_refused_as(&refusal, description, case);
@@ -2661,21 +2734,35 @@ fn warns_at_start_by_last_day() {
     }
 }
 
-/// While the Edition is Community, the mode warns once at startup that each
-/// sign-in is refused; with a License it does not.
+/// While [`crate::SAML_SIGN_IN`] is not enabled, the mode warns once at startup
+/// that each sign-in is refused; when `saml-sign-in` is enabled it does not.
 #[test]
-fn warns_at_start_while_community() {
+fn warns_at_start_while_saml_sign_in_is_not_enabled() {
+    use coral_edition::CloudEdition;
+
     const NEEDS_ENTERPRISE: &str =
         "SAML sign-in needs the Enterprise Edition, so each sign-in is refused";
-    for (edition, warnings) in [
-        (Edition::Community, vec![NEEDS_ENTERPRISE]),
-        (Edition::Enterprise, vec![]),
+    let subset_without_saml = EditionCheck::new(Arc::new(SwitchedEdition::default()));
+    subset_without_saml.set_cloud_edition(CloudEdition::new(
+        Edition::Enterprise,
+        ["external-secret-stores"],
+    ));
+    let subset_with_saml = EditionCheck::new(Arc::new(SwitchedEdition::default()));
+    subset_with_saml.set_cloud_edition(CloudEdition::new(
+        Edition::Enterprise,
+        [crate::SAML_SIGN_IN.id()],
+    ));
+    for (check, warnings) in [
+        (
+            EditionCheck::new(Arc::new(Edition::Community)),
+            vec![NEEDS_ENTERPRISE],
+        ),
+        (subset_without_saml, vec![NEEDS_ENTERPRISE]),
+        (subset_with_saml, vec![]),
+        (EditionCheck::new(Arc::new(Edition::Enterprise)), vec![]),
     ] {
-        let mode = build(
-            &settings_toml(&[certificate_ending(2030, 1, 1)], ""),
-            EditionCheck::new(Arc::new(edition)),
-        )
-        .expect("the mode");
+        let mode =
+            build(&settings_toml(&[certificate_ending(2030, 1, 1)], ""), check).expect("the mode");
         assert_warns(mode.as_ref(), instant(), &warnings);
     }
 }
