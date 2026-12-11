@@ -28,8 +28,9 @@ export async function newUser(
   label: string,
   emailVerified = true,
   email?: string,
+  target = authenticatedTarget(),
 ): Promise<SyntheticUser> {
-  const { authentication } = authenticatedTarget()
+  const { authentication } = target
   const response = await fetch(`${authentication.oidcURL}/fixture/accounts`, {
     method: 'POST',
     signal: test.signal,
