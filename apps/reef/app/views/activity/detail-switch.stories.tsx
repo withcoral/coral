@@ -7,11 +7,11 @@ import { ActionReviewSession } from '../actions/review'
 import { Activity } from './activity'
 import { activityPage, invocationRow, runRow } from './fixtures'
 import type { ActivityPage, ActivityRow, RunDetail } from './types'
-import { settledDrawer } from './drawer.story-support'
 import { inTestBrowser, press, recordAnimations } from '@/wax/storybook/browser'
 
 // Switching the selected record between tools of one Run, in Chromium: the details
-// show the picked tool at once, with no slide, by click, by ↑ and ↓, and by Back.
+// show the picked tool at once and start no animation, by click, by ↑ and ↓, and by
+// Back. Source locations own the source pane and the divider during a switch.
 
 type Tool = Extract<ActivityRow, { kind: 'invocation' }>
 const reminders = runRow('reminders', '', { actor: 'Reminder run', intent: 'Send reminders' })
@@ -129,14 +129,20 @@ async function surface({ canvasElement, userEvent }: Play) {
     rail,
     selected,
     recorder,
-    /** Waits until the details show `heading`, then returns the animations the switch started there. */
+    /**
+     * Waits until the details show `heading`, then returns what the switch animated there:
+     * Web Animations it started, and CSS or view transitions still running.
+     */
     shows: async (heading: string) => {
       await waitFor(() =>
         expect(within(selected()).getByRole('heading', { name: heading, level: 2 })).toBeVisible(),
       )
-      const moved = recorder.started.filter(({ note }) => note)
+      const moved = [
+        ...recorder.started.filter(({ note }) => note).map(({ animation }) => animation),
+        ...selected().getAnimations({ subtree: true }),
+      ]
       recorder.clear()
-      return moved
+      return [...new Set(moved)]
     },
     select: (label: string) => userEvent.click(within(table).getByRole('link', { name: label })),
     back: () => userEvent.click(body.getByRole('button', { name: 'History back' })),
@@ -181,44 +187,19 @@ export const SwitchesAtOnce: Story = {
   },
 }
 
-/**
- * The picked tool opens at its top, the divider holds still, and the source keeps its
- * own viewport and scrolls it to the new tool's line.
- */
-export const OpensAtTopBesideTheSource: Story = {
+/** The picked tool opens at its top, wherever you scrolled the one before it. */
+export const OpensAtItsTop: Story = {
   play: async (context) => {
     if (!(await inTestBrowser())) return
-    const { rail, selected, recorder, shows, select } = await surface(context)
+    const { selected, recorder, shows, select } = await surface(context)
     try {
       await shows('mail.send')
-      // The divider has its place only once the drawer has slid in.
-      await settledDrawer(document)
-      const drawer = within(rail())
-      const separator = drawer.getByRole('separator', { name: 'Resize detail and source panes' })
-      const source = drawer.getByRole('region', { name: 'Accepted source' })
-      const [code] = viewports(source)
-      // Scroll the source past the next tool's line, so following it must move the source.
-      code!.scrollTop = 200
-      await waitFor(() => expect(code!.scrollTop).toBe(200))
       const [detail] = viewports(selected())
       detail!.scrollTop = 300
       await waitFor(() => expect(detail!.scrollTop).toBe(300))
-      const divider = separator.getBoundingClientRect().left
-
       await select('mail.check')
       await expect(await shows('mail.check')).toEqual([])
       await expect(viewports(selected()).map((element) => element.scrollTop)).toEqual([0])
-      await expect(separator.getBoundingClientRect().left).toBe(divider)
-      await expect(viewports(source)).toEqual([code])
-      await waitFor(() => {
-        const line = code!.querySelector('[data-highlighted]')
-        expect(line).toHaveAttribute('data-line', '4')
-        const shown = code!.getBoundingClientRect()
-        const { top, bottom } = line!.getBoundingClientRect()
-        expect(top).toBeGreaterThanOrEqual(shown.top)
-        expect(bottom).toBeLessThanOrEqual(shown.bottom)
-      })
-      await expect(code!.scrollTop).toBeLessThan(200)
     } finally {
       recorder.stop()
     }

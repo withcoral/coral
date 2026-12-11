@@ -75,7 +75,7 @@ export function ExecutionSourceSplit({
   const [panelLabel, setPanelLabel] = useState<string>()
   const splitRef = useRef<HTMLDivElement>(null)
   // Each record's detail opens at its top; the source pane keeps its own position.
-  // A layout effect here runs after the scroll area attaches its viewport ref again.
+  // A layout effect, so the new record never paints at the old one's scroll position.
   const detailRef = useRef<HTMLDivElement>(null)
   const record = selectedRow?.name
   const opened = useRef(record)
