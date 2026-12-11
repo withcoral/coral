@@ -26,11 +26,10 @@ type Story = StoryObj<typeof meta>
 
 // An organization owner sees every section.
 export const Owner: Story = {}
-// A member has no settings. Coral refuses a page they open by its address,
-// and the nav then shows only the way back.
+// A member sees their personal Notifications section and no Organization group.
 export const Member: Story = {
   args: { reader: { organizationOwner: false, people: true, secretStoresEnabled: true } },
-  parameters: { initialEntry: '/usage-data' },
+  parameters: { initialEntry: '/settings/notifications' },
 }
 // A local deployment has no other people, so it has no members to manage.
 export const LocalDeployment: Story = {

@@ -1,7 +1,9 @@
 import { OrganizationRole } from '@/generated/coral/management/v1/organization_membership_pb'
+import { useEffect, useRef } from 'react'
 import {
   data,
   Outlet,
+  useFetcher,
   useLocation,
   useMatches,
   useRouteLoaderData,
@@ -15,7 +17,9 @@ import { loadActionCounts } from '@/lib/action-count.server'
 import { LocalDeploymentContext } from '@/lib/deployment'
 import { EditionContext } from '@/lib/edition'
 import { editionView } from '@/lib/edition.server'
+import { loadWebPushSettings } from '@/lib/notifications.server'
 import { runtimeConfigContext } from '@/lib/runtime-config.server'
+import { WEB_PUSH_RESOURCE_PATH, syncWebPushOnSignedInLoad } from '@/lib/web-push'
 import { ActionSignalContext, useActionSignal } from '@/lib/use-action-signal'
 import { memberWorkspaces } from '@/lib/workspace-route.server'
 import { WorkspaceState } from '@/generated/coral/management/v1/workspace_pb'
@@ -32,11 +36,15 @@ import type { handle as settingsHandle } from './settings'
 export async function loader({ request, context }: Route.LoaderArgs) {
   try {
     const api = management(context)
-    const [all, membership, release, edition] = await Promise.all([
+    const requestAuth = context.get(requestAuthContext)
+    const [all, membership, release, edition, webPush] = await Promise.all([
       memberWorkspaces(api).catch(() => []),
       api.organizationMemberships.getCurrentOrganizationMembership({}).catch(() => null),
       api.releases.getNewerRelease({}).catch(() => null),
       api.editions.getEdition({}).then(editionView, () => null),
+      requestAuth.mode === 'required'
+        ? loadWebPushSettings(api).catch(() => ({ available: false, vapidPublicKey: null }))
+        : { available: false, vapidPublicKey: null },
     ])
     const organizationOwner = membership?.role === OrganizationRole.OWNER
     const workspaces = all.filter((w) => w.state === WorkspaceState.ACTIVE)
@@ -62,7 +70,8 @@ export async function loader({ request, context }: Route.LoaderArgs) {
           organizationOwner && release?.release
             ? { version: release.release.version, notesUrl: release.release.notesUrl }
             : undefined,
-        auth: browserAuth(context.get(requestAuthContext)),
+        auth: browserAuth(requestAuth),
+        webPush,
         userName: profile?.displayName.trim() || profile?.email.trim() || undefined,
         workspaces: workspaces.map(sidebarWorkspaceView),
         form: formContext(context),
@@ -79,10 +88,12 @@ export async function loader({ request, context }: Route.LoaderArgs) {
 export function shouldRevalidate({
   currentUrl,
   nextUrl,
+  formAction,
   formMethod,
   actionStatus,
   defaultShouldRevalidate,
 }: ShouldRevalidateFunctionArgs) {
+  if (formAction === WEB_PUSH_RESOURCE_PATH) return false
   if ((formMethod && formMethod.toUpperCase() !== 'GET') || actionStatus !== undefined) return true
   const group = toolGroupAddress(currentUrl.pathname)
   if (group && group === toolGroupAddress(nextUrl.pathname) && currentUrl.search === nextUrl.search)
@@ -103,6 +114,34 @@ function browserAuth(auth: RequestAuth): BrowserAuth {
 }
 export default function AppShell({ loaderData }: Route.ComponentProps) {
   const actionSignal = useActionSignal(loaderData.actionCounts)
+  const pushSync = useFetcher()
+  const syncedKey = useRef<string | null>(null)
+  const authMode = loaderData.auth.mode
+  const csrfToken = loaderData.auth.mode === 'required' ? loaderData.auth.csrfToken : ''
+  const webPushAvailable = Boolean(loaderData.webPush?.available)
+  const vapidPublicKey = loaderData.webPush?.vapidPublicKey ?? null
+  const submitPushSync = pushSync.submit
+  useEffect(() => {
+    if (authMode !== 'required' || !webPushAvailable || !vapidPublicKey) return
+    const key = `${csrfToken}:${vapidPublicKey}`
+    if (syncedKey.current === key) return
+    syncedKey.current = key
+    void syncWebPushOnSignedInLoad({
+      available: webPushAvailable,
+      vapidPublicKey,
+      save: (payload) =>
+        submitPushSync(
+          {
+            csrf: csrfToken,
+            intent: 'save',
+            endpoint: payload.endpoint,
+            p256dh: payload.p256dh,
+            auth: payload.auth,
+          },
+          { method: 'post', action: WEB_PUSH_RESOURCE_PATH },
+        ),
+    })
+  }, [authMode, csrfToken, webPushAvailable, vapidPublicKey, submitPushSync])
   const rootData = useRouteLoaderData('root') as { sidebarIsMinimized: boolean } | undefined
   const location = useLocation()
   const matches = useMatches()

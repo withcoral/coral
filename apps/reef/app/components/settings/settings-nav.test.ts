@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { currentSettingsItem, settingsNav } from './settings-nav'
+import { currentSettingsItem, personalSettingsNav, settingsNav } from './settings-nav'
 
 const sections = (reader: Parameters<typeof settingsNav>[0]) =>
   settingsNav(reader).map((item) => [item.label, item.to])
@@ -46,11 +46,15 @@ test.each([
 
 // Catches: a section losing its mark, or a page of work marking one.
 test.each([
+  ['/settings/notifications', 'notifications'],
   ['/organization/members', 'members'],
   ['/organization/workspaces', 'workspaces'],
   ['/usage-data', 'usage-data'],
   ['/workspaces/ops/members', undefined],
 ])('at %s the current section is %s', (pathname, expected) => {
-  const nav = settingsNav({ organizationOwner: true, people: true, secretStoresEnabled: true })
+  const nav = [
+    ...personalSettingsNav(),
+    ...settingsNav({ organizationOwner: true, people: true, secretStoresEnabled: true }),
+  ]
   expect(currentSettingsItem(nav, pathname)?.id).toBe(expected)
 })

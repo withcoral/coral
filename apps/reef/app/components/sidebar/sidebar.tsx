@@ -11,8 +11,9 @@ import { useTheme } from '@/wax/theme/theme-provider'
 import { ActionDialog, NameInput } from '@/views/management/forms'
 import type { FormContext, WorkspaceView } from '@/views/management/types'
 import type { ActionCount } from '@/lib/activity-live-types'
-import { settingsNav } from '@/components/settings/settings-nav'
+import { personalSettingsNav } from '@/components/settings/settings-nav'
 import { useReturnTo } from '@/components/settings/use-return-to'
+import { clearBrowserNotificationsEnabled } from '@/lib/web-push'
 import { SettingsSidebar } from './settings-sidebar'
 import * as styles from './sidebar.css'
 import { useSidebarState } from './use-sidebar-state'
@@ -231,8 +232,8 @@ function SidebarContents({
   const people = auth.mode === 'required'
   const inSettings = area === 'settings'
   const reader = { organizationOwner, people, secretStoresEnabled }
-  // The section Settings opens: the first one this reader has.
-  const firstSection = settingsNav(reader)[0]
+  // Settings opens the first page of the settings nav, which is Notifications.
+  const firstSection = personalSettingsNav()[0]
   const switchOrganizationUrl = people && consoleUrl ? `${consoleUrl}/organizations` : undefined
   const logout = useRef<HTMLFormElement>(null)
   // You open a Workspace only as its member, so every entry here is one of yours.
@@ -358,7 +359,6 @@ function SidebarContents({
             <Menu.Separator />
             {(firstSection || switchOrganizationUrl) && (
               <>
-                {/* Only an organization owner has settings. */}
                 {firstSection && (
                   <Menu.Item to={firstSection.to} icon="Settings">
                     Settings
@@ -375,7 +375,13 @@ function SidebarContents({
             {auth.mode === 'required' ? (
               <Form action="/logout" method="post" ref={logout}>
                 <input name="csrf" type="hidden" value={auth.csrfToken} />
-                <Menu.Item icon="LogOut" onClick={() => logout.current?.requestSubmit()}>
+                <Menu.Item
+                  icon="LogOut"
+                  onClick={() => {
+                    clearBrowserNotificationsEnabled()
+                    logout.current?.requestSubmit()
+                  }}
+                >
                   Sign out
                 </Menu.Item>
               </Form>

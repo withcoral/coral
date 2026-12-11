@@ -14,8 +14,9 @@ export interface SettingsNavItem {
   icon: IconName
 }
 
-/** Where each section of the organization's settings lives. */
+/** Where each section of the settings lives. */
 export const settingsPath = {
+  notifications: '/settings/notifications',
   organizationMembers: '/organization/members',
   organizationWorkspaces: '/organization/workspaces',
   secretStores: '/organization/secret-stores',
@@ -31,9 +32,23 @@ export interface SettingsReader {
 }
 
 /**
+ * The personal sections shown above the organization's sections for every user.
+ * Settings in the account menu opens the first.
+ */
+export function personalSettingsNav(): SettingsNavItem[] {
+  return [
+    {
+      id: 'notifications',
+      label: 'Notifications',
+      to: settingsPath.notifications,
+      icon: 'Bell',
+    },
+  ]
+}
+
+/**
  * The organization's sections for this reader, in the order they show. Only an
- * organization owner has any: Coral refuses these pages to everyone else. The
- * account menu's Settings opens the first.
+ * organization owner has any: Coral refuses these pages to everyone else.
  */
 export function settingsNav({
   organizationOwner,
