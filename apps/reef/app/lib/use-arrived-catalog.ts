@@ -52,6 +52,12 @@ function arrived(
 ): ProviderView {
   if (!read) return group
   // An earlier read's tools stay until this read arrives; its failure does not.
-  if (arrival?.tools) return { ...group, ...toolCounts(arrival.tools), tools: arrival.tools }
+  if (arrival?.tools)
+    return {
+      ...group,
+      ...toolCounts(arrival.tools),
+      tools: arrival.tools,
+      ...(arrival.read !== read && { rereading: true }),
+    }
   return { ...group, toolsRead: arrival?.read === read ? 'failed' : 'loading' }
 }

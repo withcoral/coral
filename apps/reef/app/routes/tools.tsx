@@ -244,7 +244,17 @@ export type ToolsData = Pick<
 >
 
 export default function ToolsRoute({ loaderData }: Route.ComponentProps) {
-  const { providers, toolReads, toolCalls, ...tree } = loaderData
+  // Keyed by workspace, as the Overview is: another workspace's tools and call
+  // counts never stand in for this one's while its own load.
+  return <ToolsTree key={loaderData.workspace.name} {...loaderData} />
+}
+
+function ToolsTree({
+  providers,
+  toolReads,
+  toolCalls,
+  ...tree
+}: Route.ComponentProps['loaderData']) {
   const catalog = useArrivedCatalog(providers, toolReads)
   const reloading = reloadsCatalog({
     location: useLocation(),

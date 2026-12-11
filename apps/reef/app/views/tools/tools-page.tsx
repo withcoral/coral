@@ -10,7 +10,7 @@ import {
   useRef,
   useState,
 } from 'react'
-import { Link, useLocation, useNavigate, useRevalidator } from 'react-router'
+import { Link, useLocation, useNavigate, useNavigation, useRevalidator } from 'react-router'
 
 import { ActionBar, Banner, Button, Dialog, Inputs, Typography } from '@/wax/components'
 import { animations } from '@/wax/animations'
@@ -1138,7 +1138,8 @@ function ToolsTableScreen({
   // the table beside it, the page closes it. A menu or a field keeps the key.
   // The rail stops the key before it bubbles to the window, so listen before it does.
   useEffect(() => {
-    if (!drawerKey) return
+    // A tool whose row is not listed yet opens the drawer with no row key.
+    if (!drawerKey && !unlistedTool) return
     const closeDrawer = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.repeat) return
       // A browser or system shortcut keeps its own Escape.
@@ -1756,15 +1757,18 @@ function FailedToolsStatus() {
   )
 }
 
-/** Reads the whole catalog again. */
+/** Reads the whole catalog again. A revalidation during a navigation reloads only
+ * what that navigation reloads, and opening a tool reuses the catalog, so Retry
+ * waits for the page to settle. */
 function RetryToolsButton() {
   const { revalidate, state } = useRevalidator()
+  const navigating = useNavigation().state !== 'idle'
   return (
     <Button.Container
       type="button"
       variant="secondary"
       size="22"
-      disabled={state !== 'idle'}
+      disabled={state !== 'idle' || navigating}
       onClick={() => void revalidate()}
     >
       <Button.Icon name="RefreshCw" />
@@ -2619,7 +2623,7 @@ function ToolDetailsDrawer({
                 }}
                 title={unlisted.relativePath}
               />
-              {routedProvider.toolsRead === 'loading' ? (
+              {routedProvider.toolsRead === 'loading' || routedProvider.rereading ? (
                 <Typography.BodySmall as="p" variant="secondary">
                   {LOADING_TOOLS}
                 </Typography.BodySmall>

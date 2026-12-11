@@ -73,7 +73,7 @@ function renderPage({
 }: {
   action?: Action
   /** Answers the route's reloads, such as Retry. */
-  loader?: () => null
+  loader?: () => Promise<null> | null
   entry?: string
   providers?: ProviderView[]
   recipes?: SourceChoice[]
@@ -2270,14 +2270,16 @@ test('a policy filter takes in the matching tools of a provider that arrives lat
 })
 
 // Catches: a provider tool the selection loader found that opens no drawer,
-// or one that shows a policy, while its provider's rows do not list it (#3229).
+// shows a policy, says it failed while a newer read still loads, or stays open
+// on Escape from the table, while its provider's rows do not list it (#3229).
 test.each([
   ['still loading', { ...weather, tools: [], toolsRead: 'loading' as const }, 'Loading tools…'],
+  ['reading again', { ...weather, rereading: true as const }, 'Loading tools…'],
   ['listed without it', weather, 'Could not load the policy of this tool.'],
 ])(
   'opens a found provider tool whose row is not listed, its provider %s',
   async (_, owner, status) => {
-    renderRoute(
+    const { router } = renderRoute(
       <ToolsPage
         workspace={workspaceView}
         providers={[github, owner]}
@@ -2297,8 +2299,43 @@ test.each([
     expect(drawer).toHaveTextContent(status)
     expect(drawer).toHaveTextContent('Active weather alerts.')
     expect(within(drawer).queryByRole('radio')).toBeNull()
+    // From the table beside the drawer, Escape closes it.
+    within(table()).getByRole('button', { name: 'Collapse all' }).focus()
+    await user.keyboard('{Escape}')
+    expect(router.state.location.pathname).toBe(weather.path)
   },
 )
+
+/** The Retry of the Weather provider, whose tools did not arrive. */
+const weatherRetry = () =>
+  within(within(table()).getByRole('rowgroup', { name: 'Weather' })).getByRole('button', {
+    name: 'Retry',
+  })
+
+// Catches: a Retry pressed while another tool opens, which restarts that
+// navigation without reading the catalog again.
+test('Retry waits for the page to settle, then reads the catalog again', async () => {
+  let open!: (value: null) => void
+  const opening = new Promise<null>((resolve) => {
+    open = resolve
+  })
+  let hold = false
+  const loader = vi.fn(() => (hold ? opening : null))
+  const { router } = renderPage({
+    providers: [github, { ...weather, tools: [], toolsRead: 'failed' }],
+    loader,
+  })
+  await screen.findByRole('table', { name: 'Tools' })
+  hold = true
+  act(() => void router.navigate(pathOf(github.tools[0]!)))
+  await waitFor(() => expect(weatherRetry()).toBeDisabled())
+  hold = false
+  await act(async () => open(null))
+  await waitFor(() => expect(weatherRetry()).toBeEnabled())
+  const reads = loader.mock.calls.length
+  await user.click(weatherRetry())
+  await waitFor(() => expect(loader.mock.calls.length).toBeGreaterThan(reads))
+})
 
 // Catches: a provider whose read failed showing no tools as if it had none,
 // a collapsed provider that hides it, or a Retry that does not read the

@@ -50,8 +50,9 @@ test('shows a provider loading until its tools arrive, then with their counts', 
   expect(result.current[0]).toMatchObject({ totalCount: 2, readyCount: 1 })
 })
 
-// Catches: a reload that blanks the tools on screen until its read arrives, or
-// an older read that settles late replacing the newer one's tools.
+// Catches: a reload that blanks the tools on screen until its read arrives,
+// tools on screen that do not say a newer read loads, or an older read that
+// settles late replacing the newer one's tools.
 test('a reload keeps the tools on screen, and an older read never replaces a newer one', async () => {
   const first = held()
   const older = held()
@@ -62,9 +63,11 @@ test('a reload keeps the tools on screen, and an older read never replaces a new
 
   rerender({ reads: { [github.id]: older.read } })
   expect(shown(result)).toEqual({ read: undefined, tools: ['issues.list', 'repos.get'] })
+  expect(result.current[0]!.rereading).toBe(true)
   rerender({ reads: { [github.id]: newer.read } })
   newer.resolve(github.tools.slice(0, 1))
   await waitFor(() => expect(shown(result).tools).toEqual(['issues.list']))
+  expect(result.current[0]!.rereading).toBeUndefined()
   older.resolve(github.tools)
   // The hook hears of the read before this test does, and lands it on the next frame.
   await older.read
