@@ -36,6 +36,7 @@ use std::time::Duration;
 use argon2::{Algorithm, Argon2, Params, PasswordHasher as _, PasswordVerifier as _, Version};
 use coral_db::{Database, RowLock, Transaction, UnixNanos};
 use coral_workspace::{ChangeContext, Denial, OrganizationModule, PreparedAccessRemoval};
+use sha2::{Digest as _, Sha256};
 use unicode_normalization::UnicodeNormalization as _;
 use zeroize::Zeroizing;
 
@@ -216,8 +217,19 @@ pub async fn set_in_transaction(
     set_at: UnixNanos,
 ) -> Result<(), SignInCredentialError> {
     OrganizationModule::hold_current_membership_in_transaction(tx, user).await?;
-    repository::upsert(tx, user, hash, set_at).await?;
+    replace_held_in_transaction(tx, user, hash, set_at).await?;
     Ok(())
+}
+
+/// Replaces the Sign-in Credential of `user` and clears failed attempts when
+/// the caller's transaction already holds `user`'s Organization Membership row.
+pub(crate) async fn replace_held_in_transaction(
+    tx: &mut Transaction<'_>,
+    user: &UserId,
+    hash: &PasswordHash,
+    set_at: UnixNanos,
+) -> Result<(), coral_db::Error> {
+    repository::upsert(tx, user, hash, set_at).await
 }
 
 /// Checks `presented` against the Sign-in Credential of `user`. The password
@@ -271,26 +283,15 @@ pub async fn check_sign_in(
     now: UnixNanos,
 ) -> Result<SignInCheck, SignInCredentialError> {
     let candidate = read_sign_in_candidate(database, email).await?;
-    let presented = normalize(presented);
     let Some((user_id, stored)) = candidate else {
-        verify_dummy(presented).await?;
+        verify_dummy(normalize(presented)).await?;
         return Ok(SignInCheck::Invalid);
     };
-    if let Some(remaining) = wait_remaining(&stored, now) {
+    if let Some(remaining) = stored.active_wait(now) {
         return Ok(SignInCheck::Wait(remaining));
     }
-    let (checked, verified) = if presented.chars().count() > MAX_PASSWORD_CHARS {
-        verify_dummy(presented).await?;
-        (stored, PasswordCheck::DoesNotMatch)
-    } else {
-        tokio::task::spawn_blocking(move || {
-            let outcome = verify_blocking(presented.as_bytes(), &stored.password_hash);
-            outcome.map(|check| (stored, check))
-        })
-        .await
-        .map_err(|_join_error| SignInCredentialError::Hashing)??
-    };
-    commit_sign_in_outcome(database, email, user_id, &checked, verified, now).await
+    let verified = stored.verify(presented).await?;
+    commit_sign_in_outcome(database, email, user_id, &stored, verified, now).await
 }
 
 impl crate::UserDirectory {
@@ -325,22 +326,15 @@ async fn commit_sign_in_outcome(
         tx.commit().await?;
         return Ok(SignInCheck::Invalid);
     }
-    let Some(current) = repository::find_credential(&mut tx, &user_id, RowLock::Exclusive).await?
+    let Some(current) = hold_matching_credential_in_transaction(&mut tx, &user_id, checked).await?
     else {
         tx.commit().await?;
         return Ok(SignInCheck::Invalid);
     };
-    if !same_credential(&current, checked) {
-        tx.commit().await?;
-        return Ok(SignInCheck::Invalid);
-    }
-    let wait = wait_for_failures(current.failed_attempts);
-    if !wait.is_zero() && current.last_failed_at.is_some_and(|last| now < last) {
-        repository::set_failures(&mut tx, &user_id, current.failed_attempts, Some(now)).await?;
-        tx.commit().await?;
-        return Ok(SignInCheck::Wait(wait));
-    }
-    if let Some(remaining) = wait_remaining(&current, now) {
+    if let Some(remaining) = current
+        .clamp_or_active_wait_in_transaction(&mut tx, &user_id, now)
+        .await?
+    {
         tx.commit().await?;
         return Ok(SignInCheck::Wait(remaining));
     }
@@ -352,14 +346,84 @@ async fn commit_sign_in_outcome(
             SignInCheck::Matched(user_id)
         }
         PasswordCheck::DoesNotMatch => {
-            let next_attempts = current.failed_attempts.max(0).saturating_add(1);
-            repository::set_failures(&mut tx, &user_id, next_attempts, Some(now)).await?;
+            current
+                .record_failed_attempt_in_transaction(&mut tx, &user_id, now)
+                .await?;
             SignInCheck::Invalid
         }
         PasswordCheck::NoCredential => unreachable!("checked against a stored hash"),
     };
     tx.commit().await?;
     Ok(outcome)
+}
+
+pub(crate) type CredentialFingerprint = [u8; 32];
+pub(crate) use repository::StoredCredential;
+
+pub(crate) async fn read_stored_credential(
+    tx: &mut Transaction<'_>,
+    user: &UserId,
+) -> Result<Option<StoredCredential>, coral_db::Error> {
+    repository::find_credential(tx, user, RowLock::None).await
+}
+
+pub(crate) async fn hold_matching_credential_in_transaction(
+    tx: &mut Transaction<'_>,
+    user: &UserId,
+    checked: &StoredCredential,
+) -> Result<Option<StoredCredential>, coral_db::Error> {
+    Ok(repository::find_credential(tx, user, RowLock::Exclusive)
+        .await?
+        .filter(|current| same_credential(current, checked)))
+}
+
+impl StoredCredential {
+    pub(crate) fn fingerprint(&self) -> CredentialFingerprint {
+        Sha256::digest(self.password_hash.0.as_bytes()).into()
+    }
+
+    pub(crate) fn active_wait(&self, now: UnixNanos) -> Option<Duration> {
+        wait_remaining(self, now)
+    }
+
+    pub(crate) async fn verify(
+        &self,
+        presented: &str,
+    ) -> Result<PasswordCheck, SignInCredentialError> {
+        let presented = normalize(presented);
+        if presented.chars().count() > MAX_PASSWORD_CHARS {
+            verify_dummy(presented).await?;
+            return Ok(PasswordCheck::DoesNotMatch);
+        }
+        let stored = PasswordHash(self.password_hash.0.clone());
+        tokio::task::spawn_blocking(move || verify_blocking(presented.as_bytes(), &stored))
+            .await
+            .map_err(|_join_error| SignInCredentialError::Hashing)?
+    }
+
+    pub(crate) async fn clamp_or_active_wait_in_transaction(
+        &self,
+        tx: &mut Transaction<'_>,
+        user_id: &UserId,
+        now: UnixNanos,
+    ) -> Result<Option<Duration>, coral_db::Error> {
+        let wait = wait_for_failures(self.failed_attempts);
+        if !wait.is_zero() && self.last_failed_at.is_some_and(|last| now < last) {
+            repository::set_failures(tx, user_id, self.failed_attempts, Some(now)).await?;
+            return Ok(Some(wait));
+        }
+        Ok(wait_remaining(self, now))
+    }
+
+    pub(crate) async fn record_failed_attempt_in_transaction(
+        &self,
+        tx: &mut Transaction<'_>,
+        user_id: &UserId,
+        now: UnixNanos,
+    ) -> Result<(), coral_db::Error> {
+        let next_attempts = self.failed_attempts.max(0).saturating_add(1);
+        repository::set_failures(tx, user_id, next_attempts, Some(now)).await
+    }
 }
 
 async fn hold_unique_email_member(
