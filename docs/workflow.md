@@ -202,4 +202,4 @@ need help.
 ---
 
 This workflow uses the installed [AI Hero / Matt Pocock skills](https://github.com/mattpocock/skills).
-See [the skill flow guide](https://github.com/mattpocock/skills/blob/main/skills/engineering/ask-matt/SKILL.md) for the wider toolkit.
+See [the skill flow guide](../.agents/skills/ask-matt/SKILL.md) for the wider toolkit.
