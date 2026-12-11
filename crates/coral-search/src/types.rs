@@ -394,13 +394,6 @@ impl EntityKind {
         }
     }
 
-    /// The kind whose stable name a search row stores as `kind`.
-    pub(crate) fn from_storage_name(name: &str) -> Option<Self> {
-        [Self::ProviderTool, Self::PrivateTool, Self::SharedTool]
-            .into_iter()
-            .find(|candidate| candidate.as_str() == name)
-    }
-
     /// The Search Entity kind of an Authored Tool of `kind`.
     pub(crate) const fn authored(kind: AuthoredToolKind) -> Self {
         match kind {

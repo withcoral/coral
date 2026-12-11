@@ -31,9 +31,8 @@ use tracing_subscriber::layer::SubscriberExt as _;
 use wiremock::MockServer;
 
 use super::{TestModules, change, exported_keys, organization_user};
-use crate::index::BATCH_ROWS;
+use crate::index::{BATCH_ROWS, entity_kind};
 use crate::index_text::WhitespaceEmbed;
-use crate::types::EntityKind;
 use crate::{ModelLoad, SearchIndex, SearchLimit, SearchQuery, SearchRequest};
 
 const USER: &str = "user:search-embedder";
@@ -2320,7 +2319,7 @@ impl World {
             .expect("read workspace search entities");
         let workspace = self.workspace.to_string();
         for (doc_id, kind, qualified_name, title, description, provider_name, field_names) in rows {
-            let kind = EntityKind::from_storage_name(&kind)
+            let kind = entity_kind(&kind)
                 .unwrap_or_else(|| panic!("unexpected search entity kind {kind:?}"));
             let baseline_text =
                 crate::index_text::index_text(&crate::index_text::IndexTextSource {

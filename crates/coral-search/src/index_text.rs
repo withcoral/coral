@@ -26,15 +26,6 @@ const CONTENT_TOKEN_LIMIT: usize = MANIFEST.max_tokens.saturating_sub(2);
 /// for its bounded field names.
 const TAIL_FIELD_TOKEN_RESERVE: usize = 96;
 
-/// Whether the shipped [`MANIFEST`] shapes Provider Tools whose baseline text
-/// exceeds its token limit.
-pub(crate) const fn shapes_long_provider_tools() -> bool {
-    match MANIFEST.index_text {
-        IndexText::PathTitleDescriptionParameterNames => false,
-        IndexText::BoundedProviderPathTitleDescriptionFieldNames => true,
-    }
-}
-
 /// The words of the leaf name of each declaration path in `paths`, in
 /// order, each distinct name once and at most [`FIELD_NAMES_CAP`] of them,
 /// joined by spaces. `input.body.incident_id` gives `incident id`. The
@@ -54,13 +45,13 @@ pub(crate) fn field_names<'a>(paths: impl IntoIterator<Item = &'a str>) -> Strin
 }
 
 /// Formats bounded field names for a Provider Tool whose baseline text exceeds
-/// [`MANIFEST`]'s token limit: all distinct segmented `input.*` (`input.` /
-/// `input[`) leaf names in [`coral_catalog::DeclarationPath`] order up to
-/// [`FIELD_NAMES_CAP`], followed by up to [`SUCCESS_OUTPUT_FIELD_CAP`] new
-/// distinct segmented `result.*` leaf names (within [`FIELD_NAMES_CAP`] total)
-/// where [`DeclarationIndexEntry::is_success_output`] holds, excluding
-/// synthetic roots `result.data` and `result.data.structuredContent` (with
-/// optional `[]`), sorted shallow-first by `(dot_depth, lexicographic_path)`.
+/// [`MANIFEST`]'s token limit: all distinct segmented `input.*` identifier leaf
+/// names in [`coral_catalog::DeclarationPath`] order up to [`FIELD_NAMES_CAP`],
+/// followed by up to [`SUCCESS_OUTPUT_FIELD_CAP`] new distinct segmented
+/// `result.*` identifier leaf names (within [`FIELD_NAMES_CAP`] total) where
+/// [`DeclarationIndexEntry::is_success_output`] holds, excluding synthetic
+/// roots `result.data` and `result.data.structuredContent` (with optional
+/// `[]`), sorted shallow-first by `(dot_depth, lexicographic_path)`.
 pub(crate) fn bounded_provider_field_names(entries: &[DeclarationIndexEntry]) -> String {
     bounded_field_names_from_paths(
         entries
@@ -77,12 +68,12 @@ fn bounded_field_names_from_paths<'a>(
     let mut result_paths: Vec<&'a str> = Vec::new();
 
     for (path, is_success_output) in entries {
-        if path.starts_with("input.") || path.starts_with("input[") {
+        if path.starts_with("input.") {
             if names.len() < FIELD_NAMES_CAP {
                 push_distinct_leaf_name(path, &mut names, &mut seen);
             }
         } else if is_success_output
-            && (path.starts_with("result.") || path.starts_with("result["))
+            && path.starts_with("result.")
             && !is_synthetic_result_root(path)
         {
             result_paths.push(path);

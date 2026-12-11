@@ -41,7 +41,7 @@ use std::time::{Duration, Instant};
 
 use coral_catalog::{PreparedDeclarationFields, ProviderGenerationId, ToolKey};
 use coral_db::UnixNanos;
-use coral_embed::{Embed, EmbedError, EmbedderRevision, MANIFEST};
+use coral_embed::{Embed, EmbedError, EmbedderRevision, IndexText, MANIFEST};
 use coral_provider::ProviderId;
 use coral_telemetry::metric::{self, EmbedBatchOutcome};
 use coral_telemetry::safe;
@@ -55,11 +55,28 @@ use tracing::field::Empty;
 use super::SearchIndex;
 use crate::index_text::{
     IndexTextSource, bounded_provider_field_names, bounded_provider_index_text, index_text,
-    shapes_long_provider_tools,
 };
 use crate::indexer::{self, IndexError};
 
+#[cfg(test)]
+pub(crate) use repository::entity_kind;
 use repository::{EntityText, EntityVector, StaleEntity, StampMove, TextSha256};
+
+/// Embeds `texts` on the model threads, skipping the round trip when empty and
+/// rejecting model errors or non-finite vectors.
+async fn embed_batch_texts(
+    threads: &EmbedThreads,
+    texts: Vec<String>,
+) -> Result<Result<Vec<Vec<f32>>, BatchError>, ThreadGone> {
+    if texts.is_empty() {
+        return Ok(Ok(Vec::new()));
+    }
+    let vectors = threads.embed(texts).await?;
+    Ok(match vectors.into_iter().collect::<Result<Vec<_>, _>>() {
+        Ok(vectors) if vectors.iter().all(|vector| finite(vector)) => Ok(vectors),
+        Ok(_) | Err(_) => Err(BatchError::Embed),
+    })
+}
 
 /// The rows one write holds at most.
 pub(crate) const BATCH_ROWS: usize = 32;
@@ -495,7 +512,16 @@ impl SearchIndex {
             .map(EmbedderRevision::as_str)
             .collect::<Vec<_>>();
         let reusable = match self
-            .read_reusable(workspace_id, &reusable_revisions, &rows, &digests)
+            .read_snapshot(async |transaction| {
+                Reusable::read(
+                    transaction,
+                    workspace_id,
+                    &reusable_revisions,
+                    &rows,
+                    &digests,
+                )
+                .await
+            })
             .await
         {
             Ok(reusable) => reusable,
@@ -507,14 +533,9 @@ impl SearchIndex {
             embedded,
             texts,
         } = reusable.plan(&rows, texts, &digests);
-        let model_vectors = if texts.is_empty() {
-            Vec::new()
-        } else {
-            threads.embed(texts).await?
-        };
-        let model_vectors = match model_vectors.into_iter().collect::<Result<Vec<_>, _>>() {
-            Ok(vectors) if vectors.iter().all(|vector| finite(vector)) => vectors,
-            Ok(_) | Err(_) => return Ok(Err(BatchError::Embed)),
+        let model_vectors = match embed_batch_texts(threads, texts).await? {
+            Ok(vectors) => vectors,
+            Err(error) => return Ok(Err(error)),
         };
         let span = tracing::Span::current();
         span.record(
@@ -552,19 +573,6 @@ impl SearchIndex {
             .map_err(BatchError::Index))
     }
 
-    async fn read_reusable(
-        &self,
-        workspace_id: &WorkspaceId,
-        reusable_revisions: &[&str],
-        rows: &[EntityText],
-        digests: &[TextSha256],
-    ) -> Result<Reusable, IndexError> {
-        self.read_snapshot(async |transaction| {
-            Reusable::read(transaction, workspace_id, reusable_revisions, rows, digests).await
-        })
-        .await
-    }
-
     /// Builds the embed text for each row in the batch.
     ///
     /// Keeps baseline text for every Private Tool, every Shared Tool, and
@@ -582,8 +590,11 @@ impl SearchIndex {
         rows: Vec<EntityText>,
     ) -> Result<Vec<(EntityText, String)>, BatchError> {
         let baseline_texts = rows.iter().map(entity_index_text).collect::<Vec<_>>();
-        if !shapes_long_provider_tools() {
-            return Ok(rows.into_iter().zip(baseline_texts).collect());
+        match MANIFEST.index_text {
+            IndexText::PathTitleDescriptionParameterNames => {
+                return Ok(rows.into_iter().zip(baseline_texts).collect());
+            }
+            IndexText::BoundedProviderPathTitleDescriptionFieldNames => {}
         }
 
         let mut needs_shaping = HashSet::new();

@@ -157,12 +157,13 @@ each Tool a new Search Entity, and a raised indexer revision can give a row a ne
 reuse, either one made the vector of every such row again, also when one Tool of many changed or when only the Provider
 Configuration did. Each vector row keeps the SHA-256 of the index text it was made from. Stored vectors from any
 Embedder revision that shares the manifest's model and inference fields are reusable: when only the index-text rule
-changes, a row whose own vector was made from its current text promotes its revision and source stamp in place without
-running the model or rewriting the vector, and only rows whose index text changed run the model. Another row's vector of
-the same text from a reusable revision goes through the same write as a model vector. Changing any model or inference
-field invalidates every prior revision. The kind of the Tool plays no part. A digest counts only while the stamp
-written with it equals the vector's source stamp, because an older Coral in a rolling update writes vectors without
-it. The vectors of a replaced Generation are sources until the reconcile pass removes them.
+changes, a row whose own vector holds a valid stamped digest of its current text promotes its revision and source stamp
+in place without running the model or rewriting the vector, while rows whose index text changed or that lack a valid
+stamped digest run the model. Another row's vector of the same text from a reusable revision goes through the same write
+as a model vector. Changing any model or inference field invalidates every prior revision. The kind of the Tool plays no
+part. A digest counts only while the stamp written with it equals the vector's source stamp, because an older Coral in a
+rolling update writes vectors without it. The vectors of a replaced Generation are sources until the reconcile pass
+removes them.
 
 ## Storage
 
@@ -238,8 +239,9 @@ vectors it reused and those the model made.
   the write time limit. The drain then stops until the next wake and skips no row.
 - Self-hosted operators on Postgres install pgvector or turn the setting off.
 - A model change is a code change: a new manifest, a new revision, and every Entity re-embeds. An index-text change also
-  gives a new Embedder revision so every Entity is checked, while Entities whose shaped text did not change promote their
-  existing vectors in place without running the model. A new dimension recreates the vector table.
+  gives a new Embedder revision so every Entity is checked, while Entities whose shaped text did not change and whose
+  stored vector carries a valid stamped digest promote their existing vectors in place without running the model. A new
+  dimension recreates the vector table.
 - Not decided here: how Workspaces share the Embedder on a busy server, a cap on embedded Workspaces or a larger
   database class, HNSW past a row count, tuning the merge weight on real queries, query text beyond the frozen query
   (the Task intent, the search `intent` argument), and reuse of vectors across Workspaces, which no case needs now and
