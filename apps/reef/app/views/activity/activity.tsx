@@ -27,7 +27,6 @@ import {
   liveStep,
   liveTarget,
   MIN_LIVE_RECORD_STAY_MS,
-  orderedRecordPosition,
   resolveStop,
   revealHref,
   selectionKeys,
@@ -1542,13 +1541,6 @@ export function Activity({
     </div>
   )
   const recordDetail = <ActivityDetail key={selected} page={page} />
-  const indexOfExecution = (name: string) =>
-    stops.findIndex(
-      (stop) =>
-        stop.kind === 'record' &&
-        (stop.row.kind === 'invocation' || stop.row.kind === 'output') &&
-        stop.row.name === name,
-    )
   const detailContents = page.unavailable ? (
     <div className={drawerStyles.inset}>
       <Typography.Body>This history is unavailable.</Typography.Body>
@@ -1560,13 +1552,7 @@ export function Activity({
       context={runContext}
       locatable={page.detail?.kind === 'run'}
       selectedRow={page.selectedRow}
-      position={orderedRecordPosition(page, page.selectedRow)}
       panes={narrow ? 'stacked' : 'beside'}
-      compareRecords={(from, to) => {
-        const before = indexOfExecution(from)
-        const after = indexOfExecution(to)
-        return before < 0 || after < 0 ? 0 : after - before
-      }}
       close={railControls}
     >
       {recordDetail}

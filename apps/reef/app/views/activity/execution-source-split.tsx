@@ -3,7 +3,6 @@ import * as Card from '@/wax/components/card'
 import * as Dialog from '@/wax/components/dialog'
 import { Divider } from '@/wax/components/divider'
 import { Container as ScrollArea } from '@/wax/components/scroll-area'
-import { DetailMotion } from './detail-motion'
 import { PanelClose, PanelFooterSlot, PanelInset, PanelInsetLabel } from './panel'
 import {
   ACCEPTED_PROGRAM_DOCUMENT_ID,
@@ -45,8 +44,6 @@ export function ExecutionSourceSplit({
   context,
   locatable,
   selectedRow,
-  position,
-  compareRecords,
   close,
   panes,
   children,
@@ -62,12 +59,6 @@ export function ExecutionSourceSplit({
   locatable: boolean
   /** The selected record, whose stored location applies when the Run itself is not selected. */
   selectedRow: ActivityRow | null
-  /**
-   * The selected Tool Invocation or Program Run Event's position among the Run's records,
-   * when known. Between two known positions, the detail slides in that order.
-   */
-  position?: number
-  compareRecords?: (from: string, to: string) => number
   /** Controls that the selected record's own sticky header holds, beside its name. */
   close?: React.ReactNode
   /**
@@ -126,36 +117,33 @@ export function ExecutionSourceSplit({
           className={beside ? styles.detailColumn : styles.detailPane}
           style={{ flexGrow: splitRatio, flexBasis: 0 }}
         >
-          {/* The record's evidence and its decision footer slide together as one card. */}
-          <DetailMotion record={record} position={position} compareRecords={compareRecords}>
-            {/* A labelled Panel, such as a review, names this one region around both its
-                evidence and its decision; without a label it is no region of its own. */}
-            <section aria-label={panelLabel} className={styles.detailRegion}>
-              {/* The record's header, with its close control, wraps to the pane's width. The
-                  sticky header marks the top edge; a top fade would mask the header itself. */}
-              <ScrollArea
-                className={styles.detailScroll}
-                viewportRef={detailRef}
-                constrainWidth
-                fade="bottom"
-                scrollDirection="vertical"
-              >
-                <div key={record} className={styles.detailContent}>
-                  {/* The record's own header names it and holds the close control; the split
-                      adds no Run header of its own, so a Run's header shows once. */}
-                  <PanelInset value>
-                    <PanelInsetLabel value={setPanelLabel}>
-                      <PanelFooterSlot value={footer}>
-                        <PanelClose value={close}>{children}</PanelClose>
-                      </PanelFooterSlot>
-                    </PanelInsetLabel>
-                  </PanelInset>
-                </div>
-              </ScrollArea>
-              {/* Outside the scroll area, the decision never scrolls away or sits under its fade. */}
-              <Card.Footer ref={setFooter} className={styles.detailFooter} />
-            </section>
-          </DetailMotion>
+          {/* A labelled Panel, such as a review, names this one region around both its
+              evidence and its decision; without a label it is no region of its own. */}
+          <section aria-label={panelLabel} className={styles.detailRegion}>
+            {/* The record's header, with its close control, wraps to the pane's width. The
+                sticky header marks the top edge; a top fade would mask the header itself. */}
+            <ScrollArea
+              className={styles.detailScroll}
+              viewportRef={detailRef}
+              constrainWidth
+              fade="bottom"
+              scrollDirection="vertical"
+            >
+              <div key={record} className={styles.detailContent}>
+                {/* The record's own header names it and holds the close control; the split
+                    adds no Run header of its own, so a Run's header shows once. */}
+                <PanelInset value>
+                  <PanelInsetLabel value={setPanelLabel}>
+                    <PanelFooterSlot value={footer}>
+                      <PanelClose value={close}>{children}</PanelClose>
+                    </PanelFooterSlot>
+                  </PanelInsetLabel>
+                </PanelInset>
+              </div>
+            </ScrollArea>
+            {/* Outside the scroll area, the decision never scrolls away or sits under its fade. */}
+            <Card.Footer ref={setFooter} className={styles.detailFooter} />
+          </section>
         </section>
         {/* The divider spans its drawer or panel from edge to edge. */}
         <Divider
