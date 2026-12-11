@@ -24,5 +24,6 @@ inputs:
       - ../../crates/coral-grpc/proto/coral/management/v1/edition.proto
       - ../../crates/coral-grpc/proto/coral/management/v1/release.proto
       - ../../crates/coral-grpc/proto/coral/management/v1/usage_data.proto
+      - ../../crates/coral-grpc/proto/coral/management/v1/notification.proto
       - ../../crates/coral-grpc/proto/coral/management/v1/secret_store.proto
       - ../../crates/coral-grpc/proto/coral/management/v1/sub_agent_model.proto

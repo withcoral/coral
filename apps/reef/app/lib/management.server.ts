@@ -21,6 +21,7 @@ import { EditionService } from '@/generated/coral/management/v1/edition_pb'
 import { ReleaseService } from '@/generated/coral/management/v1/release_pb'
 import { SharedToolService } from '@/generated/coral/management/v1/shared_tool_pb'
 import { UsageDataService } from '@/generated/coral/management/v1/usage_data_pb'
+import { NotificationService } from '@/generated/coral/management/v1/notification_pb'
 import { SecretStoreService } from '@/generated/coral/management/v1/secret_store_pb'
 import { SubAgentModelService } from '@/generated/coral/management/v1/sub_agent_model_pb'
 import { managementTransportForRequest } from './coral-request.server'
@@ -51,6 +52,7 @@ export function management(context: Readonly<RouterContextProvider>) {
     editions: createClient(EditionService, transport),
     releases: createClient(ReleaseService, transport),
     usageData: createClient(UsageDataService, transport),
+    notifications: createClient(NotificationService, transport),
     secretStores: createClient(SecretStoreService, transport),
     subAgentModel: createClient(SubAgentModelService, transport),
   }
@@ -203,6 +205,18 @@ export function failureReason(
       'The external directory has too many requests. Wait a moment. Then try again.',
     REQUEST_ALREADY_APPLIED:
       'Coral already applied this request. Check the current list before you start another action.',
+    WEB_PUSH_UNAVAILABLE: 'Browser notifications are not available in this deployment.',
+    PUSH_HOST_NOT_ALLOWED: 'Coral does not allow this browser push service host.',
+    PUSH_ENDPOINT_HTTPS_REQUIRED: 'This browser push endpoint must use HTTPS.',
+    PUSH_ENDPOINT_INVALID: 'This browser push endpoint is not valid.',
+    PUSH_SUBSCRIPTION_KEYS_INVALID:
+      'This browser push subscription is not valid. Turn notifications off. Then turn them on again.',
+    PUSH_SUBSCRIPTION_RENEWAL_REQUIRED:
+      'Your browser subscription expired. Reload this page. Then try again.',
+    PUSH_DELIVERY_REJECTED: 'The push service rejected the test notification.',
+    PUSH_DESTINATION_REJECTED: 'Coral blocked the push service address.',
+    PUSH_DELIVERY_TIMED_OUT: 'The push service did not answer in time.',
+    PUSH_SERVICE_UNREACHABLE: 'Coral could not reach the push service.',
   }
   return [
     status,
