@@ -176,7 +176,9 @@ impl AuthSettings {
     ) -> Result<Option<Self>, AuthServerError> {
         let issuer = listener.validate(auth.is_some())?;
         let web_client = web.and_then(WebClient::from_settings);
-        // Any web interface, `http` on loopback too, begins a sign-in.
+        // Any web interface, `http` on loopback too, begins a sign-in and
+        // serves as the home link after an authenticated password change.
+        let web_home_url = web.map(|web| web.public_url.as_str().to_owned());
         let fresh_sign_in_url = web.map(|web| web.public_url.page_url(FRESH_SIGN_IN_PATH));
         let Some(AuthSection(mut auth)) = auth else {
             return Ok(None);
@@ -206,6 +208,7 @@ impl AuthSettings {
             issuer,
             trusted_clients: std::mem::take(&mut auth.trusted_clients),
             web_client,
+            web_home_url,
             fresh_sign_in_url,
         };
         Ok(Some(Self {
@@ -650,6 +653,8 @@ pub(crate) struct AuthorizationServerSettings {
     /// port the authorization code is about to be handed to.
     trusted_clients: Vec<String>,
     web_client: Option<WebClient>,
+    /// The web interface's home URL (`https://` or loopback `http://`), when configured.
+    web_home_url: Option<String>,
     /// The web interface's sign-in page, with the mark that asks it to begin
     /// a sign-in although the browser holds a session.
     fresh_sign_in_url: Option<String>,
@@ -658,6 +663,13 @@ pub(crate) struct AuthorizationServerSettings {
 impl AuthorizationServerSettings {
     pub(crate) fn issuer(&self) -> &str {
         &self.issuer
+    }
+
+    /// The web interface's home URL (`https://` or loopback `http://`), or
+    /// `None` in a deployment with no web interface. Unlike [`Self::web_public_url`],
+    /// this includes loopback `http://` interfaces that keep an active browser session.
+    pub(super) fn web_home_url(&self) -> Option<&str> {
+        self.web_home_url.as_deref()
     }
 
     /// The web interface's sign-in page, with the mark that asks it to begin
