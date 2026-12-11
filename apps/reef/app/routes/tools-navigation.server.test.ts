@@ -309,6 +309,32 @@ it('ends the addressed provider’s read and reads no other provider when the ad
   expect(signals[0]?.aborted).toBe(true)
 })
 
+// Catches: a reader who left while the provider list loaded costing Coral one
+// tool read for every provider, because a call that starts under an ended
+// signal still goes out.
+it('starts no provider read for a request that ended while the provider list loaded', async () => {
+  const reader = new AbortController()
+  const list = held<object>()
+  const listed = await mocks.providers()
+  mocks.providers.mockReturnValue(list.read)
+  mocks.tools.mockClear()
+  const loading = tools.loader({
+    request: new Request(`https://reef.test${tabs}`, { signal: reader.signal }),
+    context: authTestContext(null),
+    params: { workspace },
+  } as never)
+  await vi.waitFor(() => expect(mocks.providers).toHaveBeenCalled())
+  reader.abort()
+  list.settle(listed)
+  const tree = (await loading)!.data
+  await expect(tree.toolReads[providerId]).rejects.toMatchObject({ code: Code.Canceled })
+  expect(
+    mocks.tools.mock.calls
+      .map(([call]) => call.parent)
+      .filter((parent) => parent !== privateProvider && parent !== sharedProvider),
+  ).toEqual([])
+})
+
 // Catches: a provider read's deadline spent on the reads before it, so a slow
 // provider list leaves every provider little time or none.
 it('starts each provider read’s deadline with that read', async () => {

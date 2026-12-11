@@ -1,4 +1,4 @@
-import { ConnectError } from '@connectrpc/connect'
+import { Code, ConnectError } from '@connectrpc/connect'
 import { data, Outlet, type ShouldRevalidateFunctionArgs } from 'react-router'
 import { useState } from 'react'
 import type { Route } from './+types/tools'
@@ -95,14 +95,20 @@ export async function loader({ context, params, request }: Route.LoaderArgs) {
   // loader returns, and React Router's `streamTimeout` runs from then, so the
   // deadline comes first, and a read that runs late fails as its provider's own.
   const stop = new AbortController()
-  const readTools = (api: Pick<ManagementApi, 'policies'>, provider: string) =>
-    logUnexpected(
-      providerTools(
-        api,
-        provider,
-        AbortSignal.any([request.signal, stop.signal, AbortSignal.timeout(CORAL_CALL_TIMEOUT_MS)]),
-      ),
+  const readTools = (api: Pick<ManagementApi, 'policies'>, provider: string) => {
+    const signal = AbortSignal.any([
+      request.signal,
+      stop.signal,
+      AbortSignal.timeout(CORAL_CALL_TIMEOUT_MS),
+    ])
+    // A call that starts under an ended signal still reaches Coral, so a reader
+    // who left while the provider list loaded would cost one read per provider.
+    return logUnexpected(
+      signal.aborted
+        ? Promise.reject(new ConnectError('The read ended before it started.', Code.Canceled))
+        : providerTools(api, provider, signal),
     )
+  }
   try {
     const { api, workspace: w } = await authorizedWorkspace(context, params.workspace)
     const days: SummaryDays = 30
