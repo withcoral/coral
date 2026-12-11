@@ -189,13 +189,15 @@ above it, in order. A repeat carries the same number and lands once; an Emission
   rows; the Fan-out slots are the count of `dispatching` Invocations; the output total is the committed total with the
   resent requests applied on top. The reconnect's write records the new holder.
 - **The Shutdown Drain finishes dispatches, not Runs.** At its start the Coral Instance reports not ready, answers no
-  ask and accepts no new stream. Each pull stream ends cleanly once its compiles in flight are answered or due, and
-  its Run Executor redials elsewhere. The Coral Instance keeps each open Run stream, dispatching no call the Program
-  makes after the drain starts, until it holds no pull stream and that Run has no dispatch in flight on it, then ends
-  its side of the stream cleanly; the Run Executor reopens it at once and the Run goes on elsewhere. At the drain's
-  length it closes the rest, whose calls in flight end `indeterminate`. A local child dials only its parent, so its
-  streams cannot move: the drain keeps dispatching for them, and at its length their Runs end Interrupted. A Run on a
-  dialed Run Executor is never interrupted by the drain, and a rolling deploy loses none of them.
+  ask and accepts no new stream. Each pull stream ends cleanly once its compiles in flight are answered or due, and its
+  Run Executor redials elsewhere. The Coral Instance keeps each open Run stream, dispatching no call the Program makes
+  after the drain starts, until it holds no pull stream and that Run has no dispatch in flight on it, then ends its
+  side of the stream cleanly; the Run Executor reopens it at once and the Run goes on elsewhere. A loop that moved its
+  stream records no request that reaches it afterwards, so the Run Executor resends it above the watermark, and a call
+  still on its way to admission runs where the stream reopens. At the drain's length it closes the rest, whose calls in
+  flight end `indeterminate`. A local child dials only its parent, so its streams cannot move: the drain keeps
+  dispatching for them, and at its length their Runs end Interrupted. A Run on a dialed Run Executor is never
+  interrupted by the drain, and a rolling deploy loses none of them.
 - **The word is reconnect.** A Run Executor reconnects a Run, and the Run's stream moves. Coral never resumes a Run: no
   Program is recreated and no isolate is snapshotted.
 
