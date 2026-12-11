@@ -34,7 +34,6 @@ impl Client {
             timeout,
             Arc::new(SystemResolver),
             IdleConnections::Keep,
-            &[],
         )
     }
 
@@ -55,45 +54,72 @@ impl Client {
             timeout,
             Arc::new(SystemResolver),
             IdleConnections::Close,
-            &[],
         )
     }
 
-    /// `roots`, when not empty, replaces the platform's trusted certificate
-    /// roots. Only a test passes any, to trust its own TLS server.
+    fn client_builder(
+        policy: DestinationPolicy,
+        timeout: Duration,
+        resolver: Arc<dyn Resolve>,
+        idle_connections: IdleConnections,
+        https: bool,
+    ) -> reqwest::ClientBuilder {
+        let builder = reqwest::Client::builder()
+            .user_agent("Coral")
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .connect_timeout(timeout)
+            .timeout(timeout)
+            .https_only(https)
+            .dns_resolver(GuardedResolver {
+                policy,
+                https,
+                resolver,
+            });
+        match idle_connections {
+            IdleConnections::Keep => builder,
+            IdleConnections::Close => builder.pool_max_idle_per_host(0),
+        }
+    }
+
     fn with_resolver(
+        policy: DestinationPolicy,
+        timeout: Duration,
+        resolver: Arc<dyn Resolve>,
+        idle_connections: IdleConnections,
+    ) -> Result<Self, reqwest::Error> {
+        // Resolve has no scheme argument. Separate connector pools bind the
+        // scheme to every lookup, including reconnects and mixed DNS answers.
+        Ok(Self {
+            http: Self::client_builder(
+                policy,
+                timeout,
+                Arc::clone(&resolver),
+                idle_connections,
+                false,
+            )
+            .build()?,
+            https: Self::client_builder(policy, timeout, resolver, idle_connections, true)
+                .build()?,
+            policy,
+        })
+    }
+
+    /// Builds a guarded client that trusts only `roots`, so a test can reach
+    /// its own loopback TLS server without altering process certificate state.
+    #[cfg(test)]
+    fn with_resolver_and_roots(
         policy: DestinationPolicy,
         timeout: Duration,
         resolver: Arc<dyn Resolve>,
         idle_connections: IdleConnections,
         roots: &[reqwest::Certificate],
     ) -> Result<Self, reqwest::Error> {
-        // Resolve has no scheme argument. Separate connector pools bind the
-        // scheme to every lookup, including reconnects and mixed DNS answers.
         let build = |https, resolver| {
-            let builder = reqwest::Client::builder()
-                .user_agent("Coral")
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .retry(reqwest::retry::never())
-                .connect_timeout(timeout)
-                .timeout(timeout)
-                .https_only(https)
-                .dns_resolver(GuardedResolver {
-                    policy,
-                    https,
-                    resolver,
-                });
-            let builder = match idle_connections {
-                IdleConnections::Keep => builder,
-                IdleConnections::Close => builder.pool_max_idle_per_host(0),
-            };
-            if roots.is_empty() {
-                builder
-            } else {
-                builder.tls_certs_only(roots.iter().cloned())
-            }
-            .build()
+            Self::client_builder(policy, timeout, resolver, idle_connections, https)
+                .tls_certs_only(roots.iter().cloned())
+                .build()
         };
         Ok(Self {
             http: build(false, Arc::clone(&resolver))?,
@@ -186,7 +212,6 @@ impl MetadataClient {
             timeout,
             resolver,
             IdleConnections::Close,
-            &[],
         )
         .map(Self)
     }
@@ -225,16 +250,24 @@ impl PushClient {
     /// # Errors
     /// Returns a client initialization error.
     pub fn new(policy: DestinationPolicy) -> Result<Self, reqwest::Error> {
-        Self::with_resolver(policy, Arc::new(SystemResolver), &[])
+        let resolver: Arc<dyn Resolve> = Arc::new(SystemResolver);
+        let build = |policy, resolver| {
+            Client::with_resolver(policy, PUSH_SEND_TIMEOUT, resolver, IdleConnections::Keep)
+        };
+        Ok(Self {
+            vendor: build(DestinationPolicy::default(), Arc::clone(&resolver))?,
+            operator: build(policy, resolver)?,
+        })
     }
 
-    fn with_resolver(
+    #[cfg(test)]
+    fn with_resolver_and_roots(
         policy: DestinationPolicy,
         resolver: Arc<dyn Resolve>,
         roots: &[reqwest::Certificate],
     ) -> Result<Self, reqwest::Error> {
         let build = |policy, resolver| {
-            Client::with_resolver(
+            Client::with_resolver_and_roots(
                 policy,
                 PUSH_SEND_TIMEOUT,
                 resolver,
@@ -272,7 +305,7 @@ impl PushClient {
             .send()
             .await
             .map_err(PushError::from)?;
-        Ok(PushResponse::read(response).await)
+        PushResponse::read(response).await
     }
 }
 
@@ -294,27 +327,29 @@ const REASON_BODY_LIMIT: usize = 1024;
 const REASON_LIMIT: usize = 160;
 
 impl PushResponse {
-    async fn read(mut response: reqwest::Response) -> Self {
+    async fn read(mut response: reqwest::Response) -> Result<Self, PushError> {
         let status = response.status();
         let retry_after = retry_after(response.headers());
         let reason = if status.is_success() {
             None
         } else {
             let mut body = Vec::new();
-            // A body that breaks off keeps the part read before it.
+            // A body that breaks off keeps the part read before it, unless
+            // the send's overall timeout elapsed.
             while body.len() < REASON_BODY_LIMIT {
-                let Ok(Some(chunk)) = response.chunk().await else {
-                    break;
-                };
-                body.extend_from_slice(&chunk);
+                match response.chunk().await {
+                    Ok(Some(chunk)) => body.extend_from_slice(&chunk),
+                    Err(error) if error.is_timeout() => return Err(PushError::TimedOut),
+                    Ok(None) | Err(_) => break,
+                }
             }
             bounded_reason(&body)
         };
-        Self {
+        Ok(Self {
             status,
             retry_after,
             reason,
-        }
+        })
     }
 }
 
@@ -553,7 +588,6 @@ mod tests {
                 Duration::from_secs(2),
                 Arc::new(Answers(answers)),
                 IdleConnections::Keep,
-                &[],
             )
             .unwrap();
             let error = client
@@ -745,6 +779,14 @@ mod tests {
 
     impl PushService {
         async fn start(answer: &str) -> Self {
+            Self::start_with(answer, false).await
+        }
+
+        async fn start_stalling(prefix: &str) -> Self {
+            Self::start_with(prefix, true).await
+        }
+
+        async fn start_with(answer: &str, keep_open: bool) -> Self {
             use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
             use tokio_rustls::rustls;
 
@@ -802,6 +844,10 @@ mod tests {
                             stream.read_exact(&mut body).await.unwrap();
                             requests.lock().unwrap().push(head);
                             stream.write_all(&answer).await.unwrap();
+                            if keep_open {
+                                stream.flush().await.unwrap();
+                                std::future::pending::<()>().await;
+                            }
                             stream.shutdown().await.unwrap();
                         });
                     }
@@ -866,7 +912,7 @@ mod tests {
                     vec![format!("[fd00::1]:{port}")],
                     vec![format!("8.8.8.8:{port}"), format!("192.168.1.1:{port}")],
                 ] {
-                    let client = PushClient::with_resolver(
+                    let client = PushClient::with_resolver_and_roots(
                         DestinationPolicy::new(loopback, private_networks),
                         Arc::new(Answers(
                             answers.iter().map(|v| v.parse().unwrap()).collect(),
@@ -904,7 +950,7 @@ mod tests {
                         &format!("https://{host}:{}/push/token", service.address.port()),
                         &[host],
                     );
-                    let client = PushClient::with_resolver(
+                    let client = PushClient::with_resolver_and_roots(
                         DestinationPolicy::new(loopback, private_networks),
                         Arc::new(Answers(vec![service.address])),
                         std::slice::from_ref(&service.root),
@@ -954,7 +1000,7 @@ mod tests {
             &format!("https://127.0.0.1:{}/token", service.address.port()),
             &["127.0.0.1"],
         );
-        let client = PushClient::with_resolver(
+        let client = PushClient::with_resolver_and_roots(
             DestinationPolicy::default().with_loopback(crate::NetworkAccess::Https),
             Arc::new(SystemResolver),
             &[service.root.clone(), target.root.clone()],
@@ -995,6 +1041,32 @@ mod tests {
         assert_eq!(start.elapsed(), Duration::from_secs(10));
     }
 
+    /// A push service that sends error headers and then stalls mid-body still
+    /// hits the ten-second send timeout instead of returning a partial answer.
+    #[tokio::test(start_paused = true)]
+    async fn a_push_send_stalling_mid_error_body_times_out_after_ten_seconds() {
+        let service = PushService::start_stalling(
+            "HTTP/1.1 503 Service Unavailable\r\ncontent-length: 100\r\n\r\n",
+        )
+        .await;
+        let endpoint = push_endpoint(
+            &format!("https://127.0.0.1:{}/token", service.address.port()),
+            &["127.0.0.1"],
+        );
+        let client = PushClient::with_resolver_and_roots(
+            DestinationPolicy::default().with_loopback(crate::NetworkAccess::Https),
+            Arc::new(SystemResolver),
+            std::slice::from_ref(&service.root),
+        )
+        .unwrap();
+        let start = tokio::time::Instant::now();
+        let result = client
+            .post(&endpoint, reqwest::header::HeaderMap::new(), Vec::new())
+            .await;
+        assert!(matches!(result, Err(PushError::TimedOut)), "{result:?}");
+        assert_eq!(start.elapsed(), Duration::from_secs(10));
+    }
+
     /// Sends one push to a push service on loopback that gives `answer`.
     async fn answer_of_push_service(answer: &str) -> PushResponse {
         let service = PushService::start(answer).await;
@@ -1002,7 +1074,7 @@ mod tests {
             &format!("https://localhost:{}/token", service.address.port()),
             &["localhost"],
         );
-        let client = PushClient::with_resolver(
+        let client = PushClient::with_resolver_and_roots(
             DestinationPolicy::default().with_loopback(crate::NetworkAccess::Https),
             Arc::new(Answers(vec![service.address])),
             std::slice::from_ref(&service.root),

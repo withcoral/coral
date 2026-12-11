@@ -451,7 +451,9 @@ impl EndpointUrl<PushEndpoint> {
     /// Reports whether this endpoint names a built-in vendor push host.
     #[cfg(feature = "transport")]
     pub(crate) fn names_built_in_push_host(&self) -> bool {
-        self.0.host_str().is_some_and(is_built_in_push_host)
+        self.0
+            .host_str()
+            .is_some_and(|host| is_built_in_push_host(host.trim_end_matches('.')))
     }
 }
 
@@ -503,8 +505,10 @@ impl PushHost {
         };
         let host = Host::parse(host).map_err(|_error| OutboundUrlPolicyError::InvalidPushHost)?;
         let pattern = match host {
-            // The URL parser accepts `*` in a name, but only the leading `*.` is a wildcard.
-            Host::Domain(name) if name.contains('*') => {
+            // The URL parser accepts `*`, trailing dots, and empty labels in a
+            // domain; only a leading `*.` is a wildcard, and empty labels would
+            // let a trailing-dot FQDN diverge from the canonical built-in check.
+            Host::Domain(name) if name.contains('*') || name.split('.').any(str::is_empty) => {
                 return Err(OutboundUrlPolicyError::InvalidPushHost);
             }
             Host::Domain(domain) if under => HostPattern::Under(domain.into()),
@@ -965,8 +969,13 @@ mod tests {
             ("https://push.apple.com/token", "PushHostNotAllowed"),
             ("https://notify.windows.com/token", "PushHostNotAllowed"),
             ("https://push.corp.test/token", "PushHostNotAllowed"),
-            // A match is on whole labels.
+            // A match is on whole labels, and trailing-dot FQDNs are refused so
+            // they cannot bypass canonical built-in host matching.
             ("https://evilpush.apple.com/token", "PushHostNotAllowed"),
+            ("https://fcm.googleapis.com./token", "PushHostNotAllowed"),
+            ("https://web.push.apple.com./token", "PushHostNotAllowed"),
+            ("https://push.example.test./token", "PushHostNotAllowed"),
+            ("https://eu.push.corp.test./token", "PushHostNotAllowed"),
             (
                 "https://fcm.googleapis.com.evil.test/token",
                 "PushHostNotAllowed",
@@ -1011,11 +1020,18 @@ mod tests {
         }
         for host in [
             "",
+            ".",
+            "..",
             "*",
             "*.",
+            "*..",
             "*.10.0.0.8",
             "*.*.push.example.test",
             "push.*.example.test",
+            "fcm.googleapis.com.",
+            "*.push.apple.com.",
+            ".push.example.test",
+            "a..push.example.test",
             "push.example.test:8443",
             "push.example.test/path",
             "https://push.example.test",
