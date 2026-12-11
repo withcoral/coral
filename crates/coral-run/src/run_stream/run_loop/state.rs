@@ -1368,6 +1368,14 @@ impl LoopState {
         self.draining = Draining::Moved;
         let mut effects = vec![Effect::MoveStream];
         effects.extend(self.refuse_unsent_dispatches());
+        // A request held for a lower one is never applied here now: it is
+        // refused as one that reaches the moved loop is.
+        let held = std::mem::take(&mut self.requests.held);
+        effects.extend(
+            held.into_values()
+                .flatten()
+                .flat_map(|message| refused(*message)),
+        );
         effects
     }
 
