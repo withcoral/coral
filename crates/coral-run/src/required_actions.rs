@@ -94,14 +94,18 @@ pub enum RequiredActionKind {
 pub struct RequiredActionSetRevision([u8; 32]);
 
 impl RequiredActionSetRevision {
-    /// Fold distinct identities in stable order, independent of queue position.
+    /// Hash distinct identities in the same order for every page and database.
     fn tally<'a>(
         requests: impl Iterator<Item = &'a (WorkspaceId, RequiredActionRequest)>,
     ) -> (i64, Self) {
+        let mut identities: Vec<_> = requests
+            .map(|(workspace, request)| format!("{workspace}/{request}\n"))
+            .collect();
+        identities.sort_unstable();
         let mut digest = Sha256::new();
         let mut count = 0;
-        for (workspace, request) in requests {
-            digest.update(format!("{workspace}/{request}\n"));
+        for identity in identities {
+            digest.update(identity);
             count += 1;
         }
         (count, Self(digest.finalize().into()))
@@ -129,7 +133,7 @@ pub struct RequiredActionCounts {
 }
 
 impl RequiredActionCounts {
-    /// Folds current requests, each once and in a stable order.
+    /// Counts each distinct request under its kind.
     pub(crate) fn of(requests: &[(WorkspaceId, RequiredActionRequest)]) -> Self {
         let tally = |kind: &str| {
             RequiredActionSetRevision::tally(requests.iter().filter(|(_, r)| r.kind() == kind))
@@ -423,9 +427,6 @@ impl crate::RunModule {
             return Err(Error::InvalidInput("invalid action page size".into()));
         }
         let now = self.now()?;
-        let requests =
-            crate::required_actions_repository::current_requests(tx, authority, kind, now).await?;
-        let (action_count, set_revision) = RequiredActionSetRevision::tally(requests.iter());
         let (rows, has_more) = crate::required_actions_repository::queue(
             tx,
             authority,
@@ -435,6 +436,15 @@ impl crate::RunModule {
             limit,
         )
         .await?;
+        let requests = if after.is_none() && !has_more {
+            // A complete first page already holds every identity.
+            rows.iter()
+                .map(|row| (row.workspace.clone(), row.action.request.clone()))
+                .collect()
+        } else {
+            crate::required_actions_repository::current_requests(tx, authority, kind, now).await?
+        };
+        let (action_count, set_revision) = RequiredActionSetRevision::tally(requests.iter());
         let runs = crate::history_repository::run_summaries(
             tx,
             authority,

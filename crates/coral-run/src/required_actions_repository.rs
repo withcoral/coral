@@ -186,9 +186,9 @@ fn kind_label(kind: RequiredActionKind) -> &'static str {
     }
 }
 
-/// Every selected request's identity, in a stable order, for the fingerprint
-/// of the set. This reads the caller's whole pending set, unlike the bounded
-/// pages here, and returns identities alone, with no exact payload.
+/// Every selected request's identity for the fingerprint of the set.
+/// This reads the caller's whole pending set, unlike the bounded pages here,
+/// and returns identities alone, with no exact payload.
 pub(crate) async fn current_requests(
     tx: &mut Transaction<'_>,
     authority: &coral_workspace::HistoryAuthority,
@@ -199,15 +199,7 @@ pub(crate) async fn current_requests(
     if let Some(kind) = kind {
         query.and_where(col("requests", "kind").eq(kind_label(kind)));
     }
-    let rows: Vec<(String, String, String)> = tx
-        .fetch_all(
-            query
-                .order_by(Alias::new("workspace"), sea_query::Order::Asc)
-                .order_by(Alias::new("kind"), sea_query::Order::Asc)
-                .order_by(Alias::new("request"), sea_query::Order::Asc)
-                .to_owned(),
-        )
-        .await?;
+    let rows: Vec<(String, String, String)> = tx.fetch_all(query).await?;
     rows.into_iter()
         .map(|(workspace, kind, request)| {
             Ok((
