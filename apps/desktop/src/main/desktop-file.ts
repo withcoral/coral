@@ -1,6 +1,6 @@
 // `desktop.json`, Desktop's own state in its data folder. Each top-level
-// section has one owner: the kept ports (ports.ts) and the background notice
-// (background.ts). An owner replaces its section and never another's. The
+// section has one owner, including the kept ports, the background notice
+// and the notification switch. An owner replaces only its section. The
 // person owns the database and search sections (database.ts, search.ts),
 // which Desktop only reads.
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'

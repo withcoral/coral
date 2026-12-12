@@ -49,10 +49,22 @@ Desktop itself stays running for that; the runtime is not an OS service.
   logout, a restart or a shutdown. On Windows and Linux, Quit stops Coral.
 - The Dock menu on macOS also offers Restart Coral, and the update item in a
   package that can update itself.
-- The tray item, the menu bar item on macOS, offers Open Coral, Start at login
-  and Quit Coral. On Windows a click on it opens the window. Stock GNOME shows
-  no tray item.
+- The tray item, the menu bar item on macOS, offers Open Coral, Show notifications,
+  Start at login where available and Quit Coral. On Windows a click on it opens
+  the window. Stock GNOME shows no tray item.
 - Launching Coral again while it runs opens the window.
+
+### Notifications
+
+Desktop shows requests for approval and account connection even with all
+windows closed. Click a notification to open the request in Coral. You can
+turn off **Show notifications** in the tray, the Coral menu on macOS or the
+File menu elsewhere. The switch starts on and affects only this Desktop
+profile. A separate browser keeps its own settings.
+
+Desktop keeps only the switch in `desktop.json`. A restart can show a current
+request again. If the system reports a display failure, open **Notification
+help…** in the tray.
 
 ## Lifecycle
 
@@ -143,6 +155,13 @@ The Reel `desktop` suite drives the packaged Linux app. The Desktop on Windows
 workflow also drives the installed Windows app. See
 [Reel's run guide](../reef/e2e/README.md).
 
+Reel replaces the native display calls. To check the real banners on macOS
+and Windows, use a signed build with system notifications allowed. Close all
+windows and start a tool call that needs approval. Wait for the banner and
+click it. Check that Coral opens the correct review. Decline the request
+and check whether the system removes the notification. Repeat with **Show
+notifications** off and check that no banner appears.
+
 ## Releases
 
 The Release workflow (`.github/workflows/release.yml`) builds signed release
@@ -220,7 +239,7 @@ Desktop keeps everything under `<appData>/com.withcoral.app`, which is
 
 - `runtime/`: the runtime's state. Desktop rewrites `runtime/config.toml` on
   every launch.
-- `desktop.json`: the kept MCP and Reef ports, the background notice, and the
+- `desktop.json`: the kept MCP and Reef ports, the background notice, the notification switch and the
   database and search settings, if you set them. See [Ports](#ports),
   [Background](#background), [Database](#database) and
   [Semantic search](#semantic-search).

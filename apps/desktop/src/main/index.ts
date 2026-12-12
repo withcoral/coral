@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, Menu, powerMonitor, shell } from 'electron'
+import { app, BrowserWindow, dialog, Menu, Notification, powerMonitor, shell } from 'electron'
 import { isAbsolute, join, resolve } from 'node:path'
 
 import { APP_ID } from '../shared/app-id'
@@ -12,9 +12,12 @@ import {
   type LoginItem,
   type MenuCheckbox,
 } from './background'
+import { readDesktopFile, updateDesktopFile } from './desktop-file'
 import { createDockPresence } from './dock'
 import { failureMessage, failurePage, failureTitle, startingPage } from './local-pages'
 import { logSink } from './logs'
+import { followNotifications } from './notification-stream'
+import { createNotifications } from './notifications'
 import { spawnLauncher, type Launcher, type OutputSink } from './process'
 import { createQuitLifecycle } from './quit'
 import { utilityLauncher } from './reef'
@@ -67,9 +70,15 @@ function main() {
     readinessTimeoutMs: packaged ? PACKAGED_READINESS_TIMEOUT_MS : DEV_READINESS_TIMEOUT_MS,
     checkUpdates: updatable,
   })
+  let stopStream: (() => void) | undefined
+  let savingSwitch: Promise<void> | undefined
   const quit = createQuitLifecycle({
     platform: process.platform,
-    stopCoral: () => supervisor.stop(),
+    stopCoral: async () => {
+      stopStream?.()
+      if (quit.quitting()) notifications.stop()
+      await Promise.all([supervisor.stop(), savingSwitch])
+    },
     startCoral: async (options) => void (await supervisor.start(options)),
     // quitFromMenu needs the windows, so it is declared below.
     closeWindows: () => quitFromMenu(),
@@ -80,14 +89,15 @@ function main() {
 
   let state: SupervisorState = { status: 'stopped' }
   let window: BrowserWindow | null = null
+  const reefOrigin = () => (state.status === 'running' ? state.endpoints.reef : null)
 
   // Each page appears once it has drawn, so the window never shows blank.
-  const show = () => {
+  const show = (destination?: string) => {
     const current = window
     if (!current) return
     const page =
       state.status === 'running'
-        ? state.endpoints.reef
+        ? (destination ?? state.endpoints.reef)
         : state.status === 'failed'
           ? failurePage(state.failure, state.restarting, logsDir)
           : state.status === 'starting'
@@ -109,7 +119,7 @@ function main() {
     wanted: () => window !== null || !menuBarItem,
     log,
   })
-  const openWindow = () => {
+  const openWindow = (destination?: string) => {
     const opened = createMainWindow(
       join(iconsDir(), process.platform === 'win32' ? 'icon.ico' : 'icon.png'),
     )
@@ -124,17 +134,19 @@ function main() {
     // macOS, on Quit from the failure dialog). Electron emits `destroyed`
     // before it runs that settlement, so show() finds the window forgotten.
     opened.webContents.once('destroyed', forget)
-    show()
+    show(destination)
   }
 
   supervisor.on('state', (next) => {
     state = next
+    syncNotifications()
     log(
       next.status === 'failed'
         ? `${next.status}: ${failureMessage(next.failure)}${next.restarting ? ' Restarting.' : ''}`
         : next.status,
     )
     show()
+    if (next.status === 'running') notifications.openPending()
     if (next.status !== 'failed' || next.restarting) return
     if (next.failure.kind === 'port-in-use') void offerNewPort(next.failure)
     else void offerRestart(next.failure)
@@ -190,10 +202,36 @@ function main() {
 
   // Launching Coral again is the way back to the window, and the only one on
   // a desktop that shows no tray.
-  const openOrFocusWindow = () => {
-    if (!window) return openWindow()
+  const openOrFocusWindow = (destination?: string) => {
+    if (!window) return openWindow(destination)
     if (window.isMinimized()) window.restore()
     window.focus()
+    if (destination) show(destination)
+  }
+  let notificationsEnabled = true
+  let notificationFailed = false
+  let redrawMenu: (() => void) | undefined
+  const notifications = createNotifications({
+    reef: reefOrigin,
+    open: openOrFocusWindow,
+    create: (options) => {
+      if (!Notification.isSupported()) throw new Error('Notifications unavailable')
+      return new Notification(options)
+    },
+    failed: () => {
+      if (notificationFailed) return
+      notificationFailed = true
+      redrawMenu?.()
+    },
+  })
+  const syncNotifications = () => {
+    stopStream?.()
+    const reef = reefOrigin()
+    stopStream =
+      notificationsEnabled && reef && !quit.quitting()
+        ? followNotifications(reef, notifications)
+        : undefined
+    if (!notificationsEnabled) notifications.stop()
   }
   app.on('second-instance', (_event, argv) => {
     // A login item that fires while Coral runs asks for no window.
@@ -234,7 +272,7 @@ function main() {
     // Sessions exist only once the app is ready, and before any web contents.
     let updates: Updates | undefined
     installContentGuards(
-      () => (state.status === 'running' ? state.endpoints.reef : null),
+      reefOrigin,
       log,
       updatable
         ? {
@@ -249,6 +287,10 @@ function main() {
     const hidden =
       startedInBackground ||
       (process.platform === 'darwin' && app.getLoginItemSettings().wasOpenedAtLogin)
+    notificationsEnabled = await readDesktopFile(desktopFile).then(
+      (file) => file.notifications !== false,
+      () => true,
+    )
     background = createBackground({
       told: await readToldStillRunning(desktopFile),
       saveTold: () => writeToldStillRunning(desktopFile),
@@ -260,12 +302,26 @@ function main() {
     const { settings: backgroundSettings } = background
     const drawTray = installTray(
       iconsDir(),
-      { open: openOrFocusWindow, quit: quit.quitCompletely },
+      { open: () => openOrFocusWindow(), quit: quit.quitCompletely },
       log,
     )
     menuBarItem = drawTray !== undefined
     const menu = () => {
       const settings = backgroundSettings()
+      settings.push({
+        label: 'Show notifications',
+        checked: notificationsEnabled,
+        click: () => {
+          notificationsEnabled = !notificationsEnabled
+          savingSwitch = updateDesktopFile(desktopFile, {
+            notifications: notificationsEnabled,
+          }).catch((error: unknown) =>
+            log(`notifications: could not save setting: ${String(error)}`),
+          )
+          syncNotifications()
+          menu()
+        },
+      })
       const version = updates?.ready()
       installMenu({
         restart: quit.restart,
@@ -277,9 +333,11 @@ function main() {
       })
       drawTray?.({
         settings,
+        notificationHelp: notificationFailed ? showNotificationHelp : undefined,
         update: updates && version ? { version, item: updates.menuItem() } : undefined,
       })
     }
+    redrawMenu = menu
     if (updatable)
       updates = startUpdates({
         appImage,
@@ -293,6 +351,16 @@ function main() {
     if (!hidden && !window) openWindow()
     else syncDock()
     quit.start()
+  })
+}
+
+function showNotificationHelp() {
+  void dialog.showMessageBox({
+    type: 'info',
+    message: 'A notification could not be shown',
+    detail:
+      'Allow notifications for Coral in your system settings. Check that Do Not Disturb is off.',
+    buttons: ['OK'],
   })
 }
 
