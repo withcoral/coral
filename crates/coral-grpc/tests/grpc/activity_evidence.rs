@@ -1009,6 +1009,57 @@ async fn submission_position_is_only_projected_for_activity_browsing_not_exact_e
     );
 }
 
+/// The two fields an older Reef understands survive a round trip in either direction.
+fn check_queue_compatibility(row: &wire::ActivityRequiredAction) {
+    use prost::Message as _;
+    #[derive(Clone, prost::Message)]
+    struct LegacyRow {
+        #[prost(message, optional, tag = "1")]
+        action: Option<wire::ActivityActionSummary>,
+        #[prost(message, optional, tag = "2")]
+        run: Option<wire::ActivityRun>,
+    }
+
+    let legacy = LegacyRow::decode(row.encode_to_vec().as_slice()).unwrap();
+    assert_eq!(legacy.action, row.action);
+    assert_eq!(legacy.run, row.run);
+    let current = wire::ActivityRequiredAction::decode(legacy.encode_to_vec().as_slice()).unwrap();
+    assert_eq!(current.action, row.action);
+    assert_eq!(current.run, row.run);
+    assert!(current.notification.is_none());
+}
+
+/// Compare the private response with the same authorized read. A peer
+/// counts just the queue queries, excluding rechecks by waiting Runs.
+async fn check_notification_projection(f: &Fixture, rows: &[wire::ActivityRequiredAction]) {
+    let reads = std::sync::Arc::new(f.database.connect_peer().await.unwrap());
+    let tasks = coral_task::TaskModule::new(reads.clone(), f.workspaces.clone());
+    let actor = AuthenticatedPrincipal::user(f.member.clone());
+    let read = async |limit| {
+        let before = reads.statements_sent();
+        let page = tasks
+            .required_actions(&f.runs, &actor, None, None, None, limit)
+            .await
+            .unwrap();
+        (page.actions, reads.statements_sent() - before)
+    };
+    let (short, short_sent) = read(1).await;
+    let (long, long_sent) = read(100).await;
+    assert!(short.len() < long.len());
+    assert_eq!(short_sent, long_sent);
+    assert_eq!(rows.len(), long.len());
+    for (row, queued) in rows.iter().zip(long) {
+        let actual = row.notification.as_ref().unwrap();
+        let expected = queued.notification;
+        assert_eq!(actual.id, expected.id);
+        assert_eq!(actual.action_path, expected.action_path);
+        assert_eq!(actual.title, expected.title);
+        assert_eq!(actual.body, expected.body);
+        assert_eq!(actual.delay_seconds, expected.delay.as_secs());
+        assert_eq!(actual.deadline_at_unix_nanos, expected.deadline.get());
+    }
+}
+
 /// Over the wire, counts split by kind and add up to the total, a connection
 /// request two Runs share counts once, and the kind filter selects one list
 /// that pages, while a read with no filter still lists every kind.
@@ -1101,6 +1152,10 @@ async fn required_actions_count_and_filter_by_kind() {
         "the filtered list pages to the filtered count"
     );
     assert!(rest.actions.iter().all(is_approval));
+    for row in first.actions.iter().chain(&rest.actions) {
+        check_queue_compatibility(row);
+        assert!(row.notification.is_some());
+    }
 
     let connections = browse(&mut client, Kind::AccountConnection, String::new(), 100).await;
     assert_eq!(connections.action_count, after.connection_count);
@@ -1111,6 +1166,7 @@ async fn required_actions_count_and_filter_by_kind() {
     assert!(!connections.actions.iter().any(is_approval));
 
     let unfiltered = browse(&mut client, Kind::Unspecified, String::new(), 100).await;
+    check_notification_projection(&f, &unfiltered.actions).await;
     assert_eq!(unfiltered.action_count, after.action_count);
     assert_eq!(
         i64::try_from(unfiltered.actions.len()).unwrap(),

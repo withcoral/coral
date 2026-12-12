@@ -907,6 +907,23 @@ message ActivityRequiredAction {
   // A Run that waits on the request. For a shared connection request, the Run whose
   // deadline comes first. Its action_page is absent, sub_agent_id is empty, and sub_agent_turn is zero.
   ActivityRun run = 2;
+  // Absent on older Coral Instances. Keep showing the queue without notifying.
+  ActivityRequiredActionNotification notification = 3;
+}
+// Only this part of a queue row is safe to show on a lock screen.
+message ActivityRequiredActionNotification {
+  // Stable for this Workspace, request kind and request ID, even if the waiting Run changes.
+  string id = 1;
+  // Display heading.
+  string title = 2;
+  // Display detail.
+  string body = 3;
+  // Root-relative Reef path. Opening it still requires normal access.
+  string action_path = 4;
+  // Current effective deadline for delivery. Never display it.
+  int64 deadline_at_unix_nanos = 5;
+  // Wait from first observation while the request stays visible. Zero means immediately.
+  uint64 delay_seconds = 6;
 }
 // How a settled approval request ended.
 enum ActivityApprovalOutcome {

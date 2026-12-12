@@ -6,6 +6,7 @@ use crate::lifecycle::RunRecord;
 use coral_db::Transaction;
 use coral_workspace::{Principal, PrincipalKind, WorkspaceId};
 use sha2::{Digest as _, Sha256};
+use std::time::Duration;
 
 use crate::{Error, approval};
 
@@ -214,8 +215,102 @@ pub struct ActionPage {
 pub struct QueuedAction<R = crate::RunSummary> {
     /// The request and its current summary.
     pub action: ActionSummary,
+    /// Safe to show outside Reef, independently of the Run context.
+    pub notification: RequiredActionNotification,
     /// Context for the request. Callers that attach their own evidence keep this shape.
     pub run: R,
+}
+
+/// Lock-screen content for one current request. Each consumer tracks when
+/// it first saw the request and whether it has already notified the User.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequiredActionNotification {
+    /// Stable across changes to the waiting Run, labels and deadline.
+    pub id: String,
+    /// Notification heading.
+    pub title: String,
+    /// Notification detail.
+    pub body: String,
+    /// Root-relative Reef path shared with the assistant's link.
+    pub action_path: String,
+    /// Current effective deadline, for delivery only.
+    pub deadline: coral_db::UnixNanos,
+    /// Wait from first observation while the request stays visible.
+    pub delay: Duration,
+}
+
+fn approval_path(workspace: &WorkspaceId, id: &approval::ApprovalId) -> String {
+    format!("/workspaces/{workspace}/approvals/{id}")
+}
+
+fn account_path(workspace: &WorkspaceId, provider: &coral_provider::ProviderId) -> String {
+    format!("/workspaces/{workspace}/accounts/{provider}")
+}
+
+/// Four labels at most. Even if every byte needs JSON quoting, leave
+/// 512 bytes of a 2 KiB message for the fixed text, ID, path and envelope.
+fn notification_label(label: &str) -> String {
+    const LIMIT: usize = 192;
+    let mut text = if label.len() > LIMIT {
+        let (prefix, _) = label.split_at(label.floor_char_boundary(LIMIT - '…'.len_utf8()));
+        format!("{prefix}…")
+    } else {
+        label.to_owned()
+    };
+    // A label must not change the reading direction of the surrounding words.
+    text.retain(|c| !matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'));
+    text
+}
+
+fn notification(
+    action: &ActionSummary,
+    run: &crate::RunSummary,
+    provider: &coral_provider::ProviderId,
+) -> RequiredActionNotification {
+    const OWN_DELAY: Duration = Duration::from_secs(10);
+    let label = notification_label(
+        action
+            .provider_label
+            .as_deref()
+            .unwrap_or("Unavailable provider"),
+    );
+    let workspace = notification_label(&run.workspace_label);
+    let (title, body, action_path, delay) = match &action.request {
+        RequiredActionRequest::InvocationApproval(id) => {
+            let (title, delay) = match run.principal.kind() {
+                PrincipalKind::User => ("Approve a tool call".to_owned(), OWN_DELAY),
+                PrincipalKind::Agent => {
+                    let agent = notification_label(
+                        run.agent_label.as_deref().unwrap_or("Unavailable agent"),
+                    );
+                    (format!("{agent} needs approval"), Duration::ZERO)
+                }
+            };
+            (
+                title,
+                format!(
+                    "{label}: {} · {workspace}",
+                    notification_label(&action.call_path)
+                ),
+                approval_path(&run.workspace, id),
+                delay,
+            )
+        }
+        RequiredActionRequest::AccountConnection(_) => (
+            format!("Connect your {label} account"),
+            workspace,
+            account_path(&run.workspace, provider),
+            OWN_DELAY,
+        ),
+    };
+    RequiredActionNotification {
+        id: format!("{}/{}", run.workspace, action.request),
+        title,
+        body,
+        action_path,
+        deadline: coral_db::UnixNanos::new(action.deadline_at_unix_nanos),
+        delay,
+    }
 }
 
 /// Non-authorizing position in the deadline-ordered queue.
@@ -324,9 +419,12 @@ impl crate::RunModule {
         let actions = rows
             .into_iter()
             .map(|row| {
+                let run = runs.of(&row.workspace, &row.run)?;
+                let action = summary(row.action);
                 Ok(QueuedAction {
-                    run: runs.of(&row.workspace, &row.run)?,
-                    action: summary(row.action),
+                    notification: notification(&action, &run, &row.provider),
+                    run,
+                    action,
                 })
             })
             .collect::<Result<Vec<_>, Error>>()?;
@@ -402,7 +500,7 @@ pub(crate) async fn snapshot(
     };
     let mut actions = Vec::new();
     for (id, deadline) in approval::pending_for_run(tx, run).await? {
-        let action_path = format!("/workspaces/{}/approvals/{id}", run.workspace_id);
+        let action_path = approval_path(&run.workspace_id, &id);
         actions.push(RequiredAction {
             request: RequiredActionRequest::InvocationApproval(id),
             required_actor,
@@ -423,10 +521,7 @@ pub(crate) async fn snapshot(
             .await?
             {
                 // The User connects on their own account page for the Provider.
-                let action_path = format!(
-                    "/workspaces/{}/accounts/{}",
-                    run.workspace_id, pending.provider_id
-                );
+                let action_path = account_path(&run.workspace_id, &pending.provider_id);
                 actions.push(RequiredAction {
                     request: RequiredActionRequest::AccountConnection(id),
                     required_actor: RequiredActor::InvokingUser,

@@ -759,6 +759,84 @@ impl MixedActions {
     }
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn own_notifications_use_only_safe_labels_and_the_assistants_link() {
+    let mixed = Box::pin(MixedActions::new()).await;
+    let page = mixed
+        .runs
+        .required_actions(mixed.user(), None, None, 10)
+        .await
+        .unwrap();
+    assert_eq!(page.actions.len(), mixed.waiting.required_actions().len());
+    for queued in page.actions {
+        let action = mixed
+            .waiting
+            .required_actions()
+            .iter()
+            .find(|action| action.request == queued.action.request)
+            .unwrap();
+        let (title, body) = match action.request {
+            crate::RequiredActionRequest::InvocationApproval(_) => (
+                "Approve a tool call",
+                "Public weather: coral.providers.public.getForecast · Concurrent human actions",
+            ),
+            crate::RequiredActionRequest::AccountConnection(_) => (
+                "Connect your Private weather account",
+                "Concurrent human actions",
+            ),
+        };
+        let notification = queued.notification;
+        assert_eq!(notification.title, title);
+        assert_eq!(notification.body, body);
+        assert_eq!(notification.delay, Duration::from_secs(10));
+        assert_eq!(notification.action_path, action.action_path);
+        assert_eq!(
+            notification.id,
+            format!("{}/{}", mixed.scope(), action.request)
+        );
+        assert_eq!(
+            notification.deadline.get(),
+            queued.action.deadline_at_unix_nanos
+        );
+    }
+}
+
+#[tokio::test]
+async fn long_labels_are_shortened_only_in_the_notification() {
+    let mut fixture = TestModules::new(v8_engine()).await;
+    fixture.serve().await;
+    let label = format!("\u{202e}{}", "🪸".repeat(600));
+    let tool = fixture.user_tool("user:long-label", &label).await;
+    fixture.require_approval(&tool).await;
+    let runs = &fixture.runs;
+    let user = &tool.principal;
+    let name = format!("Worker\u{2066}{}", "\"\\".repeat(1200));
+    let agent = registered_agent_named(&fixture.workspaces, user, &tool.workspace_id, &name).await;
+    let run = runs
+        .start(&agent, &tool.workspace_id, submission(INVOKE_WEATHER))
+        .await
+        .unwrap();
+    wait_for_actions(runs, user, &tool.workspace_id, run.run_id(), 1, 1).await;
+    let page = runs.required_actions(user, None, None, 1).await.unwrap();
+    let queued = page.actions.first().unwrap();
+    assert_eq!(queued.run.workspace_label, label);
+    assert_eq!(queued.run.agent_label.as_ref(), Some(&name));
+    let summary = &queued.notification;
+    assert!(
+        summary
+            .body
+            .starts_with("Weather: coral.providers.weather.getForecast · 🪸")
+    );
+    assert!(summary.body.ends_with('…'));
+    assert!(summary.title.starts_with("Worker\"\\"));
+    assert!(summary.title.ends_with("… needs approval"));
+    let payload = serde_json::json!({
+        "title": summary.title, "body": summary.body, "tag": summary.id,
+        "navigate": summary.action_path,
+    });
+    assert!(payload.to_string().len() < 2048);
+}
+
 /// The queue lists each current request once, most urgent first: two waiters
 /// on one Account connection and a second Run joining it add no entries, on
 /// any page, and detaching that Run leaves the request actionable.
@@ -776,18 +854,6 @@ async fn the_queue_counts_each_shared_request_once_across_waiters_runs_and_pages
     let queue = runs.required_actions(user, None, None, 10).await.unwrap();
     assert_eq!(queue.action_count, 3, "count requests, not Runs or waiters");
     assert_eq!(queue.actions.len(), 3, "one entry per request");
-    assert_eq!(
-        queue
-            .actions
-            .iter()
-            .filter(|queued| matches!(
-                queued.action.request,
-                crate::RequiredActionRequest::AccountConnection(_)
-            ))
-            .count(),
-        1,
-        "two approval decisions and one shared connection"
-    );
     assert!(
         queue
             .actions
@@ -800,16 +866,50 @@ async fn the_queue_counts_each_shared_request_once_across_waiters_runs_and_pages
     assert!(queue.actions.iter().all(|queued| {
         queued.run.id == mixed.run && queued.run.workspace_label == "Concurrent human actions"
     }));
+    let connection = |page: crate::RequiredActions| {
+        let mut connections = page.actions.into_iter().filter(|queued| {
+            matches!(
+                queued.action.request,
+                crate::RequiredActionRequest::AccountConnection(_)
+            )
+        });
+        let shared = connections.next().unwrap();
+        assert!(connections.next().is_none(), "only one shared connection");
+        shared
+    };
+    let original = connection(queue).notification;
 
     let second = runs
         .start(
             user,
             scope,
-            submission("await coral.providers.weather.getForecast({});"),
+            RunSubmission::new(
+                ProgramSource::parse(WAIT_FOR_ACCOUNT).unwrap(),
+                RunTimeout::from_millis(30_000).unwrap(),
+            ),
         )
         .await
         .unwrap();
     wait_for_actions(runs, user, scope, second.run_id(), 1, 1).await;
+    mixed
+        .fixture
+        .providers
+        .rename_provider(
+            &change(mixed.tool.user.clone(), 50, '5'),
+            scope,
+            &mixed.tool.provider_id,
+            &IfMatch::any(),
+            coral_provider::ProviderDisplayName::parse("Forecasts").unwrap(),
+        )
+        .await
+        .unwrap()
+        .skip_search();
+    let changed = connection(runs.required_actions(user, None, None, 10).await.unwrap());
+    assert_eq!(changed.run.id, *second.run_id());
+    assert_eq!(changed.notification.id, original.id);
+    assert_eq!(changed.notification.action_path, original.action_path);
+    assert_eq!(changed.notification.title, "Connect your Forecasts account");
+    assert!(changed.notification.deadline < original.deadline);
     let bounded = runs.required_actions(user, None, None, 1).await.unwrap();
     assert_eq!(bounded.actions.len(), 1);
     assert!(bounded.next.is_some());
@@ -1350,6 +1450,13 @@ async fn required_actions_disclose_owner_work_to_agents_without_granting_approva
     };
     assert_eq!(queued.run.id, *accepted.run_id());
     assert_eq!(queued.run.agent_label.as_deref(), Some("Worker"));
+    assert_eq!(queued.notification.title, "Worker needs approval");
+    assert_eq!(
+        queued.notification.body,
+        "Weather: coral.providers.weather.getForecast · Agent required actions"
+    );
+    assert_eq!(queued.notification.delay, Duration::ZERO);
+    assert_eq!(queued.notification.action_path, action.action_path);
     assert_eq!(
         queued.action.request,
         crate::RequiredActionRequest::InvocationApproval(id.clone())
@@ -1384,6 +1491,15 @@ async fn required_actions_disclose_owner_work_to_agents_without_granting_approva
         &tool.principal,
         &AuthenticatedPrincipal::user(second_owner.clone()),
     ] {
+        let page = fixture
+            .runs
+            .required_actions(owner, None, None, 10)
+            .await
+            .unwrap();
+        assert_eq!(
+            page.actions.first().unwrap().notification,
+            queued.notification
+        );
         let update = fixture
             .runs
             .observe(
@@ -1440,14 +1556,14 @@ async fn required_actions_disclose_owner_work_to_agents_without_granting_approva
             .total(),
         0
     );
-    assert_eq!(
+    assert!(
         fixture
             .runs
             .required_actions(&tool.principal, None, None, 10)
             .await
             .unwrap()
-            .action_count,
-        0
+            .actions
+            .is_empty()
     );
     let terminal = fixture
         .runs
