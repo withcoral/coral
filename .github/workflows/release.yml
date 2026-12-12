@@ -12,10 +12,9 @@ name: Release
 # the release's chart: its checks, an install on kind on the oldest and the
 # newest Kubernetes it supports, an air-gap rehearsal from images.txt, and
 # an upgrade from the last stable release's chart under load, then a
-# rollback. They have no skip input; only the upgrade skips, when no earlier
-# release shipped a chart. The same install, upgrade and rollback runs on EKS
-# with RDS too, but reports without gating until it has passed on a release.
-# The promote job publishes the release whole: it
+# rollback, and the same install, upgrade and rollback on EKS with RDS. They
+# have no skip input; only the upgrade skips, when no earlier release shipped
+# a chart. The promote job publishes the release whole: it
 # tags the images, pushes and signs the chart, attaches images.txt to this
 # repository's release, then publishes the draft.
 #
@@ -371,6 +370,7 @@ jobs:
         chart-air-gap,
         chart-upgrade-from,
         chart-upgrade,
+        chart-eks,
       ]
     # Every gate passed. chart-upgrade alone may skip, and only when no
     # earlier release shipped a chart.
@@ -384,6 +384,7 @@ jobs:
       && needs.chart-install.result == 'success'
       && needs.chart-air-gap.result == 'success'
       && needs.chart-upgrade-from.result == 'success'
+      && needs.chart-eks.result == 'success'
       && (needs.chart-upgrade.result == 'success'
         || (needs.chart-upgrade.result == 'skipped'
           && needs.chart-upgrade-from.outputs.version == '')) }}
@@ -816,9 +817,6 @@ jobs:
 
   # The release's chart on EKS with RDS: chart-eks.yml says what a run does,
   # and why the account's role trusts that file on a release tag.
-  #
-  # It reports and does not gate: promote neither needs nor waits for it,
-  # until it has passed on a release. A failure here still fails the run.
   chart-eks:
     name: Gate the chart on EKS with RDS
     needs: [validate, chart, chart-upgrade-from]
