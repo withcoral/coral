@@ -861,7 +861,7 @@ Approval Request or an Account Connection Request. Any later kind (a Provider's 
 the same shape: one request with a deadline, decided by the person or role the Run names, and the first answer counts. A
 Run Update's `required_actions` lists the Run's current Required Actions.
 
-A Required Action of a Run that a User invoked reaches that User one way:
+Inside the AI app, the assistant's link reaches the User who invoked the Run.
 
 - The observing tool call returns it with the link to the page where the User decides it (an Approval Request's own
   address on the Approvals Page, or the person's account page for the Provider for a connection request).
@@ -879,22 +879,19 @@ _Avoid_: pending action, human action, elicitation, prompt, in-band prompt, noti
 one; see Required Action Notification), per-client route, assistant approval, allow-tool prompt as approval, Run
 preflight
 
-**Required Action Notification**: The message that tells one User of one Required Action, outside the AI app. Whoever
-can see the Required Action in Reef is told: the invoking User, or every Workspace Owner for a Run that an Agent
-invoked. Coral creates one for each Required Action and User, delivers it to each Notification Subscription of that
-User, and never creates a second one if the Required Action leaves that User's view and returns. It carries only
-labels that Coral holds (the Provider, the call path, who started the Run, the Workspace) and the Reef page of the
-request. It never carries arguments, Account details or text that a Provider or a Program wrote, and it never decides:
-it has no Approve or Decline. For a Run that a User invoked, Coral waits a short time first and sends nothing if the
-Required Action is gone by then. _Avoid_: alert, push, reminder, treating a Required Action as a notification
+**Required Action Notification**: A message outside the AI app that tells a person about a Required Action they
+can see in Reef. The invoking User gets a short time to answer first. An Agent's Approval Request can notify every
+Workspace Owner immediately. Each enabled browser or Coral Desktop can show the message once while the request
+stays visible. A request that leaves the queue and returns can notify again. The message carries safe Coral labels
+and a link to the Reef page where the person decides. It includes no arguments, Account details, Provider or
+Program text, or controls to decide. _Avoid_: reminder, treating a Required Action as a notification
 
-**Notification Subscription**: One browser profile or one Coral Desktop that a User turned notifications on for. It
-belongs to the User, not to a Web Session or a Refresh Grant, and it serves every Workspace of that User. For a
-browser it holds that browser's Web Push address and keys, and one such address names one User. For Coral Desktop it
-holds no address and belongs to the local Organization Owner. Sign-out in that browser ends it. Organization
-Membership removal, User Disablement and a new Sign-in Credential end every one of the User's. So do a long idle time
-and a push service that reports the browser gone. Workspace Membership removal ends none: the User is no longer told
-of that Workspace. _Avoid_: push subscription, device, device registration
+**Notification Subscription**: One browser profile's Web Push address and keys, registered to one User across
+Workspaces. A Web Session ending by age leaves it in place. Sign-out in that browser, a long idle time or a push
+service reporting that endpoint gone ends it. Organization Membership removal, User Disablement and a new Sign-in
+Credential end every subscription of that User. A Workspace Membership change affects which requests the User can
+see. Coral Desktop reads current notifications locally without a Notification Subscription.
+_Avoid_: device registration, Desktop subscription
 
 **Run Status Page**: The directly linked detail of one Program Run within Reef's activity interface, at one stable,
 non-secret URL. It is not a required standalone page. Every supported local or hosted deployment provides this

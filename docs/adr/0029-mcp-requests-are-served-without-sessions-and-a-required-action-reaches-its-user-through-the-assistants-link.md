@@ -25,22 +25,21 @@ URL, the Organization MCP Endpoint takes it from the credential, and a credentia
 endpoint acts as the implicit local User, as before). The protocol made the same move: revision 2026-07-28 removed
 sessions and server-initiated requests (SEP-2567 and SEP-2322).
 
-With the session goes the prompt. Coral calls a request that a Run waits on a **Required Action**, and every Required
-Action of a Run that a User invoked reaches that User one way, through the assistant's link: the tool call that observes
-the Run returns the Run Update with the Required Action and the link to the page where that User decides it, the
-assistant passes the link and the Run identifier to the person, the waiting call shows the link to a client that asks
-for progress, a client that renders MCP Apps shows the request as one, and the person decides on that page, signed in
-to Reef. An
-approval's page shows the exact Tool arguments. Reef is the standing place: the Approvals Page holds every Approval
-Request, the person's account pages their Account Connection Requests, and the Run Status Page every Required Action
-of its Run, from the moment it exists, and the first answer counts wherever it comes from. Coral sends no MCP
-elicitation, and it sends an MCP client nothing apart from the waiting call's progress message. A Required Action
-Notification ([ADR 0048](0048-coral-notifies-a-user-of-a-required-action-outside-mcp-and-the-notification-only-opens-reef.md))
-goes to the person's own browser or Coral Desktop, never through MCP, and it only opens the same Reef page. Coral
-offers the assistant no tool,
-argument or path by which to decide: the assistant can only pass the request on. Nothing
-in the request (protocol revision, declared capabilities, client name) chooses anything, so Coral keeps no list of
-known clients, and a client it has never seen is served the same way. The map that decided this is
+Coral calls a request that a Run waits on a **Required Action**. Inside the AI app, a User learns of a Required
+Action through the assistant's link. The observing tool call returns the Run Update with the request and its Reef
+link. The assistant passes the link and Run identifier to the person. The waiting call shows the link to a client
+that asks for progress. A client that renders MCP Apps shows the request as one.
+
+Reef holds each request from the moment it exists. The Approvals Page shows Approval Requests with their exact
+Tool arguments. The person's account pages show Account Connection Requests. The Run Status Page shows every
+Required Action of its Run. The first answer counts.
+
+Coral sends no MCP elicitation or unsolicited message. A Required Action Notification
+([ADR 0048](0048-coral-notifies-a-user-of-a-required-action-outside-mcp-and-the-notification-only-opens-reef.md))
+reaches the person's browser or Coral Desktop outside MCP. It opens the same Reef page. The person decides there
+under Reef's normal access checks. The assistant can only pass the request on. Protocol revision, declared
+capabilities and client name do not change this rule. Coral serves new clients the same way as known ones.
+The map that decided this is
 [#2732](https://github.com/withcoral/coral/issues/2732); the parent of the implementation is #2825.
 
 ## What changes so the assistant's link is reliable
