@@ -87,11 +87,26 @@ pub enum RequiredActionKind {
     AccountConnection,
 }
 
-/// Opaque fingerprint of one caller's current requests of one kind. Equal
+/// Opaque fingerprint of one caller's selected current requests. Equal
 /// revisions mean the same requests, whatever their count. It covers identities
 /// the caller can already list, so it reveals nothing else and grants no authority.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RequiredActionSetRevision([u8; 32]);
+
+impl RequiredActionSetRevision {
+    /// Fold distinct identities in stable order, independent of queue position.
+    fn tally<'a>(
+        requests: impl Iterator<Item = &'a (WorkspaceId, RequiredActionRequest)>,
+    ) -> (i64, Self) {
+        let mut digest = Sha256::new();
+        let mut count = 0;
+        for (workspace, request) in requests {
+            digest.update(format!("{workspace}/{request}\n"));
+            count += 1;
+        }
+        (count, Self(digest.finalize().into()))
+    }
+}
 
 impl std::fmt::Display for RequiredActionSetRevision {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -117,13 +132,7 @@ impl RequiredActionCounts {
     /// Folds current requests, each once and in a stable order.
     pub(crate) fn of(requests: &[(WorkspaceId, RequiredActionRequest)]) -> Self {
         let tally = |kind: &str| {
-            let mut digest = Sha256::new();
-            let mut count = 0;
-            for (workspace, request) in requests.iter().filter(|(_, r)| r.kind() == kind) {
-                digest.update(format!("{workspace}/{request}\n"));
-                count += 1;
-            }
-            (count, RequiredActionSetRevision(digest.finalize().into()))
+            RequiredActionSetRevision::tally(requests.iter().filter(|(_, r)| r.kind() == kind))
         };
         let (approvals, approval_revision) = tally(RequiredActionRequest::APPROVAL);
         let (connections, connection_revision) = tally(RequiredActionRequest::CONNECTION);
@@ -359,6 +368,8 @@ pub struct RequiredActions<R = crate::RunSummary> {
     /// Distinct current requests of the selected kind across the complete
     /// authorized scope, not this page.
     pub action_count: i64,
+    /// Identities behind the full count in this page's snapshot.
+    pub set_revision: RequiredActionSetRevision,
     /// This page, ordered by deadline.
     pub actions: Vec<QueuedAction<R>>,
     /// Continuation after this page, absent at the end.
@@ -380,9 +391,13 @@ impl crate::RunModule {
             .workspaces
             .action_history_authority_in_transaction(&mut tx, actor, workspace)
             .await?;
-        let requests =
-            crate::required_actions_repository::current_requests(&mut tx, &authority, self.now()?)
-                .await?;
+        let requests = crate::required_actions_repository::current_requests(
+            &mut tx,
+            &authority,
+            None,
+            self.now()?,
+        )
+        .await?;
         let counts = RequiredActionCounts::of(&requests);
         tx.commit().await?;
         Ok(counts)
@@ -408,8 +423,9 @@ impl crate::RunModule {
             return Err(Error::InvalidInput("invalid action page size".into()));
         }
         let now = self.now()?;
-        let action_count =
-            crate::required_actions_repository::count(tx, authority, kind, now).await?;
+        let requests =
+            crate::required_actions_repository::current_requests(tx, authority, kind, now).await?;
+        let (action_count, set_revision) = RequiredActionSetRevision::tally(requests.iter());
         let (rows, has_more) = crate::required_actions_repository::queue(
             tx,
             authority,
@@ -444,6 +460,7 @@ impl crate::RunModule {
         });
         Ok(RequiredActions {
             action_count,
+            set_revision,
             actions,
             next,
         })

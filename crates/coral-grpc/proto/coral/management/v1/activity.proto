@@ -899,6 +899,10 @@ message BrowseRequiredActionsResponse {
   // Pass as after to get the next page; empty on the last page. Still works if the
   // last request on this page has since been resolved.
   string next_after = 3;
+  // Opaque revision of all selected request identities in this page's snapshot.
+  // Only combine pages into a complete list if their nonempty revisions agree,
+  // every identity is distinct and the list reaches action_count. Empty on older servers.
+  string set_revision = 4;
 }
 // One pending request with a Run that waits on it.
 message ActivityRequiredAction {

@@ -6738,6 +6738,11 @@ pub struct BrowseRequiredActionsResponse {
     /// last request on this page has since been resolved.
     #[prost(string, tag = "3")]
     pub next_after: ::prost::alloc::string::String,
+    /// Opaque revision of all selected request identities in this page's snapshot.
+    /// Only combine pages into a complete list if their nonempty revisions agree,
+    /// every identity is distinct and the list reaches action_count. Empty on older servers.
+    #[prost(string, tag = "4")]
+    pub set_revision: ::prost::alloc::string::String,
 }
 /// One pending request with a Run that waits on it.
 #[derive(Clone, PartialEq, ::prost::Message)]

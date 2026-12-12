@@ -441,6 +441,7 @@ impl wire::activity_service_server::ActivityService for GrpcServices {
             .map_err(error)?;
         Ok(Response::new(wire::BrowseRequiredActionsResponse {
             action_count: page.action_count,
+            set_revision: page.set_revision.to_string(),
             actions: page
                 .actions
                 .into_iter()
