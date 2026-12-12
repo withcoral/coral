@@ -869,10 +869,9 @@ Inside the AI app, the assistant's link reaches the User who invoked the Run.
 - The waiting call shows it to a client that asks for progress.
 - A client that renders MCP Apps shows it as one, when the assistant calls the tool that links the app.
 
-Reef holds the request from the moment it exists, so a page is never a second way in, and the assistant has no path to
-decide. Coral sends no MCP elicitation for a Required Action, and it sends an MCP client nothing apart from the waiting
-call's progress message. A Required Action Notification is not a second way to decide: it only opens the same page. An
-Account Connection Request that several Runs wait on is one Required Action in each of their Run Updates.
+Reef holds the request from the moment it exists. The assistant cannot decide it. Coral sends no MCP
+elicitation or unsolicited MCP message. A Required Action Notification only opens the same Reef page.
+An Account Connection Request that several Runs wait on is one Required Action in each of their Run Updates.
 Each assistant passes it on, and the first answer settles it for all of them.
 
 _Avoid_: pending action, human action, elicitation, prompt, in-band prompt, notification (a Required Action is not
@@ -881,16 +880,18 @@ preflight
 
 **Required Action Notification**: A message outside the AI app that tells a person about a Required Action they
 can see in Reef. The invoking User gets a short time to answer first. An Agent's Approval Request can notify every
-Workspace Owner immediately. Each enabled browser or Coral Desktop can show the message once while the request
-stays visible. A request that leaves the queue and returns can notify again. The message carries safe Coral labels
-and a link to the Reef page where the person decides. It includes no arguments, Account details, Provider or
-Program text, or controls to decide. _Avoid_: reminder, treating a Required Action as a notification
+Workspace Owner immediately. Coral sends no reminders while the request stays visible, though a sender crash or
+Desktop restart can cause a repeat. A request that leaves the queue and returns can notify again.
+The message carries safe Coral labels and a link to the Reef page where the person decides. It includes no
+arguments, Account details, Provider or Program text, or controls to decide.
+_Avoid_: reminder, treating a Required Action as a notification
 
 **Notification Subscription**: One browser profile's Web Push address and keys, registered to one User across
-Workspaces. A Web Session ending by age leaves it in place. Sign-out in that browser, a long idle time or a push
-service reporting that endpoint gone ends it. Organization Membership removal, User Disablement and a new Sign-in
-Credential end every subscription of that User. A Workspace Membership change affects which requests the User can
-see. Coral Desktop reads current notifications locally without a Notification Subscription.
+Workspaces. The subscription survives Web Session expiry. It expires separately after 30 days without a signed-in
+Reef page load in that browser. It also ends when the User signs out there or the push service reports the
+endpoint gone. Organization Membership removal, User Disablement and a new Sign-in Credential end every
+subscription of that User. A Workspace Membership change affects which requests the User can see.
+Coral Desktop reads current notifications locally without a Notification Subscription.
 _Avoid_: device registration, Desktop subscription
 
 **Run Status Page**: The directly linked detail of one Program Run within Reef's activity interface, at one stable,

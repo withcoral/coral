@@ -35,9 +35,10 @@ Session can age out while a User is away, precisely when a notification helps. T
 expiry. Sign-out ends it in that browser. Organization Membership removal, User Disablement and a new Sign-in
 Credential end all the User's subscriptions. One endpoint belongs to one User.
 
-A periodic pass finds current requests for subscribed Users. Coral keeps a delivery record for each request
-and subscription while the request stays visible. This lets a failed browser retry independently and keeps a
-successful browser from receiving reminders. Coral checks eligibility again before sending.
+A periodic pass finds current requests for subscribed Users. When Coral first sees a request for a User, it
+records a delivery for each of that User's current subscriptions. Browsers enabled later get no backlog.
+Each delivery can retry independently. Before each attempt, Coral checks that the request is still in the
+User's queue, the subscription still belongs to that User and Web Push is enabled.
 
 Any Coral Instance can claim a due delivery with a conditional database write. A claim expires if the sender
 stops. Acceptance by the push service ends retries. A crash after acceptance but before recording it can cause
@@ -50,17 +51,20 @@ regardless of Provider permissions. Hosts the operator adds follow the operator'
 ([ADR 0008](0008-outbound-network-permissions.md)). Coral generates its own VAPID key and uses the public
 HTTPS URL of Reef as its contact.
 
-The encrypted payload includes the complete display text and path so the browser can show it without fetching
-anything from Reef. Coral sends no clearing push. An open Reef page can dismiss stale notifications locally.
+The encrypted payload includes the complete display text and path. The browser can therefore show the
+notification without fetching anything from Reef, even if Reef is slow or the Web Session has expired.
+Coral sends no clearing push. An open Reef page can dismiss stale notifications locally.
 A notification may remain on a closed browser's device. The page reached by a click checks the current state.
 
 ## Coral Desktop
 
 The main process reads the local Organization Owner's current notifications over a guarded loopback Reef
 stream ([ADR 0012](0012-desktop-hosts-reef-as-a-loopback-server.md)). Coral supplies the current requests,
-their summaries and the delay for each. Desktop compares lists by request identity, shows entries after that
-delay and closes removed ones where the OS allows. It keeps that state in memory and needs no credential,
-gRPC client, Notification Subscription or delivery acknowledgement. A restart can show a current request again.
+their summaries and the delay for each. Desktop compares complete lists by request identity, shows entries
+after that delay and closes removed ones where the OS allows. If the stream disconnects, Desktop keeps the
+last list and pauses new notifications until it receives a complete list again. Desktop keeps this state in
+memory, so a restart can show a current request again. It needs no credential, gRPC client, Notification
+Subscription or delivery acknowledgement.
 
 ## Consequences
 

@@ -34,11 +34,12 @@ Reef holds each request from the moment it exists. The Approvals Page shows Appr
 Tool arguments. The person's account pages show Account Connection Requests. The Run Status Page shows every
 Required Action of its Run. The first answer counts.
 
-Coral sends no MCP elicitation or unsolicited message. A Required Action Notification
+Coral sends no MCP elicitation or unsolicited MCP message. Outside MCP, a Required Action Notification
 ([ADR 0048](0048-coral-notifies-a-user-of-a-required-action-outside-mcp-and-the-notification-only-opens-reef.md))
-reaches the person's browser or Coral Desktop outside MCP. It opens the same Reef page. The person decides there
-under Reef's normal access checks. The assistant can only pass the request on. Protocol revision, declared
-capabilities and client name do not change this rule. Coral serves new clients the same way as known ones.
+can reach the invoking User or, for an Agent's Approval Request, each Workspace Owner who enabled notifications.
+A click in the browser or Coral Desktop opens the same Reef page. The person decides there under Reef's normal
+access checks. The assistant can only pass the request on. Protocol revision, declared capabilities and client
+name do not change this rule. Coral serves new clients the same way as known ones.
 The map that decided this is
 [#2732](https://github.com/withcoral/coral/issues/2732); the parent of the implementation is #2825.
 
