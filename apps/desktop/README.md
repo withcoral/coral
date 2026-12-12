@@ -102,6 +102,11 @@ Development runs on macOS and Linux. On Windows, package the app instead.
 Development keeps its data in `<appData>/com.withcoral.app.dev`, apart from an
 installed app.
 
+On macOS the dev script signs a copy of Electron under `node_modules/.cache`
+for each launch and removes it on exit. Allow
+notifications for **Coral Dev** when macOS asks. The installed app and other
+Electron apps keep their own permissions.
+
 The runtime completes provider OAuth on the fixed port 8779. A development
 Desktop, an installed Desktop and a local `coral` runtime cannot run together:
 the second one to start fails on that port.
