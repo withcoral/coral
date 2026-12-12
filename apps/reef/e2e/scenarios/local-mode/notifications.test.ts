@@ -12,24 +12,16 @@ import {
 
 // A separate loopback reader has no browser cookies. Node's HTTP client also
 // lets the test send a Host that differs from the address it connected to.
-function connect(baseURL: string, headers: Record<string, string>) {
+function connect(baseURL: string, headers: Record<string, string>, signal: AbortSignal) {
   return new Promise<IncomingMessage>((resolve, reject) => {
-    request(
-      `${baseURL}/activity/notifications`,
-      {
-        method: 'POST',
-        headers,
-        signal: AbortSignal.timeout(30_000),
-      },
-      resolve,
-    )
+    request(`${baseURL}/activity/notifications`, { method: 'POST', headers, signal }, resolve)
       .on('error', reject)
       .end()
   })
 }
 
-async function* lists(origin: string, workspace: string) {
-  const response = await connect(origin, { origin })
+async function* lists(origin: string, workspace: string, signal: AbortSignal) {
+  const response = await connect(origin, { origin }, signal)
   try {
     expect(response.statusCode).toBe(200)
     expect(response.headers['content-type']).toContain('text/event-stream')
@@ -57,7 +49,7 @@ test('Only a local reader can follow and reconnect to the Owner’s current noti
         [{ origin: 'https://foreign.test' }, 403],
         [{}, 403],
       ] as const) {
-        const response = await connect(origin, headers)
+        const response = await connect(origin, headers, context.signal)
         response.destroy()
         expect(response.statusCode).toBe(status)
       }
@@ -68,8 +60,8 @@ test('Only a local reader can follow and reconnect to the Owner’s current noti
       openApiDocument('Mail', { send: { summary: 'Send mail', method: 'post' } }, {}),
       'mail',
     )
-    const initial = lists(origin, workspace)
-    const reconnected = lists(origin, workspace)
+    const initial = lists(origin, workspace, context.signal)
+    const reconnected = lists(origin, workspace, context.signal)
     try {
       await step('Read the full list, then follow an approval to its review', async () => {
         expect((await initial.next()).value).toEqual([])
