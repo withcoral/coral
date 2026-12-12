@@ -7,6 +7,7 @@ use coral_db::Transaction;
 use coral_workspace::{Principal, PrincipalKind, WorkspaceId};
 use sha2::{Digest as _, Sha256};
 use std::time::Duration;
+use unicode_general_category::{GeneralCategory, get_general_category};
 
 use crate::{Error, approval};
 
@@ -251,9 +252,10 @@ fn account_path(workspace: &WorkspaceId, provider: &coral_provider::ProviderId) 
 /// 512 bytes of a 2 KiB message for the fixed text, ID, path and envelope.
 fn notification_label(label: &str, fallback: &str) -> String {
     const LIMIT: usize = 192;
-    // Direction marks must neither reorder the surrounding words nor crowd out the name.
-    let mut text: String = label.chars()
-        .filter(|&c| !matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+    // Strip format characters before they can crowd out the name or hide an empty label.
+    let mut text: String = label
+        .chars()
+        .filter(|&c| get_general_category(c) != GeneralCategory::Format)
         .skip_while(|c| c.is_whitespace())
         .take(LIMIT + 1)
         .collect();

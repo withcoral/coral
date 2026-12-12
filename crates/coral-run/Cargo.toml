@@ -41,6 +41,7 @@ thiserror.workspace = true
 tokio.workspace = true
 tokio-stream.workspace = true
 tracing.workspace = true
+unicode-general-category.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]

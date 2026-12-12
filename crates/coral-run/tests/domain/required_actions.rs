@@ -824,19 +824,21 @@ async fn notification_labels_keep_visible_text_and_fit_the_payload() {
         queued.notification
     };
 
-    let summary = notification("\u{202e}", &format!("{}Worker", "\u{2066}".repeat(64))).await;
-    assert_eq!(summary.title, "Worker needs approval");
-    assert_eq!(
-        summary.body,
-        "Weather: coral.providers.weather.getForecast · Unavailable workspace"
-    );
+    for (workspace, agent) in [("\u{202e}", "\u{2066}"), ("\u{200b}", "\u{200b}")] {
+        let summary = notification(workspace, &format!("{}Worker", agent.repeat(64))).await;
+        assert_eq!(summary.title, "Worker needs approval");
+        assert_eq!(
+            summary.body,
+            "Weather: coral.providers.weather.getForecast · Unavailable workspace"
+        );
 
-    let summary = notification(&format!("{}Sales", "\u{202e}".repeat(64)), "\u{2066}").await;
-    assert_eq!(summary.title, "Unavailable agent needs approval");
-    assert_eq!(
-        summary.body,
-        "Weather: coral.providers.weather.getForecast · Sales"
-    );
+        let summary = notification(&format!("{}Sales", workspace.repeat(64)), agent).await;
+        assert_eq!(summary.title, "Unavailable agent needs approval");
+        assert_eq!(
+            summary.body,
+            "Weather: coral.providers.weather.getForecast · Sales"
+        );
+    }
 
     let label = format!("\u{202e}{}", "🪸".repeat(600));
     let name = format!("Worker\u{2066}{}", "\"\\".repeat(1200));
