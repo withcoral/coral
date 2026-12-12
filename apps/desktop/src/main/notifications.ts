@@ -26,7 +26,6 @@ export function createNotifications(deps: {
   failed: () => void
 }) {
   const current = new Map<string, Entry>()
-  let timer: NodeJS.Timeout | undefined
   // The single window follows the last click, even while Reef restarts.
   let pendingPath: string | undefined
 
@@ -38,13 +37,15 @@ export function createNotifications(deps: {
     if (url && navigationDecision(url.href, reef) === 'allow') deps.open(url.href)
   }
 
-  function showDue(now: number) {
+  function showConfirmed(connectedAt: number) {
     let next = Infinity
     for (const entry of current.values()) {
       if (entry.display.kind !== 'pending') continue
       const { title, body, delaySeconds } = entry.request
       const due = entry.firstSeen + delaySeconds * 1000
-      if (due > now) {
+      // A list can take longer to read than the delay. Only a stream opened
+      // after the delay can confirm a pending request. Agent requests are immediate.
+      if (delaySeconds > 0 && due > connectedAt) {
         next = Math.min(next, due)
         continue
       }
@@ -67,11 +68,7 @@ export function createNotifications(deps: {
         failed()
       }
     }
-    if (next < Infinity) timer = setTimeout(() => showDue(Date.now()), next - now)
-  }
-
-  function pause() {
-    clearTimeout(timer)
+    return next
   }
 
   function close(entry: Entry) {
@@ -85,12 +82,11 @@ export function createNotifications(deps: {
   }
 
   function stop() {
-    pause()
     for (const entry of current.values()) close(entry)
   }
 
-  function replace(list: ActivityNotification[]) {
-    pause()
+  /** Return the time until the next pending request needs a fresh list. */
+  function replace(list: ActivityNotification[], connectedAt: number) {
     const now = Date.now()
     const ids = new Set(list.map(({ id }) => id))
     for (const [id, entry] of current) {
@@ -103,8 +99,9 @@ export function createNotifications(deps: {
       if (entry) entry.request = request
       else current.set(request.id, { request, firstSeen: now, display: { kind: 'pending' } })
     }
-    showDue(now)
+    const next = showConfirmed(connectedAt)
+    return next === Infinity ? undefined : Math.max(0, next - now)
   }
 
-  return { replace, pause, stop, openPending }
+  return { replace, stop, openPending }
 }

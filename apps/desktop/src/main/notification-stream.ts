@@ -23,14 +23,16 @@ function isNotification(item: ActivityNotification) {
  * leaves the previous list with its owner until Reef is available again. */
 export function followNotifications(
   reef: string,
-  notifications: { replace(list: ActivityNotification[]): void; pause(): void },
+  notifications: { replace(list: ActivityNotification[], connectedAt: number): number | undefined },
 ) {
   let stopped = false
   let attempt: AbortController
   let timer: NodeJS.Timeout
+  let recheck: NodeJS.Timeout | undefined
 
   async function connect() {
     attempt = new AbortController()
+    const connectedAt = Date.now()
     const renew = () => {
       clearTimeout(timer)
       timer = setTimeout(() => attempt.abort(), LEASE_MS)
@@ -58,7 +60,16 @@ export function followNotifications(
           !event.notifications.every(isNotification)
         )
           break
-        notifications.replace(event.notifications)
+        clearTimeout(recheck)
+        const recheckIn = notifications.replace(event.notifications, connectedAt)
+        if (recheckIn !== undefined) {
+          // One reconnect checks every request due by then. Wait for the
+          // previous stream to end before starting its replacement.
+          recheck = setTimeout(() => {
+            delay = 0
+            attempt.abort()
+          }, recheckIn)
+        }
       }
     } catch {
       // A failed read, a lost connection and a malformed event all pause display.
@@ -66,7 +77,7 @@ export function followNotifications(
       attempt.abort()
       if (!stopped) {
         clearTimeout(timer)
-        notifications.pause()
+        clearTimeout(recheck)
         timer = setTimeout(() => void connect(), delay)
       }
     }
@@ -76,7 +87,7 @@ export function followNotifications(
   return () => {
     stopped = true
     clearTimeout(timer)
+    clearTimeout(recheck)
     attempt.abort()
-    notifications.pause()
   }
 }
