@@ -1,28 +1,5 @@
 use super::*;
 
-async fn set_upstream(
-    db: &coral_db::Database,
-    user: &UserId,
-    disabled: bool,
-    at: i64,
-) -> coral_workspace::UpstreamSyncState {
-    let mut tx = db.begin().await.unwrap();
-    OrganizationModule::hold_profile_updates_in_transaction(&mut tx)
-        .await
-        .unwrap();
-    let state = OrganizationModule::set_upstream_disabled_in_transaction(
-        &mut tx,
-        user,
-        disabled,
-        coral_db::UnixNanos::new(at),
-        &TraceId::current_or_new(),
-    )
-    .await
-    .unwrap();
-    tx.commit().await.unwrap();
-    state
-}
-
 /// coral-workspace and coral-administration own who may inspect and remove
 /// members, the last Owner, and rejoin revisions
 /// (`only_current_organization_owners_can_inspect_members_for_removal`,
@@ -52,7 +29,7 @@ async fn organization_memberships_project_members_and_removal_needs_an_owner() {
     assert_eq!(own.profile.unwrap().user, "users/member");
 
     // Project `upstream_disabled` through `ListOrganizationMemberships`.
-    set_upstream(&db, f.member.user_id(), true, 2).await;
+    coral_test_support::set_upstream_disabled(&db, f.member.user_id(), true).await;
 
     let list = client
         .list_organization_memberships(request(
@@ -72,7 +49,7 @@ async fn organization_memberships_project_members_and_removal_needs_an_owner() {
     assert_eq!(target.upstream_disabled, Some(true));
 
     // Re-enable `member` so `member` can authenticate and receive the non-Owner denial below.
-    let restored = set_upstream(&db, f.member.user_id(), false, 3).await;
+    let restored = coral_test_support::set_upstream_disabled(&db, f.member.user_id(), false).await;
     let target_name = target.name.clone();
     let target_etag = restored.version.to_string();
     // A present and an absent membership are refused alike.
@@ -1509,7 +1486,8 @@ async fn set_current_user_profile_name_enforces_modes_and_projects_updated_name(
         .into_inner();
     assert_eq!(ws.current_user_profile, expected_profile);
 
-    set_upstream(&f.database.database(), f.member.user_id(), true, 99).await;
+    coral_test_support::set_upstream_disabled(&f.database.database(), f.member.user_id(), true)
+        .await;
     let before_disabled = current_memberships(&mut org, &owner).await;
     let disabled_err = set_name_call(&mut org, &member, "Blocked")
         .await

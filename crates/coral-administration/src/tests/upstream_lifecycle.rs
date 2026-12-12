@@ -262,9 +262,8 @@ impl LifecycleFixture {
 }
 
 // Catches: upstream suspension leaving access tokens valid, leaving Reef Web
-// Sessions or Refresh Grants usable after reactivation, deleting retained work
-// (Workspace Memberships, Provider Accounts, Private Tools, history), or
-// reactivation overriding a manual Owner disablement.
+// Sessions or Refresh Grants usable after reactivation, or deleting retained
+// work (Workspace Memberships, Provider Accounts, Private Tools, history).
 #[tokio::test]
 #[expect(
     clippy::too_many_lines,

@@ -470,7 +470,7 @@ async fn org_snapshot(db: &coral_db::Database) -> OrgSnapshot {
     (
         db.fetch_all(sel(
             "organization_authority_records",
-            &["user_id", "role", "enabled", "removed"],
+            &["user_id", "role", "upstream_disabled", "removed"],
             "user_id",
         ))
         .await
@@ -506,7 +506,7 @@ fn expected_after_first_owner(
     trace: &TraceId,
 ) -> OrgSnapshot {
     let id = winner.as_str().to_owned();
-    before.0.push((id.clone(), "owner".into(), 1, 0));
+    before.0.push((id.clone(), "owner".into(), 0, 0));
     before.0.sort();
     before
         .1

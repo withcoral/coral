@@ -307,7 +307,7 @@ async fn an_organization_downgrade_keeps_current_explicit_workspace_authority() 
 }
 
 #[tokio::test]
-async fn user_disablement_cannot_be_undone_by_stale_login_or_administration() {
+async fn user_disablement_cannot_be_undone_by_repeated_login() {
     let upstream = Arc::new(ScriptedUpstream::json(200, serde_json::json!({})));
     let (gate, release) = EnforcementGate::blocking();
     let mut fixture = TestModules::with_invocation_adapters(
@@ -325,7 +325,6 @@ async fn user_disablement_cannot_be_undone_by_stale_login_or_administration() {
     wait_until(|| gate.entered()).await;
     // Another Module instance represents administration on another worker.
     let authority = coral_workspace::OrganizationModule::new(fixture.database.clone());
-    let administrator = organization_admin(&fixture).await;
     coral_test_support::set_upstream_disabled(&fixture.database, tool.user.user_id(), true).await;
     assert!(
         !authority
@@ -334,24 +333,6 @@ async fn user_disablement_cannot_be_undone_by_stale_login_or_administration() {
             .unwrap()
             .enabled()
     );
-    // The suspension left the Membership at its second version.
-    for stale in [
-        IfMatch::parse("1").unwrap(),
-        IfMatch::parse(&i64::MAX.to_string()).unwrap(),
-        IfMatch::token(uuid::Uuid::new_v4()),
-    ] {
-        assert!(matches!(
-            authority
-                .set_role(
-                    &administrator,
-                    tool.user.user_id(),
-                    &stale,
-                    coral_workspace::OrganizationRole::Owner,
-                )
-                .await,
-            Err(coral_workspace::Error::OrganizationAuthorityConflict)
-        ));
-    }
     release.send(()).unwrap();
     wait_until(|| gate.failure_code.lock().unwrap().is_some()).await;
     coral_test_support::set_upstream_disabled(&fixture.database, tool.user.user_id(), false).await;

@@ -1,4 +1,4 @@
-use crate::tests::at_version;
+use crate::tests::{at_version, set_upstream_disabled_at as set_upstream};
 use crate::{
     AuthenticatedUser, ChangeContext, IfMatch, OrganizationModule, OrganizationRole, TraceId,
     UserId,
@@ -179,10 +179,8 @@ async fn disabled_user_cannot_use_retained_owner_context_or_dispatch() {
     let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
     let organization = OrganizationModule::new(fixture.database());
     let workspaces = crate::WorkspaceModule::new(fixture.database());
-    let administrator = context("administrator", OrganizationRole::Owner);
     let owner = context("owner", OrganizationRole::Owner);
-    organization.provision_login(&administrator).await.unwrap();
-    let _membership = organization.provision_login(&owner).await.unwrap();
+    organization.provision_login(&owner).await.unwrap();
     let workspace = workspaces
         .create(
             &owner,
@@ -441,30 +439,6 @@ async fn a_hold_on_a_current_membership_admits_a_disabled_one_and_refuses_a_remo
             });
         assert_eq!(held, expected, "{id}");
     }
-}
-
-async fn set_upstream(
-    database: &coral_db::Database,
-    user_id: &UserId,
-    disabled: bool,
-    at: i64,
-) -> crate::UpstreamSyncState {
-    let trace_id = TraceId::parse(&"b".repeat(32)).unwrap();
-    let mut tx = database.begin().await.unwrap();
-    OrganizationModule::hold_profile_updates_in_transaction(&mut tx)
-        .await
-        .unwrap();
-    let updated = OrganizationModule::set_upstream_disabled_in_transaction(
-        &mut tx,
-        user_id,
-        disabled,
-        UnixNanos::new(at),
-        &trace_id,
-    )
-    .await
-    .unwrap();
-    tx.commit().await.unwrap();
-    updated
 }
 
 async fn designate_owner(
@@ -1073,19 +1047,11 @@ async fn set_own_profile_name_enforces_enabled_membership_mode_and_validation() 
     for actor in [&owner, &member, &upstream_off, &removed] {
         org.provision_login(actor).await.unwrap();
     }
+    set_upstream(&db, upstream_off.actor().user_id(), true, 20).await;
     let mut tx = db.begin().await.unwrap();
     OrganizationModule::hold_profile_updates_in_transaction(&mut tx)
         .await
         .unwrap();
-    OrganizationModule::set_upstream_disabled_in_transaction(
-        &mut tx,
-        upstream_off.actor().user_id(),
-        true,
-        UnixNanos::new(20),
-        owner.trace_id(),
-    )
-    .await
-    .unwrap();
     let seeded = VerifiedUserProfile::new(Some("Init"), Some("member@example.test"), None, None);
     OrganizationModule::refresh_profile_in_transaction(
         &mut tx,
@@ -1167,10 +1133,49 @@ async fn drop_legacy_enabled_column(fixture: &TestDatabase) {
     }
 }
 
-// Catches: any Organization Membership read or write still touching the
-// retired `organization_authority_records.enabled` column, so a future release
-// that drops the column after step 0101 fails or a legacy `enabled = 0` row
-// disagrees with `upstream_disabled`.
+async fn user_count_and_invoker_active(
+    db: &coral_db::Database,
+    workspace: &crate::WorkspaceId,
+    user: &UserId,
+) -> (u64, bool) {
+    use sea_query::{Alias, Expr, IntoColumnRef as _, Query};
+
+    let col = |name| (Alias::new("m"), Alias::new(name)).into_column_ref();
+    let active_query = Query::select()
+        .expr(Expr::val(1_i64))
+        .from_subquery(
+            Query::select()
+                .expr_as(Expr::val(workspace.to_string()), Alias::new("workspace_id"))
+                .expr_as(Expr::val(user.as_str()), Alias::new("user_id"))
+                .expr_as(Expr::val("user"), Alias::new("kind"))
+                .to_owned(),
+            Alias::new("m"),
+        )
+        .and_where(crate::history_repository::invoker_active(
+            col("workspace_id"),
+            col("user_id"),
+            col("kind"),
+            UnixNanos::new(10),
+        ))
+        .to_owned();
+    let mut snap = db.begin_read_snapshot().await.unwrap();
+    let users = crate::usage_repository::workspace_totals(&mut snap)
+        .await
+        .unwrap()
+        .users;
+    let active: Option<(i64,)> = snap.fetch_optional(active_query).await.unwrap();
+    snap.commit().await.unwrap();
+    (users, active.is_some())
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "one dropped-column journey exercises every Organization Membership and invoker read and write"
+)]
+// Catches: any Organization Membership or history invoker query still touching
+// the retired `organization_authority_records.enabled` column, so a future
+// release that drops the column after step 0101 fails or a legacy `enabled = 0`
+// row disagrees with `upstream_disabled`.
 #[tokio::test]
 async fn organization_authority_operates_with_the_legacy_enabled_column_dropped() {
     use crate::{AccessRemovalTarget, EmailAdmission, EmailChanges, RequestId};
@@ -1185,8 +1190,19 @@ async fn organization_authority_operates_with_the_legacy_enabled_column_dropped(
         context("owner", OrganizationRole::Owner),
         context("member", OrganizationRole::Member),
     );
+    let mut snap = db.begin_read_snapshot().await.unwrap();
+    let users_before = crate::usage_repository::workspace_totals(&mut snap)
+        .await
+        .unwrap()
+        .users;
+    snap.commit().await.unwrap();
+
     org.provision_login(&owner).await.unwrap();
     org.provision_login(&member).await.unwrap();
+    let ws = workspaces
+        .create(&member, crate::WorkspaceDisplayName::parse("Work").unwrap())
+        .await
+        .unwrap();
     fixture
         .execute_fixture_sql(
             "UPDATE organization_authority_records SET enabled = 0 WHERE user_id = 'member'",
@@ -1199,6 +1215,11 @@ async fn organization_authority_operates_with_the_legacy_enabled_column_dropped(
             .unwrap()
             .0
             .enabled()
+    );
+    assert!(
+        user_count_and_invoker_active(&db, ws.id(), member.actor().user_id())
+            .await
+            .1
     );
 
     drop_legacy_enabled_column(&fixture).await;
@@ -1257,12 +1278,10 @@ async fn organization_authority_operates_with_the_legacy_enabled_column_dropped(
     let (designated, _) = designate_owner(&db, member.actor().user_id(), 11).await;
     assert!(designated.role() == OrganizationRole::Owner && designated.enabled());
 
-    let mut snap = db.begin_read_snapshot().await.unwrap();
-    let totals = crate::usage_repository::workspace_totals(&mut snap)
-        .await
-        .unwrap();
-    snap.commit().await.unwrap();
-    assert_eq!(totals.users, 2);
+    let (users_after, member_active) =
+        user_count_and_invoker_active(&db, ws.id(), member.actor().user_id()).await;
+    assert_eq!(users_after - users_before, 2);
+    assert!(member_active);
 
     let removal = AccessRemovalTarget::OrganizationMember {
         user: &invited_id,

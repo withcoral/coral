@@ -21,7 +21,7 @@ async fn user_authentication_reloads_authority_without_provisioning_or_local_fal
         principal.authenticated_user().unwrap().organization_role(),
         Some(OrganizationRole::Owner)
     );
-    let (changed, _) = fixture
+    fixture
         .organization
         .set_role(
             &fixture.other,
@@ -36,7 +36,6 @@ async fn user_authentication_reloads_authority_without_provisioning_or_local_fal
         principal.authenticated_user().unwrap().organization_role(),
         Some(OrganizationRole::Member)
     );
-    let _ = changed;
     coral_test_support::set_upstream_disabled(
         &fixture.database.database(),
         fixture.owner.actor().user_id(),

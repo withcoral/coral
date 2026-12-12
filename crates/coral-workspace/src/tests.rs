@@ -1468,6 +1468,15 @@ pub(crate) async fn set_upstream_disabled(
     user_id: &UserId,
     upstream_disabled: bool,
 ) -> crate::UpstreamSyncState {
+    set_upstream_disabled_at(database, user_id, upstream_disabled, 1).await
+}
+
+pub(crate) async fn set_upstream_disabled_at(
+    database: &coral_db::Database,
+    user_id: &UserId,
+    upstream_disabled: bool,
+    at: i64,
+) -> crate::UpstreamSyncState {
     let mut tx = database
         .begin()
         .await
@@ -1479,7 +1488,7 @@ pub(crate) async fn set_upstream_disabled(
         &mut tx,
         user_id,
         upstream_disabled,
-        UnixNanos::new(1),
+        UnixNanos::new(at),
         &TraceId::current_or_new(),
     )
     .await

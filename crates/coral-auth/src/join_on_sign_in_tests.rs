@@ -682,7 +682,7 @@ async fn db_snapshot(fixture: &TestDatabase) -> DbSnapshot {
         .unwrap();
     let memberships = snap
         .fetch_all_sql(
-            "SELECT user_id, revision, role, enabled, removed \
+            "SELECT user_id, revision, role, upstream_disabled, removed \
              FROM organization_authority_records ORDER BY user_id",
             empty(),
         )
