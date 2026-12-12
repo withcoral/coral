@@ -1929,15 +1929,7 @@ async fn provider_authority_ignores_a_disabled_users_retained_workspace_role() {
         )
         .await
         .unwrap();
-    coral_workspace::OrganizationModule::new(fixture.database())
-        .set_enabled(
-            &change_context(administrator, 2, '2'),
-            owner.user_id(),
-            &IfMatch::any(),
-            false,
-        )
-        .await
-        .unwrap();
+    coral_test_support::set_upstream_disabled(&fixture.database(), owner.user_id(), true).await;
     assert!(
         matches!(
             providers
@@ -1967,10 +1959,6 @@ async fn provider_authority_ignores_a_disabled_users_retained_workspace_role() {
 }
 
 #[tokio::test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one Publication is followed through its publisher's disablement and restoration"
-)]
 async fn final_commit_refreshes_the_publishers_organization_membership() {
     let (fixture, database, workspaces) = test_foundation().await;
     let creator = organization_user(
@@ -1993,17 +1981,9 @@ async fn final_commit_refreshes_the_publishers_organization_membership() {
     )
     .await;
     crate::tests::join_as_owner(&workspaces, &organization_owner, workspace.id()).await;
-    let organization = coral_workspace::OrganizationModule::new(database.clone());
-    let administrator = organization_user(
-        database.clone(),
-        "user:organization-admin",
-        OrganizationRole::Owner,
-    )
-    .await;
-    let administrator = change_context(administrator, 495, 'd');
     let materializer = TestMaterializer::gated();
     let providers = ProviderModule::with_test_dependencies(
-        database,
+        database.clone(),
         workspaces,
         materializer.clone(),
         Arc::new(NoopPublicationObserver),
@@ -2034,15 +2014,7 @@ async fn final_commit_refreshes_the_publishers_organization_membership() {
         })
     };
     materializer.held().await;
-    organization
-        .set_enabled(
-            &administrator,
-            organization_owner.user_id(),
-            &IfMatch::any(),
-            false,
-        )
-        .await
-        .unwrap();
+    coral_test_support::set_upstream_disabled(&database, organization_owner.user_id(), true).await;
     materializer.release();
 
     let error = publishing
@@ -2053,15 +2025,7 @@ async fn final_commit_refreshes_the_publishers_organization_membership() {
         error,
         crate::Error::Workspace(coral_workspace::Error::WorkspaceNotFound)
     ));
-    organization
-        .set_enabled(
-            &administrator,
-            organization_owner.user_id(),
-            &IfMatch::any(),
-            true,
-        )
-        .await
-        .unwrap();
+    coral_test_support::set_upstream_disabled(&database, organization_owner.user_id(), false).await;
     assert_eq!(
         providers
             .get_setup(&organization_owner, workspace.id(), setup.id())

@@ -57,9 +57,12 @@ mod tests {
                 created_at_unix_nanos, updated_at_unix_nanos) \
              VALUES ('ws-active', 'Active', 'active', 1, 1, 1), \
                 ('ws-archived', 'Archived', 'archived', 1, 1, 1)",
-            "INSERT INTO organization_authority_records (user_id, revision, role, enabled, removed) \
-             VALUES ('u-enabled', 1, 'member', 1, 0), ('u-disabled', 1, 'member', 0, 0), \
-                ('u-removed', 2, 'member', 1, 1)",
+            "INSERT INTO organization_authority_records \
+                (user_id, revision, role, enabled, upstream_disabled, removed) \
+             VALUES ('u-enabled', 1, 'member', 1, 0, 0), \
+                ('u-legacy-disabled-col', 1, 'member', 0, 0, 0), \
+                ('u-upstream-disabled', 1, 'member', 1, 1, 0), \
+                ('u-removed', 2, 'member', 1, 0, 1)",
             "INSERT INTO workspace_agents (id, workspace_id, display_name, created_by, deleted, state) \
              VALUES ('a-enabled', 'ws-active', 'Enabled', 'u-enabled', 0, 'enabled'), \
                 ('a-disabled', 'ws-active', 'Disabled', 'u-enabled', 0, 'disabled'), \
@@ -76,7 +79,7 @@ mod tests {
             },
             WorkspaceTotals {
                 workspaces: 1,
-                users: 1,
+                users: 2,
                 agents: 2,
             }
         );

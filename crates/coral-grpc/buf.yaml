@@ -10,6 +10,12 @@ breaking:
     - WIRE
     - RPC_NO_DELETE
     - PACKAGE_SERVICE_NO_DELETE
+  # SetOrganizationMembershipEnabled was retired after v1.17.0 shipped without
+  # Reef calling it (#3718, #3720); delete this exception in the next release
+  # (ADR 0046).
+  ignore_only:
+    RPC_NO_DELETE:
+      - proto/coral/management/v1/organization_membership.proto
 lint:
   use:
     - STANDARD

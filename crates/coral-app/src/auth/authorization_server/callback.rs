@@ -2539,15 +2539,7 @@ mod tests {
         };
         let known = invite('1', "ada@example.test").await;
         let disabled = invite('2', "disabled@example.test").await;
-        lifecycle
-            .set_organization_member_enabled(
-                &coral_test_support::change(owner.clone(), 11, '3'),
-                disabled.user_id(),
-                &coral_workspace::IfMatch::version(disabled.version()),
-                false,
-            )
-            .await
-            .unwrap();
+        coral_test_support::set_upstream_disabled(db, disabled.user_id(), true).await;
         let removed = invite('4', "removed@example.test").await;
         lifecycle
             .remove_organization_member(

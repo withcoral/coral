@@ -30,10 +30,6 @@ async fn set_upstream(
 /// `organization_rejoin_tests.rs`). This checks the membership projection,
 /// the removal RPC, and one denial.
 #[tokio::test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "single gRPC fixture check for membership projection, disablement flags, and removal authority"
-)]
 async fn organization_memberships_project_members_and_removal_needs_an_owner() {
     let f = Fixture::new().await;
     let db = f.database.database();
@@ -53,38 +49,9 @@ async fn organization_memberships_project_members_and_removal_needs_an_owner() {
     assert_eq!(own.role, management::OrganizationRole::Member as i32);
     assert!(own.enabled);
     assert_eq!(own.upstream_disabled, Some(false));
-    assert_eq!(own.manually_disabled, Some(false));
     assert_eq!(own.profile.unwrap().user, "users/member");
 
-    // Project distinct `upstream_disabled` and `manually_disabled` flags through `ListOrganizationMemberships`.
-    let organization = OrganizationModule::new(db.clone());
-    organization
-        .set_enabled(
-            &change(&f.owner),
-            f.member.user_id(),
-            &IfMatch::parse(&own.etag).unwrap(),
-            false,
-        )
-        .await
-        .unwrap();
-    let split_list = client
-        .list_organization_memberships(request(
-            management::ListOrganizationMembershipsRequest::default(),
-            &owner,
-            "reef",
-        ))
-        .await
-        .unwrap()
-        .into_inner();
-    let split = split_list
-        .memberships
-        .iter()
-        .find(|m| m.name == "organizationMemberships/member")
-        .unwrap();
-    assert!(!split.enabled);
-    assert_eq!(split.upstream_disabled, Some(false));
-    assert_eq!(split.manually_disabled, Some(true));
-
+    // Project `upstream_disabled` through `ListOrganizationMemberships`.
     set_upstream(&db, f.member.user_id(), true, 2).await;
 
     let list = client
@@ -103,21 +70,11 @@ async fn organization_memberships_project_members_and_removal_needs_an_owner() {
         .unwrap();
     assert!(!target.enabled);
     assert_eq!(target.upstream_disabled, Some(true));
-    assert_eq!(target.manually_disabled, Some(true));
 
     // Re-enable `member` so `member` can authenticate and receive the non-Owner denial below.
-    let cleared_upstream = set_upstream(&db, f.member.user_id(), false, 3).await;
-    let restored = organization
-        .set_enabled(
-            &change(&f.owner),
-            f.member.user_id(),
-            &IfMatch::version(cleared_upstream.version),
-            true,
-        )
-        .await
-        .unwrap();
+    let restored = set_upstream(&db, f.member.user_id(), false, 3).await;
     let target_name = target.name.clone();
-    let target_etag = restored.version().to_string();
+    let target_etag = restored.version.to_string();
     // A present and an absent membership are refused alike.
     for name in [target_name.clone(), "organizationMemberships/absent".into()] {
         let error = client
@@ -228,15 +185,14 @@ async fn removing_an_organization_membership_answers_a_stale_etag_as_a_mismatch(
 #[tokio::test]
 #[expect(
     clippy::too_many_lines,
-    reason = "single table-driven gRPC contract check for role and manual state RPCs"
+    reason = "single table-driven gRPC contract check for role updates and retired manual state RPC"
 )]
 // Catches: unspecified or unknown proto enum values defaulting silently,
 // non-Owner or absent-target status leaks, `LAST_ORGANIZATION_OWNER` or stale
-// etags mapping to the wrong reason, or self-demotion failing to return its
-// updated projection.
-async fn setting_organization_membership_role_and_state_validates_inputs_and_maps_refusals() {
+// etags mapping to the wrong reason, self-demotion failing to return its
+// updated projection, or `SetOrganizationMembershipEnabled` still being served.
+async fn setting_organization_membership_role_validates_inputs_and_maps_refusals() {
     let f = Fixture::new().await;
-    let db = f.database.database();
     let mut client = f.organization_memberships();
     let owner = f.token(&f.owner, "reef");
     let member = f.token(&f.member, "reef");
@@ -339,75 +295,6 @@ async fn setting_organization_membership_role_and_state_validates_inputs_and_map
         );
     }
 
-    for (name, etag, state, expected) in [
-        (
-            "",
-            "1",
-            management::OrganizationMembershipState::Disabled as i32,
-            (tonic::Code::InvalidArgument, "INVALID_ARGUMENT"),
-        ),
-        (
-            "organizationMemberships/member",
-            "",
-            management::OrganizationMembershipState::Disabled as i32,
-            (tonic::Code::InvalidArgument, "INVALID_ARGUMENT"),
-        ),
-        (
-            "organizationMemberships/member",
-            "1",
-            management::OrganizationMembershipState::Unspecified as i32,
-            (tonic::Code::InvalidArgument, "INVALID_ARGUMENT"),
-        ),
-        (
-            "organizationMemberships/member",
-            "1",
-            99,
-            (tonic::Code::InvalidArgument, "INVALID_ARGUMENT"),
-        ),
-        (
-            "organizationMemberships/member",
-            "2",
-            management::OrganizationMembershipState::Disabled as i32,
-            (tonic::Code::Aborted, "ETAG_MISMATCH"),
-        ),
-        (
-            "organizationMemberships/member",
-            earlier_uuid.as_str(),
-            management::OrganizationMembershipState::Disabled as i32,
-            (tonic::Code::Aborted, "ETAG_MISMATCH"),
-        ),
-        (
-            "organizationMemberships/absent",
-            "1",
-            management::OrganizationMembershipState::Disabled as i32,
-            (tonic::Code::NotFound, "NOT_FOUND"),
-        ),
-        (
-            "organizationMemberships/owner",
-            "1",
-            management::OrganizationMembershipState::Disabled as i32,
-            (tonic::Code::FailedPrecondition, "LAST_ORGANIZATION_OWNER"),
-        ),
-    ] {
-        let err = client
-            .set_organization_membership_enabled(request(
-                management::SetOrganizationMembershipEnabledRequest {
-                    name: name.into(),
-                    etag: etag.into(),
-                    state,
-                },
-                &owner,
-                "reef",
-            ))
-            .await
-            .unwrap_err();
-        assert_eq!(
-            (err.code(), error_reason(&err).as_str()),
-            expected,
-            "state({name:?}, {etag:?}, {state})"
-        );
-    }
-
     // Non-Owners receive PERMISSION_DENIED for both present and absent targets.
     for target in [
         "organizationMemberships/member",
@@ -430,24 +317,23 @@ async fn setting_organization_membership_role_and_state_validates_inputs_and_map
             (tonic::Code::PermissionDenied, "PERMISSION_DENIED"),
             "{target}"
         );
-        let state_err = client
-            .set_organization_membership_enabled(request(
-                management::SetOrganizationMembershipEnabledRequest {
-                    name: target.into(),
-                    etag: "1".into(),
-                    state: management::OrganizationMembershipState::Disabled as i32,
-                },
-                &member,
-                "reef",
-            ))
-            .await
-            .unwrap_err();
-        assert_eq!(
-            (state_err.code(), error_reason(&state_err).as_str()),
-            (tonic::Code::PermissionDenied, "PERMISSION_DENIED"),
-            "{target}"
-        );
     }
+
+    // Retired SetOrganizationMembershipEnabled RPC returns UNIMPLEMENTED.
+    let mut raw = tonic::client::Grpc::new(f.channel.clone());
+    raw.ready().await.unwrap();
+    let retired_err = raw
+        .unary::<(), (), _>(
+            request((), &owner, "reef"),
+            tonic::codegen::http::uri::PathAndQuery::from_static(
+                "/coral.management.v1.OrganizationMembershipService/SetOrganizationMembershipEnabled",
+            ),
+            tonic_prost::ProstCodec::default(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(retired_err.code(), tonic::Code::Unimplemented);
+
     let after_refusals = client
         .list_organization_memberships(request(
             management::ListOrganizationMembershipsRequest::default(),
@@ -460,7 +346,7 @@ async fn setting_organization_membership_role_and_state_validates_inputs_and_map
         .memberships;
     assert_eq!(
         after_refusals, before_refusals,
-        "refused role and state requests must leave stored memberships unchanged"
+        "refused role requests must leave stored memberships unchanged"
     );
 
     // Promote `member` to Owner, then have `owner` self-demote to Member.
@@ -500,73 +386,6 @@ async fn setting_organization_membership_role_and_state_validates_inputs_and_map
     );
     assert_eq!(self_demoted.etag, "2");
     assert_eq!(self_demoted.profile.unwrap().user, "users/owner");
-
-    // Promoted `member` toggles `owner`'s manual state, projecting both flags.
-    let disabled = client
-        .set_organization_membership_enabled(request(
-            management::SetOrganizationMembershipEnabledRequest {
-                name: "organizationMemberships/owner".into(),
-                etag: self_demoted.etag,
-                state: management::OrganizationMembershipState::Disabled as i32,
-            },
-            &member,
-            "reef",
-        ))
-        .await
-        .unwrap()
-        .into_inner();
-    assert!(!disabled.enabled);
-    assert_eq!(disabled.manually_disabled, Some(true));
-    assert_eq!(disabled.upstream_disabled, Some(false));
-
-    let restored = client
-        .set_organization_membership_enabled(request(
-            management::SetOrganizationMembershipEnabledRequest {
-                name: "organizationMemberships/owner".into(),
-                etag: disabled.etag,
-                state: management::OrganizationMembershipState::Enabled as i32,
-            },
-            &member,
-            "reef",
-        ))
-        .await
-        .unwrap()
-        .into_inner();
-    assert!(restored.enabled);
-    assert_eq!(restored.manually_disabled, Some(false));
-    assert_eq!(restored.upstream_disabled, Some(false));
-
-    let disabled_again = client
-        .set_organization_membership_enabled(request(
-            management::SetOrganizationMembershipEnabledRequest {
-                name: "organizationMemberships/owner".into(),
-                etag: restored.etag,
-                state: management::OrganizationMembershipState::Disabled as i32,
-            },
-            &member,
-            "reef",
-        ))
-        .await
-        .unwrap()
-        .into_inner();
-    assert!(!disabled_again.enabled);
-    let upstream = set_upstream(&db, f.owner.user_id(), true, 10).await;
-    let manual_cleared = client
-        .set_organization_membership_enabled(request(
-            management::SetOrganizationMembershipEnabledRequest {
-                name: "organizationMemberships/owner".into(),
-                etag: upstream.version.to_string(),
-                state: management::OrganizationMembershipState::Enabled as i32,
-            },
-            &member,
-            "reef",
-        ))
-        .await
-        .unwrap()
-        .into_inner();
-    assert!(!manual_cleared.enabled);
-    assert_eq!(manual_cleared.manually_disabled, Some(false));
-    assert_eq!(manual_cleared.upstream_disabled, Some(true));
 }
 
 async fn provision_oidc_member(
@@ -833,7 +652,6 @@ async fn inviting_an_organization_member_projects_membership_and_mode_specific_c
         assert!(created.enabled);
         assert_eq!(created.etag, "1");
         assert_eq!(created.upstream_disabled, Some(false));
-        assert_eq!(created.manually_disabled, Some(false));
         assert_eq!(created.has_sign_in_credential, Some(false));
         assert_eq!(created.has_user_identifier, Some(false));
         assert_eq!(
@@ -1691,16 +1509,7 @@ async fn set_current_user_profile_name_enforces_modes_and_projects_updated_name(
         .into_inner();
     assert_eq!(ws.current_user_profile, expected_profile);
 
-    let org_mod = OrganizationModule::new(f.database.database());
-    org_mod
-        .set_enabled(
-            &change(&f.owner),
-            f.member.user_id(),
-            &IfMatch::any(),
-            false,
-        )
-        .await
-        .unwrap();
+    set_upstream(&f.database.database(), f.member.user_id(), true, 99).await;
     let before_disabled = current_memberships(&mut org, &owner).await;
     let disabled_err = set_name_call(&mut org, &member, "Blocked")
         .await

@@ -329,14 +329,7 @@ impl OrganizationModule {
             return Ok((membership, profile));
         }
         let version = next_version(membership.version)?;
-        repository::update_membership(
-            &mut tx,
-            user,
-            membership.role,
-            membership.owner_enabled,
-            version.get(),
-        )
-        .await?;
+        repository::update_membership(&mut tx, user, membership.role, version.get()).await?;
         crate::profile::write_owner_email(&mut tx, user, email.text, email.key).await?;
         repository::record_event(
             &mut tx,

@@ -126,15 +126,7 @@ impl Harness {
             tx.commit().await.unwrap();
         }
         if disabled {
-            OrganizationModule::new(db)
-                .set_enabled(
-                    &change(self.owner.clone(), at + 3, 'c'),
-                    &user_id,
-                    &IfMatch::version(created.version()),
-                    false,
-                )
-                .await
-                .unwrap();
+            coral_test_support::set_upstream_disabled(&db, &user_id, true).await;
         }
         user_id
     }

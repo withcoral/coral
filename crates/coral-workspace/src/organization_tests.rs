@@ -17,7 +17,8 @@ fn context(id: &str, role: OrganizationRole) -> ChangeContext {
 #[tokio::test]
 async fn only_current_organization_owners_can_inspect_members_for_removal() {
     let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
-    let organization = OrganizationModule::new(fixture.database());
+    let database = fixture.database();
+    let organization = OrganizationModule::new(database.clone());
     let owner = context("owner", OrganizationRole::Owner);
     let member = context("member", OrganizationRole::Member);
     organization.provision_login(&owner).await.unwrap();
@@ -33,10 +34,7 @@ async fn only_current_organization_owners_can_inspect_members_for_removal() {
     assert_eq!(own.user_id(), member.actor().user_id());
     assert_eq!(&profile.user_id, member.actor().user_id());
     assert_eq!(own.role(), OrganizationRole::Member);
-    let disabled = organization
-        .set_enabled(&owner, member.actor().user_id(), &at_version(1), false)
-        .await
-        .unwrap();
+    let disabled = set_upstream(&database, member.actor().user_id(), true, 2).await;
     let members = organization.list_memberships(owner.actor()).await.unwrap();
     assert_eq!(members.len(), 2);
     let (membership, profile) = members
@@ -47,13 +45,15 @@ async fn only_current_organization_owners_can_inspect_members_for_removal() {
         .inspect_current_membership(member.actor())
         .await
         .unwrap_err();
-    assert_eq!(membership, &disabled);
+    assert!(!membership.enabled());
+    assert!(membership.upstream_disabled());
+    assert_eq!(membership.version(), disabled.version);
     assert_eq!(&profile.user_id, member.actor().user_id());
     organization
         .set_role(
             &owner,
             member.actor().user_id(),
-            &IfMatch::version(disabled.version()),
+            &IfMatch::version(disabled.version),
             OrganizationRole::Owner,
         )
         .await
@@ -82,37 +82,51 @@ async fn concurrent_administration_cannot_remove_the_last_enabled_owner() {
             .await,
         Err(crate::Error::LastOrganizationOwner)
     ));
-    assert!(matches!(
-        organization
-            .set_enabled(&first, first.actor().user_id(), &at_version(1), false)
-            .await,
-        Err(crate::Error::LastOrganizationOwner)
-    ));
     let (first_after_denial, _) = organization
         .inspect_current_membership(first.actor())
         .await
         .unwrap();
     assert_eq!(first_after_denial.version().get(), 1);
-    assert!(!first_after_denial.manually_disabled());
     assert!(first_after_denial.enabled());
     organization.provision_login(&second).await.unwrap();
     let read = at_version(1);
     let (a, b) = tokio::join!(
-        organization.set_enabled(&first, first.actor().user_id(), &read, false),
-        organization.set_enabled(&second, second.actor().user_id(), &read, false),
+        organization.set_role(
+            &first,
+            first.actor().user_id(),
+            &read,
+            OrganizationRole::Member
+        ),
+        organization.set_role(
+            &second,
+            second.actor().user_id(),
+            &read,
+            OrganizationRole::Member
+        ),
     );
     assert_ne!(a.is_ok(), b.is_ok());
     let refused = if a.is_ok() { b } else { a };
     assert!(matches!(refused, Err(crate::Error::LastOrganizationOwner)));
-    let first_current = organization
+    let first_role = organization
         .resolve_user_authority(first.actor().user_id())
-        .await;
-    let second_current = organization
+        .await
+        .unwrap()
+        .organization_role();
+    let second_role = organization
         .resolve_user_authority(second.actor().user_id())
-        .await;
-    assert_ne!(first_current.is_ok(), second_current.is_ok());
-    let survivor = first_current.or(second_current).unwrap();
-    let events = organization.list_lifecycle_events(&survivor).await.unwrap();
+        .await
+        .unwrap()
+        .organization_role();
+    assert_ne!(
+        first_role == Some(OrganizationRole::Owner),
+        second_role == Some(OrganizationRole::Owner)
+    );
+    let survivor = if first_role == Some(OrganizationRole::Owner) {
+        first.actor()
+    } else {
+        second.actor()
+    };
+    let events = organization.list_lifecycle_events(survivor).await.unwrap();
     assert_eq!(events.len(), 3, "rejected changes must not write events");
 }
 
@@ -168,7 +182,7 @@ async fn disabled_user_cannot_use_retained_owner_context_or_dispatch() {
     let administrator = context("administrator", OrganizationRole::Owner);
     let owner = context("owner", OrganizationRole::Owner);
     organization.provision_login(&administrator).await.unwrap();
-    let membership = organization.provision_login(&owner).await.unwrap();
+    let _membership = organization.provision_login(&owner).await.unwrap();
     let workspace = workspaces
         .create(
             &owner,
@@ -176,15 +190,8 @@ async fn disabled_user_cannot_use_retained_owner_context_or_dispatch() {
         )
         .await
         .unwrap();
-    organization
-        .set_enabled(
-            &administrator,
-            owner.actor().user_id(),
-            &IfMatch::version(membership.version()),
-            false,
-        )
-        .await
-        .unwrap();
+    let database = fixture.database();
+    set_upstream(&database, owner.actor().user_id(), true, 2).await;
     workspaces
         .create(
             &owner,
@@ -206,7 +213,6 @@ async fn disabled_user_cannot_use_retained_owner_context_or_dispatch() {
         .check_run_admission(&principal, workspace.id(), UnixNanos::new(1))
         .await
         .unwrap_err();
-    let database = fixture.database();
     let mut tx = database.begin().await.unwrap();
     workspaces
         .check_dispatch_in_transaction(
@@ -223,27 +229,22 @@ async fn disabled_user_cannot_use_retained_owner_context_or_dispatch() {
 #[tokio::test]
 async fn login_preserves_coral_role_and_disablement() {
     let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
-    let organization = OrganizationModule::new(fixture.database());
+    let database = fixture.database();
+    let organization = OrganizationModule::new(database.clone());
     let owner = context("owner", OrganizationRole::Owner);
     let member = context("member", OrganizationRole::Member);
     organization.provision_login(&owner).await.unwrap();
     let initial = organization.provision_login(&member).await.unwrap();
-    let disabled = organization
-        .set_enabled(
-            &owner,
-            member.actor().user_id(),
-            &IfMatch::version(initial.version()),
-            false,
-        )
-        .await
-        .unwrap();
+    let disabled = set_upstream(&database, member.actor().user_id(), true, 2).await;
+    assert_eq!(disabled.version, initial.version().next().unwrap());
     let replay = organization
         .provision_login(&context("member", OrganizationRole::Owner))
         .await
         .unwrap();
-    assert_eq!(replay, disabled);
+    assert_eq!(replay.version(), disabled.version);
     assert_eq!(replay.role(), OrganizationRole::Member);
     assert!(!replay.enabled());
+    assert!(replay.upstream_disabled());
     organization
         .resolve_user_authority(member.actor().user_id())
         .await
@@ -264,27 +265,22 @@ async fn login_preserves_coral_role_and_disablement() {
 async fn rejoin_after_removal_keeps_the_recorded_disablement() {
     for enabled_when_removed in [true, false] {
         let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
-        let organization = OrganizationModule::new(fixture.database());
-        let workspaces = crate::WorkspaceModule::new(fixture.database());
+        let database = fixture.database();
+        let organization = OrganizationModule::new(database.clone());
+        let workspaces = crate::WorkspaceModule::new(database.clone());
         let owner = context("owner", OrganizationRole::Owner);
         let member = context("member", OrganizationRole::Member);
         let member_id = member.actor().user_id();
         organization.provision_login(&owner).await.unwrap();
-        let mut current = organization.provision_login(&member).await.unwrap();
-        if !enabled_when_removed {
-            current = organization
-                .set_enabled(
-                    &owner,
-                    member_id,
-                    &IfMatch::version(current.version()),
-                    false,
-                )
-                .await
-                .unwrap();
-        }
+        let current = organization.provision_login(&member).await.unwrap();
+        let version = if enabled_when_removed {
+            current.version()
+        } else {
+            set_upstream(&database, member_id, true, 2).await.version
+        };
         let removal = crate::AccessRemovalTarget::OrganizationMember {
             user: member_id,
-            if_match: &IfMatch::version(current.version()),
+            if_match: &IfMatch::version(version),
             transfer_to: None,
         };
         crate::tests::remove_access(&workspaces, &owner, removal)
@@ -331,13 +327,14 @@ async fn rejoin_after_removal_keeps_the_recorded_disablement() {
     }
 }
 
-// Catches: a role change or a disablement that passes a precondition the
-// Membership no longer meets, or one in a form its etag never has, and a
-// refused change that writes the Membership or an Event.
+// Catches: a role change that passes a precondition the Membership no longer
+// meets, or one in a form its etag never has, and a refused change that writes
+// the Membership or an Event.
 #[tokio::test]
 async fn a_change_of_an_organization_membership_refuses_a_precondition_it_does_not_meet() {
     let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
-    let organization = OrganizationModule::new(fixture.database());
+    let database = fixture.database();
+    let organization = OrganizationModule::new(database.clone());
     let owner = context("owner", OrganizationRole::Owner);
     let member = context("member", OrganizationRole::Member);
     organization.provision_login(&owner).await.unwrap();
@@ -359,25 +356,15 @@ async fn a_change_of_an_organization_membership_refuses_a_precondition_it_does_n
         (memberships, format!("{events:?}"))
     };
 
-    // The disablement leaves the Membership at its second version.
-    let disabled = organization
-        .set_enabled(&owner, member_id, &IfMatch::version(read.version()), false)
-        .await
-        .unwrap();
-    assert_eq!(disabled.version(), read.version().next().unwrap());
+    // Upstream suspension leaves the Membership at its second version.
+    let disabled = set_upstream(&database, member_id, true, 2).await;
+    assert_eq!(disabled.version, read.version().next().unwrap());
     let before = kept().await;
     for (case, stale) in [
         ("the version before", IfMatch::version(read.version())),
         ("a later version", at_version(3)),
         ("a UUID", IfMatch::token(uuid::Uuid::new_v4())),
     ] {
-        let enabled = organization
-            .set_enabled(&owner, member_id, &stale, true)
-            .await;
-        assert!(
-            matches!(enabled, Err(crate::Error::OrganizationAuthorityConflict)),
-            "{case}: {enabled:?}"
-        );
         let promoted = organization
             .set_role(&owner, member_id, &stale, OrganizationRole::Owner)
             .await;
@@ -388,22 +375,14 @@ async fn a_change_of_an_organization_membership_refuses_a_precondition_it_does_n
         assert_eq!(kept().await, before, "{case}: a refusal changes nothing");
     }
 
-    let current = IfMatch::version(disabled.version());
+    let current = IfMatch::version(disabled.version);
     let (promoted, promoted_profile) = organization
         .set_role(&owner, member_id, &current, OrganizationRole::Owner)
         .await
         .unwrap();
     assert_eq!(promoted.role(), OrganizationRole::Owner);
     assert_eq!(&promoted_profile.user_id, member_id);
-    organization
-        .set_enabled(
-            &owner,
-            member_id,
-            &IfMatch::version(promoted.version()),
-            true,
-        )
-        .await
-        .unwrap();
+    set_upstream(&database, member_id, false, 3).await;
     // Self-demotion with another enabled Owner returns the updated Membership and profile.
     let (demoted_self, self_profile) = organization
         .set_role(
@@ -423,7 +402,8 @@ async fn a_change_of_an_organization_membership_refuses_a_precondition_it_does_n
 #[tokio::test]
 async fn a_hold_on_a_current_membership_admits_a_disabled_one_and_refuses_a_removed_one() {
     let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
-    let organization = OrganizationModule::new(fixture.database());
+    let database = fixture.database();
+    let organization = OrganizationModule::new(database.clone());
     let owner = context("owner", OrganizationRole::Owner);
     organization.provision_login(&owner).await.unwrap();
     for id in ["enabled", "disabled", "removed"] {
@@ -432,10 +412,7 @@ async fn a_hold_on_a_current_membership_admits_a_disabled_one_and_refuses_a_remo
     }
     let user = |id: &str| UserId::parse(id).unwrap();
     let (disabled, removed) = (user("disabled"), user("removed"));
-    organization
-        .set_enabled(&owner, &disabled, &at_version(1), false)
-        .await
-        .unwrap();
+    set_upstream(&database, &disabled, true, 2).await;
     let removal = crate::AccessRemovalTarget::OrganizationMember {
         user: &removed,
         if_match: &at_version(1),
@@ -514,13 +491,13 @@ async fn designate_owner(
 
 #[expect(
     clippy::too_many_lines,
-    reason = "one sequential journey exercises all four enabled/disabled state combinations"
+    reason = "one sequential journey exercises upstream suspension, reactivation, totals, and removal rejoin"
 )]
-// Catches: upstream reactivation clearing a manual Owner disablement, manual
-// enablement lifting an upstream suspension, or any read/dispatch/invoker path
-// treating `upstream_disabled` as still enabled.
+// Catches: any read/dispatch/invoker/totals path treating `upstream_disabled`
+// as still enabled, repeated login lifting upstream suspension, or upstream
+// reactivation while removed failing to clear stale suspension on rejoin.
 #[tokio::test]
-async fn upstream_suspension_and_manual_disablement_compose_across_all_four_states() {
+async fn upstream_suspension_governs_authority_dispatch_totals_and_rejoin() {
     let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
     let database = fixture.database();
     let organization = OrganizationModule::new(database.clone());
@@ -555,138 +532,102 @@ async fn upstream_suspension_and_manual_disablement_compose_across_all_four_stat
         .await
         .unwrap();
 
-    let assert_state =
-        |expected_manual: bool, expected_upstream: bool, expected_effective: bool| {
-            let database = database.clone();
-            let organization = organization.clone();
-            let workspaces = workspaces.clone();
-            let owner = owner.clone();
-            let member = member.clone();
-            let workspace_id = workspace.id().clone();
-            async move {
-                let member_id = member.actor().user_id();
-                let listed = organization.list_memberships(owner.actor()).await.unwrap();
-                let (current, _) = listed
-                    .iter()
-                    .find(|(m, _)| m.user_id() == member_id)
-                    .unwrap();
-                assert_eq!(current.manually_disabled(), expected_manual);
-                assert_eq!(current.upstream_disabled(), expected_upstream);
-                assert_eq!(current.enabled(), expected_effective);
+    let assert_state = |expected_upstream: bool, expected_effective: bool| {
+        let database = database.clone();
+        let organization = organization.clone();
+        let workspaces = workspaces.clone();
+        let owner = owner.clone();
+        let member = member.clone();
+        let workspace_id = workspace.id().clone();
+        async move {
+            let member_id = member.actor().user_id();
+            let listed = organization.list_memberships(owner.actor()).await.unwrap();
+            let (current, _) = listed
+                .iter()
+                .find(|(m, _)| m.user_id() == member_id)
+                .unwrap();
+            assert_eq!(current.upstream_disabled(), expected_upstream);
+            assert_eq!(current.enabled(), expected_effective);
 
-                let principal = crate::AuthenticatedPrincipal::user(member.actor().clone());
-                let authority = organization.resolve_user_authority(member_id).await;
-                let run_admission = workspaces
-                    .check_run_admission(&principal, &workspace_id, UnixNanos::new(10))
-                    .await;
-                let mut tx = database.begin().await.unwrap();
-                let dispatch = workspaces
-                    .check_dispatch_in_transaction(
-                        &mut tx,
-                        &principal,
-                        &workspace_id,
-                        UnixNanos::new(10),
-                        coral_db::RowLock::Shared,
-                    )
-                    .await;
-                let invoker = workspaces
-                    .check_invoking_principal_in_snapshot(
-                        &mut tx,
-                        &workspace_id,
-                        principal.principal(),
-                        UnixNanos::new(10),
-                    )
-                    .await;
-                let totals = crate::usage_repository::workspace_totals(&mut tx)
-                    .await
-                    .unwrap();
-                tx.commit().await.unwrap();
+            let principal = crate::AuthenticatedPrincipal::user(member.actor().clone());
+            let authority = organization.resolve_user_authority(member_id).await;
+            let run_admission = workspaces
+                .check_run_admission(&principal, &workspace_id, UnixNanos::new(10))
+                .await;
+            let mut tx = database.begin().await.unwrap();
+            let dispatch = workspaces
+                .check_dispatch_in_transaction(
+                    &mut tx,
+                    &principal,
+                    &workspace_id,
+                    UnixNanos::new(10),
+                    coral_db::RowLock::Shared,
+                )
+                .await;
+            let invoker = workspaces
+                .check_invoking_principal_in_snapshot(
+                    &mut tx,
+                    &workspace_id,
+                    principal.principal(),
+                    UnixNanos::new(10),
+                )
+                .await;
+            let totals = crate::usage_repository::workspace_totals(&mut tx)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
 
-                if expected_effective {
-                    authority.unwrap();
-                    run_admission.unwrap();
-                    dispatch.unwrap();
-                    invoker.unwrap();
-                    assert_eq!(totals.users - users_before, 2);
-                } else {
-                    assert!(matches!(
-                        authority,
-                        Err(crate::Error::PermissionDenied(
-                            crate::Denial::OrganizationMembershipRequired
-                        ))
-                    ));
-                    assert!(matches!(
-                        run_admission,
-                        Err(crate::Error::WorkspaceNotFound)
-                    ));
-                    assert!(matches!(dispatch, Err(crate::Error::WorkspaceNotFound)));
-                    assert!(matches!(invoker, Err(crate::Error::WorkspaceNotFound)));
-                    assert_eq!(totals.users - users_before, 1);
-                }
-                current.clone()
+            if expected_effective {
+                authority.unwrap();
+                run_admission.unwrap();
+                dispatch.unwrap();
+                invoker.unwrap();
+                assert_eq!(totals.users - users_before, 2);
+            } else {
+                assert!(matches!(
+                    authority,
+                    Err(crate::Error::PermissionDenied(
+                        crate::Denial::OrganizationMembershipRequired
+                    ))
+                ));
+                assert!(matches!(
+                    run_admission,
+                    Err(crate::Error::WorkspaceNotFound)
+                ));
+                assert!(matches!(dispatch, Err(crate::Error::WorkspaceNotFound)));
+                assert!(matches!(invoker, Err(crate::Error::WorkspaceNotFound)));
+                assert_eq!(totals.users - users_before, 1);
             }
-        };
+            current.clone()
+        }
+    };
 
-    // 1. Enabled (!manual && !upstream)
-    assert!(!initial.manually_disabled());
+    // 1. Enabled (!upstream)
     assert!(!initial.upstream_disabled());
-    let state = assert_state(false, false, true).await;
+    let state = assert_state(false, true).await;
 
-    // 2. Upstream disabled (!manual && upstream)
+    // 2. Upstream disabled
     let suspended = set_upstream(&database, member_id, true, 2).await;
     assert!(suspended.changed);
     assert!(!suspended.enabled);
     assert_eq!(suspended.version, state.version().next().unwrap());
     let repeat = set_upstream(&database, member_id, true, 3).await;
     assert!(!repeat.changed, "idempotent upstream sync writes no change");
-    let state = assert_state(false, true, false).await;
+    let state = assert_state(true, false).await;
 
     // Repeated login never lifts upstream suspension.
     let after_login = organization.provision_login(&member).await.unwrap();
     assert_eq!(after_login, state);
 
-    // 3. Both (manual && upstream): an Owner can still manually disable an upstream-suspended Member.
-    let both = organization
-        .set_enabled(&owner, member_id, &IfMatch::version(state.version()), false)
-        .await
-        .unwrap();
-    assert_eq!(both.version(), state.version().next().unwrap());
-    let state = assert_state(true, true, false).await;
-
-    // 4. Manual disabled only (manual && !upstream): upstream reactivation preserves manual disablement.
-    let reactivated_upstream = set_upstream(&database, member_id, false, 4).await;
-    assert!(reactivated_upstream.changed);
-    assert!(!reactivated_upstream.enabled);
-    assert_eq!(
-        reactivated_upstream.version,
-        state.version().next().unwrap()
-    );
-    assert_state(true, false, false).await;
-
-    // Re-suspend upstream -> back to `both`, then manually enable in Reef -> `upstream disabled` only.
-    let both_again = set_upstream(&database, member_id, true, 5).await;
-    let manual_cleared = organization
-        .set_enabled(
-            &owner,
-            member_id,
-            &IfMatch::version(both_again.version),
-            true,
-        )
-        .await
-        .unwrap();
-    assert!(!manual_cleared.manually_disabled());
-    assert!(manual_cleared.upstream_disabled());
-    assert_state(false, true, false).await;
-
-    // Finally reactivate upstream -> back to `enabled`.
-    let restored = set_upstream(&database, member_id, false, 6).await;
+    // 3. Reactivate upstream -> back to `enabled`.
+    let restored = set_upstream(&database, member_id, false, 4).await;
     assert!(restored.changed);
     assert!(restored.enabled);
-    let state = assert_state(false, false, true).await;
+    let state = assert_state(false, true).await;
 
-    // 5. Reef removal + upstream sync interaction:
+    // 4. Reef removal + upstream sync interaction:
     // Suspend upstream, remove in Reef, reactivate upstream while removed -> rejoin is enabled.
-    let before_remove = set_upstream(&database, member_id, true, 7).await;
+    let before_remove = set_upstream(&database, member_id, true, 5).await;
     crate::tests::remove_access(
         &workspaces,
         &owner,
@@ -698,7 +639,7 @@ async fn upstream_suspension_and_manual_disablement_compose_across_all_four_stat
     )
     .await
     .unwrap();
-    let while_removed = set_upstream(&database, member_id, false, 8).await;
+    let while_removed = set_upstream(&database, member_id, false, 6).await;
     assert!(while_removed.changed);
     assert!(!while_removed.enabled, "still removed in Reef");
     let rejoined = organization.provision_login(&member).await.unwrap();
@@ -722,35 +663,26 @@ async fn upstream_suspension_and_manual_disablement_compose_across_all_four_stat
 }
 
 // Catches: upstream suspension refusing the last enabled Owner, an upstream-
-// suspended second Owner letting the remaining Owner disable themselves, or
-// Owner designation clearing a manual Owner disablement.
+// suspended second Owner letting the remaining Owner demote themselves, or
+// Owner designation failing to clear upstream suspension.
 #[tokio::test]
-async fn upstream_can_suspend_the_last_owner_and_designate_a_replacement_without_clearing_manual_disablement()
- {
+async fn upstream_can_suspend_the_last_owner_and_designate_a_replacement() {
     let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
     let database = fixture.database();
     let organization = OrganizationModule::new(database.clone());
     let first = context("first-owner", OrganizationRole::Owner);
     let second = context("second-owner", OrganizationRole::Owner);
     let member = context("member", OrganizationRole::Member);
-    let manually_disabled = context("manually-disabled", OrganizationRole::Member);
+    let suspended_member = context("suspended-member", OrganizationRole::Member);
 
     organization.provision_login(&first).await.unwrap();
     organization.provision_login(&second).await.unwrap();
     organization.provision_login(&member).await.unwrap();
-    let md_initial = organization
-        .provision_login(&manually_disabled)
-        .await
-        .unwrap();
     organization
-        .set_enabled(
-            &first,
-            manually_disabled.actor().user_id(),
-            &IfMatch::version(md_initial.version()),
-            false,
-        )
+        .provision_login(&suspended_member)
         .await
         .unwrap();
+    set_upstream(&database, suspended_member.actor().user_id(), true, 2).await;
 
     // Suspend `second` upstream; `first` is now the last effectively enabled Owner.
     set_upstream(&database, second.actor().user_id(), true, 2).await;
@@ -771,19 +703,12 @@ async fn upstream_can_suspend_the_last_owner_and_designate_a_replacement_without
             .await,
         Err(crate::Error::LastOrganizationOwner)
     ));
-    assert!(matches!(
-        organization
-            .set_enabled(&first, first.actor().user_id(), &at_version(1), false)
-            .await,
-        Err(crate::Error::LastOrganizationOwner)
-    ));
     let (first_after_denial, _) = organization
         .inspect_current_membership(first.actor())
         .await
         .unwrap();
     assert_eq!(first_after_denial.version().get(), 1);
     assert_eq!(first_after_denial.role(), OrganizationRole::Owner);
-    assert!(!first_after_denial.manually_disabled());
     assert!(first_after_denial.enabled());
     assert_eq!(
         organization
@@ -792,7 +717,7 @@ async fn upstream_can_suspend_the_last_owner_and_designate_a_replacement_without
             .unwrap()
             .len(),
         events_before_denials,
-        "refusing demotion or disablement of the last enabled Owner writes no event"
+        "refusing demotion of the last enabled Owner writes no event"
     );
 
     // Upstream suspension of `first` (the last enabled Owner) succeeds.
@@ -808,15 +733,14 @@ async fn upstream_can_suspend_the_last_owner_and_designate_a_replacement_without
         ))
     ));
 
-    // Designating a manually disabled Member promotes them to Owner and clears
-    // `upstream_disabled`, while preserving `manually_disabled`.
-    let (designated_md, md_change) =
-        designate_owner(&database, manually_disabled.actor().user_id(), 4).await;
-    assert_eq!(md_change, crate::OwnerDesignationChange::Updated);
-    assert_eq!(designated_md.role(), OrganizationRole::Owner);
-    assert!(designated_md.manually_disabled());
-    assert!(!designated_md.upstream_disabled());
-    assert!(!designated_md.enabled());
+    // Designating an upstream-suspended Member promotes them to Owner and clears
+    // `upstream_disabled`.
+    let (designated_suspended, suspended_change) =
+        designate_owner(&database, suspended_member.actor().user_id(), 4).await;
+    assert_eq!(suspended_change, crate::OwnerDesignationChange::Updated);
+    assert_eq!(designated_suspended.role(), OrganizationRole::Owner);
+    assert!(!designated_suspended.upstream_disabled());
+    assert!(designated_suspended.enabled());
 
     // Designating `member` promotes them to an enabled Owner and restores administration.
     let (recovered, change) = designate_owner(&database, member.actor().user_id(), 5).await;
@@ -988,14 +912,7 @@ async fn hold_owner_target_enforces_authority_without_writing() {
     for ctx in [&owner, &member, &disabled_owner, &removed] {
         org.provision_login(ctx).await.unwrap();
     }
-    org.set_enabled(
-        &owner,
-        disabled_owner.actor().user_id(),
-        &IfMatch::any(),
-        false,
-    )
-    .await
-    .unwrap();
+    set_upstream(&db, disabled_owner.actor().user_id(), true, 2).await;
     crate::tests::remove_access(
         &workspaces,
         &owner,
@@ -1151,14 +1068,11 @@ async fn set_own_profile_name_enforces_enabled_membership_mode_and_validation() 
     let db = fixture.database();
     let org = OrganizationModule::new(db.clone());
     let owner = context("owner", OrganizationRole::Owner);
-    let [member, manual_off, upstream_off, removed, stranger] =
-        ["m", "d1", "d2", "r", "s"].map(|id| context(id, OrganizationRole::Member));
-    for actor in [&owner, &member, &manual_off, &upstream_off, &removed] {
+    let [member, upstream_off, removed, stranger] =
+        ["m", "d", "r", "s"].map(|id| context(id, OrganizationRole::Member));
+    for actor in [&owner, &member, &upstream_off, &removed] {
         org.provision_login(actor).await.unwrap();
     }
-    org.set_enabled(&owner, manual_off.actor().user_id(), &IfMatch::any(), false)
-        .await
-        .unwrap();
     let mut tx = db.begin().await.unwrap();
     OrganizationModule::hold_profile_updates_in_transaction(&mut tx)
         .await
@@ -1193,7 +1107,6 @@ async fn set_own_profile_name_enforces_enabled_membership_mode_and_validation() 
 
     let before = org.list_memberships(owner.actor()).await.unwrap();
     for (actor, expected) in [
-        (manual_off.actor(), D::OrganizationMembershipRequired),
         (upstream_off.actor(), D::OrganizationMembershipRequired),
         (removed.actor(), D::NoOrganizationMembership),
         (stranger.actor(), D::NoOrganizationMembership),
@@ -1231,4 +1144,137 @@ async fn set_own_profile_name_enforces_enabled_membership_mode_and_validation() 
             (1, Some("Ada Lovelace"), email)
         );
     }
+}
+
+async fn drop_legacy_enabled_column(fixture: &TestDatabase) {
+    for sql in [
+        "CREATE TABLE organization_authority_records_without_enabled (
+            user_id TEXT NOT NULL PRIMARY KEY,
+            revision BIGINT NOT NULL CHECK (revision > 0),
+            role TEXT NOT NULL CHECK (role IN ('owner', 'member')),
+            removed BIGINT NOT NULL DEFAULT 0 CHECK (removed IN (0, 1)),
+            upstream_disabled BIGINT NOT NULL DEFAULT 0 CHECK (upstream_disabled IN (0, 1))
+        )",
+        "INSERT INTO organization_authority_records_without_enabled
+            (user_id, revision, role, removed, upstream_disabled)
+         SELECT user_id, revision, role, removed, upstream_disabled
+         FROM organization_authority_records",
+        "DROP TABLE organization_authority_records",
+        "ALTER TABLE organization_authority_records_without_enabled
+            RENAME TO organization_authority_records",
+    ] {
+        fixture.execute_fixture_sql(sql).await.unwrap();
+    }
+}
+
+// Catches: any Organization Membership read or write still touching the
+// retired `organization_authority_records.enabled` column, so a future release
+// that drops the column after step 0101 fails or a legacy `enabled = 0` row
+// disagrees with `upstream_disabled`.
+#[tokio::test]
+async fn organization_authority_operates_with_the_legacy_enabled_column_dropped() {
+    use crate::{AccessRemovalTarget, EmailAdmission, EmailChanges, RequestId};
+
+    let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
+    let db = fixture.database();
+    let (org, workspaces) = (
+        OrganizationModule::new(db.clone()),
+        crate::WorkspaceModule::new(db.clone()),
+    );
+    let (owner, member) = (
+        context("owner", OrganizationRole::Owner),
+        context("member", OrganizationRole::Member),
+    );
+    org.provision_login(&owner).await.unwrap();
+    org.provision_login(&member).await.unwrap();
+    fixture
+        .execute_fixture_sql(
+            "UPDATE organization_authority_records SET enabled = 0 WHERE user_id = 'member'",
+        )
+        .await
+        .unwrap();
+    assert!(
+        org.inspect_current_membership(member.actor())
+            .await
+            .unwrap()
+            .0
+            .enabled()
+    );
+
+    drop_legacy_enabled_column(&fixture).await;
+
+    let invited_id = UserId::parse("invited").unwrap();
+    let mut tx = db.begin().await.unwrap();
+    let req = RequestId::generate();
+    let (invited, _) = OrganizationModule::create_member_from_email_in_transaction(
+        &mut tx,
+        &owner,
+        &req,
+        &invited_id,
+        "invited@example.test",
+        EmailAdmission::On,
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    assert!(invited.enabled());
+
+    let at = IfMatch::version(invited.version());
+    let (changed, profile) = org
+        .change_email(
+            &owner,
+            &invited_id,
+            &at,
+            "new@example.test",
+            EmailChanges::On,
+        )
+        .await
+        .unwrap();
+    assert_eq!(profile.email.as_deref(), Some("new@example.test"));
+
+    let at = IfMatch::version(changed.version());
+    let (promoted, _) = org
+        .set_role(&owner, &invited_id, &at, OrganizationRole::Owner)
+        .await
+        .unwrap();
+    assert_eq!(promoted.role(), OrganizationRole::Owner);
+
+    let suspended = set_upstream(&db, &invited_id, true, 10).await;
+    assert!(!suspended.enabled);
+    let demote_last = org
+        .set_role(
+            &owner,
+            owner.actor().user_id(),
+            &at_version(1),
+            OrganizationRole::Member,
+        )
+        .await;
+    assert!(matches!(
+        demote_last,
+        Err(crate::Error::LastOrganizationOwner)
+    ));
+
+    let (designated, _) = designate_owner(&db, member.actor().user_id(), 11).await;
+    assert!(designated.role() == OrganizationRole::Owner && designated.enabled());
+
+    let mut snap = db.begin_read_snapshot().await.unwrap();
+    let totals = crate::usage_repository::workspace_totals(&mut snap)
+        .await
+        .unwrap();
+    snap.commit().await.unwrap();
+    assert_eq!(totals.users, 2);
+
+    let removal = AccessRemovalTarget::OrganizationMember {
+        user: &invited_id,
+        if_match: &IfMatch::version(suspended.version),
+        transfer_to: None,
+    };
+    crate::tests::remove_access(&workspaces, &owner, removal)
+        .await
+        .unwrap();
+    let rejoined = org
+        .provision_login(&context("invited", OrganizationRole::Member))
+        .await
+        .unwrap();
+    assert!(!rejoined.enabled(), "rejoin keeps upstream_disabled");
 }

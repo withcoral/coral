@@ -2,9 +2,7 @@ use coral_credentials::{CredentialVault, Secret};
 use coral_db::UnixNanos;
 use coral_outbound::{DestinationPolicy, NetworkAccess};
 use coral_test_support::{TestDatabase, provision_user};
-use coral_workspace::{
-    AuthenticatedUser, ChangeContext, IfMatch, OrganizationModule, OrganizationRole, TraceId,
-};
+use coral_workspace::{AuthenticatedUser, ChangeContext, IfMatch, OrganizationRole, TraceId};
 
 use crate::agent_models::key_record;
 use crate::{
@@ -167,15 +165,8 @@ fn etag(model: &AgentModel) -> IfMatch {
 async fn only_an_enabled_organization_owner_reads_or_changes_the_model() {
     let f = Fixture::new().await;
     let model = f.set(URL_A, Some("key")).await;
-    OrganizationModule::new(f.db.database())
-        .set_enabled(
-            &at(&f.owner, 1),
-            f.other_owner.user_id(),
-            &IfMatch::any(),
-            false,
-        )
-        .await
-        .expect("disable an Owner");
+    coral_test_support::set_upstream_disabled(&f.db.database(), f.other_owner.user_id(), true)
+        .await;
 
     let if_match = etag(&model);
     for denied in [&f.member, &f.other_owner] {

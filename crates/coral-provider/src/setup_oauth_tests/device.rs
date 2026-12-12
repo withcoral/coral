@@ -1429,22 +1429,7 @@ async fn recovery_never_completes_for_an_initiator_who_lost_organization_access(
         pending_device_setup(&api, crate::OAuthClientAuthentication::None).await;
     showing_user_code(&h, &context, &owner, &setup, "GONE-USER").await;
     h.accounts.stop_device_authorizations().await.unwrap();
-    let administrator = organization_user(
-        h.database.clone(),
-        "user:device-administrator",
-        OrganizationRole::Owner,
-    )
-    .await;
-    let organization = coral_workspace::OrganizationModule::new(h.database.clone());
-    let disabled = organization
-        .set_enabled(
-            &change_context(administrator.clone(), 20, '2'),
-            context.actor().user_id(),
-            &IfMatch::any(),
-            false,
-        )
-        .await
-        .unwrap();
+    coral_test_support::set_upstream_disabled(&h.database, context.actor().user_id(), true).await;
 
     // Past the device interval, a recovered worker would poll at once. It
     // runs as a User without Organization membership and must not.
@@ -1460,15 +1445,7 @@ async fn recovery_never_completes_for_an_initiator_who_lost_organization_access(
         0,
         "no token request leaves Coral"
     );
-    organization
-        .set_enabled(
-            &change_context(administrator, 30, '3'),
-            context.actor().user_id(),
-            &IfMatch::version(disabled.version()),
-            true,
-        )
-        .await
-        .unwrap();
+    coral_test_support::set_upstream_disabled(&h.database, context.actor().user_id(), false).await;
     let progress = h
         .providers
         .setup_authentication(
