@@ -3,6 +3,7 @@ import type {
   ActivityObservation,
   ActivityPageValue,
   ActivityStreamEvent,
+  ActivityStreamValue,
 } from './activity-live-types'
 
 /** Coral heartbeats every 5 seconds. Three missed heartbeats end the authorized view. */
@@ -139,7 +140,7 @@ export function subscribeActivityStream<Path extends keyof Streams>(
 /** SSE over fetch keeps the bounded reading window in a POST body, not a URL.
  * Exported for tests that read the server adapter's output.
  */
-export async function* streamEvents<Value extends ActivityPageValue | ActivityCountValue>(
+export async function* streamEvents<Value extends ActivityStreamValue>(
   response: Response,
 ): AsyncGenerator<ActivityStreamEvent<Value>> {
   if (
