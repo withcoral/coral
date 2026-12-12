@@ -1,4 +1,3 @@
-import { setTimeout as delay } from 'node:timers/promises'
 import type { ElectronApplication } from 'playwright'
 import { expect, test } from 'vitest'
 
@@ -24,6 +23,14 @@ async function recordNotifications(app: ElectronApplication) {
   const recorder = await app.evaluateHandle(({ Notification }) => {
     const shown: { title: string; body: string; emit(event: string): void }[] = []
     const closed: number[] = []
+    // The Reef restart below opens a new stream. Observe its cancellation
+    // without replacing the response or waiting out the notification delay.
+    let stream: AbortSignal | null | undefined
+    const fetch = globalThis.fetch
+    globalThis.fetch = (input, init) => {
+      if (String(input).endsWith('/activity/notifications')) stream = init?.signal
+      return fetch(input, init)
+    }
     Notification.isSupported = () => true
     Notification.prototype.show = function () {
       shown.push(this)
@@ -33,11 +40,13 @@ async function recordNotifications(app: ElectronApplication) {
     }
     return {
       read: () => ({ shown: shown.map(({ title, body }) => ({ title, body })), closed }),
+      streamAborted: () => stream?.aborted,
       click: (index: number) => void shown[index].emit('click'),
     }
   })
   return {
     read: () => recorder.evaluate((record) => record.read()),
+    streamAborted: () => recorder.evaluate((record) => record.streamAborted()),
     click: (index: number) => recorder.evaluate((record, i) => record.click(i), index),
   }
 }
@@ -130,10 +139,11 @@ test('Desktop notifies with no windows, reconnects, opens the request and stops 
     await native.click(1)
     await expectReview(second)
     expect((await appWindows(app)).total).toBe(1)
+    expect(await native.streamAborted()).toBe(false)
     expect(await switchNotifications(app, true)).toBe(false)
+    await expect.poll(native.streamAborted).toBe(true)
     await request()
-    // Keep a new approval current through the ten-second delay.
-    await delay(12000, undefined, { signal: context.signal })
+    expect(await native.streamAborted()).toBe(true)
     expect(await native.read()).toEqual({ shown: [notice, notice], closed: [0, 1] })
   })
 })

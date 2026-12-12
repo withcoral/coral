@@ -109,6 +109,8 @@ it.each(['event', 'exception'])('reports a display failure (%s) without repeatin
   notifications.replace(list)
   expect(failed).toHaveBeenCalledOnce()
   expect(create).toHaveBeenCalledOnce()
+  notifications.replace([])
+  expect(native.close).not.toHaveBeenCalled()
 })
 
 it('ignores a truncated list and waits through heartbeats for a complete replacement', async () => {
@@ -161,12 +163,14 @@ it('opens a click during recovery on the new Reef origin once it is ready', () =
   expect(open.mock.calls).toEqual([['http://127.0.0.1:5678' + approval.actionPath]])
 })
 
-it('closes on switch-off without repeating a request still current on switch-on', () => {
+it('cancels pending alerts and closes shown alerts on switch-off without repeating them', () => {
   const { notifications, native } = setup()
-  const list = [{ ...approval, delaySeconds: 0 }]
-  notifications.replace(list)
+  const list = [{ ...approval, id: 'work/approval/b', delaySeconds: 0 }]
+  notifications.replace([...list, approval])
   notifications.stop()
   expect(native.close).toHaveBeenCalledOnce()
+  vi.advanceTimersByTime(10000)
+  expect(native.show).toHaveBeenCalledOnce()
   notifications.replace(list)
   expect(native.show).toHaveBeenCalledOnce()
   notifications.replace([])

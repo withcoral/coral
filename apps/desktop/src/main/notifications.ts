@@ -7,11 +7,16 @@ interface NativeNotification {
   once(event: 'click' | 'failed', listener: () => void): void
 }
 
+type Display =
+  | { kind: 'pending' }
+  | { kind: 'active'; native: NativeNotification }
+  // A failed or withdrawn attempt counts until the request leaves the list.
+  | { kind: 'finished' }
+
 interface Entry {
   firstSeen: number
   request: ActivityNotification
-  // A failed or withdrawn attempt also counts until the request leaves the list.
-  native?: NativeNotification | null
+  display: Display
 }
 
 export function createNotifications(deps: {
@@ -36,26 +41,30 @@ export function createNotifications(deps: {
   function showDue(now: number) {
     let next = Infinity
     for (const entry of current.values()) {
-      if (entry.native !== undefined) continue
+      if (entry.display.kind !== 'pending') continue
       const { title, body, delaySeconds } = entry.request
       const due = entry.firstSeen + delaySeconds * 1000
       if (due > now) {
         next = Math.min(next, due)
         continue
       }
+      const failed = () => {
+        entry.display = { kind: 'finished' }
+        deps.failed()
+      }
       try {
-        entry.native = deps.create({ title, body })
-        entry.native.once('failed', deps.failed)
-        entry.native.once('click', () => {
+        const native = deps.create({ title, body })
+        entry.display = { kind: 'active', native }
+        native.once('failed', failed)
+        native.once('click', () => {
           const { actionPath } = entry.request
           if (!actionPath.startsWith('/')) return
           pendingPath = actionPath
           openPending()
         })
-        entry.native.show()
+        native.show()
       } catch {
-        entry.native = null
-        deps.failed()
+        failed()
       }
     }
     if (next < Infinity) timer = setTimeout(() => showDue(Date.now()), next - now)
@@ -66,13 +75,13 @@ export function createNotifications(deps: {
   }
 
   function close(entry: Entry) {
-    if (!entry.native) return
+    if (entry.display.kind !== 'active') return
     try {
-      entry.native.close()
+      entry.display.native.close()
     } catch {
       // Some platforms cannot withdraw a delivered notification.
     }
-    entry.native = null
+    entry.display = { kind: 'finished' }
   }
 
   function stop() {
@@ -92,7 +101,7 @@ export function createNotifications(deps: {
     for (const request of list) {
       const entry = current.get(request.id)
       if (entry) entry.request = request
-      else current.set(request.id, { request, firstSeen: now })
+      else current.set(request.id, { request, firstSeen: now, display: { kind: 'pending' } })
     }
     showDue(now)
   }
