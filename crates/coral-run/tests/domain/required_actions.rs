@@ -802,26 +802,45 @@ async fn own_notifications_use_only_safe_labels_and_the_assistants_link() {
 }
 
 #[tokio::test]
-async fn long_labels_are_shortened_only_in_the_notification() {
-    let mut fixture = TestModules::new(v8_engine()).await;
-    fixture.serve().await;
+async fn notification_labels_keep_visible_text_and_fit_the_payload() {
+    let notification = async |label: &str, name: &str| {
+        let mut fixture = TestModules::new(v8_engine()).await;
+        fixture.serve().await;
+        let tool = fixture.user_tool("user:long-label", label).await;
+        fixture.require_approval(&tool).await;
+        let runs = &fixture.runs;
+        let user = &tool.principal;
+        let agent =
+            registered_agent_named(&fixture.workspaces, user, &tool.workspace_id, name).await;
+        let run = runs
+            .start(&agent, &tool.workspace_id, submission(INVOKE_WEATHER))
+            .await
+            .unwrap();
+        wait_for_actions(runs, user, &tool.workspace_id, run.run_id(), 1, 1).await;
+        let page = runs.required_actions(user, None, None, 1).await.unwrap();
+        let queued = page.actions.into_iter().next().unwrap();
+        assert_eq!(queued.run.workspace_label, label);
+        assert_eq!(queued.run.agent_label.as_deref(), Some(name));
+        queued.notification
+    };
+
+    let summary = notification("\u{202e}", &format!("{}Worker", "\u{2066}".repeat(64))).await;
+    assert_eq!(summary.title, "Worker needs approval");
+    assert_eq!(
+        summary.body,
+        "Weather: coral.providers.weather.getForecast · Unavailable workspace"
+    );
+
+    let summary = notification(&format!("{}Sales", "\u{202e}".repeat(64)), "\u{2066}").await;
+    assert_eq!(summary.title, "Unavailable agent needs approval");
+    assert_eq!(
+        summary.body,
+        "Weather: coral.providers.weather.getForecast · Sales"
+    );
+
     let label = format!("\u{202e}{}", "🪸".repeat(600));
-    let tool = fixture.user_tool("user:long-label", &label).await;
-    fixture.require_approval(&tool).await;
-    let runs = &fixture.runs;
-    let user = &tool.principal;
     let name = format!("Worker\u{2066}{}", "\"\\".repeat(1200));
-    let agent = registered_agent_named(&fixture.workspaces, user, &tool.workspace_id, &name).await;
-    let run = runs
-        .start(&agent, &tool.workspace_id, submission(INVOKE_WEATHER))
-        .await
-        .unwrap();
-    wait_for_actions(runs, user, &tool.workspace_id, run.run_id(), 1, 1).await;
-    let page = runs.required_actions(user, None, None, 1).await.unwrap();
-    let queued = page.actions.first().unwrap();
-    assert_eq!(queued.run.workspace_label, label);
-    assert_eq!(queued.run.agent_label.as_ref(), Some(&name));
-    let summary = &queued.notification;
+    let summary = notification(&label, &name).await;
     assert!(
         summary
             .body

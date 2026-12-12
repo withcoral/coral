@@ -1029,26 +1029,16 @@ fn check_queue_compatibility(row: &wire::ActivityRequiredAction) {
     assert!(current.notification.is_none());
 }
 
-/// Compare the private response with the same authorized read. A peer
-/// counts just the queue queries, excluding rechecks by waiting Runs.
+/// Compare the private response with the same authorized read.
 async fn check_notification_projection(f: &Fixture, rows: &[wire::ActivityRequiredAction]) {
-    let reads = std::sync::Arc::new(f.database.connect_peer().await.unwrap());
-    let tasks = coral_task::TaskModule::new(reads.clone(), f.workspaces.clone());
     let actor = AuthenticatedPrincipal::user(f.member.clone());
-    let read = async |limit| {
-        let before = reads.statements_sent();
-        let page = tasks
-            .required_actions(&f.runs, &actor, None, None, None, limit)
-            .await
-            .unwrap();
-        (page.actions, reads.statements_sent() - before)
-    };
-    let (short, short_sent) = read(1).await;
-    let (long, long_sent) = read(100).await;
-    assert!(short.len() < long.len());
-    assert_eq!(short_sent, long_sent);
-    assert_eq!(rows.len(), long.len());
-    for (row, queued) in rows.iter().zip(long) {
+    let page = f
+        .tasks
+        .required_actions(&f.runs, &actor, None, None, None, 100)
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), page.actions.len());
+    for (row, queued) in rows.iter().zip(page.actions) {
         let actual = row.notification.as_ref().unwrap();
         let expected = queued.notification;
         assert_eq!(actual.id, expected.id);

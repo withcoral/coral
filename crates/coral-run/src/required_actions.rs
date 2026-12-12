@@ -249,16 +249,21 @@ fn account_path(workspace: &WorkspaceId, provider: &coral_provider::ProviderId) 
 
 /// Four labels at most. Even if every byte needs JSON quoting, leave
 /// 512 bytes of a 2 KiB message for the fixed text, ID, path and envelope.
-fn notification_label(label: &str) -> String {
+fn notification_label(label: &str, fallback: &str) -> String {
     const LIMIT: usize = 192;
-    let mut text = if label.len() > LIMIT {
-        let (prefix, _) = label.split_at(label.floor_char_boundary(LIMIT - '…'.len_utf8()));
-        format!("{prefix}…")
-    } else {
-        label.to_owned()
-    };
-    // A label must not change the reading direction of the surrounding words.
-    text.retain(|c| !matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'));
+    // Direction marks must neither reorder the surrounding words nor crowd out the name.
+    let mut text: String = label.chars()
+        .filter(|&c| !matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+        .skip_while(|c| c.is_whitespace())
+        .take(LIMIT + 1)
+        .collect();
+    if text.is_empty() {
+        return fallback.to_owned();
+    }
+    if text.len() > LIMIT {
+        text.truncate(text.floor_char_boundary(LIMIT - '…'.len_utf8()));
+        text.push('…');
+    }
     text
 }
 
@@ -268,20 +273,19 @@ fn notification(
     provider: &coral_provider::ProviderId,
 ) -> RequiredActionNotification {
     const OWN_DELAY: Duration = Duration::from_secs(10);
-    let label = notification_label(
-        action
-            .provider_label
-            .as_deref()
-            .unwrap_or("Unavailable provider"),
+    let provider_label = notification_label(
+        action.provider_label.as_deref().unwrap_or_default(),
+        "Unavailable provider",
     );
-    let workspace = notification_label(&run.workspace_label);
+    let workspace = notification_label(&run.workspace_label, "Unavailable workspace");
     let (title, body, action_path, delay) = match &action.request {
         RequiredActionRequest::InvocationApproval(id) => {
             let (title, delay) = match run.principal.kind() {
                 PrincipalKind::User => ("Approve a tool call".to_owned(), OWN_DELAY),
                 PrincipalKind::Agent => {
                     let agent = notification_label(
-                        run.agent_label.as_deref().unwrap_or("Unavailable agent"),
+                        run.agent_label.as_deref().unwrap_or_default(),
+                        "Unavailable agent",
                     );
                     (format!("{agent} needs approval"), Duration::ZERO)
                 }
@@ -289,15 +293,15 @@ fn notification(
             (
                 title,
                 format!(
-                    "{label}: {} · {workspace}",
-                    notification_label(&action.call_path)
+                    "{provider_label}: {} · {workspace}",
+                    notification_label(&action.call_path, "Unavailable tool")
                 ),
                 approval_path(&run.workspace, id),
                 delay,
             )
         }
         RequiredActionRequest::AccountConnection(_) => (
-            format!("Connect your {label} account"),
+            format!("Connect your {provider_label} account"),
             workspace,
             account_path(&run.workspace, provider),
             OWN_DELAY,
