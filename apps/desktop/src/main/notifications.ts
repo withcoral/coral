@@ -1,12 +1,5 @@
+import type { ActivityNotification } from '../../../reef/app/lib/activity-events'
 import { navigationDecision } from './content-policy'
-
-export interface ActionNotification {
-  id: string
-  title: string
-  body: string
-  actionPath: string
-  delaySeconds: number
-}
 
 interface NativeNotification {
   show(): void
@@ -16,7 +9,7 @@ interface NativeNotification {
 
 interface Entry {
   firstSeen: number
-  request: ActionNotification
+  request: ActivityNotification
   // A failed or withdrawn attempt also counts until the request leaves the list.
   native?: NativeNotification | null
 }
@@ -87,7 +80,7 @@ export function createNotifications(deps: {
     for (const entry of current.values()) close(entry)
   }
 
-  function replace(list: ActionNotification[]) {
+  function replace(list: ActivityNotification[]) {
     pause()
     const now = Date.now()
     const ids = new Set(list.map(({ id }) => id))

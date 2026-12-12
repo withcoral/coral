@@ -3,7 +3,7 @@ import { Code, ConnectError, createClient, createRouterTransport } from '@connec
 import { afterEach, expect, it, vi } from 'vitest'
 import { ActivityService } from '@/generated/coral/management/v1/activity_pb'
 import { STREAM_LIFETIME_MS, activityStream } from './activity-stream.server'
-import { streamEvents } from './activity-stream'
+import { streamEvents } from './activity-events'
 import { activityChanges } from './activity-stream.test-support'
 
 const counted = (total: string, approvals = `revision-${total}`) => ({

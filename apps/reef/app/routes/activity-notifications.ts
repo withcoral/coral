@@ -15,8 +15,5 @@ export function action({ request, context }: Route.ActionArgs) {
     throw new Response('Method Not Allowed', { status: 405, headers: privateHeaders })
   assertManagementOrigin(request, context)
   const api = management(context)
-  return activityStream(request, api, async (signal) => ({
-    kind: 'notifications',
-    notifications: await currentNotifications(api.activity, signal),
-  }))
+  return activityStream(request, api, (signal) => currentNotifications(api.activity, signal))
 }

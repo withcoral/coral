@@ -1,7 +1,8 @@
 import { expect, it, vi } from 'vitest'
 import { authRouteTestArgs } from '@/auth/server-context.test-helper'
 import { hostedRuntimeConfig, requiredAuthConfig } from '@/auth/test-config'
-import { streamEvents } from '@/lib/activity-stream'
+import { LEASE_MS, streamEvents } from '@/lib/activity-events'
+import { STREAM_LIFETIME_MS } from '@/lib/activity-stream.server'
 import { activityChanges } from '@/lib/activity-stream.test-support'
 import { fakeManagementTransport, type ManagementHandlers } from '@/lib/management.test-support'
 import { action } from './activity-notifications'
@@ -155,3 +156,58 @@ it('cancels the snapshot when the local reader disconnects mid-read', async () =
   controller.abort()
   expect((await result).done).toBe(true)
 })
+
+it.each(['initial', 'unchanged'] as const)(
+  'keeps Desktop connected through a slow %s snapshot and reconnects after it finishes',
+  async (kind) => {
+    vi.useFakeTimers()
+    const changes = activityChanges()
+    let slow = kind === 'initial'
+    const events = observe({
+      watchActivity: changes.watch,
+      async *readRequiredActionNotifications() {
+        // Coral finishes the database read before sending the first summary.
+        if (slow) await new Promise((resolve) => setTimeout(resolve, STREAM_LIFETIME_MS + 1000))
+        yield first
+        yield second
+      },
+    })
+    try {
+      if (!slow) {
+        expect((await events.next()).value).toMatchObject({ kind: 'notifications' })
+        slow = true
+        changes.emit()
+      }
+      const gaps: number[] = []
+      const collect = async () => {
+        let previous = Date.now()
+        for (;;) {
+          const result = await events.next()
+          const now = Date.now()
+          gaps.push(now - previous)
+          previous = now
+          if (result.value?.kind !== 'heartbeat') return result.value
+        }
+      }
+      const completed = collect()
+      await vi.advanceTimersByTimeAsync(STREAM_LIFETIME_MS + 1000)
+      expect(Math.max(...gaps)).toBeLessThan(LEASE_MS)
+      let value = await completed
+      if (kind === 'initial') {
+        expect(value).toEqual({
+          kind: 'notifications',
+          notifications: [
+            { ...first, delaySeconds: 0 },
+            { ...second, delaySeconds: 10 },
+          ],
+        })
+        value = (await events.next()).value
+      }
+      expect(value).toEqual({ kind: 'reconnect' })
+      expect((await events.next()).done).toBe(true)
+    } finally {
+      vi.useRealTimers()
+      await events.return(undefined)
+    }
+  },
+)

@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { streamEvents, subscribeActivityStream } from './activity-stream'
+import { streamEvents } from './activity-events'
+import { subscribeActivityStream } from './activity-stream'
 
 afterEach(() => {
   vi.unstubAllGlobals()

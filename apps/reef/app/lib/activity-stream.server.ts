@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { Code, ConnectError } from '@connectrpc/connect'
-import type { ActivityStreamValue, ActivityStreamEvent } from './activity-live-types'
+import type { ActivityStreamEvent } from './activity-events'
+import type { ActivityStreamValue } from './activity-live-types'
 import type { RequestAuth } from '@/auth/types'
 
 import { privateHeaders, type ManagementApi } from './management.server'
@@ -51,7 +52,7 @@ export function streamDeadlines(auth: RequestAuth): StreamDeadlines {
 export function activityStream<Value extends ActivityStreamValue>(
   request: Request,
   api: Pick<ManagementApi, 'activity'>,
-  read: (signal: AbortSignal) => Promise<Value>,
+  read: (signal: AbortSignal) => Promise<Value> | AsyncGenerator<{ kind: 'heartbeat' }, Value>,
   deadlines: StreamDeadlines = UNBOUNDED,
 ): Response {
   const closed = new AbortController()
@@ -84,7 +85,9 @@ export function activityStream<Value extends ActivityStreamValue>(
           yield { kind: 'heartbeat' }
           continue
         }
-        const value = await read(signal)
+        // A paged read can keep the connection alive without exposing a partial list.
+        const reading = read(signal)
+        const value = 'next' in reading ? yield* reading : await reading
         signal.throwIfAborted()
         const key = evidence(value)
         if (key === previous) continue
