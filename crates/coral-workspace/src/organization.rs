@@ -106,7 +106,7 @@ pub enum OrganizationLifecycleAction {
     Created,
     /// An Owner changes the Organization role.
     RoleUpdated,
-    /// Upstream suspension or restoration changes whether a User is enabled.
+    /// A change to whether a User is enabled.
     StateUpdated,
     /// Membership and its current private work were removed.
     Removed,

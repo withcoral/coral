@@ -1225,6 +1225,33 @@ async fn organization_authority_operates_with_the_legacy_enabled_column_dropped(
 
     drop_legacy_enabled_column(&fixture).await;
 
+    assert!(org.has_owner().await.unwrap());
+    assert!(
+        org.inspect_current_membership(member.actor())
+            .await
+            .unwrap()
+            .0
+            .enabled()
+    );
+    org.resolve_user_authority(member.actor().user_id())
+        .await
+        .unwrap();
+    assert!(
+        org.list_memberships(owner.actor())
+            .await
+            .unwrap()
+            .iter()
+            .all(|(m, _)| m.enabled())
+    );
+    assert!(
+        workspaces
+            .inspect_memberships(member.actor(), ws.id())
+            .await
+            .unwrap()
+            .iter()
+            .all(|(_, _, _, enabled)| *enabled)
+    );
+
     let invited_id = UserId::parse("invited").unwrap();
     let mut tx = db.begin().await.unwrap();
     let req = RequestId::generate();

@@ -323,7 +323,7 @@ async fn user_disablement_cannot_be_undone_by_repeated_login() {
     let run = fixture.runs.start(&tool.principal, &tool.workspace_id, submission("try { await coral.providers.weather.getForecast(); } catch (e) { return e.code; } return 'unexpected dispatch';",
     )).await.unwrap();
     wait_until(|| gate.entered()).await;
-    // Another Module instance represents administration on another worker.
+    // Another Module instance represents a login on another worker.
     let authority = coral_workspace::OrganizationModule::new(fixture.database.clone());
     coral_test_support::set_upstream_disabled(&fixture.database, tool.user.user_id(), true).await;
     assert!(

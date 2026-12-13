@@ -2,7 +2,7 @@
 -- `organization_authority_records.enabled` any more; only step 0022 still
 -- reads it, once, when it is applied. Suspension of an Organization
 -- Membership comes solely from `upstream_disabled`, and `DEFAULT 1` supplies
--- `enabled` for any row inserted while an older Coral still serves.
+-- `enabled` on rows this Coral inserts while an older Coral still reads it.
 --
 -- This step changes no schema and no row, so the column keeps what it holds.
 -- It marks the change that stopped using the column: a later step drops the
