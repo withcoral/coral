@@ -15,14 +15,14 @@ import { ownerView, profileView } from './management-views.server'
 export async function enabledOrganizationPeople(
   api: Pick<ManagementApi, 'organizationMemberships'>,
 ): Promise<OrganizationPersonView[]> {
-  const memberships = await collectPages(
-    (pageToken) => api.organizationMemberships.listOrganizationMemberships({ pageToken }),
-    (page) => page.memberships,
-  )
   const people: OrganizationPersonView[] = []
-  for (const m of memberships)
-    if (m.enabled && m.profile?.user)
-      people.push({ name: m.name, profile: profileView(m.profile, m.profile.user) })
+  for await (const page of pages((pageToken) =>
+    api.organizationMemberships.listOrganizationMemberships({ pageToken }),
+  )) {
+    for (const m of page.memberships)
+      if (m.enabled && m.profile?.user)
+        people.push({ name: m.name, profile: profileView(m.profile, m.profile.user) })
+  }
   return people.toSorted((a, b) => sortKey(a).localeCompare(sortKey(b)))
 }
 

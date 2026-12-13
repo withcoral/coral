@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { csrfTokenForRequest } from '@/auth/csrf.server'
 import { requestAuthContext } from '@/auth/server-context'
 import { authTestContext, localRuntimeConfig } from '@/auth/server-context.test-helper'
-import { hostedRuntimeConfig, requiredAuthConfig } from '@/auth/test-config'
+import { hostedRuntimeConfig, pullingPostRequest, requiredAuthConfig } from '@/auth/test-config'
 
 import {
   actionFailure,
@@ -103,38 +103,18 @@ describe('mutationForm', () => {
     body.set('csrf', token)
     body.set('icon', new File(['<svg/>'], 'icon.svg', { type: 'image/svg+xml' }))
 
-    const encoded = new Response(body)
-    const contentType = encoded.headers.get('content-type')!
-    const bytes = new Uint8Array(await encoded.arrayBuffer())
-    const streamRequest = (headers: Record<string, string>) => {
-      let pulled = 0
-      const stream = new ReadableStream<Uint8Array>(
-        {
-          pull(controller) {
-            pulled += 1
-            controller.enqueue(bytes)
-            controller.close()
-          },
-        },
-        { highWaterMark: 0 },
-      )
-      return {
-        pulls: () => pulled,
-        request: new Request(`${publicUrl}/workspaces`, {
-          method: 'POST',
-          headers: { ...headers, 'content-type': contentType },
-          body: stream,
-          duplex: 'half',
-        } as RequestInit),
-      }
-    }
-
-    const badOrigin = streamRequest({ origin: 'https://evil.example', cookie })
+    const badOrigin = await pullingPostRequest(`${publicUrl}/workspaces`, body, {
+      origin: 'https://evil.example',
+      cookie,
+    })
     expect((await refusal(mutationForm(badOrigin.request, context))).status).toBe(403)
     expect(badOrigin.pulls()).toBe(0)
     expect(badOrigin.request.bodyUsed).toBe(false)
 
-    const valid = streamRequest({ origin: publicUrl, cookie })
+    const valid = await pullingPostRequest(`${publicUrl}/workspaces`, body, {
+      origin: publicUrl,
+      cookie,
+    })
     const parsed = await mutationForm(valid.request, context)
     expect(valid.pulls()).toBe(1)
     expect(valid.request.bodyUsed).toBe(true)

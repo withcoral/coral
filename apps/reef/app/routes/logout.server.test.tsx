@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { csrfTokenForRequest } from '@/auth/csrf.server'
 import { publicRouteTestArgs } from '@/auth/server-context.test-helper'
 import { commitCoralWebSession, oauthCookieName } from '@/auth/session.server'
-import { hostedRuntimeConfig, requiredAuthConfig } from '@/auth/test-config'
+import { hostedRuntimeConfig, pullingPostRequest, requiredAuthConfig } from '@/auth/test-config'
 
 import { action } from './logout'
 
@@ -52,27 +52,11 @@ describe('logout route', () => {
     'rejects a logout with %s using private headers without reading the body',
     async (_, extra) => {
       const { cookie } = await signedIn()
-      let pulled = 0
-      const body = new ReadableStream<Uint8Array>(
-        {
-          pull(controller) {
-            pulled += 1
-            controller.enqueue(new TextEncoder().encode('csrf=unused'))
-            controller.close()
-          },
-        },
-        { highWaterMark: 0 },
+      const { pulls, request } = await pullingPostRequest(
+        'https://coral-web.example.test/logout',
+        new URLSearchParams({ csrf: 'unused' }),
+        { cookie, ...extra },
       )
-      const request = new Request('https://coral-web.example.test/logout', {
-        body,
-        duplex: 'half',
-        headers: {
-          cookie,
-          'content-type': 'application/x-www-form-urlencoded',
-          ...extra,
-        },
-        method: 'POST',
-      } as RequestInit)
 
       const thrown = await action(publicRouteTestArgs(request, hostedRuntimeConfig)).catch(
         (error: unknown) => error,
@@ -84,7 +68,7 @@ describe('logout route', () => {
       expect(await response.text()).toBe('Invalid request origin')
       expect(response.headers.get('Cache-Control')).toBe('private, no-store')
       expect(response.headers.get('Vary')).toBe('Cookie')
-      expect(pulled).toBe(0)
+      expect(pulls()).toBe(0)
       expect(request.bodyUsed).toBe(false)
       expect(coral).not.toHaveBeenCalled()
     },

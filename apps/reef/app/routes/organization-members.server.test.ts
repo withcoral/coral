@@ -659,6 +659,7 @@ it.each([
   inviteError = err
   const result = await invite({ email: 'ada@example.com' })
   expect(result).toMatchObject({ init: { status }, data: { error } })
+  expect('data' in result && result.data).not.toHaveProperty('credential')
 })
 
 // Catches: loader dropping `canResendInvitation`, `resendOrganizationMemberInvitation`

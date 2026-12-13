@@ -10,7 +10,7 @@ import {
   OrganizationMembersPage,
   type OrganizationMembershipView,
 } from './organization-members-page'
-import type { InviteModeView, MemberState } from './types'
+import type { ActionResult, InviteModeView, MemberState } from './types'
 
 afterEach(() => {
   dismissAllToasts()
@@ -407,7 +407,7 @@ it('confirms New link with credential-aware copy and reveals the one-time link s
     requestId: FormDataEntryValue | null
     csrf: FormDataEntryValue | null
   }[] = []
-  let nextResponse: { error: string | null; credential: string | null; message?: string } = {
+  let nextResponse: ActionResult = {
     error: null,
     credential: link,
     message: 'New link created.',

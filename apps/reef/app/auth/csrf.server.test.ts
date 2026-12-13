@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { clearCsrfToken, csrfTokenForRequest, readCsrfValidatedForm } from './csrf.server'
 import type { AuthSession } from './types'
-import { requiredAuthConfig } from './test-config'
+import { pullingPostRequest, requiredAuthConfig } from './test-config'
 
 const config = requiredAuthConfig
 const session: AuthSession = {
@@ -161,20 +161,16 @@ describe('Coral web CSRF tokens', () => {
     body.set('csrf', created.token)
     body.set('document', new File(['openapi: 3.1.0'], 'openapi.yaml', { type: 'text/yaml' }))
 
-    const rejected = await streamingMultipartRequest(
-      'https://coral-web.example.test/upload',
-      { cookie: `${config.cookieName}_csrf=tampered` },
-      body,
-    )
+    const rejected = await pullingPostRequest('https://coral-web.example.test/upload', body, {
+      cookie: `${config.cookieName}_csrf=tampered`,
+    })
     await expect(readCsrfValidatedForm(rejected.request, config, session)).resolves.toBeNull()
     expect(rejected.pulls()).toBe(0)
     expect(rejected.request.bodyUsed).toBe(false)
 
-    const accepted = await streamingMultipartRequest(
-      'https://coral-web.example.test/upload',
-      { cookie: created.setCookie!.split(';', 1)[0] },
-      body,
-    )
+    const accepted = await pullingPostRequest('https://coral-web.example.test/upload', body, {
+      cookie: created.setCookie!.split(';', 1)[0],
+    })
     const parsed = await readCsrfValidatedForm(accepted.request, config, session)
     expect(accepted.pulls()).toBe(1)
     expect(accepted.request.bodyUsed).toBe(true)
@@ -213,34 +209,4 @@ function postRequest(setCookie: string, csrf: string): Request {
     headers: { cookie: setCookie.split(';', 1)[0] },
     method: 'POST',
   })
-}
-
-async function streamingMultipartRequest(
-  url: string,
-  headers: Record<string, string>,
-  formData: FormData,
-) {
-  const encoded = new Response(formData)
-  const contentType = encoded.headers.get('content-type')!
-  const bytes = new Uint8Array(await encoded.arrayBuffer())
-  let pulled = 0
-  const stream = new ReadableStream<Uint8Array>(
-    {
-      pull(controller) {
-        pulled += 1
-        controller.enqueue(bytes)
-        controller.close()
-      },
-    },
-    { highWaterMark: 0 },
-  )
-  return {
-    pulls: () => pulled,
-    request: new Request(url, {
-      body: stream,
-      duplex: 'half',
-      headers: { ...headers, 'content-type': contentType },
-      method: 'POST',
-    } as RequestInit),
-  }
 }

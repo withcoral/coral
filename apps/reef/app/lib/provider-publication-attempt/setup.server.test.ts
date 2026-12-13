@@ -538,7 +538,7 @@ describe('readCallbackReturn publish fallback validation', () => {
 })
 
 // Catches: setupView dropping sub-second precision from protobuf Timestamps.
-it('preserves sub-second precision on setup and authorization expiry timestamps', () => {
+it('preserves sub-second precision on setup expiry timestamp', () => {
   const view = setupView(
     create(ProviderSetupSchema, {
       name: 'workspaces/11111111-1111-4111-8111-111111111111/providerSetups/22222222-2222-4222-8222-222222222222',

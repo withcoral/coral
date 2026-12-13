@@ -92,6 +92,7 @@ function accountNavigation(candidate: string | null, path: string, workspace: st
   }
 }
 export function accountFailure(error: unknown): never {
+  if (error instanceof Response) throw error
   // Neither transport errors nor malformed callback/secret values are logged or reflected.
   const status = coralErrorStatus(error)
   throw new Response(
