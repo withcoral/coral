@@ -39,7 +39,7 @@ impl DirectoryToken {
     ///
     /// Rejects empty, non-graphic-ASCII, or oversized tokens.
     pub fn new(mut token: Zeroizing<String>) -> Result<Self, coral_credentials::BearerTokenError> {
-        coral_credentials::Secret::new_graphic_ascii(std::mem::take(&mut token))
+        coral_credentials::Secret::new_graphic_ascii(std::mem::take::<String>(&mut token))
             .map(|secret| Self(Arc::new(secret)))
             .map_err(|_invalid| coral_credentials::BearerTokenError::InvalidFormat)
     }

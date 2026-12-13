@@ -38,8 +38,8 @@ const CONFLICTING_KEY_SOURCES: &str = "configure only one of signing_key_env or 
 /// of `AuthSettings`) stay module-private, so construction still goes through
 /// [`AuthSettings::from_sections`] and an unvalidated value cannot be built
 /// outside this module — by the rest of the crate or by external callers.
-/// Holding one is proof that validation ran, which is why nothing downstream
-/// revalidates. This type performs no `config.toml` filesystem reads.
+/// Holding one is proof that static policy validation ran before runtime
+/// secrets are resolved. This type performs no `config.toml` filesystem reads.
 ///
 /// The settings are read through the crate-internal `ResolvedAuthSettings`,
 /// which `resolve_runtime_dependencies` produces once the secrets the config

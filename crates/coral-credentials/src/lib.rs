@@ -27,12 +27,15 @@ impl std::fmt::Debug for Secret {
     }
 }
 impl Secret {
+    /// Longest accepted secret, in bytes.
+    pub const MAX_LEN: usize = 16 * 1024;
+
     /// Accepts a nonempty bounded secret without control characters.
     /// # Errors
     /// Rejects unsafe header values and unbounded credential input.
     pub fn new(value: String) -> Result<Self, Error> {
         let value = Zeroizing::new(value);
-        if value.is_empty() || value.len() > 16 * 1024 || value.chars().any(char::is_control) {
+        if value.is_empty() || value.len() > Self::MAX_LEN || value.chars().any(char::is_control) {
             return Err(Error::InvalidSecret);
         }
         Ok(Self(value))
@@ -44,7 +47,7 @@ impl Secret {
     pub fn new_graphic_ascii(value: String) -> Result<Self, Error> {
         let value = Zeroizing::new(value);
         if value.is_empty()
-            || value.len() > 16 * 1024
+            || value.len() > Self::MAX_LEN
             || !value.bytes().all(|byte| byte.is_ascii_graphic())
         {
             return Err(Error::InvalidSecret);
@@ -85,7 +88,7 @@ impl BearerToken {
     /// Shortest bearer token accepted by [`Self::new`], in bytes and characters.
     pub const MIN_LEN: usize = 32;
     /// Longest accepted bearer token, in bytes.
-    pub const MAX_LEN: usize = 16 * 1024;
+    pub const MAX_LEN: usize = Secret::MAX_LEN;
 
     /// Validates and wraps bearer-token material (`32 B..=16 KiB` graphic
     /// ASCII) without repeating token characters in errors.
@@ -97,7 +100,7 @@ impl BearerToken {
         if token.chars().count() < Self::MIN_LEN {
             return Err(BearerTokenError::TooShort);
         }
-        Secret::new_graphic_ascii(std::mem::take(&mut token))
+        Secret::new_graphic_ascii(std::mem::take::<String>(&mut token))
             .map(|secret| Self(Arc::new(secret)))
             .map_err(|_invalid| BearerTokenError::InvalidFormat)
     }
@@ -110,12 +113,6 @@ impl BearerToken {
     /// Rejects short, non-graphic-ASCII, or oversized tokens.
     pub fn from_string(token: String) -> Result<Self, BearerTokenError> {
         Self::new(Zeroizing::new(token))
-    }
-
-    /// Returns the shared [`Secret`] holding this bearer token.
-    #[must_use]
-    pub const fn as_secret(&self) -> &Arc<Secret> {
-        &self.0
     }
 
     /// Unwraps the shared [`Secret`] holding this bearer token.
@@ -399,7 +396,6 @@ mod tests {
         let canary = format!("canary-{}", "t".repeat(BearerToken::MIN_LEN - 7));
         let token = BearerToken::new(Zeroizing::new(canary.clone())).expect("32-byte token");
         assert_eq!(token.expose(), canary);
-        assert_eq!(token.as_secret().expose(), canary);
         assert_eq!(format!("{token:?}"), "<redacted>");
         assert_eq!(token.into_secret().expose(), canary);
         BearerToken::from_string("x".repeat(BearerToken::MAX_LEN)).unwrap();
