@@ -100,7 +100,7 @@ const sampleDiscovery: Discovery = {
   },
 }
 
-test('minimal-cover preserves Gmail recipe parity: scope cover, parameterOrder, optional requestBody, and no x-google-discovery-* metadata', () => {
+test('minimal-cover preserves Gmail recipe parity: scope cover, parameterOrder, optional requestBody, and no opt-in x-google-discovery-* metadata', () => {
   const { document, methodCount } = convertGoogleDiscovery(sampleDiscovery, openid, {
     discoveryUrl: 'https://gmail.googleapis.com/$discovery/rest?version=v1',
     recipeId: 'gmail',

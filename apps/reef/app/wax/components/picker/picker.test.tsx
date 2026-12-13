@@ -31,10 +31,10 @@ it('reads the placeholder until an option is chosen', async () => {
   expect(screen.queryByRole('button', { name: 'Choose a method' })).toBeNull()
 })
 
-// Catches: announceValue omitting the chosen option from aria-label (violating
-// WCAG 2.5.3 label-in-name) or appending an empty suffix before a choice, or
-// form submission missing the Picker's hidden field value.
-it('announces the chosen option in aria-label when announceValue is set and posts a hidden field', async () => {
+// Catches: announceValue omitting the displayed placeholder or chosen option
+// from aria-label (violating WCAG 2.5.3 label-in-name), appending an empty
+// suffix when neither is present, or missing the Picker's hidden field value.
+it('announces the placeholder or chosen option in aria-label when announceValue is set and posts a hidden field', async () => {
   const user = userEvent.setup()
   const options = [
     { value: 'member', label: 'Member' },
@@ -59,6 +59,7 @@ it('announces the chosen option in aria-label when announceValue is set and post
         <form aria-label="Change role">
           <Picker ariaLabel="Role" announceValue name="role" value="owner" options={options} />
         </form>
+        <Picker ariaLabel="Unset filter" announceValue value="" options={options} />
       </>
     )
   }
@@ -68,12 +69,15 @@ it('announces the chosen option in aria-label when announceValue is set and post
   const removeForm = screen.getByRole('form', { name: 'Remove member' }) as HTMLFormElement
   const roleForm = screen.getByRole('form', { name: 'Change role' }) as HTMLFormElement
 
-  expect(screen.getByRole('button', { name: 'New owner' })).toHaveTextContent('Choose a person')
+  expect(screen.getByRole('button', { name: 'New owner: Choose a person' })).toHaveTextContent(
+    'Choose a person',
+  )
   expect(new FormData(removeForm).get('transferTo')).toBe('')
   expect(screen.getByRole('button', { name: 'Role: Owner' })).toBeInTheDocument()
   expect(new FormData(roleForm).get('role')).toBe('owner')
+  expect(screen.getByRole('button', { name: 'Unset filter' })).toBeInTheDocument()
 
-  await user.click(screen.getByRole('button', { name: 'New owner' }))
+  await user.click(screen.getByRole('button', { name: 'New owner: Choose a person' }))
   await user.click(await screen.findByRole('menuitemradio', { name: 'Owner' }))
 
   expect(screen.getByRole('button', { name: 'New owner: Owner' })).toBeInTheDocument()

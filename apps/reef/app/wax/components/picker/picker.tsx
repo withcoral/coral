@@ -16,7 +16,7 @@ export interface PickerOption<T extends string = string> {
 export interface PickerProps<T extends string = string> {
   /** Names the control for assistive technology when no visible label does. */
   ariaLabel?: string
-  /** Appends the chosen option's label to `ariaLabel` (e.g. "Role: Member"), satisfying WCAG 2.5.3. */
+  /** Appends the displayed option or placeholder to `ariaLabel` (e.g. "Role: Member"), satisfying WCAG 2.5.3. */
   announceValue?: boolean
   /** The id of the text that explains the value, such as its error. */
   ariaDescribedBy?: string
@@ -62,10 +62,9 @@ export function Picker<T extends string = string>({
   const selectedOption = options.find((opt) => opt.value === value)
   const displayLabel = selectedOption?.label ?? placeholder ?? value
   const selectedIcon = selectedOption ? resolveIcon(selectedOption.icon) : undefined
+  const announcedLabel = selectedOption?.label || placeholder
   const triggerAriaLabel =
-    ariaLabel && announceValue && selectedOption
-      ? `${ariaLabel}: ${selectedOption.label}`
-      : ariaLabel
+    ariaLabel && announceValue && announcedLabel ? `${ariaLabel}: ${announcedLabel}` : ariaLabel
 
   return (
     <>

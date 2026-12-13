@@ -634,3 +634,95 @@ it('tracks dirty state across Picker choices, recipe refills, namespace changes,
   await user.click(screen.getByRole('radio', { name: 'Secret in request body' }))
   expect(onDirtyChange).toHaveBeenLastCalledWith(false)
 })
+
+// Catches: a password manager mutating clientSecret's native value without firing
+// a React change event, leaving dirty state false and Save disabled.
+it('reconciles eventless clientSecret autofills so dirty state updates and Save enables', async () => {
+  const onDirtyChange = vi.fn()
+  let submitted = false
+  function SaveHarness() {
+    const [dirty, setDirty] = useState(false)
+    return (
+      <ConfigurationStep
+        setup={{
+          ...setup,
+          clientSecretConfigured: true,
+          configuration: {
+            ...review,
+            confirmed: true,
+            authenticationMethods: ['oauth'],
+            servers: [],
+            values: {
+              ...review.values,
+              authentication: 'oauth',
+              authorizationUrl: 'https://auth.example.test/authorize',
+              tokenUrl: 'https://auth.example.test/token',
+            },
+            application: {
+              mode: 'manual',
+              clientId: 'saved-client',
+              authentication: 'post',
+              pkce: 's256',
+              parameters: '',
+            },
+          },
+        }}
+        form={{ csrf: 'test-csrf', requestId: 'test-request' }}
+        pending={false}
+        confirmLabel="Save"
+        unchanged={!dirty}
+        onDirtyChange={(isDirty) => {
+          setDirty(isDirty)
+          onDirtyChange(isDirty)
+        }}
+      />
+    )
+  }
+  const router = createMemoryRouter([{ path: '*', Component: SaveHarness }], {
+    initialEntries: ['/workspaces/demo/providers/unifi/edit'],
+  })
+  const container = document.createElement('div')
+  document.body.append(container)
+  container.addEventListener('submit', () => (submitted = true), { capture: true })
+  const root = createRoot(container)
+  roots.push(root)
+  routers.push(router)
+  await act(async () => root.render(<RouterProvider router={router} />))
+
+  const secretInput = screen.getByLabelText('Client secret') as HTMLInputElement
+  const setNativeValue = (val: string) => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(
+      secretInput,
+      val,
+    )
+  }
+
+  expect(onDirtyChange).toHaveBeenLastCalledWith(false)
+  expect(button('Save')).toHaveAttribute('aria-disabled', 'true')
+
+  // Mutate the native input value directly without firing input or change, then blur/focusout.
+  setNativeValue('autofilled-secret')
+  await act(async () => {
+    secretInput.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
+  })
+  expect(onDirtyChange).toHaveBeenLastCalledWith(true)
+  expect(button('Save').getAttribute('aria-disabled')).toBeNull()
+
+  // Clearing without change and blurring returns the step to clean and disables Save again.
+  setNativeValue('')
+  await act(async () => {
+    secretInput.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
+  })
+  expect(onDirtyChange).toHaveBeenLastCalledWith(false)
+  expect(button('Save')).toHaveAttribute('aria-disabled', 'true')
+
+  // Eventless fill followed by reaching Save reconciles dirty state and allows submission.
+  setNativeValue('extension-injected-secret')
+  await act(async () => {
+    button('Save').focus()
+  })
+  expect(onDirtyChange).toHaveBeenLastCalledWith(true)
+  expect(button('Save').getAttribute('aria-disabled')).toBeNull()
+  await act(async () => button('Save').click())
+  expect(submitted).toBe(true)
+})

@@ -1537,7 +1537,7 @@ export const RemoveSoleOwner: Story = {
       name: 'Remove from organization',
     }) as HTMLButtonElement
     await expect(submit).toBeDisabled()
-    await userEvent.click(dialog.getByRole('button', { name: 'New owner' }))
+    await userEvent.click(dialog.getByRole('button', { name: 'New owner: Choose a person' }))
     const body = within(canvasElement.ownerDocument.body)
     // The person you remove cannot take over their own workspaces.
     await expect(body.queryByRole('menuitemradio', { name: /Alice Chen/ })).toBeNull()

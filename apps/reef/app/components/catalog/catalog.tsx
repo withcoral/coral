@@ -204,34 +204,41 @@ const TOOLBAR_GAP = 12
 function usePickerPlacement(enabled: boolean) {
   const toolbar = useRef<HTMLDivElement>(null)
   const titleItem = useRef<HTMLDivElement>(null)
-  const pickerItem = useRef<HTMLDivElement>(null)
+  const [pickerNode, setPickerNode] = useState<HTMLDivElement | null>(null)
   const actionItem = useRef<HTMLDivElement>(null)
   const [pickerBelow, setPickerBelow] = useState(false)
   const place = useCallback(() => {
     const row = toolbar.current
-    const picker = pickerItem.current
-    if (!row || !picker) return
+    if (!row || !pickerNode) return
     const needed =
       (titleItem.current?.scrollWidth ?? 0) +
-      (picker.firstElementChild?.scrollWidth ?? picker.scrollWidth) +
+      (pickerNode.firstElementChild?.scrollWidth ?? pickerNode.scrollWidth) +
       FILTER_ROOM +
       (actionItem.current?.offsetWidth ?? 0) +
       3 * TOOLBAR_GAP
     setPickerBelow(needed > row.clientWidth)
-  }, [])
+  }, [pickerNode])
   useEffect(() => {
     const row = toolbar.current
     if (!enabled || !row || typeof ResizeObserver === 'undefined') return
     const observer = new ResizeObserver(place)
-    observer.observe(row)
+    for (const element of [
+      row,
+      titleItem.current,
+      pickerNode,
+      pickerNode?.firstElementChild,
+      actionItem.current,
+    ]) {
+      if (element) observer.observe(element)
+    }
     return () => observer.disconnect()
-  }, [enabled, place])
+  }, [enabled, pickerNode, place])
   // Measure on mount and when the picker arrives; ResizeObserver re-measures as
-  // the toolbar's width changes.
+  // the toolbar or its controls change width.
   useEffect(() => {
     if (enabled) place()
   }, [enabled, place])
-  return { toolbar, titleItem, pickerItem, actionItem, pickerBelow }
+  return { toolbar, titleItem, pickerItem: setPickerNode, actionItem, pickerBelow }
 }
 
 /**

@@ -16,6 +16,7 @@ import {
 } from '@/views/providers/fixtures'
 import { selectionKey } from '@/views/providers/selection'
 import type { ToolCallCounts, ToolView, ProviderView, WorkspaceView } from '@/views/providers/types'
+import { CELL_HEIGHT_PX, groupHeadingHeightPx } from '@/wax/components/table'
 import { toolPath } from './addresses'
 import { startCatalogRead } from '@/lib/catalog-reads'
 import { ToolsPage } from './tools-page'
@@ -33,6 +34,7 @@ const { addToast } = await import('@/wax/components/toast')
 // rows. Give the scroll port a viewport; row heights come from estimates.
 const isTable = (element: HTMLElement) => element.getAttribute('aria-label') === 'Tools'
 Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+  configurable: true,
   get() {
     return isTable(this) ? 2000 : 0
   },
@@ -1768,6 +1770,94 @@ test('keys act on the cursor tool while the table has focus', async () => {
   expect(sent).toEqual(['enabled'])
 })
 
+// Catches: cursor movement focusing a pinned group heading or out-of-range tool
+// before virtual scrolling reaches its index, or stealing focus from an open drawer.
+test('cursor focus waits for the virtual range and yields while the drawer is open', async () => {
+  const toolRowHeight = CELL_HEIGHT_PX.comfortable + 3
+  const headingRowHeight = groupHeadingHeightPx('comfortable', 'prominent')
+  const clientHeightSpy = vi
+    .spyOn(HTMLElement.prototype, 'clientHeight', 'get')
+    .mockImplementation(function (this: HTMLElement) {
+      return isTable(this) ? 200 : 0
+    })
+  const offsetHeightSpy = vi
+    .spyOn(HTMLElement.prototype, 'offsetHeight', 'get')
+    .mockImplementation(function (this: HTMLElement) {
+      if (!this.hasAttribute('data-index')) return 0
+      return this.hasAttribute('aria-level') ? headingRowHeight : toolRowHeight
+    })
+
+  try {
+    const large = provider(
+      '00000000-0000-4000-8000-000000000099',
+      'Large',
+      'large',
+      Array.from({ length: 100 }, (_, i) => `items.tool_${String(i).padStart(2, '0')}`),
+    )
+    const { show } = renderPage({ providers: [large] })
+    const port = table()
+    Object.defineProperty(port, 'scrollHeight', {
+      configurable: true,
+      value: 105 * toolRowHeight,
+    })
+
+    // Scroll to the bottom so index 0 and index 1 are outside virtual.range, while
+    // VirtualGroups still keeps the depth-1 `Other` heading in the DOM to pin.
+    await act(async () => {
+      port.scrollTop = 90 * toolRowHeight
+      port.dispatchEvent(new Event('scroll'))
+    })
+
+    let pendingScrollTop = port.scrollTop
+    port.scrollTo = ((options: ScrollToOptions) => {
+      pendingScrollTop = options.top ?? pendingScrollTop
+    }) as typeof port.scrollTo
+
+    await user.click(screen.getByRole('link', { name: /All tools/ }))
+    // Depth-0 provider heading is always mounted and focuses immediately, even out of virtual.range.
+    await user.keyboard('{ArrowDown}')
+    expect(cursorName()).toBe('Large')
+    expect(cursorRow()).toHaveFocus()
+
+    // Depth-1 group heading is in the DOM to pin, but index 1 is outside virtual.range:
+    // it must not take focus until the scroll brings index 1 into range.
+    await user.keyboard('{ArrowDown}')
+    expect(cursorName()).toBe('Other')
+    expect(cursorRow()).not.toHaveFocus()
+
+    await act(async () => {
+      port.scrollTop = pendingScrollTop
+      port.dispatchEvent(new Event('scroll'))
+    })
+    expect(cursorRow()).toHaveFocus()
+
+    // Jump from the top to the last tool (out of virtual.range), then open its drawer
+    // before the scroll lands: mounting the row while the drawer is open must not steal focus.
+    await user.click(screen.getByRole('link', { name: /All tools/ }))
+    await user.keyboard('{ArrowUp}')
+    expect(cursorRow()).toBeNull()
+
+    await show(large.tools[99]!)
+    const close = within(screen.getByRole('dialog')).getByRole('button', { name: 'Close' })
+    close.focus()
+    await act(async () => {
+      port.scrollTop = pendingScrollTop
+      port.dispatchEvent(new Event('scroll'))
+    })
+    expect(rowOf('items.tool_99')).toHaveAttribute('aria-selected', 'true')
+    expect(close).toHaveFocus()
+    expect(rowOf('items.tool_99')).not.toHaveFocus()
+
+    // Navigating back closes the drawer without closeSelectedRoute; the pending cursor now focuses.
+    await show(null, null)
+    expect(cursorName()).toBe('items.tool_99')
+    expect(cursorRow()).toHaveFocus()
+  } finally {
+    clientHeightSpy.mockRestore()
+    offsetHeightSpy.mockRestore()
+  }
+})
+
 const disabledRadio = () => within(rowOf('only')).getByRole('radio', { name: 'Block' })
 
 // Catches: a saved policy that a catalog no longer reloading would snap back
@@ -2103,7 +2193,7 @@ test.each([
     selectedTool: listed.tools.at(-1)!,
   })
   const note = within(screen.getByRole('dialog', { name: 'agent' })).queryByText(
-    'A workspace owner can turn it on. A new base URL for its model blocks it again.',
+    'Ask a workspace owner to turn it on. A new base URL for its model blocks it again.',
   )
   expect(note !== null).toBe(says)
 })

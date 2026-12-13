@@ -248,8 +248,13 @@ export function ConfigurationStep({
   }))
   const [applicationDirty, setApplicationDirty] = useState(false)
   const [hasClientSecret, setHasClientSecret] = useState(false)
+  const clientSecretInputRef = useRef<HTMLInputElement | null>(null)
+  const syncClientSecret = useCallback(() => {
+    setHasClientSecret((clientSecretInputRef.current?.value.length ?? 0) > 0)
+  }, [])
   const clientSecretRef = useCallback((input: HTMLInputElement | null) => {
-    if (!input) setHasClientSecret(false)
+    clientSecretInputRef.current = input
+    setHasClientSecret((input?.value.length ?? 0) > 0)
   }, [])
   const dirty =
     configurationJson !== baseline.configurationJson ||
@@ -434,7 +439,11 @@ export function ConfigurationStep({
       form={formId}
       disabled={pending || unchanged || blocked !== undefined}
       focusableWhenDisabled
+      onFocus={syncClientSecret}
+      onPointerEnter={syncClientSecret}
+      onPointerDown={syncClientSecret}
       onClick={() => {
+        syncClientSecret()
         if (pending || !blocked) return
         document.getElementById(blocked.field)?.focus()
       }}
@@ -470,6 +479,9 @@ export function ConfigurationStep({
         reloadDocument
         className={styles.stack}
         aria-busy={pending}
+        onFocusCapture={syncClientSecret}
+        onBlurCapture={syncClientSecret}
+        onSubmitCapture={syncClientSecret}
       >
         {compare && <ConfigurationChanges setup={setup} />}
         <Fields form={form} intent="configure" />
@@ -706,7 +718,11 @@ export function ConfigurationStep({
                       id={clientSecretId}
                       name="clientSecret"
                       required={!setup.clientSecretConfigured}
-                      onChange={(event) => setHasClientSecret(event.currentTarget.value.length > 0)}
+                      onChange={syncClientSecret}
+                      onInput={syncClientSecret}
+                      onFocus={syncClientSecret}
+                      onBlur={syncClientSecret}
+                      onAnimationStart={syncClientSecret}
                     />
                   </>
                 }

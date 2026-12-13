@@ -211,7 +211,7 @@ export function ToolDetailsDrawer({
   }, [])
   return (
     // The table stays usable beside the drawer: a press on another row opens that tool.
-    // On a wide screen the drawer docks, as the activity page's does.
+    // On a wide screen the drawer docks beside the table.
     <Dialog.Rail
       docked
       open={routed !== null || unlisted !== null}
@@ -324,7 +324,7 @@ export function ToolDetailsDrawer({
               )}
               {isSubAgent(provider, tool) && (policy ?? tool.policy) === 'disabled' && (
                 <Banner variant="info" title="Blocked">
-                  A workspace owner can turn it on. A new base URL for its model blocks it again.
+                  Ask a workspace owner to turn it on. A new base URL for its model blocks it again.
                 </Banner>
               )}
               {!tool.available && (

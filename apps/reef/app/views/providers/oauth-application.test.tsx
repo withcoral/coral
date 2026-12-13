@@ -1,7 +1,8 @@
 /** @vitest-environment happy-dom */
 
 import { render, screen } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import userEvent from '@testing-library/user-event'
+import { describe, expect, it, vi } from 'vitest'
 
 import { OAuthApplicationBlock } from './oauth-application'
 import type { ConfigurationReviewView, SetupView } from './types'
@@ -155,5 +156,104 @@ describe('the sign-in application', () => {
       setupOver,
     )
     expect(screen.getByText(destination)).toBeInTheDocument()
+  })
+})
+
+describe('configuring application dirty state', () => {
+  // Catches: editing OAuth application fields (mode, clientId, authentication, PKCE,
+  // or additional authorization parameters) failing to report dirty or failing to
+  // clear dirty when restored or unmounted.
+  it('reports dirty when fields change and clears dirty when restored or unmounted', async () => {
+    const user = userEvent.setup()
+    const onDirtyChange = vi.fn()
+
+    // Start in automatic mode (empty clientId) on an OpenAPI setup so PKCE and parameters apply.
+    const autoRender = render(
+      <OAuthApplicationBlock
+        configuring
+        setup={{ ...setup, kind: 'openapi', configuration: review }}
+        callbackUrl="https://coral.test/callback"
+        onDirtyChange={onDirtyChange}
+      />,
+    )
+    expect(onDirtyChange).toHaveBeenLastCalledWith(false)
+
+    // Typing a client ID flips mode from automatic to explicit; clearing restores clean state.
+    const clientInput = screen.getByLabelText('Client ID')
+    await user.type(clientInput, 'custom-client')
+    expect(onDirtyChange).toHaveBeenLastCalledWith(true)
+    await user.clear(clientInput)
+    expect(onDirtyChange).toHaveBeenLastCalledWith(false)
+
+    // Changing authentication while explicit marks dirty; returning to automatic ignores stale auth.
+    await user.type(clientInput, 'custom-client')
+    await user.click(screen.getByRole('radio', { name: 'Secret in request body' }))
+    expect(onDirtyChange).toHaveBeenLastCalledWith(true)
+    await user.clear(clientInput)
+    expect(onDirtyChange).toHaveBeenLastCalledWith(false)
+
+    // Additional authorization parameters mark dirty and restore clean when cleared.
+    const paramsInput = screen.getByLabelText('Additional authorization parameters')
+    await user.type(paramsInput, 'access_type=offline')
+    expect(onDirtyChange).toHaveBeenLastCalledWith(true)
+    await user.clear(paramsInput)
+    expect(onDirtyChange).toHaveBeenLastCalledWith(false)
+
+    autoRender.unmount()
+
+    // Start with a configured confidential manual application to verify clientId, auth, PKCE, and unmount.
+    onDirtyChange.mockClear()
+    const manualRender = render(
+      <OAuthApplicationBlock
+        configuring
+        setup={{
+          ...setup,
+          kind: 'openapi',
+          configuration: {
+            ...review,
+            application: {
+              mode: 'manual',
+              clientId: 'saved-client',
+              authentication: 'post',
+              pkce: 's256',
+              parameters: 'prompt=consent',
+            },
+          },
+        }}
+        callbackUrl="https://coral.test/callback"
+        onDirtyChange={onDirtyChange}
+      />,
+    )
+    expect(onDirtyChange).toHaveBeenLastCalledWith(false)
+
+    // Client authentication change and restore.
+    await user.click(screen.getByRole('radio', { name: 'Secret in Basic header' }))
+    expect(onDirtyChange).toHaveBeenLastCalledWith(true)
+    await user.click(screen.getByRole('radio', { name: 'Secret in request body' }))
+    expect(onDirtyChange).toHaveBeenLastCalledWith(false)
+
+    // PKCE change and restore.
+    await user.click(screen.getByRole('radio', { name: 'Disable PKCE for this service' }))
+    expect(onDirtyChange).toHaveBeenLastCalledWith(true)
+    await user.click(screen.getByRole('radio', { name: 'Use S256 PKCE' }))
+    expect(onDirtyChange).toHaveBeenLastCalledWith(false)
+
+    // Parameters change, restore, and unmount cleanup while dirty.
+    const savedParams = screen.getByLabelText('Additional authorization parameters')
+    await user.clear(savedParams)
+    expect(onDirtyChange).toHaveBeenLastCalledWith(true)
+    await user.type(savedParams, 'prompt=consent')
+    expect(onDirtyChange).toHaveBeenLastCalledWith(false)
+
+    const savedClient = screen.getByLabelText('Client ID')
+    await user.clear(savedClient)
+    expect(onDirtyChange).toHaveBeenLastCalledWith(true)
+    await user.type(savedClient, 'saved-client')
+    expect(onDirtyChange).toHaveBeenLastCalledWith(false)
+
+    await user.type(savedClient, '-v2')
+    expect(onDirtyChange).toHaveBeenLastCalledWith(true)
+    manualRender.unmount()
+    expect(onDirtyChange).toHaveBeenLastCalledWith(false)
   })
 })

@@ -20,7 +20,10 @@ export function CredentialInput({
   invalid = false,
   ariaDescribedBy,
   autoFocus,
+  onAnimationStart,
+  onBlur,
   onChange,
+  onFocus,
   onInput,
   ref,
 }: {
@@ -37,7 +40,10 @@ export function CredentialInput({
   /** The id of the text that explains the value, such as its error. */
   ariaDescribedBy?: string
   autoFocus?: boolean
+  onAnimationStart?: React.AnimationEventHandler<HTMLInputElement>
+  onBlur?: React.FocusEventHandler<HTMLInputElement>
   onChange?: React.ChangeEventHandler<HTMLInputElement>
+  onFocus?: React.FocusEventHandler<HTMLInputElement>
   onInput?: React.FormEventHandler<HTMLInputElement>
   ref?: React.Ref<HTMLInputElement>
 }) {
@@ -64,7 +70,10 @@ export function CredentialInput({
         aria-invalid={invalid || undefined}
         aria-describedby={ariaDescribedBy}
         data-invalid={invalid ? '' : undefined}
+        onAnimationStart={onAnimationStart}
+        onBlur={onBlur}
         onChange={onChange}
+        onFocus={onFocus}
         onInput={onInput}
         className={classNames(base.input, styles.input, bare && base.bareInput)}
       />
