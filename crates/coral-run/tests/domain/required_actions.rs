@@ -669,13 +669,8 @@ async fn assert_notification_snapshot_survives_cancellation(
     ids.sort_unstable();
     expected.sort_unstable();
     assert_eq!(ids, expected);
-    assert!(
-        reader
-            .required_action_notifications(actor)
-            .await
-            .unwrap()
-            .is_empty()
-    );
+    let refreshed = reader.required_action_notifications(actor).await.unwrap();
+    assert_eq!(refreshed, []);
 }
 
 struct NotificationPageGate(BlockingGate);
