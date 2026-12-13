@@ -226,19 +226,16 @@ describe('configuring application dirty state', () => {
     )
     expect(onDirtyChange).toHaveBeenLastCalledWith(false)
 
-    // Client authentication change and restore.
     await user.click(screen.getByRole('radio', { name: 'Secret in Basic header' }))
     expect(onDirtyChange).toHaveBeenLastCalledWith(true)
     await user.click(screen.getByRole('radio', { name: 'Secret in request body' }))
     expect(onDirtyChange).toHaveBeenLastCalledWith(false)
 
-    // PKCE change and restore.
     await user.click(screen.getByRole('radio', { name: 'Disable PKCE for this service' }))
     expect(onDirtyChange).toHaveBeenLastCalledWith(true)
     await user.click(screen.getByRole('radio', { name: 'Use S256 PKCE' }))
     expect(onDirtyChange).toHaveBeenLastCalledWith(false)
 
-    // Parameters change, restore, and unmount cleanup while dirty.
     const savedParams = screen.getByLabelText('Additional authorization parameters')
     await user.clear(savedParams)
     expect(onDirtyChange).toHaveBeenLastCalledWith(true)
