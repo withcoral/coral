@@ -262,7 +262,7 @@ async fn organization_owner_lists_workspaces_assigns_owners_archives_and_restore
             &module
                 .list_organization_workspaces(
                     &organization_owner,
-                    &coral_test_support::page_request(None, 100),
+                    &coral_test_support::page_request(None, crate::MAX_LIST_PAGE_SIZE),
                 )
                 .await
                 .expect("Organization Owner lists every Workspace")
@@ -273,7 +273,10 @@ async fn organization_owner_lists_workspaces_assigns_owners_archives_and_restore
     // Listing and assignment need Organization Owner authority, not Workspace ownership.
     assert!(matches!(
         module
-            .list_organization_workspaces(&creator, &coral_test_support::page_request(None, 100))
+            .list_organization_workspaces(
+                &creator,
+                &coral_test_support::page_request(None, crate::MAX_LIST_PAGE_SIZE)
+            )
             .await,
         Err(Error::PermissionDenied(Denial::OrganizationOwnerRequired))
     ));
@@ -320,7 +323,7 @@ async fn organization_owner_lists_workspaces_assigns_owners_archives_and_restore
             &module
                 .list_organization_workspaces(
                     &organization_owner,
-                    &coral_test_support::page_request(None, 100),
+                    &coral_test_support::page_request(None, crate::MAX_LIST_PAGE_SIZE),
                 )
                 .await
                 .expect("list Workspaces")
@@ -610,7 +613,7 @@ async fn the_last_designated_owner_cannot_leave_be_removed_or_be_demoted() {
             .list_owners(
                 &owner,
                 workspace.id(),
-                &coral_test_support::page_request(None, 100),
+                &coral_test_support::page_request(None, crate::MAX_LIST_PAGE_SIZE),
             )
             .await
             .expect("list Owners")
@@ -650,7 +653,7 @@ async fn the_last_designated_owner_cannot_leave_be_removed_or_be_demoted() {
         module
             .list_organization_workspaces(
                 &organization_owner,
-                &coral_test_support::page_request(None, 100),
+                &coral_test_support::page_request(None, crate::MAX_LIST_PAGE_SIZE),
             )
             .await
             .expect("list Workspaces")
@@ -689,7 +692,7 @@ async fn the_last_designated_owner_cannot_leave_be_removed_or_be_demoted() {
     let listed = module
         .list_organization_workspaces(
             &organization_owner,
-            &coral_test_support::page_request(None, 100),
+            &coral_test_support::page_request(None, crate::MAX_LIST_PAGE_SIZE),
         )
         .await
         .expect("list Workspaces")
@@ -1570,16 +1573,24 @@ pub(crate) async fn list_organization_memberships(
 ) -> Result<Vec<(crate::OrganizationMembership, crate::UserProfile)>, Error> {
     let mut after = None;
     let mut items = Vec::new();
+    let mut pages = 0usize;
     loop {
         let page = list_organization_memberships_page(
             organization,
             actor,
-            &coral_test_support::page_request(after, crate::MAX_LIST_PAGE_SIZE),
+            &coral_test_support::page_request(after.clone(), crate::MAX_LIST_PAGE_SIZE),
         )
         .await?;
+        pages += 1;
+        assert!(pages <= 1000, "the list does not end");
         items.extend(page.items);
         match page.next_after {
-            Some(next) => after = Some(next),
+            Some(next) => {
+                if let Some(previous) = &after {
+                    assert!(previous < &next, "the list cursor does not advance");
+                }
+                after = Some(next);
+            }
             None => return Ok(items),
         }
     }
@@ -1706,7 +1717,7 @@ async fn upgrade_makes_enabled_organization_owners_designated_owners_everywhere(
             .inspect_memberships(
                 &organization_owner,
                 workspace.id(),
-                &coral_test_support::page_request(None, 100),
+                &coral_test_support::page_request(None, crate::MAX_LIST_PAGE_SIZE),
             )
             .await
             .unwrap_or_else(|error| panic!("{name}: backfilled Memberships have metadata: {error}"))

@@ -626,6 +626,7 @@ impl OrganizationModule {
 
     /// Reads one forward page of current Membership and safe profile evidence
     /// inside the caller's read snapshot, ordered by User in byte order.
+    /// Disabled Memberships remain visible; removed Memberships do not.
     /// # Errors
     /// Rejects oversized page requests, or denies absent, disabled, or
     /// non-Owner authority before reading the directory; never writes or commits.

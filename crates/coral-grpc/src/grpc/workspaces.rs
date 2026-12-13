@@ -303,7 +303,11 @@ pub(super) struct RollingPageToken<'a> {
 }
 
 impl<'a> RollingPageToken<'a> {
-    pub(super) const fn new(scope: &'a str, legacy_prefix: &'a str) -> Self {
+    pub(super) fn new(scope: &'a str, legacy_prefix: &'a str) -> Self {
+        debug_assert!(
+            is_legacy_token_scope(scope),
+            "unexpected rolling page token scope: {scope}"
+        );
         Self {
             scope,
             legacy_prefix,
@@ -357,13 +361,65 @@ impl<'a> RollingPageToken<'a> {
 
 fn decode_scoped_token(token: &str) -> Option<(String, String)> {
     let bytes = URL_SAFE_NO_PAD.decode(token).ok()?;
-    serde_json::from_slice(&bytes).ok()
+    let (bound, wire_after): (String, String) = serde_json::from_slice(&bytes).ok()?;
+    let canonical = serde_json::to_vec(&(&bound, &wire_after)).ok()?;
+    if URL_SAFE_NO_PAD.encode(canonical) != token || !is_legacy_token_scope(&bound) {
+        return None;
+    }
+    Some((bound, wire_after))
+}
+
+/// Whether `scope` has one of the collection-bound shapes that [`page_token`]
+/// mints, so [`RollingPageToken`] distinguishes a previous-release scoped token
+/// (including a cross-user or cross-collection one, which must fail closed)
+/// from a plain [`PageKey`] whose text happens to decode as a base64 JSON pair.
+fn is_legacy_token_scope(scope: &str) -> bool {
+    let valid_user = |user: &str| coral_workspace::UserId::parse(user).is_ok();
+    if let Some(user) = scope
+        .strip_suffix(":workspaces")
+        .or_else(|| scope.strip_suffix(":organizationMemberships"))
+        .or_else(|| scope.strip_suffix(":organizationWorkspaces"))
+    {
+        return valid_user(user);
+    }
+    if let Some(prefix) = scope
+        .strip_suffix(":agents")
+        .or_else(|| scope.strip_suffix(":memberships"))
+        .or_else(|| scope.strip_suffix(":owners"))
+    {
+        return prefix
+            .rsplit_once(':')
+            .is_some_and(|(user, ws)| valid_user(user) && WorkspaceId::parse(ws).is_ok());
+    }
+    if let Some(prefix) = scope.strip_suffix(":providers") {
+        return prefix
+            .rsplit_once(":workspaces/")
+            .is_some_and(|(user, ws)| valid_user(user) && WorkspaceId::parse(ws).is_ok());
+    }
+    if let Some(prefix) = scope
+        .strip_suffix(":tools")
+        .or_else(|| scope.strip_suffix(":tool-access"))
+    {
+        return prefix
+            .rsplit_once("/providers/")
+            .is_some_and(|(rest, provider)| {
+                coral_provider::ProviderId::parse(provider).is_ok()
+                    && rest.rsplit_once(":workspaces/").is_some_and(|(user, ws)| {
+                        valid_user(user) && WorkspaceId::parse(ws).is_ok()
+                    })
+            });
+    }
+    false
 }
 
 /// Tokens are opaque continuation positions, never authority. Every page reloads
 /// current visibility; binding to User, parent and collection prevents reuse elsewhere.
 /// Decodes a non-authorizing continuation before a bounded repository read.
 fn page_start(size: i32, token: &str, scope: &str) -> Result<(u32, String), Status> {
+    debug_assert!(
+        is_legacy_token_scope(scope),
+        "unexpected page token scope: {scope}"
+    );
     let size = page_size(coral_workspace::MAX_LIST_PAGE_SIZE, size, token)?;
     let after = if token.is_empty() {
         String::new()
@@ -539,6 +595,7 @@ impl wire::workspace_service_server::WorkspaceService for GrpcServices {
 
 #[cfg(test)]
 mod tests {
+    use base64::Engine as _;
     use coral_db::PageKey;
     use coral_tools::{PrivateToolPath, SharedToolLifecycleEventKey};
     use coral_workspace::Error as E;
@@ -617,10 +674,12 @@ mod tests {
             &format!("{agent_prefix}{agent_key}"),
         )
         .unwrap();
+        let wrong_collection = super::page_token("owner:workspaces", "Alpha").unwrap();
         let wrong_prefix = super::page_token(&agent_scope, &format!("users/{agent_key}")).unwrap();
         let empty_wire = super::page_token(&agent_scope, "").unwrap();
         for bad in [
             wrong_user.as_str(),
+            wrong_collection.as_str(),
             wrong_prefix.as_str(),
             empty_wire.as_str(),
             "not an agent id",
@@ -632,6 +691,19 @@ mod tests {
                 "{bad}"
             );
         }
+
+        // A plain PrincipalId whose text happens to be valid base64 for a
+        // non-scope JSON pair is read as a plain cursor, not misclassified as a
+        // cross-scope token.
+        for plain in [
+            super::URL_SAFE_NO_PAD.encode(r#"["a","b"]"#),
+            super::URL_SAFE_NO_PAD.encode(r#"["foo:bar","baz"]"#),
+            super::URL_SAFE_NO_PAD.encode(r#"[ "owner:workspaces" , "Alpha" ]"#),
+        ] {
+            let key = PrincipalId::parse(&plain).unwrap();
+            let parsed = rolling.page_request::<PrincipalId>(5, &plain).unwrap();
+            assert_eq!(parsed.after, Some(key), "{plain}");
+        }
     }
 
     #[test]
@@ -640,13 +712,26 @@ mod tests {
         use coral_workspace::{UserId, WorkspaceId};
 
         let ws = "a0000000-0000-4000-8000-00000000000b";
+        let provider = "b0000000-0000-4000-8000-000000000013";
         let user = UserId::parse("user:ada").unwrap();
-        let org_rolling = super::RollingPageToken::new("owner:org", "users/");
+        let org_rolling = super::RollingPageToken::new(
+            "owner:organizationMemberships",
+            "organizationMemberships/",
+        );
         let user_token = org_rolling.next_page_token(Some(&user)).unwrap();
         for cursor in [user_token.as_str(), "user:ada"] {
             let parsed = org_rolling.page_request::<UserId>(0, cursor).unwrap();
             assert_eq!((parsed.size.get(), parsed.after), (30, Some(user.clone())));
         }
+        let tuple_user_text = super::URL_SAFE_NO_PAD.encode(r#"["a","b"]"#);
+        let tuple_user = UserId::parse(&tuple_user_text).unwrap();
+        assert_eq!(
+            org_rolling
+                .page_request::<UserId>(10, &tuple_user_text)
+                .unwrap()
+                .after,
+            Some(tuple_user)
+        );
         assert_eq!(
             org_rolling
                 .page_request::<UserId>(101, "")
@@ -656,7 +741,8 @@ mod tests {
         );
 
         let workspace = WorkspaceId::parse(ws).unwrap();
-        let ws_rolling = super::RollingPageToken::new("owner:orgWs", "workspaces/");
+        let ws_rolling =
+            super::RollingPageToken::new("owner:organizationWorkspaces", "workspaces/");
         let ws_token = ws_rolling.next_page_token(Some(&workspace)).unwrap();
         for cursor in [ws_token.as_str(), ws] {
             let parsed = ws_rolling.page_request::<WorkspaceId>(10, cursor).unwrap();
@@ -671,7 +757,8 @@ mod tests {
         );
 
         let tool = ToolKey::parse("getForecast").unwrap();
-        let default_tools = super::RollingPageToken::new("owner:p:tools", "");
+        let tool_scope = format!("owner:workspaces/{ws}/providers/{provider}:tools");
+        let default_tools = super::RollingPageToken::new(&tool_scope, "");
         let wide_tools = default_tools.with_limit(MAX_TOOL_LISTING_PAGE);
         let tool_token = wide_tools.next_page_token(Some(&tool)).unwrap();
         for cursor in [tool_token.as_str(), "getForecast"] {
@@ -681,6 +768,14 @@ mod tests {
                 (1000, Some(tool.clone()))
             );
         }
+        let tuple_tool = ToolKey::parse(&tuple_user_text).unwrap();
+        assert_eq!(
+            wide_tools
+                .page_request::<ToolKey>(10, &tuple_user_text)
+                .unwrap()
+                .after,
+            Some(tuple_tool)
+        );
         assert_eq!(
             default_tools
                 .page_request::<ToolKey>(101, "")

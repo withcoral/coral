@@ -1,4 +1,7 @@
-use crate::tests::{at_version, set_upstream_disabled_at as set_upstream};
+use crate::tests::{
+    at_version, list_organization_memberships as list_memberships,
+    set_upstream_disabled_at as set_upstream,
+};
 use crate::{
     AuthenticatedUser, ChangeContext, IfMatch, OrganizationModule, OrganizationRole, TraceId,
     UserId,
@@ -1482,7 +1485,7 @@ async fn hold_owner_by_email_refuses_non_owners_and_ambiguous_emails_without_wri
         .unwrap();
     tx.commit().await.unwrap();
 
-    let memberships_before = org.list_memberships(enabled_owner.actor()).await.unwrap();
+    let memberships_before = list_memberships(&org, enabled_owner.actor()).await.unwrap();
     let events_before = org
         .list_lifecycle_events(enabled_owner.actor())
         .await
@@ -1521,7 +1524,7 @@ async fn hold_owner_by_email_refuses_non_owners_and_ambiguous_emails_without_wri
     }
 
     assert_eq!(
-        org.list_memberships(enabled_owner.actor()).await.unwrap(),
+        list_memberships(&org, enabled_owner.actor()).await.unwrap(),
         memberships_before
     );
     assert_eq!(
