@@ -506,7 +506,7 @@ async fn upstream_suspension_governs_authority_dispatch_totals_and_rejoin() {
         .await
         .unwrap();
 
-    let assert_state = |expected_upstream: bool, expected_effective: bool| {
+    let assert_state = |expected_upstream: bool| {
         let database = database.clone();
         let organization = organization.clone();
         let workspaces = workspaces.clone();
@@ -514,6 +514,7 @@ async fn upstream_suspension_governs_authority_dispatch_totals_and_rejoin() {
         let member = member.clone();
         let workspace_id = workspace.id().clone();
         async move {
+            let expected_enabled = !expected_upstream;
             let member_id = member.actor().user_id();
             let listed = organization.list_memberships(owner.actor()).await.unwrap();
             let (current, _) = listed
@@ -521,7 +522,7 @@ async fn upstream_suspension_governs_authority_dispatch_totals_and_rejoin() {
                 .find(|(m, _)| m.user_id() == member_id)
                 .unwrap();
             assert_eq!(current.upstream_disabled(), expected_upstream);
-            assert_eq!(current.enabled(), expected_effective);
+            assert_eq!(current.enabled(), expected_enabled);
 
             let principal = crate::AuthenticatedPrincipal::user(member.actor().clone());
             let authority = organization.resolve_user_authority(member_id).await;
@@ -551,7 +552,7 @@ async fn upstream_suspension_governs_authority_dispatch_totals_and_rejoin() {
                 .unwrap();
             tx.commit().await.unwrap();
 
-            if expected_effective {
+            if expected_enabled {
                 authority.unwrap();
                 run_admission.unwrap();
                 dispatch.unwrap();
@@ -578,7 +579,7 @@ async fn upstream_suspension_governs_authority_dispatch_totals_and_rejoin() {
 
     // 1. Enabled (!upstream)
     assert!(!initial.upstream_disabled());
-    let state = assert_state(false, true).await;
+    let state = assert_state(false).await;
 
     // 2. Upstream disabled
     let suspended = set_upstream(&database, member_id, true, 2).await;
@@ -587,7 +588,7 @@ async fn upstream_suspension_governs_authority_dispatch_totals_and_rejoin() {
     assert_eq!(suspended.version, state.version().next().unwrap());
     let repeat = set_upstream(&database, member_id, true, 3).await;
     assert!(!repeat.changed, "idempotent upstream sync writes no change");
-    let state = assert_state(true, false).await;
+    let state = assert_state(true).await;
 
     // Repeated login never lifts upstream suspension.
     let after_login = organization.provision_login(&member).await.unwrap();
@@ -597,7 +598,7 @@ async fn upstream_suspension_governs_authority_dispatch_totals_and_rejoin() {
     let restored = set_upstream(&database, member_id, false, 4).await;
     assert!(restored.changed);
     assert!(restored.enabled);
-    let state = assert_state(false, true).await;
+    let state = assert_state(false).await;
 
     // 4. Reef removal + upstream sync interaction:
     // Suspend upstream, remove in Reef, reactivate upstream while removed -> rejoin is enabled.
