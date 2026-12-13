@@ -319,17 +319,44 @@ async fn authorization_request_collision_preserves_workspace_scoping_and_exact_r
             .await,
         Err(crate::Error::AccountNotFound)
     ));
+    let agent = workspaces
+        .create_agent(
+            &context,
+            &RequestId::generate(),
+            left.id(),
+            coral_workspace::AgentDisplayName::parse("Collision").unwrap(),
+            None,
+        )
+        .await
+        .unwrap();
+    // Keep `oauth` as `None` so target-kind mismatch alone triggers the conflict.
     assert!(matches!(
         accounts
-            .start_authorization(
+            .start_agent_authorization(
+                &context,
+                &left_scope,
+                agent.agent.principal().id(),
+                provider.id(),
+                request.clone(),
+                None,
+            )
+            .await,
+        Err(crate::Error::RequestIdConflict)
+    ));
+    // Keep the User target identical so `oauth` client mismatch alone triggers the conflict.
+    assert!(matches!(
+        accounts
+            .start_user_authorization(
                 &context,
                 &left_scope,
                 provider.id(),
-                crate::account::OAuthClient::from_provider(
-                    "https://coral.example.test/oauth/callback".into(),
-                )
-                .unwrap(),
                 request.clone(),
+                Some(
+                    crate::account::OAuthClient::from_provider(
+                        "https://coral.example.test/oauth/callback".into(),
+                    )
+                    .unwrap(),
+                ),
             )
             .await,
         Err(crate::Error::RequestIdConflict)

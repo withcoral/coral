@@ -1217,12 +1217,10 @@ impl FlowFixture {
     async fn complete(
         &self,
         actor: &coral_workspace::AuthenticatedUser,
-        setup: &crate::ProviderSetup,
         state: &str,
         code: &str,
         at: i64,
     ) -> Result<crate::account::SetupAuthentication, Error> {
-        let _ = setup;
         self.harness
             .accounts
             .complete_setup_code(&change_context(actor.clone(), at, '3'), state, code)
@@ -1277,10 +1275,7 @@ async fn cancellation_and_expiry_leave_no_usable_credential() {
         let canceled = fixture.prepare(10).await;
         let state = fixture.begin(owner, &canceled, 11).await.unwrap();
         if flow == SetupFlow::Ready {
-            let sealed = fixture
-                .complete(owner, &canceled, &state, CODE, 12)
-                .await
-                .unwrap();
+            let sealed = fixture.complete(owner, &state, CODE, 12).await.unwrap();
             assert!(sealed.provisional_grant_id.is_some(), "{flow:?}");
         }
         let after = fixture
@@ -1319,7 +1314,7 @@ async fn cancellation_and_expiry_leave_no_usable_credential() {
         assert!(
             matches!(
                 fixture
-                    .complete(owner, &expiring, &state, CODE, 101 + 15 * MINUTE)
+                    .complete(owner, &state, CODE, 101 + 15 * MINUTE)
                     .await,
                 Err(Error::AccountInput)
             ),
@@ -1352,7 +1347,7 @@ async fn cancellation_and_expiry_leave_no_usable_credential() {
                     .await
                     .unwrap();
                 let sealed = fixture
-                    .complete(owner, &expiring, &state, CODE, 103 + 15 * MINUTE)
+                    .complete(owner, &state, CODE, 103 + 15 * MINUTE)
                     .await
                     .unwrap();
                 assert!(sealed.authorized);
@@ -1442,7 +1437,7 @@ async fn callbacks_are_fenced_against_replay_forgery_and_superseded_flows() {
         assert_ne!(superseded, current, "{flow:?}");
         assert!(
             matches!(
-                fixture.complete(owner, &setup, &superseded, CODE, 22).await,
+                fixture.complete(owner, &superseded, CODE, 22).await,
                 Err(Error::AccountInput)
             ),
             "{flow:?}"
@@ -1458,29 +1453,21 @@ async fn callbacks_are_fenced_against_replay_forgery_and_superseded_flows() {
         crate::tests::join_as_owner(&fixture.harness.workspaces, &other, &fixture.scope).await;
         assert!(
             matches!(
-                fixture.complete(&other, &setup, &current, CODE, 23).await,
+                fixture.complete(&other, &current, CODE, 23).await,
                 Err(Error::ProviderSetupNotFound)
             ),
             "{flow:?}"
         );
-        let completed = fixture
-            .complete(owner, &setup, &current, CODE, 30)
-            .await
-            .unwrap();
+        let completed = fixture.complete(owner, &current, CODE, 30).await.unwrap();
         assert!(completed.authorized, "{flow:?}");
         // The same callback again returns the committed result without a second exchange.
-        let replay = fixture
-            .complete(owner, &setup, &current, CODE, 31)
-            .await
-            .unwrap();
+        let replay = fixture.complete(owner, &current, CODE, 31).await.unwrap();
         assert_eq!(replay.authorization, completed.authorization, "{flow:?}");
         assert_eq!(fixture.tokens(), 1, "{flow:?}");
         // A different code for the same state is a forgery, not a replay.
         assert!(
             matches!(
-                fixture
-                    .complete(owner, &setup, &current, "other-code", 32)
-                    .await,
+                fixture.complete(owner, &current, "other-code", 32).await,
                 Err(Error::AccountInput)
             ),
             "{flow:?}"

@@ -47,6 +47,23 @@ async fn each_published_builtin_generation_retains_the_coral_defined_catalog() {
     let targets = coral_catalog::available_search_targets_in_transaction(&mut transaction, &first)
         .await
         .unwrap();
+    // The retained Generation keeps the enabled default the catalog declares
+    // for the Tools that change only the caller's own Private Tools and for
+    // the Sub-agent's two, and for no other Tool, so policy reads it from storage.
+    let enabled_by_default = |facts: coral_catalog::ToolPolicyFacts, key: &str| {
+        assert_eq!(
+            facts.declares_enabled_by_default(),
+            [
+                "addCustomTool",
+                "updateCustomTool",
+                "removeCustomTool",
+                "agent",
+                "cancelAgent"
+            ]
+            .contains(&key),
+            "{key}"
+        );
+    };
     // Each declared contract: hints, so the default Tool Access State
     // follows, and the declaration a Program reads.
     for (tool_key, hints, declared) in [
@@ -207,18 +224,7 @@ async fn each_published_builtin_generation_retains_the_coral_defined_catalog() {
         assert_eq!(tool.relative_path(), key);
         assert_eq!(tool.availability(), ToolAvailability::Available);
         assert_eq!(tool.hints(), hints, "{key}");
-        assert_eq!(
-            tool.policy_facts().declares_enabled_by_default(),
-            [
-                "addCustomTool",
-                "updateCustomTool",
-                "removeCustomTool",
-                "agent",
-                "cancelAgent"
-            ]
-            .contains(&key),
-            "{key}"
-        );
+        enabled_by_default(tool.policy_facts(), key);
         let ExecutionBinding::Builtin(binding) = tool.execution_binding() else {
             panic!("a built-in Tool has a built-in Execution Binding");
         };
@@ -265,23 +271,6 @@ async fn each_published_builtin_generation_retains_the_coral_defined_catalog() {
     let mut core = target_keys.clone();
     core.retain(|key| !["agent", "cancelAgent"].contains(key));
     assert_eq!(without, core);
-    // The retained Generation keeps the enabled default the catalog declares
-    // for the Tools that change only the caller's own Private Tools and for
-    // the Sub-agent's two, and for no other Tool, so policy reads it from storage.
-    let enabled_by_default = |facts: coral_catalog::ToolPolicyFacts, key: &str| {
-        assert_eq!(
-            facts.declares_enabled_by_default(),
-            [
-                "addCustomTool",
-                "updateCustomTool",
-                "removeCustomTool",
-                "agent",
-                "cancelAgent"
-            ]
-            .contains(&key),
-            "{key}"
-        );
-    };
     for target in &targets {
         enabled_by_default(target.policy_facts(), target.key().as_str());
     }

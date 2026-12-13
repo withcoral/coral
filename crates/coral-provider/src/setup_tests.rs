@@ -40,7 +40,7 @@ async fn unconfirmed_authentication_review_does_not_require_a_materializable_cat
         .prepare_setup(
             &context,
             workspace.id(),
-            crate::ProviderSetupSource::OpenApiDocument(document),
+            ProviderSetupSource::OpenApiDocument(document),
             None,
         )
         .await
@@ -270,14 +270,10 @@ async fn upgrade_gives_a_setup_without_a_deadline_the_one_creation_stores() {
     let server = MockServer::start().await;
     let create = || async {
         providers
-            .prepare_setup(
+            .prepare_openapi_fixture(
                 &context,
                 owner,
-                crate::ProviderSetupSource::OpenApiDocument(
-                    coral_catalog::OpenApiDocument::parse(&credential_free_openapi(&server))
-                        .unwrap(),
-                ),
-                None,
+                coral_catalog::OpenApiDocument::parse(&credential_free_openapi(&server)).unwrap(),
             )
             .await
             .unwrap()
@@ -328,7 +324,7 @@ async fn configuration_confirmation_pins_input_and_invalid_edits_preserve_author
         .prepare_setup(
             &context,
             workspace.id(),
-            crate::ProviderSetupSource::OpenApiDocument(
+            ProviderSetupSource::OpenApiDocument(
                 coral_catalog::OpenApiDocument::parse(&credential_free_openapi(&server)).unwrap(),
             ),
             None,
@@ -2156,13 +2152,10 @@ impl Choices {
         if let Self::ConfidentialApplication = self {
             let setup = harness
                 .providers
-                .prepare_setup(
+                .prepare_openapi_fixture(
                     &change_context(owner.clone(), 10, '1'),
                     scope,
-                    ProviderSetupSource::OpenApiDocument(
-                        crate::OpenApiDocument::parse(document).unwrap(),
-                    ),
-                    None,
+                    crate::OpenApiDocument::parse(document).unwrap(),
                 )
                 .await
                 .unwrap();

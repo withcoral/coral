@@ -82,12 +82,11 @@ impl Fixture {
             coral_tools::AuthoredToolDescription::parse(description)?,
             coral_tools::AuthoredToolSource::parse(source)?,
         );
-        let search = coral_search::UniversalSearchModule::new(
-            self.tasks.database.clone(),
-            self.tasks.workspaces.clone(),
+        let declarations = coral_search::CallerToolDeclarations::new(
+            &self.search,
+            &call.actor,
+            &call.workspace_id,
         );
-        let declarations =
-            coral_search::CallerToolDeclarations::new(&search, &call.actor, &call.workspace_id);
         let prepared = self
             .functions
             .prepare_save(
