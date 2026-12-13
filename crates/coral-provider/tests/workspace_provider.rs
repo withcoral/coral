@@ -64,22 +64,14 @@ async fn listed_providers(
     actor: &AuthenticatedUser,
     workspace: &WorkspaceId,
 ) -> Vec<coral_provider::Provider> {
-    let mut tx = providers
-        .database()
-        .begin_read_snapshot()
-        .await
-        .expect("begin read snapshot");
-    let listed = providers
-        .published_providers_in_snapshot(
-            &mut tx,
+    providers
+        .published_providers(
             &coral_workspace::AuthenticatedPrincipal::user(actor.clone()),
             workspace,
             coral_db::UnixNanos::new(20),
         )
         .await
-        .expect("list Workspace Providers");
-    tx.rollback().await.expect("rollback read snapshot");
-    listed
+        .expect("list Workspace Providers")
         .into_iter()
         .map(|published| published.provider)
         .collect()

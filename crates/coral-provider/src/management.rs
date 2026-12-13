@@ -237,6 +237,41 @@ impl ProviderModule {
         Ok(published)
     }
 
+    /// Lists every Workspace Provider that `actor` reaches at `now` in a read
+    /// snapshot.
+    ///
+    /// # Errors
+    /// Returns current Workspace authority, persistence, or corrupt-evidence failures.
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub async fn published_providers(
+        &self,
+        actor: &coral_workspace::AuthenticatedPrincipal,
+        workspace: &WorkspaceId,
+        now: coral_db::UnixNanos,
+    ) -> Result<Vec<crate::PublishedProvider>, Error> {
+        let mut tx = self.database.begin_read_snapshot().await?;
+        let published = self
+            .published_providers_in_snapshot(&mut tx, actor, workspace, now)
+            .await;
+        tx.rollback().await?;
+        published
+    }
+
+    /// Returns the Workspace's Built-in Provider id in a read snapshot.
+    ///
+    /// # Errors
+    /// Returns a persistence or corrupt-data failure.
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub async fn builtin_provider(
+        &self,
+        workspace: &WorkspaceId,
+    ) -> Result<Option<ProviderId>, Error> {
+        let mut tx = self.database.begin_read_snapshot().await?;
+        let builtin = crate::builtin_provider_in_transaction(&mut tx, workspace).await;
+        tx.rollback().await?;
+        builtin
+    }
+
     /// Whether a Provider in this Workspace already uses `namespace`, so a
     /// Publication under it would fail with a namespace conflict.
     ///

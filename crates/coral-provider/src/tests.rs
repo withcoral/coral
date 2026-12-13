@@ -269,12 +269,9 @@ pub(crate) async fn published_providers(
     actor: &coral_workspace::AuthenticatedPrincipal,
     workspace: &coral_workspace::WorkspaceId,
 ) -> Result<Vec<crate::PublishedProvider>, crate::Error> {
-    let mut tx = providers.database.begin_read_snapshot().await?;
-    let published = providers
-        .published_providers_in_snapshot(&mut tx, actor, workspace, UnixNanos::new(20))
-        .await;
-    tx.rollback().await?;
-    published
+    providers
+        .published_providers(actor, workspace, UnixNanos::new(20))
+        .await
 }
 
 pub(crate) fn callback_query(state: &str, code: &str) -> String {

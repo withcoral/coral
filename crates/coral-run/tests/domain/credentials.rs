@@ -389,28 +389,8 @@ impl PublicClientAccount {
             )
             .await
             .unwrap();
-        let state = url::Url::parse(authorization.authorization_url.as_deref().unwrap())
-            .unwrap()
-            .query_pairs()
-            .find(|(key, _)| key == "state")
-            .unwrap()
-            .1
-            .into_owned();
-        let query = url::form_urlencoded::Serializer::new(String::new())
-            .append_pair("state", &state)
-            .append_pair("code", "code-canary")
-            .finish();
-        assert_eq!(
-            accounts.complete_callback(context, &query).await.unwrap(),
-            coral_provider::account::CallbackCompletion::Account {
-                owner: tool.workspace_id.clone(),
-                authorization_id: authorization.id,
-            }
-        );
-        accounts
-            .get_authorization(context, &tool.workspace_id, authorization.id)
+        complete_oauth(accounts, context, &tool.workspace_id, &authorization)
             .await
-            .unwrap()
             .account_id
             .unwrap()
     }

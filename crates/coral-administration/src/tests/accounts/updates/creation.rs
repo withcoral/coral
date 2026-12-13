@@ -137,17 +137,14 @@ async fn create_and_remove(removal: Removal, shared: bool, removal_first: bool) 
             .await
             .unwrap_err();
     }
-    let mut tx = providers.database().begin_read_snapshot().await.unwrap();
     let listed = providers
-        .published_providers_in_snapshot(
-            &mut tx,
+        .published_providers(
             &coral_workspace::AuthenticatedPrincipal::user(f.member.clone()),
             f.workspace.id(),
             coral_db::UnixNanos::new(100),
         )
         .await
         .unwrap();
-    tx.rollback().await.unwrap();
     assert_eq!(listed.len(), if removal_first { 1 } else { 2 });
     assert_eq!(
         providers

@@ -1041,6 +1041,10 @@ pub enum PrivateToolScope {
 }
 
 /// Accepted Private Tool lifecycle action.
+#[cfg_attr(
+    not(any(test, feature = "test-fixtures")),
+    expect(unreachable_pub, reason = "re-exported only under test-fixtures")
+)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LifecycleAction {
     /// A previously absent current path was created.
@@ -1074,6 +1078,10 @@ impl LifecycleAction {
 }
 
 /// Accepted result carried by a Private Tool lifecycle Event.
+#[cfg_attr(
+    not(any(test, feature = "test-fixtures")),
+    expect(unreachable_pub, reason = "re-exported only under test-fixtures")
+)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LifecycleOutcome {
     /// The authoring change and Event committed together.
@@ -1099,6 +1107,7 @@ impl LifecycleOutcome {
 }
 
 /// Safe immutable evidence of one accepted Private Tool authoring change.
+#[cfg(any(test, feature = "test-fixtures"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdministrativeLifecycleEvent {
     workspace_id: WorkspaceId,
@@ -1112,8 +1121,8 @@ pub struct AdministrativeLifecycleEvent {
     trace_id: TraceId,
 }
 
+#[cfg(any(test, feature = "test-fixtures"))]
 impl AdministrativeLifecycleEvent {
-    #[cfg(any(test, feature = "test-fixtures"))]
     #[expect(
         clippy::too_many_arguments,
         reason = "the immutable Event is decoded once at its persistence boundary"

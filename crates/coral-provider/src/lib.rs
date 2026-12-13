@@ -98,12 +98,15 @@ pub use publication::{
     ProviderRegenerationPublication, ProviderRegenerationRequest, ProviderRenamer,
     WorkspaceProviderPublicationRequest, WorkspaceProviderPublisher,
 };
+#[cfg(any(test, feature = "test-fixtures"))]
+pub use types::{AdministrativeLifecycleEvent, LifecycleAction, LifecycleActor, LifecycleOutcome};
 pub use types::{
-    AdministrativeLifecycleEvent, InvocationToolVerification, LifecycleAction, LifecycleActor,
-    LifecycleOutcome, ManagementRequestId, Provider, ProviderDisplayName, ProviderId,
+    InvocationToolVerification, ManagementRequestId, Provider, ProviderDisplayName, ProviderId,
     ProviderSearchCatalog, ProviderSetup, ProviderSetupId, ProviderSetupState, ProviderState,
     ResolvedCallPath, ResolvedInvocationTool, SetupRequest, ToolAuthoringMaterial,
 };
+#[cfg(not(any(test, feature = "test-fixtures")))]
+pub(crate) use types::{LifecycleAction, LifecycleActor, LifecycleOutcome};
 
 pub use access::{CredentialRoute, ProviderAccess, ProviderCallRoot, ProviderNamespace, RouteFit};
 use account::setup as setup_credentials;

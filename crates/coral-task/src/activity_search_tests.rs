@@ -76,6 +76,7 @@ async fn a_query_keeps_tasks_whose_intent_or_run_submission_intent_contains_it()
     let by_discovery = f.goal_with("Unrelated goal").await;
     f.commands
         .search(
+            &f.search,
             &f.call(&by_discovery, "Find billing tools"),
             coral_search::SearchInput::default(),
         )
@@ -216,6 +217,7 @@ async fn each_task_on_the_page_says_its_earliest_matching_intent_and_counts_them
     let chores = f.goal_with("Weekly chores").await;
     f.commands
         .search(
+            &f.search,
             &f.call(&chores, "Find invoice tools"),
             coral_search::SearchInput::default(),
         )

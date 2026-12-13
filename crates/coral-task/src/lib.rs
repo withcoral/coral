@@ -1,8 +1,8 @@
 //! Durable Task lifecycle and Principal-specific visibility for Coral.
 //!
 //! This private domain Module is the transport-neutral Interface for starting,
-//! ending, and inspecting Tasks and orchestrating attributed commands above the
-//! Task-free Tools, Search, and Run modules. It generates every Task identity, preserves
+//! ending, and inspecting Tasks and orchestrating attributed Run submissions
+//! above the Task-free Run module. It generates every Task identity, preserves
 //! Workspace and Principal attribution, bounds declared intent, and owns the
 //! one-way transition to a terminal success or failure outcome.
 //!
@@ -19,9 +19,8 @@
 //!   nothing.
 //! - [`TaskModule::get`] and [`TaskModule::list`] apply Principal-specific
 //!   confidentiality through the same Interface used by callers.
-//! - [`TaskCommands`] begins an attempt before work and commits owning mutations,
-//!   typed associations, and completion in one transaction. Search responses are
-//!   retained completely before returning success; other owning content is linked.
+//! - [`TaskCommands`] begins a submission attempt before admission and commits
+//!   Run acceptance, Task association, and attempt completion in one transaction.
 //! - [`TaskModule::activity_roots`] and [`TaskModule::activity_interactions`] read bounded
 //!   summary-only hierarchy pages. Exact scope checks do not browse or count neighbors.
 //!   Context impact sums all retained discovery response bytes and accepted Run totals,

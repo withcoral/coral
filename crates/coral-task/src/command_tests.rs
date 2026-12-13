@@ -33,6 +33,7 @@ struct Fixture {
     test_database: TestDatabase,
     tasks: TaskModule,
     commands: TaskCommands,
+    search: coral_search::UniversalSearchModule,
     /// The index the fixture's saves and deletes notify.
     index: coral_search::SearchIndex,
     runs: coral_run::RunModule,
@@ -191,11 +192,12 @@ impl Fixture {
             .with_clock(clock.clone());
         let search =
             coral_search::UniversalSearchModule::new(database, workspaces).with_clock(clock);
-        let commands = TaskCommands::new(tasks.clone(), search, runs.clone());
+        let commands = TaskCommands::new(tasks.clone(), runs.clone());
         Self {
             test_database: fixture,
             tasks,
             commands,
+            search,
             index,
             runs,
             _serving: serving,
@@ -370,7 +372,7 @@ async fn archived_workspace_description_rejection_remains_in_authorized_task_his
     assert!(matches!(
         fixture
             .commands
-            .describe(&call, "coral.private.answer", &[])
+            .describe(&fixture.search, &call, "coral.private.answer", &[])
             .await,
         Err(Error::Search(coral_search::Error::Workspace(
             coral_workspace::Error::WorkspaceArchived
@@ -411,14 +413,17 @@ async fn describe_bounds_call_paths_by_utf8_bytes() {
 
     // At the bound the path is parsed and looked up; an absent one stays concealed.
     assert!(matches!(
-        fixture.commands.describe(&call, &at_bound, &[]).await,
+        fixture
+            .commands
+            .describe(&fixture.search, &call, &at_bound, &[])
+            .await,
         Err(Error::Search(
             coral_search::Error::AuthoringDescriptionNotFound
         ))
     ));
     let error = fixture
         .commands
-        .describe(&call, &over_bound, &[])
+        .describe(&fixture.search, &call, &over_bound, &[])
         .await
         .expect_err("a Call Path over 1024 bytes");
     let Error::Search(error @ coral_search::Error::InvalidInput(_)) = error else {
@@ -504,7 +509,10 @@ async fn archived_workspace_absent_and_concealed_description_probes_create_no_at
 
     for path in ["coral.private.absent", "coral.private.privateAnswer"] {
         assert!(matches!(
-            fixture.commands.describe(&call, path, &[]).await,
+            fixture
+                .commands
+                .describe(&fixture.search, &call, path, &[])
+                .await,
             Err(Error::Search(
                 coral_search::Error::AuthoringDescriptionNotFound
             ))
@@ -531,7 +539,7 @@ async fn private_tool_descriptions_survive_replacement_and_deletion() {
         .unwrap();
     fixture
         .commands
-        .describe(&call, "coral.private.answer", &[])
+        .describe(&fixture.search, &call, "coral.private.answer", &[])
         .await
         .unwrap();
     fixture
@@ -1347,7 +1355,7 @@ async fn exact_history_preserves_user_privacy_agent_oversight_scope_and_current_
     );
     fixture
         .commands
-        .search(&call, coral_search::SearchInput::default())
+        .search(&fixture.search, &call, coral_search::SearchInput::default())
         .await
         .unwrap();
     fixture
@@ -1504,7 +1512,7 @@ async fn exact_history_preserves_user_privacy_agent_oversight_scope_and_current_
     );
     fixture
         .commands
-        .search(&call, coral_search::SearchInput::default())
+        .search(&fixture.search, &call, coral_search::SearchInput::default())
         .await
         .unwrap();
     assert_eq!(
@@ -1651,7 +1659,7 @@ async fn search_request_validation_happens_after_durable_begin() {
             .len();
         let error = fixture
             .commands
-            .search(&call, input)
+            .search(&fixture.search, &call, input)
             .await
             .expect_err("known validation failure");
         let history = fixture
@@ -1759,7 +1767,7 @@ async fn the_task_modules_clock_dates_its_rechecks_and_its_commands_attempts() {
     );
     fixture
         .commands
-        .search(&call, coral_search::SearchInput::default())
+        .search(&fixture.search, &call, coral_search::SearchInput::default())
         .await
         .expect("the commands recheck the Agent on the Module's clock");
     // The Workspace Owner reads the Agent's history.
@@ -1853,6 +1861,7 @@ async fn registration_expiry_during_lock_waits_prevents_attempt_and_run_acceptan
         );
         fixture.commands.control.arm(point);
         let commands = fixture.commands.clone();
+        let search = fixture.search.clone();
         let mut request = tokio::spawn(async move {
             if point == Checkpoint::AfterBegin {
                 commands
@@ -1861,7 +1870,7 @@ async fn registration_expiry_during_lock_waits_prevents_attempt_and_run_acceptan
                     .map(|_| ())
             } else {
                 commands
-                    .search(&call, coral_search::SearchInput::default())
+                    .search(&search, &call, coral_search::SearchInput::default())
                     .await
                     .map(|_| ())
             }
@@ -2111,6 +2120,7 @@ async fn requested_search_pages_keep_order_context_evidence_and_continuation_aft
     let first = fixture
         .commands
         .search(
+            &fixture.search,
             &call,
             coral_search::SearchInput {
                 query: Some("answer".into()),
@@ -2123,6 +2133,7 @@ async fn requested_search_pages_keep_order_context_evidence_and_continuation_aft
     let second = fixture
         .commands
         .search(
+            &fixture.search,
             &call,
             coral_search::SearchInput {
                 query: Some("answer".into()),
@@ -2222,6 +2233,7 @@ async fn empty_filtered_search_retains_exact_accepted_query_provider_and_limit()
     let page = fixture
         .commands
         .search(
+            &fixture.search,
             &fixture.call(&goal, "Find a missing callable"),
             coral_search::SearchInput {
                 query: Some("  Missing café  ".into()),
@@ -2271,10 +2283,10 @@ async fn repeated_empty_searches_are_distinct_complete_attempts_and_closure_reje
     let (left, right) = tokio::join!(
         fixture
             .commands
-            .search(&call, coral_search::SearchInput::default()),
+            .search(&fixture.search, &call, coral_search::SearchInput::default()),
         fixture
             .commands
-            .search(&call, coral_search::SearchInput::default()),
+            .search(&fixture.search, &call, coral_search::SearchInput::default()),
     );
     assert_eq!(left.unwrap().hits(), []);
     assert_eq!(right.unwrap().hits(), []);
@@ -2332,7 +2344,7 @@ async fn repeated_empty_searches_are_distinct_complete_attempts_and_closure_reje
     assert!(matches!(
         fixture
             .commands
-            .search(&call, coral_search::SearchInput::default())
+            .search(&fixture.search, &call, coral_search::SearchInput::default())
             .await,
         Err(Error::TaskClosed)
     ));
@@ -2357,6 +2369,7 @@ async fn a_search_retained_with_a_cursor_loads_as_a_first_page() {
     fixture
         .commands
         .search(
+            &fixture.search,
             &fixture.call(&goal, "Find a callable"),
             coral_search::SearchInput::default(),
         )

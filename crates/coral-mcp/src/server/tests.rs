@@ -41,7 +41,7 @@ fn server_on(
 ) -> CoreTools {
     let tasks = TaskModule::new(database.clone(), workspaces.clone());
     let search = UniversalSearchModule::new(database.clone(), workspaces.clone());
-    let commands = TaskCommands::new(tasks.clone(), search.clone(), runs.clone());
+    let commands = TaskCommands::new(tasks.clone(), runs.clone());
     CoreTools::new(
         McpRuntime {
             modules: crate::McpModules::new(

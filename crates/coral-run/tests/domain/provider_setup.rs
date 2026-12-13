@@ -430,18 +430,13 @@ impl AdminScope {
 
     /// How many Tools the Workspace's Built-in Provider has.
     async fn builtin_tools(&self) -> usize {
-        let mut tx = self
+        let builtin = self
             .fixture
             .providers
-            .database()
-            .begin_read_snapshot()
-            .await
-            .unwrap();
-        let builtin = coral_provider::builtin_provider_in_transaction(&mut tx, &self.workspace_id)
+            .builtin_provider(&self.workspace_id)
             .await
             .unwrap()
             .expect("the Workspace has its Built-in Provider");
-        tx.rollback().await.unwrap();
         self.fixture
             .providers
             .inspect_catalog_page(

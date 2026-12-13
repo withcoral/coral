@@ -518,11 +518,9 @@ async fn discovery_wire_projects_typed_context_and_exact_deleted_private_tool_re
     let f = Fixture::new().await;
     let actor = AuthenticatedPrincipal::user(f.member.clone());
     let goal = f.task(&actor).await;
-    let commands = coral_task::TaskCommands::new(
-        f.tasks.clone(),
-        coral_search::UniversalSearchModule::new(f.database.database(), f.workspaces.clone()),
-        f.runs.clone(),
-    );
+    let commands = task_commands(&f);
+    let search =
+        coral_search::UniversalSearchModule::new(f.database.database(), f.workspaces.clone());
     let call = coral_task::AttributedCommand::new(
         actor.clone(),
         f.workspace.id().clone(),
@@ -549,7 +547,12 @@ async fn discovery_wire_projects_typed_context_and_exact_deleted_private_tool_re
         .await
         .unwrap();
     let description = commands
-        .describe(&call, "coral.private.answer", &["Answer".to_string()])
+        .describe(
+            &search,
+            &call,
+            "coral.private.answer",
+            &["Answer".to_string()],
+        )
         .await
         .unwrap();
     commands
@@ -564,6 +567,7 @@ async fn discovery_wire_projects_typed_context_and_exact_deleted_private_tool_re
     let provider = "evidence";
     let searched = commands
         .search(
+            &search,
             &call,
             coral_search::SearchInput {
                 query: Some("  private missing café  ".into()),
@@ -790,11 +794,7 @@ async fn action_groups_keep_exec_intent_and_labels_after_selected_run_leaves_que
     publish_http(&f, &server.uri()).await;
     let actor = AuthenticatedPrincipal::user(f.member.clone());
     let goal = f.task(&actor).await;
-    let commands = coral_task::TaskCommands::new(
-        f.tasks.clone(),
-        coral_search::UniversalSearchModule::new(f.database.database(), f.workspaces.clone()),
-        f.runs.clone(),
-    );
+    let commands = task_commands(&f);
     let call = coral_task::AttributedCommand::new(
         actor,
         f.workspace.id().clone(),
@@ -910,11 +910,9 @@ async fn submission_position_is_only_projected_for_activity_browsing_not_exact_e
     let f = Fixture::new().await;
     let actor = AuthenticatedPrincipal::user(f.member.clone());
     let goal = f.task(&actor).await;
-    let commands = coral_task::TaskCommands::new(
-        f.tasks.clone(),
-        coral_search::UniversalSearchModule::new(f.database.database(), f.workspaces.clone()),
-        f.runs.clone(),
-    );
+    let commands = task_commands(&f);
+    let search =
+        coral_search::UniversalSearchModule::new(f.database.database(), f.workspaces.clone());
     let call = coral_task::AttributedCommand::new(
         actor,
         f.workspace.id().clone(),
@@ -923,7 +921,7 @@ async fn submission_position_is_only_projected_for_activity_browsing_not_exact_e
     );
     for _ in 0..3 {
         commands
-            .search(&call, coral_search::SearchInput::default())
+            .search(&search, &call, coral_search::SearchInput::default())
             .await
             .unwrap();
     }
@@ -2266,11 +2264,7 @@ async fn pending_approval(f: &Fixture, token: &str, run: &coral_run::RunId) -> S
 }
 
 pub(super) fn task_commands(f: &Fixture) -> coral_task::TaskCommands {
-    coral_task::TaskCommands::new(
-        f.tasks.clone(),
-        coral_search::UniversalSearchModule::new(f.database.database(), f.workspaces.clone()),
-        f.runs.clone(),
-    )
+    coral_task::TaskCommands::new(f.tasks.clone(), f.runs.clone())
 }
 
 fn parse_outbound_trace_id(header: &str) -> String {
@@ -2549,6 +2543,8 @@ async fn activity_service_projects_sub_agent_turn_provenance_on_runs_and_interac
     let goal = f.task(&actor).await;
     let task_name = format!("workspaces/{}/tasks/{}", f.workspace.id(), goal.id());
     let commands = task_commands(&f);
+    let search =
+        coral_search::UniversalSearchModule::new(f.database.database(), f.workspaces.clone());
 
     let first_sub_agent = "amber-fox-calm-reef";
     let second_sub_agent = "bright-oak-warm-tide";
@@ -2571,6 +2567,7 @@ async fn activity_service_projects_sub_agent_turn_provenance_on_runs_and_interac
     // Direct discovery and direct Run (no Sub-agent origin).
     commands
         .search(
+            &search,
             &command("Direct search", None),
             coral_search::SearchInput::default(),
         )
@@ -2626,6 +2623,7 @@ async fn activity_service_projects_sub_agent_turn_provenance_on_runs_and_interac
     // Second Sub-agent Turn 1: both a non-submit interaction and a succeeded Run on the same Task.
     commands
         .search(
+            &search,
             &command(
                 "Second sub-agent turn 1 search",
                 Some(origin(second_sub_agent, 1)),

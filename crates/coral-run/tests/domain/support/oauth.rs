@@ -166,7 +166,7 @@ pub(crate) async fn complete_oauth(
     context: &ChangeContext,
     workspace: &WorkspaceId,
     authorization: &coral_provider::account::Authorization,
-) {
+) -> coral_provider::account::Authorization {
     let state = url::Url::parse(authorization.authorization_url.as_deref().unwrap())
         .unwrap()
         .query_pairs()
@@ -185,12 +185,13 @@ pub(crate) async fn complete_oauth(
             authorization_id: authorization.id,
         }
     );
+    let settled = accounts
+        .get_authorization(context, workspace, authorization.id)
+        .await
+        .unwrap();
     assert_eq!(
-        accounts
-            .get_authorization(context, workspace, authorization.id)
-            .await
-            .unwrap()
-            .state,
+        settled.state,
         coral_provider::account::AuthorizationState::Succeeded
     );
+    settled
 }

@@ -694,7 +694,7 @@ impl Fixture {
         .unwrap();
         let (runs, serving) = coral_run::testing::serve_on_run_executor(runs).await;
         let search = coral_search::UniversalSearchModule::new(database.clone(), workspaces.clone());
-        let commands = coral_task::TaskCommands::new(tasks.clone(), search.clone(), runs.clone());
+        let commands = coral_task::TaskCommands::new(tasks.clone(), runs.clone());
         let modules = McpModules::new(
             workspaces.clone(),
             tasks.clone(),

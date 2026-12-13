@@ -240,6 +240,7 @@ async fn child_anchors_seek_later_history_without_loading_preceding_pages() {
         fixture
             .commands
             .search(
+                &fixture.search,
                 &fixture.call(&goal, "record discovery"),
                 coral_search::SearchInput::default(),
             )

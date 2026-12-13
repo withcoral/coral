@@ -1,10 +1,14 @@
 use std::collections::BTreeMap;
 
 use coral_catalog::{CatalogSearchTarget, ToolAccessState, ToolKey, ToolPolicyFacts};
+#[cfg(any(test, feature = "test-fixtures"))]
 use coral_db::UnixNanos;
 use coral_provider::ProviderId;
+#[cfg(any(test, feature = "test-fixtures"))]
 use coral_telemetry::TraceId;
-use coral_workspace::{AuthoritySource, UserId, WorkspaceId};
+use coral_workspace::WorkspaceId;
+#[cfg(any(test, feature = "test-fixtures"))]
+use coral_workspace::{AuthoritySource, UserId};
 
 #[cfg(any(test, feature = "test-fixtures"))]
 use crate::Error;
@@ -235,6 +239,10 @@ impl ToolPolicyDecision {
 }
 
 /// Accepted Tool-policy lifecycle action.
+#[cfg_attr(
+    not(any(test, feature = "test-fixtures")),
+    expect(unreachable_pub, reason = "re-exported only under test-fixtures")
+)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LifecycleAction {
     /// An exact Tool Access State was created or changed.
@@ -260,6 +268,10 @@ impl LifecycleAction {
 }
 
 /// Accepted result carried by a Tool-policy lifecycle Event.
+#[cfg_attr(
+    not(any(test, feature = "test-fixtures")),
+    expect(unreachable_pub, reason = "re-exported only under test-fixtures")
+)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LifecycleOutcome {
     /// The policy change and Event committed together.
@@ -285,6 +297,7 @@ impl LifecycleOutcome {
 }
 
 /// Safe immutable evidence of one accepted Tool-policy change.
+#[cfg(any(test, feature = "test-fixtures"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdministrativeLifecycleEvent {
     target: ToolPolicyTarget,
@@ -297,8 +310,8 @@ pub struct AdministrativeLifecycleEvent {
     trace_id: TraceId,
 }
 
+#[cfg(any(test, feature = "test-fixtures"))]
 impl AdministrativeLifecycleEvent {
-    #[cfg(any(test, feature = "test-fixtures"))]
     #[expect(
         clippy::too_many_arguments,
         reason = "the immutable Event projection has one persistence constructor"

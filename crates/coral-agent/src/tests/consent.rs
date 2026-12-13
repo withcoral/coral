@@ -78,17 +78,12 @@ impl Lead {
 
     async fn turn_off(&self, settings: &Settings) {
         let user = self.user();
-        let mut tx = settings
+        let builtin = settings
             .providers
-            .database()
-            .begin_read_snapshot()
-            .await
-            .unwrap();
-        let builtin = coral_provider::builtin_provider_in_transaction(&mut tx, &self.workspace_id)
+            .builtin_provider(&self.workspace_id)
             .await
             .unwrap()
             .unwrap();
-        tx.rollback().await.unwrap();
         let agent = coral_catalog::ToolKey::parse("agent").unwrap();
         let agent = ToolPolicyTarget::new(self.workspace_id.clone(), builtin, agent);
         let off = ToolAccessState::Disabled;

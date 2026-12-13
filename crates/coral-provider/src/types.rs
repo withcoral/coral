@@ -7,6 +7,7 @@ use coral_catalog::{
     ProviderSetupInputKind,
 };
 use coral_db::UnixNanos;
+#[cfg(any(test, feature = "test-fixtures"))]
 use coral_telemetry::TraceId;
 use coral_workspace::{AuthoritySource, IfMatch, UserId};
 use uuid::Uuid;
@@ -713,6 +714,10 @@ impl ResolvedInvocationTool {
 }
 
 /// Provider-domain Administrative Lifecycle Event action.
+#[cfg_attr(
+    not(any(test, feature = "test-fixtures")),
+    expect(unreachable_pub, reason = "re-exported only under test-fixtures")
+)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LifecycleAction {
     /// Mutable Provider display metadata changed.
@@ -770,6 +775,10 @@ pub enum LifecycleAction {
 }
 
 /// Safe accepted or terminal outcome carried by a Provider lifecycle Event.
+#[cfg_attr(
+    not(any(test, feature = "test-fixtures")),
+    expect(unreachable_pub, reason = "re-exported only under test-fixtures")
+)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LifecycleOutcome {
     /// A Provider Setup was accepted.
@@ -803,6 +812,10 @@ impl LifecycleOutcome {
 }
 
 /// Accountable actor for one accepted Provider-domain change.
+#[cfg_attr(
+    not(any(test, feature = "test-fixtures")),
+    expect(unreachable_pub, reason = "re-exported only under test-fixtures")
+)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LifecycleActor {
     /// A User acted with the recorded authority.
@@ -817,6 +830,7 @@ pub enum LifecycleActor {
 }
 
 /// Safe immutable evidence of an accepted Provider-domain change.
+#[cfg(any(test, feature = "test-fixtures"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdministrativeLifecycleEvent {
     workspace_id: Option<WorkspaceId>,
@@ -829,8 +843,8 @@ pub struct AdministrativeLifecycleEvent {
     trace_id: TraceId,
 }
 
+#[cfg(any(test, feature = "test-fixtures"))]
 impl AdministrativeLifecycleEvent {
-    #[cfg(any(test, feature = "test-fixtures"))]
     #[expect(
         clippy::too_many_arguments,
         reason = "the immutable event projection has one persistence constructor"

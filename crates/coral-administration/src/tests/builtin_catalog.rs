@@ -83,12 +83,11 @@ impl Fixture {
 
     async fn builtin(&self, workspace: &Workspace) -> Provider {
         let providers = self.providers(catalog_b());
-        let mut tx = providers.database().begin_read_snapshot().await.unwrap();
-        let builtin = coral_provider::builtin_provider_in_transaction(&mut tx, workspace.id())
+        let builtin = providers
+            .builtin_provider(workspace.id())
             .await
             .unwrap()
             .expect("the Workspace has its Built-in Provider");
-        tx.rollback().await.unwrap();
         providers
             .inspect_provider(&self.owner, workspace.id(), &builtin)
             .await

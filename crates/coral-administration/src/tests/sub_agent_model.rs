@@ -153,17 +153,12 @@ impl Fixture {
     }
 
     async fn target(&self, workspace: &WorkspaceId, key: &str) -> ToolPolicyTarget {
-        let mut tx = self
+        let builtin = self
             .providers
-            .database()
-            .begin_read_snapshot()
-            .await
-            .unwrap();
-        let builtin = coral_provider::builtin_provider_in_transaction(&mut tx, workspace)
+            .builtin_provider(workspace)
             .await
             .unwrap()
             .unwrap();
-        tx.rollback().await.unwrap();
         let key = ToolKey::parse(key).unwrap();
         ToolPolicyTarget::new(workspace.clone(), builtin, key)
     }

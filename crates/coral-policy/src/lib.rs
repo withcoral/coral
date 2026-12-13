@@ -68,10 +68,13 @@ pub use sub_agent::{
     start_sub_agent_off_in_transaction, sub_agent_is_on_in_transaction,
     turn_sub_agent_off_in_transaction,
 };
+#[cfg(any(test, feature = "test-fixtures"))]
+pub use types::{AdministrativeLifecycleEvent, LifecycleAction, LifecycleOutcome};
 pub use types::{
-    AdministrativeLifecycleEvent, ExactToolRules, LifecycleAction, LifecycleOutcome, ListedTool,
-    PrivateToolOwner, ToolPolicyDecision, ToolPolicyTarget,
+    ExactToolRules, ListedTool, PrivateToolOwner, ToolPolicyDecision, ToolPolicyTarget,
 };
+#[cfg(not(any(test, feature = "test-fixtures")))]
+pub(crate) use types::{LifecycleAction, LifecycleOutcome};
 
 /// Exact Workspace Tool-policy Module.
 #[derive(Clone)]

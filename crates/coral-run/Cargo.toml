@@ -52,6 +52,7 @@ tracing-subscriber.workspace = true
 coral-credentials.workspace = true
 coral-workspace = { workspace = true, features = ["test-fixtures"] }
 coral-catalog = { workspace = true, features = ["test-fixtures"] }
+coral-policy = { workspace = true, features = ["test-fixtures"] }
 coral-provider = { workspace = true, features = ["test-fixtures"] }
 axum = { workspace = true, features = ["http1", "tokio"] }
 coral-administration = { workspace = true, features = ["test-fixtures"] }
