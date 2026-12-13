@@ -878,7 +878,8 @@ describe('tool calls inside tool calls', () => {
 
   // Catches: sequential awaiting across expanded tasks, runs, or sibling tool-call waves,
   // unbounded fan-out above 16 reads, non-deterministic branch order when later reads finish
-  // first, or one unavailable branch failing its siblings.
+  // first, one unavailable branch failing its siblings, or sibling workers starting queued reads
+  // after a fatal failure.
   it('loads each expansion wave concurrently with bounded fan-out and deterministic order', async () => {
     const tasks = [1, 2, 3].map((n) => `${workspace}/tasks/${waveId(100 + n)}`)
     const runs = [1, 2, 3].map((n) => `${workspace}/runs/${waveId(200 + n)}`)
@@ -890,8 +891,19 @@ describe('tool calls inside tool calls', () => {
     const taskWave = waveBarrier(3)
     const runWave = waveBarrier(3)
     const callCapWave = waveBarrier(16)
+    const failWave = waveBarrier(16)
     let inFlightCalls = 0
     let maxInFlightCalls = 0
+    let failFirstCall = false
+    const startedOnFailure: string[] = []
+    let releaseSiblings!: () => void
+    const afterFailure = new Promise<void>((resolve) => {
+      releaseSiblings = resolve
+    })
+    let allDrained!: () => void
+    const drained = new Promise<void>((resolve) => {
+      allDrained = resolve
+    })
 
     const { api } = coral({
       activity: {
@@ -972,9 +984,16 @@ describe('tool calls inside tool calls', () => {
           inFlightCalls += 1
           maxInFlightCalls = Math.max(maxInFlightCalls, inFlightCalls)
           try {
-            if (siblings.indexOf(parent) < 16) await callCapWave()
-            if (parent === siblings[0]) await Promise.resolve()
-            if (parent === siblings[2]) refuse('call unavailable', Code.NotFound)
+            if (failFirstCall) {
+              startedOnFailure.push(parent)
+              await failWave()
+              if (parent === siblings[0]) refuse('storage down', Code.Internal)
+              await afterFailure
+            } else {
+              if (siblings.indexOf(parent) < 16) await callCapWave()
+              if (parent === siblings[0]) await Promise.resolve()
+              if (parent === siblings[2]) refuse('call unavailable', Code.NotFound)
+            }
             return {
               run: { ...execution, name: runs[0]!, task: '', requiresAction: false },
               entries: [],
@@ -985,6 +1004,7 @@ describe('tool calls inside tool calls', () => {
             }
           } finally {
             inFlightCalls -= 1
+            if (failFirstCall && inFlightCalls === 0) allDrained()
           }
         },
       },
@@ -1011,6 +1031,16 @@ describe('tool calls inside tool calls', () => {
     expect(wideCalls.branches[siblings[2]!]).toMatchObject({ unavailable: true, rows: [] })
     expect(wideCalls.branches[siblings[0]!]?.unavailable).toBe(false)
     expect(wideCalls.branches[siblings[17]!]?.unavailable).toBe(false)
+
+    // Third load verifies queued reads past the concurrency cap never start after a fatal failure.
+    failFirstCall = true
+    await expect(
+      loadActivity(request({ expand: [runs[0]!, ...siblings], tree: '1' }), api, { scope }),
+    ).rejects.toThrow(/storage down/)
+    releaseSiblings()
+    await drained
+    await Promise.resolve()
+    expect(startedOnFailure).toEqual(siblings.slice(0, 16))
   })
 })
 

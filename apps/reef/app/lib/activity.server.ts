@@ -1702,15 +1702,19 @@ async function readExpansionWave<T, R>(
   if (items.length === 0) return []
   const results = Array.from<readonly [T, R | null]>({ length: items.length })
   let next = 0
+  let failed = false
   await Promise.all(
     Array.from({ length: Math.min(EXPANSION_CONCURRENCY, items.length) }, async () => {
-      while (next < items.length) {
+      while (!failed && next < items.length) {
         const index = next++
         const item = items[index]!
         try {
           results[index] = [item, await read(item)]
         } catch (error) {
-          if (!unavailable(error)) throw error
+          if (!unavailable(error)) {
+            failed = true
+            throw error
+          }
           results[index] = [item, null]
         }
       }

@@ -309,20 +309,27 @@ impl ToolPolicyModule {
                     })
                 }
                 ProviderCallRoot::Shared => {
-                    coral_tools::shared_tool_paths_in_transaction(&mut transaction, workspace_id)
-                        .await
-                        .map_err(tools_error)?
-                        .into_iter()
-                        .map(|(key, path)| (key, path.as_str().to_owned()))
-                        .collect()
+                    let keys: Vec<_> = by_key.keys().cloned().collect();
+                    coral_tools::shared_tool_paths_in_transaction(
+                        &mut transaction,
+                        workspace_id,
+                        &keys,
+                    )
+                    .await
+                    .map_err(tools_error)?
+                    .into_iter()
+                    .map(|(key, path)| (key, path.as_str().to_owned()))
+                    .collect()
                 }
                 ProviderCallRoot::Private
                     if owner.takes_rule_on(coral_catalog::AuthoredToolKind::Private) =>
                 {
+                    let keys: Vec<_> = by_key.keys().cloned().collect();
                     coral_tools::own_private_tool_paths_in_transaction(
                         &mut transaction,
                         workspace_id,
                         actor.principal(),
+                        &keys,
                     )
                     .await
                     .map_err(tools_error)?

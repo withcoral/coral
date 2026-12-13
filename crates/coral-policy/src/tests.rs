@@ -3239,7 +3239,8 @@ async fn an_owner_sets_policy_by_call_path_across_roots_in_one_batch() {
 }
 
 // Catches: `ToolPolicyModule::rules` paging authored Tool paths 100 rows at a
-// time instead of reading each authored root in one statement.
+// time or scanning every unruled authored Tool in the Workspace instead of
+// reading only the ruled Tool Keys in bounded statements.
 #[tokio::test]
 async fn rules_read_authored_tool_paths_in_one_statement_past_one_hundred_tools() {
     use ToolAccessState::{ApprovalRequired, Disabled};
@@ -3277,6 +3278,16 @@ async fn rules_read_authored_tool_paths_in_one_statement_past_one_hundred_tools(
             .publish(&format!("extra.shared_{index}"), ApprovalRequired, 0)
             .await;
     }
+
+    let before = base.fixture.statements_sent();
+    let with_unruled = base
+        .policies
+        .rules(&owner, &base.workspace, None, coral_db::UnixNanos::new(80))
+        .await
+        .expect("read rules with >100 unruled authored Tools");
+    assert_eq!(base.fixture.statements_sent() - before, small_statements);
+    assert_eq!(with_unruled, initial);
+
     base.policies
         .set_access_states(
             &change(base.owner.clone(), 75, 'd'),
@@ -3305,4 +3316,108 @@ async fn rules_read_authored_tool_paths_in_one_statement_past_one_hundred_tools(
         expanded.get("coral.shared.extra.shared_104"),
         Some(&Disabled)
     );
+}
+
+// Catches: authored Tool path reads sending a query for empty input, returning
+// unrequested Tools from the Workspace, or binding past 500 keys in one query.
+#[tokio::test]
+async fn authored_tool_path_reads_filter_requested_keys_and_chunk_past_five_hundred() {
+    let tools = SharedTools::new().await;
+    let base = &tools.base;
+    let owner = AuthenticatedPrincipal::user(base.owner.clone());
+    let extra_private = base
+        .save_private(owner.clone(), "extra.private_requested", None)
+        .await;
+    let _unrequested_private = base
+        .save_private(owner.clone(), "extra.private_unrequested", None)
+        .await;
+    let remind = tools
+        .publish("mail.remind", ToolAccessState::ApprovalRequired, 0)
+        .await;
+    let extra_shared = tools
+        .publish("extra.shared_requested", ToolAccessState::Enabled, 0)
+        .await;
+    let _unrequested_shared = tools
+        .publish("extra.shared_unrequested", ToolAccessState::Enabled, 0)
+        .await;
+
+    let mut transaction = base
+        .policies
+        .database
+        .begin_read_snapshot()
+        .await
+        .expect("begin read snapshot");
+    let before = base.fixture.statements_sent();
+    assert!(
+        coral_tools::own_private_tool_paths_in_transaction(
+            &mut transaction,
+            &base.workspace,
+            owner.principal(),
+            &[],
+        )
+        .await
+        .expect("empty private tool keys")
+        .is_empty()
+    );
+    assert!(
+        coral_tools::shared_tool_paths_in_transaction(&mut transaction, &base.workspace, &[])
+            .await
+            .expect("empty shared tool keys")
+            .is_empty()
+    );
+    assert_eq!(base.fixture.statements_sent(), before);
+
+    let absent: Vec<_> = (0..503)
+        .map(|index| {
+            ToolKey::parse(&format!("00000000-0000-4000-8000-{index:012}")).expect("absent key")
+        })
+        .collect();
+    let mut private_keys = vec![base.owners_tool.clone()];
+    private_keys.extend(absent.iter().cloned());
+    private_keys.push(extra_private.clone());
+    let before = base.fixture.statements_sent();
+    let private_paths = coral_tools::own_private_tool_paths_in_transaction(
+        &mut transaction,
+        &base.workspace,
+        owner.principal(),
+        &private_keys,
+    )
+    .await
+    .expect("chunked private tool paths");
+    assert_eq!(base.fixture.statements_sent() - before, 2);
+    assert_eq!(private_paths.len(), 2);
+    assert!(private_paths.contains_key(&base.owners_tool));
+    assert_eq!(
+        private_paths
+            .get(&extra_private)
+            .map(coral_tools::PrivateToolPath::as_str),
+        Some("extra.private_requested")
+    );
+
+    let mut shared_keys = vec![remind.clone()];
+    shared_keys.extend(absent);
+    shared_keys.push(extra_shared.clone());
+    let before = base.fixture.statements_sent();
+    let shared_paths = coral_tools::shared_tool_paths_in_transaction(
+        &mut transaction,
+        &base.workspace,
+        &shared_keys,
+    )
+    .await
+    .expect("chunked shared tool paths");
+    assert_eq!(base.fixture.statements_sent() - before, 2);
+    assert_eq!(shared_paths.len(), 2);
+    assert_eq!(
+        shared_paths
+            .get(&remind)
+            .map(coral_tools::SharedToolPath::as_str),
+        Some("mail.remind")
+    );
+    assert_eq!(
+        shared_paths
+            .get(&extra_shared)
+            .map(coral_tools::SharedToolPath::as_str),
+        Some("extra.shared_requested")
+    );
+    transaction.rollback().await.expect("rollback");
 }

@@ -132,7 +132,7 @@ impl RunSummaries {
 
 impl RunModule {
     /// Joins an upper owner's authorized snapshot for one page's source-free Run
-    /// summaries, read in one statement.
+    /// summaries, read in one statement; `runs` is at most one page of 100 Runs.
     /// # Errors
     /// Returns a persistence or clock failure; each absent or unauthorized Run
     /// answers [`Error::RunNotFound`] from [`RunSummaries::of`].
