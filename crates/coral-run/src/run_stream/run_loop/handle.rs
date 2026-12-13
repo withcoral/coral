@@ -414,22 +414,28 @@ const LISTENING: u64 = 2;
 /// The number of one Run stream request until its message reaches the
 /// loop. Dropped first, it tells the loop the request leaves nothing to
 /// record, so later requests do not wait for it.
-pub(crate) struct RequestTicket(Option<(u64, LoopHandle)>);
+pub(crate) struct RequestTicket {
+    number: u64,
+    run_loop: Option<LoopHandle>,
+}
 
 impl RequestTicket {
     pub(crate) const fn new(number: u64, run_loop: LoopHandle) -> Self {
-        Self(Some((number, run_loop)))
+        Self {
+            number,
+            run_loop: Some(run_loop),
+        }
     }
 
-    pub(crate) fn number(&self) -> Option<u64> {
-        self.0.as_ref().map(|(number, _run_loop)| *number)
+    pub(crate) const fn number(&self) -> u64 {
+        self.number
     }
 
     /// `message` as the request it answers, once.
     fn carry(&mut self, message: Message) -> Message {
-        match self.0.take() {
-            Some((number, _run_loop)) => Message::Request {
-                number,
+        match self.run_loop.take() {
+            Some(_run_loop) => Message::Request {
+                number: self.number,
                 message: Some(Box::new(message)),
             },
             None => message,
@@ -439,9 +445,9 @@ impl RequestTicket {
 
 impl Drop for RequestTicket {
     fn drop(&mut self) {
-        if let Some((number, run_loop)) = self.0.take() {
+        if let Some(run_loop) = self.run_loop.take() {
             run_loop.send(Message::Request {
-                number,
+                number: self.number,
                 message: None,
             });
         }

@@ -182,23 +182,23 @@ enum Read {
 /// if the Program ends while its body still runs), and its body for child
 /// calls.
 struct Performed {
-    performed: Option<PerformedCall>,
+    call: Option<PerformedCall>,
     body: Arc<ToolBody>,
 }
 
 impl Performed {
-    fn new(performed: PerformedCall) -> Self {
+    fn new(call: PerformedCall) -> Self {
         Self {
-            body: performed.body(),
-            performed: Some(performed),
+            body: call.body(),
+            call: Some(call),
         }
     }
 }
 
 impl Drop for Performed {
     fn drop(&mut self) {
-        if let Some(performed) = self.performed.take() {
-            performed.abandon();
+        if let Some(call) = self.call.take() {
+            call.abandon();
         }
     }
 }
@@ -240,7 +240,7 @@ impl PerformedCalls {
             .unwrap_or_else(PoisonError::into_inner)
             .open
             .remove(&perform)
-            .and_then(|mut performed| performed.performed.take())
+            .and_then(|mut performed| performed.call.take())
     }
 
     fn close(&self) {
@@ -400,20 +400,20 @@ impl Reader {
             let ticket = RequestTicket::new(number, self.run_loop.clone());
             let read = match request.kind {
                 Some(request::Kind::Finish(_)) | None => None,
-                Some(request::Kind::Invoke(invoke)) => self.invoke(number, ticket, invoke),
-                Some(request::Kind::Perform(perform)) => self.perform(number, ticket, perform),
-                Some(request::Kind::Complete(done)) => self.complete(number, ticket, done),
+                Some(request::Kind::Invoke(invoke)) => self.invoke(ticket, invoke),
+                Some(request::Kind::Perform(perform)) => self.perform(ticket, perform),
+                Some(request::Kind::Complete(done)) => self.complete(ticket, done),
                 Some(request::Kind::Emit(emit)) => {
                     let location = self.location(emit.location);
-                    output(self.output.emit(ticket, &emit.value_json, location).await)
+                    valid_output(self.output.emit(ticket, &emit.value_json, location).await)
                 }
                 Some(request::Kind::Log(log)) => {
                     let level = log_level(log.level());
                     let location = self.location(log.location);
                     match level {
-                        Some(level) => {
-                            output(self.output.log(ticket, level, &log.message, location).await)
-                        }
+                        Some(level) => valid_output(
+                            self.output.log(ticket, level, &log.message, location).await,
+                        ),
                         None => None,
                     }
                 }
@@ -448,10 +448,10 @@ impl Reader {
     /// Starts the Invoke the Program or a permitted Perform's body made.
     fn invoke(
         &self,
-        number: u64,
         ticket: RequestTicket,
         invoke: coral_run_executor::wire::v1::Invoke,
     ) -> Option<()> {
+        let number = ticket.number();
         let call = self.start_call(invoke.parent, ticket)?;
         let source_location = self.location(invoke.location);
         self.spawn_answer(number, async move {
@@ -468,10 +468,10 @@ impl Reader {
     /// Starts the Perform the Program or a permitted Perform's body made.
     fn perform(
         &self,
-        number: u64,
         ticket: RequestTicket,
         perform: coral_run_executor::wire::v1::Perform,
     ) -> Option<()> {
+        let number = ticket.number();
         let call = self.start_call(perform.parent, ticket)?;
         let source_location = self.location(perform.location);
         // Only the linker performs a call, and only to a Tool the Run linked.
@@ -533,11 +533,13 @@ impl Reader {
         }
     }
 
-    /// Spawns `work` inside the Run's execute span and sends request `number`
-    /// the answer it settles to.
-    fn spawn_answer<F>(&self, number: u64, work: F)
+    /// Spawns `work` inside the Run's execute span, projects `Ok(value)` into
+    /// `(bytes, outcome)` with `project`, translates errors through
+    /// [`host_failure`], and sends request `number` its `InvocationResult`.
+    fn spawn_call<T, F, P>(&self, number: u64, work: F, project: P)
     where
-        F: Future<Output = Result<String, InvocationHostError>> + Send + 'static,
+        F: Future<Output = Result<T, InvocationHostError>> + Send + 'static,
+        P: FnOnce(T) -> (usize, invocation_result::Outcome) + Send + 'static,
     {
         let link = self.link.clone();
         let stop = self.stop.clone();
@@ -554,7 +556,7 @@ impl Reader {
                 let result = work.await;
                 panic_guard.disarm();
                 let (bytes, outcome) = match result {
-                    Ok(json) => (json.len(), invocation_result::Outcome::ResultJson(json)),
+                    Ok(value) => project(value),
                     Err(error) => (0, host_failure(&stop, trace_id.as_deref(), error)),
                 };
                 send_outcome(&link, number, bytes, outcome);
@@ -563,46 +565,38 @@ impl Reader {
         ));
     }
 
+    /// Spawns `work` inside the Run's execute span and sends request `number`
+    /// the answer it settles to.
+    fn spawn_answer<F>(&self, number: u64, work: F)
+    where
+        F: Future<Output = Result<String, InvocationHostError>> + Send + 'static,
+    {
+        self.spawn_call(number, work, |json| {
+            (json.len(), invocation_result::Outcome::ResultJson(json))
+        });
+    }
+
     /// Spawns `work` inside the Run's execute span and sends Perform `number`
     /// its permit once decided, keeping what completes it.
     fn spawn_permit<F>(&self, number: u64, work: F)
     where
         F: Future<Output = Result<PerformedCall, InvocationHostError>> + Send + 'static,
     {
-        let link = self.link.clone();
         let performed = self.performed.clone();
-        let stop = self.stop.clone();
-        let trace_id = self.trace_id.clone();
-        let span = self.span.clone();
-        let dispatch = self.dispatch.clone();
-        tokio::spawn(with_subscriber(
-            dispatch,
-            async move {
-                let mut panic_guard =
-                    StopPanickingInvocation::new(stop.clone(), link.clone(), number);
-                let result = work.await;
-                panic_guard.disarm();
-                let outcome = match result {
-                    Ok(call) => {
-                        performed.insert(number, Performed::new(call));
-                        invocation_result::Outcome::Permitted(Permitted {})
-                    }
-                    Err(error) => host_failure(&stop, trace_id.as_deref(), error),
-                };
-                send_outcome(&link, number, 0, outcome);
-            }
-            .instrument(span),
-        ));
+        self.spawn_call(number, work, move |call| {
+            performed.insert(number, Performed::new(call));
+            (0, invocation_result::Outcome::Permitted(Permitted {}))
+        });
     }
 
     /// Completes the Perform `done` names; `None` when it names none still
     /// running.
     fn complete(
         &mut self,
-        number: u64,
         ticket: RequestTicket,
         done: coral_run_executor::wire::v1::Complete,
     ) -> Option<()> {
+        let number = ticket.number();
         let outcome = match done.outcome? {
             complete::Outcome::ReturnedJson(json) => ToolBodyOutcome::Returned(json),
             complete::Outcome::NotData(not_data) => ToolBodyOutcome::NotData {
@@ -638,7 +632,7 @@ const fn log_level(level: LogLevel) -> Option<ProgramLogLevel> {
 /// An Emission or a Log the Run Executor sent: one the loop refuses for
 /// its value or the budget breaks the protocol, since the Run Executor
 /// checks both first; one it no longer takes is not recorded.
-const fn output(written: Result<(), ProgramOutputWriteError>) -> Option<()> {
+const fn valid_output(written: Result<(), ProgramOutputWriteError>) -> Option<()> {
     match written {
         Ok(()) | Err(ProgramOutputWriteError::Fatal) => Some(()),
         Err(ProgramOutputWriteError::InvalidValue | ProgramOutputWriteError::LimitExceeded) => None,

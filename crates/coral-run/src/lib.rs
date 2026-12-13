@@ -314,7 +314,7 @@ impl RunModule {
     }
 
     /// Builds the runtime with the deployment's outbound policy, runtime
-    /// limits, and `compiler`, the process's one warm compiler. Built-in
+    /// limits, and `compiler`, the Coral Instance's compiler client. Built-in
     /// Tools prepare Setups through `providers`, the bootstrap's Provider
     /// Module. `instance` is the Coral Instance the process runs as, which
     /// every Run stream it serves records. Each accepted Run waits,

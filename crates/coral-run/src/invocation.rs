@@ -508,7 +508,7 @@ impl ToolInvoker {
             source_location,
             parent_invocation_id: child.map(OpenChild::parent),
             admitted_at_unix_nanos: self.now()?.max(self.accepted_at_unix_nanos),
-            request_number: ticket.number(),
+            request_number: Some(ticket.number()),
             span: trace.span().clone(),
         });
         Ok((admitted, trace))

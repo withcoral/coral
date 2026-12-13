@@ -85,11 +85,8 @@ impl ProgramOutputWriter {
 /// rejects nothing either.
 fn record(kind: OutputKind, size: usize, written: Result<(), ProgramOutputWriteError>) {
     match written {
-        Ok(()) | Err(ProgramOutputWriteError::Fatal) => {
-            if written.is_ok() {
-                metric::output_kept(kind, size);
-            }
-        }
+        Ok(()) => metric::output_kept(kind, size),
+        Err(ProgramOutputWriteError::Fatal) => {}
         Err(ProgramOutputWriteError::InvalidValue | ProgramOutputWriteError::LimitExceeded) => {
             metric::output_rejected(kind);
         }
