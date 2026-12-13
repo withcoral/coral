@@ -1290,3 +1290,90 @@ async fn agent_hierarchy_remains_owner_only_after_deletion_and_never_joins_perso
     assert_eq!(retained.execution.submitted_source, "return 42;");
     assert_eq!(retained.submission.unwrap().task.task, *goal.id());
 }
+
+#[tokio::test]
+async fn activity_roots_and_interactions_send_a_constant_number_of_statements_across_page_sizes() {
+    let f = Fixture::new().await;
+    let submit_and_finish = async |goal: &Task| {
+        let run = f
+            .commands
+            .submit(&f.call(goal, "Run step"), "return 1;", 60_000)
+            .await
+            .unwrap();
+        f.wait_for_terminal(run.run_id()).await;
+    };
+    let standalone_and_finish = async || {
+        let submission = coral_run::RunSubmission::new(
+            coral_run::ProgramSource::parse("return 1;").unwrap(),
+            coral_run::RunTimeout::from_millis(60_000).unwrap(),
+        );
+        let run = f
+            .runs
+            .start(&f.actor, &f.workspace, submission)
+            .await
+            .unwrap();
+        f.wait_for_terminal(run.run_id()).await;
+    };
+    let search = async |goal: &Task, intent: &str| {
+        f.commands
+            .search(&f.call(goal, intent), coral_search::SearchInput::default())
+            .await
+            .unwrap();
+    };
+
+    let goal = f.goal().await;
+    search(&goal, "Find tools").await;
+    submit_and_finish(&goal).await;
+    standalone_and_finish().await;
+
+    let scope = HistoryScope::Personal(Some(f.workspace.clone()));
+    let identity = TaskIdentity {
+        workspace: f.workspace.clone(),
+        task: goal.id().clone(),
+    };
+    let measure = async |expected_roots: usize, expected_interactions: usize| {
+        let before = f.test_database.statements_sent();
+        let roots = f
+            .tasks
+            .activity_roots(&f.runs, &f.actor, &scope, &ActivityWindow::Edge, 20, None)
+            .await
+            .unwrap();
+        let root_statements = f.test_database.statements_sent() - before;
+        assert_eq!(roots.rows.len(), expected_roots);
+
+        let before = f.test_database.statements_sent();
+        let interactions = f
+            .tasks
+            .activity_interactions(
+                &f.runs,
+                &f.actor,
+                &identity,
+                &InteractionWindow::Start,
+                20,
+                None,
+            )
+            .await
+            .unwrap();
+        let interaction_statements = f.test_database.statements_sent() - before;
+        assert_eq!(interactions.rows.len(), expected_interactions);
+        (root_statements, interaction_statements)
+    };
+
+    let (small_roots, small_interactions) = measure(2, 2).await;
+
+    search(&goal, "Find more tools").await;
+    for _ in 0..9 {
+        submit_and_finish(&goal).await;
+    }
+    for index in 0..5 {
+        let extra = f.goal().await;
+        if index % 2 == 0 {
+            search(&extra, "Search extra").await;
+        }
+        standalone_and_finish().await;
+    }
+
+    let (large_roots, large_interactions) = measure(12, 12).await;
+    assert_eq!(small_roots, large_roots);
+    assert_eq!(small_interactions, large_interactions);
+}

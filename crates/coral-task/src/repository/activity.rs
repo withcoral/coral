@@ -1,4 +1,8 @@
-use crate::{ActivityIdentity, ActivityWindow, Error, IntentQuery, MatchingRuns, TaskId};
+use super::TaskRecords;
+use crate::interaction_repository::TaskInteractions;
+use crate::{
+    ActivityIdentity, ActivityWindow, Error, IntentQuery, MatchingRuns, TaskId, TaskIdentity,
+};
 use coral_db::{DatabaseSystem, Transaction, UnixNanos};
 use coral_workspace::{HistoryAuthority, WorkspaceId};
 mod window;
@@ -6,29 +10,96 @@ use sea_query::{Alias, Expr, ExprTrait as _, IntoColumnRef as _, Order, Query, U
 use std::collections::BTreeMap;
 use window::{PositionIdentity, PositionWindow, select_window};
 
+fn selected_tasks(
+    workspace_column: &sea_query::SimpleExpr,
+    task_column: &sea_query::SimpleExpr,
+    tasks: &[TaskIdentity],
+) -> Option<sea_query::Condition> {
+    let mut by_workspace = BTreeMap::<&WorkspaceId, Vec<String>>::new();
+    for TaskIdentity { workspace, task } in tasks {
+        let ids = by_workspace.entry(workspace).or_default();
+        let id = task.to_string();
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    if by_workspace.is_empty() {
+        return None;
+    }
+    Some(by_workspace.into_iter().fold(
+        sea_query::Condition::any(),
+        |selected, (workspace, ids)| {
+            selected.add(
+                workspace_column
+                    .clone()
+                    .eq(workspace.to_string())
+                    .and(task_column.clone().is_in(ids)),
+            )
+        },
+    ))
+}
+
 /// Exact scoped Task selection: no count, ordering, or neighboring history query.
 pub(crate) async fn task_in_scope(
     tx: &mut Transaction<'_>,
     authority: &HistoryAuthority,
-    identity: &crate::TaskIdentity,
+    identity: &TaskIdentity,
 ) -> Result<crate::Task, Error> {
-    use super::TaskRecords as T;
     let mut query = super::base_select();
     coral_workspace::history_repository::restrict(
         &mut query,
         authority,
-        T::WorkspaceId.into_column_ref(),
-        T::PrincipalId.into_column_ref(),
-        T::PrincipalKind.into_column_ref(),
+        TaskRecords::WorkspaceId.into_column_ref(),
+        TaskRecords::PrincipalId.into_column_ref(),
+        TaskRecords::PrincipalKind.into_column_ref(),
     );
     query
-        .and_where(Expr::col(T::WorkspaceId).eq(identity.workspace.to_string()))
-        .and_where(Expr::col(T::Id).eq(identity.task.to_string()));
+        .and_where(Expr::col(TaskRecords::WorkspaceId).eq(identity.workspace.to_string()))
+        .and_where(Expr::col(TaskRecords::Id).eq(identity.task.to_string()));
     let row: super::TaskRow = tx.fetch_optional(query).await?.ok_or(Error::TaskNotFound)?;
     row.decode()
 }
 
+/// Scoped selection of one page's Tasks in one statement: each Task matches its
+/// own Workspace and identity under `authority`.
+pub(crate) async fn tasks_in_scope(
+    tx: &mut Transaction<'_>,
+    authority: &HistoryAuthority,
+    tasks: &[TaskIdentity],
+) -> Result<BTreeMap<TaskIdentity, crate::Task>, Error> {
+    let Some(selected) = selected_tasks(
+        &Expr::col(TaskRecords::WorkspaceId),
+        &Expr::col(TaskRecords::Id),
+        tasks,
+    ) else {
+        return Ok(BTreeMap::new());
+    };
+    let mut query = super::base_select();
+    coral_workspace::history_repository::restrict(
+        &mut query,
+        authority,
+        TaskRecords::WorkspaceId.into_column_ref(),
+        TaskRecords::PrincipalId.into_column_ref(),
+        TaskRecords::PrincipalKind.into_column_ref(),
+    );
+    query.cond_where(selected);
+    let rows: Vec<super::TaskRow> = tx.fetch_all(query).await?;
+    rows.into_iter()
+        .map(|row| {
+            let task = row.decode()?;
+            Ok((
+                TaskIdentity {
+                    workspace: task.workspace_id().clone(),
+                    task: task.id().clone(),
+                },
+                task,
+            ))
+        })
+        .collect()
+}
+
 /// Scalar byte evidence for the domain's participating attempts across the whole Task.
+#[derive(Clone, Copy, Default)]
 pub(crate) struct ContextTotals {
     /// Sum of the measured children.
     pub bytes: i64,
@@ -42,30 +113,53 @@ pub(crate) struct ContextTotals {
 pub(crate) async fn context_totals(
     tx: &mut Transaction<'_>,
     authority: &HistoryAuthority,
-    workspace: &WorkspaceId,
-    task: &TaskId,
+    identity: &TaskIdentity,
 ) -> Result<ContextTotals, Error> {
-    use coral_db::col;
+    Ok(
+        task_context_totals(tx, authority, std::slice::from_ref(identity))
+            .await?
+            .remove(identity)
+            .unwrap_or_default(),
+    )
+}
+
+/// Sums each Task's measured participating children, across the whole Task, in
+/// one statement. A Task with no participating children has no entry and
+/// measures zero.
+pub(crate) async fn task_context_totals(
+    tx: &mut Transaction<'_>,
+    authority: &HistoryAuthority,
+    tasks: &[TaskIdentity],
+) -> Result<BTreeMap<TaskIdentity, ContextTotals>, Error> {
     use sea_query::Func;
+    let interaction = Alias::new("interaction");
+    let Some(selected) = selected_tasks(
+        &Expr::col((interaction.clone(), TaskInteractions::WorkspaceId)),
+        &Expr::col((interaction.clone(), TaskInteractions::TaskId)),
+        tasks,
+    ) else {
+        return Ok(BTreeMap::new());
+    };
     let measurement = coral_run::history_repository::context_measurement(
         authority,
-        col("interaction", "workspace_id"),
-        col("interaction", "run_id"),
+        Expr::col((interaction.clone(), TaskInteractions::WorkspaceId)),
+        Expr::col((interaction.clone(), TaskInteractions::RunId)),
     );
     let bytes = Expr::case(
-        col("interaction", "run_id").is_null(),
-        col("interaction", "response_bytes"),
+        Expr::col((interaction.clone(), TaskInteractions::RunId)).is_null(),
+        Expr::col((interaction.clone(), TaskInteractions::ResponseBytes)),
     )
     .finally(measurement.bytes);
     let running_child = Expr::case(measurement.running, Expr::val(1_i64));
     let children = Query::select()
+        .column((interaction.clone(), TaskInteractions::WorkspaceId))
+        .column((interaction.clone(), TaskInteractions::TaskId))
         .expr_as(bytes, Alias::new("bytes"))
         .expr_as(running_child, Alias::new("running_child"))
-        .from_as(Alias::new("task_interactions"), Alias::new("interaction"))
-        .and_where(col("interaction", "workspace_id").eq(workspace.to_string()))
-        .and_where(col("interaction", "task_id").eq(task.to_string()))
+        .from_as(TaskInteractions::Table, interaction.clone())
+        .cond_where(selected)
         .and_where(
-            col("interaction", "kind").is_in(
+            Expr::col((interaction, TaskInteractions::Kind)).is_in(
                 crate::activity::CONTEXT_IMPACT_ATTEMPTS
                     .into_iter()
                     .map(crate::interaction_repository::encode_kind),
@@ -73,15 +167,27 @@ pub(crate) async fn context_totals(
         )
         .to_owned();
     let query = Query::select()
+        .columns([TaskInteractions::WorkspaceId, TaskInteractions::TaskId])
         .expr(Func::cast_as(
             Func::coalesce([Expr::col(Alias::new("bytes")).sum(), Expr::val(0_i64)]),
             Alias::new("bigint"),
         ))
         .expr(Expr::col(Alias::new("running_child")).count())
         .from_subquery(children, Alias::new("children"))
+        .group_by_columns([TaskInteractions::WorkspaceId, TaskInteractions::TaskId])
         .to_owned();
-    let (bytes, running) = tx.fetch_optional(query).await?.ok_or(Error::TaskNotFound)?;
-    Ok(ContextTotals { bytes, running })
+    let rows: Vec<(String, String, i64, i64)> = tx.fetch_all(query).await?;
+    rows.into_iter()
+        .map(|(workspace, task, bytes, running)| {
+            Ok((
+                TaskIdentity {
+                    workspace: WorkspaceId::parse(&workspace)?,
+                    task: TaskId::parse(&task)?,
+                },
+                ContextTotals { bytes, running },
+            ))
+        })
+        .collect()
 }
 
 /// Net response bytes of context-impact attempts without a Run that completed at
@@ -91,38 +197,42 @@ pub(crate) async fn discovery_context(
     authority: &HistoryAuthority,
     since: UnixNanos,
 ) -> Result<Vec<coral_run::ActorContext>, Error> {
-    use coral_db::{col, column};
     use sea_query::Func;
-    let fields = ["workspace_id", "principal_id", "principal_kind"];
+    let i = Alias::new("i");
+    let fields = [
+        TaskInteractions::WorkspaceId,
+        TaskInteractions::PrincipalId,
+        TaskInteractions::PrincipalKind,
+    ];
     let mut select = Query::select();
     select
-        .from_as(Alias::new("task_interactions"), Alias::new("i"))
-        .columns(fields.map(|name| (Alias::new("i"), Alias::new(name))))
+        .from_as(TaskInteractions::Table, i.clone())
+        .columns(fields.map(|field| (i.clone(), field)))
         .expr(coral_workspace::history_repository::agent_label(
-            column("i", "workspace_id"),
-            column("i", "principal_id"),
+            (i.clone(), TaskInteractions::WorkspaceId).into_column_ref(),
+            (i.clone(), TaskInteractions::PrincipalId).into_column_ref(),
         ))
         .expr(Func::cast_as(
-            Expr::col((Alias::new("i"), Alias::new("response_bytes"))).sum(),
+            Expr::col((i.clone(), TaskInteractions::ResponseBytes)).sum(),
             Alias::new("bigint"),
         ))
         .and_where(
-            col("i", "kind").is_in(
+            Expr::col((i.clone(), TaskInteractions::Kind)).is_in(
                 crate::activity::CONTEXT_IMPACT_ATTEMPTS
                     .into_iter()
                     .map(crate::interaction_repository::encode_kind),
             ),
         )
-        .and_where(col("i", "run_id").is_null())
-        .and_where(col("i", "response_bytes").is_not_null())
-        .and_where(col("i", "completed_at_unix_nanos").gte(since))
-        .group_by_columns(fields.map(|name| (Alias::new("i"), Alias::new(name))));
+        .and_where(Expr::col((i.clone(), TaskInteractions::RunId)).is_null())
+        .and_where(Expr::col((i.clone(), TaskInteractions::ResponseBytes)).is_not_null())
+        .and_where(Expr::col((i.clone(), TaskInteractions::CompletedAtUnixNanos)).gte(since))
+        .group_by_columns(fields.map(|field| (i.clone(), field)));
     coral_workspace::history_repository::restrict(
         &mut select,
         authority,
-        column("i", "workspace_id"),
-        column("i", "principal_id"),
-        column("i", "principal_kind"),
+        (i.clone(), TaskInteractions::WorkspaceId).into_column_ref(),
+        (i.clone(), TaskInteractions::PrincipalId).into_column_ref(),
+        (i, TaskInteractions::PrincipalKind).into_column_ref(),
     );
     let rows: Vec<(String, String, String, Option<String>, i64)> = tx.fetch_all(select).await?;
     rows.into_iter()
@@ -139,15 +249,19 @@ pub(crate) async fn discovery_context(
         .collect()
 }
 
-/// `"{table}"."intent"` contains the query, ignoring case. One pattern serves
-/// Postgres's `~` and `SQLite`'s `REGEXP` alike, and its explicit classes need
-/// neither backend's locale, case folding or character classes.
-fn intent_contains(system: DatabaseSystem, table: &str, query: &IntentQuery) -> Expr {
+/// `column` contains the query, ignoring case. One pattern serves Postgres's `~`
+/// and `SQLite`'s `REGEXP` alike, and its explicit classes need neither
+/// backend's locale, case folding or character classes.
+fn intent_contains(
+    system: DatabaseSystem,
+    column: impl sea_query::IntoColumnRef,
+    query: &IntentQuery,
+) -> Expr {
     let operator = match system {
         DatabaseSystem::Postgres => "~",
         DatabaseSystem::Sqlite => "REGEXP",
     };
-    coral_db::col(table, "intent").binary(
+    Expr::col(column).binary(
         sea_query::BinOper::Custom(operator),
         Expr::val(intent_pattern(query)),
     )
@@ -172,45 +286,54 @@ fn intent_pattern(query: &IntentQuery) -> String {
 
 /// `"submission"` is a Run submission whose intent contains the query.
 fn matching_submission(system: DatabaseSystem, query: &IntentQuery) -> sea_query::Condition {
+    let submission = Alias::new("submission");
     sea_query::Condition::all()
-        .add(coral_db::col("submission", "run_id").is_not_null())
-        .add(intent_contains(system, "submission", query))
+        .add(Expr::col((submission.clone(), TaskInteractions::RunId)).is_not_null())
+        .add(intent_contains(
+            system,
+            (submission, TaskInteractions::Intent),
+            query,
+        ))
 }
 
 /// The matching Run submissions of the Tasks on one page, read by one statement
 /// whatever the page holds. A Task without a match has no entry.
 pub(crate) async fn matching_runs(
     tx: &mut Transaction<'_>,
-    tasks: &[(&WorkspaceId, &TaskId)],
+    tasks: &[TaskIdentity],
     query: &IntentQuery,
-) -> Result<BTreeMap<(WorkspaceId, TaskId), MatchingRuns>, Error> {
-    use coral_db::{col, column};
+) -> Result<BTreeMap<TaskIdentity, MatchingRuns>, Error> {
     use sea_query::{Func, OverStatement as _, WindowStatement};
-    if tasks.is_empty() {
+    let submission = Alias::new("submission");
+    let Some(selected) = selected_tasks(
+        &Expr::col((submission.clone(), TaskInteractions::WorkspaceId)),
+        &Expr::col((submission.clone(), TaskInteractions::TaskId)),
+        tasks,
+    ) else {
         return Ok(BTreeMap::new());
-    }
-    let mut selected = sea_query::Condition::any();
-    for (workspace, task) in tasks {
-        selected = selected.add(
-            col("submission", "workspace_id")
-                .eq(workspace.to_string())
-                .and(col("submission", "task_id").eq(task.to_string())),
-        );
-    }
+    };
     let per_task = || {
         let mut window = WindowStatement::new();
-        window.partition_by_columns(
-            ["workspace_id", "task_id"].map(|name| column("submission", name)),
-        );
+        window.partition_by_columns([
+            (submission.clone(), TaskInteractions::WorkspaceId),
+            (submission.clone(), TaskInteractions::TaskId),
+        ]);
         window
     };
     let mut earliest_first = per_task();
     earliest_first
-        .order_by(column("submission", "started_at_unix_nanos"), Order::Asc)
-        .order_by(column("submission", "id"), Order::Asc);
-    let fields = ["workspace_id", "task_id", "intent"];
+        .order_by(
+            (submission.clone(), TaskInteractions::StartedAtUnixNanos),
+            Order::Asc,
+        )
+        .order_by((submission.clone(), TaskInteractions::Id), Order::Asc);
+    let fields = [
+        TaskInteractions::WorkspaceId,
+        TaskInteractions::TaskId,
+        TaskInteractions::Intent,
+    ];
     let ranked = Query::select()
-        .columns(fields.map(|name| column("submission", name)))
+        .columns(fields.map(|field| (submission.clone(), field)))
         .expr_window_as(
             Func::cust(Alias::new("ROW_NUMBER")),
             earliest_first,
@@ -221,12 +344,12 @@ pub(crate) async fn matching_runs(
             per_task(),
             Alias::new("matches"),
         )
-        .from_as(Alias::new("task_interactions"), Alias::new("submission"))
+        .from_as(TaskInteractions::Table, submission)
         .cond_where(selected)
         .cond_where(matching_submission(tx.system(), query))
         .to_owned();
     let select = Query::select()
-        .columns(fields.map(Alias::new))
+        .columns(fields)
         .column(Alias::new("matches"))
         .from_subquery(ranked, Alias::new("ranked"))
         .and_where(Expr::col(Alias::new("place")).eq(1_i64))
@@ -235,7 +358,10 @@ pub(crate) async fn matching_runs(
     rows.into_iter()
         .map(|(workspace, task, intent, count)| {
             Ok((
-                (WorkspaceId::parse(&workspace)?, TaskId::parse(&task)?),
+                TaskIdentity {
+                    workspace: WorkspaceId::parse(&workspace)?,
+                    task: TaskId::parse(&task)?,
+                },
                 MatchingRuns {
                     intent: crate::TaskIntent::parse(&intent)?,
                     count: u32::try_from(count)
@@ -266,17 +392,27 @@ fn identity(value: &ActivityIdentity) -> PositionIdentity {
 }
 /// The Task's intent, or the intent of one of its Run submissions, contains the query.
 fn task_matches(system: DatabaseSystem, query: &IntentQuery) -> sea_query::Condition {
-    use coral_db::col;
-    let submission = Query::select()
+    let submission = Alias::new("submission");
+    let has_submission = Query::select()
         .expr(Expr::val(1_i64))
-        .from_as(Alias::new("task_interactions"), Alias::new("submission"))
-        .and_where(col("submission", "workspace_id").eq(col("task_records", "workspace_id")))
-        .and_where(col("submission", "task_id").eq(col("task_records", "id")))
+        .from_as(TaskInteractions::Table, submission.clone())
+        .and_where(
+            Expr::col((submission.clone(), TaskInteractions::WorkspaceId))
+                .eq(Expr::col((TaskRecords::Table, TaskRecords::WorkspaceId))),
+        )
+        .and_where(
+            Expr::col((submission, TaskInteractions::TaskId))
+                .eq(Expr::col((TaskRecords::Table, TaskRecords::Id))),
+        )
         .cond_where(matching_submission(system, query))
         .to_owned();
     sea_query::Condition::any()
-        .add(intent_contains(system, "task_records", query))
-        .add(Expr::exists(submission))
+        .add(intent_contains(
+            system,
+            (TaskRecords::Table, TaskRecords::Intent),
+            query,
+        ))
+        .add(Expr::exists(has_submission))
 }
 fn standalone_runs(authority: &HistoryAuthority) -> sea_query::SelectStatement {
     let mut runs = Query::select();
@@ -297,13 +433,13 @@ fn standalone_runs(authority: &HistoryAuthority) -> sea_query::SelectStatement {
         Expr::exists(
             Query::select()
                 .expr(Expr::val(1_i64))
-                .from(Alias::new("task_interactions"))
+                .from(TaskInteractions::Table)
                 .and_where(
-                    Expr::col(Alias::new("workspace_id"))
+                    Expr::col(TaskInteractions::WorkspaceId)
                         .eq(Expr::col((Alias::new("roots"), Alias::new("workspace_id")))),
                 )
                 .and_where(
-                    Expr::col(Alias::new("run_id"))
+                    Expr::col(TaskInteractions::RunId)
                         .eq(Expr::col((Alias::new("roots"), Alias::new("id")))),
                 )
                 .to_owned(),

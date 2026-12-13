@@ -313,6 +313,32 @@ pub(crate) async fn list_current_records_in_transaction(
         .collect()
 }
 
+/// The path relative to `coral.private` of each of `principal`'s own current
+/// Private Tools in the Workspace, by Tool Key.
+pub(crate) async fn own_tool_paths_in_transaction(
+    transaction: &mut Transaction<'_>,
+    workspace_id: &WorkspaceId,
+    principal: &Principal,
+) -> Result<BTreeMap<coral_catalog::ToolKey, PrivateToolPath>, Error> {
+    let statement = owned_statement(
+        workspace_id,
+        principal,
+        [PrivateToolRecords::Id, PrivateToolRecords::Path],
+    );
+    let rows: Vec<(String, String)> = transaction.fetch_all(statement).await?;
+    rows.into_iter()
+        .map(|(id, path)| {
+            let id = PrivateToolId::parse(&id).map_err(|_error| {
+                Error::CorruptData("Private Tool has invalid identity".to_string())
+            })?;
+            let path = PrivateToolPath::parse(&path).map_err(|_error| {
+                Error::CorruptData("Private Tool has invalid path".to_string())
+            })?;
+            Ok((id.tool_key(), path))
+        })
+        .collect()
+}
+
 /// The current declaration of each Private Tool of `principal` at `paths`.
 /// A path that names none is left out.
 pub(crate) async fn current_declarations_in_transaction(

@@ -227,31 +227,23 @@ pub(super) async fn retention_group(
     workspace: &WorkspaceId,
     task: &TaskId,
 ) -> Result<Option<(Task, UnixNanos)>, Error> {
-    let row: Option<TaskRow> = transaction
+    #[derive(FromRow)]
+    struct RetentionGroupRow {
+        #[sqlx(flatten)]
+        task: TaskRow,
+        last_activity_at_unix_nanos: UnixNanos,
+    }
+    let row: Option<RetentionGroupRow> = transaction
         .fetch_optional(
             base_select()
-                .and_where(Expr::col(TaskRecords::WorkspaceId).eq(workspace.to_string()))
-                .and_where(Expr::col(TaskRecords::Id).eq(task.to_string()))
-                .to_owned(),
-        )
-        .await?;
-    let Some(row) = row else {
-        return Ok(None);
-    };
-    let activity: Option<(UnixNanos,)> = transaction
-        .fetch_optional(
-            Query::select()
                 .column(TaskRecords::LastActivityAtUnixNanos)
-                .from(TaskRecords::Table)
                 .and_where(Expr::col(TaskRecords::WorkspaceId).eq(workspace.to_string()))
                 .and_where(Expr::col(TaskRecords::Id).eq(task.to_string()))
                 .to_owned(),
         )
         .await?;
-    Ok(Some((
-        row.decode()?,
-        activity.ok_or(Error::TaskNotFound)?.0,
-    )))
+    row.map(|row| Ok((row.task.decode()?, row.last_activity_at_unix_nanos)))
+        .transpose()
 }
 
 pub(super) async fn delete_group(

@@ -24,7 +24,7 @@ fn context_impact(
 }
 
 /// Qualified, non-authorizing Task identity.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TaskIdentity {
     /// Owning Workspace.
     pub workspace: WorkspaceId,
@@ -187,40 +187,53 @@ impl TaskModule {
         let anchor_unavailable = page.anchor_unavailable
             || (page.identities.is_empty()
                 && matches!(window, ActivityWindow::Records(ids) if !ids.is_empty()));
+        let task_ids: Vec<_> = page
+            .identities
+            .iter()
+            .filter_map(|identity| match identity {
+                ActivityIdentity::Task(workspace, task) => Some(TaskIdentity {
+                    workspace: workspace.clone(),
+                    task: task.clone(),
+                }),
+                ActivityIdentity::Run(..) => None,
+            })
+            .collect();
+        let run_ids = page
+            .identities
+            .iter()
+            .filter_map(|identity| match identity {
+                ActivityIdentity::Run(workspace, id) => Some((workspace, id)),
+                ActivityIdentity::Task(..) => None,
+            });
+        let mut tasks =
+            crate::repository::activity::tasks_in_scope(&mut tx, &authority, &task_ids).await?;
+        let totals =
+            crate::repository::activity::task_context_totals(&mut tx, &authority, &task_ids)
+                .await?;
         let mut matching_runs = match query {
             Some(query) => {
-                let tasks: Vec<_> = page
-                    .identities
-                    .iter()
-                    .filter_map(|identity| match identity {
-                        ActivityIdentity::Task(workspace, id) => Some((workspace, id)),
-                        ActivityIdentity::Run(..) => None,
-                    })
-                    .collect();
-                crate::repository::activity::matching_runs(&mut tx, &tasks, query).await?
+                crate::repository::activity::matching_runs(&mut tx, &task_ids, query).await?
             }
             None => std::collections::BTreeMap::new(),
         };
+        let run_summaries = runs
+            .summaries_in_transaction(&mut tx, &authority, run_ids)
+            .await?;
         let mut rows = Vec::with_capacity(page.identities.len());
         for identity in page.identities {
             rows.push(match identity {
-                ActivityIdentity::Task(workspace, id) => {
-                    let mut task = self
-                        .visible_in_transaction(&mut tx, actor, &workspace, &id)
-                        .await?;
-                    let totals = crate::repository::activity::context_totals(
-                        &mut tx, &authority, &workspace, &id,
-                    )
-                    .await?;
-                    task.context_impact = Some(context_impact(&totals));
+                ActivityIdentity::Task(workspace, task) => {
+                    let key = TaskIdentity { workspace, task };
+                    let mut task = tasks.remove(&key).ok_or(Error::TaskNotFound)?;
+                    let task_totals = totals.get(&key).copied().unwrap_or_default();
+                    task.context_impact = Some(context_impact(&task_totals));
                     task.intent_match = query.map(|query| query.matches(task.intent()));
-                    task.matching_runs = matching_runs.remove(&(workspace, id));
+                    task.matching_runs = matching_runs.remove(&key);
                     ActivityRoot::Task(task)
                 }
-                ActivityIdentity::Run(workspace, id) => ActivityRoot::Run(
-                    runs.summary_in_transaction(&mut tx, &authority, &workspace, &id)
-                        .await?,
-                ),
+                ActivityIdentity::Run(workspace, id) => {
+                    ActivityRoot::Run(run_summaries.of(&workspace, &id)?)
+                }
             });
         }
         tx.commit().await?;
@@ -253,8 +266,7 @@ impl TaskModule {
             .activity_authority(&mut tx, actor, identity, selection)
             .await?;
         let totals =
-            crate::repository::activity::context_totals(&mut tx, &authority, workspace, task)
-                .await?;
+            crate::repository::activity::context_totals(&mut tx, &authority, identity).await?;
         goal.context_impact = Some(context_impact(&totals));
         if let InteractionWindow::Viewport { preceding, .. } = window
             && *preceding >= limit
@@ -281,15 +293,22 @@ impl TaskModule {
         let page =
             crate::interaction_repository::activity_page(&mut tx, workspace, task, window, limit)
                 .await?;
-        let interactions = page.rows;
+        let mut interactions = page.rows;
         let has_more = interactions.len() > usize::from(limit);
-        let mut rows = Vec::with_capacity(usize::from(limit));
-        for interaction in interactions.into_iter().take(usize::from(limit)) {
+        interactions.truncate(usize::from(limit));
+        let summaries = runs
+            .summaries_in_transaction(
+                &mut tx,
+                &authority,
+                interactions
+                    .iter()
+                    .filter_map(|interaction| interaction.run.as_ref().map(|id| (workspace, id))),
+            )
+            .await?;
+        let mut rows = Vec::with_capacity(interactions.len());
+        for interaction in interactions {
             let run = if let Some(id) = &interaction.run {
-                match runs
-                    .summary_in_transaction(&mut tx, &authority, workspace, id)
-                    .await
-                {
+                match summaries.of(workspace, id) {
                     Ok(run) => Some(run),
                     Err(coral_run::Error::RunNotFound) => None,
                     Err(error) => return Err(error.into()),

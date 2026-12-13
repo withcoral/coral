@@ -1684,6 +1684,41 @@ async function redirectToAnchor(
   throw redirect(`${url.pathname}${url.search}`, { headers: privateHeaders })
 }
 
+const EXPANSION_CONCURRENCY = 16
+
+const loadedRows = (page: Pick<ActivityPage, 'rows' | 'branches'>): ActivityRow[] => [
+  ...page.rows,
+  ...Object.values(page.branches).flatMap((branch) => branch.rows),
+]
+
+/**
+ * Reads `items` with at most `EXPANSION_CONCURRENCY` calls in flight, returning each item with its
+ * result in `items` order, or `null` when Coral reports the record unavailable.
+ */
+async function readExpansionWave<T, R>(
+  items: readonly T[],
+  read: (item: T) => Promise<R>,
+): Promise<Array<readonly [T, R | null]>> {
+  if (items.length === 0) return []
+  const results = Array.from<readonly [T, R | null]>({ length: items.length })
+  let next = 0
+  await Promise.all(
+    Array.from({ length: Math.min(EXPANSION_CONCURRENCY, items.length) }, async () => {
+      while (next < items.length) {
+        const index = next++
+        const item = items[index]!
+        try {
+          results[index] = [item, await read(item)]
+        } catch (error) {
+          if (!unavailable(error)) throw error
+          results[index] = [item, null]
+        }
+      }
+    }),
+  )
+  return results
+}
+
 export async function loadActivity(
   request: Request,
   api: ActivityApi,
@@ -1924,31 +1959,29 @@ export async function loadActivity(
   const open = page.selectedRow
   const openTask = open?.kind === 'task' ? open.name : open && 'task' in open ? open.task : ''
   if (page.query && openTask && !tasks.includes(openTask)) tasks.push(openTask)
-  for (const name of tasks) {
-    if (!page.expanded.includes(name)) continue
-    try {
-      const value = await taskPage(name)
-      noteEnd(seen, name, value)
-      page.branches[name] = {
-        total: value.total.toString(),
-        offset: Number(value.offset),
-        anchorUnavailable: value.anchorUnavailable,
-        rows: value.interactions.map((interaction, index): ActivityRow => ({
-          ...(interaction.run
-            ? {
-                ...runView(interaction.run),
-                kind: 'run' as const,
-                submission: interactionView(interaction),
-              }
-            : toolRow(interaction)),
-          position: Number(value.offset) + index,
-        })),
-        next: value.nextAfter,
-        unavailable: false,
-      }
-    } catch (error) {
-      if (!unavailable(error)) throw error
+  const expandedTasks = tasks.filter((name) => page.expanded.includes(name))
+  for (const [name, value] of await readExpansionWave(expandedTasks, taskPage)) {
+    if (!value) {
       page.branches[name] = missingBranch()
+      continue
+    }
+    noteEnd(seen, name, value)
+    page.branches[name] = {
+      total: value.total.toString(),
+      offset: Number(value.offset),
+      anchorUnavailable: value.anchorUnavailable,
+      rows: value.interactions.map((interaction, index): ActivityRow => ({
+        ...(interaction.run
+          ? {
+              ...runView(interaction.run),
+              kind: 'run' as const,
+              submission: interactionView(interaction),
+            }
+          : toolRow(interaction)),
+        position: Number(value.offset) + index,
+      })),
+      next: value.nextAfter,
+      unavailable: false,
     }
   }
   // A snapshot of the records you watch holds only those, not the newest page.
@@ -1960,50 +1993,56 @@ export async function loadActivity(
     page.liveExcluded = !(await filterListsSelected(page, api, scope, signal))
   // Expanded executions stay represented even outside their Task's active child viewport.
   // Their owning read supplies the authorized association and ordinal; references never pin content.
-  for (const name of page.expanded.filter((value) => recordKind(value) === 'run')) {
-    let row = [...page.rows, ...Object.values(page.branches).flatMap((branch) => branch.rows)].find(
+  const knownRows = loadedRows(page)
+  const hasAvailableTaskBranch = tasks.some(
+    (task) => page.branches[task] && !page.branches[task].unavailable,
+  )
+  const expandedRuns = page.expanded.flatMap((name) => {
+    if (recordKind(name) !== 'run') return []
+    const row = knownRows.find(
       (item): item is Extract<ActivityRow, { kind: 'run' }> =>
         item.kind === 'run' && item.name === name,
     )
-    if (!row && !tasks.some((task) => page.branches[task] && !page.branches[task].unavailable))
-      continue
-    try {
-      const value = await runPage(name)
-      if (!row) {
-        const parent = value.run?.task && page.branches[value.run.task]
-        if (!parent || parent.unavailable || !value.run || value.submission?.position === undefined)
-          continue
-        row = {
-          ...runView(value.run),
-          kind: 'run',
-          submission: interactionView(value.submission),
-          position: Number(value.submission.position),
-        }
-        parent.rows.push(row)
-        parent.rows.sort((a, b) => (a.position ?? 0) - (b.position ?? 0))
-      }
-      page.branches[name] = executionBranch(value, { ...row, run: row.name })
-    } catch (error) {
-      if (!unavailable(error)) throw error
+    return row || hasAvailableTaskBranch ? [{ name, row }] : []
+  })
+  for (const [{ name, row: existingRow }, value] of await readExpansionWave(expandedRuns, (item) =>
+    runPage(item.name),
+  )) {
+    let row = existingRow
+    if (!value) {
       if (row) page.branches[name] = missingBranch()
+      continue
     }
+    if (!row) {
+      const parent = value.run?.task && page.branches[value.run.task]
+      if (!parent || parent.unavailable || !value.run || value.submission?.position === undefined)
+        continue
+      row = {
+        ...runView(value.run),
+        kind: 'run',
+        submission: interactionView(value.submission),
+        position: Number(value.submission.position),
+      }
+      parent.rows.push(row)
+      parent.rows.sort((a, b) => (a.position ?? 0) - (b.position ?? 0))
+    }
+    page.branches[name] = executionBranch(value, { ...row, run: row.name })
   }
   // An expanded tool call holds the calls its body made. It loads once the window that holds
   // it has, so an outer call loads before the calls inside it.
   const expandedCalls = page.expanded.filter((value) => recordKind(value) === 'invocation')
-  for (let loading = true; loading;) {
-    loading = false
-    const shown = [...page.rows, ...Object.values(page.branches).flatMap((branch) => branch.rows)]
-    for (const name of expandedCalls) {
+  for (;;) {
+    const shown = loadedRows(page)
+    const wave = expandedCalls.flatMap((name) => {
+      if (page.branches[name]) return []
       const row = shown.find((item) => item.name === name)
-      if (page.branches[name] || !row || row.kind !== 'invocation' || !expandable(row)) continue
-      loading = true
-      try {
-        page.branches[name] = executionBranch(await runPage(row.run, name), row)
-      } catch (error) {
-        if (!unavailable(error)) throw error
-        page.branches[name] = missingBranch()
-      }
+      return row?.kind === 'invocation' && expandable(row) ? [{ name, row }] : []
+    })
+    if (wave.length === 0) break
+    for (const [{ name, row }, value] of await readExpansionWave(wave, (call) =>
+      runPage(call.row.run, call.name),
+    )) {
+      page.branches[name] = value ? executionBranch(value, row) : missingBranch()
     }
   }
   // Emissions normalize the server request's tree state, not the browser URL. Preserve
