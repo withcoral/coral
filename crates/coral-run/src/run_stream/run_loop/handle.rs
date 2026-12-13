@@ -388,9 +388,6 @@ struct Shared {
     /// Its Run stream: the Shutdown Drain moves it, and the wake-up reader
     /// compares its head.
     stream: StreamHead,
-    /// The number of the Run stream request being handed to the Program's
-    /// host, until the call it makes takes it.
-    request: std::sync::Mutex<Option<u64>>,
 }
 
 /// What a Run stream's loop publishes for its Coral Instance's wake-up
@@ -420,6 +417,10 @@ const LISTENING: u64 = 2;
 pub(crate) struct RequestTicket(Option<(u64, LoopHandle)>);
 
 impl RequestTicket {
+    pub(crate) const fn new(number: u64, run_loop: LoopHandle) -> Self {
+        Self(Some((number, run_loop)))
+    }
+
     pub(crate) fn number(&self) -> Option<u64> {
         self.0.as_ref().map(|(number, _run_loop)| *number)
     }
@@ -479,7 +480,6 @@ impl LoopHandle {
                 stopped: AtomicBool::new(false),
                 detached: AtomicBool::new(false),
                 stream,
-                request: std::sync::Mutex::new(None),
             }),
         };
         (handle, mailbox)
@@ -580,34 +580,12 @@ impl LoopHandle {
         let _retired = self.shared.sender.send(message);
     }
 
-    /// Hands Run stream request `number` to the next Program call made on
-    /// this thread.
-    pub(crate) fn hand_request(&self, number: u64) {
-        *self.request_cell() = Some(number);
-    }
-
-    /// The request number handed and not yet taken, as a ticket.
-    pub(crate) fn take_request(&self) -> RequestTicket {
-        RequestTicket(
-            self.request_cell()
-                .take()
-                .map(|number| (number, self.clone())),
-        )
-    }
-
-    fn request_cell(&self) -> std::sync::MutexGuard<'_, Option<u64>> {
-        self.shared
-            .request
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
     pub(crate) async fn emit(
         &self,
         value: ProgramValue,
         location: Option<SourceLocation>,
+        mut ticket: RequestTicket,
     ) -> Result<(), Error> {
-        let mut ticket = self.take_request();
         self.ask(|reply| {
             ticket.carry(Message::Emit {
                 value,
@@ -623,8 +601,8 @@ impl LoopHandle {
         level: ProgramLogLevel,
         message: String,
         location: Option<SourceLocation>,
+        mut ticket: RequestTicket,
     ) -> Result<(), Error> {
-        let mut ticket = self.take_request();
         self.ask(|reply| {
             ticket.carry(Message::Log {
                 level,
