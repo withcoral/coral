@@ -9,10 +9,91 @@ import { test } from 'node:test'
 import { promisify } from 'node:util'
 
 import { collectResults, collectScenarios } from './artifacts.ts'
-import { bootstrapConfig, desktopRoot, reefRoot, runsRoot } from './config.ts'
+import { bootstrapConfig, desktopRoot, reefRoot, runsRoot, WINDOWS_ENV } from './config.ts'
 import { postgresFixture } from '../../../../scripts/postgres.fixture.ts'
 
 const exec = promisify(execFile)
+
+const SUBPROCESS_ENV_ALLOWLIST = [
+  'PATH',
+  'HOME',
+  'TMPDIR',
+  'XDG_CACHE_HOME',
+  'PLAYWRIGHT_BROWSERS_PATH',
+  'LD_LIBRARY_PATH',
+  'npm_execpath',
+  ...WINDOWS_ENV,
+] as const
+
+const subprocessEnv = (overrides: Record<string, string | undefined> = {}): NodeJS.ProcessEnv => {
+  const env: NodeJS.ProcessEnv = {}
+  for (const key of SUBPROCESS_ENV_ALLOWLIST) {
+    if (process.env[key] !== undefined) env[key] = process.env[key]
+  }
+  for (const [key, value] of Object.entries(overrides)) {
+    if (value === undefined) delete env[key]
+    else env[key] = value
+  }
+  return env
+}
+
+const scenarioReporterPath = join(reefRoot, 'e2e/support/scenario-reporter.ts')
+
+const targetGlobalSetup = (target?: Record<string, unknown>) => `
+import { writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+
+export default async function (project) {
+  const shared = project.getProvidedContext().reelBootstrap
+  if (!shared) throw new Error('Shared bootstrap missing')
+  const target = ${target ? JSON.stringify(target) : "{ name: project.name, baseURL: 'http://127.0.0.1:0' }"}
+  project.provide('reel', {
+    runDir: shared.runDir,
+    target,
+    film: shared.film,
+    ffmpegBinary: shared.ffmpegBinary,
+  })
+  const save = (state) =>
+    writeFile(
+      join(shared.runDir, target.name, 'target.json'),
+      JSON.stringify({ name: target.name, state, pids: [] }),
+    )
+  await save('ready')
+  return () => save('closed')
+}
+`
+
+const vitestProjectsConfig = (
+  projects: readonly { name: string; files: readonly string[]; setup: string }[],
+) => `
+import { BaseSequencer } from ${JSON.stringify(import.meta.resolve('vitest/node'))}
+
+class OrderedSequencer extends BaseSequencer {
+  async sort(files) {
+    return [...files].sort((a, b) => a.moduleId.localeCompare(b.moduleId))
+  }
+}
+
+export default {
+  root: ${JSON.stringify(reefRoot)},
+  test: {
+    fileParallelism: false,
+    maxWorkers: 1,
+    isolate: false,
+    sequence: { sequencer: OrderedSequencer },
+    reporters: ['default', ${JSON.stringify(scenarioReporterPath)}],
+    projects: ${JSON.stringify(
+      projects.map(({ name, files, setup }) => ({
+        extends: true,
+        test: { name, include: files, globalSetup: [setup] },
+      })),
+    )},
+  },
+}
+`
+
+const vitestConfig = (name: string, files: readonly string[], setup: string) =>
+  vitestProjectsConfig([{ name, files, setup }])
 
 const discover = async (database: string, suite = 'main', attached = '') => {
   const { stdout } = await exec(
@@ -27,13 +108,11 @@ const discover = async (database: string, suite = 'main', attached = '') => {
     ],
     {
       cwd: reefRoot,
-      env: {
-        PATH: process.env.PATH,
-        HOME: process.env.HOME,
+      env: subprocessEnv({
         E2E_SUITE: suite,
         E2E_DATABASE: database,
         E2E_BASE_URL: attached,
-      },
+      }),
       timeout: 30_000,
     },
   )
@@ -96,22 +175,7 @@ test('one Vitest command shares its run identity and converter decision across p
     const setup = join(fixture, 'setup.mjs')
     // Lightweight target adapters exercise real Vitest bootstrap, injection,
     // reporter ordering and teardown without booting Coral or an identity server.
-    await writeFile(
-      setup,
-      `
-      import { writeFile } from 'node:fs/promises'
-      import { join } from 'node:path'
-      export default async function(project) {
-        const shared = project.getProvidedContext().reelBootstrap
-        if (!shared) throw new Error('Shared bootstrap missing')
-        const target = { name: project.name, baseURL: 'http://127.0.0.1:0' }
-        project.provide('reel', { runDir: shared.runDir, target, film: shared.film, ffmpegBinary: shared.ffmpegBinary })
-        const save = state => writeFile(join(shared.runDir, target.name, 'target.json'), JSON.stringify({ name: target.name, state, pids: [] }))
-        await save('ready')
-        return () => save('closed')
-      }
-    `,
-    )
+    await writeFile(setup, targetGlobalSetup())
     const names = ['local-mode', 'main-sqlite', 'main-postgres']
     for (const name of names) {
       await writeFile(
@@ -130,18 +194,9 @@ test('one Vitest command shares its run identity and converter decision across p
     const configPath = join(fixture, 'vitest.config.mjs')
     await writeFile(
       configPath,
-      `export default ${JSON.stringify({
-        root: reefRoot,
-        test: {
-          fileParallelism: false,
-          maxWorkers: 1,
-          reporters: [join(reefRoot, 'e2e/support/scenario-reporter.ts')],
-          projects: names.map((name) => ({
-            extends: true,
-            test: { name, include: [join(fixture, `${name}.test.ts`)], globalSetup: [setup] },
-          })),
-        },
-      })}`,
+      vitestProjectsConfig(
+        names.map((name) => ({ name, files: [join(fixture, `${name}.test.ts`)], setup })),
+      ),
     )
     for (let command = 0; command < 2; command++) {
       const selectedRun = command === 0 ? bootstrapConfig({}).runDir : undefined
@@ -152,16 +207,14 @@ test('one Vitest command shares its run identity and converter decision across p
         ['node_modules/vitest/vitest.mjs', 'run', '--config', configPath],
         {
           cwd: reefRoot,
-          env: {
-            ...process.env,
-            E2E_BASE_URL: '',
+          env: subprocessEnv({
             E2E_HARNESS_PROBES: '1',
             E2E_FILM: film ? '1' : '0',
             E2E_FFMPEG_BINARY: join(fixture, 'missing-ffmpeg'),
             E2E_SOURCE_COMMIT: 'a'.repeat(40),
             E2E_SOURCE_DIRTY: '0',
             E2E_RUN_ID: selectedRun ? basename(selectedRun) : undefined,
-          },
+          }),
           timeout: 30_000,
           killSignal: 'SIGKILL',
         },
@@ -219,9 +272,7 @@ test('failed product setup records a failed target, never a passing scenario', a
         ],
         {
           cwd: reefRoot,
-          env: {
-            PATH: process.env.PATH,
-            HOME: process.env.HOME,
+          env: subprocessEnv({
             E2E_SUITE: 'main',
             E2E_DATABASE: 'sqlite',
             E2E_SOURCE_COMMIT: 'b'.repeat(40),
@@ -232,7 +283,7 @@ test('failed product setup records a failed target, never a passing scenario', a
             E2E_FIXTURE_TLS_CERT: '/missing/cert',
             E2E_FIXTURE_TLS_KEY: '/missing/key',
             E2E_FIXTURE_CA: '/missing/ca',
-          },
+          }),
           timeout: 30_000,
         },
       ),
@@ -339,14 +390,11 @@ test('runner spawns commands directly, cleans up process groups, and skips prebu
       const logFile = join(fixture, `log-${Math.random().toString(36).slice(2)}.jsonl`)
       await exec(process.execPath, [entry, ...cliArgs], {
         cwd: reefRoot,
-        env: {
-          ...process.env,
-          E2E_BASE_URL: '',
+        env: subprocessEnv({
           E2E_CORAL_BINARY: '/prebuilt/coral',
-          E2E_PREBUILT_REEF: '',
           FAKE_SPAWN_LOG: logFile,
           ...extraEnv,
-        },
+        }),
         timeout: 15_000,
       })
       return (await readFile(logFile, 'utf8'))
@@ -407,14 +455,12 @@ test('runner spawns commands directly, cleans up process groups, and skips prebu
       await assert.rejects(
         exec(process.execPath, [entry], {
           cwd: reefRoot,
-          env: {
-            ...process.env,
-            E2E_BASE_URL: '',
+          env: subprocessEnv({
             E2E_CORAL_BINARY: '/prebuilt/coral',
             E2E_PREBUILT_REEF: '1',
             FAKE_SPAWN_LOG: failLog,
             FAKE_ORPHAN_PORT: String(orphanPort),
-          },
+          }),
           timeout: 15_000,
         }),
         (error: Error & { code?: number; stderr?: string }) => {
@@ -424,12 +470,20 @@ test('runner spawns commands directly, cleans up process groups, and skips prebu
         },
       )
       assert.equal(orphanConnected, true, 'grandchild started inside the command process group')
-      await Promise.race([
-        orphanClosed,
-        new Promise((_, reject) =>
-          setTimeout(() => reject(new Error('Orphan process survived runner cleanup')), 2000),
-        ),
-      ])
+      let orphanTimeout: ReturnType<typeof setTimeout> | undefined
+      try {
+        await Promise.race([
+          orphanClosed,
+          new Promise((_, reject) => {
+            orphanTimeout = setTimeout(
+              () => reject(new Error('Orphan process survived runner cleanup')),
+              2000,
+            )
+          }),
+        ])
+      } finally {
+        clearTimeout(orphanTimeout)
+      }
     } finally {
       await new Promise<void>((resolve) => witness.close(() => resolve()))
     }
@@ -444,21 +498,7 @@ test('ScenarioReporter skips redundant onTestRunEnd scenario rewrites while reco
   try {
     const setup = join(fixture, 'setup.mjs')
     const settledInodesFile = join(fixture, 'settled-inodes.json')
-    await writeFile(
-      setup,
-      `
-      import { writeFile } from 'node:fs/promises'
-      import { join } from 'node:path'
-      export default async function(project) {
-        const shared = project.getProvidedContext().reelBootstrap
-        const target = { name: project.name, baseURL: 'http://127.0.0.1:0' }
-        project.provide('reel', { runDir: shared.runDir, target, film: false, ffmpegBinary: null })
-        const save = (state) => writeFile(join(shared.runDir, target.name, 'target.json'), JSON.stringify({ name: target.name, state, pids: [] }))
-        await save('ready')
-        return () => save('closed')
-      }
-      `,
-    )
+    await writeFile(setup, targetGlobalSetup())
     await writeFile(
       join(fixture, '01-cases.test.ts'),
       `
@@ -518,51 +558,23 @@ test('ScenarioReporter skips redundant onTestRunEnd scenario rewrites while reco
     const configPath = join(fixture, 'vitest.config.mjs')
     await writeFile(
       configPath,
-      `
-      import { BaseSequencer } from ${JSON.stringify(import.meta.resolve('vitest/node'))}
-      class OrderedSequencer extends BaseSequencer {
-        async sort(files) {
-          return [...files].sort((a, b) => a.moduleId.localeCompare(b.moduleId))
-        }
-      }
-      export default {
-        root: ${JSON.stringify(reefRoot)},
-        test: {
-          fileParallelism: false,
-          maxWorkers: 1,
-          isolate: false,
-          sequence: { sequencer: OrderedSequencer },
-          reporters: ['default', ${JSON.stringify(join(reefRoot, 'e2e/support/scenario-reporter.ts'))}],
-          projects: [
-            {
-              extends: true,
-              test: {
-                name: 'local-mode',
-                include: [
-                  ${JSON.stringify(join(fixture, '01-cases.test.ts'))},
-                  ${JSON.stringify(join(fixture, '02-observe.test.ts'))},
-                ],
-                globalSetup: [${JSON.stringify(setup)}],
-              },
-            },
-          ],
-        },
-      }
-      `,
+      vitestConfig(
+        'local-mode',
+        [join(fixture, '01-cases.test.ts'), join(fixture, '02-observe.test.ts')],
+        setup,
+      ),
     )
 
     let vitestOutput = ''
     await assert.rejects(
       exec(process.execPath, ['node_modules/vitest/vitest.mjs', 'run', '--config', configPath], {
         cwd: reefRoot,
-        env: {
-          ...process.env,
-          E2E_BASE_URL: '',
+        env: subprocessEnv({
           E2E_HARNESS_PROBES: '1',
           E2E_FILM: '0',
           E2E_SOURCE_COMMIT: 'c'.repeat(40),
           E2E_SOURCE_DIRTY: '0',
-        },
+        }),
         timeout: 30_000,
       }),
       (error: Error & { stdout?: string; stderr?: string }) => {
@@ -783,21 +795,7 @@ test('workers reuse one Chromium browser across files, recover from disconnects,
         },
       },
     }
-    await writeFile(
-      setup,
-      `
-      import { writeFile } from 'node:fs/promises'
-      import { join } from 'node:path'
-      export default async function(project) {
-        const shared = project.getProvidedContext().reelBootstrap
-        const target = ${JSON.stringify(target)}
-        project.provide('reel', { runDir: shared.runDir, target, film: false, ffmpegBinary: null })
-        const save = (state) => writeFile(join(shared.runDir, target.name, 'target.json'), JSON.stringify({ name: target.name, state, pids: [] }))
-        await save('ready')
-        return () => save('closed')
-      }
-      `,
-    )
+    await writeFile(setup, targetGlobalSetup(target))
     const actorsPath = join(reefRoot, 'e2e/support/actors.ts')
     const browserSessionPath = join(reefRoot, 'e2e/support/browser-session.ts')
     const osProcessesPath = join(reefRoot, 'e2e/support/os-processes.ts')
@@ -974,6 +972,27 @@ test('workers reuse one Chromium browser across files, recover from disconnects,
         await loginActor(context, target.authentication.owner)
         expect(await (await fetch('${origin}/stats')).json()).toEqual({ logins: 10, tokens: 10 })
 
+        // A failing closeContext() that falls back to closeOwner() closes only that
+        // context and never tears down an active sibling context on the shared browser.
+        await withBrowserSession(context, async ({ page: outerPage }) => {
+          await outerPage.goto('${origin}/login')
+          await withBrowserSession(context, async ({ page: innerPage }) => {
+            await innerPage.goto('${origin}/login')
+            const innerContext = innerPage.context()
+            const realClose = innerContext.close.bind(innerContext)
+            let closeCalls = 0
+            innerContext.close = async (options) => {
+              if (++closeCalls === 1) throw new Error('TRANSIENT_CONTEXT_CLOSE_ERROR')
+              await realClose(options)
+            }
+          })
+          await outerPage.reload()
+          await outerPage
+            .getByRole('heading', { name: 'You are signed out', exact: true })
+            .waitFor()
+          expect(await chromiumPids()).toEqual([firstFilePid])
+        })
+
         // Simulate an unexpected browser crash; the next session must relaunch cleanly.
         expect(await chromiumPids()).toEqual([firstFilePid])
         process.kill(firstFilePid, 'SIGKILL')
@@ -997,37 +1016,11 @@ test('workers reuse one Chromium browser across files, recover from disconnects,
     const configPath = join(fixture, 'vitest.config.mjs')
     await writeFile(
       configPath,
-      `
-      import { BaseSequencer } from ${JSON.stringify(import.meta.resolve('vitest/node'))}
-      class OrderedSequencer extends BaseSequencer {
-        async sort(files) {
-          return [...files].sort((a, b) => a.moduleId.localeCompare(b.moduleId))
-        }
-      }
-      export default {
-        root: ${JSON.stringify(reefRoot)},
-        test: {
-          fileParallelism: false,
-          maxWorkers: 1,
-          isolate: false,
-          sequence: { sequencer: OrderedSequencer },
-          reporters: ['default', ${JSON.stringify(join(reefRoot, 'e2e/support/scenario-reporter.ts'))}],
-          projects: [
-            {
-              extends: true,
-              test: {
-                name: 'main-sqlite',
-                include: [
-                  ${JSON.stringify(join(fixture, '01-first-file.test.ts'))},
-                  ${JSON.stringify(join(fixture, '02-second-file.test.ts'))},
-                ],
-                globalSetup: [${JSON.stringify(setup)}],
-              },
-            },
-          ],
-        },
-      }
-      `,
+      vitestConfig(
+        'main-sqlite',
+        [join(fixture, '01-first-file.test.ts'), join(fixture, '02-second-file.test.ts')],
+        setup,
+      ),
     )
 
     const { stdout, stderr } = await exec(
@@ -1035,13 +1028,11 @@ test('workers reuse one Chromium browser across files, recover from disconnects,
       ['node_modules/vitest/vitest.mjs', 'run', '--config', configPath],
       {
         cwd: reefRoot,
-        env: {
-          ...process.env,
-          E2E_BASE_URL: '',
+        env: subprocessEnv({
           E2E_FILM: '0',
           E2E_SOURCE_COMMIT: 'd'.repeat(40),
           E2E_SOURCE_DIRTY: '0',
-        },
+        }),
         timeout: 60_000,
       },
     )

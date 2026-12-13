@@ -275,36 +275,39 @@ fn reel_self_check_defaults_off_and_runs_once_in_ci() {
 
 #[test]
 fn every_external_action_in_ci_is_pinned_to_a_commit_sha() {
-    let workflow = read_ci_workflow();
-    let jobs = mapping(&workflow, "jobs");
+    for workflow_path in [".github/workflows/ci.yml", ".github/workflows/reel.yml"] {
+        let workflow = read_workflow(workflow_path);
+        let jobs = mapping(&workflow, "jobs");
 
-    for (job_key, job_val) in jobs {
-        let job_name = job_key.as_str().unwrap_or("<non-string>");
-        let Some(job_map) = job_val.as_mapping() else {
-            continue;
-        };
-        if let Some(uses) = job_map.get("uses").and_then(Value::as_str) {
-            assert_pinned_or_local(job_name, uses);
-        }
-        if let Some(job_steps) = job_map.get("steps").and_then(Value::as_sequence) {
-            for step in job_steps.iter().filter_map(Value::as_mapping) {
-                if let Some(uses) = step.get("uses").and_then(Value::as_str) {
-                    assert_pinned_or_local(job_name, uses);
+        for (job_key, job_val) in jobs {
+            let job_name = job_key.as_str().unwrap_or("<non-string>");
+            let scope = format!("{workflow_path} job `{job_name}`");
+            let Some(job_map) = job_val.as_mapping() else {
+                continue;
+            };
+            if let Some(uses) = job_map.get("uses").and_then(Value::as_str) {
+                assert_pinned_or_local(&scope, uses);
+            }
+            if let Some(job_steps) = job_map.get("steps").and_then(Value::as_sequence) {
+                for step in job_steps.iter().filter_map(Value::as_mapping) {
+                    if let Some(uses) = step.get("uses").and_then(Value::as_str) {
+                        assert_pinned_or_local(&scope, uses);
+                    }
                 }
             }
         }
     }
 }
 
-fn assert_pinned_or_local(job: &str, uses: &str) {
+fn assert_pinned_or_local(scope: &str, uses: &str) {
     if uses.starts_with("./") {
         return;
     }
     let Some((_, reference)) = uses.split_once('@') else {
-        panic!("job `{job}` uses `{uses}` without `@<commit-sha>`");
+        panic!("{scope} uses `{uses}` without `@<commit-sha>`");
     };
     assert!(
         reference.len() == 40 && reference.bytes().all(|b| b.is_ascii_hexdigit()),
-        "job `{job}` uses `{uses}`, which is not pinned to a 40-char commit SHA"
+        "{scope} uses `{uses}`, which is not pinned to a 40-char commit SHA"
     );
 }

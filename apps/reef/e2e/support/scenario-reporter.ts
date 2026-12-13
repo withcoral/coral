@@ -69,11 +69,11 @@ export default class ScenarioReporter implements Reporter {
   }
 
   onTestCaseReady(test: TestCase) {
-    return this.enqueue(test, true)
+    return this.enqueue(test, 'ready')
   }
 
   onTestCaseResult(test: TestCase) {
-    return this.enqueue(test, false)
+    return this.enqueue(test, 'result')
   }
 
   onTestRunEnd(modules: ReadonlyArray<TestModule>) {
@@ -82,7 +82,7 @@ export default class ScenarioReporter implements Reporter {
     this.writing = this.writing.then(async () => {
       for (const module of modules) {
         for (const test of module.children.allTests()) {
-          if (test.result().state !== 'pending') await this.save(test, false, false)
+          if (test.result().state !== 'pending') await this.writeScenario(test, 'result')
         }
       }
       if (this.runDir) await renderRun(this.runDir)
@@ -90,20 +90,27 @@ export default class ScenarioReporter implements Reporter {
     return this.writing
   }
 
-  private enqueue(test: TestCase, pending: boolean) {
+  private enqueue(test: TestCase, phase: 'ready' | 'result') {
     // Reporter callbacks can overlap. A slow initial render must never overwrite
     // a final result, nor race another test's run-index update.
-    this.writing = this.writing.then(() => this.save(test, pending, true))
+    this.writing = this.writing.then(async () => {
+      const runDir = await this.writeScenario(test, phase)
+      if (runDir) await renderRun(runDir)
+    })
     return this.writing
   }
 
-  private async save(test: TestCase, pending: boolean, renderIndex: boolean) {
+  private async writeScenario(
+    test: TestCase,
+    phase: 'ready' | 'result',
+  ): Promise<string | undefined> {
     const config = test.project.getProvidedContext().reel
     if (!config) throw new Error('Reel reporter requires the project fixture')
     this.runDir ??= config.runDir
     const dir = join(config.runDir, config.target.name, test.id)
+    const pending = phase === 'ready'
     // Batched Vitest events can deliver ready after result for a fast test.
-    if (pending && this.outcomes.has(dir)) return
+    if (pending && this.outcomes.has(dir)) return undefined
     const outcome = test.result()
     const timing = test.diagnostic()
     const retries = timing?.retryCount ?? 0
@@ -117,7 +124,7 @@ export default class ScenarioReporter implements Reporter {
       pending || outcome.state === 'pending'
         ? undefined
         : JSON.stringify([outcome.state, retries, failure, note])
-    if (outcomeKey !== undefined && this.outcomes.get(dir) === outcomeKey) return
+    if (outcomeKey !== undefined && this.outcomes.get(dir) === outcomeKey) return undefined
     await mkdir(dir, { recursive: true })
     await snapshotSource(test.module.moduleId, join(dir, 'scenario.ts'))
     const result: ScenarioResult = {
@@ -135,6 +142,6 @@ export default class ScenarioReporter implements Reporter {
     }
     await renderScenario(dir, result)
     if (outcomeKey !== undefined) this.outcomes.set(dir, outcomeKey)
-    if (renderIndex) await renderRun(config.runDir)
+    return config.runDir
   }
 }

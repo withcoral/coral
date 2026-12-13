@@ -558,9 +558,11 @@ test('A management journey', async (context) => {
 - `newUser(context, label)` plus `loginActor(context, user)` creates additional
   Users. `signIn(page, user)` drives a fresh browser's actual login flow when
   login itself is the recorded behavior. Setup logins are also recorded, with
-  actor labels, then normal scenarios reuse their genuine storage state; the
-  bootstrap Organization Owner's setup login is recorded once and cached across
-  scenarios on the same stack, refreshing before expiry or after sign-out.
+  actor labels, then normal scenarios reuse their genuine storage state; when
+  the token TTL is at least 3600 s and both the token and session cookies have
+  more than 20 minutes of validity remaining, the bootstrap Organization Owner's
+  setup login is recorded once and cached across scenarios on the same stack,
+  refreshing before expiry or after sign-out.
 - `subject` is the upstream OIDC subject; `userId` is Coral's separate, stable
   User identity. Repeated login retains `userId`; another User gets a different
   one. Do not use the upstream subject as a Workspace Membership's User ID.
@@ -734,7 +736,7 @@ browser request mocks are necessary. Use locators/response conditions, not globa
 that the recording claims to exercise through the UI.
 
 `withOwnerSession` ensures a genuine Owner login (reusing the cached bootstrap Owner
-on the same stack once recorded), then opens the interaction with
+on the same stack when eligible), then opens the interaction with
 that Actor's storage state. It never silently falls back to the implicit local User.
 For multi-actor and identity scenarios, pass an Actor's genuine Playwright
 `storageState` and safe label to `withBrowserSession`, as above. The label

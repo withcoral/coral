@@ -274,6 +274,17 @@ function cookiesForUrl(cookies: readonly StoredCookie[], rawUrl: string): Stored
   )
 }
 
+function containsAllCookies(
+  cookies: readonly Pick<StoredCookie, 'name' | 'value'>[],
+  expected: readonly Pick<StoredCookie, 'name' | 'value'>[],
+): boolean {
+  return expected.every((targetCookie) =>
+    cookies.some(
+      (cookie) => cookie.name === targetCookie.name && cookie.value === targetCookie.value,
+    ),
+  )
+}
+
 onBrowserContextClosing('actors.ownerCache', async ({ context, target, storageState }) => {
   if (!storageState || typeof storageState === 'string' || cachedOwners.size === 0) return
   const matchingEntries: [string, StoredCookie[]][] = []
@@ -282,23 +293,15 @@ onBrowserContextClosing('actors.ownerCache', async ({ context, target, storageSt
     const ownerCookies = cookiesForUrl(entry.actor.storageState.cookies, entry.baseURL)
     if (ownerCookies.length === 0) continue
     const startedCookies = cookiesForUrl(storageState.cookies, entry.baseURL)
-    const startedWithOwner = ownerCookies.every((expected) =>
-      startedCookies.some(
-        (cookie) => cookie.name === expected.name && cookie.value === expected.value,
-      ),
-    )
-    if (startedWithOwner) matchingEntries.push([key, ownerCookies])
+    if (containsAllCookies(startedCookies, ownerCookies)) {
+      matchingEntries.push([key, ownerCookies])
+    }
   }
   if (matchingEntries.length === 0) return
   try {
     const currentCookies = await context.cookies(target.baseURL)
     for (const [key, ownerCookies] of matchingEntries) {
-      const intact = ownerCookies.every((expected) =>
-        currentCookies.some(
-          (cookie) => cookie.name === expected.name && cookie.value === expected.value,
-        ),
-      )
-      if (!intact) cachedOwners.delete(key)
+      if (!containsAllCookies(currentCookies, ownerCookies)) cachedOwners.delete(key)
     }
   } catch {
     for (const [key] of matchingEntries) cachedOwners.delete(key)

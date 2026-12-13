@@ -448,15 +448,7 @@ function openChromium(
           if (!video) throw new Error('The context recorded no video')
           await video.saveAs(path)
         },
-        async closeOwner() {
-          if (isContextClosed()) return
-          try {
-            await closeContext()
-          } catch (error) {
-            await browser.close().catch(() => {})
-            throw error
-          }
-        },
+        closeOwner: closeContext,
         ownerClosed: isContextClosed,
       }
     } catch (error) {
