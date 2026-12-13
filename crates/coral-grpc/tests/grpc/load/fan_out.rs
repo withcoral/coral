@@ -166,7 +166,7 @@ async fn run_fan_out_load() {
     });
     let probes = probes.finish().await;
 
-    let (accepted_at, terminal_at, run_state, termination_kind, head) = probe.run_row(&run).await;
+    let (accepted_at, terminal_at, run_state, head) = probe.run_row(&run).await;
     let rows = probe.invocations(&run).await;
     let admit: Vec<f64> = rows
         .iter()
@@ -189,7 +189,6 @@ async fn run_fan_out_load() {
             "hold_secs": hold.as_secs(),
             "run": {
                 "state": run_state,
-                "termination_kind": termination_kind,
                 "observed_state": format!("{final_state:?}"),
                 "lifetime_ms": terminal_at.map(|t| nanos_to_ms(t - accepted_at)),
                 "head": head,

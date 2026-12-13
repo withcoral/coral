@@ -133,13 +133,11 @@ pub(super) async fn invoking_authority_current(
 pub(crate) fn running() -> SimpleExpr {
     col("r", "state").eq(crate::RunState::Running.as_storage_str())
 }
-/// A Run that still takes human actions, as recorded: running with no
-/// termination intent (its deadline ends it only once the loop records the
-/// timeout), under an invoking authority current at `now`.
+/// A Run that still takes human actions, as recorded: running (its deadline
+/// ends it only once the loop or sweeper records the timeout), under an
+/// invoking authority current at `now`.
 pub(super) fn active_run(now: i64) -> SimpleExpr {
-    running()
-        .and(col("r", "termination_kind").is_null())
-        .and(invoking_authority(now))
+    running().and(invoking_authority(now))
 }
 fn duration(table: &str, start: &str, end: &str, now: i64) -> SimpleExpr {
     Expr::expr(Func::coalesce([col(table, end), Expr::val(now)])).sub(col(table, start))

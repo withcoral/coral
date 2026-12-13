@@ -757,21 +757,11 @@ impl Link {
                         None => return End::Failed,
                     };
                     compiling = compiling.saturating_sub(1);
-                    // While it retires, the room stays none. A Coral Instance
-                    // of the release before spends a unit of room on each
-                    // compile, and this report gives it back: it replaces that
-                    // count with the Runs this Run Executor can take. Such a
-                    // Coral can then queue another compile while one still
-                    // runs, which waits its turn within its own time left.
-                    let free = self.free();
                     let compiled = PullRequest {
                         message: Some(pull_request::Message::Compiled(compiled)),
                     };
                     if outbound.send(compiled).await.is_err() {
                         return End::Failed;
-                    }
-                    if let Err(end) = self.report(&outbound, free).await {
-                        return end;
                     }
                 }
             }

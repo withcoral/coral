@@ -752,7 +752,7 @@ fn org() -> LinkedToolSource {
 async fn each_call_on_a_pull_stream_returns_what_the_in_process_client_returns() {
     let mut coral = ScriptedCoral::start([Answer::Welcome(PROTOCOL_LEVEL)]).await;
     let _retire = start(&coral, None);
-    let mut call = coral.next_call().await;
+    let call = coral.next_call().await;
     let remote = Arc::clone(&call.compiler);
     let local = tokio::task::spawn_blocking(|| InProcessCompiler::new(IsolateLimits::defaults()))
         .await
@@ -763,30 +763,7 @@ async fn each_call_on_a_pull_stream_returns_what_the_in_process_client_returns()
         assert_eq!(remote, call(&local).await, "{name}");
         assert_eq!(remote.1, code, "{name}: {}", remote.0);
     }
-    // Each answer frees the unit its compile held and reports the room.
-    for _ in CALLS {
-        assert_eq!(call.rooms.recv().await, Some(8));
-    }
-}
-
-/// Catches: a Room after a Compiled that leaves out the Runs held, or one
-/// after a freed Run that leaves out the compiles held.
-#[tokio::test]
-async fn a_held_run_and_a_compile_share_the_room() {
-    let mut coral = ScriptedCoral::start([Answer::Welcome(PROTOCOL_LEVEL)]).await;
-    let _retire = start(&coral, None);
-    let mut call = coral.next_call().await;
-    coral.take("run-1", "claim-1");
-    let run = coral.next_run().await;
-    let none = BuiltinTools::default();
-    let compiled = call
-        .compiler
-        .compile(TEST_COMPILATION_TIMEOUT, "return 1;", &[], &none, None)
-        .await;
-    assert!(compiled.is_ok(), "{compiled:?}");
-    assert_eq!(call.rooms.recv().await, Some(7), "the Run holds its unit");
-    run.send(ended()).await;
-    assert_eq!(call.rooms.recv().await, Some(8), "the Run's unit frees");
+    assert!(call.rooms.is_empty(), "compiles report no room");
 }
 
 /// The in-process compiler with a gate: each compile reports the time it
@@ -842,7 +819,8 @@ impl CompilerClient for Gated {
 }
 
 // Catches: a compile that takes room for Runs, so a Run Executor full of Runs
-// reports none for them while it compiles.
+// reports none for them while it compiles, or a Compiled that sends an extra
+// Room frame.
 #[tokio::test]
 async fn a_queued_compile_takes_no_room_and_its_time_runs_from_its_arrival() {
     let mut coral = ScriptedCoral::start([Answer::Welcome(PROTOCOL_LEVEL)]).await;
@@ -882,20 +860,26 @@ async fn a_queued_compile_takes_no_room_and_its_time_runs_from_its_arrival() {
     for _compile in 0..2 {
         queued.recv().await.unwrap();
     }
+    coral.take("run-1", "claim-1");
+    coral.take("run-2", "claim-2");
+    let (first_run, second_run) = (coral.next_run().await, coral.next_run().await);
+    first_run.send(ended()).await;
+    assert_eq!(
+        call.rooms.recv().await,
+        Some(7),
+        "held and queued compiles take no Run room"
+    );
     // Its time runs out while it waits.
     tokio::time::sleep(short).await;
     release.send(()).unwrap();
-    assert_eq!(
-        call.rooms.recv().await,
-        Some(8),
-        "the queued second takes no room"
-    );
     assert_eq!(entries.recv().await, Some(Duration::ZERO), "no time left");
     release.send(()).unwrap();
-    assert_eq!(call.rooms.recv().await, Some(8));
     assert_eq!(first.await.unwrap(), Ok(()));
     // Its caller stopped waiting at its own deadline, before this answer.
     let _gave_up = second.await.unwrap();
+    assert!(call.rooms.is_empty(), "Compiled sends no Room");
+    second_run.send(ended()).await;
+    assert_eq!(call.rooms.recv().await, Some(8), "the Run's unit frees");
 }
 
 #[tokio::test]

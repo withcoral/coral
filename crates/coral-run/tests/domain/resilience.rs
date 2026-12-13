@@ -80,7 +80,6 @@ async fn a_commit_whose_answer_is_lost_after_it_landed_is_recorded_once_by_the_r
     let mut run = started_run(&fixture, "lost-after").await;
     let (workspace_id, run_id) = (run.workspace_id.clone(), run.run_id.clone());
     let before = fixture.run_record(&workspace_id, &run_id).await;
-    let counter_before = fixture.compatibility_counter(&workspace_id, &run_id).await;
     let commits_before = probe.commits();
 
     let release_answer = probe.lose_next_answer();
@@ -109,10 +108,6 @@ async fn a_commit_whose_answer_is_lost_after_it_landed_is_recorded_once_by_the_r
         .await;
     assert_eq!(emitted_values(&events), vec![serde_json::json!("one")]);
     assert_eq!(events.len(), 2, "{events:?}");
-    assert_eq!(
-        fixture.compatibility_counter(&workspace_id, &run_id).await - counter_before,
-        2
-    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -234,7 +229,6 @@ async fn a_foreign_head_stops_the_loop_loudly_and_changes_nothing() {
             ))
             .await;
         let tampered = fixture.run_record(&workspace_id, &run_id).await;
-        let counter = fixture.compatibility_counter(&workspace_id, &run_id).await;
         let events = fixture.events_after(&workspace_id, &run_id, 0).await;
         let (work, settled) = probe_work();
         run.run_loop.work(work).expect("the loop takes the work");
@@ -256,11 +250,6 @@ async fn a_foreign_head_stops_the_loop_loudly_and_changes_nothing() {
         assert_eq!(
             fixture.run_record(&workspace_id, &run_id).await,
             tampered,
-            "{case:?}"
-        );
-        assert_eq!(
-            fixture.compatibility_counter(&workspace_id, &run_id).await,
-            counter,
             "{case:?}"
         );
         assert_eq!(

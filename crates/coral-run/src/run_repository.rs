@@ -52,15 +52,10 @@ enum ProgramRunRecords {
     State,
     AcceptedAtUnixNanos,
     DeadlineAtUnixNanos,
-    WorkerClaimId,
-    WorkerClaimExpiresAtUnixNanos,
     HolderInstanceId,
     TraceParent,
     ExecutionClaimId,
     ExecutionStartedAtUnixNanos,
-    TerminationKind,
-    TerminationStartedAtUnixNanos,
-    TerminationDeadlineAtUnixNanos,
     ShutdownGraceNanos,
     CancellationRequestedAtUnixNanos,
     CancellationPrincipalId,
@@ -122,27 +117,6 @@ pub(crate) async fn find_visible_in_transaction(
     row.map(RunRow::decode).transpose()
 }
 
-/// The previous release's Event counter, which this release only advances.
-#[cfg(test)]
-pub(crate) async fn next_event_sequence(
-    database: &Database,
-    workspace_id: &WorkspaceId,
-    run_id: &RunId,
-) -> Result<i64, Error> {
-    let (counter,): (i64,) = database
-        .fetch_optional(
-            Query::select()
-                .column(ProgramRunRecords::NextEventSequence)
-                .from(ProgramRunRecords::Table)
-                .and_where(Expr::col(ProgramRunRecords::WorkspaceId).eq(workspace_id.to_string()))
-                .and_where(Expr::col(ProgramRunRecords::Id).eq(run_id.to_string()))
-                .to_owned(),
-        )
-        .await?
-        .ok_or(Error::RunNotFound)?;
-    Ok(counter)
-}
-
 /// The time of the Run's last chunk commit, `None` before its first.
 #[cfg(test)]
 pub(crate) async fn last_commit_at(
@@ -185,7 +159,7 @@ fn exact_run_statement(workspace_id: &WorkspaceId, run_id: &RunId) -> sea_query:
 }
 
 /// The columns `RunRow` decodes, shared by Run reads and retention's hold.
-const RUN_COLUMNS: [ProgramRunRecords; 32] = [
+const RUN_COLUMNS: [ProgramRunRecords; 27] = [
     ProgramRunRecords::Id,
     ProgramRunRecords::WorkspaceId,
     ProgramRunRecords::PrincipalId,
@@ -193,15 +167,10 @@ const RUN_COLUMNS: [ProgramRunRecords; 32] = [
     ProgramRunRecords::State,
     ProgramRunRecords::AcceptedAtUnixNanos,
     ProgramRunRecords::DeadlineAtUnixNanos,
-    ProgramRunRecords::WorkerClaimId,
-    ProgramRunRecords::WorkerClaimExpiresAtUnixNanos,
     ProgramRunRecords::HolderInstanceId,
     ProgramRunRecords::TraceParent,
     ProgramRunRecords::ExecutionClaimId,
     ProgramRunRecords::ExecutionStartedAtUnixNanos,
-    ProgramRunRecords::TerminationKind,
-    ProgramRunRecords::TerminationStartedAtUnixNanos,
-    ProgramRunRecords::TerminationDeadlineAtUnixNanos,
     ProgramRunRecords::CancellationRequestedAtUnixNanos,
     ProgramRunRecords::CancellationPrincipalId,
     ProgramRunRecords::CancellationPrincipalKind,
@@ -236,28 +205,16 @@ fn base_run_select() -> sea_query::SelectStatement {
         .to_owned()
 }
 
-/// A running Run that no worker claim fences: one a Run Executor waits for,
-/// has taken or holds. An older release's Run Owner's Run holds a worker
-/// claim until it ends.
-/// The state is a literal, so each plan can use an index that `state` leads.
-fn running_without_worker_claim() -> Condition {
-    Condition::all()
-        .add(Expr::col(ProgramRunRecords::State).eq(Expr::cust("'running'")))
-        .add(Expr::col(ProgramRunRecords::WorkerClaimId).is_null())
+/// A running Run. The state is a literal, so each plan can use an index that
+/// `state` leads.
+fn running() -> Condition {
+    Condition::all().add(Expr::col(ProgramRunRecords::State).eq(Expr::cust("'running'")))
 }
 
 /// A Run a take claimed for a Run Executor, started or not, that has not
 /// ended.
 fn taken() -> Condition {
-    running_without_worker_claim().add(Expr::col(ProgramRunRecords::ExecutionClaimId).is_not_null())
-}
-
-/// [`running_without_worker_claim`] for the Run row a query names `alias`.
-pub(crate) fn running_without_worker_claim_as(alias: &str) -> Condition {
-    let alias = sea_query::Alias::new(alias);
-    Condition::all()
-        .add(Expr::col((alias.clone(), ProgramRunRecords::State)).eq(Expr::cust("'running'")))
-        .add(Expr::col((alias, ProgramRunRecords::WorkerClaimId)).is_null())
+    running().add(Expr::col(ProgramRunRecords::ExecutionClaimId).is_not_null())
 }
 
 fn visibility_condition(principal: &Principal, include_workspace_agents: bool) -> Condition {
