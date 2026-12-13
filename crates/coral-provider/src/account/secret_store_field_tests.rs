@@ -15,7 +15,6 @@ use super::{
     AccountModule, AccountScope, AccountView, AuthorizationId, AuthorizationState,
     CredentialEvidence, ProviderAccountId,
 };
-use crate::ConfiguredProviderFixtures as _;
 use crate::account_tests::{CREDENTIAL_REQUIRED_OPENAPI, authorization_request};
 use crate::tests::{accounts_for, change_context, organization_user, test_modules};
 use crate::{Error, ProviderId, ProviderModule};

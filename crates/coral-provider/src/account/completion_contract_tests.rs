@@ -1,5 +1,4 @@
 //! Completion compares every credential method's accepted authority with the current contract.
-use crate::ConfiguredProviderFixtures as _;
 use crate::account::{AccountScope, AuthorizationState};
 use crate::account_tests::{authorization_request, publish_provider};
 use crate::tests::{change_context, organization_user, test_modules};

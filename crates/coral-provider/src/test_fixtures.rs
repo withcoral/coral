@@ -16,16 +16,13 @@ use coral_workspace::{ChangeContext, IfMatch, WorkspaceId};
 
 use crate::account::AccountModule;
 use crate::{
-    Committed, CredentialRoute, Error, ManagementRequestId, Provider, ProviderAccess,
+    Committed, CredentialRoute, Error, ManagementRequestId, Provider, ProviderAccess, ProviderId,
     ProviderModule, ProviderNamespace, ProviderPublication, ProviderPublicationOutcome,
     ProviderRegenerationRequest, ProviderSetup, ProviderSetupId, ProviderSetupSource,
     WorkspaceProviderPublicationRequest,
 };
 
-/// Shared fixture choreography on [`ProviderModule`], exercising the same Setup
-/// and Publication workflow Reef calls.
-#[async_trait::async_trait]
-pub trait ConfiguredProviderFixtures {
+impl ProviderModule {
     /// Prepares and confirms an OpenAPI update Setup for `provider` using the
     /// document's suggested configuration.
     ///
@@ -36,133 +33,7 @@ pub trait ConfiguredProviderFixtures {
     /// # Panics
     ///
     /// Panics when `document` has no valid configuration review.
-    async fn prepare_update_fixture(
-        &self,
-        context: &ChangeContext,
-        workspace: &WorkspaceId,
-        provider: &ProviderId,
-        document: OpenApiDocument,
-    ) -> Result<ProviderSetup, Error>;
-
-    /// Regenerates `provider` from its current configuration with `route` as
-    /// its new credential route.
-    ///
-    /// # Errors
-    ///
-    /// Returns any Setup, configuration, or Regeneration refusal from
-    /// [`ProviderModule`].
-    ///
-    /// # Panics
-    ///
-    /// Panics when the current Setup review holds no confirmed configuration.
-    async fn change_account_setting_fixture(
-        &self,
-        context: &ChangeContext,
-        workspace: &WorkspaceId,
-        provider: &ProviderId,
-        if_match: &IfMatch,
-        route: CredentialRoute,
-    ) -> Result<ProviderAccess, Error>;
-
-    /// Prepares, authorizes with `values`, and publishes a shared-credential
-    /// OpenAPI Provider at `namespace`.
-    ///
-    /// # Errors
-    ///
-    /// Returns any Setup, Account authorization, or Publication refusal.
-    ///
-    /// # Panics
-    ///
-    /// Panics when `namespace` is invalid, authorization produces no
-    /// provisional grant, or Publication does not produce a Provider.
-    async fn publish_shared_fixture(
-        &self,
-        context: &ChangeContext,
-        workspace: &WorkspaceId,
-        document: OpenApiDocument,
-        namespace: &str,
-        accounts: &AccountModule,
-        values: CredentialValues,
-    ) -> Result<Provider, Error>;
-
-    /// Creates and confirms an MCP discovery Setup in `workspace`.
-    ///
-    /// # Errors
-    ///
-    /// Returns any Setup or configuration refusal from [`ProviderModule`].
-    ///
-    /// # Panics
-    ///
-    /// Panics when the fixture's suggested configuration reports validation
-    /// errors.
-    async fn prepare_mcp_fixture(
-        &self,
-        context: &ChangeContext,
-        workspace: &WorkspaceId,
-        snapshot: McpDiscoverySnapshot,
-    ) -> Result<ProviderSetup, Error>;
-
-    /// Creates and confirms an OpenAPI Setup in `workspace`, defaulting to
-    /// anonymous authentication when `document` declares none.
-    ///
-    /// # Errors
-    ///
-    /// Returns any Setup or configuration refusal from [`ProviderModule`].
-    ///
-    /// # Panics
-    ///
-    /// Panics when the fixture configuration reports validation errors.
-    async fn prepare_openapi_fixture(
-        &self,
-        context: &ChangeContext,
-        workspace: &WorkspaceId,
-        document: OpenApiDocument,
-    ) -> Result<ProviderSetup, Error>;
-
-    /// Prepares and publishes an OpenAPI Provider at `namespace` with `route`.
-    ///
-    /// # Errors
-    ///
-    /// Returns any Setup or Publication refusal from [`ProviderModule`].
-    ///
-    /// # Panics
-    ///
-    /// Panics when `namespace` is invalid or Publication produces diagnostics
-    /// instead of a published Provider.
-    async fn publish_openapi_fixture(
-        &self,
-        context: &ChangeContext,
-        workspace: &WorkspaceId,
-        document: OpenApiDocument,
-        namespace: &str,
-        route: CredentialRoute,
-    ) -> Result<Provider, Error>;
-
-    /// Attempts the Publication of a configured `setup` at `namespace` with
-    /// `route`, as the Owner does in Reef.
-    ///
-    /// # Errors
-    ///
-    /// Returns any Publication refusal from [`ProviderModule`].
-    ///
-    /// # Panics
-    ///
-    /// Panics when `namespace` is invalid.
-    async fn publish_setup_fixture(
-        &self,
-        context: &ChangeContext,
-        workspace: &WorkspaceId,
-        setup: &ProviderSetupId,
-        namespace: &str,
-        route: CredentialRoute,
-    ) -> Result<ProviderPublication, Error>;
-}
-
-use crate::ProviderId;
-
-#[async_trait::async_trait]
-impl ConfiguredProviderFixtures for ProviderModule {
-    async fn prepare_update_fixture(
+    pub async fn prepare_update_fixture(
         &self,
         context: &ChangeContext,
         workspace: &WorkspaceId,
@@ -189,7 +60,18 @@ impl ConfiguredProviderFixtures for ProviderModule {
         self.get_setup(context.actor(), workspace, setup.id()).await
     }
 
-    async fn change_account_setting_fixture(
+    /// Regenerates `provider` from its current configuration with `route` as
+    /// its new credential route.
+    ///
+    /// # Errors
+    ///
+    /// Returns any Setup, configuration, or Regeneration refusal from
+    /// [`ProviderModule`].
+    ///
+    /// # Panics
+    ///
+    /// Panics when the current Setup review holds no confirmed configuration.
+    pub async fn change_account_setting_fixture(
         &self,
         context: &ChangeContext,
         workspace: &WorkspaceId,
@@ -243,7 +125,18 @@ impl ConfiguredProviderFixtures for ProviderModule {
             .clone())
     }
 
-    async fn publish_shared_fixture(
+    /// Prepares, authorizes with `values`, and publishes a shared-credential
+    /// OpenAPI Provider at `namespace`.
+    ///
+    /// # Errors
+    ///
+    /// Returns any Setup, Account authorization, or Publication refusal.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `namespace` is invalid, authorization produces no
+    /// provisional grant, or Publication does not produce a Provider.
+    pub async fn publish_shared_fixture(
         &self,
         context: &ChangeContext,
         workspace: &WorkspaceId,
@@ -281,7 +174,17 @@ impl ConfiguredProviderFixtures for ProviderModule {
             .clone())
     }
 
-    async fn prepare_mcp_fixture(
+    /// Creates and confirms an MCP discovery Setup in `workspace`.
+    ///
+    /// # Errors
+    ///
+    /// Returns any Setup or configuration refusal from [`ProviderModule`].
+    ///
+    /// # Panics
+    ///
+    /// Panics when the fixture's suggested configuration reports validation
+    /// errors.
+    pub async fn prepare_mcp_fixture(
         &self,
         context: &ChangeContext,
         workspace: &WorkspaceId,
@@ -324,7 +227,17 @@ impl ConfiguredProviderFixtures for ProviderModule {
         self.get_setup(context.actor(), workspace, setup.id()).await
     }
 
-    async fn prepare_openapi_fixture(
+    /// Creates and confirms an OpenAPI Setup in `workspace`, defaulting to
+    /// anonymous authentication when `document` declares none.
+    ///
+    /// # Errors
+    ///
+    /// Returns any Setup or configuration refusal from [`ProviderModule`].
+    ///
+    /// # Panics
+    ///
+    /// Panics when the fixture configuration reports validation errors.
+    pub async fn prepare_openapi_fixture(
         &self,
         context: &ChangeContext,
         workspace: &WorkspaceId,
@@ -349,7 +262,17 @@ impl ConfiguredProviderFixtures for ProviderModule {
         self.get_setup(context.actor(), workspace, setup.id()).await
     }
 
-    async fn publish_openapi_fixture(
+    /// Prepares and publishes an OpenAPI Provider at `namespace` with `route`.
+    ///
+    /// # Errors
+    ///
+    /// Returns any Setup or Publication refusal from [`ProviderModule`].
+    ///
+    /// # Panics
+    ///
+    /// Panics when `namespace` is invalid or Publication produces diagnostics
+    /// instead of a published Provider.
+    pub async fn publish_openapi_fixture(
         &self,
         context: &ChangeContext,
         workspace: &WorkspaceId,
@@ -375,7 +298,17 @@ impl ConfiguredProviderFixtures for ProviderModule {
             .clone())
     }
 
-    async fn publish_setup_fixture(
+    /// Attempts the Publication of a configured `setup` at `namespace` with
+    /// `route`, as the Owner does in Reef.
+    ///
+    /// # Errors
+    ///
+    /// Returns any Publication refusal from [`ProviderModule`].
+    ///
+    /// # Panics
+    ///
+    /// Panics when `namespace` is invalid.
+    pub async fn publish_setup_fixture(
         &self,
         context: &ChangeContext,
         workspace: &WorkspaceId,

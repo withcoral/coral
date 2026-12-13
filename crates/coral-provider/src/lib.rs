@@ -66,9 +66,7 @@ pub use program_setup::{
 #[cfg(test)]
 mod setup_tests;
 #[cfg(any(test, feature = "test-fixtures"))]
-pub mod test_fixtures;
-#[cfg(any(test, feature = "test-fixtures"))]
-pub use test_fixtures::ConfiguredProviderFixtures;
+mod test_fixtures;
 #[cfg(any(test, feature = "test-fixtures"))]
 pub mod test_fixtures_repository;
 mod types;

@@ -2338,8 +2338,6 @@ async fn test_modules() -> (
     (fixture, workspaces, providers, policies)
 }
 
-use coral_provider::ConfiguredProviderFixtures as _;
-
 /// A Workspace with its Built-in, Private and Shared Providers, an Owner, a
 /// Member and an Agent, each with one Private Tool at `people.greet`. The
 /// Owner's tool declares `approval_required`.

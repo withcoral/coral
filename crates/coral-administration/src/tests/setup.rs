@@ -7,8 +7,6 @@ use coral_provider::{
 };
 use coral_workspace::{IfMatch, OrganizationRole, WorkspaceRole};
 
-use coral_provider::ConfiguredProviderFixtures as _;
-
 #[tokio::test]
 #[expect(
     clippy::too_many_lines,

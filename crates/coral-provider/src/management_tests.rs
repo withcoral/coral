@@ -262,8 +262,6 @@ async fn stale_etag_preconditions_abort_lifecycle_and_configuration_changes() {
         .skip_search();
 }
 
-use crate::ConfiguredProviderFixtures as _;
-
 #[tokio::test]
 #[expect(
     clippy::too_many_lines,

@@ -188,8 +188,6 @@ components:
 
 use crate::tests::*;
 
-use crate::ConfiguredProviderFixtures as _;
-
 mod creation;
 mod evidence;
 mod expiry;

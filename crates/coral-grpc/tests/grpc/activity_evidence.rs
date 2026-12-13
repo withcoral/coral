@@ -1,6 +1,5 @@
 //! Exact evidence through native private transport, with real owning-domain writes.
 use super::{AuthenticatedPrincipal, Fixture, request, wire};
-use coral_provider::ConfiguredProviderFixtures as _;
 use coral_workspace::RequestId;
 use serde_json::json;
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};

@@ -572,10 +572,11 @@ async fn search_and_describe_never_read_private_material_or_dispatch_upstream() 
             .await
             .expect("describe tracer");
     }
-    assert!(
-        futures_util::FutureExt::now_or_never(listener.accept()).is_none(),
-        "search and describe must never dispatch upstream"
-    );
+    tokio::task::yield_now().await;
+    let _no_dispatch =
+        tokio::time::timeout(std::time::Duration::from_millis(50), listener.accept())
+            .await
+            .expect_err("search and describe must never dispatch upstream");
 }
 
 #[tokio::test]
@@ -4508,8 +4509,6 @@ async fn organization_user(
 ) -> AuthenticatedUser {
     coral_test_support::provision_user(database, id, OrganizationRole::Member).await
 }
-
-use coral_provider::ConfiguredProviderFixtures as _;
 
 /// Waits until `ready` holds: the backlog observer samples in the
 /// background.

@@ -17,8 +17,6 @@ use coral_workspace::{
     AuthenticatedPrincipal, AuthenticatedUser, IfMatch, OrganizationRole, WorkspaceId,
 };
 
-use coral_provider::ConfiguredProviderFixtures as _;
-
 const FORECAST: &str = r#"{"openapi":"3.0.3","info":{"title":"Weather","version":"1"},"servers":[{"url":"https://weather.example"}],"security":[],"paths":{"/forecast":{"get":{"operationId":"getForecast","summary":"Get forecast","responses":{"200":{"description":"Forecast"}}}}}}"#;
 const CURRENT: &str = r#"{"openapi":"3.0.3","info":{"title":"Weather","version":"2"},"servers":[{"url":"https://weather.example"}],"security":[],"paths":{"/current":{"get":{"operationId":"getCurrentWeather","summary":"Get current weather","responses":{"200":{"description":"Current weather"}}}}}}"#;
 const FORECAST_PATH: &str = "coral.providers.weather.getForecast";

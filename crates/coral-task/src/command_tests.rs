@@ -1,6 +1,5 @@
 use crate::*;
 use coral_db::UnixNanos;
-use coral_provider::ConfiguredProviderFixtures as _;
 use coral_test_support::{TestDatabase, provision_user};
 use coral_workspace::{
     AuthenticatedPrincipal, ChangeContext, IfMatch, OrganizationRole, RequestId,

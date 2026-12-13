@@ -433,8 +433,6 @@ async fn organization_owner_leaving_loses_current_private_tools_once_another_own
     ));
 }
 
-use coral_provider::ConfiguredProviderFixtures as _;
-
 /// A Workspace Member with a connected personal Account, a pending reconnect, and one
 /// current Private Tool, in a Workspace an Organization Owner created. The Member's
 /// Organization role must not change what removal cleans up.

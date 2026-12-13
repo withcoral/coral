@@ -44,7 +44,6 @@
 )]
 use super::{AuthenticatedPrincipal, Fixture, change};
 use coral_db::DatabaseOptions;
-use coral_provider::ConfiguredProviderFixtures as _;
 use coral_run::{RunId, RunObservation, RunState, RunSubmission, RunTimeout};
 use coral_workspace::{Workspace, WorkspaceDisplayName, WorkspaceRole};
 use serde_json::{Value, json};

@@ -3532,8 +3532,6 @@ async fn automatic_public_client_configuration_is_durable_before_account_consent
     );
 }
 
-use crate::ConfiguredProviderFixtures as _;
-
 #[tokio::test]
 async fn abandoned_setup_scrubs_the_application_secret_before_account_consent() {
     use crate::{OAuthClientAuthentication, OAuthClientConfiguration};

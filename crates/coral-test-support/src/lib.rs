@@ -41,6 +41,13 @@ pub const EVENTUALLY: Duration = Duration::from_secs(60);
 
 /// Polls `ready` every 10 ms until it returns `Some`, or returns `None` once
 /// `limit` passes.
+///
+/// Uses [`tokio::time::sleep`] so callers under
+/// `#[tokio::test(start_paused = true)]` advance Tokio's fake timer without
+/// wall-clock delay. Reserve this helper for background worker convergence
+/// (such as the Universal Search supervisor or Run Executor link tasks) where
+/// no synchronous observer or database change signal exists; prefer
+/// [`ManualClock`] and explicit observer/change signals elsewhere.
 pub async fn eventually_within<T>(
     limit: Duration,
     mut ready: impl AsyncFnMut() -> Option<T>,
@@ -59,6 +66,10 @@ pub async fn eventually_within<T>(
 
 /// Polls `ready` every 10 ms until it holds, or returns `false` once `limit`
 /// passes.
+///
+/// See [`eventually_within`] for fake-timer behavior under
+/// `#[tokio::test(start_paused = true)]` and when to prefer an observer signal
+/// instead of background-worker polling.
 pub async fn eventually_holds(limit: Duration, mut ready: impl AsyncFnMut() -> bool) -> bool {
     eventually_within(limit, async || ready().await.then_some(()))
         .await
@@ -67,6 +78,10 @@ pub async fn eventually_holds(limit: Duration, mut ready: impl AsyncFnMut() -> b
 
 /// Polls `ready` every 10 ms until it returns `Some`, failing after
 /// [`EVENTUALLY`].
+///
+/// See [`eventually_within`] for fake-timer behavior under
+/// `#[tokio::test(start_paused = true)]` and when to prefer an observer signal
+/// instead of background-worker polling.
 ///
 /// # Panics
 ///
@@ -166,10 +181,14 @@ impl coral_db::Clock for ManualClock {
 }
 
 /// A [`coral_db::Clock`] that advances by a fixed step on each reading.
+///
+/// Panics in [`coral_db::Clock::now`] if a reading would cross [`i64::MAX`],
+/// matching [`ManualClock::advance`] rather than wrapping negative.
 #[derive(Debug, Clone)]
 pub struct TickingClock {
-    now: Arc<std::sync::atomic::AtomicI64>,
-    step_nanos: i64,
+    start: i64,
+    step_nanos: u128,
+    reads: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl TickingClock {
@@ -181,20 +200,34 @@ impl TickingClock {
     /// Panics when `step` does not fit in a signed 64-bit nanosecond step.
     #[must_use]
     pub fn starting_at(start: coral_db::UnixNanos, step: Duration) -> Self {
-        let step_nanos = i64::try_from(step.as_nanos()).expect("nanosecond step fits in i64");
+        let _ = i64::try_from(step.as_nanos()).expect("nanosecond step fits in i64");
         Self {
-            now: Arc::new(std::sync::atomic::AtomicI64::new(start.get())),
-            step_nanos,
+            start: start.get(),
+            step_nanos: step.as_nanos(),
+            reads: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         }
+    }
+
+    fn reading_at(&self, reads: u64) -> Option<coral_db::UnixNanos> {
+        let delta = i64::try_from(u128::from(reads).checked_mul(self.step_nanos)?).ok()?;
+        self.start.checked_add(delta).map(coral_db::UnixNanos::new)
     }
 }
 
 impl coral_db::Clock for TickingClock {
     fn now(&self) -> coral_db::UnixNanos {
-        let current = self
-            .now
-            .fetch_add(self.step_nanos, std::sync::atomic::Ordering::SeqCst);
-        coral_db::UnixNanos::new(current)
+        let reads = self
+            .reads
+            .try_update(
+                std::sync::atomic::Ordering::SeqCst,
+                std::sync::atomic::Ordering::SeqCst,
+                |reads| {
+                    let _ = self.reading_at(reads)?;
+                    reads.checked_add(1)
+                },
+            )
+            .expect("an instant a row can hold");
+        self.reading_at(reads).expect("checked in try_update")
     }
 }
 
@@ -641,6 +674,22 @@ mod tests {
         assert_eq!(clock.now(), coral_db::UnixNanos::new(100));
         assert_eq!(clone.now(), coral_db::UnixNanos::new(105));
         assert_eq!(clock.now(), coral_db::UnixNanos::new(110));
+    }
+
+    #[test]
+    fn ticking_clock_reaches_i64_max_and_refuses_to_wrap_past_it() {
+        use coral_db::Clock as _;
+
+        let clock = TickingClock::starting_at(
+            coral_db::UnixNanos::new(i64::MAX - 5),
+            Duration::from_nanos(5),
+        );
+        assert_eq!(clock.now(), coral_db::UnixNanos::new(i64::MAX - 5));
+        assert_eq!(clock.now(), coral_db::UnixNanos::new(i64::MAX));
+        let _overflow =
+            std::panic::catch_unwind(|| clock.now()).expect_err("reading past i64::MAX must panic");
+        let _still_overflows = std::panic::catch_unwind(|| clock.now())
+            .expect_err("subsequent reading past i64::MAX must still panic");
     }
 
     #[tokio::test(start_paused = true)]

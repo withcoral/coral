@@ -1,5 +1,4 @@
 use super::*;
-use crate::ConfiguredProviderFixtures as _;
 use crate::account_tests::{authorization_request, publish_provider};
 use crate::tests::{change_context, organization_user, test_modules};
 use coral_credentials::Secret;

@@ -1,4 +1,3 @@
-use crate::ConfiguredProviderFixtures as _;
 use crate::account::{AccountScope, AccountState};
 use crate::account_tests::CREDENTIAL_REQUIRED_OPENAPI;
 use crate::tests::{change_context, organization_user, test_modules};

@@ -89,5 +89,3 @@ use coral_tools::{
     PrivateToolModule, PrivateToolPath, PrivateToolSave,
 };
 use support::*;
-
-use coral_provider::ConfiguredProviderFixtures as _;

@@ -3860,5 +3860,3 @@ fn change(
         TraceId::parse(&trace_digit.to_string().repeat(32)).expect("trace id"),
     )
 }
-
-use coral_provider::ConfiguredProviderFixtures as _;

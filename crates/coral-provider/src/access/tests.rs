@@ -723,8 +723,6 @@ async fn fixed_routes_require_exact_provider_and_eligible_administrative_owner()
     }
 }
 
-use crate::ConfiguredProviderFixtures as _;
-
 /// Each Provider's account use for an Agent and its blockers, by namespace.
 type AgentView = std::collections::BTreeMap<
     String,

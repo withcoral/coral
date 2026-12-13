@@ -10,8 +10,6 @@ use wiremock::{Request, Respond};
 
 use super::*;
 
-use coral_provider::ConfiguredProviderFixtures as _;
-
 /// The lead's reply to a Sub-agent.
 const REPLY: &str = "Count only the paid invoices.";
 

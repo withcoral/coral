@@ -2004,7 +2004,6 @@ struct PrivateToolTestModules {
     fixture: TestDatabase,
     database: Arc<coral_db::Database>,
     workspaces: WorkspaceModule,
-    compiler: Arc<dyn coral_run_executor::CompilerClient>,
     private_tools: PrivateToolModule,
     /// What the management API holds in place of the Module.
     inspection: PrivateToolInspection,
@@ -2036,7 +2035,7 @@ impl PrivateToolTestModules {
         let private_tools = PrivateToolModule::with_compiler_client(
             database.clone(),
             workspaces.clone(),
-            compiler.clone(),
+            compiler,
             coral_test_support::TEST_COMPILATION_TIMEOUT,
         );
         Self {
@@ -2045,7 +2044,6 @@ impl PrivateToolTestModules {
             deletion: PrivateToolDeletion::new(workspaces.clone()),
             database,
             workspaces,
-            compiler,
             private_tools,
         }
     }
@@ -2184,7 +2182,7 @@ async fn an_agents_authority_is_checked_on_the_modules_clock() {
     let shared_tools = crate::SharedToolModule::with_compiler_client(
         fixture.database.clone(),
         fixture.workspaces.clone(),
-        fixture.compiler.clone(),
+        coral_run_executor::testing::LazyTestCompiler::client(),
         coral_test_support::TEST_COMPILATION_TIMEOUT,
     )
     .with_clock(Arc::new(clock.clone()));

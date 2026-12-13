@@ -823,5 +823,3 @@ async fn active_generation_declaration_fields_returns_empty_when_superseded_dele
         "deleted Provider stops before catalog reads"
     );
 }
-
-use crate::ConfiguredProviderFixtures as _;
