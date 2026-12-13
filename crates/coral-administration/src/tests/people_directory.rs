@@ -140,10 +140,7 @@ impl PeopleFixture {
     }
 
     async fn disable(&self, target: &UserId) {
-        self.organization
-            .set_enabled(&context(&self.owner), target, &IfMatch::any(), false)
-            .await
-            .unwrap();
+        coral_test_support::set_upstream_disabled(&self.database, target, true).await;
     }
 
     async fn make_sole_workspace_owner(&self, target: &UserId) {

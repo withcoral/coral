@@ -1781,15 +1781,7 @@ pub(crate) mod tests {
                 .organization_role(),
             Some(coral_workspace::OrganizationRole::Member)
         );
-        let change = coral_workspace::ChangeContext::new(
-            owner,
-            coral_db::UnixNanos::new(2),
-            coral_workspace::TraceId::parse(&"a".repeat(32)).unwrap(),
-        );
-        organization
-            .set_enabled(&change, &member_id, &coral_workspace::IfMatch::any(), false)
-            .await
-            .unwrap();
+        coral_test_support::set_upstream_disabled(&fixture.database(), &member_id, true).await;
         assert_eq!(
             directory
                 .provision_login(login("https://issuer.test", "member", None, 3))
@@ -1960,30 +1952,14 @@ pub(crate) mod tests {
     /// the login: the link names the person and grants nothing.
     #[tokio::test]
     async fn a_disabled_user_of_the_release_before_stays_refused() {
-        use coral_test_support::{change, provision_user};
-        use coral_workspace::{OrganizationModule, OrganizationRole};
+        use coral_test_support::provision_user;
+        use coral_workspace::OrganizationRole;
         let fixture = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
         let directory =
             UserDirectory::new(fixture.database()).with_bootstrap_owner(subject("owner"));
-        let owner = provisioned(
-            directory
-                .provision_login(login(ISSUER, "owner", None, 1))
-                .await
-                .unwrap(),
-        );
         let erin = insert_user_as_the_release_before(&fixture, "erin").await;
         provision_user(fixture.database(), erin.as_str(), OrganizationRole::Member).await;
-        let organization = OrganizationModule::new(fixture.database());
-        let owner = organization.resolve_user_authority(&owner).await.unwrap();
-        organization
-            .set_enabled(
-                &change(owner, 2, 'a'),
-                &erin,
-                &coral_workspace::IfMatch::any(),
-                false,
-            )
-            .await
-            .unwrap();
+        coral_test_support::set_upstream_disabled(&fixture.database(), &erin, true).await;
 
         assert_holders(&fixture, &[(subject("erin"), None)]).await;
         for at in [3, 4] {
@@ -2474,9 +2450,9 @@ pub(crate) mod tests {
 
     async fn arrange_refused_coral_users(
         fixture: &TestDatabase,
-    ) -> (coral_workspace::AuthenticatedUser, UserId, UserId, UserId) {
+    ) -> (coral_workspace::AuthenticatedUser, UserId, UserId) {
         use coral_test_support::change;
-        use coral_workspace::{IfMatch, OrganizationModule, OrganizationRole, TraceId};
+        use coral_workspace::{IfMatch, OrganizationModule, OrganizationRole};
 
         let db = fixture.database();
         let organization = OrganizationModule::new(db.clone());
@@ -2487,31 +2463,8 @@ pub(crate) mod tests {
             .await
             .unwrap();
         let member = |email| create_email_member(fixture, email, OrganizationRole::Member, None);
-        let manually_disabled = member("disabled@example.test").await;
-        organization
-            .set_enabled(
-                &change(owner.clone(), 112, '3'),
-                &manually_disabled,
-                &IfMatch::any(),
-                false,
-            )
-            .await
-            .unwrap();
         let upstream_disabled = member("suspended@example.test").await;
-        let mut tx = db.begin().await.unwrap();
-        OrganizationModule::hold_profile_updates_in_transaction(&mut tx)
-            .await
-            .unwrap();
-        OrganizationModule::set_upstream_disabled_in_transaction(
-            &mut tx,
-            &upstream_disabled,
-            true,
-            coral_db::UnixNanos::new(114),
-            &TraceId::current_or_new(),
-        )
-        .await
-        .unwrap();
-        tx.commit().await.unwrap();
+        coral_test_support::set_upstream_disabled(&db, &upstream_disabled, true).await;
         let removed = member("removed@example.test").await;
         remove_organization_member(
             db,
@@ -2520,7 +2473,7 @@ pub(crate) mod tests {
             &IfMatch::any(),
         )
         .await;
-        (owner, manually_disabled, upstream_disabled, removed)
+        (owner, upstream_disabled, removed)
     }
 
     /// A sign-in naming a Coral User ID refuses a disabled Member as
@@ -2537,8 +2490,7 @@ pub(crate) mod tests {
         let db = fixture.database();
         let organization = OrganizationModule::new(db.clone());
         let directory = UserDirectory::new(db.clone());
-        let (owner, manually_disabled, upstream_disabled, removed) =
-            arrange_refused_coral_users(&fixture).await;
+        let (owner, upstream_disabled, removed) = arrange_refused_coral_users(&fixture).await;
 
         let users_before = all_user_records(&fixture).await;
         let members_before = directory
@@ -2553,11 +2505,6 @@ pub(crate) mod tests {
         let unknown = UserId::parse("00000000-0000-0000-0000-000000000099").unwrap();
         let internal = UserId::parse("coral:local").unwrap();
         for (case, target, expected) in [
-            (
-                "manually disabled",
-                &manually_disabled,
-                LoginProvisioning::Disabled,
-            ),
             (
                 "upstream disabled",
                 &upstream_disabled,

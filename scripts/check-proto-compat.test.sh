@@ -92,7 +92,7 @@ edit "$workspace_proto" 's/^  rpc CreateWorkspace\(CreateWorkspaceRequest\) retu
 expect 'a method removed' 'RPC_NO_DELETE'
 
 edit "$workspace_proto" 's/^  rpc CreateWorkspace\(CreateWorkspaceRequest\) returns \(Workspace\);\n//m'
-edit "$grpc/buf.yaml" 's/^breaking:\n/$&  ignore_only:\n    RPC_NO_DELETE:\n      - proto\/coral\/management\/v1\/workspace.proto\n/m'
+edit "$grpc/buf.yaml" 'if (/^  ignore_only:\n    RPC_NO_DELETE:\n/m) { s/^(  ignore_only:\n    RPC_NO_DELETE:\n)/$1      - proto\/coral\/management\/v1\/workspace.proto\n/m } else { s/^breaking:\n/$&  ignore_only:\n    RPC_NO_DELETE:\n      - proto\/coral\/management\/v1\/workspace.proto\n/m }'
 expect 'a method removed under an ignore_only entry' ''
 
 edit "$workspace_proto" 's/^\/\/[^\n]*\nservice WorkspaceService \{\n.*?^\}\n//ms'

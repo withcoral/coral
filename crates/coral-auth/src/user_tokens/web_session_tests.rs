@@ -2,7 +2,6 @@
     clippy::indexing_slicing,
     reason = "fixtures index the claims of tokens they just minted"
 )]
-use coral_workspace::IfMatch;
 use std::time::Duration;
 
 use super::tests::{CLIENT, Fixture, IDP_ISSUER, IDP_SUBJECT, NOW, REEF, SECOND, refresh_token};
@@ -318,27 +317,14 @@ async fn processes_resolve_one_session_concurrently() {
 async fn resolving_rechecks_membership_and_reports_outages() {
     let fixture = Fixture::new().await;
     let handle = fixture.web_session(HOUR).await;
-    let owner = coral_test_support::provision_user(
-        fixture.database.database(),
-        "0199f7a2-6a6e-7c3d-9a51-2f4e8b7d1c09",
-        coral_workspace::OrganizationRole::Owner,
-    )
-    .await;
-    let organization = coral_workspace::OrganizationModule::new(fixture.database.database());
-    let change = coral_test_support::change(owner, 5, '2');
+    let db = fixture.database.database();
     let user = fixture.user.user_id();
-    organization
-        .set_enabled(&change, user, &IfMatch::any(), false)
-        .await
-        .unwrap();
+    coral_test_support::set_upstream_disabled(&db, user, true).await;
     assert_eq!(
         fixture.session_token(&handle, NOW + 2 * SECOND).await.err(),
         Some(TokenRefusal::InvalidGrant)
     );
-    organization
-        .set_enabled(&change, user, &IfMatch::any(), true)
-        .await
-        .unwrap();
+    coral_test_support::set_upstream_disabled(&db, user, false).await;
     fixture
         .session_token(&handle, NOW + 3 * SECOND)
         .await

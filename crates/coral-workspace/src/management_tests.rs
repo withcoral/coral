@@ -876,10 +876,7 @@ async fn profiles_are_workspace_scoped_and_creator_attribution_survives_removal(
     super::remove_membership_authority(&module, &context, workspace.id(), alice.user_id())
         .await
         .unwrap();
-    crate::OrganizationModule::new(db)
-        .set_enabled(&context, alice.user_id(), &at_version(1), false)
-        .await
-        .unwrap();
+    super::set_upstream_disabled(&db, alice.user_id(), true).await;
     assert_eq!(
         &module
             .inspect_agent(&owner, workspace.id(), issued.agent.principal().id())

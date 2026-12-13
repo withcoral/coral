@@ -180,11 +180,8 @@ async fn a_credential_is_set_checked_replaced_and_deleted() {
 #[tokio::test]
 async fn a_set_needs_a_current_organization_membership() {
     let fixture = Fixture::new().await;
-    let change = coral_test_support::change(fixture.owner.clone(), 5, '2');
-    OrganizationModule::new(fixture.database.database())
-        .set_enabled(&change, &fixture.member, &IfMatch::any(), false)
-        .await
-        .unwrap();
+    coral_test_support::set_upstream_disabled(&fixture.database.database(), &fixture.member, true)
+        .await;
     fixture.set(&fixture.member, RIGHT).await.unwrap();
 
     let stranger = UserId::parse("user:stranger").unwrap();
@@ -344,11 +341,7 @@ async fn sign_in_matches_one_current_member_by_email_and_hides_which_part_failed
     }
 
     // A disabled current member still checks (authority is checked later).
-    let change = coral_test_support::change(fixture.owner.clone(), 5, '2');
-    OrganizationModule::new(fixture.database.database())
-        .set_enabled(&change, &member, &IfMatch::any(), false)
-        .await
-        .unwrap();
+    coral_test_support::set_upstream_disabled(&fixture.database.database(), &member, true).await;
     assert_eq!(fixture.attempt(ALICE, RIGHT).await, Matched(member.clone()));
 
     // Two current members sharing an email are ambiguous; removing one makes

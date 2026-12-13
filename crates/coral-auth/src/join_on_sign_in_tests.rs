@@ -126,15 +126,7 @@ impl Harness {
             tx.commit().await.unwrap();
         }
         if disabled {
-            OrganizationModule::new(db)
-                .set_enabled(
-                    &change(self.owner.clone(), at + 3, 'c'),
-                    &user_id,
-                    &IfMatch::version(created.version()),
-                    false,
-                )
-                .await
-                .unwrap();
+            coral_test_support::set_upstream_disabled(&db, &user_id, true).await;
         }
         user_id
     }
@@ -690,7 +682,7 @@ async fn db_snapshot(fixture: &TestDatabase) -> DbSnapshot {
         .unwrap();
     let memberships = snap
         .fetch_all_sql(
-            "SELECT user_id, revision, role, enabled, removed \
+            "SELECT user_id, revision, role, upstream_disabled, removed \
              FROM organization_authority_records ORDER BY user_id",
             empty(),
         )

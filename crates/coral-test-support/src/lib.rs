@@ -20,7 +20,7 @@ pub use migration::{
     add_resource_version_columns, drop_resource_version_columns, edited_migration_plan,
     migration_plan_before, migration_plan_with,
 };
-pub use organization::provision_user;
+pub use organization::{provision_user, set_upstream_disabled};
 pub use paging::{page_request, read_pages};
 pub use provider::fixture_request_id;
 pub use secret_store::{InMemorySecretStore, secret_stores};

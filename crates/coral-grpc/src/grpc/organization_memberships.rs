@@ -67,7 +67,6 @@ fn membership(
         enabled: membership.enabled(),
         etag: membership.version().to_string(),
         upstream_disabled: Some(membership.upstream_disabled()),
-        manually_disabled: Some(membership.manually_disabled()),
         has_sign_in_credential: None,
         has_user_identifier: None,
     }
@@ -84,14 +83,6 @@ fn parse_role(value: i32) -> Result<OrganizationRole, Status> {
     match wire::OrganizationRole::try_from(value) {
         Ok(wire::OrganizationRole::Owner) => Ok(OrganizationRole::Owner),
         Ok(wire::OrganizationRole::Member) => Ok(OrganizationRole::Member),
-        _ => Err(invalid()),
-    }
-}
-
-fn parse_enabled(value: i32) -> Result<bool, Status> {
-    match wire::OrganizationMembershipState::try_from(value) {
-        Ok(wire::OrganizationMembershipState::Enabled) => Ok(true),
-        Ok(wire::OrganizationMembershipState::Disabled) => Ok(false),
         _ => Err(invalid()),
     }
 }
@@ -258,24 +249,6 @@ impl wire::organization_membership_service_server::OrganizationMembershipService
             .set_role(&change(actor), &user, &if_match, role)
             .await
             .map_err(error)?;
-        Ok(Response::new(membership(updated)))
-    }
-
-    #[tracing::instrument(skip_all, name = "coral.private.set_organization_membership_enabled")]
-    async fn set_organization_membership_enabled(
-        &self,
-        request: Request<wire::SetOrganizationMembershipEnabledRequest>,
-    ) -> Result<Response<wire::OrganizationMembership>, Status> {
-        let actor = self.management_user(&request).await?;
-        let input = request.into_inner();
-        let user = member_id(&input.name)?;
-        let if_match = IfMatch::parse(&input.etag).map_err(error)?;
-        let enabled = parse_enabled(input.state)?;
-        let updated = self
-            .access_lifecycle
-            .set_organization_member_enabled(&change(actor), &user, &if_match, enabled)
-            .await
-            .map_err(super::workspaces::administration_error)?;
         Ok(Response::new(membership(updated)))
     }
 

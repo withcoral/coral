@@ -860,10 +860,6 @@ async fn workspace_management_requires_a_membership_even_for_an_organization_own
 /// coral-workspace owns who is listed. This checks the `enabled` projection of
 /// both listings and that a Member reads the Owner directory but not the Members.
 #[tokio::test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one fixture is read through both listings by an Owner and by a Member"
-)]
 async fn membership_listings_project_enabled_and_hide_members_from_members() {
     let f = Fixture::new().await;
     let mut client = f.memberships();
@@ -880,15 +876,8 @@ async fn membership_listings_project_enabled_and_hide_members_from_members() {
         )
         .await
         .unwrap();
-    OrganizationModule::new(f.database.database())
-        .set_enabled(
-            &change(&f.owner),
-            disabled.user_id(),
-            &IfMatch::any(),
-            false,
-        )
-        .await
-        .unwrap();
+    coral_test_support::set_upstream_disabled(&f.database.database(), disabled.user_id(), true)
+        .await;
     let listed = client
         .list_workspace_memberships(request(
             management::ListWorkspaceMembershipsRequest {

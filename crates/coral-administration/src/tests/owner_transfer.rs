@@ -46,15 +46,7 @@ impl Departure {
         let target = user("user:target", OrganizationRole::Member).await;
         let co_owner = user("user:co-owner", OrganizationRole::Member).await;
         let disabled = user("user:disabled", OrganizationRole::Member).await;
-        organization
-            .set_enabled(
-                &change(&administrator),
-                disabled.user_id(),
-                &at_version(1),
-                false,
-            )
-            .await
-            .unwrap();
+        coral_test_support::set_upstream_disabled(&database, disabled.user_id(), true).await;
         let private_tools = PrivateToolModule::new(
             database.clone(),
             workspaces.clone(),

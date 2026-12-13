@@ -175,40 +175,16 @@ async fn an_email_that_a_current_member_holds_is_refused_and_names_them() {
         .await
         .unwrap();
     fixture
-        .create("disabled", "Held-2@Example.test")
+        .create("suspended", "Held-2@Example.test")
         .await
         .unwrap();
-    fixture
-        .create("suspended", "Held-3@Example.test")
-        .await
-        .unwrap();
-    let disabled = &user("disabled");
-    let organization = &fixture.organization;
-    organization
-        .set_enabled(&fixture.owner, disabled, &at_version(1), false)
-        .await
-        .unwrap();
-    let database = fixture.database.database();
-    let mut tx = database.begin().await.unwrap();
-    OrganizationModule::hold_profile_updates_in_transaction(&mut tx)
-        .await
-        .unwrap();
-    OrganizationModule::set_upstream_disabled_in_transaction(
-        &mut tx,
-        &user("suspended"),
-        true,
-        UnixNanos::new(15),
-        fixture.owner.trace_id(),
-    )
-    .await
-    .unwrap();
-    tx.commit().await.unwrap();
+    crate::tests::set_upstream_disabled(&fixture.database.database(), &user("suspended"), true)
+        .await;
     let before = fixture.kept().await;
 
     for (holder, written) in [
         ("enabled", " held-1@EXAMPLE.test"),
-        ("disabled", "HELD-2@example.test "),
-        ("suspended", " held-3@example.TEST "),
+        ("suspended", " held-2@example.TEST "),
     ] {
         let created = fixture.create("second", written).await;
         let changed = fixture.change("other", &at_version(1), written).await;
@@ -241,9 +217,12 @@ async fn refusals_of_creating_from_email_and_changing_email_change_nothing() {
     let org = &fixture.organization;
     org.provision_login(member).await.unwrap();
     org.provision_login(disabled_owner).await.unwrap();
-    org.set_enabled(owner, &user("disabled-owner"), &at_version(1), false)
-        .await
-        .unwrap();
+    crate::tests::set_upstream_disabled(
+        &fixture.database.database(),
+        &user("disabled-owner"),
+        true,
+    )
+    .await;
     let (replayed, request) = (RequestId::generate(), RequestId::generate());
     fixture
         .create_as(
@@ -359,11 +338,7 @@ async fn an_email_change_raises_the_membership_version_and_frees_the_old_email()
     .await
     .unwrap();
     tx.commit().await.unwrap();
-    fixture
-        .organization
-        .set_enabled(&fixture.owner, &user("ada"), &at_version(1), false)
-        .await
-        .unwrap();
+    crate::tests::set_upstream_disabled(&database, &user("ada"), true).await;
 
     let changed = fixture
         .change("ada", &at_version(2), " Ada@New.test ")
@@ -374,7 +349,8 @@ async fn an_email_change_raises_the_membership_version_and_frees_the_old_email()
         changed.version(),
         created.version().next().unwrap().next().unwrap()
     );
-    assert!(changed.manually_disabled());
+    assert!(changed.upstream_disabled());
+    assert!(!changed.enabled());
     assert_eq!(
         fixture.email("ada").await,
         (Some("Ada@New.test".into()), None)
@@ -494,7 +470,7 @@ async fn org_snapshot(db: &coral_db::Database) -> OrgSnapshot {
     (
         db.fetch_all(sel(
             "organization_authority_records",
-            &["user_id", "role", "enabled", "removed"],
+            &["user_id", "role", "upstream_disabled", "removed"],
             "user_id",
         ))
         .await
@@ -530,7 +506,7 @@ fn expected_after_first_owner(
     trace: &TraceId,
 ) -> OrgSnapshot {
     let id = winner.as_str().to_owned();
-    before.0.push((id.clone(), "owner".into(), 1, 0));
+    before.0.push((id.clone(), "owner".into(), 0, 0));
     before.0.sort();
     before
         .1

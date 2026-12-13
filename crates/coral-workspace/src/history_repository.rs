@@ -117,7 +117,6 @@ pub fn invoker_active(
                 Alias::new("invoker_user"),
             )
             .and_where(col("invoker_user", "user_id").eq(Expr::col(principal.clone())))
-            .and_where(col("invoker_user", "enabled").eq(1_i64))
             .and_where(col("invoker_user", "upstream_disabled").eq(0_i64))
             .and_where(col("invoker_user", "removed").eq(0_i64))
             .and_where(membership)

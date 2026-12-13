@@ -1543,21 +1543,12 @@ async fn organization_owner_needs_a_workspace_membership_to_change_policy() {
 
     let removed_organization_owner =
         AuthenticatedUser::without_organization_membership(organization_owner.user_id().clone());
-    let administrator = organization_user(
-        policies.database.clone(),
-        "user:policy-admin",
-        OrganizationRole::Owner,
+    coral_test_support::set_upstream_disabled(
+        &policies.database,
+        organization_owner.user_id(),
+        true,
     )
     .await;
-    coral_workspace::OrganizationModule::new(policies.database.clone())
-        .set_enabled(
-            &change(administrator, 315, '1'),
-            organization_owner.user_id(),
-            &IfMatch::any(),
-            false,
-        )
-        .await
-        .unwrap();
     assert!(matches!(
         policies
             .set_access_state(

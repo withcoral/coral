@@ -244,17 +244,9 @@ impl Fixture {
 async fn create_stores_only_verifier_sets_7_day_expiry_replaces_older_and_denials_write_nothing() {
     let fixture = Fixture::new().await;
     let db = fixture.database.database();
-    let org = OrganizationModule::new(db.clone());
     let disabled_owner =
         provision_user(db.clone(), "user:disabled-owner", OrganizationRole::Owner).await;
-    org.set_enabled(
-        &change(fixture.owner.clone(), 2, '2'),
-        disabled_owner.user_id(),
-        &IfMatch::any(),
-        false,
-    )
-    .await
-    .unwrap();
+    coral_test_support::set_upstream_disabled(&db, disabled_owner.user_id(), true).await;
     let removed = fixture.invite("removed@example.test").await;
     fixture.remove_member(&removed).await;
 

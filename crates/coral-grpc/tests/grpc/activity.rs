@@ -30,15 +30,8 @@ async fn activity_watch_is_reef_only_and_stops_when_current_user_authority_is_lo
         .unwrap()
         .into_inner();
     assert!(stream.message().await.unwrap().unwrap().changed);
-    coral_workspace::OrganizationModule::new(f.database.database())
-        .set_enabled(
-            &super::change(&f.owner),
-            f.member.user_id(),
-            &IfMatch::any(),
-            false,
-        )
-        .await
-        .unwrap();
+    coral_test_support::set_upstream_disabled(&f.database.database(), f.member.user_id(), true)
+        .await;
     tokio::time::timeout(Duration::from_secs(2), async {
         loop {
             match stream.message().await {
