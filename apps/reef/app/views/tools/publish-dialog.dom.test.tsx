@@ -188,7 +188,7 @@ test('after a refused publish, says why and reviews again', async () => {
   const refusal = 'Another owner published this shared tool first. Review the changes again.'
   const { reviewed, posted, onOpenChange } = open({
     reviews: [review(), review({ previous: published(1) })],
-    publish: async () => data({ error: refusal, credential: null }, { status: 409 }),
+    publish: async () => data({ error: refusal }, { status: 409 }),
   })
   await user.click(await publishable())
 

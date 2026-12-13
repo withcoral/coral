@@ -487,7 +487,6 @@ it('shows a refused automatic client setup on Client ID, in place of its hint', 
     },
     {
       error: null,
-      credential: null,
       configurationErrors: {
         'application.client_id':
           'The service did not accept automatic client registration. ' +

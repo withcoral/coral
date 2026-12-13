@@ -12,7 +12,6 @@ describe('settle', () => {
   it('confirms only the tools Coral updated', () => {
     const outcome = settle([a, b], {
       error: null,
-      credential: null,
       message: 'Tool policy saved for 1 tool. 1 tool not saved: denied',
       tools: [
         { ...a, status: 'updated' },
@@ -28,7 +27,6 @@ describe('settle', () => {
   it('confirms every tool when the shared result succeeded', () => {
     const outcome = settle([a, b], {
       error: null,
-      credential: null,
       message: 'Tool policy saved for 2 tools.',
     })
     expect(outcome.confirmed).toHaveLength(2)
@@ -36,7 +34,7 @@ describe('settle', () => {
   })
 
   it('fails every tool when Coral refused the request', () => {
-    const refused = settle([a, b], { error: 'Coral refused.', credential: null })
+    const refused = settle([a, b], { error: 'Coral refused.' })
     expect(refused.confirmed).toEqual([])
     expect([...refused.failures.values()]).toEqual([
       { ...a, status: 'failed', reason: 'Coral refused.' },

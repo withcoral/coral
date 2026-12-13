@@ -1990,7 +1990,6 @@ export const StaleConfiguration: Story = {
       {...members}
       result={{
         error: 'This resource changed. Reload before trying again.',
-        credential: null,
       }}
     />
   ),

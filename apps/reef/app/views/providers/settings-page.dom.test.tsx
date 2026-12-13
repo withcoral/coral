@@ -452,7 +452,6 @@ test('connects your own account in a dialog on this page', async () => {
     { provider: { connection: 'not_connected' } },
     () => ({
       error: 'Stopped here.',
-      credential: null,
     }),
   )
   await click(named('button', 'Connect your account'))

@@ -18,7 +18,7 @@ export function AgentKeyDialog({
   endpoint,
   onClose,
 }: {
-  credential: string | null
+  credential?: string | null
   agentName?: string
   endpoint?: string
   onClose: () => void

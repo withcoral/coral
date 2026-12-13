@@ -105,7 +105,6 @@ it.each([
   reply = from
   const response = await post()
   expect(response.headers.get('Content-Type')).toBe('text/plain; charset=utf-8')
-  expect(response.headers.get('Cache-Control')).toBe('private, no-store')
   expect(JSON.parse(await response.text())).toEqual(expected)
 })
 

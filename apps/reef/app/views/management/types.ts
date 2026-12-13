@@ -17,7 +17,7 @@ export interface FormContext {
 }
 export interface ActionResult {
   error: string | null
-  credential: string | null
+  credential?: string | null
   message?: string
   /** The people a batch refused, so the dialog keeps only them for a retry. */
   refused?: string[]

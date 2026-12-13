@@ -69,31 +69,31 @@ function xor(value: Buffer, pad: Buffer): Buffer {
   return Buffer.from(value.map((byte, index) => byte ^ pad[index]!))
 }
 
-export async function validateCsrfToken(
+export async function readCsrfValidatedForm(
   request: Request,
   config: RequiredAuthConfig,
   session: SessionBinding,
-): Promise<boolean> {
+): Promise<FormData | null> {
   const cookie = await readCsrfCookie(request, config)
   if (
     !cookie ||
     !isFresh(cookie, config) ||
     !safeEqual(cookie.sessionBinding, sessionBinding(session))
   ) {
-    return false
+    return null
   }
 
   let formData: FormData
   try {
-    formData = await request.clone().formData()
+    formData = await request.formData()
   } catch {
-    return false
+    return null
   }
 
   const submitted = formData.get('csrf')
-  if (typeof submitted !== 'string') return false
+  if (typeof submitted !== 'string') return null
   const token = unmaskCsrfToken(submitted)
-  return token !== null && safeEqual(token, cookie.token)
+  return token !== null && safeEqual(token, cookie.token) ? formData : null
 }
 
 export async function clearCsrfToken(config: RequiredAuthConfig): Promise<string> {

@@ -160,7 +160,7 @@ const meta = {
         {
           path: '*',
           Component: Story,
-          action: () => ({ error: null, credential: null }),
+          action: () => ({ error: null }),
         },
       ])
       return <Stub initialEntries={['/workspaces/demo/providers/new?setup=setup-1']} />
@@ -317,7 +317,6 @@ export const Failed: Story = {
     result: {
       failed: 'A provider already uses this namespace.',
       error: '',
-      credential: null,
     },
   },
 }

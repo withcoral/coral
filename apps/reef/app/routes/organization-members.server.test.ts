@@ -658,7 +658,7 @@ it.each([
   ]
   inviteError = err
   const result = await invite({ email: 'ada@example.com' })
-  expect(result).toMatchObject({ init: { status }, data: { error, credential: null } })
+  expect(result).toMatchObject({ init: { status }, data: { error } })
 })
 
 // Catches: loader dropping `canResendInvitation`, `resendOrganizationMemberInvitation`
@@ -671,7 +671,7 @@ it('projects canResendInvitation, resends invitations, and surfaces 429 rate-lim
 
   const ok = await resend({}, 'ben')
   expect(ok).toMatchObject({
-    data: { error: null, credential: null, message: 'Invitation resent.' },
+    data: { error: null, message: 'Invitation resent.' },
   })
   expect(resent).toEqual([{ name: 'organizationMemberships/ben', requestId }])
 
@@ -694,7 +694,7 @@ it('projects canResendInvitation, resends invitations, and surfaces 429 rate-lim
   ] as const) {
     resendError = err
     const failed = await resend({}, 'ben')
-    expect(failed).toMatchObject({ init: { status }, data: { error, credential: null } })
+    expect(failed).toMatchObject({ init: { status }, data: { error } })
   }
 
   refuse = 'DIRECTORY_RATE_LIMITED'
@@ -704,7 +704,6 @@ it('projects canResendInvitation, resends invitations, and surfaces 429 rate-lim
     init: { status: 429 },
     data: {
       error: 'The external directory has too many requests. Wait a moment. Then try again.',
-      credential: null,
     },
   })
 })
@@ -773,7 +772,8 @@ it.each([
 ] as const)('surfaces makeCredentialLink refusal when %s', async (_, err, status, error) => {
   makeLinkError = err
   const result = await makeLink({}, 'ben')
-  expect(result).toMatchObject({ init: { status }, data: { error, credential: null } })
+  expect(result).toMatchObject({ init: { status }, data: { error } })
+  expect('data' in result && result.data).not.toHaveProperty('credential')
 })
 
 // Catches: `changeOrganizationMemberEmail` dropping the etag precondition or
@@ -785,7 +785,7 @@ it('updates a member email with its etag precondition', async () => {
     'ben',
   )
   expect(result).toMatchObject({
-    data: { error: null, credential: null, message: 'Email changed.' },
+    data: { error: null, message: 'Email changed.' },
   })
   expect(emailChanges).toEqual([
     { name: 'organizationMemberships/ben', etag: 'v7', email: 'Ben.New@Example.com' },
@@ -879,7 +879,7 @@ it.each([
       { email: 'ada@example.com' },
       'ben',
     )
-    expect(result).toMatchObject({ init: { status }, data: { error, credential: null } })
+    expect(result).toMatchObject({ init: { status }, data: { error } })
   },
 )
 

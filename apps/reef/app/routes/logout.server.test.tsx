@@ -43,6 +43,53 @@ describe('logout route', () => {
     })
   })
 
+  // Catches: a cross-origin POST to `/logout` (outside `_protected.tsx`) reading the
+  // body stream before origin validation or omitting private cache headers on the 403.
+  it.each([
+    ['a foreign origin', { origin: 'https://evil.example' }],
+    ['a missing origin', {}],
+  ])(
+    'rejects a logout with %s using private headers without reading the body',
+    async (_, extra) => {
+      const { cookie } = await signedIn()
+      let pulled = 0
+      const body = new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            pulled += 1
+            controller.enqueue(new TextEncoder().encode('csrf=unused'))
+            controller.close()
+          },
+        },
+        { highWaterMark: 0 },
+      )
+      const request = new Request('https://coral-web.example.test/logout', {
+        body,
+        duplex: 'half',
+        headers: {
+          cookie,
+          'content-type': 'application/x-www-form-urlencoded',
+          ...extra,
+        },
+        method: 'POST',
+      } as RequestInit)
+
+      const thrown = await action(publicRouteTestArgs(request, hostedRuntimeConfig)).catch(
+        (error: unknown) => error,
+      )
+
+      expect(thrown).toBeInstanceOf(Response)
+      const response = thrown as Response
+      expect(response.status).toBe(403)
+      expect(await response.text()).toBe('Invalid request origin')
+      expect(response.headers.get('Cache-Control')).toBe('private, no-store')
+      expect(response.headers.get('Vary')).toBe('Cookie')
+      expect(pulled).toBe(0)
+      expect(request.bodyUsed).toBe(false)
+      expect(coral).not.toHaveBeenCalled()
+    },
+  )
+
   it.each([
     ['an invalid CSRF token', async () => ({ ...(await signedIn()), csrf: 'invalid-token' })],
     [
@@ -125,7 +172,7 @@ async function signedIn(): Promise<{ cookie: string; csrf: string }> {
 function logoutRequest(csrf: string, cookie: string): Request {
   return new Request('https://coral-web.example.test/logout', {
     body: new URLSearchParams({ csrf }),
-    headers: { cookie },
+    headers: { cookie, origin: config.publicUrl },
     method: 'POST',
   })
 }

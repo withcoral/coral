@@ -75,7 +75,7 @@ const meta = {
         {
           path: '*',
           Component: () => <Story />,
-          action: () => ({ error: 'This story does not save changes.', credential: null }),
+          action: () => ({ error: 'This story does not save changes.' }),
         },
       ])
       return <Stub initialEntries={['/accounts']} />

@@ -9,7 +9,6 @@ import {
   management,
   managementFailure,
   mutationForm,
-  privateHeaders,
   requestIdFor,
 } from '@/lib/management.server'
 import {
@@ -44,32 +43,29 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     ])
     const soleOwner = soleOwnerWorkspaces(workspaces)
     const inviteMode = inviteModeView(result.inviteMode)
-    return data(
-      {
-        inviteMode,
-        canChangeEmail: result.canChangeEmail,
-        canResendInvitation: result.canResendInvitation,
-        memberships: result.memberships.map((m) => {
-          const profile = memberProfile(m)
-          return {
-            name: m.name,
-            etag: m.etag,
-            profile,
-            role: organizationRoleLabel(m.role),
-            state: organizationMemberState(m, inviteMode),
-            upstreamDisabled: m.upstreamDisabled ?? false,
-            canMakeCredentialLink: canMakeCredentialLink(m, inviteMode),
-            hasSignInCredential: m.hasSignInCredential === true,
-            soleOwnerOf: soleOwner.get(profile.user) ?? [],
-          }
-        }),
-        candidates,
-        currentUser: memberProfile(current).user,
-        nextPage: result.nextPageToken,
-        form: formContext(context),
-      },
-      { headers: privateHeaders },
-    )
+    return data({
+      inviteMode,
+      canChangeEmail: result.canChangeEmail,
+      canResendInvitation: result.canResendInvitation,
+      memberships: result.memberships.map((m) => {
+        const profile = memberProfile(m)
+        return {
+          name: m.name,
+          etag: m.etag,
+          profile,
+          role: organizationRoleLabel(m.role),
+          state: organizationMemberState(m, inviteMode),
+          upstreamDisabled: m.upstreamDisabled ?? false,
+          canMakeCredentialLink: canMakeCredentialLink(m, inviteMode),
+          hasSignInCredential: m.hasSignInCredential === true,
+          soleOwnerOf: soleOwner.get(profile.user) ?? [],
+        }
+      }),
+      candidates,
+      currentUser: memberProfile(current).user,
+      nextPage: result.nextPageToken,
+      form: formContext(context),
+    })
   } catch (error) {
     managementFailure(error)
   }
@@ -124,10 +120,7 @@ function organizationMembershipRole(value: string): OrganizationRole {
     case 'member':
       return OrganizationRole.MEMBER
     default:
-      throw new Response('Invalid Organization Membership role', {
-        status: 400,
-        headers: privateHeaders,
-      })
+      throw new Response('Invalid Organization Membership role', { status: 400 })
   }
 }
 
@@ -135,91 +128,66 @@ export async function action({ request, context }: Route.ActionArgs) {
   assertPeopleManagement(context)
   const form = await mutationForm(request, context)
   const intent = field(form, 'intent')
-  if (!Object.hasOwn(failurePrefix, intent))
-    throw new Response('Invalid action', { status: 400, headers: privateHeaders })
+  if (!Object.hasOwn(failurePrefix, intent)) throw new Response('Invalid action', { status: 400 })
   const all = management(context)
   const api = all.organizationMemberships
   try {
     if (intent === 'inviteOrganizationMember') {
       const email = field(form, 'email', 320).trim()
-      if (!email) throw new Response('Invalid form', { status: 400, headers: privateHeaders })
+      if (!email) throw new Response('Invalid form', { status: 400 })
       const requestId = requestIdFor(field(form, 'requestId'), email.toLowerCase())
       const created = await api.inviteOrganizationMember({ email, requestId })
-      return data(
-        {
-          error: null,
-          credential: created.credentialLink ?? null,
-          message: 'Member invited.',
-        },
-        { headers: privateHeaders },
-      )
+      return data({
+        error: null,
+        credential: created.credentialLink ?? null,
+        message: 'Member invited.',
+      })
     }
     const name = field(form, 'name')
-    if (!MEMBERSHIP_NAME.test(name))
-      throw new Response('Invalid target', { status: 400, headers: privateHeaders })
+    if (!MEMBERSHIP_NAME.test(name)) throw new Response('Invalid target', { status: 400 })
     if (intent === 'resendOrganizationMemberInvitation') {
       const requestId = field(form, 'requestId')
-      if (!requestId) throw new Response('Invalid form', { status: 400, headers: privateHeaders })
+      if (!requestId) throw new Response('Invalid form', { status: 400 })
       await api.resendOrganizationMemberInvitation({ name, requestId })
-      return data(
-        { error: null, credential: null, message: 'Invitation resent.' },
-        { headers: privateHeaders },
-      )
+      return data({ error: null, message: 'Invitation resent.' })
     }
     if (intent === 'makeCredentialLink') {
       const requestId = field(form, 'requestId')
-      if (!requestId) throw new Response('Invalid form', { status: 400, headers: privateHeaders })
+      if (!requestId) throw new Response('Invalid form', { status: 400 })
       const issued = await api.makeCredentialLink({ name, requestId })
-      return data(
-        { error: null, credential: issued.credentialLink || null },
-        { headers: privateHeaders },
-      )
+      return data({ error: null, credential: issued.credentialLink || null })
     }
     const etag = field(form, 'etag')
     if (intent === 'changeOrganizationMemberEmail') {
       const email = field(form, 'email', 320).trim()
-      if (!etag || !email)
-        throw new Response('Invalid form', { status: 400, headers: privateHeaders })
+      if (!etag || !email) throw new Response('Invalid form', { status: 400 })
       await api.changeEmail({ name, etag, email })
-      return data(
-        { error: null, credential: null, message: 'Email changed.' },
-        { headers: privateHeaders },
-      )
+      return data({ error: null, message: 'Email changed.' })
     }
     if (intent === 'setOrganizationMemberRole') {
       const role = organizationMembershipRole(field(form, 'role'))
       const current =
         role === OrganizationRole.MEMBER ? await api.getCurrentOrganizationMembership({}) : null
       await api.setOrganizationMembershipRole({ name, etag, role })
-      if (current?.name === name) return redirect('/', { headers: privateHeaders })
-      return data(
-        { error: null, credential: null, message: 'Organization role changed.' },
-        { headers: privateHeaders },
-      )
+      if (current?.name === name) return redirect('/')
+      return data({ error: null, message: 'Organization role changed.' })
     }
     // The person who takes over the workspaces this member alone owns, if any.
     const transferTo = form.has('transferTo') ? field(form, 'transferTo') : ''
     if (transferTo && !MEMBERSHIP_NAME.test(transferTo))
-      throw new Response('Invalid target', { status: 400, headers: privateHeaders })
+      throw new Response('Invalid target', { status: 400 })
     await api.deleteOrganizationMembership({ name, etag, transferTo })
-    return data(
-      {
-        error: null,
-        credential: null,
-        message: 'This person no longer has access to your organization.',
-      },
-      { headers: privateHeaders },
-    )
+    return data({
+      error: null,
+      message: 'This person no longer has access to your organization.',
+    })
   } catch (error) {
     // During a rolling upgrade, an older Coral Instance does not serve the new
     // people management methods yet (ADR 0046).
     if (error instanceof ConnectError && error.code === Code.Unimplemented)
       return data(
-        {
-          error: 'Wait for the Coral upgrade to finish. Then try again.',
-          credential: null,
-        },
-        { status: 501, headers: privateHeaders },
+        { error: 'Wait for the Coral upgrade to finish. Then try again.' },
+        { status: 501 },
       )
     if (error instanceof ConnectError && error.rawMessage === 'EMAIL_HELD') {
       const { membership } = refusalMetadata(error)
@@ -232,9 +200,8 @@ export async function action({ request, context }: Route.ActionArgs) {
           error: holder?.name
             ? `${holder.name} already uses this email address. Enter a different email address.`
             : 'Another member already uses this email address. Enter a different email address.',
-          credential: null,
         },
-        { status: 409, headers: privateHeaders },
+        { status: 409 },
       )
     }
     return actionFailure(error, failurePrefix[intent])

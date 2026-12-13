@@ -546,9 +546,9 @@ test('proxied logout accepts the runtime public host without trusting forwarded 
     try {
       const origin = `http://127.0.0.1:${await listeningPort(child)}`
       for (const pathname of ['/logout.data', '/logout']) {
-        for (const [submittedOrigin, expectedStatus] of [
-          [publicUrl, 403],
-          [origin, 403],
+        for (const [submittedOrigin, expectedStatus, expectedReason] of [
+          [publicUrl, 403, /Invalid CSRF token/],
+          [origin, 403, /Invalid request origin/],
           ['https://attacker.example.test', 400],
           ['https://sub.reef.example.test', 400],
           ['https://reef.example.test.attacker.test', 400],
@@ -563,10 +563,11 @@ test('proxied logout accepts the runtime public host without trusting forwarded 
             body: new URLSearchParams({ csrf: 'invalid-token' }),
             redirect: 'manual',
           })
-          // A dummy session/token must reach logout's own CSRF rejection, not
-          // React Router's generic Bad Request. Other origins remain blocked.
+          // The public origin reaches logout's own CSRF check, the internal listener
+          // origin is rejected by logout's public-origin check, and other origins
+          // remain blocked at the framework boundary.
           assert.equal(response.status, expectedStatus, `${pathname} from ${submittedOrigin}`)
-          if (expectedStatus === 403) assert.match(await response.text(), /Invalid CSRF token/)
+          if (expectedReason) assert.match(await response.text(), expectedReason)
         }
       }
     } finally {

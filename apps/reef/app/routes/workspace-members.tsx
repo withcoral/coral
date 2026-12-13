@@ -4,6 +4,7 @@ import type { Route } from './+types/workspace-members'
 import {
   actionFailure,
   assertPeopleManagement,
+  collectPages,
   failureReason,
   field,
   formContext,
@@ -12,7 +13,6 @@ import {
   managementFailure,
   membershipRole,
   mutationForm,
-  privateHeaders,
   workspaceName,
   requestIdFor,
 } from '@/lib/management.server'
@@ -48,20 +48,17 @@ export async function loader({ request, context, params }: Route.LoaderArgs) {
           }),
       owner ? candidatesFor(api, w.name) : null,
     ])
-    return data(
-      {
-        workspace: w,
-        inviteMode,
-        memberships: members?.memberships.map(membershipView) ?? [],
-        owners: owners.owners.map(ownerView),
-        ownMembership: own ? membershipView(own) : null,
-        nextMembers: members?.nextPageToken ?? '',
-        nextOwners: owners.nextPageToken,
-        candidates: people,
-        form: formContext(context),
-      },
-      { headers: privateHeaders },
-    )
+    return data({
+      workspace: w,
+      inviteMode,
+      memberships: members?.memberships.map(membershipView) ?? [],
+      owners: owners.owners.map(ownerView),
+      ownMembership: own ? membershipView(own) : null,
+      nextMembers: members?.nextPageToken ?? '',
+      nextOwners: owners.nextPageToken,
+      candidates: people,
+      form: formContext(context),
+    })
   } catch (error) {
     managementFailure(error)
   }
@@ -99,17 +96,13 @@ export async function action({ request, context, params }: Route.ActionArgs) {
           }
         }
         if (refused.length === 0)
-          return data(
-            {
-              error: null,
-              credential: null,
-              message:
-                added.length === 1
-                  ? `${added[0]} added to the workspace.`
-                  : `${added.length} people added to the workspace.`,
-            },
-            { headers: privateHeaders },
-          )
+          return data({
+            error: null,
+            message:
+              added.length === 1
+                ? `${added[0]} added to the workspace.`
+                : `${added.length} people added to the workspace.`,
+          })
         return data(
           {
             error:
@@ -121,10 +114,9 @@ export async function action({ request, context, params }: Route.ActionArgs) {
                   ]
                     .filter(Boolean)
                     .join(' '),
-            credential: null,
             refused: refused.map((r) => r.email),
           },
-          { status: refused[0].status, headers: privateHeaders },
+          { status: refused[0].status },
         )
       }
       case 'membership':
@@ -143,18 +135,13 @@ export async function action({ request, context, params }: Route.ActionArgs) {
           try {
             await api.workspaces.getWorkspace({ name })
           } catch (error) {
-            if (error instanceof ConnectError && error.code === Code.NotFound)
-              return redirect('/', { headers: privateHeaders })
+            if (error instanceof ConnectError && error.code === Code.NotFound) return redirect('/')
             throw error
           }
-          return data(
-            {
-              error: null,
-              credential: null,
-              message: 'Removed from the workspace.',
-            },
-            { headers: privateHeaders },
-          )
+          return data({
+            error: null,
+            message: 'Removed from the workspace.',
+          })
         }
         await api.memberships.updateWorkspaceMembership({
           membership: {
@@ -164,14 +151,10 @@ export async function action({ request, context, params }: Route.ActionArgs) {
           },
           updateMask: { paths: ['role'] },
         })
-        return data(
-          {
-            error: null,
-            credential: null,
-            message: 'Workspace role changed.',
-          },
-          { headers: privateHeaders },
-        )
+        return data({
+          error: null,
+          message: 'Workspace role changed.',
+        })
       }
       default:
         throw new Response('Invalid action', { status: 400 })
@@ -208,14 +191,11 @@ async function candidatesFor(api: ManagementApi, workspace: string) {
 }
 
 async function memberUsers(api: ManagementApi, workspace: string) {
-  const users = new Set<string>()
-  let pageToken = ''
-  do {
-    const page = await api.memberships.listWorkspaceMemberships({ parent: workspace, pageToken })
-    for (const m of page.memberships) users.add(m.user)
-    pageToken = page.nextPageToken
-  } while (pageToken)
-  return users
+  const memberships = await collectPages(
+    (pageToken) => api.memberships.listWorkspaceMemberships({ parent: workspace, pageToken }),
+    (page) => page.memberships,
+  )
+  return new Set(memberships.map((m) => m.user))
 }
 
 async function organizationPeople(api: ManagementApi) {

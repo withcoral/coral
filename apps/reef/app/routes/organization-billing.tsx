@@ -10,7 +10,6 @@ import {
   management,
   managementFailure,
   mutationForm,
-  privateHeaders,
 } from '@/lib/management.server'
 import { cloudBillingView } from '@/lib/cloud.server'
 import { runtimeConfigContext } from '@/lib/runtime-config.server'
@@ -25,10 +24,7 @@ export function shouldRevalidate() {
 
 function cloudActionFailure(error: unknown, prefix: string) {
   if (error instanceof ConnectError && error.code === Code.Unimplemented) {
-    return data(
-      { error: 'Wait for the Coral upgrade to finish. Then try again.', credential: null },
-      { status: 501, headers: privateHeaders },
-    )
+    return data({ error: 'Wait for the Coral upgrade to finish. Then try again.' }, { status: 501 })
   }
   return actionFailure(error, prefix)
 }
@@ -37,23 +33,17 @@ export async function loader({ context }: Route.LoaderArgs) {
   const api = management(context)
   try {
     const billing = await api.cloud.getCloudBilling({})
-    return data(
-      {
-        view: cloudBillingView(billing),
-        form: formContext(context),
-      },
-      { headers: privateHeaders },
-    )
+    return data({
+      view: cloudBillingView(billing),
+      form: formContext(context),
+    })
   } catch (error) {
     if (error instanceof ConnectError && error.code === Code.Unimplemented) {
       const edition = await api.editions.getEdition({}).catch(() => null)
       if (edition?.cloudManaged) {
-        throw new Response('Wait for the Coral upgrade to finish. Then try again.', {
-          status: 503,
-          headers: privateHeaders,
-        })
+        throw new Response('Wait for the Coral upgrade to finish. Then try again.', { status: 503 })
       }
-      throw new Response('This item does not exist.', { status: 404, headers: privateHeaders })
+      throw new Response('This item does not exist.', { status: 404 })
     }
     managementFailure(error)
   }
@@ -67,7 +57,7 @@ export async function action({ request, context }: Route.ActionArgs) {
   if (intent === 'switchPlan') {
     const target = field(form, 'plan', 32)
     if (target !== 'team' && target !== 'enterprise') {
-      throw new Response('Invalid form', { status: 400, headers: privateHeaders })
+      throw new Response('Invalid form', { status: 400 })
     }
     try {
       const updated = await api.switchCloudPlan({
@@ -80,7 +70,7 @@ export async function action({ request, context }: Route.ActionArgs) {
           : view.scheduledPlan === 'team'
             ? 'Scheduled switch to Team at the end of this billing period.'
             : 'Updated plan to Team.'
-      return data({ error: null, credential: null, message }, { headers: privateHeaders })
+      return data({ error: null, message })
     } catch (error) {
       return cloudActionFailure(error, 'Coral could not change your plan. ')
     }
@@ -89,15 +79,12 @@ export async function action({ request, context }: Route.ActionArgs) {
   if (intent === 'setSpendLimit') {
     const mode = field(form, 'limitMode', 16)
     if (mode !== 'set' && mode !== 'clear') {
-      throw new Response('Invalid form', { status: 400, headers: privateHeaders })
+      throw new Response('Invalid form', { status: 400 })
     }
     try {
       if (mode === 'clear') {
         await api.setCloudSpendLimit({})
-        return data(
-          { error: null, credential: null, message: 'Removed monthly spend limit.' },
-          { headers: privateHeaders },
-        )
+        return data({ error: null, message: 'Removed monthly spend limit.' })
       }
       const rawPlan = form.get('plan')
       const plan: CloudPlanId = rawPlan === 'enterprise' ? 'enterprise' : 'team'
@@ -106,16 +93,12 @@ export async function action({ request, context }: Route.ActionArgs) {
         return data(
           {
             error: `Enter a monthly spend limit of at least $${minSpendLimitDollars(plan)}.`,
-            credential: null,
           },
-          { status: 400, headers: privateHeaders },
+          { status: 400 },
         )
       }
       await api.setCloudSpendLimit({ monthlySpendLimitCents: cents })
-      return data(
-        { error: null, credential: null, message: 'Saved monthly spend limit.' },
-        { headers: privateHeaders },
-      )
+      return data({ error: null, message: 'Saved monthly spend limit.' })
     } catch (error) {
       return cloudActionFailure(error, 'Coral could not save your monthly spend limit. ')
     }
@@ -129,17 +112,17 @@ export async function action({ request, context }: Route.ActionArgs) {
     try {
       const { url } = await api.createCloudBillingPortalSession({ returnUrl })
       if (!url.startsWith('https://')) {
-        throw new Response('Coral is not available.', { status: 503, headers: privateHeaders })
+        throw new Response('Coral is not available.', { status: 503 })
       }
       return redirect(url, {
-        headers: { ...privateHeaders, 'Referrer-Policy': 'no-referrer' },
+        headers: { 'Referrer-Policy': 'no-referrer' },
       })
     } catch (error) {
       return cloudActionFailure(error, 'Coral could not open Stripe billing. ')
     }
   }
 
-  throw new Response('Invalid action', { status: 400, headers: privateHeaders })
+  throw new Response('Invalid action', { status: 400 })
 }
 
 export default function OrganizationBillingRoute({ loaderData, actionData }: Route.ComponentProps) {

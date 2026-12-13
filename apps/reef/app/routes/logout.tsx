@@ -2,10 +2,11 @@ import { redirect } from 'react-router'
 
 import type { Route } from './+types/logout'
 
-import { validateCsrfToken } from '@/auth/csrf.server'
+import { readCsrfValidatedForm } from '@/auth/csrf.server'
 import { markAuthResponsePrivate } from '@/auth/response.server'
 import { coralWebSessionHandle } from '@/auth/session.server'
 import { appendSignOutCookies } from '@/auth/sign-out.server'
+import { assertManagementOrigin } from '@/lib/management.server'
 import { runtimeConfigContext } from '@/lib/runtime-config.server'
 import { routePath } from '@/routing/routemap'
 
@@ -17,13 +18,19 @@ export async function action({ context, request }: Route.ActionArgs) {
   if (request.method !== 'POST') {
     throw markAuthResponsePrivate(new Response('Method Not Allowed', { status: 405 }))
   }
+  try {
+    assertManagementOrigin(request, context)
+  } catch (error) {
+    if (error instanceof Response) throw markAuthResponsePrivate(error)
+    throw error
+  }
 
   const config = context.get(runtimeConfigContext).auth
   if (config.mode === 'disabled') return markAuthResponsePrivate(redirect('/'))
   // CSRF evidence binds to the session handle, so sign-out needs no answer
   // from Coral to check it.
   const handle = await coralWebSessionHandle(request, config)
-  if (!handle || !(await validateCsrfToken(request, config, { handle }))) {
+  if (!handle || !(await readCsrfValidatedForm(request, config, { handle }))) {
     throw markAuthResponsePrivate(new Response('Invalid CSRF token', { status: 403 }))
   }
 

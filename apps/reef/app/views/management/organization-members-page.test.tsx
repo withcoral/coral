@@ -230,7 +230,6 @@ it.each([
     'a member already holds the email',
     {
       error: 'Ada already uses this email address. Enter a different email address.',
-      credential: null,
     },
     'Ada already uses this email address. Enter a different email address.',
   ],
@@ -321,10 +320,9 @@ it('offers Resend invitation only on Invited rows when enabled and submits direc
           failWithRateLimit = false
           return {
             error: 'The external directory has too many requests. Wait a moment. Then try again.',
-            credential: null,
           }
         }
-        return { error: null, credential: null, message: 'Invitation resent.' }
+        return { error: null, message: 'Invitation resent.' }
       },
     },
   )
@@ -468,7 +466,6 @@ it('confirms New link with credential-aware copy and reveals the one-time link s
   // Refusal keeps the confirmation open and retrying inside it reuses the same requestId.
   nextResponse = {
     error: 'Coral could not make a new link. Coral is not available.',
-    credential: null,
   }
   await user.click(within(invitedConfirm).getByRole('button', { name: 'Make new link' }))
   expect(
@@ -619,10 +616,9 @@ it('offers Change email only when allowed, surfaces named-holder refusal, and su
           failHeld = false
           return {
             error: 'Ada already uses this email address. Enter a different email address.',
-            credential: null,
           }
         }
-        return { error: null, credential: null, message: 'Email changed.' }
+        return { error: null, message: 'Email changed.' }
       },
     },
   )

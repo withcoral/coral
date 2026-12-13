@@ -124,7 +124,6 @@ it('closes the dialog after a role change and leaves the page without a banner',
   const message = 'Workspace role changed.'
   render({ workspace, memberships: [ada, ben], owners: [], ownMembership: ada }, () => ({
     error: null,
-    credential: null,
     message,
   }))
   const user = userEvent.setup()

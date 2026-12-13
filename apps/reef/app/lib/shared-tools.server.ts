@@ -21,10 +21,11 @@ import { sharedToolCallPath } from './call-root'
 import { refusalMetadata } from './error-info.server'
 import {
   agentName,
+  collectPages,
+  coralErrorStatus,
   failureReason,
   field,
   management,
-  privateHeaders,
   resourcePath,
   workspaceName,
   type ManagementApi,
@@ -71,7 +72,7 @@ export async function sharedToolDetail(
   const tool = await api.sharedTools.getSharedTool({ parent: workspace, path }).catch((error) => {
     // A path that Coral cannot parse names no shared tool.
     if (error instanceof ConnectError && error.code === Code.InvalidArgument)
-      throw new Response('Not found', { status: 404, headers: privateHeaders })
+      throw new Response('Not found', { status: 404 })
     throw error
   })
   const current = tool.currentRevision
@@ -119,17 +120,17 @@ function sourceView(
  * else comes back as null, and the page calls them a former owner.
  */
 async function ownersByUser(api: Pick<ManagementApi, 'memberships'>, parent: string) {
-  const owners = new Map<string, PersonView>()
-  let pageToken = ''
-  do {
-    const page = await api.memberships.listWorkspaceOwners({ parent, pageSize: 100, pageToken })
-    for (const owner of page.owners) owners.set(owner.user, ownerView(owner).profile)
-    pageToken = page.nextPageToken
-  } while (pageToken)
+  const listed = await collectPages(
+    (pageToken) => api.memberships.listWorkspaceOwners({ parent, pageSize: 100, pageToken }),
+    (page) => page.owners,
+  )
+  const owners = new Map<string, PersonView>(
+    listed.map((owner) => [owner.user, ownerView(owner).profile]),
+  )
   return (user: string) => owners.get(user) ?? null
 }
 
-const invalid = (reason: string) => new Response(reason, { status: 400, headers: privateHeaders })
+const invalid = (reason: string) => new Response(reason, { status: 400 })
 
 // A revision number as an address or a form spells it: from 1, with no sign.
 const REVISION = /^[1-9][0-9]{0,15}$/
@@ -285,6 +286,7 @@ const publishRefusals = {
  */
 function publishFailure(error: unknown): [status: number, message: string] {
   if (error instanceof ConnectError) {
+    const status = coralErrorStatus(error)
     const corrections: Record<string, string> = {
       SHARED_TOOL_PATH_INVALID:
         'Enter a path of 1 to 16 names with a dot between each, such as mail.remind. Each name is a JavaScript identifier.',
@@ -292,20 +294,23 @@ function publishFailure(error: unknown): [status: number, message: string] {
         'This content differs from the revision. Review the revision again.',
     }
     if (error.code === Code.InvalidArgument && corrections[error.rawMessage])
-      return [400, corrections[error.rawMessage]!]
+      return [status, corrections[error.rawMessage]!]
     const { message } = refusalMetadata(error)
     if (error.rawMessage === 'SHARED_TOOL_SOURCE_REJECTED' && message)
-      return [400, `Correct the source in the private tool. ${message}`]
-    if (error.code === Code.Aborted) return [409, publishRefusals.moved]
-    if (error.code === Code.PermissionDenied) return [403, publishRefusals.denied]
-    if (error.code === Code.NotFound) return [404, publishRefusals.unreadable]
+      return [status, `Correct the source in the private tool. ${message}`]
+    const byCode: Partial<Record<Code, string>> = {
+      [Code.Aborted]: publishRefusals.moved,
+      [Code.PermissionDenied]: publishRefusals.denied,
+      [Code.NotFound]: publishRefusals.unreadable,
+    }
+    if (byCode[error.code]) return [status, byCode[error.code]!]
     const reasons: Record<string, string> = {
       SHARED_TOOL_DECLARATION_CHANGED: publishRefusals.declaration,
       SHARED_TOOL_PATH_TAKEN: publishRefusals.taken,
       SHARED_TOOL_SOURCE_UNREADABLE: publishRefusals.unreadable,
     }
     if (error.code === Code.FailedPrecondition && reasons[error.rawMessage])
-      return [409, reasons[error.rawMessage]!]
+      return [status, reasons[error.rawMessage]!]
   }
   return failureReason(error, 'Coral could not publish this shared tool. ')
 }
@@ -389,11 +394,10 @@ export async function publishSharedTool(
     revision = published.sharedTool?.currentRevision?.revision ?? request.expectedRevision + 1n
   } catch (error) {
     const [status, message] = publishFailure(error)
-    return data({ error: message, credential: null }, { status, headers: privateHeaders })
+    return data({ error: message }, { status })
   }
   return redirect(
     `${sharedToolHref(resourcePath(parent), path)}?${SHARED_TOOL_PUBLISHED}=${revision}`,
-    { headers: privateHeaders },
   )
 }
 
@@ -419,28 +423,27 @@ export async function removeSharedTool(
     })
   } catch (error) {
     const [status, message] = removalFailure(error)
-    return data({ error: message, credential: null }, { status, headers: privateHeaders })
+    return data({ error: message }, { status })
   }
-  return redirect(`${sharedToolsPath(resourcePath(parent))}?${SHARED_TOOL_REMOVED}=1`, {
-    headers: privateHeaders,
-  })
+  return redirect(`${sharedToolsPath(resourcePath(parent))}?${SHARED_TOOL_REMOVED}=1`)
 }
 
 function removalFailure(error: unknown): [status: number, message: string] {
   if (error instanceof ConnectError) {
+    const status = coralErrorStatus(error)
     const { dependent } = refusalMetadata(error)
     if (error.rawMessage === 'SHARED_TOOL_HAS_DEPENDENTS' && dependent)
       return [
-        409,
+        status,
         `The shared tool ${sharedToolCallPath(dependent)} calls this one. Change or remove that shared tool first.`,
       ]
     if (error.code === Code.Aborted)
       return [
-        409,
+        status,
         'Another owner published this shared tool again. Check the new revision before you remove it.',
       ]
     if (error.code === Code.PermissionDenied)
-      return [403, 'Ask a workspace owner to remove this shared tool.']
+      return [status, 'Ask a workspace owner to remove this shared tool.']
   }
   return failureReason(
     error,

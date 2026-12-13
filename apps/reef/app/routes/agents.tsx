@@ -7,7 +7,6 @@ import {
   management,
   managementFailure,
   mutationForm,
-  privateHeaders,
   workspaceName,
 } from '@/lib/management.server'
 import { agentView } from '@/lib/management-views.server'
@@ -29,15 +28,12 @@ export async function loader({ request, context, params }: Route.LoaderArgs) {
       parent: w.name,
       pageToken: new URL(request.url).searchParams.get('page') ?? '',
     })
-    return data(
-      {
-        workspace: w,
-        agents: page.agents.map(agentView),
-        nextPage: page.nextPageToken,
-        form: formContext(context),
-      },
-      { headers: privateHeaders },
-    )
+    return data({
+      workspace: w,
+      agents: page.agents.map(agentView),
+      nextPage: page.nextPageToken,
+      form: formContext(context),
+    })
   } catch (error) {
     managementFailure(error)
   }
@@ -55,14 +51,11 @@ export async function action({ request, context, params }: Route.ActionArgs) {
       displayName: field(form, 'displayName'),
       requestId: field(form, 'requestId'),
     })
-    return data(
-      {
-        error: null,
-        credential: created.credential,
-        agentDisplayName: created.agent?.displayName,
-      },
-      { headers: privateHeaders },
-    )
+    return data({
+      error: null,
+      credential: created.credential,
+      agentDisplayName: created.agent?.displayName,
+    })
   } catch (error) {
     return actionFailure(error, 'Coral could not create the agent. ')
   }

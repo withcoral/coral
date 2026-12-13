@@ -9,7 +9,6 @@ import {
   management,
   managementFailure,
   mutationForm,
-  privateHeaders,
   requestIdFor,
 } from '@/lib/management.server'
 import { organizationWorkspaces, secretStoreId } from '@/lib/organization.server'
@@ -38,7 +37,7 @@ export async function loader({ context }: Route.LoaderArgs) {
       api.secretStores.listSecretStoreGrants({}),
       organizationWorkspaces(api),
     ])
-    if (disabled) throw new Response('Not found', { status: 404, headers: privateHeaders })
+    if (disabled) throw new Response('Not found', { status: 404 })
     const stores = new Map<string, SecretStoreRow>()
     for (const store of secretStores) {
       const name = secretStoreId(store.name)
@@ -65,16 +64,13 @@ export async function loader({ context }: Route.LoaderArgs) {
       })
       stores.set(name, row)
     }
-    return data(
-      {
-        stores: [...stores.values()].toSorted((a, b) => a.name.localeCompare(b.name)),
-        workspaces: workspaces
-          .filter((w) => w.state === WorkspaceState.ACTIVE)
-          .map((w) => ({ name: w.name, displayName: w.displayName })),
-        form: formContext(context),
-      },
-      { headers: privateHeaders },
-    )
+    return data({
+      stores: [...stores.values()].toSorted((a, b) => a.name.localeCompare(b.name)),
+      workspaces: workspaces
+        .filter((w) => w.state === WorkspaceState.ACTIVE)
+        .map((w) => ({ name: w.name, displayName: w.displayName })),
+      form: formContext(context),
+    })
   } catch (error) {
     managementFailure(error)
   }
@@ -84,7 +80,7 @@ export async function loader({ context }: Route.LoaderArgs) {
 function workspacesIn(form: FormData, name: 'grant' | 'revoke') {
   return form.getAll(name).map((value) => {
     if (typeof value !== 'string' || !/^workspaces\/[^/]+$/.test(value))
-      throw new Response('Invalid target', { status: 400, headers: privateHeaders })
+      throw new Response('Invalid target', { status: 400 })
     return value
   })
 }
@@ -121,10 +117,7 @@ export async function action({ request, context }: Route.ActionArgs) {
       )
     }
   }
-  return data(
-    { error: null, credential: null, message: 'Workspaces saved.' },
-    { headers: privateHeaders },
-  )
+  return data({ error: null, message: 'Workspaces saved.' })
 }
 
 export default function OrganizationSecretStoresRoute({ loaderData }: Route.ComponentProps) {

@@ -27,13 +27,14 @@ import {
 import {
   actionFailure,
   agentName,
+  coralErrorStatus,
   field,
   formContext,
   management,
-  privateHeaders,
   resourcePath,
   workspaceName,
 } from './management.server'
+import { isoTime } from './management-views.server'
 import { authorizedWorkspace } from './workspace-route.server'
 import { loadRevision } from './action-count.server'
 import {
@@ -60,7 +61,7 @@ import type {
   UserAccountsView,
 } from '@/views/accounts/types'
 
-export const accountHeaders = { ...privateHeaders, 'Referrer-Policy': 'no-referrer' }
+export const accountHeaders = { 'Referrer-Policy': 'no-referrer' }
 
 /** Navigation only: never resolve an account or a replacement request from returnTo. */
 function safeReturnTo(candidate: string | null): string | null {
@@ -91,21 +92,8 @@ function accountNavigation(candidate: string | null, path: string, workspace: st
   }
 }
 export function accountFailure(error: unknown): never {
-  if (error instanceof Response) throw error
   // Neither transport errors nor malformed callback/secret values are logged or reflected.
-  const status =
-    error instanceof ConnectError
-      ? ((
-          {
-            [Code.NotFound]: 404,
-            [Code.PermissionDenied]: 403,
-            [Code.Unauthenticated]: 401,
-            [Code.InvalidArgument]: 400,
-            [Code.FailedPrecondition]: 409,
-            [Code.Aborted]: 409,
-          } as Partial<Record<Code, number>>
-        )[error.code] ?? 503)
-      : 503
+  const status = coralErrorStatus(error)
   throw new Response(
     status === 404
       ? 'Not found'
@@ -129,7 +117,7 @@ function accountView(value: ProviderAccount): AccountView {
     automaticRefresh: value.automaticRefresh,
     grantedScope: value.grantedScope,
     canManage: value.canManage,
-    connectedAt: timestamp(value.connectedTime),
+    connectedAt: isoTime(value.connectedTime),
     configuredByUser: value.configuredByUser,
   }
 }
@@ -280,9 +268,6 @@ async function accountParents(
     if (error instanceof ConnectError && error.code === Code.NotFound) return [list]
     throw error
   }
-}
-function timestamp(value?: { seconds: bigint; nanos: number }) {
-  return value ? new Date(Number(value.seconds) * 1000 + value.nanos / 1e6).toISOString() : ''
 }
 
 async function accountsContext(
@@ -471,10 +456,7 @@ export async function accountsAction(
     default:
       throw new Response('Invalid action', { status: 400, headers: accountHeaders })
   }
-  return data(
-    { error: null, message: 'Account disconnected.', credential: null },
-    { headers: accountHeaders },
-  )
+  return data({ error: null, message: 'Account disconnected.' }, { headers: accountHeaders })
 }
 /** Whether an account can make calls; the same for your own and a shared one. */
 export function accountConnectionState(account?: ProviderAccount): PersonalAccountState {
@@ -535,7 +517,7 @@ export async function loadUserAccounts(
         connectionRequest: row.pendingConnection
           ? {
               name: row.pendingConnection.name,
-              expiresAt: timestamp(row.pendingConnection.expireTime),
+              expiresAt: isoTime(row.pendingConnection.expireTime),
             }
           : undefined,
         connectPath: userAccountPath(row.provider, path),
@@ -565,10 +547,7 @@ async function disconnectUserAccount(
   account: string,
 ) {
   await api.accounts.disconnectProviderAccount({ parent, provider, account })
-  return data(
-    { error: null, message: 'Account disconnected.', credential: null },
-    { headers: accountHeaders },
-  )
+  return data({ error: null, message: 'Account disconnected.' }, { headers: accountHeaders })
 }
 
 async function userAccountContext(
@@ -723,10 +702,7 @@ export async function connectYourAccountAction(
       params,
     )
     if (!(current.canConnect || current.canReconnect))
-      return data(
-        { error: 'You cannot connect this account now.', credential: null },
-        { headers: accountHeaders },
-      )
+      return data({ error: 'You cannot connect this account now.' }, { headers: accountHeaders })
     const authorization = await startYourAuthorization(
       api,
       workspace.name,

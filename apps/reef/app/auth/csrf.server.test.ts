@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { clearCsrfToken, csrfTokenForRequest, validateCsrfToken } from './csrf.server'
+import { clearCsrfToken, csrfTokenForRequest, readCsrfValidatedForm } from './csrf.server'
 import type { AuthSession } from './types'
 import { requiredAuthConfig } from './test-config'
 
@@ -48,8 +48,8 @@ describe('Coral web CSRF tokens', () => {
     const reused = await csrfTokenForRequest(requestWithCookie(created.setCookie!), config, session)
     expect(reused.setCookie).toBeNull()
     await expect(
-      validateCsrfToken(postRequest(created.setCookie!, reused.token), config, session),
-    ).resolves.toBe(true)
+      readCsrfValidatedForm(postRequest(created.setCookie!, reused.token), config, session),
+    ).resolves.toBeInstanceOf(FormData)
   })
 
   it('rotates a CSRF cookie inherited from a different authenticated session', async () => {
@@ -67,11 +67,11 @@ describe('Coral web CSRF tokens', () => {
 
     expect(rotated.setCookie).toContain(`${config.cookieName}_csrf=`)
     await expect(
-      validateCsrfToken(postRequest(rotated.setCookie!, rotated.token), config, otherSession),
-    ).resolves.toBe(true)
+      readCsrfValidatedForm(postRequest(rotated.setCookie!, rotated.token), config, otherSession),
+    ).resolves.toBeInstanceOf(FormData)
     await expect(
-      validateCsrfToken(postRequest(rotated.setCookie!, created.token), config, otherSession),
-    ).resolves.toBe(false)
+      readCsrfValidatedForm(postRequest(rotated.setCookie!, created.token), config, otherSession),
+    ).resolves.toBeNull()
   })
 
   // Coral mints a new access token for every request; a form opened before
@@ -87,8 +87,8 @@ describe('Coral web CSRF tokens', () => {
     const reused = await csrfTokenForRequest(requestWithCookie(created.setCookie!), config, renewed)
     expect(reused.setCookie).toBeNull()
     await expect(
-      validateCsrfToken(postRequest(created.setCookie!, created.token), config, renewed),
-    ).resolves.toBe(true)
+      readCsrfValidatedForm(postRequest(created.setCookie!, created.token), config, renewed),
+    ).resolves.toBeInstanceOf(FormData)
   })
 
   it('accepts only a fresh form token bound to the current authenticated session', async () => {
@@ -105,22 +105,26 @@ describe('Coral web CSRF tokens', () => {
     )
     const masked = created.token
     await expect(
-      validateCsrfToken(postRequest(created.setCookie!, masked), config, session),
-    ).resolves.toBe(true)
+      readCsrfValidatedForm(postRequest(created.setCookie!, masked), config, session),
+    ).resolves.toBeInstanceOf(FormData)
     await expect(
-      validateCsrfToken(postRequest(created.setCookie!, masked), config, otherSession),
-    ).resolves.toBe(false)
+      readCsrfValidatedForm(postRequest(created.setCookie!, masked), config, otherSession),
+    ).resolves.toBeNull()
     await expect(
-      validateCsrfToken(postRequest(created.setCookie!, another.token), config, session),
-    ).resolves.toBe(false)
+      readCsrfValidatedForm(postRequest(created.setCookie!, another.token), config, session),
+    ).resolves.toBeNull()
     await expect(
-      validateCsrfToken(postRequest(`${config.cookieName}_csrf=tampered`, masked), config, session),
-    ).resolves.toBe(false)
+      readCsrfValidatedForm(
+        postRequest(`${config.cookieName}_csrf=tampered`, masked),
+        config,
+        session,
+      ),
+    ).resolves.toBeNull()
 
     vi.advanceTimersByTime((config.sessionMaxAgeSeconds + 1) * 1000)
     await expect(
-      validateCsrfToken(postRequest(created.setCookie!, masked), config, session),
-    ).resolves.toBe(false)
+      readCsrfValidatedForm(postRequest(created.setCookie!, masked), config, session),
+    ).resolves.toBeNull()
   })
 
   // Catches: a token that repeats in compressed pages, whose sizes can reveal
@@ -136,14 +140,45 @@ describe('Coral web CSRF tokens', () => {
     expect(first).not.toBe(second)
     for (const masked of [first, second]) {
       await expect(
-        validateCsrfToken(postRequest(created.setCookie!, masked), config, session),
-      ).resolves.toBe(true)
+        readCsrfValidatedForm(postRequest(created.setCookie!, masked), config, session),
+      ).resolves.toBeInstanceOf(FormData)
     }
     for (const invalid of ['unmasked-token', 'a.b.c', `${first}x`, '.', '']) {
       await expect(
-        validateCsrfToken(postRequest(created.setCookie!, invalid), config, session),
-      ).resolves.toBe(false)
+        readCsrfValidatedForm(postRequest(created.setCookie!, invalid), config, session),
+      ).resolves.toBeNull()
     }
+  })
+
+  // Catches: buffering and parsing multipart uploads when the CSRF cookie fails.
+  it('rejects an invalid CSRF cookie without pulling the request body stream', async () => {
+    const created = await csrfTokenForRequest(
+      new Request('https://coral-web.example.test/'),
+      config,
+      session,
+    )
+    const body = new FormData()
+    body.set('csrf', created.token)
+    body.set('document', new File(['openapi: 3.1.0'], 'openapi.yaml', { type: 'text/yaml' }))
+
+    const rejected = await streamingMultipartRequest(
+      'https://coral-web.example.test/upload',
+      { cookie: `${config.cookieName}_csrf=tampered` },
+      body,
+    )
+    await expect(readCsrfValidatedForm(rejected.request, config, session)).resolves.toBeNull()
+    expect(rejected.pulls()).toBe(0)
+    expect(rejected.request.bodyUsed).toBe(false)
+
+    const accepted = await streamingMultipartRequest(
+      'https://coral-web.example.test/upload',
+      { cookie: created.setCookie!.split(';', 1)[0] },
+      body,
+    )
+    const parsed = await readCsrfValidatedForm(accepted.request, config, session)
+    expect(accepted.pulls()).toBe(1)
+    expect(accepted.request.bodyUsed).toBe(true)
+    expect((parsed?.get('document') as File | null)?.name).toBe('openapi.yaml')
   })
 
   it('derives the cookie name and Secure attribute from the auth configuration', async () => {
@@ -178,4 +213,34 @@ function postRequest(setCookie: string, csrf: string): Request {
     headers: { cookie: setCookie.split(';', 1)[0] },
     method: 'POST',
   })
+}
+
+async function streamingMultipartRequest(
+  url: string,
+  headers: Record<string, string>,
+  formData: FormData,
+) {
+  const encoded = new Response(formData)
+  const contentType = encoded.headers.get('content-type')!
+  const bytes = new Uint8Array(await encoded.arrayBuffer())
+  let pulled = 0
+  const stream = new ReadableStream<Uint8Array>(
+    {
+      pull(controller) {
+        pulled += 1
+        controller.enqueue(bytes)
+        controller.close()
+      },
+    },
+    { highWaterMark: 0 },
+  )
+  return {
+    pulls: () => pulled,
+    request: new Request(url, {
+      body: stream,
+      duplex: 'half',
+      headers: { ...headers, 'content-type': contentType },
+      method: 'POST',
+    } as RequestInit),
+  }
 }

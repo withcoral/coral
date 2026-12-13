@@ -6,7 +6,13 @@ import { requestAuthContext } from '@/auth/server-context'
 import { authTestContext, localRuntimeConfig } from '@/auth/server-context.test-helper'
 import { hostedRuntimeConfig, requiredAuthConfig } from '@/auth/test-config'
 
-import { actionFailure, managementFailure, mutationForm } from './management.server'
+import {
+  actionFailure,
+  collectPages,
+  management,
+  managementFailure,
+  mutationForm,
+} from './management.server'
 
 afterEach(() => vi.restoreAllMocks())
 
@@ -48,6 +54,38 @@ async function refusal(promise: Promise<unknown>) {
   return thrown as Response
 }
 
+describe('management', () => {
+  // Catches: rebuilding 2 gRPC transports and 19 clients in every parallel loader
+  // of a request, or sharing clients across requests with different credentials.
+  it('reuses one client bundle per request context and refreshes when auth changes', () => {
+    const context = authTestContext('token-a', hostedRuntimeConfig)
+    const first = management(context)
+    expect(management(context)).toBe(first)
+    expect(management(authTestContext('token-a', hostedRuntimeConfig))).not.toBe(first)
+
+    context.set(requestAuthContext, { accessToken: null, mode: 'disabled' })
+    expect(management(context)).not.toBe(first)
+  })
+})
+
+describe('collectPages', () => {
+  // Catches: stopping after the first page and dropping items behind nextPageToken.
+  it('reads every page instead of truncating at the first nextPageToken', async () => {
+    const seen: string[] = []
+    const items = await collectPages(
+      async (pageToken) => {
+        seen.push(pageToken)
+        return pageToken === ''
+          ? { values: ['a', 'b'], nextPageToken: 'p2' }
+          : { values: ['c'], nextPageToken: '' }
+      },
+      (page) => page.values,
+    )
+    expect(seen).toEqual(['', 'p2'])
+    expect(items).toEqual(['a', 'b', 'c'])
+  })
+})
+
 describe('mutationForm', () => {
   it('returns the form of a same-origin local POST', async () => {
     const form = await mutationForm(
@@ -55,6 +93,52 @@ describe('mutationForm', () => {
       authTestContext(null, localRuntimeConfig),
     )
     expect(form.get('a')).toBe('b')
+  })
+
+  // Catches: reading a cross-origin upload stream before origin validation rejects it,
+  // or attempting to re-read FormData after CSRF validation already consumed the stream.
+  it('rejects a foreign origin without pulling the body stream and returns multipart FormData from a single stream read', async () => {
+    const { context, cookie, token } = await hostedCsrf()
+    const body = new FormData()
+    body.set('csrf', token)
+    body.set('icon', new File(['<svg/>'], 'icon.svg', { type: 'image/svg+xml' }))
+
+    const encoded = new Response(body)
+    const contentType = encoded.headers.get('content-type')!
+    const bytes = new Uint8Array(await encoded.arrayBuffer())
+    const streamRequest = (headers: Record<string, string>) => {
+      let pulled = 0
+      const stream = new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            pulled += 1
+            controller.enqueue(bytes)
+            controller.close()
+          },
+        },
+        { highWaterMark: 0 },
+      )
+      return {
+        pulls: () => pulled,
+        request: new Request(`${publicUrl}/workspaces`, {
+          method: 'POST',
+          headers: { ...headers, 'content-type': contentType },
+          body: stream,
+          duplex: 'half',
+        } as RequestInit),
+      }
+    }
+
+    const badOrigin = streamRequest({ origin: 'https://evil.example', cookie })
+    expect((await refusal(mutationForm(badOrigin.request, context))).status).toBe(403)
+    expect(badOrigin.pulls()).toBe(0)
+    expect(badOrigin.request.bodyUsed).toBe(false)
+
+    const valid = streamRequest({ origin: publicUrl, cookie })
+    const parsed = await mutationForm(valid.request, context)
+    expect(valid.pulls()).toBe(1)
+    expect(valid.request.bodyUsed).toBe(true)
+    expect((parsed.get('icon') as File | null)?.name).toBe('icon.svg')
   })
 
   it.each(['GET', 'PUT', 'DELETE'])('refuses a %s with 405', async (method) => {
@@ -68,7 +152,6 @@ describe('mutationForm', () => {
       ),
     )
     expect(response.status).toBe(405)
-    expect(response.headers.get('Cache-Control')).toBe('private, no-store')
   })
 
   it.each([
@@ -151,7 +234,6 @@ describe('managementFailure', () => {
     )
     expect(response.status).toBe(status)
     expect(await response.text()).toBe(message)
-    expect(response.headers.get('Cache-Control')).toBe('private, no-store')
   })
 
   it('reports a failure in Reef itself as unavailable, and logs it', async () => {
@@ -175,14 +257,16 @@ describe('actionFailure', () => {
     expect(result.init?.status).toBe(status)
     expect(result.data).toEqual({
       error: `Coral could not add it. ${message}`,
-      credential: null,
     })
   })
 
-  it('reports a failure that is not from Coral as unavailable', () => {
-    const result = actionFailure(new Error('detail'))
+  it('reports a failure that is not from Coral as unavailable, and logs it', () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const defect = new Error('detail')
+    const result = actionFailure(defect)
     expect(result.init?.status).toBe(503)
     expect(result.data.error).toBe('Coral could not apply this change. Coral is not available.')
+    expect(log).toHaveBeenCalledWith(expect.any(String), defect)
   })
 
   it.each([

@@ -208,7 +208,6 @@ describe('configuration application defaults', () => {
   it('preserves rejected edits ahead of recipe defaults', () => {
     const html = render(review, recipe, {
       error: 'Correct the configuration.',
-      credential: null,
       configurationDraft: {
         values: review.values,
         application: { mode: 'manual', clientId: 'edited-client' },
@@ -463,7 +462,6 @@ it('uses the reviewed authorization-code endpoint after a rejected device draft'
     undefined,
     {
       error: null,
-      credential: null,
       configurationDraft: {
         values: {
           ...review.values,

@@ -100,7 +100,6 @@ async function click(name: string) {
 
 const saved = (message: string): ActionResult => ({
   error: null,
-  credential: null,
   message,
 })
 const results: Record<string, ActionResult> = {
@@ -119,7 +118,6 @@ test('a saved change leaves no notice on the page', async () => {
 test('a failure stays on the page', async () => {
   await render(() => ({
     error: 'Coral could not enable or disable the agent. Try again.',
-    credential: null,
   }))
   await click('Disable agent')
   expect(text()).toContain('Coral could not enable or disable the agent. Try again.')

@@ -945,7 +945,7 @@ test('a refused removal of a shared tool stays in its dialog with the reason', a
   const { drawer, reloadDetail } = openShared({
     action: async (request) => {
       posted.push(await request.formData())
-      return { error: refusal, credential: null }
+      return { error: refusal }
     },
   })
   await user.click(within(drawer).getByRole('button', { name: 'More actions' }))
@@ -1785,7 +1785,6 @@ test('a saved policy stays, and its blockers apply, without a catalog reload', a
       return {
         error: null,
         message: 'Tool policy saved for 1 tool.',
-        credential: null,
         tools: [{ ...target, status: 'updated' }],
         blockers: { [solo.id]: ['No tools ready'] },
       }
@@ -1817,7 +1816,6 @@ test('a saved policy stays when another provider’s tools arrive', async () => 
       return {
         error: null,
         message: 'Saved.',
-        credential: null,
         tools: [{ ...target, status: 'updated' }],
         blockers: {},
       }
@@ -1839,7 +1837,6 @@ const blockAction = (blocked: string) => async (request: Request) => {
   return {
     error: null,
     message: 'Saved.',
-    credential: null,
     tools: [{ ...target, status: 'updated' as const }],
     blockers: { [blocked]: ['No tools ready'] },
   }
@@ -1912,11 +1909,10 @@ test('a rejected policy change falls back to the saved policy, not the loaded on
         ? {
             error: null,
             message: 'Saved.',
-            credential: null,
             tools: [{ ...target, status: 'updated' }],
             blockers: {},
           }
-        : { error: 'Coral refused.', credential: null }
+        : { error: 'Coral refused.' }
     },
   })
   await choosePolicy('only', 'Block')
@@ -1943,7 +1939,6 @@ test('blockers from an older policy change do not replace a later one', async ()
       return {
         error: null,
         message: 'Saved.',
-        credential: null,
         tools: [{ ...target, status: 'updated' }],
         blockers: { [pair.id]: blockers },
       }
@@ -1989,7 +1984,7 @@ const firstModel = {
 function renderConsent({
   providers = [AGENT_OFF, github],
   reads = [{ model: firstModel, problem: null }],
-  answer = () => ({ error: null, credential: null }),
+  answer = () => ({ error: null }),
   policyAnswer = async () => ({ error: null, message: 'ok' }),
   ...page
 }: {
@@ -2157,7 +2152,7 @@ test('a model that changed is shown before the owner can confirm it', async () =
         problem: null,
       },
     ],
-    answer: (attempt) => ({ error: attempt === 1 ? changed : null, credential: null }),
+    answer: (attempt) => ({ error: attempt === 1 ? changed : null }),
   })
   await choosePolicy('agent', 'Ask')
   const dialog = await consentDialog()
