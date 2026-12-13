@@ -3239,8 +3239,9 @@ async fn an_owner_sets_policy_by_call_path_across_roots_in_one_batch() {
 }
 
 // Catches: `ToolPolicyModule::rules` paging authored Tool paths 100 rows at a
-// time or scanning every unruled authored Tool in the Workspace instead of
-// reading only the ruled Tool Keys in bounded statements.
+// time once a Workspace holds more than 100 Private or Shared Tools.
+// `authored_tool_path_reads_filter_requested_keys_and_chunk_past_five_hundred`
+// covers requested-key filtering and 500-key statement chunking.
 #[tokio::test]
 async fn rules_read_authored_tool_paths_in_one_statement_past_one_hundred_tools() {
     use ToolAccessState::{ApprovalRequired, Disabled};
