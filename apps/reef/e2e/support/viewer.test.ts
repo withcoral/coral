@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -565,6 +565,38 @@ test('playback CSP allows only the trusted script, not inline or same-origin evi
     assert.equal(await page.locator('body').getAttribute('data-compromised'), null)
   } finally {
     await browser.close()
+    await f.close()
+  }
+})
+
+test('refreshing a rendered page skips rewriting an existing content-addressed stylesheet', async () => {
+  const f = await fixture()
+  try {
+    await f.run('css-reuse', result.startedAt)
+    const runDir = join(f.root, 'css-reuse')
+    const cssFile = (await readdir(runDir)).find((name) => /^_wax-[0-9a-f]+\.css$/.test(name))
+    assert.ok(cssFile, 'run index publishes a content-addressed stylesheet')
+    const cssBefore = await stat(join(runDir, cssFile))
+    const htmlBefore = await stat(join(runDir, 'index.html'))
+
+    const secondDir = join(runDir, scenario.target, 'scenario-2')
+    await mkdir(secondDir, { recursive: true })
+    await renderScenario(secondDir, {
+      ...scenario,
+      id: 'scenario-2',
+      scenario: 'Second scenario',
+    })
+    await renderRun(runDir)
+
+    const cssAfter = await stat(join(runDir, cssFile))
+    const htmlAfter = await stat(join(runDir, 'index.html'))
+    assert.equal(
+      cssAfter.ino,
+      cssBefore.ino,
+      'existing content-addressed CSS file is not rewritten',
+    )
+    assert.notEqual(htmlAfter.ino, htmlBefore.ino, 'index.html is atomically republished')
+  } finally {
     await f.close()
   }
 })

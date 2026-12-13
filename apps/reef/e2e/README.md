@@ -231,8 +231,10 @@ that the host mounts read-only, and its Install runs in the cluster, not in the
 container. cloud-provider-kind, which the host also starts, mounts the Docker
 socket to run the Gateway's load balancer.
 
-Cargo registry/git/target and npm build caches survive image rebuilds. Reef builds
-inside each run. The cost is a Linux build even on macOS; native builds cannot be reused. Linux
+Cargo registry/git/target and npm build caches survive image rebuilds. The container
+image prebuilds Reef and E2E proto bindings (`E2E_PREBUILT_REEF=1` in
+`container/entry.sh`), while native runs build them inside `scripts/run.ts`. The cost is
+a Linux build even on macOS; native builds cannot be reused. Linux
 container evidence proves the Linux Electron app, not native macOS, Windows or
 installer behavior.
 For focused native checks, install native build/browser dependencies and use
@@ -556,7 +558,9 @@ test('A management journey', async (context) => {
 - `newUser(context, label)` plus `loginActor(context, user)` creates additional
   Users. `signIn(page, user)` drives a fresh browser's actual login flow when
   login itself is the recorded behavior. Setup logins are also recorded, with
-  actor labels, then normal scenarios reuse their genuine storage state.
+  actor labels, then normal scenarios reuse their genuine storage state; the
+  bootstrap Organization Owner's setup login is recorded once and cached across
+  scenarios on the same stack, refreshing before expiry or after sign-out.
 - `subject` is the upstream OIDC subject; `userId` is Coral's separate, stable
   User identity. Repeated login retains `userId`; another User gets a different
   one. Do not use the upstream subject as a Workspace Membership's User ID.
@@ -729,7 +733,8 @@ browser request mocks are necessary. Use locators/response conditions, not globa
 `networkidle` or scenario sleeps. API prerequisites must not perform the behavior
 that the recording claims to exercise through the UI.
 
-`withOwnerSession` records a genuine Owner login, then opens the interaction with
+`withOwnerSession` ensures a genuine Owner login (reusing the cached bootstrap Owner
+on the same stack once recorded), then opens the interaction with
 that Actor's storage state. It never silently falls back to the implicit local User.
 For multi-actor and identity scenarios, pass an Actor's genuine Playwright
 `storageState` and safe label to `withBrowserSession`, as above. The label
@@ -875,8 +880,9 @@ one exception.
 Local evidence is not automatically pruned; delete old run directories when no
 longer needed.
 
-The opt-in **Reel** GitHub Actions workflow builds the real stack, runs the
-harness self-check and records the selected suite. Its default is `main` on
+The **Reel** GitHub Actions workflow (`reel.yml`) builds the real stack, runs the
+harness self-check when `self-check: true` (enabled once per CI run on
+`reel-local-mode`), and records the selected suite. Its default is `main` on
 SQLite; select Postgres to run the same journeys with that database. A job
 that fails or is cancelled, a timeout included, uploads the run directory Reel
 has written, Coral and Reef logs included, with seven-day retention. A job that

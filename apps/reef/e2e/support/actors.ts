@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import type { BrowserContext, Page } from 'playwright'
 import { inject, type TestContext } from 'vitest'
 
-import { withBrowserSession } from './browser-session.ts'
+import { onBrowserContextClosing, withBrowserSession } from './browser-session.ts'
 import type { Target } from './config.ts'
 import type { SyntheticUser } from './oidc-fixture.ts'
 
@@ -168,11 +168,21 @@ async function oauthToken(
   return body.access_token as string
 }
 
-function decodeUserId(accessToken: string): string {
+interface TokenClaims {
+  sub: string
+  iat?: number
+  exp?: number
+}
+
+function decodeTokenClaims(accessToken: string): TokenClaims {
   const claims = JSON.parse(Buffer.from(accessToken.split('.')[1], 'base64url').toString())
   if (typeof claims.sub !== 'string' || !claims.sub)
     throw new Error('Coral issued no User identity')
-  return claims.sub
+  return {
+    sub: claims.sub,
+    iat: typeof claims.iat === 'number' ? claims.iat : undefined,
+    exp: typeof claims.exp === 'number' ? claims.exp : undefined,
+  }
 }
 
 /**
@@ -187,7 +197,7 @@ export async function browserOAuthIdentity(
   const accessToken = await oauthToken(page, target.baseURL, 'reef', target, {
     viaBrowserPage: true,
   })
-  return { accessToken, userId: decodeUserId(accessToken) }
+  return { accessToken, userId: decodeTokenClaims(accessToken).sub }
 }
 
 /** A genuine User OAuth grant for the exact Workspace MCP resource, not a Reef token. */
@@ -198,12 +208,126 @@ export async function mcpToken(page: Page, workspace: string) {
   return oauthToken(page, `${target.mcpURL}/workspaces/${workspace}/mcp`, undefined, target)
 }
 
+/** Minimum Coral access-token TTL (seconds) eligible for worker-level Owner caching. */
+const MIN_CACHEABLE_TOKEN_TTL_SECONDS = 3600
+/** Refresh cached Owner credentials after 40 minutes, well inside 3600 s OIDC and Coral TTLs. */
+const OWNER_CACHE_MAX_AGE_MS = 40 * 60 * 1000
+/** Minimum remaining validity required on cached tokens and session cookies when reused. */
+const OWNER_CACHE_REFRESH_MARGIN_MS = 20 * 60 * 1000
+
+interface CachedOwnerEntry {
+  actor: Actor
+  baseURL: string
+  cachedAtMs: number
+  expiresAtMs: number
+}
+
+const OWNER_CACHE_SYMBOL = Symbol.for('coral.reel.cachedOwners')
+const cachedOwners = ((globalThis as { [OWNER_CACHE_SYMBOL]?: Map<string, CachedOwnerEntry> })[
+  OWNER_CACHE_SYMBOL
+] ??= new Map())
+
+function ownerCacheKey(
+  target: Target & { authentication: NonNullable<Target['authentication']> },
+  user: SyntheticUser,
+): string | undefined {
+  if (target.name === 'helm-install') return undefined
+  const { owner } = target.authentication
+  if (user.subject !== owner.subject || user.label !== owner.label || user.email !== owner.email)
+    return undefined
+  return JSON.stringify([target.baseURL, target.authentication.issuerURL, user.subject])
+}
+
+function cloneActor(actor: Actor): Actor {
+  return {
+    ...actor,
+    storageState: structuredClone(actor.storageState),
+  }
+}
+
+type StoredCookie = Actor['storageState']['cookies'][number]
+
+function cookieMatchesHost(cookieDomain: string, hostname: string): boolean {
+  const domain = cookieDomain.toLowerCase()
+  const host = hostname.toLowerCase()
+  return domain.startsWith('.')
+    ? host === domain.slice(1) || host.endsWith(domain)
+    : host === domain
+}
+
+function cookieMatchesPath(cookiePath: string, urlPath: string): boolean {
+  const normalized = cookiePath || '/'
+  if (urlPath === normalized) return true
+  if (urlPath.startsWith(normalized)) {
+    return normalized.endsWith('/') || urlPath[normalized.length] === '/'
+  }
+  return false
+}
+
+function cookiesForUrl(cookies: readonly StoredCookie[], rawUrl: string): StoredCookie[] {
+  const url = new URL(rawUrl)
+  return cookies.filter(
+    (cookie) =>
+      cookieMatchesHost(cookie.domain, url.hostname) &&
+      cookieMatchesPath(cookie.path, url.pathname) &&
+      (!cookie.secure || url.protocol === 'https:'),
+  )
+}
+
+onBrowserContextClosing('actors.ownerCache', async ({ context, target, storageState }) => {
+  if (!storageState || typeof storageState === 'string' || cachedOwners.size === 0) return
+  const matchingEntries: [string, StoredCookie[]][] = []
+  for (const [key, entry] of cachedOwners) {
+    if (entry.baseURL !== target.baseURL) continue
+    const ownerCookies = cookiesForUrl(entry.actor.storageState.cookies, entry.baseURL)
+    if (ownerCookies.length === 0) continue
+    const startedCookies = cookiesForUrl(storageState.cookies, entry.baseURL)
+    const startedWithOwner = ownerCookies.every((expected) =>
+      startedCookies.some(
+        (cookie) => cookie.name === expected.name && cookie.value === expected.value,
+      ),
+    )
+    if (startedWithOwner) matchingEntries.push([key, ownerCookies])
+  }
+  if (matchingEntries.length === 0) return
+  try {
+    const currentCookies = await context.cookies(target.baseURL)
+    for (const [key, ownerCookies] of matchingEntries) {
+      const intact = ownerCookies.every((expected) =>
+        currentCookies.some(
+          (cookie) => cookie.name === expected.name && cookie.value === expected.value,
+        ),
+      )
+      if (!intact) cachedOwners.delete(key)
+    }
+  } catch {
+    for (const [key] of matchingEntries) cachedOwners.delete(key)
+  }
+})
+
 export async function loginActor(
   test: TestContext,
   user: SyntheticUser,
   target = authenticatedTarget(),
 ): Promise<Actor> {
+  const cacheKey = ownerCacheKey(target, user)
+  if (cacheKey) {
+    const cached = cachedOwners.get(cacheKey)
+    const now = Date.now()
+    if (cached) {
+      const ageMs = now - cached.cachedAtMs
+      if (
+        ageMs >= 0 &&
+        ageMs < OWNER_CACHE_MAX_AGE_MS &&
+        cached.expiresAtMs - now > OWNER_CACHE_REFRESH_MARGIN_MS
+      ) {
+        return cloneActor(cached.actor)
+      }
+      cachedOwners.delete(cacheKey)
+    }
+  }
   let actor: Actor | undefined
+  let tokenClaims: TokenClaims | undefined
   await withBrowserSession(
     test,
     async ({ page, step }) => {
@@ -212,11 +336,41 @@ export async function loginActor(
       })
       const storageState = await page.context().storageState()
       const accessToken = await oauthToken(page, target.baseURL, 'reef', target)
-      actor = { ...user, userId: decodeUserId(accessToken), storageState, accessToken }
+      tokenClaims = decodeTokenClaims(accessToken)
+      actor = { ...user, userId: tokenClaims.sub, storageState, accessToken }
     },
     { target, actor: user.label, label: 'Login', purpose: 'setup' },
   )
-  return actor!
+  if (cacheKey && actor && tokenClaims?.iat !== undefined && tokenClaims.exp !== undefined) {
+    const now = Date.now()
+    const tokenTtlSeconds = tokenClaims.exp - tokenClaims.iat
+    const reefHost = new URL(target.baseURL).hostname
+    const oidcHost = new URL(target.authentication.oidcURL).hostname
+    // Ignore transient /interaction/<uid> cookies left by oidc-provider (ttl.Interaction = 300 s);
+    // only Reef target cookies and persistent IdP session cookies bound the cached Actor.
+    const sessionCookieExpiriesMs = actor.storageState.cookies
+      .filter(
+        (cookie) =>
+          cookie.expires > 0 &&
+          !cookie.path.startsWith('/interaction/') &&
+          (cookieMatchesHost(cookie.domain, reefHost) ||
+            cookieMatchesHost(cookie.domain, oidcHost)),
+      )
+      .map((cookie) => cookie.expires * 1000)
+    const expiresAtMs = Math.min(tokenClaims.exp * 1000, ...sessionCookieExpiriesMs)
+    if (
+      tokenTtlSeconds >= MIN_CACHEABLE_TOKEN_TTL_SECONDS &&
+      expiresAtMs - now > OWNER_CACHE_REFRESH_MARGIN_MS
+    ) {
+      cachedOwners.set(cacheKey, {
+        actor: cloneActor(actor),
+        baseURL: target.baseURL,
+        cachedAtMs: now,
+        expiresAtMs,
+      })
+    }
+  }
+  return cloneActor(actor!)
 }
 
 /** Ordinary product setup: a real Owner sign-in, recorded separately from the journey. */

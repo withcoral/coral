@@ -1,5 +1,6 @@
-//! `.github/workflows/ci.yml` pins external actions by commit SHA and gates
-//! post-`Required` Staging image publishing on green `main` pushes.
+//! `.github/workflows/ci.yml` and `.github/workflows/reel.yml` pin external
+//! actions by commit SHA, run the Reel harness self-check once per CI run, and
+//! gate post-`Required` Staging image publishing on green `main` pushes.
 
 #![allow(
     missing_docs,
@@ -16,13 +17,17 @@ use std::path::Path;
 
 use serde_yaml::{Mapping, Value};
 
-fn read_ci_workflow() -> Mapping {
+fn read_workflow(relative_path: &str) -> Mapping {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("..")
-        .join(".github/workflows/ci.yml");
+        .join(relative_path);
     let text =
         fs::read_to_string(&path).unwrap_or_else(|err| panic!("read {}: {err}", path.display()));
-    serde_yaml::from_str(&text).expect("parse .github/workflows/ci.yml")
+    serde_yaml::from_str(&text).unwrap_or_else(|err| panic!("parse {}: {err}", path.display()))
+}
+
+fn read_ci_workflow() -> Mapping {
+    read_workflow(".github/workflows/ci.yml")
 }
 
 fn mapping<'a>(map: &'a Mapping, key: &str) -> &'a Mapping {
@@ -206,6 +211,65 @@ fn publish_staging_reuses_image_cache_and_delegates_without_release_marker() {
     assert!(
         has_publish_run,
         "publish-staging must delegate to scripts/publish-staging.sh"
+    );
+}
+
+#[test]
+fn reel_self_check_defaults_off_and_runs_once_in_ci() {
+    let reel = read_workflow(".github/workflows/reel.yml");
+    let reel_on = mapping(&reel, "on");
+    for trigger in ["workflow_call", "workflow_dispatch"] {
+        let inputs = mapping(mapping(reel_on, trigger), "inputs");
+        let self_check = mapping(inputs, "self-check");
+        assert_eq!(str_field(self_check, "type"), "boolean");
+        assert_eq!(
+            self_check.get("default").and_then(Value::as_bool),
+            Some(false),
+            "`reel.yml` `{trigger}.inputs.self-check` must default to false"
+        );
+    }
+
+    let reel_steps = sequence(mapping(mapping(&reel, "jobs"), "reel"), "steps");
+    let record_step = reel_steps
+        .iter()
+        .filter_map(Value::as_mapping)
+        .find(|step| step.get("name").and_then(Value::as_str) == Some("Record the suite"))
+        .expect("reel.yml defines `Record the suite` step");
+    assert_eq!(
+        str_field(mapping(record_step, "env"), "REEL_SELF_CHECK"),
+        "${{ inputs.self-check && inputs.suite != 'helm-install' && '1' || '0' }}"
+    );
+
+    let ci = read_ci_workflow();
+    let jobs = mapping(&ci, "jobs");
+    let mut reel_job_count = 0usize;
+    let mut self_checked = BTreeSet::new();
+    for (job_key, job_val) in jobs {
+        let job_name = job_key.as_str().expect("job key is a string");
+        let job_map = job_val.as_mapping().expect("job definition is a mapping");
+        if job_map.get("uses").and_then(Value::as_str) != Some("./.github/workflows/reel.yml") {
+            continue;
+        }
+        reel_job_count += 1;
+        if let Some(with_map) = job_map.get("with").and_then(Value::as_mapping)
+            && let Some(flag) = with_map.get("self-check")
+        {
+            assert_eq!(
+                flag.as_bool(),
+                Some(true),
+                "`{job_name}` sets `self-check` to a non-boolean or redundant value"
+            );
+            self_checked.insert(job_name.to_owned());
+        }
+    }
+    assert!(
+        reel_job_count >= 4,
+        "expected ci.yml to invoke reel.yml across the Reel suites, found {reel_job_count}"
+    );
+    assert_eq!(
+        self_checked,
+        BTreeSet::from(["reel-local-mode".to_owned()]),
+        "ci.yml must enable the Reel harness self-check once per run on `reel-local-mode`"
     );
 }
 

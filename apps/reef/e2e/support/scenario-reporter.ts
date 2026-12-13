@@ -17,13 +17,17 @@ import { detectFfmpeg } from './ffmpeg.ts'
 // retries, and cleanup hooks. Browser sessions only own their own evidence.
 export default class ScenarioReporter implements Reporter {
   private writing: Promise<void> = Promise.resolve()
-  private completed = new Set<string>()
+  private outcomes = new Map<string, string>()
+  private runDir: string | undefined
 
   async onTestRunStart(specifications: ReadonlyArray<TestSpecification>) {
     // This event precedes all project global setups. The command, not a target,
     // owns the artifact root and the optional-tool decision.
+    this.outcomes.clear()
+    this.runDir = undefined
     if (!specifications.length) return
     const config = bootstrapConfig(process.env)
+    this.runDir = config.runDir
     const projects = [...new Set(specifications.map((specification) => specification.project))]
     const targets = projects.map((project) => (config.attached ? 'attached-local' : project.name))
     await mkdir(config.runDir, { recursive: true })
@@ -75,31 +79,47 @@ export default class ScenarioReporter implements Reporter {
   onTestRunEnd(modules: ReadonlyArray<TestModule>) {
     // Reconcile the authoritative final collection, including tests failed or
     // skipped before their callbacks could create any browser evidence.
-    for (const module of modules) {
-      for (const test of module.children.allTests()) {
-        if (test.result().state !== 'pending') void this.enqueue(test, false)
+    this.writing = this.writing.then(async () => {
+      for (const module of modules) {
+        for (const test of module.children.allTests()) {
+          if (test.result().state !== 'pending') await this.save(test, false, false)
+        }
       }
-    }
+      if (this.runDir) await renderRun(this.runDir)
+    })
     return this.writing
   }
 
   private enqueue(test: TestCase, pending: boolean) {
     // Reporter callbacks can overlap. A slow initial render must never overwrite
     // a final result, nor race another test's run-index update.
-    this.writing = this.writing.then(() => this.save(test, pending))
+    this.writing = this.writing.then(() => this.save(test, pending, true))
     return this.writing
   }
 
-  private async save(test: TestCase, pending: boolean) {
+  private async save(test: TestCase, pending: boolean, renderIndex: boolean) {
     const config = test.project.getProvidedContext().reel
     if (!config) throw new Error('Reel reporter requires the project fixture')
+    this.runDir ??= config.runDir
     const dir = join(config.runDir, config.target.name, test.id)
     // Batched Vitest events can deliver ready after result for a fast test.
-    if (pending && this.completed.has(dir)) return
-    await mkdir(dir, { recursive: true })
-    await snapshotSource(test.module.moduleId, join(dir, 'scenario.ts'))
+    if (pending && this.outcomes.has(dir)) return
     const outcome = test.result()
     const timing = test.diagnostic()
+    const retries = timing?.retryCount ?? 0
+    const repeats = timing?.repeatCount ?? 0
+    const failure =
+      outcome.state === 'failed'
+        ? outcome.errors.map((error) => error.stack || error.message).join('\n\n')
+        : undefined
+    const note = outcome.state === 'skipped' ? outcome.note : undefined
+    const outcomeKey =
+      pending || outcome.state === 'pending'
+        ? undefined
+        : JSON.stringify([outcome.state, retries, failure, note])
+    if (outcomeKey !== undefined && this.outcomes.get(dir) === outcomeKey) return
+    await mkdir(dir, { recursive: true })
+    await snapshotSource(test.module.moduleId, join(dir, 'scenario.ts'))
     const result: ScenarioResult = {
       id: test.id,
       scenario: test.fullName,
@@ -108,16 +128,13 @@ export default class ScenarioReporter implements Reporter {
       status: pending ? 'pending' : outcome.state,
       startedAt: timing?.startTime ? new Date(timing.startTime).toISOString() : undefined,
       durationMs: pending ? undefined : timing?.duration,
-      retries: timing?.retryCount ?? 0,
-      repeats: timing?.repeatCount ?? 0,
-      failure:
-        outcome.state === 'failed'
-          ? outcome.errors.map((error) => error.stack || error.message).join('\n\n')
-          : undefined,
-      note: outcome.state === 'skipped' ? outcome.note : undefined,
+      retries,
+      repeats,
+      failure,
+      note,
     }
     await renderScenario(dir, result)
-    if (!pending) this.completed.add(dir)
-    await renderRun(config.runDir)
+    if (outcomeKey !== undefined) this.outcomes.set(dir, outcomeKey)
+    if (renderIndex) await renderRun(config.runDir)
   }
 }
