@@ -42,6 +42,11 @@ service ActivityService {
   rpc BrowseRequiredActions(BrowseRequiredActionsRequest) returns (BrowseRequiredActionsResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
   }
+  // Reads the caller's lock-screen summaries across Workspaces in one snapshot.
+  // Only a successful end of the stream confirms the list, including an empty one.
+  rpc ReadRequiredActionNotifications(ReadRequiredActionNotificationsRequest) returns (stream ActivityRequiredActionNotification) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+  }
   // Counts pending requests. A connection request shared by several Runs counts once.
   rpc CountRequiredActions(CountRequiredActionsRequest) returns (CountRequiredActionsResponse) {
     option idempotency_level = NO_SIDE_EFFECTS;
@@ -899,10 +904,6 @@ message BrowseRequiredActionsResponse {
   // Pass as after to get the next page; empty on the last page. Still works if the
   // last request on this page has since been resolved.
   string next_after = 3;
-  // Opaque revision of all selected request identities in this page's snapshot.
-  // Only combine pages into a complete list if their nonempty revisions agree,
-  // every identity is distinct and the list reaches action_count. Empty on older servers.
-  string set_revision = 4;
 }
 // One pending request with a Run that waits on it.
 message ActivityRequiredAction {
@@ -914,6 +915,8 @@ message ActivityRequiredAction {
   // Absent on older Coral Instances. Keep showing the queue without notifying.
   ActivityRequiredActionNotification notification = 3;
 }
+// Selects all current notifications visible to the caller, most urgent first.
+message ReadRequiredActionNotificationsRequest {}
 // Only this part of a queue row is safe to show on a lock screen.
 message ActivityRequiredActionNotification {
   // Stable for this Workspace, request kind and request ID, even if the waiting Run changes.

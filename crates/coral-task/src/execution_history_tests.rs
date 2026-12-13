@@ -15,7 +15,7 @@ async fn required_actions_fetch_task_context_without_a_query_per_run() {
     )
     .await;
     let wait = coral_run::RunObservation::initial(std::time::Duration::from_secs(30)).unwrap();
-    for intent in ["First note", "Second note", "Third note"] {
+    for intent in ["First note", "Second note"] {
         let goal = f.goal().await;
         let run = f
             .commands
@@ -46,7 +46,7 @@ async fn required_actions_fetch_task_context_without_a_query_per_run() {
         (page.actions, reads.statements_sent() - before)
     };
     let (short, short_sent) = read(1).await;
-    let (long, long_sent) = read(2).await;
+    let (long, long_sent) = read(100).await;
     assert!(short.len() < long.len());
     assert!(long.iter().all(|row| row.run.task.is_some()));
     assert_eq!(short_sent, long_sent);

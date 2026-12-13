@@ -87,30 +87,11 @@ pub enum RequiredActionKind {
     AccountConnection,
 }
 
-/// Opaque fingerprint of one caller's selected current requests. Equal
+/// Opaque fingerprint of one caller's current requests of one kind. Equal
 /// revisions mean the same requests, whatever their count. It covers identities
 /// the caller can already list, so it reveals nothing else and grants no authority.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RequiredActionSetRevision([u8; 32]);
-
-impl RequiredActionSetRevision {
-    /// Hash distinct identities in the same order for every page and database.
-    fn tally<'a>(
-        requests: impl Iterator<Item = &'a (WorkspaceId, RequiredActionRequest)>,
-    ) -> (i64, Self) {
-        let mut identities: Vec<_> = requests
-            .map(|(workspace, request)| format!("{workspace}/{request}\n"))
-            .collect();
-        identities.sort_unstable();
-        let mut digest = Sha256::new();
-        let mut count = 0;
-        for identity in identities {
-            digest.update(identity);
-            count += 1;
-        }
-        (count, Self(digest.finalize().into()))
-    }
-}
 
 impl std::fmt::Display for RequiredActionSetRevision {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -133,10 +114,16 @@ pub struct RequiredActionCounts {
 }
 
 impl RequiredActionCounts {
-    /// Counts each distinct request under its kind.
+    /// Folds current requests, each once and in a stable order.
     pub(crate) fn of(requests: &[(WorkspaceId, RequiredActionRequest)]) -> Self {
         let tally = |kind: &str| {
-            RequiredActionSetRevision::tally(requests.iter().filter(|(_, r)| r.kind() == kind))
+            let mut digest = Sha256::new();
+            let mut count = 0;
+            for (workspace, request) in requests.iter().filter(|(_, r)| r.kind() == kind) {
+                digest.update(format!("{workspace}/{request}\n"));
+                count += 1;
+            }
+            (count, RequiredActionSetRevision(digest.finalize().into()))
         };
         let (approvals, approval_revision) = tally(RequiredActionRequest::APPROVAL);
         let (connections, connection_revision) = tally(RequiredActionRequest::CONNECTION);
@@ -372,8 +359,6 @@ pub struct RequiredActions<R = crate::RunSummary> {
     /// Distinct current requests of the selected kind across the complete
     /// authorized scope, not this page.
     pub action_count: i64,
-    /// Identities behind the full count in this page's snapshot.
-    pub set_revision: RequiredActionSetRevision,
     /// This page, ordered by deadline.
     pub actions: Vec<QueuedAction<R>>,
     /// Continuation after this page, absent at the end.
@@ -395,16 +380,44 @@ impl crate::RunModule {
             .workspaces
             .action_history_authority_in_transaction(&mut tx, actor, workspace)
             .await?;
-        let requests = crate::required_actions_repository::current_requests(
-            &mut tx,
-            &authority,
-            None,
-            self.now()?,
-        )
-        .await?;
+        let requests =
+            crate::required_actions_repository::current_requests(&mut tx, &authority, self.now()?)
+                .await?;
         let counts = RequiredActionCounts::of(&requests);
         tx.commit().await?;
         Ok(counts)
+    }
+
+    /// Collects the caller's current notifications across all Workspaces.
+    /// One snapshot and one instant keep both the queue and time-dependent
+    /// visibility fixed across pages. Release the snapshot before delivery.
+    /// # Errors
+    /// Rejects Agent callers and returns no partial list on a failed read.
+    pub async fn required_action_notifications(
+        &self,
+        actor: &coral_workspace::AuthenticatedPrincipal,
+    ) -> Result<Vec<RequiredActionNotification>, Error> {
+        let mut tx = self.database.begin_read_snapshot().await?;
+        let authority = self
+            .workspaces
+            .action_history_authority_in_transaction(&mut tx, actor, None)
+            .await?;
+        let now = self.now()?;
+        let mut notifications = Vec::new();
+        let mut after = None;
+        loop {
+            let (actions, next) =
+                queue_page(&mut tx, &authority, None, after.as_ref(), 100, now).await?;
+            notifications.extend(actions.into_iter().map(|entry| entry.notification));
+            let Some(cursor) = next else { break };
+            after = Some(cursor);
+            #[cfg(test)]
+            self.execution_observer
+                .before_next_notification_page()
+                .await;
+        }
+        tx.commit().await?;
+        Ok(notifications)
     }
 
     /// Lists own actions and Agent approvals across currently authorized Workspaces,
@@ -427,54 +440,60 @@ impl crate::RunModule {
             return Err(Error::InvalidInput("invalid action page size".into()));
         }
         let now = self.now()?;
-        let (rows, has_more) = crate::required_actions_repository::queue(
-            tx,
-            authority,
-            kind,
-            after.map(|cursor| (cursor.deadline_at_unix_nanos, &cursor.request)),
-            now,
-            limit,
-        )
-        .await?;
-        let requests = if after.is_none() && !has_more {
-            // A complete first page already holds every identity.
-            rows.iter()
-                .map(|row| (row.workspace.clone(), row.action.request.clone()))
-                .collect()
-        } else {
-            crate::required_actions_repository::current_requests(tx, authority, kind, now).await?
-        };
-        let (action_count, set_revision) = RequiredActionSetRevision::tally(requests.iter());
-        let runs = crate::history_repository::run_summaries(
-            tx,
-            authority,
-            rows.iter().map(|row| (&row.workspace, &row.run)),
-            now,
-        )
-        .await?;
-        let actions = rows
-            .into_iter()
-            .map(|row| {
-                let run = runs.of(&row.workspace, &row.run)?;
-                let action = summary(row.action);
-                Ok(QueuedAction {
-                    notification: notification(&action, &run, &row.provider),
-                    run,
-                    action,
-                })
-            })
-            .collect::<Result<Vec<_>, Error>>()?;
-        let next = actions.last().filter(|_| has_more).map(|last| QueueCursor {
-            deadline_at_unix_nanos: last.action.deadline_at_unix_nanos,
-            request: last.action.request.clone(),
-        });
+        let action_count =
+            crate::required_actions_repository::count(tx, authority, kind, now).await?;
+        let (actions, next) = queue_page(tx, authority, kind, after, limit, now).await?;
         Ok(RequiredActions {
             action_count,
-            set_revision,
             actions,
             next,
         })
     }
+}
+
+/// The queue and notification snapshot share selection, ordering and summaries.
+/// Only the paged queue needs a total.
+async fn queue_page(
+    tx: &mut Transaction<'_>,
+    authority: &coral_workspace::HistoryAuthority,
+    kind: Option<RequiredActionKind>,
+    after: Option<&QueueCursor>,
+    limit: u16,
+    now: i64,
+) -> Result<(Vec<QueuedAction>, Option<QueueCursor>), Error> {
+    let (rows, has_more) = crate::required_actions_repository::queue(
+        tx,
+        authority,
+        kind,
+        after.map(|cursor| (cursor.deadline_at_unix_nanos, &cursor.request)),
+        now,
+        limit,
+    )
+    .await?;
+    let runs = crate::history_repository::run_summaries(
+        tx,
+        authority,
+        rows.iter().map(|row| (&row.workspace, &row.run)),
+        now,
+    )
+    .await?;
+    let actions = rows
+        .into_iter()
+        .map(|row| {
+            let run = runs.of(&row.workspace, &row.run)?;
+            let action = summary(row.action);
+            Ok(QueuedAction {
+                notification: notification(&action, &run, &row.provider),
+                run,
+                action,
+            })
+        })
+        .collect::<Result<Vec<_>, Error>>()?;
+    let next = actions.last().filter(|_| has_more).map(|last| QueueCursor {
+        deadline_at_unix_nanos: last.action.deadline_at_unix_nanos,
+        request: last.action.request.clone(),
+    });
+    Ok((actions, next))
 }
 
 fn summary(row: crate::required_actions_repository::ActionEvidence) -> ActionSummary {

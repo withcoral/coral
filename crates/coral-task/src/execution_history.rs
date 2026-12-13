@@ -79,7 +79,6 @@ impl TaskModule {
         tx.commit().await?;
         Ok(RequiredActions {
             action_count: page.action_count,
-            set_revision: page.set_revision,
             actions: page
                 .actions
                 .into_iter()

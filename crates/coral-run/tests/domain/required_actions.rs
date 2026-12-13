@@ -3,26 +3,6 @@ use crate::approval::ApprovalDecision;
 
 const WAIT_FOR_ACCOUNT: &str = "await coral.providers.weather.getForecast({});";
 
-#[test]
-fn reversing_request_order_preserves_the_revision() {
-    let workspace =
-        coral_workspace::WorkspaceId::parse("00000000-0000-0000-0000-000000000001").unwrap();
-    let mut requests = [
-        "00000000-0000-0000-0000-000000000002",
-        "00000000-0000-0000-0000-000000000003",
-    ]
-    .map(|id| {
-        let approval = crate::approval::ApprovalId::parse(id).unwrap();
-        (
-            workspace.clone(),
-            crate::RequiredActionRequest::InvocationApproval(approval),
-        )
-    });
-    let original = crate::RequiredActionCounts::of(&requests);
-    requests.reverse();
-    assert_eq!(crate::RequiredActionCounts::of(&requests), original);
-}
-
 /// A Run that waited on its User's Account connection request.
 struct RetainedConnection {
     fixture: TestModules,
@@ -652,11 +632,59 @@ async fn a_run_action_window_is_bounded_but_counts_every_request() {
             .iter()
             .any(|action| action.request == last.request)
     );
-    fixture
-        .runs
-        .cancel(actor, workspace, run, &immediate(None, 1))
-        .await
-        .unwrap();
+    let expected = first
+        .actions
+        .iter()
+        .chain(&rest.actions)
+        .map(|item| format!("{workspace}/{}", item.request))
+        .collect();
+    assert_notification_snapshot_survives_cancellation(&fixture.runs, &tool, run, expected).await;
+}
+
+/// Cancel after the first 100 requests. A new snapshot for the last page
+/// would silently lose the remaining request.
+async fn assert_notification_snapshot_survives_cancellation(
+    runs: &RunModule,
+    tool: &ToolFixture,
+    run: &crate::RunId,
+    mut expected: Vec<String>,
+) {
+    let (actor, workspace) = (&tool.principal, &tool.workspace_id);
+    let (gate, release) = BlockingGate::new();
+    let pause = Arc::new(NotificationPageGate(gate));
+    let mut reader = runs.clone();
+    reader.execution_observer = pause.clone();
+    let cancel_between_pages = async {
+        wait_until(|| pause.0.entered.load(Ordering::SeqCst)).await;
+        runs.cancel(actor, workspace, run, &immediate(None, 1))
+            .await
+            .unwrap();
+        release.send(()).unwrap();
+    };
+    let (snapshot, ()) = tokio::join!(
+        reader.required_action_notifications(actor),
+        cancel_between_pages
+    );
+    let mut ids: Vec<_> = snapshot.unwrap().into_iter().map(|item| item.id).collect();
+    ids.sort_unstable();
+    expected.sort_unstable();
+    assert_eq!(ids, expected);
+    assert!(
+        reader
+            .required_action_notifications(actor)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+struct NotificationPageGate(BlockingGate);
+
+#[async_trait]
+impl ExecutionObserver for NotificationPageGate {
+    async fn before_next_notification_page(&self) {
+        self.0.hold().await.unwrap();
+    }
 }
 
 /// One Run whose four concurrent Invocations wait on human work: two share one
@@ -925,7 +953,6 @@ async fn the_queue_counts_each_shared_request_once_across_waiters_runs_and_pages
         assert!(connections.next().is_none(), "only one shared connection");
         shared
     };
-    let revision = queue.set_revision;
     let original = connection(queue).notification;
 
     let second = runs
@@ -960,7 +987,6 @@ async fn the_queue_counts_each_shared_request_once_across_waiters_runs_and_pages
     assert_eq!(changed.notification.title, "Connect your Forecasts account");
     assert!(changed.notification.deadline < original.deadline);
     let bounded = runs.required_actions(user, None, None, 1).await.unwrap();
-    assert_eq!(bounded.set_revision, revision);
     assert_eq!(bounded.actions.len(), 1);
     assert!(bounded.next.is_some());
     assert_eq!(
@@ -1945,7 +1971,7 @@ enum PageRead {
 /// The rows one [`PageRead`] returned.
 enum PageRows {
     Requests(Vec<crate::approval::ApprovalRequest>),
-    Actions(crate::RequiredActions),
+    Actions(Vec<crate::QueuedAction>),
     Calls(Vec<crate::InvocationSummary>),
     Settled(Vec<crate::SettledApproval>),
 }
@@ -1954,7 +1980,7 @@ impl PageRows {
     fn len(&self) -> usize {
         match self {
             Self::Requests(rows) => rows.len(),
-            Self::Actions(page) => page.actions.len(),
+            Self::Actions(rows) => rows.len(),
             Self::Calls(rows) => rows.len(),
             Self::Settled(rows) => rows.len(),
         }
@@ -2056,15 +2082,11 @@ impl ManyRows {
                 PageRows::Requests(requests.await.unwrap())
             }
             PageRead::RequiredActions => {
-                // Compare two partial pages. A complete page skips the identity query.
-                let page = self.fixture.runs.required_actions_in_transaction(
-                    tx,
-                    authority,
-                    None,
-                    None,
-                    limit - 1,
-                );
-                PageRows::Actions(page.await.unwrap())
+                let page = self
+                    .fixture
+                    .runs
+                    .required_actions_in_transaction(tx, authority, None, None, limit);
+                PageRows::Actions(page.await.unwrap().actions)
             }
             PageRead::ActivityEntries => {
                 let page = self.fixture.runs.activity_entries_in_transaction(
@@ -2119,8 +2141,7 @@ impl ManyRows {
                     assert_eq!(request, &alone.unwrap());
                 }
             }
-            PageRows::Actions(page) => {
-                let actions = &page.actions;
+            PageRows::Actions(actions) => {
                 let urgency = actions.iter().map(|queued| {
                     let action = &queued.action;
                     (action.deadline_at_unix_nanos, action.request.to_string())
@@ -2235,24 +2256,6 @@ async fn a_long_page_sends_the_statements_of_a_short_one() {
             long.len(),
             short.len()
         );
-        if let PageRows::Actions(partial) = &long {
-            assert!(partial.next.is_some());
-            let before = reads.statements_sent();
-            let all = rows
-                .fixture
-                .runs
-                .required_actions_in_transaction(&mut tx, &authority, None, None, 100)
-                .await
-                .unwrap();
-            let all_sent = reads.statements_sent() - before;
-            assert!(all.next.is_none());
-            assert_eq!(all.action_count, partial.action_count);
-            assert_eq!(all.set_revision, partial.set_revision);
-            assert!(
-                all_sent < long_sent,
-                "a complete page needs no second identity read"
-            );
-        }
         rows.assert_each_is_the_row_read_alone(&mut tx, &authority, &long)
             .await;
     }

@@ -1,39 +1,33 @@
+import { Code, ConnectError } from '@connectrpc/connect'
+import type { ActivityRequiredActionNotification } from '@/generated/coral/management/v1/activity_pb'
 import type { ActivityNotification } from './activity-live-types'
 import type { ManagementApi } from './management.server'
 
-/** Each page has its own snapshot. A matching revision puts every page in
- * the same request set. Distinct IDs and the total then prove full coverage
- * even when a request changes position. */
+/** Each stream is one snapshot. Only its successful end can remove requests. */
 export async function currentNotifications(
   activity: ManagementApi['activity'],
   signal: AbortSignal,
 ) {
   const notifications: ActivityNotification[] = []
-  const ids = new Set<string>()
-  let after = ''
-  let total: bigint | undefined
-  let revision: string | undefined
-  for (;;) {
-    const page = await activity.browseRequiredActions({ after, pageSize: 100 }, { signal })
-    revision ??= page.setRevision
-    if (page.setRevision !== revision || (page.nextAfter && !revision))
-      throw new Error('Cannot confirm the required action set across pages')
-    total ??= page.actionCount
-    if (page.actionCount !== total || (page.nextAfter && page.actions.length === 0))
-      throw new Error('Inconsistent required actions page')
-    for (const { notification } of page.actions) {
-      // An older Coral can serve the queue without notification summaries.
-      if (!notification?.id || ids.has(notification.id))
-        throw new Error('Missing or duplicate notification')
-      const { id, title, body, actionPath, delaySeconds } = notification
-      ids.add(id)
-      notifications.push({ id, title, body, actionPath, delaySeconds: Number(delaySeconds) })
-    }
-    if (!page.nextAfter) break
-    if (BigInt(notifications.length) >= total || page.nextAfter === after)
-      throw new Error('Invalid required actions cursor')
-    after = page.nextAfter
+  function append(item: ActivityRequiredActionNotification | undefined) {
+    if (!item?.id) throw new Error('Missing notification summary')
+    const { id, title, body, actionPath, delaySeconds } = item
+    notifications.push({ id, title, body, actionPath, delaySeconds: Number(delaySeconds) })
   }
-  if (BigInt(notifications.length) !== total) throw new Error('Incomplete notification list')
+  try {
+    for await (const item of activity.readRequiredActionNotifications({}, { signal })) append(item)
+  } catch (error) {
+    if (
+      notifications.length ||
+      !(error instanceof ConnectError) ||
+      error.code !== Code.Unimplemented
+    )
+      throw error
+    // An older Coral can only confirm a complete list in a single queue read.
+    const page = await activity.browseRequiredActions({ pageSize: 100 }, { signal })
+    if (page.nextAfter || BigInt(page.actions.length) !== page.actionCount)
+      throw new Error('Incomplete notification list', { cause: error })
+    for (const action of page.actions) append(action.notification)
+  }
   return notifications
 }

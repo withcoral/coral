@@ -186,20 +186,41 @@ fn kind_label(kind: RequiredActionKind) -> &'static str {
     }
 }
 
-/// Every selected request's identity for the fingerprint of the set.
-/// This reads the caller's whole pending set, unlike the bounded pages here,
-/// and returns identities alone, with no exact payload.
-pub(crate) async fn current_requests(
+/// Counts current requests in SQL, of one kind or every kind.
+pub(crate) async fn count(
     tx: &mut Transaction<'_>,
     authority: &coral_workspace::HistoryAuthority,
     kind: Option<RequiredActionKind>,
     now: i64,
-) -> Result<Vec<(WorkspaceId, RequiredActionRequest)>, Error> {
-    let mut query = distinct_requests(authority, now);
+) -> Result<i64, Error> {
+    let mut query = Query::select();
+    query
+        .expr(Expr::col(Alias::new("request")).count())
+        .from_subquery(distinct_requests(authority, now), Alias::new("identities"));
     if let Some(kind) = kind {
-        query.and_where(col("requests", "kind").eq(kind_label(kind)));
+        query.and_where(col("identities", "kind").eq(kind_label(kind)));
     }
-    let rows: Vec<(String, String, String)> = tx.fetch_all(query).await?;
+    let (count,): (i64,) = tx.fetch_optional(query).await?.ok_or(Error::RunNotFound)?;
+    Ok(count)
+}
+
+/// Every current request's identity, in a stable order, for the fingerprint of
+/// each kind. This reads the caller's whole pending set, unlike the bounded
+/// pages here, and returns identities alone, with no exact payload.
+pub(crate) async fn current_requests(
+    tx: &mut Transaction<'_>,
+    authority: &coral_workspace::HistoryAuthority,
+    now: i64,
+) -> Result<Vec<(WorkspaceId, RequiredActionRequest)>, Error> {
+    let rows: Vec<(String, String, String)> = tx
+        .fetch_all(
+            distinct_requests(authority, now)
+                .order_by(Alias::new("workspace"), sea_query::Order::Asc)
+                .order_by(Alias::new("kind"), sea_query::Order::Asc)
+                .order_by(Alias::new("request"), sea_query::Order::Asc)
+                .to_owned(),
+        )
+        .await?;
     rows.into_iter()
         .map(|(workspace, kind, request)| {
             Ok((

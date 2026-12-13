@@ -731,13 +731,27 @@ async fn action_queue_pages_by_cursor_and_a_run_rejects_a_malformed_action_curso
         panic!("the cursor reaches the second request: {second:?}")
     };
     assert_eq!(second.action_count, 2);
-    assert_ne!(first.set_revision, "");
-    assert_eq!(first.set_revision, second.set_revision);
     assert_eq!(second.next_after, "");
     assert_ne!(
         second_action.action.as_ref().unwrap().request,
         first_action.action.as_ref().unwrap().request
     );
+    let mut notifications = client
+        .read_required_action_notifications(request(
+            wire::ReadRequiredActionNotificationsRequest {},
+            &token,
+            "reef",
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    for action in [first_action, second_action] {
+        assert_eq!(
+            notifications.message().await.unwrap().unwrap(),
+            action.notification.clone().unwrap()
+        );
+    }
+    assert!(notifications.message().await.unwrap().is_none());
     let group = first_action.run.clone().unwrap();
     assert_eq!(
         client
@@ -762,14 +776,6 @@ async fn action_queue_pages_by_cursor_and_a_run_rejects_a_malformed_action_curso
         );
     }
     cancel(&f, &run).await;
-    let replacement = start(
-        &f,
-        "await Promise.all([1, 2].map(() => coral.providers.evidence.read({body: {}})));",
-    )
-    .await;
-    let changed = wait_for_action_page(&f, 1, |page| page.action_count == first.action_count).await;
-    assert_ne!(changed.set_revision, first.set_revision);
-    cancel(&f, &replacement).await;
 }
 
 #[tokio::test]
