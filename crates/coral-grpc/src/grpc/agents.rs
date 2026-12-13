@@ -1,6 +1,6 @@
 use super::resource;
 use super::status::invalid;
-use super::workspaces::{change, error, mask, page, timestamp, workspace_id};
+use super::workspaces::{RollingPageToken, change, error, mask, timestamp, workspace_id};
 use super::{GrpcServices, management as wire};
 use coral_workspace::{
     Agent, AgentDisplayName, AgentRegistration, AgentState, IfMatch, IssuedAgentCredential,
@@ -139,24 +139,23 @@ impl wire::agent_service_server::AgentService for GrpcServices {
         let actor = self.management_user(&request).await?;
         let input = request.into_inner();
         let w = workspace_id(&input.parent)?;
-        let agents = self
+        let scope = format!("{}:{w}:agents", actor.user_id());
+        let legacy_prefix = format!("workspaces/{w}/agents/");
+        let token = RollingPageToken::new(&scope, &legacy_prefix);
+        let asked = token.page_request::<PrincipalId>(input.page_size, &input.page_token)?;
+        let page = self
             .workspaces
-            .inspect_agents(&actor, &w)
+            .inspect_agents(&actor, &w, &asked)
             .await
             .map_err(error)?;
         // The request's time decides every Agent's blockers.
         let now = actor.now();
-        let values = agents
+        let agents = page
+            .items
             .into_iter()
             .map(|view| agent_view(view, now))
-            .collect::<Vec<_>>();
-        let (agents, next_page_token) = page(
-            values,
-            input.page_size,
-            &input.page_token,
-            &format!("{}:{w}:agents", actor.user_id()),
-            |a| a.name.clone(),
-        )?;
+            .collect();
+        let next_page_token = token.next_page_token(page.next_after.as_ref())?;
         Ok(Response::new(wire::ListAgentsResponse {
             agents,
             next_page_token,

@@ -35,6 +35,15 @@ async fn bootstrap_owner(fixture: &TestDatabase) -> (UserDirectory, Authenticate
     (directory, owner, owner_id)
 }
 
+async fn set_password(fixture: &TestDatabase, user: &UserId, hash: &PasswordHash, at: i64) {
+    let db = fixture.database();
+    let mut tx = db.begin().await.unwrap();
+    sign_in_credentials::set_in_transaction(&mut tx, user, hash, UnixNanos::new(at))
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+}
+
 async fn create_credentialed_member(
     fixture: &TestDatabase,
     directory: &UserDirectory,
@@ -53,17 +62,7 @@ async fn create_credentialed_member(
         .await
         .unwrap()
         .membership;
-    let db = fixture.database();
-    let mut tx = db.begin().await.unwrap();
-    sign_in_credentials::set_in_transaction(
-        &mut tx,
-        created.user_id(),
-        hash,
-        UnixNanos::new(at + 1),
-    )
-    .await
-    .unwrap();
-    tx.commit().await.unwrap();
+    set_password(fixture, created.user_id(), hash, at + 1).await;
     created.user_id().clone()
 }
 
@@ -158,35 +157,40 @@ async fn listing_organization_memberships_requires_an_owner_and_reports_director
     )
     .await;
     let both = provision_oidc(fixture.database(), "https://issuer.test", "both-sub", 12).await;
-    let db = fixture.database();
-    let mut tx = db.begin().await.unwrap();
-    sign_in_credentials::set_in_transaction(&mut tx, &both, &hash, UnixNanos::new(12))
-        .await
-        .unwrap();
-    tx.commit().await.unwrap();
+    set_password(&fixture, &both, &hash, 12).await;
     let legacy_subject_only = create_legacy_subject_member(&fixture, "legacy-sub-only", 13).await;
     remove_email_member(&fixture, &directory, &owner, "departing@example.test", 14).await;
 
     let non_owner =
         AuthenticatedUser::organization_member(oidc_member.clone(), OrganizationRole::Member);
-    let denied = directory
-        .list_organization_memberships(&non_owner)
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(
-            denied,
-            Error::Organization(Workspace::PermissionDenied(
-                Denial::OrganizationOwnerRequired
-            ))
-        ),
-        "{denied:?}"
-    );
+    assert!(matches!(
+        directory
+            .list_organization_memberships(&non_owner, &coral_test_support::page_request(None, 20))
+            .await,
+        Err(Error::Organization(Workspace::PermissionDenied(
+            Denial::OrganizationOwnerRequired
+        )))
+    ));
+    let too_wide = coral_test_support::page_request(None, coral_workspace::MAX_LIST_PAGE_SIZE + 1);
+    assert!(matches!(
+        directory
+            .list_organization_memberships(&owner, &too_wide)
+            .await,
+        Err(Error::Organization(Workspace::InvalidInput(_)))
+    ));
 
-    let listed: Vec<ListedOrganizationMember> = directory
-        .list_organization_memberships(&owner)
-        .await
-        .unwrap();
+    let listed: Vec<ListedOrganizationMember> = coral_test_support::read_pages(2, |request| {
+        let (directory, owner) = (directory.clone(), owner.clone());
+        async move {
+            directory
+                .list_organization_memberships(&owner, &request)
+                .await
+        }
+    })
+    .await
+    .into_iter()
+    .flatten()
+    .collect();
     let flags: Vec<_> = listed
         .iter()
         .map(|entry| {
@@ -261,9 +265,10 @@ async fn sent_for_member_count(member_count: usize) -> (usize, u64) {
 
     let before = fixture.statements_sent();
     let listed = directory
-        .list_organization_memberships(&owner)
+        .list_organization_memberships(&owner, &coral_test_support::page_request(None, 20))
         .await
-        .unwrap();
+        .unwrap()
+        .items;
     (listed.len(), fixture.statements_sent() - before)
 }
 

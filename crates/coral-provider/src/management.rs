@@ -345,25 +345,26 @@ impl ProviderModule {
     /// execution bindings. It leaves out each Tool `actor` does not reach.
     ///
     /// # Errors
-    /// Returns current Workspace authority, missing Provider or catalog persistence failures.
+    /// Returns current Workspace authority, missing Provider, an invalid page
+    /// size, or catalog persistence failures.
     pub async fn inspect_catalog_page(
         &self,
         actor: &AuthenticatedUser,
         workspace: &WorkspaceId,
         provider: &ProviderId,
-        after: Option<&ToolKey>,
-        page_size: u32,
-    ) -> Result<Vec<ToolSummary>, Error> {
+        request: &coral_db::PageRequest<ToolKey>,
+    ) -> Result<coral_db::Page<ToolSummary, ToolKey>, Error> {
         let mut tx = self.database.begin_read_snapshot().await?;
         let (stored, role) = self
             .inspected_provider(&mut tx, actor, workspace, provider)
             .await?;
         let call_root = stored.provider.call_root();
+        let page_size = request.size.get();
         // Read on past each Tool left out, so a full page still carries
         // its one lookahead row.
         let lookahead = usize::try_from(page_size).unwrap_or(usize::MAX);
         let mut tools = Vec::new();
-        let mut after = after.cloned();
+        let mut after = request.after.clone();
         loop {
             let page = coral_catalog::tool_summaries_in_transaction(
                 &mut tx,
@@ -384,7 +385,11 @@ impl ProviderModule {
         }
         tools.truncate(lookahead.saturating_add(1));
         tx.rollback().await?;
-        Ok(tools)
+        Ok(coral_db::Page::from_lookahead(
+            tools,
+            request.size,
+            |tool| tool.key.clone(),
+        ))
     }
     /// Reads one Tool of the current catalog by its Tool-relative Call Path,
     /// without exposing private execution bindings.

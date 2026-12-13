@@ -52,6 +52,16 @@ impl fmt::Display for UserId {
     }
 }
 
+impl coral_db::PageKey for UserId {
+    fn to_cursor(&self) -> String {
+        self.0.clone()
+    }
+
+    fn from_cursor(text: &str) -> Option<Self> {
+        Self::parse(text).ok()
+    }
+}
+
 /// Coral-owned Organization role; authentication metadata cannot assign it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OrganizationRole {
@@ -149,6 +159,16 @@ impl WorkspaceId {
 impl fmt::Display for WorkspaceId {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "{}", self.0.hyphenated())
+    }
+}
+
+impl coral_db::PageKey for WorkspaceId {
+    fn to_cursor(&self) -> String {
+        self.to_string()
+    }
+
+    fn from_cursor(text: &str) -> Option<Self> {
+        Self::parse(text).ok()
     }
 }
 

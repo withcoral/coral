@@ -26,7 +26,6 @@ use std::sync::Arc;
 
 use coral_db::{Database, Transaction, UnixNanos, Version};
 
-use crate::list_repository::Users;
 use crate::{AuthenticatedUser, ChangeContext, Error, IfMatch, OrganizationRole, TraceId, UserId};
 
 pub(super) async fn hold_administration(tx: &mut Transaction<'_>) -> Result<(), Error> {
@@ -41,12 +40,12 @@ pub(super) async fn is_enabled(tx: &mut Transaction<'_>, user: &UserId) -> Resul
         .is_some_and(|membership| membership.enabled()))
 }
 
-/// The Users of one list for whom [`is_enabled`] holds, read in one statement.
-pub(super) async fn enabled_among(
+/// The Users among `users` for whom [`is_enabled`] holds, read in one statement.
+pub(super) async fn enabled_among_users(
     tx: &mut Transaction<'_>,
-    users: Users<'_>,
+    users: &[&UserId],
 ) -> Result<HashSet<UserId>, Error> {
-    Ok(repository::find_listed_memberships(tx, users)
+    Ok(repository::find_memberships_for_users(tx, users)
         .await?
         .into_iter()
         .filter(OrganizationMembership::enabled)
@@ -625,39 +624,37 @@ impl OrganizationModule {
         Ok((membership, profile))
     }
 
-    /// Lists current Membership and safe profile evidence for removal review.
-    /// Disabled Memberships remain visible; removed Memberships do not.
+    /// Reads one forward page of current Membership and safe profile evidence
+    /// inside the caller's read snapshot, ordered by User in byte order.
     /// # Errors
-    /// Denies absent, disabled, or non-Owner authority before reading the directory.
-    pub async fn list_memberships(
-        &self,
-        actor: &AuthenticatedUser,
-    ) -> Result<Vec<(OrganizationMembership, crate::UserProfile)>, Error> {
-        let mut tx = self.database.begin_read_snapshot().await?;
-        let listed = Self::list_memberships_in_transaction(&mut tx, actor).await?;
-        tx.commit().await?;
-        Ok(listed)
-    }
-
-    /// Lists current Membership and safe profile evidence inside the caller's
-    /// read snapshot.
-    /// # Errors
-    /// Denies absent, disabled, or non-Owner authority before reading the directory;
-    /// never writes or commits.
-    pub async fn list_memberships_in_transaction(
+    /// Rejects oversized page requests, or denies absent, disabled, or
+    /// non-Owner authority before reading the directory; never writes or commits.
+    pub async fn list_memberships_page_in_transaction(
         tx: &mut Transaction<'_>,
         actor: &AuthenticatedUser,
-    ) -> Result<Vec<(OrganizationMembership, crate::UserProfile)>, Error> {
+        request: &coral_db::PageRequest<UserId>,
+    ) -> Result<coral_db::Page<(OrganizationMembership, crate::UserProfile), UserId>, Error> {
+        crate::management::require_page_size(request.size)?;
         require_owner(tx, actor).await?;
-        let memberships = repository::current_memberships(tx).await?;
-        let profiles = crate::profile::read_listed_profiles(tx, Users::OrganizationMembers).await?;
-        Ok(memberships
+        let page = repository::current_memberships_page(tx, request).await?;
+        let users: Vec<&UserId> = page
+            .items
+            .iter()
+            .map(OrganizationMembership::user_id)
+            .collect();
+        let profiles = crate::profile::read_profiles_for_users(tx, &users).await?;
+        let items = page
+            .items
             .into_iter()
             .map(|membership| {
                 let profile = profiles.of(membership.user_id());
                 (membership, profile)
             })
-            .collect())
+            .collect();
+        Ok(coral_db::Page {
+            items,
+            next_after: page.next_after,
+        })
     }
 
     /// Lists safe Organization administration evidence for a current Owner.

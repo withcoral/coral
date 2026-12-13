@@ -591,9 +591,14 @@ impl Requests {
         let workspaces = module.list(owner).await.unwrap();
         let memberships = module.list_memberships(owner, workspace).await.unwrap();
         let agents: Vec<_> = module
-            .inspect_agents(owner, workspace)
+            .inspect_agents(
+                owner,
+                workspace,
+                &coral_test_support::page_request(None, 100),
+            )
             .await
             .unwrap()
+            .items
             .into_iter()
             .map(|agent| {
                 (

@@ -218,9 +218,10 @@ async fn bootstrap_owner_sign_in_to_empty_organization_creates_general_once_for_
         );
         assert_eq!(
             f.workspaces
-                .list_organization_workspaces(&owner)
+                .list_organization_workspaces(&owner, &coral_test_support::page_request(None, 100))
                 .await
                 .unwrap()
+                .items
                 .len(),
             1,
             "{case}"
@@ -342,9 +343,10 @@ async fn sign_ins_outside_the_empty_organization_bootstrap_owner_rule_create_no_
 
         let before = f
             .workspaces
-            .list_organization_workspaces(&inspector)
+            .list_organization_workspaces(&inspector, &coral_test_support::page_request(None, 100))
             .await
             .unwrap()
+            .items
             .len();
 
         let bootstrap =
@@ -371,9 +373,10 @@ async fn sign_ins_outside_the_empty_organization_bootstrap_owner_rule_create_no_
 
         let after = f
             .workspaces
-            .list_organization_workspaces(&inspector)
+            .list_organization_workspaces(&inspector, &coral_test_support::page_request(None, 100))
             .await
             .unwrap()
+            .items
             .len();
         assert_eq!(
             after - before,
@@ -461,9 +464,10 @@ async fn concurrent_bootstrap_owner_first_sign_ins_create_general_once() {
             .unwrap();
         let all = f
             .workspaces
-            .list_organization_workspaces(&owner)
+            .list_organization_workspaces(&owner, &coral_test_support::page_request(None, 100))
             .await
-            .unwrap();
+            .unwrap()
+            .items;
         let [general] = all.as_slice() else {
             panic!("{case}: concurrent sign-ins must create General once, got {all:?}");
         };
@@ -555,9 +559,10 @@ async fn in_flight_workspace_creation_serializes_with_bootstrap_owner_sign_in() 
         .unwrap();
     let all = f
         .workspaces
-        .list_organization_workspaces(&owner)
+        .list_organization_workspaces(&owner, &coral_test_support::page_request(None, 100))
         .await
-        .unwrap();
+        .unwrap()
+        .items;
     let [only] = all.as_slice() else {
         panic!("expected only Research after serialized creation, got {all:?}");
     };

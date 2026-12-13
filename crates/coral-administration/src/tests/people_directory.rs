@@ -87,9 +87,13 @@ impl PeopleFixture {
 
     async fn snapshot(&self) -> Vec<(UserId, OrganizationRole, bool, Version, Option<String>)> {
         self.user_directory
-            .list_organization_memberships(&self.owner)
+            .list_organization_memberships(
+                &self.owner,
+                &coral_test_support::page_request(None, 100),
+            )
             .await
             .unwrap()
+            .items
             .into_iter()
             .map(|m| {
                 (

@@ -1,6 +1,6 @@
 use super::resource;
 use super::status::invalid;
-use super::workspaces::{change, error, mask, page, role, timestamp, workspace_id};
+use super::workspaces::{RollingPageToken, change, error, mask, role, timestamp, workspace_id};
 use super::{GrpcServices, management as wire};
 use coral_workspace::{
     AuthenticatedUser, IfMatch, RequestId, ResourceMetadata, UserId, WorkspaceMembership,
@@ -71,24 +71,25 @@ impl wire::workspace_membership_service_server::WorkspaceMembershipService for G
         let actor = self.management_user(&request).await?;
         let input = request.into_inner();
         let w = workspace_id(&input.parent)?;
-        let members = self
+        let scope = format!("{}:{w}:memberships", actor.user_id());
+        let legacy_prefix = format!("workspaces/{w}/memberships/");
+        let token = RollingPageToken::new(&scope, &legacy_prefix);
+        let asked = token.page_request::<UserId>(input.page_size, &input.page_token)?;
+        let page = self
             .workspaces
-            .inspect_memberships(&actor, &w)
+            .inspect_memberships(&actor, &w, &asked)
             .await
             .map_err(error)?;
-        let mut values = Vec::new();
-        for (member, meta, profile, enabled) in members {
-            let mut view = membership((member, meta, enabled));
-            view.profile = Some(super::workspaces::profile(profile));
-            values.push(view);
-        }
-        let (memberships, next_page_token) = page(
-            values,
-            input.page_size,
-            &input.page_token,
-            &format!("{}:{w}:memberships", actor.user_id()),
-            |m| m.name.clone(),
-        )?;
+        let memberships = page
+            .items
+            .into_iter()
+            .map(|(member, meta, profile, enabled)| {
+                let mut view = membership((member, meta, enabled));
+                view.profile = Some(super::workspaces::profile(profile));
+                view
+            })
+            .collect();
+        let next_page_token = token.next_page_token(page.next_after.as_ref())?;
         Ok(Response::new(wire::ListWorkspaceMembershipsResponse {
             memberships,
             next_page_token,
@@ -183,19 +184,20 @@ impl wire::workspace_membership_service_server::WorkspaceMembershipService for G
         let actor = self.management_user(&request).await?;
         let input = request.into_inner();
         let w = workspace_id(&input.parent)?;
-        let owners = self
+        let scope = format!("{}:{w}:owners", actor.user_id());
+        let token = RollingPageToken::new(&scope, "users/");
+        let asked = token.page_request::<UserId>(input.page_size, &input.page_token)?;
+        let page = self
             .workspaces
-            .list_owners(&actor, &w)
+            .list_owners(&actor, &w, &asked)
             .await
             .map_err(error)?;
-        let values = owners.into_iter().map(super::workspaces::owner).collect();
-        let (owners, next_page_token) = page(
-            values,
-            input.page_size,
-            &input.page_token,
-            &format!("{}:{w}:owners", actor.user_id()),
-            |o| o.user.clone(),
-        )?;
+        let owners = page
+            .items
+            .into_iter()
+            .map(super::workspaces::owner)
+            .collect();
+        let next_page_token = token.next_page_token(page.next_after.as_ref())?;
         Ok(Response::new(wire::ListWorkspaceOwnersResponse {
             owners,
             next_page_token,

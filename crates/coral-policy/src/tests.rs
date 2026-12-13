@@ -824,9 +824,15 @@ paths:
         .unwrap();
 
     let listed = policies
-        .listed_decisions(&owner, workspace.id(), &provider, None, 1000)
+        .listed_decisions(
+            &owner,
+            workspace.id(),
+            &provider,
+            &coral_test_support::page_request(None, 1000),
+        )
         .await
-        .unwrap();
+        .unwrap()
+        .items;
     let decisions = listed
         .iter()
         .map(|listed| {
@@ -856,32 +862,43 @@ paths:
         "a listed decision is the decision the Policy reads alone"
     );
 
-    // A page of one still carries its lookahead row, and `after` is exclusive.
+    // A page of one returns only that item and names the next cursor; `after` is exclusive.
     let first = policies
-        .listed_decisions(&owner, workspace.id(), &provider, None, 1)
+        .listed_decisions(
+            &owner,
+            workspace.id(),
+            &provider,
+            &coral_test_support::page_request(None, 1),
+        )
         .await
         .unwrap();
-    let [page, _lookahead] = first.as_slice() else {
-        panic!("a page of one and its lookahead row");
+    let [page] = first.items.as_slice() else {
+        panic!("a page of one");
     };
+    assert_eq!(first.next_after.as_ref(), Some(&page.listing.key));
     let last = policies
         .listed_decisions(
             &owner,
             workspace.id(),
             &provider,
-            Some(&page.listing.key),
-            1,
+            &coral_test_support::page_request(first.next_after, 1),
         )
         .await
         .unwrap();
-    let [only] = last.as_slice() else {
+    let [only] = last.items.as_slice() else {
         panic!("one Tool follows the first");
     };
     assert_eq!(only.listing.key.as_str(), "writeOne");
+    assert_eq!(last.next_after, None);
 
     assert!(matches!(
         policies
-            .listed_decisions(&stranger, workspace.id(), &provider, None, 1000)
+            .listed_decisions(
+                &stranger,
+                workspace.id(),
+                &provider,
+                &coral_test_support::page_request(None, 1000),
+            )
             .await,
         Err(crate::Error::Workspace(
             coral_workspace::Error::WorkspaceNotFound
@@ -897,7 +914,12 @@ paths:
         .unwrap();
     assert!(matches!(
         policies
-            .listed_decisions(&owner, other.id(), &provider, None, 1000)
+            .listed_decisions(
+                &owner,
+                other.id(),
+                &provider,
+                &coral_test_support::page_request(None, 1000),
+            )
             .await,
         Err(crate::Error::Provider(
             coral_provider::Error::ProviderNotFound
@@ -906,12 +928,83 @@ paths:
     let absent = coral_provider::ProviderId::parse("11111111-1111-4111-8111-111111111111").unwrap();
     assert!(matches!(
         policies
-            .listed_decisions(&owner, workspace.id(), &absent, None, 1000)
+            .listed_decisions(
+                &owner,
+                workspace.id(),
+                &absent,
+                &coral_test_support::page_request(None, 1000),
+            )
             .await,
         Err(crate::Error::Provider(
             coral_provider::Error::ProviderNotFound
         ))
     ));
+}
+
+#[tokio::test]
+async fn listed_decisions_send_as_many_statements_for_twelve_tools_as_for_two() {
+    async fn decisions_sent(tool_count: usize) -> (usize, u64) {
+        let mut spec = String::from(
+            "openapi: 3.1.0\ninfo: {title: Many, version: 1.0.0}\nservers: [{url: https://api.example.test}]\npaths:\n",
+        );
+        for index in 0..tool_count {
+            use std::fmt::Write as _;
+            write!(
+                spec,
+                "  /items/{index:02}:\n    get:\n      operationId: item{index:02}\n      responses: {{\"200\": {{description: Ok}}}}\n"
+            )
+            .unwrap();
+        }
+        let (fixture, workspaces, providers, policies) = test_modules().await;
+        let owner = organization_user(
+            fixture.database(),
+            "user:decisions-sent",
+            OrganizationRole::Member,
+        )
+        .await;
+        let workspace = workspaces
+            .create(
+                &change(owner.clone(), 10, '1'),
+                WorkspaceDisplayName::parse("Decisions sent").unwrap(),
+            )
+            .await
+            .unwrap();
+        let target = publish_tool(
+            &providers,
+            &owner,
+            workspace.id(),
+            &spec,
+            "items",
+            "item00",
+            20,
+        )
+        .await;
+        let provider = target.provider_id().clone();
+        policies
+            .set_access_state(
+                &change(owner.clone(), 30, '3'),
+                target,
+                ToolAccessState::Disabled,
+            )
+            .await
+            .unwrap();
+        let before = fixture.statements_sent();
+        let page = policies
+            .listed_decisions(
+                &owner,
+                workspace.id(),
+                &provider,
+                &coral_test_support::page_request(None, 20),
+            )
+            .await
+            .unwrap();
+        (page.items.len(), fixture.statements_sent() - before)
+    }
+
+    let (few_rows, few_sent) = decisions_sent(2).await;
+    let (many_rows, many_sent) = decisions_sent(12).await;
+    assert_eq!((few_rows, many_rows), (2, 12));
+    assert_eq!(few_sent, many_sent);
 }
 
 #[tokio::test]
@@ -2645,9 +2738,15 @@ async fn the_private_provider_lists_the_private_tools_whose_rules_each_reader_ma
         );
         async move {
             let mut rows = policies
-                .listed_decisions(&reader, &workspace, &provider, None, 1000)
+                .listed_decisions(
+                    &reader,
+                    &workspace,
+                    &provider,
+                    &coral_test_support::page_request(None, 1000),
+                )
                 .await
                 .expect("list the Private Provider")
+                .items
                 .into_iter()
                 .map(|listed| {
                     (
@@ -2789,31 +2888,36 @@ impl SharedTools {
     async fn listed(
         &self,
         reader: &AuthenticatedUser,
-        after: Option<&ToolKey>,
+        after: Option<ToolKey>,
         page_size: u32,
-    ) -> Vec<(ToolKey, String, ToolAccessState, bool)> {
-        self.base
+    ) -> coral_db::Page<(ToolKey, String, ToolAccessState, bool), ToolKey> {
+        let page = self
+            .base
             .policies
             .listed_decisions(
                 reader,
                 &self.base.workspace,
                 &self.base.shared_provider,
-                after,
-                page_size,
+                &coral_test_support::page_request(after, page_size),
             )
             .await
-            .expect("list the Shared Provider")
-            .into_iter()
-            .map(|listed| {
-                assert_eq!(listed.agent, None, "a Shared Tool is no Agent's");
-                (
-                    listed.listing.key,
-                    listed.listing.relative_path,
-                    listed.decision.access_state(),
-                    listed.decision.is_explicit(),
-                )
-            })
-            .collect()
+            .expect("list the Shared Provider");
+        coral_db::Page {
+            items: page
+                .items
+                .into_iter()
+                .map(|listed| {
+                    assert_eq!(listed.agent, None, "a Shared Tool is no Agent's");
+                    (
+                        listed.listing.key,
+                        listed.listing.relative_path,
+                        listed.decision.access_state(),
+                        listed.decision.is_explicit(),
+                    )
+                })
+                .collect(),
+            next_after: page.next_after,
+        }
     }
 }
 
@@ -2848,23 +2952,26 @@ async fn the_shared_provider_lists_the_live_shared_tools_with_their_defaults_to_
     ];
     expected.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
     for reader in [&tools.base.owner, &tools.base.member] {
-        assert_eq!(tools.listed(reader, None, 1000).await, expected);
+        assert_eq!(tools.listed(reader, None, 1000).await.items, expected);
     }
-    // A full page carries one lookahead row, and the next starts after it.
-    assert_eq!(tools.listed(&tools.base.member, None, 1).await, expected);
+    // A full page names the next cursor, and the next page starts after it.
     let [first, rest @ ..] = expected.as_slice() else {
         panic!("two Shared Tools");
     };
-    assert_eq!(
-        tools.listed(&tools.base.member, Some(&first.0), 1).await,
-        rest
-    );
+    let first_page = tools.listed(&tools.base.member, None, 1).await;
+    assert_eq!(first_page.items, std::slice::from_ref(first));
+    assert_eq!(first_page.next_after.as_ref(), Some(&first.0));
+    let second_page = tools
+        .listed(&tools.base.member, first_page.next_after, 1)
+        .await;
+    assert_eq!(second_page.items, rest);
+    assert_eq!(second_page.next_after, None);
 
     // A new revision's default replaces the one before it.
     tools
         .publish("mail.remind", ToolAccessState::Disabled, 1)
         .await;
-    let republished = tools.listed(&tools.base.member, None, 1000).await;
+    let republished = tools.listed(&tools.base.member, None, 1000).await.items;
     assert_eq!(
         republished
             .iter()
@@ -2927,7 +3034,7 @@ async fn an_owner_sets_a_rule_on_a_shared_tool_and_a_member_only_reads_it() {
     for reader in [owner, member] {
         assert_eq!(read(reader).await, (ToolAccessState::Disabled, true));
         assert_eq!(
-            tools.listed(reader, None, 1000).await,
+            tools.listed(reader, None, 1000).await.items,
             [(
                 remind.clone(),
                 "mail.remind".to_owned(),

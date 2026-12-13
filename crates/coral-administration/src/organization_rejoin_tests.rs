@@ -244,9 +244,14 @@ async fn removed_owner_is_absent_and_cannot_satisfy_last_owner_protection() {
         .unwrap();
     assert!(organization.check_owner(&departed).await.is_err());
     let owners = workspaces
-        .list_owners(&owner, workspace.id())
+        .list_owners(
+            &owner,
+            workspace.id(),
+            &coral_test_support::page_request(None, 100),
+        )
         .await
-        .unwrap();
+        .unwrap()
+        .items;
     assert_eq!(owners.len(), 1);
     assert_eq!(&owners.first().unwrap().profile.user_id, owner.user_id());
     assert!(matches!(

@@ -718,9 +718,13 @@ async fn invite_creates_user_and_link_atomically_and_leaves_no_partial_state_on_
 
     let before_refusals = (
         directory
-            .list_organization_memberships(&fixture.owner)
+            .list_organization_memberships(
+                &fixture.owner,
+                &coral_test_support::page_request(None, 100),
+            )
             .await
-            .unwrap(),
+            .unwrap()
+            .items,
         fixture.snapshot().await,
     );
     let reusable = RequestId::generate();
@@ -749,9 +753,13 @@ async fn invite_creates_user_and_link_atomically_and_leaves_no_partial_state_on_
     assert_eq!(
         (
             directory
-                .list_organization_memberships(&fixture.owner)
+                .list_organization_memberships(
+                    &fixture.owner,
+                    &coral_test_support::page_request(None, 100),
+                )
                 .await
-                .unwrap(),
+                .unwrap()
+                .items,
             fixture.snapshot().await,
         ),
         before_refusals

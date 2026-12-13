@@ -262,17 +262,14 @@ pub(super) fn administration_error(error: coral_administration::Error) -> Status
     }
 }
 /// The size of the page a list request asks for: zero selects the default of
-/// 30, and a size over `limit`, or a continuation too long to be one, is
-/// refused.
-fn page_size(limit: i32, size: i32, continuation: &str) -> Result<u32, Status> {
-    if !(0..=limit).contains(&size) || continuation.len() > 4096 {
+/// 30, and a negative size, a size over `limit`, or a continuation too long to
+/// be one, is refused.
+fn page_size(limit: u32, size: i32, continuation: &str) -> Result<u32, Status> {
+    let size = u32::try_from(size).map_err(|_error| invalid())?;
+    if size > limit || continuation.len() > 4096 {
         return Err(invalid());
     }
-    if size == 0 {
-        Ok(30)
-    } else {
-        u32::try_from(size).map_err(|_error| invalid())
-    }
+    Ok(if size == 0 { 30 } else { size })
 }
 
 /// The page a request asks for, of a list that its owner pages by the key `K`
@@ -280,7 +277,8 @@ fn page_size(limit: i32, size: i32, continuation: &str) -> Result<u32, Status> {
 /// from the start when it is empty. The cursor binds nothing, so the owner
 /// scopes and authorizes every page from the request alone.
 pub(super) fn page_request<K: PageKey>(size: i32, after: &str) -> Result<PageRequest<K>, Status> {
-    let size = PageSize::new(page_size(100, size, after)?).ok_or_else(invalid)?;
+    let size = PageSize::new(page_size(coral_workspace::MAX_LIST_PAGE_SIZE, size, after)?)
+        .ok_or_else(invalid)?;
     let after = if after.is_empty() {
         None
     } else {
@@ -295,21 +293,78 @@ pub(super) fn next_after<K: PageKey>(next_after: Option<&K>) -> String {
     next_after.map_or_default(PageKey::to_cursor)
 }
 
+/// The rolling-upgrade continuation contract for a list moving from a scoped
+/// `page_token` to a plain [`PageKey`] cursor (ADR 0037, ADR 0046).
+#[derive(Clone, Copy)]
+pub(super) struct RollingPageToken<'a> {
+    scope: &'a str,
+    legacy_prefix: &'a str,
+    limit: u32,
+}
+
+impl<'a> RollingPageToken<'a> {
+    pub(super) const fn new(scope: &'a str, legacy_prefix: &'a str) -> Self {
+        Self {
+            scope,
+            legacy_prefix,
+            limit: coral_workspace::MAX_LIST_PAGE_SIZE,
+        }
+    }
+
+    pub(super) const fn with_limit(self, limit: u32) -> Self {
+        Self { limit, ..self }
+    }
+
+    /// Decodes a [`PageRequest`], accepting both a previous-release scoped
+    /// `(scope, "{legacy_prefix}{key}")` token and a plain `key` cursor.
+    pub(super) fn page_request<K: PageKey>(
+        self,
+        size: i32,
+        token: &str,
+    ) -> Result<PageRequest<K>, Status> {
+        let size = PageSize::new(page_size(self.limit, size, token)?).ok_or_else(invalid)?;
+        let after = if token.is_empty() {
+            None
+        } else if let Some((bound, wire_after)) = decode_scoped_token(token) {
+            if bound != self.scope || wire_after.is_empty() {
+                return Err(invalid());
+            }
+            let raw = wire_after
+                .strip_prefix(self.legacy_prefix)
+                .ok_or_else(invalid)?;
+            Some(K::from_cursor(raw).ok_or_else(invalid)?)
+        } else {
+            Some(K::from_cursor(token).ok_or_else(invalid)?)
+        };
+        Ok(PageRequest { after, size })
+    }
+
+    /// Encodes `next_after` as a scoped `page_token` so a previous-release peer
+    /// in a rolling upgrade can serve the next page (ADR 0046).
+    pub(super) fn next_page_token<K: PageKey>(
+        self,
+        next_after: Option<&K>,
+    ) -> Result<String, Status> {
+        match next_after {
+            Some(key) => page_token(
+                self.scope,
+                &format!("{}{}", self.legacy_prefix, key.to_cursor()),
+            ),
+            None => Ok(String::new()),
+        }
+    }
+}
+
+fn decode_scoped_token(token: &str) -> Option<(String, String)> {
+    let bytes = URL_SAFE_NO_PAD.decode(token).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
 /// Tokens are opaque continuation positions, never authority. Every page reloads
 /// current visibility; binding to User, parent and collection prevents reuse elsewhere.
 /// Decodes a non-authorizing continuation before a bounded repository read.
-pub(super) fn page_start(size: i32, token: &str, scope: &str) -> Result<(u32, String), Status> {
-    page_start_within(100, size, token, scope)
-}
-
-/// [`page_start`] for a collection whose pages may hold up to `limit` items.
-pub(super) fn page_start_within(
-    limit: i32,
-    size: i32,
-    token: &str,
-    scope: &str,
-) -> Result<(u32, String), Status> {
-    let size = page_size(limit, size, token)?;
+fn page_start(size: i32, token: &str, scope: &str) -> Result<(u32, String), Status> {
+    let size = page_size(coral_workspace::MAX_LIST_PAGE_SIZE, size, token)?;
     let after = if token.is_empty() {
         String::new()
     } else {
@@ -335,8 +390,8 @@ pub(super) fn page<T>(
     page_of(values, size, &after, scope, key)
 }
 
-/// Cuts `values` to the page after `after`, whose size [`page_start_within`] decoded.
-pub(super) fn page_of<T>(
+/// Cuts `values` to the page after `after`, whose size [`page_start`] decoded.
+fn page_of<T>(
     mut values: Vec<T>,
     size: u32,
     after: &str,
@@ -356,7 +411,7 @@ pub(super) fn page_of<T>(
 }
 
 /// Encodes the continuation after `after`, bound to `scope`, for [`page_start`].
-pub(super) fn page_token(scope: &str, after: &str) -> Result<String, Status> {
+fn page_token(scope: &str, after: &str) -> Result<String, Status> {
     Ok(URL_SAFE_NO_PAD
         .encode(serde_json::to_vec(&(scope, after)).map_err(|_error| status::internal())?))
 }
@@ -526,6 +581,120 @@ mod tests {
             super::page_request::<SharedToolLifecycleEventKey>(2, "reports.total").unwrap_err();
         assert_eq!(no_position.code(), Code::InvalidArgument);
         assert_eq!(super::next_after::<PrivateToolPath>(None), "");
+    }
+
+    // Catches: rolling-upgrade tokens that a previous-release peer cannot
+    // decode, plain PageKey cursors refused on input, or cross-scope scoped
+    // tokens mistakenly accepted as plain keys.
+    #[test]
+    fn rolling_page_requests_accept_both_scoped_tokens_and_plain_keys() {
+        use coral_workspace::PrincipalId;
+
+        let ws = "a0000000-0000-4000-8000-00000000000b";
+        let agent_key = PrincipalId::parse("agent:00000000-0000-4000-8000-000000000001").unwrap();
+        let agent_scope = format!("owner:{ws}:agents");
+        let agent_prefix = format!("workspaces/{ws}/agents/");
+        let rolling = super::RollingPageToken::new(&agent_scope, &agent_prefix);
+        let emitted = rolling.next_page_token(Some(&agent_key)).unwrap();
+        assert_eq!(
+            emitted,
+            super::page_token(&agent_scope, &format!("{agent_prefix}{agent_key}")).unwrap(),
+            "emitted token stays readable by a previous-release peer"
+        );
+        assert_eq!(rolling.next_page_token::<PrincipalId>(None).unwrap(), "");
+        for cursor in [emitted.as_str(), agent_key.as_str()] {
+            let parsed = rolling.page_request::<PrincipalId>(5, cursor).unwrap();
+            assert_eq!(
+                (parsed.size.get(), parsed.after),
+                (5, Some(agent_key.clone()))
+            );
+        }
+
+        // Cross-scope and wrong-prefix legacy tokens fail closed rather than
+        // falling through to plain PrincipalId/UserId/ToolKey parsing.
+        let wrong_user = super::page_token(
+            &format!("other:{ws}:agents"),
+            &format!("{agent_prefix}{agent_key}"),
+        )
+        .unwrap();
+        let wrong_prefix = super::page_token(&agent_scope, &format!("users/{agent_key}")).unwrap();
+        let empty_wire = super::page_token(&agent_scope, "").unwrap();
+        for bad in [
+            wrong_user.as_str(),
+            wrong_prefix.as_str(),
+            empty_wire.as_str(),
+            "not an agent id",
+        ] {
+            let status = rolling.page_request::<PrincipalId>(5, bad).unwrap_err();
+            assert_eq!(
+                (status.code(), status.message()),
+                (Code::InvalidArgument, "INVALID_ARGUMENT"),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn rolling_page_requests_enforce_key_formats_and_page_limits() {
+        use coral_catalog::{MAX_TOOL_LISTING_PAGE, ToolKey};
+        use coral_workspace::{UserId, WorkspaceId};
+
+        let ws = "a0000000-0000-4000-8000-00000000000b";
+        let user = UserId::parse("user:ada").unwrap();
+        let org_rolling = super::RollingPageToken::new("owner:org", "users/");
+        let user_token = org_rolling.next_page_token(Some(&user)).unwrap();
+        for cursor in [user_token.as_str(), "user:ada"] {
+            let parsed = org_rolling.page_request::<UserId>(0, cursor).unwrap();
+            assert_eq!((parsed.size.get(), parsed.after), (30, Some(user.clone())));
+        }
+        assert_eq!(
+            org_rolling
+                .page_request::<UserId>(101, "")
+                .unwrap_err()
+                .code(),
+            Code::InvalidArgument
+        );
+
+        let workspace = WorkspaceId::parse(ws).unwrap();
+        let ws_rolling = super::RollingPageToken::new("owner:orgWs", "workspaces/");
+        let ws_token = ws_rolling.next_page_token(Some(&workspace)).unwrap();
+        for cursor in [ws_token.as_str(), ws] {
+            let parsed = ws_rolling.page_request::<WorkspaceId>(10, cursor).unwrap();
+            assert_eq!(parsed.after, Some(workspace.clone()));
+        }
+        assert_eq!(
+            ws_rolling
+                .page_request::<WorkspaceId>(10, "not-a-uuid")
+                .unwrap_err()
+                .code(),
+            Code::InvalidArgument
+        );
+
+        let tool = ToolKey::parse("getForecast").unwrap();
+        let default_tools = super::RollingPageToken::new("owner:p:tools", "");
+        let wide_tools = default_tools.with_limit(MAX_TOOL_LISTING_PAGE);
+        let tool_token = wide_tools.next_page_token(Some(&tool)).unwrap();
+        for cursor in [tool_token.as_str(), "getForecast"] {
+            let parsed = wide_tools.page_request::<ToolKey>(1000, cursor).unwrap();
+            assert_eq!(
+                (parsed.size.get(), parsed.after),
+                (1000, Some(tool.clone()))
+            );
+        }
+        assert_eq!(
+            default_tools
+                .page_request::<ToolKey>(101, "")
+                .unwrap_err()
+                .code(),
+            Code::InvalidArgument
+        );
+        assert_eq!(
+            wide_tools
+                .page_request::<ToolKey>(10, "bad\0tool")
+                .unwrap_err()
+                .code(),
+            Code::InvalidArgument
+        );
     }
 
     /// Catches: a refusal that reads as retryable because an administration

@@ -63,8 +63,11 @@ list that a User or an Agent can grow without limit pages.
 ## Consequences
 
 - Lists move to this contract one at a time. A list that has not moved keeps its token until it does.
-- A token from before a list moved is not migrated. The list refuses it, or reads it as a key and returns a page from
-  that position. A client keeps a cursor only for one read, so we accept this.
+- Moving a list that already served a scoped token takes two releases, so a rolling upgrade works in both directions
+  ([ADR 0046](0046-each-protobuf-api-works-with-the-previous-release-in-both-directions.md)): for one release, the
+  Adapter accepts both the previous release's scoped token and a plain key while emitting the scoped token so a
+  previous-release peer can serve the next page, and the following release emits the plain key and drops the scoped
+  token.
 - On Postgres, an index serves the order of a text key only when the index has the `C` collation. The Private Tool
   list and the Shared Tool list page by a path, and their indexes have the database's collation. So each of their
   pages sorts the rows of its scope until they have such an index. The Shared Tool event list orders by time and

@@ -221,15 +221,31 @@ pub(super) async fn list(
     rows.into_iter().map(AgentRow::decode).collect()
 }
 
-/// Selects the ids of the Users who created the Agents [`list`] returns, in
-/// one column.
-pub(super) fn creator_ids(workspace_id: &WorkspaceId) -> sea_query::SelectStatement {
-    Query::select()
-        .column(WorkspaceAgents::CreatedBy)
-        .from(WorkspaceAgents::Table)
-        .and_where(Expr::col(WorkspaceAgents::Deleted).eq(0))
-        .and_where(Expr::col(WorkspaceAgents::WorkspaceId).eq(workspace_id.to_string()))
-        .to_owned()
+/// One page of the Agents of one Workspace that are not deleted, ordered by id
+/// in byte order, each with its concurrency metadata.
+pub(super) async fn list_page(
+    tx: &mut Transaction<'_>,
+    workspace_id: &WorkspaceId,
+    request: &coral_db::PageRequest<PrincipalId>,
+) -> Result<coral_db::Page<(Agent, ResourceMetadata), PrincipalId>, Error> {
+    let key = coral_db::text_key_order(tx.system(), WorkspaceAgents::Id);
+    let mut statement = agents(workspace_id);
+    if let Some(after) = &request.after {
+        statement.and_where(key.clone().gt(after.as_str()));
+    }
+    statement
+        .order_by_expr(key, sea_query::Order::Asc)
+        .limit(request.size.lookahead_limit());
+    let rows: Vec<AgentRow> = tx.fetch_all(statement).await?;
+    let decoded = rows
+        .into_iter()
+        .map(AgentRow::decode)
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(coral_db::Page::from_lookahead(
+        decoded,
+        request.size,
+        |(agent, _metadata)| agent.principal().id().clone(),
+    ))
 }
 
 pub(super) async fn find(
@@ -310,13 +326,26 @@ fn any_workspace_registrations() -> sea_query::SelectStatement {
         .to_owned()
 }
 
-/// The Registration of every Agent of one Workspace, each with its
-/// concurrency metadata. A deleted Agent has none.
-pub(super) async fn list_registrations(
-    executor: impl QueryExecutor,
+/// The Registration of each of `agents` in one Workspace, with its concurrency
+/// metadata.
+pub(super) async fn registrations_for_agents(
+    tx: &mut Transaction<'_>,
     workspace_id: &WorkspaceId,
+    agents: &[&PrincipalId],
 ) -> Result<Vec<(AgentRegistration, ResourceMetadata)>, Error> {
-    let rows: Vec<RegistrationRow> = executor.fetch_all(registrations(workspace_id)).await?;
+    if agents.is_empty() {
+        return Ok(Vec::new());
+    }
+    let rows: Vec<RegistrationRow> = tx
+        .fetch_all(
+            registrations(workspace_id)
+                .and_where(
+                    Expr::col(AgentRegistrations::AgentId)
+                        .is_in(agents.iter().map(|id| id.as_str())),
+                )
+                .to_owned(),
+        )
+        .await?;
     rows.into_iter().map(RegistrationRow::decode).collect()
 }
 

@@ -117,7 +117,9 @@ impl Fixture {
         Vec<(UserId, UserId, Action)>,
     ) {
         let actor = self.owner.actor();
-        let members = self.organization.list_memberships(actor).await.unwrap();
+        let members = crate::tests::list_organization_memberships(&self.organization, actor)
+            .await
+            .unwrap();
         let events = self
             .organization
             .list_lifecycle_events(actor)

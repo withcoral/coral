@@ -1,7 +1,7 @@
 //! Resource-specific Reef projection of Provider Setup and Publication. Domain
 //! Modules own authority, sealing, promotion, and the terminal transaction.
 use super::status::{self, invalid, safe_status};
-use super::workspaces::{change, page, page_start, timestamp, workspace_id};
+use super::workspaces::{RollingPageToken, change, page, timestamp, workspace_id};
 use super::{GrpcServices, management as wire};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use coral_catalog::AuthenticationKind;
@@ -1158,25 +1158,18 @@ impl wire::provider_service_server::ProviderService for GrpcServices {
         let req = request.into_inner();
         let (owner, id) = resource(&req.parent, "providers")?;
         let id = domain::ProviderId::parse(id).map_err(error)?;
-        self.visible_provider(&user, &owner, &id).await?;
         let scope = format!("{}:{}:tools", user.user_id(), req.parent);
-        let (page_size, after) = page_start(req.page_size, &req.page_token, &scope)?;
-        let after = if after.is_empty() {
-            None
-        } else {
-            Some(coral_catalog::ToolKey::parse(&after).map_err(|_error| invalid())?)
-        };
-        let tools = self
+        let token = RollingPageToken::new(&scope, "");
+        let asked = token.page_request::<coral_catalog::ToolKey>(req.page_size, &req.page_token)?;
+        let page = self
             .providers
-            .inspect_catalog_page(&user, &owner, &id, after.as_ref(), page_size)
+            .inspect_catalog_page(&user, &owner, &id, &asked)
             .await
             .map_err(error)?;
-        let (tools, next_page_token) =
-            page(tools, req.page_size, &req.page_token, &scope, |tool| {
-                tool.key.as_str().to_owned()
-            })?;
+        let next_page_token = token.next_page_token(page.next_after.as_ref())?;
         Ok(Response::new(wire::ListToolsResponse {
-            tools: tools
+            tools: page
+                .items
                 .iter()
                 .map(|tool| tool_view(&req.parent, tool))
                 .collect(),

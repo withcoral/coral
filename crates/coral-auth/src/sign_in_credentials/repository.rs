@@ -129,19 +129,21 @@ pub(super) async fn find_credential(
     }))
 }
 
-/// Every current Organization Member holding a Sign-in Credential, read in one
-/// statement.
-pub(super) async fn current_member_holders(
+/// The Users among `users` holding a Sign-in Credential, read in one statement.
+pub(super) async fn holders_among(
     tx: &mut Transaction<'_>,
+    users: &[&UserId],
 ) -> Result<HashSet<UserId>, crate::Error> {
-    let mut query = Query::select();
-    query
+    if users.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let query = Query::select()
         .column(SignInCredentials::UserId)
-        .from(SignInCredentials::Table);
-    coral_workspace::organization_member_repository::restrict_current_members(
-        &mut query,
-        ColumnRef::Column(SignInCredentials::UserId.into()),
-    );
+        .from(SignInCredentials::Table)
+        .and_where(
+            Expr::col(SignInCredentials::UserId).is_in(users.iter().map(|user| user.as_str())),
+        )
+        .to_owned();
     crate::repository::fetch_user_id_set(
         tx,
         query,

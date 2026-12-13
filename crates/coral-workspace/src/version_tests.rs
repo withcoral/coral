@@ -409,7 +409,12 @@ impl Changes {
             assert_eq!(evidence.workspace().id(), &self.workspace);
             listed.push(("Workspace inspections", WORKSPACE, metadata));
         }
-        for found in module.list_organization_workspaces(owner).await.unwrap() {
+        for found in module
+            .list_organization_workspaces(owner, &coral_test_support::page_request(None, 100))
+            .await
+            .unwrap()
+            .items
+        {
             let name = if found.workspace.id() == &self.workspace {
                 WORKSPACE
             } else {
@@ -418,9 +423,14 @@ impl Changes {
             listed.push(("Organization Workspaces", name, found.metadata));
         }
         for (membership, metadata, ..) in module
-            .inspect_memberships(owner, &self.workspace)
+            .inspect_memberships(
+                owner,
+                &self.workspace,
+                &coral_test_support::page_request(None, 100),
+            )
             .await
             .unwrap()
+            .items
         {
             let name = if membership.user_id() == owner.user_id() {
                 OWNER_MEMBERSHIP
@@ -429,7 +439,16 @@ impl Changes {
             };
             listed.push(("Workspace Member inspections", name, metadata));
         }
-        for inspection in module.inspect_agents(owner, &self.workspace).await.unwrap() {
+        for inspection in module
+            .inspect_agents(
+                owner,
+                &self.workspace,
+                &coral_test_support::page_request(None, 100),
+            )
+            .await
+            .unwrap()
+            .items
+        {
             listed.push(("Agent inspections", AGENT, inspection.agent_metadata));
             listed.push((
                 "Agent inspections",
@@ -1208,9 +1227,14 @@ async fn an_agent_without_times_is_shown_and_another_corals_change_shows_in_its_
             .await
             .expect("inspect the Agent of an older Coral");
         let listed = module
-            .inspect_agents(&owner, workspace)
+            .inspect_agents(
+                &owner,
+                workspace,
+                &coral_test_support::page_request(None, 100),
+            )
             .await
-            .expect("list the Agent of an older Coral");
+            .expect("list the Agent of an older Coral")
+            .items;
         let [listed] = listed.as_slice() else {
             panic!("the Workspace has one Agent: {listed:?}");
         };

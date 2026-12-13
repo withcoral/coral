@@ -1404,24 +1404,34 @@ impl UserDirectory {
         })
     }
 
-    /// Lists current Organization Memberships with their safe profiles and
-    /// whether each User holds a Sign-in Credential or a User Identifier.
+    /// Reads one forward page of current Organization Memberships, ordered by
+    /// User in byte order, with their safe profiles and whether each User holds
+    /// a Sign-in Credential or a User Identifier.
     ///
     /// # Errors
     ///
-    /// Denies absent, disabled, or non-Owner authority before reading the
-    /// directory, or returns a persistence or corrupt-data failure.
+    /// Rejects oversized page requests, denies absent, disabled, or non-Owner
+    /// authority before reading the directory, or returns a persistence or
+    /// corrupt-data failure.
     pub async fn list_organization_memberships(
         &self,
         actor: &AuthenticatedUser,
-    ) -> Result<Vec<ListedOrganizationMember>, Error> {
+        request: &coral_db::PageRequest<UserId>,
+    ) -> Result<coral_db::Page<ListedOrganizationMember, UserId>, Error> {
         let mut tx = self.database.begin_read_snapshot().await?;
-        let memberships =
-            OrganizationModule::list_memberships_in_transaction(&mut tx, actor).await?;
-        let credentials = sign_in_credentials::current_member_holders(&mut tx).await?;
-        let identifiers = repository::current_member_identifier_holders(&mut tx).await?;
+        let page =
+            OrganizationModule::list_memberships_page_in_transaction(&mut tx, actor, request)
+                .await?;
+        let users: Vec<&UserId> = page
+            .items
+            .iter()
+            .map(|(membership, _profile)| membership.user_id())
+            .collect();
+        let credentials = sign_in_credentials::holders_among(&mut tx, &users).await?;
+        let identifiers = repository::identifier_holders_among(&mut tx, &users).await?;
         tx.commit().await?;
-        Ok(memberships
+        let items = page
+            .items
             .into_iter()
             .map(|(membership, profile)| {
                 let has_sign_in_credential = credentials.contains(membership.user_id());
@@ -1433,7 +1443,11 @@ impl UserDirectory {
                     has_user_identifier,
                 }
             })
-            .collect())
+            .collect();
+        Ok(coral_db::Page {
+            items,
+            next_after: page.next_after,
+        })
     }
 
     /// Creates the first User as an Organization Owner with their email,
@@ -2516,9 +2530,10 @@ pub(crate) mod tests {
             .membership;
 
         let members_before = directory
-            .list_organization_memberships(&owner)
+            .list_organization_memberships(&owner, &coral_test_support::page_request(None, 100))
             .await
-            .unwrap();
+            .unwrap()
+            .items;
         let events_before = organization
             .list_lifecycle_events(&owner)
             .await
@@ -2565,9 +2580,13 @@ pub(crate) mod tests {
         assert_holders(&fixture, &[(subject("owner"), Some(&owner_id))]).await;
         assert_eq!(
             directory
-                .list_organization_memberships(&owner)
+                .list_organization_memberships(
+                    &owner,
+                    &coral_test_support::page_request(None, 100),
+                )
                 .await
-                .unwrap(),
+                .unwrap()
+                .items,
             members_before
         );
         assert_eq!(
@@ -2626,9 +2645,10 @@ pub(crate) mod tests {
 
         let users_before = all_user_records(&fixture).await;
         let members_before = directory
-            .list_organization_memberships(&owner)
+            .list_organization_memberships(&owner, &coral_test_support::page_request(None, 100))
             .await
-            .unwrap();
+            .unwrap()
+            .items;
         let events_before = organization
             .list_lifecycle_events(&owner)
             .await
@@ -2672,9 +2692,13 @@ pub(crate) mod tests {
             assert_eq!(all_user_records(&fixture).await, users_before, "{case}");
             assert_eq!(
                 directory
-                    .list_organization_memberships(&owner)
+                    .list_organization_memberships(
+                        &owner,
+                        &coral_test_support::page_request(None, 100),
+                    )
                     .await
-                    .unwrap(),
+                    .unwrap()
+                    .items,
                 members_before,
                 "{case}"
             );

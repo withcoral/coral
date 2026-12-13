@@ -190,11 +190,10 @@ impl ToolPolicyModule {
     /// Reads one catalog page of a Provider with each listed Tool's current
     /// decision, in Tool Key order. It leaves out each Tool `actor` does not
     /// reach. Authority, the catalog and explicit rules share one read
-    /// snapshot, and a full page carries one lookahead row. In the Private
-    /// Provider the page holds the Private Tools whose rules `actor` may
-    /// read: its own and, for an Owner, every Agent's, each naming its Agent.
-    /// In the Shared Provider it holds the Workspace's live Shared Tools,
-    /// the same for every reader.
+    /// snapshot. In the Private Provider the page holds the Private Tools
+    /// whose rules `actor` may read: its own and, for an Owner, every Agent's,
+    /// each naming its Agent. In the Shared Provider it holds the Workspace's
+    /// live Shared Tools, the same for every reader.
     ///
     /// # Errors
     /// Rejects lost authority, a Provider `actor` may not inspect, an invalid
@@ -204,9 +203,8 @@ impl ToolPolicyModule {
         actor: &AuthenticatedUser,
         workspace: &WorkspaceId,
         provider: &coral_provider::ProviderId,
-        after: Option<&ToolKey>,
-        page_size: u32,
-    ) -> Result<Vec<ListedTool>, Error> {
+        request: &coral_db::PageRequest<ToolKey>,
+    ) -> Result<coral_db::Page<ListedTool, ToolKey>, Error> {
         let mut transaction = self.database.begin_read_snapshot().await?;
         let evidence = self
             .workspaces
@@ -220,11 +218,15 @@ impl ToolPolicyModule {
             actor,
             &evidence,
             provider,
-            after,
-            page_size,
+            request.after.as_ref(),
+            request.size.get(),
         )
         .await?;
-        let keys: Vec<_> = listings
+        let page = coral_db::Page::from_lookahead(listings, request.size, |(tool, _agent)| {
+            tool.key.clone()
+        });
+        let keys: Vec<_> = page
+            .items
             .iter()
             .map(|(tool, _agent)| tool.key.clone())
             .collect();
@@ -235,7 +237,8 @@ impl ToolPolicyModule {
                 .await?
         };
         transaction.rollback().await?;
-        Ok(listings
+        let items = page
+            .items
             .into_iter()
             .map(|(listing, agent)| {
                 let target =
@@ -248,7 +251,11 @@ impl ToolPolicyModule {
                     agent,
                 }
             })
-            .collect())
+            .collect();
+        Ok(coral_db::Page {
+            items,
+            next_after: page.next_after,
+        })
     }
 
     /// Returns every exact rule a Workspace Owner set that applies to one

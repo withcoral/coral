@@ -87,12 +87,15 @@ pub(super) async fn find(
         )
         .await?)
 }
-/// Reads the stored profile of every User of one list in one statement, by
-/// User id. A User without a stored profile has no entry.
-pub(super) async fn find_listed(
+/// Reads the stored profile of each of `users` in one statement, by User id. A
+/// User without a stored profile has no entry.
+pub(super) async fn find_for_users(
     tx: &mut Transaction<'_>,
-    users: Users<'_>,
+    users: &[&UserId],
 ) -> Result<HashMap<String, ProfileRow>, Error> {
+    if users.is_empty() {
+        return Ok(HashMap::new());
+    }
     let rows: Vec<(String, Option<String>, Option<String>)> = tx
         .fetch_all(
             Query::select()
@@ -102,7 +105,9 @@ pub(super) async fn find_listed(
                     UserProfiles::Email,
                 ])
                 .from(UserProfiles::Table)
-                .and_where(Expr::col(UserProfiles::UserId).in_subquery(users.ids()))
+                .and_where(
+                    Expr::col(UserProfiles::UserId).is_in(users.iter().map(|user| user.as_str())),
+                )
                 .to_owned(),
         )
         .await?;
@@ -185,7 +190,7 @@ pub(super) async fn email_candidates(
 pub(super) async fn members_by_email(
     tx: &mut Transaction<'_>,
     email: &str,
-    users: Users<'_>,
+    users: Users,
 ) -> Result<Vec<(UserId, Option<bool>)>, Error> {
     let rows: Vec<(String, Option<i64>)> = tx
         .fetch_all(

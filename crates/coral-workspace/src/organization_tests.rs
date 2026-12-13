@@ -23,10 +23,12 @@ async fn only_current_organization_owners_can_inspect_members_for_removal() {
     let member = context("member", OrganizationRole::Member);
     organization.provision_login(&owner).await.unwrap();
     organization.provision_login(&member).await.unwrap();
-    organization
-        .list_memberships(member.actor())
-        .await
-        .unwrap_err();
+    assert!(matches!(
+        crate::tests::list_organization_memberships(&organization, member.actor()).await,
+        Err(crate::Error::PermissionDenied(
+            crate::Denial::OrganizationOwnerRequired
+        ))
+    ));
     let (own, profile) = organization
         .inspect_current_membership(member.actor())
         .await
@@ -35,7 +37,9 @@ async fn only_current_organization_owners_can_inspect_members_for_removal() {
     assert_eq!(&profile.user_id, member.actor().user_id());
     assert_eq!(own.role(), OrganizationRole::Member);
     let disabled = set_upstream(&database, member.actor().user_id(), true, 2).await;
-    let members = organization.list_memberships(owner.actor()).await.unwrap();
+    let members = crate::tests::list_organization_memberships(&organization, owner.actor())
+        .await
+        .unwrap();
     assert_eq!(members.len(), 2);
     let (membership, profile) = members
         .iter()
@@ -58,10 +62,12 @@ async fn only_current_organization_owners_can_inspect_members_for_removal() {
         )
         .await
         .unwrap();
-    organization
-        .list_memberships(member.actor())
-        .await
-        .unwrap_err();
+    assert!(matches!(
+        crate::tests::list_organization_memberships(&organization, member.actor()).await,
+        Err(crate::Error::PermissionDenied(
+            crate::Denial::OrganizationOwnerRequired
+        ))
+    ));
 }
 
 #[tokio::test]
@@ -284,7 +290,9 @@ async fn rejoin_after_removal_keeps_the_recorded_disablement() {
         crate::tests::remove_access(&workspaces, &owner, removal)
             .await
             .unwrap();
-        let listed = organization.list_memberships(owner.actor()).await.unwrap();
+        let listed = crate::tests::list_organization_memberships(&organization, owner.actor())
+            .await
+            .unwrap();
         assert!(
             listed
                 .iter()
@@ -300,7 +308,9 @@ async fn rejoin_after_removal_keeps_the_recorded_disablement() {
             "enabled_when_removed={enabled_when_removed}: rejoin keeps the recorded state"
         );
         assert_eq!(rejoined.role(), OrganizationRole::Member);
-        let listed = organization.list_memberships(owner.actor()).await.unwrap();
+        let listed = crate::tests::list_organization_memberships(&organization, owner.actor())
+            .await
+            .unwrap();
         assert!(
             listed.iter().any(|(listed, _)| listed == &rejoined),
             "enabled_when_removed={enabled_when_removed}: rejoin restores the Membership"
@@ -340,13 +350,13 @@ async fn a_change_of_an_organization_membership_refuses_a_precondition_it_does_n
     let member_id = member.actor().user_id();
     // Every Membership as it stands, and every Event as its debug text.
     let kept = || async {
-        let memberships: Vec<_> = organization
-            .list_memberships(owner.actor())
-            .await
-            .unwrap()
-            .into_iter()
-            .map(|(membership, _profile)| membership)
-            .collect();
+        let memberships: Vec<_> =
+            crate::tests::list_organization_memberships(&organization, owner.actor())
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|(membership, _profile)| membership)
+                .collect();
         let events = organization
             .list_lifecycle_events(owner.actor())
             .await
@@ -516,7 +526,9 @@ async fn upstream_suspension_governs_authority_dispatch_totals_and_rejoin() {
         async move {
             let expected_enabled = !expected_upstream;
             let member_id = member.actor().user_id();
-            let listed = organization.list_memberships(owner.actor()).await.unwrap();
+            let listed = crate::tests::list_organization_memberships(&organization, owner.actor())
+                .await
+                .unwrap();
             let (current, _) = listed
                 .iter()
                 .find(|(m, _)| m.user_id() == member_id)
@@ -866,9 +878,14 @@ async fn unjoined_invitation_removal_succeeds_without_an_enabled_owner_and_prote
             .all(|m| m.user_id() != invited.actor().user_id())
     );
     let sole_owners = workspaces
-        .list_owners(sole_invited.actor(), sole_ws.id())
+        .list_owners(
+            sole_invited.actor(),
+            sole_ws.id(),
+            &coral_test_support::page_request(None, 100),
+        )
         .await
-        .unwrap();
+        .unwrap()
+        .items;
     assert_eq!(sole_owners.len(), 1);
 }
 
@@ -913,7 +930,9 @@ async fn hold_owner_target_enforces_authority_without_writing() {
             .unwrap();
         tx.commit().await.unwrap();
     }
-    let before = org.list_memberships(owner.actor()).await.unwrap();
+    let before = crate::tests::list_organization_memberships(&org, owner.actor())
+        .await
+        .unwrap();
     for (label, actor, target, denial) in [
         (
             "non-owner",
@@ -957,7 +976,12 @@ async fn hold_owner_target_enforces_authority_without_writing() {
             ),
         }
     }
-    assert_eq!(org.list_memberships(owner.actor()).await.unwrap(), before);
+    assert_eq!(
+        crate::tests::list_organization_memberships(&org, owner.actor())
+            .await
+            .unwrap(),
+        before
+    );
 }
 
 #[tokio::test]
@@ -1072,7 +1096,9 @@ async fn set_own_profile_name_enforces_enabled_membership_mode_and_validation() 
         .await
         .unwrap();
 
-    let before = org.list_memberships(owner.actor()).await.unwrap();
+    let before = crate::tests::list_organization_memberships(&org, owner.actor())
+        .await
+        .unwrap();
     for (actor, expected) in [
         (upstream_off.actor(), D::OrganizationMembershipRequired),
         (removed.actor(), D::NoOrganizationMembership),
@@ -1096,7 +1122,12 @@ async fn set_own_profile_name_enforces_enabled_membership_mode_and_validation() 
             Err(Error::InvalidInput(_))
         ));
     }
-    assert_eq!(org.list_memberships(owner.actor()).await.unwrap(), before);
+    assert_eq!(
+        crate::tests::list_organization_memberships(&org, owner.actor())
+            .await
+            .unwrap(),
+        before
+    );
 
     for (actor, email) in [
         (member.actor(), Some("member@example.test")),
@@ -1237,7 +1268,7 @@ async fn organization_authority_operates_with_the_legacy_enabled_column_dropped(
         .await
         .unwrap();
     assert!(
-        org.list_memberships(owner.actor())
+        crate::tests::list_organization_memberships(&org, owner.actor())
             .await
             .unwrap()
             .iter()
@@ -1245,9 +1276,14 @@ async fn organization_authority_operates_with_the_legacy_enabled_column_dropped(
     );
     assert!(
         workspaces
-            .inspect_memberships(member.actor(), ws.id())
+            .inspect_memberships(
+                member.actor(),
+                ws.id(),
+                &coral_test_support::page_request(None, 100),
+            )
             .await
             .unwrap()
+            .items
             .iter()
             .all(|(_, _, _, enabled)| *enabled)
     );
