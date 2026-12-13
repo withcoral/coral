@@ -877,9 +877,10 @@ async fn a_queued_compile_takes_no_room_and_its_time_runs_from_its_arrival() {
     assert_eq!(first.await.unwrap(), Ok(()));
     // Its caller stopped waiting at its own deadline, before this answer.
     let _gave_up = second.await.unwrap();
-    assert!(call.rooms.is_empty(), "Compiled sends no Room");
     second_run.send(ended()).await;
+    // `call.rooms` is FIFO, so receiving `Some(8)` proves `Compiled` queued no `Room(7)` ahead of the Run's free.
     assert_eq!(call.rooms.recv().await, Some(8), "the Run's unit frees");
+    assert!(call.rooms.is_empty(), "Compiled sends no Room");
 }
 
 #[tokio::test]

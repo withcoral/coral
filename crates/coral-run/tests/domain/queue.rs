@@ -13,7 +13,7 @@ const START: i64 = 1_000 * SECOND;
 
 /// The gauges' one point each: the Runs waiting, the oldest wait in
 /// seconds, and the Runs held.
-fn gauges(capture: &MetricCapture) -> [f64; 3] {
+pub(super) fn gauges(capture: &MetricCapture) -> [f64; 3] {
     [
         "coral.run.waiting",
         "coral.run.waiting.age",
@@ -121,4 +121,59 @@ async fn the_queue_read_sends_the_statements_of_few_runs_for_many() {
     let [(few, few_held), (many, many_held)] = <[_; 2]>::try_from(sent).unwrap();
     assert_eq!(few, many);
     assert_eq!(many_held - few_held, 1, "each pass read the take before it");
+}
+
+/// Catches: a started `running` Run without a `run_executor_kind` decoding
+/// cleanly once the pre-`v1.11.0` shims retire, or a retained terminal Run
+/// from before `v1.11.0` failing to decode without one.
+#[tokio::test]
+async fn a_started_run_without_a_run_executor_decodes_only_once_terminal() {
+    let fixture = TestModules::new(Arc::new(ImmediateEngine)).await;
+    let runs = &fixture.runs;
+    let (workspace_id, principal) = fixture.user_scope("user:legacy-kind", "Legacy kind").await;
+    let mut started = Vec::new();
+    for _ in 0..2 {
+        let run = runs
+            .start(&principal, &workspace_id, submission("return 1;"))
+            .await
+            .expect("accept a Run");
+        let run_id = run.run_id().clone();
+        let claim = take(runs).await;
+        let mut stream = Scripted::open(runs, &run_id.to_string(), &claim);
+        stream.start().await;
+        drop(stream);
+        started.push(run_id);
+    }
+    let [running, terminal] = <[_; 2]>::try_from(started).unwrap();
+    runs.cancel(&principal, &workspace_id, &terminal, &immediate(None, 1))
+        .await
+        .expect("cancel a started Run");
+    wait_for_terminal(runs, &principal, &workspace_id, &terminal).await;
+    assert_eq!(
+        fixture
+            .inject_fault(
+                "UPDATE program_run_records \
+                 SET run_executor_kind = NULL, taken_at_unix_nanos = NULL"
+            )
+            .await,
+        2
+    );
+
+    let retained = runs
+        .observe(&principal, &workspace_id, &terminal, &immediate(None, 1))
+        .await
+        .expect("a retained pre-v1.11.0 terminal Run still decodes");
+    assert_eq!(retained.state(), RunState::Canceled);
+    assert_eq!(
+        fixture
+            .run_record(&workspace_id, &terminal)
+            .await
+            .run_executor_kind,
+        None
+    );
+
+    let corrupt = runs
+        .observe(&principal, &workspace_id, &running, &immediate(None, 1))
+        .await;
+    assert!(matches!(corrupt, Err(Error::CorruptData(_))), "{corrupt:?}");
 }

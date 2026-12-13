@@ -956,16 +956,17 @@ async fn a_stream_loop_writes_no_interruption_once_another_instance_holds_the_st
 
 #[expect(
     clippy::too_many_lines,
-    reason = "one dropped-column journey exercises Run acceptance, take, stream execution, required actions, approvals, cancellation, and sweep"
+    reason = "one dropped-column journey exercises Run acceptance, take, queue gauges, stream execution, required actions, approvals, cancellation, and sweep"
 )]
-/// Catches: any Run lifecycle, history, required-action, approval, or sweeper
-/// query still touching the retired `worker_claim_*` or `termination_*`
-/// columns (or updating `next_event_sequence`), so a future release that drops
-/// those columns after step 0103 fails.
+/// Catches: any Run lifecycle, queue, history, required-action, approval, or
+/// sweeper query still touching the retired `worker_claim_*` or
+/// `termination_*` columns (or updating `next_event_sequence`), so a future
+/// release that drops those columns after step 0103 fails.
 #[tokio::test]
 async fn runs_operate_with_the_legacy_columns_dropped() {
     use sea_query::{Alias, Expr, Query};
 
+    let (capture, _measured) = super::metrics::measured();
     let fixture = TestModules::new(Arc::new(ImmediateEngine)).await;
     let runs = fixture.runs.clone();
     let tool = fixture
@@ -995,6 +996,7 @@ async fn runs_operate_with_the_legacy_columns_dropped() {
     runs.read_queue(&queue_clock)
         .await
         .expect("read queue counts without legacy columns");
+    assert_eq!(super::queue::gauges(&capture), [0.0, 0.0, 1.0]);
 
     stream.request(1, invoke_forecast());
     let request = wait_for_approval(&approvals, &tool.principal, &tool.workspace_id, &run_id).await;

@@ -351,6 +351,101 @@ async fn a_loop_whose_run_ended_elsewhere_retires_when_its_stream_closes() {
     wait_until(|| !runs.has_loop(&run_id)).await;
 }
 
+/// Catches: a cancellation whose every attempt loses the Run's head to another
+/// writer leaving partial Invocation or Event writes behind, stopping before
+/// exhausting the outside-write retries, or answering anything other than
+/// [`Error::RunRequestNotYetRecorded`].
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancellation_whose_every_attempt_loses_the_head_answers_not_yet_recorded() {
+    let mut held = Held::new(answering(), Arc::new(NoopExecutionObserver), true).await;
+    held.stream.request(1, forecast(None));
+    let _request = held.approval_request().await;
+    let before = held
+        .fixture
+        .run_record(&held.tool.workspace_id, &held.run_id)
+        .await;
+    let invocations_before = held
+        .fixture
+        .invocation_rows(&held.tool.workspace_id, &held.run_id)
+        .await;
+    let events_before = held
+        .fixture
+        .events_after(&held.tool.workspace_id, &held.run_id, 0)
+        .await;
+    let (install, remove) = match held.fixture.database.system() {
+        coral_db::DatabaseSystem::Sqlite => (
+            "CREATE TRIGGER move_head_under_cancel \
+             BEFORE UPDATE ON program_run_records \
+             WHEN NEW.state = 'canceled' \
+             BEGIN SELECT RAISE(IGNORE); END;",
+            "DROP TRIGGER move_head_under_cancel;",
+        ),
+        coral_db::DatabaseSystem::Postgres => (
+            "CREATE FUNCTION move_head_under_cancel() RETURNS trigger LANGUAGE plpgsql \
+             AS $$ BEGIN IF NEW.state = 'canceled' THEN RETURN NULL; END IF; RETURN NEW; END $$; \
+             CREATE TRIGGER move_head_under_cancel \
+             BEFORE UPDATE ON program_run_records \
+             FOR EACH ROW EXECUTE FUNCTION move_head_under_cancel();",
+            "DROP TRIGGER move_head_under_cancel ON program_run_records; \
+             DROP FUNCTION move_head_under_cancel();",
+        ),
+    };
+    held.fixture.inject_fault(install).await;
+    let clock_before = held.fixture.clock.next.load(Ordering::SeqCst);
+
+    let refused = held
+        .other
+        .cancel(
+            &held.tool.principal,
+            &held.tool.workspace_id,
+            &held.run_id,
+            &immediate(None, 100),
+        )
+        .await;
+
+    assert!(
+        matches!(refused, Err(Error::RunRequestNotYetRecorded)),
+        "{refused:?}"
+    );
+    assert_eq!(
+        held.fixture.clock.next.load(Ordering::SeqCst) - clock_before,
+        8,
+        "every outside-write attempt ran before answering not yet recorded"
+    );
+    assert_eq!(
+        held.fixture
+            .run_record(&held.tool.workspace_id, &held.run_id)
+            .await,
+        before
+    );
+    assert_eq!(
+        held.fixture
+            .invocation_rows(&held.tool.workspace_id, &held.run_id)
+            .await,
+        invocations_before
+    );
+    assert_eq!(
+        held.fixture
+            .events_after(&held.tool.workspace_id, &held.run_id, 0)
+            .await,
+        events_before
+    );
+
+    held.fixture.inject_fault(remove).await;
+    let canceled = held
+        .other
+        .cancel(
+            &held.tool.principal,
+            &held.tool.workspace_id,
+            &held.run_id,
+            &immediate(None, 100),
+        )
+        .await
+        .expect("once the head holds still, a retry records the cancellation");
+    assert_eq!(canceled.state(), RunState::Canceled);
+    assert_eq!(held.terminated().await, TerminateReason::Canceled);
+}
+
 /// Catches: a cancellation of a Run a Run Executor has not started that
 /// waits for a loop no Run will get: a waiting Run, and a taken one.
 #[tokio::test]
