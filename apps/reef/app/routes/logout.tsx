@@ -7,7 +7,6 @@ import { markAuthResponsePrivate } from '@/auth/response.server'
 import { coralWebSessionHandle } from '@/auth/session.server'
 import { appendSignOutCookies } from '@/auth/sign-out.server'
 import { runtimeConfigContext } from '@/lib/runtime-config.server'
-import { routePath } from '@/routing/routemap'
 
 export async function loader() {
   return markAuthResponsePrivate(redirect('/'))
@@ -34,7 +33,7 @@ export async function action({ context, request }: Route.ActionArgs) {
   await appendSignOutCookies(headers, request, config)
 
   // Land on the signed-out screen so sign-in does not start again by itself.
-  return markAuthResponsePrivate(redirect(`${routePath('login')}?signedOut=1`, { headers }))
+  return markAuthResponsePrivate(redirect('/login?signedOut=1', { headers }))
 }
 
 export default function Logout() {

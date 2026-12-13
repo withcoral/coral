@@ -14,7 +14,6 @@ import {
   privateHeaders,
 } from '@/lib/management.server'
 import { runtimeConfigContext } from '@/lib/runtime-config.server'
-import { routePath } from '@/routing/routemap'
 import { OrganizationGeneralPage } from '@/views/cloud/organization-general-page'
 
 export { ManagementErrorBoundary as ErrorBoundary } from '@/views/management/management-error'
@@ -82,7 +81,7 @@ export async function action({ request, context }: Route.ActionArgs) {
 
   const destination = runtimeConfig.consoleUrl
     ? `${runtimeConfig.consoleUrl}/organizations`
-    : `${routePath('login')}?signedOut=1`
+    : '/login?signedOut=1'
   return markAuthResponsePrivate(redirect(destination, { headers }))
 }
 

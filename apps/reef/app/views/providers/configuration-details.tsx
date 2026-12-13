@@ -1,12 +1,7 @@
 import { useId, useState } from 'react'
-import { Banner, Button, Card, Inputs, Typography } from '@/wax/components'
+import { Button, Inputs, Typography } from '@/wax/components'
 import { Disclosure } from '@/wax/components/disclosure'
-import type {
-  ConfigurationReviewView,
-  ConfigurationValues,
-  CredentialMethod,
-  SetupView,
-} from './types'
+import type { ConfigurationReviewView, CredentialMethod, SetupView } from './types'
 import * as styles from './providers.css'
 import { countLabel } from '@/wax/utils/count-label'
 import { filterQuery } from '@/wax/utils/filter-query'
@@ -50,47 +45,6 @@ export function authenticationOptions(review: ConfigurationReviewView): Authenti
   }))
 }
 
-/**
- * The method the document or server declares, or null when it declares none
- * usable. A recorded difference wins because confirmed values replace the
- * document's in `values`.
- */
-export function declaredAuthentication(
-  review: ConfigurationReviewView,
-): ConfigurationValues['authentication'] | null {
-  const difference = review.differences.find((item) => item.field === 'authentication.method')
-  if (difference?.document !== undefined) {
-    const normalized: Record<string, ConfigurationValues['authentication']> = {
-      none: 'none',
-      bearer: 'bearer',
-      header: 'header',
-      header_credentials: 'header',
-      basic: 'basic',
-      basic_auth: 'basic',
-      query: 'query',
-      query_credentials: 'query',
-      device: 'device',
-      oauth_device_code: 'device',
-      oauth: 'oauth',
-      oauth_authorization_code: 'oauth',
-    }
-    return normalized[difference.document] ?? null
-  }
-  switch (review.authenticationStatus) {
-    case 'explicit_anonymous':
-    case 'detected_anonymous':
-      return 'none'
-    case 'detected_bearer':
-      return 'bearer'
-    case 'detected_oauth':
-      return 'oauth'
-    case 'supported':
-      return review.values.authentication || null
-    default:
-      return null
-  }
-}
-
 /** Presentation only: preserve the domain's complete resolved URL, including its base path. */
 export function destinationGroups(setup: SetupView) {
   const groups = new Map<string, string[]>()
@@ -100,39 +54,6 @@ export function destinationGroups(setup: SetupView) {
     groups.set(url, tools)
   }
   return groups
-}
-
-/** A few words for the rail; the Review row carries the full summary. */
-export function configurationShortSummary(setup: SetupView) {
-  const review = setup.configuration
-  if (!review?.confirmed) return undefined
-  return authenticationLabels[review.values.authentication]
-}
-
-export function configurationSummary(setup: SetupView) {
-  const review = setup.configuration
-  if (!review?.confirmed) return undefined
-  const destinations = destinationGroups(setup).size
-  const servers = destinations || (setup.kind === 'mcp' ? 1 : review.values.servers.length)
-  const declared = declaredAuthentication(review)
-  const override = declared !== null && declared !== review.values.authentication
-  return `${authenticationLabels[review.values.authentication]} · ${countLabel(servers, 'server')}${
-    override ? ` · changed from the ${setup.kind === 'mcp' ? 'server' : 'document'}` : ''
-  }`
-}
-
-/**
- * How Coral signs in, without the server count: Review lists the destinations
- * themselves beside the tools that use them, so a count only repeats them.
- */
-export function signInSummary(setup: SetupView) {
-  const review = setup.configuration
-  if (!review?.confirmed) return undefined
-  const declared = declaredAuthentication(review)
-  const override = declared !== null && declared !== review.values.authentication
-  return `${authenticationLabels[review.values.authentication]}${
-    override ? ` · changed from the ${setup.kind === 'mcp' ? 'server' : 'document'}` : ''
-  }`
 }
 
 /** Coral is still to read the tools, so no count can be trusted yet. */
@@ -163,76 +84,6 @@ export function toolCount(setup: SetupView) {
     ...review.servers.flatMap((server) => server.tools),
   ]).size
   return setup.kind === 'mcp' && counted === 0 ? null : counted
-}
-
-/**
- * What the document or server says about signing in: the method's own label
- * when it names one, otherwise why it does not.
- */
-export function declaredSignInLabel(review: ConfigurationReviewView) {
-  const declared = declaredAuthentication(review)
-  const unnamed: Record<string, string> = {
-    missing: 'Not specified',
-    metadata_missing: 'Not specified',
-    unused: 'Listed, none chosen',
-    unsupported: 'Not usable by Coral',
-    ambiguous: 'Mixed',
-    supported: 'Specified',
-  }
-  return declared
-    ? authenticationLabels[declared]
-    : (unnamed[review.authenticationStatus] ?? 'Unclear')
-}
-
-/** Safe discovery facts, including tools that cannot yet run. Missing previews are not empty catalogs. */
-export function DiscoverySummary({ setup }: { setup: SetupView }) {
-  const review = setup.configuration
-  if (!review) return null
-  const waiting = awaitingDiscovery(setup)
-  const tools = toolCount(setup)
-  const signIn = declaredSignInLabel(review)
-  return (
-    <>
-      <Card.Container>
-        <div className={styles.stack}>
-          <ConfigurationFact
-            label={setup.kind === 'mcp' ? 'MCP server URL' : 'Source'}
-            value={setup.sourceLabel}
-          />
-          <div className={styles.facts}>
-            <ConfigurationFact
-              label="Tools"
-              value={
-                waiting
-                  ? 'Sign in to list tools'
-                  : (tools?.toLocaleString('en-US') ?? 'Not counted yet')
-              }
-            />
-            <ConfigurationFact
-              label="Servers"
-              value={countLabel(setup.kind === 'mcp' ? 1 : review.servers.length, 'server')}
-            />
-            <ConfigurationFact label="Sign-in" value={signIn} />
-          </div>
-        </div>
-      </Card.Container>
-      {!waiting && tools === 0 && (
-        <Banner title="No tools found">Check the document or server, or change the source.</Banner>
-      )}
-    </>
-  )
-}
-
-/** Read-only facts are text, not controls that look editable. */
-export function ConfigurationFact({ label, value }: { label: string; value: string }) {
-  return (
-    <div className={styles.choices} role="group" aria-label={label}>
-      <Typography.BodySmallStrong as="p">{label}</Typography.BodySmallStrong>
-      <Typography.BodySmall as="p" className={styles.longValue}>
-        {value || 'None'}
-      </Typography.BodySmall>
-    </div>
-  )
 }
 
 /** A bounded, searchable list shared by declaration, destination, and unavailable previews. */

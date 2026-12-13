@@ -170,7 +170,6 @@ export const field = style({
   minWidth: 0,
   maxWidth: 400,
 })
-export const roleTrigger = style({ justifyContent: 'space-between', minWidth: 120 })
 export const divider = style({ borderTop: `1px solid ${theme.stroke.secondary}`, paddingTop: 20 })
 // Cards in one row share its height; a short list does not shrink its card.
 export const cards = style({

@@ -594,7 +594,9 @@ export type SignInMethod =
 
 /** The button that opens the Sign-in menu. It reads the chosen method, or "Choose a method". */
 export function signInPicker(page: Page) {
-  return page.getByRole('group', { name: 'Sign-in', exact: true }).getByRole('button')
+  return page
+    .getByRole('group', { name: 'Sign-in', exact: true })
+    .getByRole('button', { name: /^Sign-in method/ })
 }
 
 /** Chooses a sign-in method from the Sign-in menu. */

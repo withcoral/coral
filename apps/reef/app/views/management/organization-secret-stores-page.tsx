@@ -1,8 +1,9 @@
 import { useDeferredValue, useRef, useState } from 'react'
-import { CatalogFilterMenu, CatalogToolbar, type CatalogFilterOptions } from '@/components/catalog'
+import { CatalogToolbar } from '@/components/catalog'
 import { EmptyPage } from '@/components/empty-page'
 import { filterQuery } from '@/wax/utils/filter-query'
 import { Button, Combobox, Table, Typography } from '@/wax/components'
+import { Picker, type PickerOption } from '@/wax/components/picker'
 import { Tooltip } from '@/wax/components/tooltip'
 import { Pill } from '@/wax/components/pill'
 import { Status } from '@/wax/components/status'
@@ -56,7 +57,7 @@ const SORT_COLUMNS = {
 
 type StatusFilter = 'all' | 'available' | 'blocked'
 
-const STATUS_FILTERS: CatalogFilterOptions<StatusFilter> = [
+const STATUS_FILTERS: readonly PickerOption<StatusFilter>[] = [
   { value: 'all', label: 'All statuses', icon: 'ListFilter' },
   { value: 'available', label: 'Available', icon: 'CircleCheck' },
   // The same shape a blocked row's status shows.
@@ -111,8 +112,9 @@ export function OrganizationSecretStoresPage({
           onChange: setInput,
         }}
       >
-        <CatalogFilterMenu
+        <Picker
           ariaLabel="Filter secret stores by status"
+          announceValue
           options={STATUS_FILTERS}
           value={status}
           onChange={setStatus}

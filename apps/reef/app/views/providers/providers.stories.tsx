@@ -131,7 +131,7 @@ export const ConfigurationDeclaredBearer: Story = {
 }
 async function chooseSignIn(canvasElement: HTMLElement, method: string) {
   const field = within(canvasElement).getByRole('group', { name: 'Sign-in' })
-  await userEvent.click(within(field).getByRole('button'))
+  await userEvent.click(within(field).getByRole('button', { name: /^Sign-in method/ }))
   const body = within(canvasElement.ownerDocument.body)
   await userEvent.click(await body.findByRole('menuitemradio', { name: method }))
 }
@@ -142,7 +142,9 @@ export const ConfigurationOverridesDocument: Story = {
   play: async ({ canvas, canvasElement }) => {
     await chooseSignIn(canvasElement, 'Bearer token')
     await expect(
-      within(canvas.getByRole('group', { name: 'Sign-in' })).getByRole('button'),
+      within(canvas.getByRole('group', { name: 'Sign-in' })).getByRole('button', {
+        name: /^Sign-in method/,
+      }),
     ).toHaveTextContent('Bearer token')
   },
 }

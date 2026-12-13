@@ -1,6 +1,7 @@
 import { useDeferredValue, useRef, useState } from 'react'
-import { CatalogFilterMenu, CatalogToolbar, type CatalogFilterOptions } from '@/components/catalog'
+import { CatalogToolbar } from '@/components/catalog'
 import { Button, Menu, Table } from '@/wax/components'
+import { Picker, type PickerOption } from '@/wax/components/picker'
 import { Pill } from '@/wax/components/pill'
 import { TruncatedList } from '@/components/truncated-list'
 import { StatePill } from './access'
@@ -18,7 +19,7 @@ import type {
 
 type StateFilter = 'all' | OrganizationWorkspaceView['state']
 
-const STATE_FILTERS: CatalogFilterOptions<StateFilter> = [
+const STATE_FILTERS: readonly PickerOption<StateFilter>[] = [
   { value: 'all', label: 'All states', icon: 'ListFilter' },
   { value: 'active', label: 'Active', icon: 'CircleCheck' },
   { value: 'archived', label: 'Archived', icon: 'Archive' },
@@ -69,8 +70,9 @@ export function OrganizationWorkspacesPage({
           onChange: setInput,
         }}
       >
-        <CatalogFilterMenu
+        <Picker
           ariaLabel="Filter workspaces by state"
+          announceValue
           options={STATE_FILTERS}
           value={state}
           onChange={setState}

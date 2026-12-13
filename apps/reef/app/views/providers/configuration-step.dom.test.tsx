@@ -1,9 +1,10 @@
 /** @vitest-environment happy-dom */
 
-import { act } from 'react'
+import { act, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { createMemoryRouter, RouterProvider } from 'react-router'
 import { screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { ConfigurationStep } from './configuration-step'
@@ -510,4 +511,126 @@ it('shows a refused automatic client setup on Client ID, in place of its hint', 
   expect(document.body.textContent).not.toContain('Leave empty to use automatic client setup.')
   expect(alerts()).toEqual([])
   expect(document.body.textContent?.split(message).length).toBe(2)
+})
+
+// Catches: dirty tracking that relies on DOM input events and misses React-controlled
+// hidden fields updated by Picker menus, recipe refills, namespace state, or secret entry.
+it('tracks dirty state across Picker choices, recipe refills, namespace changes, and client secrets', async () => {
+  const user = userEvent.setup()
+  const onDirtyChange = vi.fn()
+  const choiceRecipe: RecipeConfigurationView = {
+    id: 'datadog_choice',
+    inputs: [
+      {
+        name: 'region',
+        label: 'Region',
+        description: '',
+        type: 'string',
+        defaultValue: 'datadoghq.com',
+        choices: ['datadoghq.com', 'datadoghq.eu'],
+      },
+    ],
+    suggestedMethods: ['oauth'],
+    values: {
+      authentication: 'oauth',
+      servers: [
+        {
+          declaration: '#/servers',
+          url: 'https://api.{{input.region}}/v1',
+          custom: true,
+          variables: {},
+        },
+      ],
+    },
+    application: {
+      mode: 'manual',
+      clientId: 'recipe-client',
+      authentication: 'post',
+      pkce: 's256',
+    },
+  }
+  function Harness() {
+    const [namespace, setNamespace] = useState('datadog')
+    return (
+      <>
+        <button type="button" onClick={() => setNamespace('datadog_eu')}>
+          Use EU namespace
+        </button>
+        <button type="button" onClick={() => setNamespace('datadog')}>
+          Reset namespace
+        </button>
+        <ConfigurationStep
+          setup={{
+            ...setup,
+            configuration: {
+              ...review,
+              authenticationMethods: ['oauth', 'none'],
+              values: {
+                ...review.values,
+                authentication: 'oauth',
+                authorizationUrl: 'https://auth.example.test/authorize',
+                tokenUrl: 'https://auth.example.test/token',
+              },
+            },
+          }}
+          form={{ csrf: 'test-csrf', requestId: 'test-request' }}
+          pending={false}
+          recipe={choiceRecipe}
+          namespace={namespace}
+          onNamespace={setNamespace}
+          onDirtyChange={onDirtyChange}
+        />
+      </>
+    )
+  }
+  const router = createMemoryRouter([{ path: '*', Component: Harness }], {
+    initialEntries: ['/workspaces/demo/providers/new'],
+  })
+  const container = document.createElement('div')
+  document.body.append(container)
+  const root = createRoot(container)
+  roots.push(root)
+  routers.push(router)
+  await act(async () => root.render(<RouterProvider router={router} />))
+
+  expect(onDirtyChange).toHaveBeenLastCalledWith(false)
+
+  // Recipe Picker choice updates hidden recipeInputs and refills server URLs without a DOM input event.
+  await user.click(screen.getByRole('button', { name: 'datadoghq.com' }))
+  await user.click(await screen.findByRole('menuitemradio', { name: 'datadoghq.eu' }))
+  expect(onDirtyChange).toHaveBeenLastCalledWith(true)
+
+  // Reverting the Picker choice returns the step to clean.
+  await user.click(screen.getByRole('button', { name: 'datadoghq.eu' }))
+  await user.click(await screen.findByRole('menuitemradio', { name: 'datadoghq.com' }))
+  expect(onDirtyChange).toHaveBeenLastCalledWith(false)
+
+  // Sign-in method Picker updates the serialized configuration hidden input.
+  await user.click(screen.getByRole('button', { name: 'Sign-in method: OAuth authorization code' }))
+  await user.click(await screen.findByRole('menuitemradio', { name: 'No authentication' }))
+  expect(onDirtyChange).toHaveBeenLastCalledWith(true)
+
+  await user.click(screen.getByRole('button', { name: 'Sign-in method: No authentication' }))
+  await user.click(await screen.findByRole('menuitemradio', { name: 'OAuth authorization code' }))
+  expect(onDirtyChange).toHaveBeenLastCalledWith(false)
+
+  // Programmatic namespace state update marks dirty and reverts cleanly.
+  await user.click(screen.getByRole('button', { name: 'Use EU namespace' }))
+  expect(onDirtyChange).toHaveBeenLastCalledWith(true)
+  await user.click(screen.getByRole('button', { name: 'Reset namespace' }))
+  expect(onDirtyChange).toHaveBeenLastCalledWith(false)
+
+  // Uncontrolled write-only client secret input marks dirty and reverts when cleared or unmounted.
+  const secretInput = screen.getByLabelText('Client secret')
+  await user.type(secretInput, 's3cr3t')
+  expect(onDirtyChange).toHaveBeenLastCalledWith(true)
+  await user.clear(secretInput)
+  expect(onDirtyChange).toHaveBeenLastCalledWith(false)
+
+  await user.type(secretInput, 's3cr3t')
+  expect(onDirtyChange).toHaveBeenLastCalledWith(true)
+  await user.click(screen.getByRole('radio', { name: 'Public client' }))
+  expect(onDirtyChange).toHaveBeenLastCalledWith(true)
+  await user.click(screen.getByRole('radio', { name: 'Secret in request body' }))
+  expect(onDirtyChange).toHaveBeenLastCalledWith(false)
 })

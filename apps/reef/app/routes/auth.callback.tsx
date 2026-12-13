@@ -5,7 +5,6 @@ import type { Route } from './+types/auth.callback'
 import { completeCoralOAuthLogin, type FailedSignIn } from '@/auth/coral-oauth.server'
 import { markAuthResponsePrivate } from '@/auth/response.server'
 import { runtimeConfigContext } from '@/lib/runtime-config.server'
-import { routePath } from '@/routing/routemap'
 import * as Button from '@/wax/components/button'
 import * as DescriptionList from '@/wax/components/description-list'
 import { PageTitle } from '@/wax/components/page-title'
@@ -51,7 +50,7 @@ export function ErrorBoundary() {
           </>
         ) : null}
         <div className={styles.actions}>
-          <Button.InternalLink to={routePath('login')}>Try again</Button.InternalLink>
+          <Button.InternalLink to="/login">Try again</Button.InternalLink>
         </div>
       </section>
     </main>

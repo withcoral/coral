@@ -5,29 +5,27 @@ import {
   useCallback,
   useDeferredValue,
   useEffect,
-  useId,
+  useEffectEvent,
   useMemo,
   useRef,
   useState,
 } from 'react'
-import { Link, useLocation, useNavigate, useNavigation, useRevalidator } from 'react-router'
+import { Link, useLocation, useNavigate } from 'react-router'
 
-import { ActionBar, Banner, Button, Dialog, Inputs, Typography } from '@/wax/components'
+import { ActionBar, Banner, Button, Inputs, Typography } from '@/wax/components'
 import { animations } from '@/wax/animations'
 import { Icon } from '@/wax/components/icon'
 import { KeyboardShortcut } from '@/wax/components/keyboard-shortcut'
 import { HighlightedMatches } from '@/wax/components/highlighted-matches'
 import { Logo } from '@/wax/components/logo'
 import { addToast } from '@/wax/components/toast'
-import { Markdown } from '@/wax/components/markdown'
 import { PageLayout } from '@/wax/components/page-layout'
 import { Picker } from '@/wax/components/picker'
-import { Pill, type PillColor } from '@/wax/components/pill'
-import { Stat } from '@/wax/components/stat'
+import { Pill } from '@/wax/components/pill'
 import { StatusDot } from '@/wax/components/status'
 import { InfoTip, Tooltip } from '@/wax/components/tooltip'
 import { SegmentedControl } from '@/wax/components/segmented-control'
-import { Meter, Sparkline } from '@/wax/components/charts'
+import { Meter } from '@/wax/components/charts'
 import { ToolName } from '@/wax/components/tool-name'
 import * as Table from '@/wax/components/table'
 import { CELL_HEIGHT_PX, groupHeadingHeightPx } from '@/wax/components/table'
@@ -42,7 +40,7 @@ import {
 } from '@/components/catalog'
 import { filterQuery, type FilterQuery } from '@/wax/utils/filter-query'
 import { EmptyPage } from '@/components/empty-page'
-import { PolicyToggle, policyOptions, type PolicyState } from '@/components/policy-toggle'
+import { policyOptions, type PolicyState } from '@/components/policy-toggle'
 import {
   byService,
   sourceButtonLabel,
@@ -53,14 +51,12 @@ import {
 import { useArrivalToast } from '@/lib/use-arrival-toast'
 import { ActionNotice, Fields } from '@/views/management/forms'
 import { ArchivedBanner, trail } from '@/views/management/layout'
-import { SavedAt } from '@/views/management/saved-at'
 
 import {
   AddProviderLauncher,
   needsSourceDetails,
   type AddProviderEntryProps,
 } from '@/views/providers/add-provider'
-import { toolCallPath } from '@/lib/call-root'
 import { ProviderMarksContext } from '@/views/activity/call-tool'
 import { countLabel } from '@/wax/utils/count-label'
 import { catalogMatches } from '@/views/providers/provider-catalog'
@@ -73,17 +69,16 @@ import {
   SHARED_TOOL_REMOVED,
   toolPath,
 } from './addresses'
-import { PrivateToolActions, PrivateToolDetail } from './private-tool-detail'
-import { SharedToolActions, SharedToolDetail, SharedToolProvenance } from './shared-tool-detail'
 import {
-  isSubAgent,
   needsSubAgentConsent,
   SubAgentConsent,
   subAgentOf,
   turnsOn,
   useAskSubAgentConsent,
 } from './sub-agent-consent'
-import { ToolDrawerHeader, ToolIdentity } from './tool-drawer'
+import { HintLabels, PolicySelect, RetryToolsButton } from './tool-controls'
+import { ToolDetailsDrawer } from './tool-details-drawer'
+import { FAILED_TOOLS, LOADING_TOOLS, providerLabel, toolLabel, usageOf } from './tool-labels'
 import { PolicyMutations, usePolicyMutations } from '@/views/providers/policy-mutations'
 import { useReadRecipe } from '@/views/providers/read-recipe'
 import {
@@ -95,14 +90,13 @@ import {
 } from '@/views/providers/selection'
 import type {
   FormContext,
-  ToolHintsView,
+  ProviderToolDetailView,
   ToolView,
   ProviderView,
   ToolCallCounts,
   ToolUsage,
 } from '@/views/providers/types'
 import type { ToolDetailView, ToolsPageProps } from './types'
-import type { ProviderToolDetailView } from '@/views/providers/types'
 import { visuallyHidden } from '@/wax/components/visually-hidden.css'
 import * as styles from './tools.css'
 
@@ -110,58 +104,6 @@ const bulkPolicyOptions = policyOptions.map(({ icon, ...option }) => ({
   ...option,
   icon: { color: 'secondary' as const, name: icon },
 }))
-
-// One label per declared hint. Coral never assumes a hint the provider did
-// not declare, so a tool without hints shows no label.
-const hintLabels: {
-  hint: keyof ToolHintsView
-  label: string
-  color: PillColor
-  tooltip: string
-}[] = [
-  {
-    hint: 'readOnly',
-    label: 'Read-only',
-    color: 'graySubtle',
-    tooltip: 'The provider says this tool changes nothing.',
-  },
-  {
-    hint: 'destructive',
-    label: 'Destructive',
-    color: 'red',
-    tooltip: 'The provider says this tool can delete or overwrite data.',
-  },
-  {
-    hint: 'idempotent',
-    label: 'Idempotent',
-    color: 'green',
-    tooltip: 'The provider says a repeated call has no further effect.',
-  },
-  {
-    hint: 'openWorld',
-    label: 'Open world',
-    color: 'graySubtle',
-    tooltip: 'The provider says this tool reaches systems outside the provider.',
-  },
-]
-
-/** The hints the provider declared true. A hint declared false or not at all shows nothing. */
-function shownHints(hints: ToolHintsView) {
-  return hintLabels.filter(({ hint }) => hints[hint] === true)
-}
-
-/** The provider's declared hints as small labels, only those declared true. */
-function HintLabels({ hints }: { hints: ToolHintsView }) {
-  return shownHints(hints).map(({ hint, label, color, tooltip }) => (
-    <Tooltip key={hint} content={tooltip} maxWidth={320}>
-      <span className={styles.inlineTooltipTarget} tabIndex={0}>
-        <Pill size="small" variant="outline" color={color}>
-          {label}
-        </Pill>
-      </span>
-    </Tooltip>
-  ))
-}
 
 export function ToolsPage(props: ToolsPageProps) {
   // A call path the page shows, such as one a publish review lists, names its
@@ -433,13 +375,6 @@ function CatalogMatch({
       })}
     </div>
   )
-}
-
-// The rail lists the shared and the private group under "Custom tools", so one word names each.
-function providerLabel(provider: ProviderView) {
-  if (provider.kind === 'private') return 'Private'
-  if (provider.kind === 'shared') return 'Shared'
-  return provider.displayName || provider.namespace
 }
 
 /**
@@ -1059,6 +994,7 @@ function ToolsTableScreen({
   const [closedKey, setClosedKey] = useState<string | null>(null)
   if (closedKey && routedKey !== closedKey) setClosedKey(null)
   const drawerKey = routedKey === closedKey ? null : routedKey
+  const drawerOpen = drawerKey !== null || unlistedTool !== null
   const activeKey = drawerKey ?? cursor
   // A press outside the cursor's row and the filter ends the cursor; the keys
   // start a new one.
@@ -1098,12 +1034,16 @@ function ToolsTableScreen({
     [activeKey, cursorOrder],
   )
   useEffect(() => {
-    if (!focusCursor.current) return
+    if (!focusCursor.current || !activeStop || drawerOpen) return
+    const mounted =
+      (activeStop.kind === 'heading' && activeStop.depth === 0) ||
+      (activeStop.index >= virtual.range.first && activeStop.index <= virtual.range.last)
+    if (!mounted) return
     const row = tableRef.current?.querySelector<HTMLElement>('[data-active]')
     if (!row) return
     focusCursor.current = false
     row.focus({ preventScroll: true })
-  })
+  }, [activeStop, drawerOpen, virtual.range])
   const moveCursor =
     (step: 1 | -1, inDrawer = false) =>
     (event: KeyboardEvent) => {
@@ -1133,20 +1073,21 @@ function ToolsTableScreen({
   // The drawer is a rail, which closes on Escape only from inside itself. From
   // the table beside it, the page closes it. A menu or a field keeps the key.
   // The rail stops the key before it bubbles to the window, so listen before it does.
+  const closeDrawer = useEffectEvent((event: KeyboardEvent) => {
+    if (event.key !== 'Escape' || event.repeat) return
+    // A browser or system shortcut keeps its own Escape.
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+    if (!cursorKeyApplies(event, { fromFilter: false, overControls: true })) return
+    event.preventDefault()
+    closeSelectedRoute()
+  })
   useEffect(() => {
     // A tool whose row is not listed yet opens the drawer with no row key.
-    if (!drawerKey && !unlistedTool) return
-    const closeDrawer = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.repeat) return
-      // A browser or system shortcut keeps its own Escape.
-      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
-      if (!cursorKeyApplies(event, { fromFilter: false, overControls: true })) return
-      event.preventDefault()
-      closeSelectedRoute()
-    }
-    window.addEventListener('keydown', closeDrawer, true)
-    return () => window.removeEventListener('keydown', closeDrawer, true)
-  })
+    if (!drawerOpen) return
+    const onKeyDown = (event: KeyboardEvent) => closeDrawer(event)
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
+  }, [drawerOpen])
   const toggleHeading = (stop: Extract<CursorStop, { kind: 'heading' }>) =>
     toggleCollapsed(stop.key, stop.index, stop.depth)
   // On a tool, ← and → step its policy through the toggle's order,
@@ -1503,11 +1444,8 @@ function useRevealScroll(
   tool: string | null,
   index: number | undefined,
 ) {
-  // The row's latest index, for the scroll below. This effect comes first, so
-  // the scroll reads the index of the same render.
-  const indexRef = useRef(index)
-  useEffect(() => {
-    indexRef.current = index
+  const scrollToTarget = useEffectEvent((depth: number) => {
+    if (index !== undefined) virtual.scrollToIndex(index, { depth })
   })
   const revealed = useRef<{ provider: string | null; tool: string | null }>({
     provider: null,
@@ -1520,10 +1458,8 @@ function useRevealScroll(
       provider === null ||
       (previous.provider === provider && (previous.tool === tool || tool === null))
     if (unchanged) return
-    const target = indexRef.current
     // A tool sits under its provider and group headings; a provider under the head.
-    if (target !== undefined) virtual.scrollToIndex(target, { depth: tool ? 2 : 0 })
-    // oxlint-disable-next-line react-hooks/exhaustive-deps, react/exhaustive-effect-dependencies -- The selected route, not the virtual handle, owns this scroll.
+    scrollToTarget(tool ? 2 : 0)
   }, [provider, tool])
   return useCallback((providerId: string, toolName: string | null = null) => {
     revealed.current = { provider: providerId, tool: toolName }
@@ -1739,10 +1675,6 @@ const TableSections = memo(function TableSections({
 
 const TOOL_FILTER_ID = 'tool-filter'
 
-const LOADING_TOOLS = 'Loading tools…'
-const FAILED_TOOLS = 'Could not load these tools.'
-const UNLISTED_TOOL = 'Could not load the policy of this tool.'
-
 /** A provider whose tools did not arrive. */
 function FailedToolsStatus() {
   return (
@@ -1750,26 +1682,6 @@ function FailedToolsStatus() {
       <span>{FAILED_TOOLS}</span>
       <RetryToolsButton />
     </span>
-  )
-}
-
-/** Reads the whole catalog again. A revalidation during a navigation reloads only
- * what that navigation reloads, and opening a tool reuses the catalog, so Retry
- * waits for the page to settle. */
-function RetryToolsButton() {
-  const { revalidate, state } = useRevalidator()
-  const navigating = useNavigation().state !== 'idle'
-  return (
-    <Button.Container
-      type="button"
-      variant="secondary"
-      size="22"
-      disabled={state !== 'idle' || navigating}
-      onClick={() => void revalidate()}
-    >
-      <Button.Icon name="RefreshCw" />
-      <Button.Text>Retry</Button.Text>
-    </Button.Container>
   )
 }
 
@@ -1781,10 +1693,6 @@ const ARRIVALS: Record<(typeof ARRIVAL_FLAGS)[number], string> = {
   [SHARED_TOOL_REMOVED]: 'Shared tool removed',
 }
 const arrivalToast = (flag: (typeof ARRIVAL_FLAGS)[number]) => ({ title: ARRIVALS[flag] })
-
-/** The name that tells a tool apart in a control's label: two private tools can share a path. */
-const toolLabel = (tool: ToolView) =>
-  tool.agent ? `${tool.relativePath} of agent ${tool.agent.label}` : tool.relativePath
 
 // A heading's key in the collapsed set and the cursor order.
 const providerHeadingKey = (providerId: string) => `provider:${providerId}`
@@ -2194,66 +2102,6 @@ function cursorKeyApplies(
   return inDrawer || !target.closest('[role="dialog"], [role="alertdialog"]')
 }
 
-const PolicySelect = memo(function PolicySelect({
-  canChange,
-  compact = false,
-  form,
-  provider,
-  tool,
-}: {
-  canChange: boolean
-  /** Sized for a compact table row. */
-  compact?: boolean
-  form: FormContext
-  provider: ProviderView
-  tool: ToolView
-}) {
-  const mutations = usePolicyMutations()
-  const askSubAgentConsent = useAskSubAgentConsent()
-  const mutation = mutations.state(provider.id, tool.key)
-  const policy = mutation.policy ?? tool.policy
-  const ref = useRef<HTMLFormElement>(null)
-  return (
-    <form
-      method="post"
-      action={provider.path}
-      ref={ref}
-      className={styles.policyCell}
-      aria-busy={mutation.pending}
-    >
-      <Fields form={form} intent="policy" />
-      <input type="hidden" name="provider" value={provider.id} />
-      <input
-        type="hidden"
-        name={SELECTED_TOOL_FIELD}
-        value={encodeSelectedTool({ provider: provider.id, tool: tool.key })}
-      />
-      <PolicyToggle
-        size={compact ? 'small' : undefined}
-        disabled={!canChange || mutation.pending}
-        label={tool.agent ? `Policy for ${toolLabel(tool)}` : 'Policy'}
-        value={policy}
-        onChange={(value) => {
-          if (needsSubAgentConsent(provider, tool, policy, value))
-            return askSubAgentConsent({ provider, tool, access: value })
-          const data = new FormData(ref.current!)
-          data.set('access', value)
-          mutations.submit(data, provider.path)
-        }}
-      />
-      {mutation.failure && (
-        <Tooltip content={mutation.failure.reason} maxWidth={420}>
-          <span className={styles.inlineTooltipTarget} tabIndex={0}>
-            <Pill color="red">
-              {mutation.failure.status === 'failed' ? 'Not saved' : 'Not confirmed'}
-            </Pill>
-          </span>
-        </Tooltip>
-      )}
-    </form>
-  )
-})
-
 /** The table's status when the filter leaves no provider. It counts the
  * selected tools, which are all hidden then, and offers to show them. It says
  * nothing more while none are selected. */
@@ -2388,380 +2236,5 @@ function ProviderNotices({ provider, collapsed }: { provider: ProviderView; coll
         </Pill>
       )}
     </>
-  )
-}
-
-// A tool with no calls, one shared value per window, so a memoized row keeps it.
-const noUsage = new Map<number, ToolUsage>()
-function unused(days: number) {
-  let usage = noUsage.get(days)
-  if (!usage) {
-    usage = { calls: 0, daily: Array.from({ length: days }, () => 0), callers: [] }
-    noUsage.set(days, usage)
-  }
-  return usage
-}
-
-/** A tool's usage over the window; null while Coral cannot count calls. */
-function usageOf(toolCalls: ToolCallCounts | null, provider: ProviderView, tool: ToolView) {
-  if (!toolCalls) return null
-  return toolCalls.tools[selectionKey(provider.id, tool.key)] ?? unused(toolCalls.days)
-}
-
-/** When a day of the window was, counted back from now. */
-function dayAgo(day: number, days: number) {
-  const ago = days - 1 - day
-  return ago === 0 ? 'in the last 24 hours' : ago === 1 ? '1 day ago' : `${ago} days ago`
-}
-
-/** The hovered day's calls, then the window's total. */
-function usageTip(usage: ToolUsage, day: number) {
-  const days = usage.daily.length
-  return (
-    <>
-      <span className={styles.usageTipDay}>
-        {`${countLabel(usage.daily[day] ?? 0, 'call')} ${dayAgo(day, days)}`}
-      </span>
-      <span className={styles.usageTipTotal}>
-        {`${countLabel(usage.calls, 'call')} in ${days} days`}
-      </span>
-    </>
-  )
-}
-
-/** The drawer's policy control, headed as its Usage section is. */
-function ToolPolicySection(props: {
-  canChange: boolean
-  form: FormContext
-  provider: ProviderView
-  tool: ToolView
-}) {
-  const headingId = useId()
-  return (
-    <section aria-labelledby={headingId} className={styles.drawerSection}>
-      <Typography.BodyStrong as="h3" id={headingId}>
-        Policy
-      </Typography.BodyStrong>
-      <PolicySelect {...props} />
-    </section>
-  )
-}
-
-/** One tool's calls over the window: the total, each day, and who called it. */
-function ToolUsageSection({ usage }: { usage: ToolUsage }) {
-  const headingId = useId()
-  const days = usage.daily.length
-  return (
-    <section aria-labelledby={headingId} className={styles.usage}>
-      <Typography.BodyStrong as="h3" id={headingId}>
-        Usage
-      </Typography.BodyStrong>
-      <Stat
-        size="small"
-        icon="Activity"
-        label={`Calls in ${days} days`}
-        value={usage.calls.toLocaleString('en-US')}
-      />
-      <div className={styles.usageChart}>
-        <Sparkline
-          color="neutral"
-          variant="bars"
-          data={usage.daily}
-          fill
-          width={352}
-          height={56}
-          describe={(day) => usageTip(usage, day)}
-        />
-        <span className={styles.usageAxis} aria-hidden>
-          <span>{`${days} days ago`}</span>
-          <span>Last 24 hours</span>
-        </span>
-        {/* The bars are hidden from assistive technology and name a day only on
-            hover, so each day with calls is also read out here. */}
-        <ul aria-label="Calls by day" className={visuallyHidden}>
-          {usage.daily.flatMap((calls, day) =>
-            calls > 0
-              ? [<li key={day}>{`${countLabel(calls, 'call')} ${dayAgo(day, days)}`}</li>]
-              : [],
-          )}
-        </ul>
-      </div>
-      {usage.callers.length > 0 && (
-        <ul aria-label="Callers" className={styles.usageCallers}>
-          {usage.callers.map((caller) => (
-            <li key={caller.key} className={styles.usageCaller}>
-              {caller.agentPath ? (
-                <Link to={caller.agentPath} className={styles.usageCallerName}>
-                  {caller.label}
-                </Link>
-              ) : (
-                <span className={styles.usageCallerName}>{caller.label}</span>
-              )}
-              <Typography.BodySmall
-                as="span"
-                variant="tertiary"
-                className={styles.usageCallerCalls}
-              >
-                {countLabel(caller.calls, 'call')}
-              </Typography.BodySmall>
-            </li>
-          ))}
-        </ul>
-      )}
-    </section>
-  )
-}
-
-/** Names the group of the tool the drawer shows, above its name. */
-function drawerGroupLabel(provider: ProviderView, tool: ToolView) {
-  if (provider.kind === 'shared') return 'Shared tool'
-  if (provider.kind === 'private')
-    return tool.agent ? `Private tool of ${tool.agent.label}` : 'Your private tool'
-  return `${providerLabel(provider)} tool`
-}
-
-/** Its children, unless the drawer docks beside the table, whose rows already show them. */
-function UnlessDocked({ children }: { children: ReactNode }) {
-  return Dialog.useRailMode() === 'docked' ? null : children
-}
-
-function ToolDetailsDrawer({
-  provider: routedProvider,
-  canChange,
-  canDelete,
-  workspace,
-  detail: routedDetail,
-  form,
-  tool: routed,
-  unlisted,
-  toolCalls,
-  onClose,
-  onKeyDown,
-}: {
-  provider: ProviderView | undefined
-  canChange: boolean
-  /** The reader may delete a private tool they can open: the workspace is active. */
-  canDelete: boolean
-  workspace: ToolsPageProps['workspace']
-  /** What the table does not load of `tool`: its prose, or the source of a private or a shared tool. */
-  detail: ToolDetailView | null
-  /** Null shows no usage. */
-  toolCalls: ToolCallCounts | null
-  form: FormContext
-  tool: ToolView | null
-  /** The routed provider tool when its row is not listed yet: no policy to show. */
-  unlisted: ProviderToolDetailView | null
-  /** Runs as the close starts, so the URL and the keys follow it at once. */
-  onClose: () => void
-  onKeyDown: (event: KeyboardEvent) => void
-}) {
-  // The drawer lives on the page, so the URL can close it at once. Its exit
-  // then plays with the tool it last showed.
-  const [shown, setShown] = useState({
-    tool: routed,
-    provider: routedProvider,
-    detail: routedDetail,
-  })
-  if (
-    routed &&
-    (routed !== shown.tool || routedProvider !== shown.provider || routedDetail !== shown.detail)
-  ) {
-    setShown({ tool: routed, provider: routedProvider, detail: routedDetail })
-  }
-  const { tool, provider, detail } = shown
-  const saved = detail?.kind === 'private' ? detail : null
-  const shared = detail?.kind === 'shared' ? detail : null
-  const authored = saved ?? shared
-  const prose = detail?.kind === 'provider' ? detail : null
-  const summary = prose?.summary.trim() ?? ''
-  const description = prose?.description.trim() ?? ''
-  const callPath = tool && provider ? toolCallPath(provider.callRoot, tool.relativePath) : ''
-  const usage = tool && provider ? usageOf(toolCalls, provider, tool) : null
-  // A policy change saved here does not reload the catalog, so a publish
-  // starts from the policy the reader now sees, not the loaded one.
-  const mutations = usePolicyMutations()
-  const policy =
-    tool && provider ? (mutations.state(provider.id, tool.key).policy ?? tool.policy) : undefined
-  // The drawer stays open from one tool to the next, so only its content
-  // changes. The content mounts once per tool, which starts it at the top.
-  const popup = useRef<HTMLDivElement>(null)
-  const scrollToTop = useCallback((content: HTMLDivElement | null) => {
-    if (content) popup.current?.scrollTo?.({ top: 0 })
-  }, [])
-  return (
-    // The table stays usable beside the drawer: a press on another row opens that tool.
-    // On a wide screen the drawer docks, as the activity page's does.
-    <Dialog.Rail
-      docked
-      open={routed !== null || unlisted !== null}
-      onOpenChange={(open) => {
-        if (!open) onClose()
-      }}
-    >
-      <Dialog.Portal>
-        <Dialog.Backdrop />
-        <Dialog.Popup
-          ref={popup}
-          // Floating beside the table, a private or a shared tool shows its source,
-          // which needs the room. Docked, the drawer takes its share of the row.
-          size={provider && holdsAuthoredTools(provider) ? 'xl' : 'm'}
-          placement="right"
-          fullWidthOnMobile
-          onKeyDown={(event) => onKeyDown(event.nativeEvent)}
-        >
-          {!routed && unlisted && routedProvider ? (
-            <div key={unlisted.relativePath} ref={scrollToTop} className={styles.stack}>
-              <ToolDrawerHeader
-                group={{
-                  label: providerLabel(routedProvider),
-                  logo: providerLabel(routedProvider),
-                  icons: routedProvider.icons,
-                }}
-                title={unlisted.relativePath}
-              />
-              {routedProvider.toolsRead === 'loading' || routedProvider.rereading ? (
-                <Typography.BodySmall as="p" variant="secondary">
-                  {LOADING_TOOLS}
-                </Typography.BodySmall>
-              ) : (
-                <span className={styles.noMatchStatus}>
-                  <span>{UNLISTED_TOOL}</span>
-                  <RetryToolsButton />
-                </span>
-              )}
-              {unlisted.description.trim() &&
-              unlisted.description.trim() !== unlisted.summary.trim() ? (
-                <Markdown>{unlisted.description}</Markdown>
-              ) : (
-                unlisted.summary.trim() && (
-                  <Typography.BodySmall as="p">{unlisted.summary}</Typography.BodySmall>
-                )
-              )}
-            </div>
-          ) : tool && provider ? (
-            // Two private tools can have one call path: your own and an agent's.
-            <div key={`${callPath}:${tool.key}`} ref={scrollToTop} className={styles.stack}>
-              <ToolDrawerHeader
-                group={{
-                  label: drawerGroupLabel(provider, tool),
-                  logo: providerLabel(provider),
-                  icons: provider.icons,
-                }}
-                title={tool.relativePath}
-                actions={
-                  saved ? (
-                    <PrivateToolActions
-                      detail={saved}
-                      callPath={callPath}
-                      form={form}
-                      canDelete={canDelete}
-                      // An archived workspace accepts no publish, an owner's included.
-                      publish={
-                        canChange
-                          ? {
-                              workspacePath: workspace.path,
-                              policy: policy ?? tool.policy,
-                              currentUser: workspace.currentUser,
-                            }
-                          : canDelete && workspace.effectiveRole !== 'owner'
-                            ? 'owner-only'
-                            : null
-                      }
-                    />
-                  ) : shared ? (
-                    <SharedToolActions
-                      detail={shared}
-                      callPath={callPath}
-                      form={form}
-                      canChange={canChange}
-                    />
-                  ) : null
-                }
-              />
-              <ToolIdentity
-                callPath={callPath}
-                provenance={
-                  saved ? (
-                    <>
-                      {`Saved by ${tool.agent?.label ?? 'you'} · `}
-                      <SavedAt at={saved.savedAt} />
-                    </>
-                  ) : shared ? (
-                    <SharedToolProvenance detail={shared} currentUser={workspace.currentUser} />
-                  ) : null
-                }
-              />
-              {provider.searchIndex?.state === 'pending' && (
-                <Banner variant="info" title="Indexing…">
-                  Search cannot find this tool yet. Agents can still call it.
-                </Banner>
-              )}
-              {provider.searchIndex?.state === 'failed' && (
-                <Banner variant="info" title="Not in search">
-                  Search cannot find this tool. Agents can still call it.
-                </Banner>
-              )}
-              {isSubAgent(provider, tool) && (policy ?? tool.policy) === 'disabled' && (
-                <Banner variant="info" title="Blocked">
-                  A workspace owner can turn it on. A new base URL for its model blocks it again.
-                </Banner>
-              )}
-              {!tool.available && (
-                <Banner variant="warning" title="Unavailable">
-                  {tool.reasons.join(' ') || 'Coral did not provide a reason.'}
-                </Banner>
-              )}
-              {/* A tool with no description shows none, not a line that says so. */}
-              {authored ? (
-                <Markdown>{authored.description}</Markdown>
-              ) : description && description !== summary ? (
-                <Markdown>{prose!.description}</Markdown>
-              ) : (
-                summary && <Typography.BodySmall as="p">{summary}</Typography.BodySmall>
-              )}
-              {shownHints(tool.hints).length > 0 && (
-                <div className={styles.pills}>
-                  <HintLabels hints={tool.hints} />
-                </div>
-              )}
-              {/* Docked, the drawer sits beside the tool's row, which shows and changes its
-                  policy. Floating, the drawer covers that column, so it shows the policy. */}
-              <UnlessDocked>
-                <ToolPolicySection
-                  canChange={canChange}
-                  form={form}
-                  provider={provider}
-                  tool={tool}
-                />
-              </UnlessDocked>
-              {usage ? (
-                <ToolUsageSection usage={usage} />
-              ) : (
-                toolCalls && (
-                  <Typography.BodySmall as="p" variant="secondary">
-                    {`No calls in the last ${toolCalls.days} days.`}
-                  </Typography.BodySmall>
-                )
-              )}
-              {saved && <PrivateToolDetail detail={saved} />}
-              {shared && (
-                <SharedToolDetail
-                  detail={shared}
-                  form={form}
-                  workspace={workspace}
-                  canChange={canChange}
-                  policy={policy ?? tool.policy}
-                />
-              )}
-            </div>
-          ) : (
-            <>
-              <Dialog.Title>Tool details</Dialog.Title>
-              <Dialog.Close />
-            </>
-          )}
-        </Dialog.Popup>
-      </Dialog.Portal>
-    </Dialog.Rail>
   )
 }

@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react'
 import { Banner, Button, Menu, Typography } from '@/wax/components'
 import { Pill } from '@/wax/components/pill'
+import { Picker } from '@/wax/components/picker'
 import { InfoTip } from '@/wax/components/tooltip'
 import type {
   ActionResult,
@@ -13,7 +14,7 @@ import type {
 } from './types'
 import { toolbarActionLabel } from '@/components/catalog'
 import { AddMembersDialog } from './add-members-dialog'
-import { ActionDialog, ActionNotice, RoleField } from './forms'
+import { ActionDialog, ActionNotice, ROLE_OPTIONS } from './forms'
 import { ArchivedBanner, ManagementLayout, trail, PageIntro } from './layout'
 import { personLabel } from './person'
 import { MembersTable } from './members-table'
@@ -211,10 +212,13 @@ function MembershipActions({
           <>
             <div className={styles.roleField}>
               <Typography.BodySmallStrong as="span">Role</Typography.BodySmallStrong>
-              <RoleField
-                label={`Role for ${personLabel(m.profile)}`}
-                defaultValue={m.role}
-                fullWidth
+              <Picker
+                ariaLabel={`Role for ${personLabel(m.profile)}`}
+                announceValue
+                fill
+                name="role"
+                options={ROLE_OPTIONS}
+                value={role}
                 onChange={setRole}
               />
             </div>

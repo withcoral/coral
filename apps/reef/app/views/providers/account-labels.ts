@@ -28,11 +28,6 @@ const audiences = {
       'Each person connects their own account. Workspace owners connect accounts for agents.',
     reconnect:
       'Reconnect your account after you save the changes. Reconnect each agent account. Other users reconnect their own accounts.',
-    help: {
-      fixed: 'People and agents use one shared account for calls through this namespace.',
-      caller:
-        'Connect your own account when you use this provider. Workspace owners connect accounts for agents.',
-    },
   },
   local: {
     shareTitle: 'Share this account with your agents?',
@@ -46,11 +41,6 @@ const audiences = {
     sharedAccount: 'You and your agents use this shared account.',
     individualAccounts: 'You connect your own account and a separate account for each agent.',
     reconnect: 'Reconnect your account after you save the changes. Reconnect each agent account.',
-    help: {
-      fixed: 'You and your agents use one shared account for calls through this namespace.',
-      caller:
-        'Connect your own account when you use this provider. Connect a separate account for each agent.',
-    },
   },
 }
 
@@ -58,11 +48,6 @@ export type AccountAudience = (typeof audiences)['workspace']
 
 export function useAccountAudience(): AccountAudience {
   return audiences[useLocalDeployment() ? 'local' : 'workspace']
-}
-
-/** What each account choice means for the people and agents who call the provider. */
-export function accountHelp(audience: AccountAudience): Record<AccountChoice, string> {
-  return { none: 'Coral sends no account credentials with tool calls.', ...audience.help }
 }
 
 /**

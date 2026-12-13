@@ -3,11 +3,12 @@ import { useFetcher } from 'react-router'
 import { toolbarActionLabel } from '@/components/catalog'
 import { Banner, Button, Dialog, Inputs, Menu, Typography } from '@/wax/components'
 import { CodeBlock } from '@/wax/components/code-block'
+import { Picker } from '@/wax/components/picker'
 import { addToast } from '@/wax/components/toast'
-import { ActionDialog, ActionDialogContent, ActionNotice, PersonField, RoleField } from './forms'
+import { ActionDialog, ActionDialogContent, ActionNotice, ROLE_OPTIONS } from './forms'
 import { ManagementLayout, trail } from './layout'
 import { MembersTable } from './members-table'
-import { personLabel } from './person'
+import { personLabel, personName } from './person'
 import type {
   ActionResult,
   FormContext,
@@ -569,11 +570,14 @@ function OrganizationMembershipActions({
           <>
             <div className={styles.roleField}>
               <Typography.BodySmallStrong as="span">Role</Typography.BodySmallStrong>
-              <RoleField
-                label={`Role for ${label}`}
-                defaultValue={editableRole}
-                fullWidth
-                onChange={(next) => setRole(next === 'owner' ? 'owner' : 'member')}
+              <Picker
+                ariaLabel={`Role for ${label}`}
+                announceValue
+                fill
+                name="role"
+                options={ROLE_OPTIONS}
+                value={role}
+                onChange={setRole}
               />
             </div>
             {self && editableRole === 'owner' && role === 'member' && (
@@ -601,13 +605,22 @@ function OrganizationMembershipActions({
               </ul>
             </div>
             {candidates.length > 0 ? (
-              <PersonField
-                label="New owner"
-                name="transferTo"
-                people={candidates}
-                currentUser={currentUser}
-                onChange={setTransferTo}
-              />
+              <div className={styles.field}>
+                <Typography.BodySmallStrong as="span">New owner</Typography.BodySmallStrong>
+                <Picker
+                  ariaLabel="New owner"
+                  announceValue
+                  fill
+                  name="transferTo"
+                  placeholder="Choose a person"
+                  value={transferTo}
+                  options={candidates.map((p) => ({
+                    value: p.name,
+                    label: personName(p.profile, currentUser),
+                  }))}
+                  onChange={setTransferTo}
+                />
+              </div>
             ) : (
               <Banner variant="warning">
                 No other enabled member can take over. You cannot remove this person now.

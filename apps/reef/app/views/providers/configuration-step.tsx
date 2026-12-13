@@ -1,11 +1,10 @@
 import { RequestHeaders } from './request-headers'
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { Form } from 'react-router'
 import { Banner, Button, Card, Inputs, Table, Typography } from '@/wax/components'
-import { Icon } from '@/wax/components/icon'
 import { CodeBlock } from '@/wax/components/code-block'
 import { Picker } from '@/wax/components/picker'
-import { Tooltip } from '@/wax/components/tooltip'
+import { InfoTip, Tooltip } from '@/wax/components/tooltip'
 import { Fields } from '@/views/management/forms'
 import {
   defaultAnswers,
@@ -187,20 +186,6 @@ export function ConfigurationStep({
 }) {
   const formId = useId()
   const formRef = useRef<HTMLFormElement>(null)
-  const baseline = useRef<string | null>(null)
-  // Every field, controlled or not, posts through the form, so the posted
-  // values are the one thing to compare.
-  const checkDirty = () => {
-    if (!onDirtyChange || !formRef.current) return
-    const current = JSON.stringify(
-      [...new FormData(formRef.current)].filter(
-        ([name]) => !['csrf', 'requestId', 'intent'].includes(name),
-      ),
-    )
-    baseline.current ??= current
-    onDirtyChange(current !== baseline.current)
-  }
-  useEffect(checkDirty)
   const clientSecretId = useId()
   const fieldId = useId()
   const ids = {
@@ -253,6 +238,28 @@ export function ConfigurationStep({
       : review.values.authorizationUrl
     : value.authorizationUrl
   const submission = { ...value, authorizationUrl }
+  const configurationJson = JSON.stringify(submission)
+  const recipeInputsJson =
+    applied && applied.inputs.length > 0 ? JSON.stringify(answers) : undefined
+  const [baseline] = useState(() => ({
+    configurationJson,
+    recipeInputsJson,
+    namespace,
+  }))
+  const [applicationDirty, setApplicationDirty] = useState(false)
+  const [hasClientSecret, setHasClientSecret] = useState(false)
+  const clientSecretRef = useCallback((input: HTMLInputElement | null) => {
+    if (!input) setHasClientSecret(false)
+  }, [])
+  const dirty =
+    configurationJson !== baseline.configurationJson ||
+    recipeInputsJson !== baseline.recipeInputsJson ||
+    namespace !== baseline.namespace ||
+    applicationDirty ||
+    hasClientSecret
+  useEffect(() => {
+    onDirtyChange?.(dirty)
+  }, [dirty, onDirtyChange])
   const update = (patch: Partial<ConfigurationValues>) =>
     setValue((current) => ({ ...current, ...patch }))
   const setServer = (declaration: string, selection: ConfigurationValues['servers'][number]) => {
@@ -463,13 +470,12 @@ export function ConfigurationStep({
         reloadDocument
         className={styles.stack}
         aria-busy={pending}
-        onInput={checkDirty}
       >
         {compare && <ConfigurationChanges setup={setup} />}
         <Fields form={form} intent="configure" />
         <input type="hidden" name="setup" value={setup.id} />
         <input type="hidden" name="configurationRevision" value={review.revision} />
-        <input type="hidden" name="configuration" value={JSON.stringify(submission)} />
+        <input type="hidden" name="configuration" value={configurationJson} />
         <div className={styles.configureSplit}>
           <div className={styles.stack}>
             <TextField
@@ -508,7 +514,7 @@ export function ConfigurationStep({
               <>
                 {/* The recipe's own questions are fields like any other: each
                     carries its label and its guidance. */}
-                <input type="hidden" name="recipeInputs" value={JSON.stringify(answers)} />
+                <input type="hidden" name="recipeInputs" value={recipeInputsJson} />
                 {applied.inputs.map((input) =>
                   input.choices.length > 0 ? (
                     <div key={input.name} className={styles.field}>
@@ -560,15 +566,13 @@ export function ConfigurationStep({
                   Sign-in
                   <RequiredMark />
                 </Typography.BodySmallStrong>
-                <Tooltip content="How accounts sign in to this provider.">
-                  <span className={styles.helpIcon} tabIndex={0} aria-label="Sign-in help">
-                    <Icon name="Info" size="14" />
-                  </span>
-                </Tooltip>
+                <InfoTip ariaLabel="Sign-in help">How accounts sign in to this provider.</InfoTip>
               </div>
               <div className={styles.inlineControl}>
                 <Picker
                   id={ids.signIn}
+                  ariaLabel="Sign-in method"
+                  announceValue
                   invalid={Boolean(signInError)}
                   ariaDescribedBy={signInError ? `${ids.signIn}-error` : undefined}
                   placeholder="Choose a method"
@@ -691,15 +695,18 @@ export function ConfigurationStep({
                 applicationError={errors.application}
                 clientIdRefused={Boolean(errors['application.client_id'])}
                 configuring
+                onDirtyChange={setApplicationDirty}
                 clientSecretInput={
                   <>
                     <Typography.BodySmallStrong as="label" htmlFor={clientSecretId}>
                       Client secret
                     </Typography.BodySmallStrong>
                     <Inputs.CredentialInput
+                      ref={clientSecretRef}
                       id={clientSecretId}
                       name="clientSecret"
                       required={!setup.clientSecretConfigured}
+                      onChange={(event) => setHasClientSecret(event.currentTarget.value.length > 0)}
                     />
                   </>
                 }

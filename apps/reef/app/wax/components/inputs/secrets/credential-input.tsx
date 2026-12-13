@@ -20,6 +20,9 @@ export function CredentialInput({
   invalid = false,
   ariaDescribedBy,
   autoFocus,
+  onChange,
+  onInput,
+  ref,
 }: {
   id: string
   name?: string
@@ -34,11 +37,15 @@ export function CredentialInput({
   /** The id of the text that explains the value, such as its error. */
   ariaDescribedBy?: string
   autoFocus?: boolean
+  onChange?: React.ChangeEventHandler<HTMLInputElement>
+  onInput?: React.FormEventHandler<HTMLInputElement>
+  ref?: React.Ref<HTMLInputElement>
 }) {
   const [hidden, setHidden] = useState(masked)
   return (
     <div className={base.container}>
       <input
+        ref={ref}
         id={id}
         name={name}
         type={hidden ? 'password' : 'text'}
@@ -57,6 +64,8 @@ export function CredentialInput({
         aria-invalid={invalid || undefined}
         aria-describedby={ariaDescribedBy}
         data-invalid={invalid ? '' : undefined}
+        onChange={onChange}
+        onInput={onInput}
         className={classNames(base.input, styles.input, bare && base.bareInput)}
       />
       <IconButton
