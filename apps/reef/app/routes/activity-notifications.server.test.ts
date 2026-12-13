@@ -111,7 +111,9 @@ it.each(['complete', 'partial', 'no summaries'] as const)(
       watchActivity: changes.watch,
       browseRequiredActions: () => ({
         actionCount: page === 'partial' ? 2n : 1n,
-        actions: [page === 'no summaries' ? {} : { notification: first }],
+        actions: [
+          page === 'no summaries' ? {} : { notification: first, run: { intent: 'Private goal' } },
+        ],
         nextAfter: page === 'partial' ? 'more' : '',
       }),
     })
