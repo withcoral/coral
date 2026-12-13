@@ -93,30 +93,17 @@ async fn a_burst_of_emits_commits_in_chunks_and_stays_prefix_complete() {
 
 /// `RunModule::with_clock` injects one `coral_db::Clock` into both the Run
 /// Module and the Approval Module it builds, so acceptance, summary windows,
-/// and approval inspection and decisions read the injected clock instead of
-/// the host's wall clock.
+/// approval inspection and decisions, and Run completion read the injected
+/// clock instead of the host's wall clock.
 #[tokio::test]
 async fn run_module_and_its_approvals_share_the_injected_clock() {
     let fixture = TestModules::new(Arc::new(ImmediateEngine)).await;
     let start_at = coral_db::UnixNanos::new(978_307_200_000_000_000);
-    let decision_at = start_at
-        .checked_add(std::time::Duration::from_mins(5))
-        .unwrap();
-    let expiry = start_at
-        .checked_add(std::time::Duration::from_hours(1))
-        .unwrap();
+    let decision_at = start_at.saturating_add(std::time::Duration::from_secs(10));
+    let completed_at = start_at.saturating_add(std::time::Duration::from_secs(20));
+    let expiry = start_at.saturating_add(std::time::Duration::from_hours(1));
     let clock = Arc::new(coral_test_support::ManualClock::starting_at(start_at));
-    let runs = RunModule::new(
-        coral_outbound::DestinationPolicy::default(),
-        fixture.database.clone(),
-        fixture.workspaces.clone(),
-        fixture.providers.clone(),
-        crate::RuntimeLimits::default()
-            .with_compilation_timeout(coral_test_support::TEST_COMPILATION_TIMEOUT),
-        crate::CoralInstanceId::generate(),
-    )
-    .expect("build RunModule")
-    .with_clock(clock.clone());
+    let runs = fixture.runs.clone().with_clock(clock.clone());
     let approvals = runs.approvals();
     let window = runs.summary_window(1).expect("1-day window");
     assert_eq!(window.since(), start_at.get() - 86_400_000_000_000);
@@ -147,7 +134,7 @@ async fn run_module_and_its_approvals_share_the_injected_clock() {
         .await
         .unwrap();
 
-    let (run_id, _claim, stream) = super::run_streams::started_as(
+    let (run_id, _claim, mut stream) = super::run_streams::started_as(
         &runs,
         (&agent, &tool.workspace_id),
         "await coral.providers.weather.getForecast({});",
@@ -176,6 +163,22 @@ async fn run_module_and_its_approvals_share_the_injected_clock() {
         .expect("decide on injected clock");
     assert_eq!(decided.state, crate::approval::ApprovalState::Declined);
     assert_eq!(decided.decided_at_unix_nanos, Some(decision_at.get()));
+
+    stream
+        .until(|read| !super::run_stream_reconnect::answers(read, 1).is_empty())
+        .await;
+    clock.set(completed_at);
+    stream.request(2, super::run_stream_reconnect::finish_with("42"));
+    stream
+        .until(|read| {
+            read.contains(&super::run_streams::ended(
+                coral_run_executor::wire::v1::RunEnd::Succeeded,
+            ))
+        })
+        .await;
+    let completed = fixture.run_record(&tool.workspace_id, &run_id).await;
+    assert_eq!(completed.state, RunState::Succeeded);
+    assert_eq!(completed.terminal_at_unix_nanos, Some(completed_at.get()));
 
     clock.set(expiry);
     let expired = runs

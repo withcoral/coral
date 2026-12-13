@@ -620,8 +620,7 @@ pub async fn read_bounded_body(
 /// the bind guards and the auth URL validator: that helper's doc comment calls
 /// out `::ffff:127.0.0.1` as the case a divergent copy would get wrong, and a
 /// copy here did.
-#[must_use]
-pub fn is_explicit_loopback(url: &Url) -> bool {
+fn is_explicit_loopback(url: &Url) -> bool {
     match url.host() {
         Some(Host::Domain(host)) => host.trim_end_matches('.').eq_ignore_ascii_case("localhost"),
         Some(Host::Ipv4(address)) => is_loopback_ip(address.into()),

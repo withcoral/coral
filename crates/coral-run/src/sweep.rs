@@ -107,8 +107,8 @@ impl RunModule {
     ///
     /// # Errors
     ///
-    /// Returns a clock failure, or a database failure of the election or of
-    /// a read; the next pass tries again.
+    /// Returns a database failure of the election or of a read; the next pass
+    /// tries again.
     pub async fn sweep_runs(&self) -> Result<Option<Swept>, Error> {
         self.sweep(Pass::Periodic, PASS_LIMIT).await
     }
@@ -123,7 +123,8 @@ impl RunModule {
     ///
     /// # Errors
     ///
-    /// As [`Self::sweep_runs`].
+    /// Returns a database failure of the election or of a read; a periodic
+    /// pass tries again.
     pub async fn sweep_runs_at_boot(&self) -> Result<Option<Swept>, Error> {
         self.sweep(Pass::Boot, PASS_LIMIT).await
     }

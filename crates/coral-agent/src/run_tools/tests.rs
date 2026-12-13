@@ -212,6 +212,22 @@ async fn failures_show_only_what_is_safe() {
             json!({"error": {"code": "program_admission_failed", "message": "Program admission failed: TypeScript 1109 at 1:11: Expression expected."}}),
         ),
         (
+            "wrapped Workspace invalid input",
+            task_failure(coral_task::Error::Workspace(
+                coral_workspace::Error::InvalidInput("bad workspace input".into()),
+            ))
+            .text(),
+            json!({"error": {"code": "invalid_input", "message": "bad workspace input"}}),
+        ),
+        (
+            "non-refusal Workspace error",
+            task_failure(coral_task::Error::Workspace(
+                coral_workspace::Error::EtagMismatch,
+            ))
+            .text(),
+            json!({"error": {"code": "internal_error", "message": "Coral could not complete the tool call."}}),
+        ),
+        (
             "internal error",
             run_failure(internal).text(),
             json!({"error": {"code": "internal_error", "message": "Coral could not complete the tool call."}}),

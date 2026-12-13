@@ -135,7 +135,7 @@ impl RunModule {
     ///
     /// # Errors
     ///
-    /// Returns input, authority, compilation, package-limit, clock, worker, or
+    /// Returns input, authority, compilation, package-limit, worker, or
     /// persistence errors, and [`Error::ShuttingDown`] once the process is
     /// shutting down. Preparation and transactional rejection create no Run.
     /// A commit or post-commit launch error does not prove acceptance was undone.

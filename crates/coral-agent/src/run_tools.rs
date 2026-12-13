@@ -366,7 +366,10 @@ pub(crate) fn task_failure(error: coral_task::Error) -> Failure {
         return refusal_failure(refusal);
     }
     match error {
-        Error::InvalidInput(message) => Failure::shown("invalid_input", message),
+        Error::InvalidInput(message)
+        | Error::Workspace(coral_workspace::Error::InvalidInput(message)) => {
+            Failure::shown("invalid_input", message)
+        }
         Error::TaskNotFound => Failure::shown("task_not_found", "Task was not found."),
         Error::TaskClosed => Failure::shown(
             "task_closed",

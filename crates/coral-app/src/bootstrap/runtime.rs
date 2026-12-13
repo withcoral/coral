@@ -451,8 +451,10 @@ impl RunningRuntime {
                 lifecycle,
                 sign_in_mode: _,
                 #[cfg(test)]
-                    invite_mode: _,
+                invite_mode,
             } = self;
+            #[cfg(test)]
+            let _ = invite_mode;
             grpc.drain_runs().await;
             shutdown_components(grpc, auth_support, Some(mcp_http), lifecycle)
                 .await

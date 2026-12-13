@@ -122,6 +122,7 @@ const fn search_index_failure_reason(
     match reason {
         Failure::InvalidEntry => wire::SearchIndexFailureReason::InvalidEntry,
         Failure::TimedOut => wire::SearchIndexFailureReason::TimedOut,
+        Failure::Clock => wire::SearchIndexFailureReason::Clock,
         Failure::Corrupt => wire::SearchIndexFailureReason::Corrupt,
         Failure::Provider => wire::SearchIndexFailureReason::Provider,
         Failure::Database => wire::SearchIndexFailureReason::Database,

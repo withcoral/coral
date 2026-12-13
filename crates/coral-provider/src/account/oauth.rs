@@ -58,18 +58,13 @@ pub(super) fn validate_client_id(client_id: &str) -> Result<(), Error> {
 
 /// HTTPS, or HTTP on an explicit loopback host, without credentials or fragment.
 pub(super) fn validate_redirect_uri(redirect_uri: &str) -> Result<(), Error> {
-    let url = url::Url::parse(redirect_uri).map_err(|_error| Error::AccountInput)?;
-    let secure = match url.scheme() {
-        "https" => url.host().is_some(),
-        "http" => coral_outbound::is_explicit_loopback(&url),
-        _ => false,
-    };
-    if redirect_uri.len() > 4096
-        || !secure
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.fragment().is_some()
-    {
+    if redirect_uri.len() > 4096 {
+        return Err(Error::AccountInput);
+    }
+    let target =
+        coral_outbound::EndpointUrl::<coral_outbound::BrowserRedirect>::parse(redirect_uri)
+            .map_err(|_error| Error::AccountInput)?;
+    if target.private_use_scheme().is_some() {
         return Err(Error::AccountInput);
     }
     Ok(())
@@ -865,6 +860,7 @@ mod tests {
             "https://user:secret@reef.example.test/callback",
             "https://reef.example.test/callback#fragment",
             "ftp://localhost/callback",
+            "com.example.app:/callback",
         ] {
             assert!(
                 matches!(validate_redirect_uri(rejected), Err(Error::AccountInput)),

@@ -1774,15 +1774,7 @@ async fn the_task_modules_clock_dates_its_rechecks_and_its_commands_attempts() {
         .submit(&call(&goal, "Run on clock"), "return 42;", 30_000)
         .await
         .expect("RunModule accepts and runs the Program on the shared clock");
-    let wait = coral_run::RunObservation::initial(std::time::Duration::from_secs(5)).unwrap();
-    while !fixture
-        .runs
-        .observe(&fixture.actor, &fixture.workspace, accepted.run_id(), &wait)
-        .await
-        .unwrap()
-        .state()
-        .is_terminal()
-    {}
+    fixture.wait_for_terminal(accepted.run_id()).await;
     // The Workspace Owner reads the Agent's history.
     let attempts = fixture
         .tasks

@@ -198,11 +198,6 @@ async fn start(timing: Timing) -> Link {
     start_serving(timing, None).await
 }
 
-/// [`start`], stamping leases and relayed compiles with `clock`.
-async fn start_with_clock(timing: Timing, clock: Arc<dyn coral_db::Clock>) -> Link {
-    start_serving_with_clock(timing, None, clock).await
-}
-
 /// [`start`], serving Run streams with `run_streams`.
 async fn start_serving(timing: Timing, run_streams: Option<Arc<dyn RunStreamServer>>) -> Link {
     start_serving_with_clock(timing, run_streams, Arc::new(coral_db::SystemClock)).await
@@ -825,11 +820,12 @@ async fn the_lease_is_written_at_welcome_and_renewed_only_while_the_stream_is_op
     let start_at = coral_db::UnixNanos::new(978_307_200_000_000_000);
     let clock = coral_test_support::ManualClock::starting_at(start_at);
     let renewal = Duration::from_millis(50);
-    let link = start_with_clock(
+    let link = start_serving_with_clock(
         Timing {
             renewal,
             ..Timing::default()
         },
+        None,
         Arc::new(clock.clone()),
     )
     .await;
