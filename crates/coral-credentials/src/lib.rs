@@ -37,6 +37,21 @@ impl Secret {
         }
         Ok(Self(value))
     }
+
+    /// Accepts a nonempty bounded visible-ASCII secret (`1 B..=16 KiB`).
+    /// # Errors
+    /// Rejects empty, non-graphic-ASCII, or oversized credential input.
+    pub fn new_graphic_ascii(value: String) -> Result<Self, Error> {
+        let value = Zeroizing::new(value);
+        if value.is_empty()
+            || value.len() > 16 * 1024
+            || !value.bytes().all(|byte| byte.is_ascii_graphic())
+        {
+            return Err(Error::InvalidSecret);
+        }
+        Ok(Self(value))
+    }
+
     /// Provides credential material only to host credential injection.
     #[must_use]
     pub fn expose(&self) -> &str {
@@ -55,11 +70,10 @@ pub enum BearerTokenError {
     InvalidFormat,
 }
 
-/// A validated graphic-ASCII bearer token (`1 B..=16 KiB` via
-/// [`Self::nonempty`], or `32 B..=16 KiB` via [`Self::new`]), kept in zeroizing
-/// memory and redacted in [`std::fmt::Debug`].
+/// A validated graphic-ASCII bearer token (`32 B..=16 KiB`), kept in
+/// [`Secret`]-backed zeroizing memory and redacted in [`std::fmt::Debug`].
 #[derive(Clone)]
-pub struct BearerToken(Arc<Zeroizing<String>>);
+pub struct BearerToken(Arc<Secret>);
 
 impl std::fmt::Debug for BearerToken {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -79,11 +93,13 @@ impl BearerToken {
     /// # Errors
     ///
     /// Rejects short, non-graphic-ASCII, or oversized tokens.
-    pub fn new(token: Zeroizing<String>) -> Result<Self, BearerTokenError> {
+    pub fn new(mut token: Zeroizing<String>) -> Result<Self, BearerTokenError> {
         if token.chars().count() < Self::MIN_LEN {
             return Err(BearerTokenError::TooShort);
         }
-        Self::nonempty(token)
+        Secret::new_graphic_ascii(std::mem::take(&mut token))
+            .map(|secret| Self(Arc::new(secret)))
+            .map_err(|_invalid| BearerTokenError::InvalidFormat)
     }
 
     /// Validates and wraps an owned [`String`] (`32 B..=16 KiB` graphic ASCII)
@@ -96,37 +112,23 @@ impl BearerToken {
         Self::new(Zeroizing::new(token))
     }
 
-    /// Validates and wraps non-empty graphic-ASCII bearer-token material
-    /// (`1 B..=16 KiB`) without a 32-character floor.
-    ///
-    /// # Errors
-    ///
-    /// Rejects empty, non-graphic-ASCII, or oversized tokens.
-    pub fn nonempty(token: Zeroizing<String>) -> Result<Self, BearerTokenError> {
-        if token.is_empty()
-            || token.len() > Self::MAX_LEN
-            || !token.bytes().all(|byte| byte.is_ascii_graphic())
-        {
-            return Err(BearerTokenError::InvalidFormat);
-        }
-        Ok(Self(Arc::new(token)))
+    /// Returns the shared [`Secret`] holding this bearer token.
+    #[must_use]
+    pub const fn as_secret(&self) -> &Arc<Secret> {
+        &self.0
     }
 
-    /// Validates and wraps a non-empty graphic-ASCII [`String`] (`1 B..=16 KiB`)
-    /// in zeroizing memory.
-    ///
-    /// # Errors
-    ///
-    /// Rejects empty, non-graphic-ASCII, or oversized tokens.
-    pub fn nonempty_from_string(token: String) -> Result<Self, BearerTokenError> {
-        Self::nonempty(Zeroizing::new(token))
+    /// Unwraps the shared [`Secret`] holding this bearer token.
+    #[must_use]
+    pub fn into_secret(self) -> Arc<Secret> {
+        self.0
     }
 
     /// Exposes the bearer token for outbound `Authorization` header assembly or
     /// host verifier hashing.
     #[must_use]
     pub fn expose(&self) -> &str {
-        self.0.as_str()
+        self.0.expose()
     }
 }
 
@@ -386,19 +388,21 @@ pub enum Error {
 #[cfg(test)]
 mod tests {
     use super::{
-        BearerToken, BearerTokenError, CredentialField, CredentialVault, Error, STANDARD,
+        BearerToken, BearerTokenError, CredentialField, CredentialVault, Error, STANDARD, Secret,
         SecretReference,
     };
     use base64::Engine as _;
     use zeroize::Zeroizing;
 
     #[test]
-    fn bearer_tokens_enforce_min_length_or_nonempty_graphic_ascii_up_to_16_kib_and_redact_debug() {
+    fn bearer_tokens_and_graphic_ascii_secrets_enforce_bounds_and_redact_debug() {
         let canary = format!("canary-{}", "t".repeat(BearerToken::MIN_LEN - 7));
         let token = BearerToken::new(Zeroizing::new(canary.clone())).expect("32-byte token");
         assert_eq!(token.expose(), canary);
+        assert_eq!(token.as_secret().expose(), canary);
         assert_eq!(format!("{token:?}"), "<redacted>");
-        BearerToken::new(Zeroizing::new("x".repeat(BearerToken::MAX_LEN))).unwrap();
+        assert_eq!(token.into_secret().expose(), canary);
+        BearerToken::from_string("x".repeat(BearerToken::MAX_LEN)).unwrap();
 
         for short in [
             "x",
@@ -410,12 +414,17 @@ mod tests {
                 BearerTokenError::TooShort,
                 "{short}"
             );
+            assert_eq!(
+                BearerToken::from_string(short.to_owned()).unwrap_err(),
+                BearerTokenError::TooShort,
+                "{short}"
+            );
             let accepted =
-                BearerToken::nonempty(Zeroizing::new(short.to_owned())).expect("nonempty token");
+                Secret::new_graphic_ascii(short.to_owned()).expect("graphic-ASCII secret");
             assert_eq!(accepted.expose(), short);
-            assert_eq!(format!("{accepted:?}"), "<redacted>");
+            assert_eq!(format!("{accepted:?}"), "Secret([redacted])");
         }
-        BearerToken::nonempty_from_string("x".repeat(BearerToken::MAX_LEN)).unwrap();
+        Secret::new_graphic_ascii("x".repeat(BearerToken::MAX_LEN)).unwrap();
 
         for (bad, expected) in [
             (String::new(), BearerTokenError::TooShort),
@@ -441,16 +450,20 @@ mod tests {
                 expected,
                 "{bad:.16}"
             );
-            assert_eq!(
-                BearerToken::nonempty(Zeroizing::new(bad.clone())).unwrap_err(),
-                BearerTokenError::InvalidFormat,
+            assert!(
+                matches!(
+                    Secret::new_graphic_ascii(bad.clone()),
+                    Err(Error::InvalidSecret)
+                ),
                 "{bad:.16}"
             );
         }
         for bad in ["\n", " ", "two words", "line\nbreak", "é"] {
-            assert_eq!(
-                BearerToken::nonempty_from_string(bad.to_owned()).unwrap_err(),
-                BearerTokenError::InvalidFormat,
+            assert!(
+                matches!(
+                    Secret::new_graphic_ascii(bad.to_owned()),
+                    Err(Error::InvalidSecret)
+                ),
                 "{bad:?}"
             );
         }

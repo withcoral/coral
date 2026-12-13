@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use coral_credentials::BearerToken;
+use coral_credentials::{BearerToken, Secret};
 use coral_telemetry::metric::{self, RunExecutorRoom};
 use coral_telemetry::safe;
 use tokio::net::TcpListener;
@@ -200,9 +200,9 @@ impl FromStr for CoralAddress {
     }
 }
 
-/// The bearer credential every call carries, held as a [`BearerToken`].
+/// The bearer credential every call carries, held as a [`Secret`].
 #[derive(Clone, Debug)]
-pub struct Token(BearerToken);
+pub struct Token(Arc<Secret>);
 
 /// A token that no `authorization` header can carry.
 #[derive(Debug, thiserror::Error)]
@@ -211,7 +211,7 @@ pub struct TokenError;
 
 impl From<BearerToken> for Token {
     fn from(token: BearerToken) -> Self {
-        Self(token)
+        Self(token.into_secret())
     }
 }
 
@@ -223,8 +223,8 @@ impl Token {
     /// Returns [`TokenError`] for an empty token, one outside visible ASCII,
     /// or one longer than 16 KiB.
     pub fn new(token: String) -> Result<Self, TokenError> {
-        BearerToken::nonempty_from_string(token)
-            .map(Self)
+        Secret::new_graphic_ascii(token)
+            .map(|secret| Self(Arc::new(secret)))
             .map_err(|_invalid| TokenError)
     }
 

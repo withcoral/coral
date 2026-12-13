@@ -1984,9 +1984,12 @@ impl CompilerClient for GatedCompilerClient {
     async fn analyze(
         &self,
         _time_left: Duration,
-        _sources: &[coral_v8::AnalyzedSource],
+        sources: &[coral_v8::AnalyzedSource],
     ) -> Result<Vec<coral_v8::SourceReferences>, AnalysisError> {
-        Ok(Vec::new())
+        Ok(sources
+            .iter()
+            .map(|_| coral_v8::SourceReferences::default())
+            .collect())
     }
 
     async fn compile(

@@ -66,13 +66,18 @@ impl<'a> ResourcePath<'a> {
     }
 
     fn segments<const N: usize>(self) -> Result<[&'a str; N], Status> {
+        if self.0.is_empty() {
+            return Err(invalid());
+        }
         let mut parts = self.0.split('/');
         let mut out = [""; N];
         for slot in &mut out {
-            let part = parts
-                .next()
-                .filter(|part| !part.is_empty())
-                .ok_or_else(invalid)?;
+            let Some(part) = parts.next() else {
+                return Err(invalid());
+            };
+            if part.is_empty() {
+                return Err(invalid());
+            }
             *slot = part;
         }
         if parts.next().is_some() {
@@ -98,7 +103,9 @@ mod tests {
             "vault"
         );
         for bad in [
+            "",
             "secretStores/",
+            "secretStores//vault",
             "secretStores/vault/",
             "secretStores/vault/extra",
             "/secretStores/vault",
@@ -121,6 +128,20 @@ mod tests {
                 .to_string(),
             WORKSPACE
         );
+        for bad in [
+            String::new(),
+            format!("/workspaces/{WORKSPACE}"),
+            format!("workspaces//{WORKSPACE}"),
+            format!("workspaces/{WORKSPACE}/"),
+            format!("workspaces/{WORKSPACE}/runs/run_1"),
+            "workspaces/not-a-uuid".to_owned(),
+        ] {
+            assert_eq!(
+                ResourcePath::new(&bad).workspace().unwrap_err().code(),
+                Code::InvalidArgument,
+                "{bad}"
+            );
+        }
     }
 
     #[test]
@@ -130,6 +151,30 @@ mod tests {
             .in_workspace("providers")
             .unwrap();
         assert_eq!((ws.to_string().as_str(), id), (WORKSPACE, "p1"));
+
+        for bad in [
+            String::new(),
+            "workspaces/ws_1/runs//run_1".to_owned(),
+            "/workspaces/ws_1/runs/run_1".to_owned(),
+            "workspaces/ws_1/runs/run_1/".to_owned(),
+            format!("workspaces/{WORKSPACE}/runs//run_1"),
+            format!("/workspaces/{WORKSPACE}/runs/run_1"),
+            format!("workspaces/{WORKSPACE}/runs/run_1/"),
+            format!("workspaces//{WORKSPACE}/runs/run_1"),
+            format!("workspaces/{WORKSPACE}//run_1"),
+            format!("workspaces/{WORKSPACE}/runs/"),
+            format!("workspaces/{WORKSPACE}/other/run_1"),
+            format!("other/{WORKSPACE}/runs/run_1"),
+        ] {
+            assert_eq!(
+                ResourcePath::new(&bad)
+                    .in_workspace("runs")
+                    .unwrap_err()
+                    .code(),
+                Code::InvalidArgument,
+                "{bad}"
+            );
+        }
 
         let registration = format!("workspaces/{WORKSPACE}/agents/a1/registration");
         let (ws, agent) = ResourcePath::new(&registration)
@@ -147,8 +192,11 @@ mod tests {
         );
 
         for bad in [
+            format!("/{registration}"),
             format!("{registration}/"),
+            format!("workspaces//{WORKSPACE}/agents/a1/registration"),
             format!("workspaces/{WORKSPACE}/agents//registration"),
+            format!("workspaces/{WORKSPACE}/agents/a1//registration"),
             format!("workspaces/{WORKSPACE}/agents/a1/other"),
         ] {
             assert_eq!(
@@ -162,8 +210,11 @@ mod tests {
         }
 
         for bad in [
+            format!("/{tool}"),
             format!("{tool}/"),
             format!("{provider}/tools/"),
+            format!("{provider}//tools/k1"),
+            format!("{provider}/tools//k1"),
             format!("{provider}/other/k1"),
             format!("workspaces/{WORKSPACE}/other/p1/tools/k1"),
         ] {

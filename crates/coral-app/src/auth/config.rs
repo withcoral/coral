@@ -33,12 +33,13 @@ const CONFLICTING_KEY_SOURCES: &str = "configure only one of signing_key_env or 
 
 /// Validated authentication policy and its auth/web listener identities.
 ///
-/// [`AuthSettings::from_sections`] is the only constructor: the deserialize
-/// target is the private `RawAuthSettings`, so an unvalidated value of this
-/// type cannot be built outside this module — by the rest of the crate or by
-/// external callers. Holding one is proof that validation ran, which is why
-/// nothing downstream revalidates. This type performs no `config.toml`
-/// filesystem reads.
+/// [`AuthSettings::from_sections`] is the only constructor: `RawAuthSettings`
+/// is `pub(crate)` for bootstrap deserialization while its fields (and those
+/// of `AuthSettings`) stay module-private, so construction still goes through
+/// [`AuthSettings::from_sections`] and an unvalidated value cannot be built
+/// outside this module — by the rest of the crate or by external callers.
+/// Holding one is proof that validation ran, which is why nothing downstream
+/// revalidates. This type performs no `config.toml` filesystem reads.
 ///
 /// The settings are read through the crate-internal `ResolvedAuthSettings`,
 /// which `resolve_runtime_dependencies` produces once the secrets the config

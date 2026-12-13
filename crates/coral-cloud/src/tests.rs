@@ -535,6 +535,7 @@ async fn owner_gated_billing_plan_spend_limit_portal_and_delete_enforce_authorit
     assert!(!format!("{:?} {:?}", token(), cloud).contains(VALID_TOKEN));
     for (bad, expected) in [
         ("short", CloudTokenError::TooShort),
+        (&"x".repeat(31), CloudTokenError::TooShort),
         (
             "cell_tok_0123456789abcdef0123456789abcde\n",
             CloudTokenError::InvalidFormat,
@@ -546,6 +547,10 @@ async fn owner_gated_billing_plan_spend_limit_portal_and_delete_enforce_authorit
     ] {
         assert_eq!(
             CloudToken::new(Zeroizing::new(bad.to_owned())).unwrap_err(),
+            expected
+        );
+        assert_eq!(
+            CloudToken::from_string(bad.to_owned()).unwrap_err(),
             expected
         );
     }
