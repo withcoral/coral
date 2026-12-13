@@ -285,20 +285,34 @@ mod tests {
         assert_eq!(starts.load(Ordering::SeqCst), 1);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn startup_time_counts_against_caller_deadline() {
-        let lazy = LazyTestCompiler::with_before_start(|| {
-            std::thread::sleep(Duration::from_millis(40));
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let entered_tx = std::sync::Mutex::new(Some(entered_tx));
+        let (release_tx, release_rx) = std::sync::mpsc::sync_channel::<()>(1);
+        let release_rx = std::sync::Mutex::new(release_rx);
+
+        let lazy = LazyTestCompiler::with_before_start(move || {
+            if let Some(tx) = entered_tx.lock().expect("entered lock").take() {
+                let _sent = tx.send(());
+            }
+            release_rx
+                .lock()
+                .expect("release lock")
+                .recv()
+                .expect("release startup");
         });
         let budget = Duration::from_millis(500);
-        let (_compiler, remaining) = lazy
-            .compiler_within(budget)
-            .await
-            .expect("compiler starts within budget");
-        assert!(
-            remaining <= budget.saturating_sub(Duration::from_millis(30)),
-            "expected startup duration to be deducted from {budget:?}, got {remaining:?}"
-        );
+        let startup_elapsed = Duration::from_millis(40);
+        let mut call = Box::pin(lazy.compiler_within(budget));
+        tokio::select! {
+            _ = &mut call => panic!("startup should wait on synchronization gate"),
+            entered = entered_rx => entered.expect("startup task entered"),
+        }
+        tokio::time::advance(startup_elapsed).await;
+        release_tx.send(()).expect("release startup");
+        let (_compiler, remaining) = call.await.expect("compiler starts within budget");
+        assert_eq!(remaining, budget.saturating_sub(startup_elapsed));
     }
 
     #[tokio::test]

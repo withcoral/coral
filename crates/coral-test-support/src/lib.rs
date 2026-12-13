@@ -209,8 +209,11 @@ impl TickingClock {
     }
 
     fn reading_at(&self, reads: u64) -> Option<coral_db::UnixNanos> {
-        let delta = i64::try_from(u128::from(reads).checked_mul(self.step_nanos)?).ok()?;
-        self.start.checked_add(delta).map(coral_db::UnixNanos::new)
+        let delta = i128::try_from(u128::from(reads).checked_mul(self.step_nanos)?).ok()?;
+        i128::from(self.start)
+            .checked_add(delta)
+            .and_then(|value| i64::try_from(value).ok())
+            .map(coral_db::UnixNanos::new)
     }
 }
 
@@ -690,6 +693,16 @@ mod tests {
             std::panic::catch_unwind(|| clock.now()).expect_err("reading past i64::MAX must panic");
         let _still_overflows = std::panic::catch_unwind(|| clock.now())
             .expect_err("subsequent reading past i64::MAX must still panic");
+
+        let from_negative = TickingClock::starting_at(
+            coral_db::UnixNanos::new(i64::MIN),
+            Duration::from_nanos(i64::MAX.unsigned_abs()),
+        );
+        assert_eq!(from_negative.now(), coral_db::UnixNanos::new(i64::MIN));
+        assert_eq!(from_negative.now(), coral_db::UnixNanos::new(-1));
+        assert_eq!(from_negative.now(), coral_db::UnixNanos::new(i64::MAX - 1));
+        let _negative_overflow = std::panic::catch_unwind(|| from_negative.now())
+            .expect_err("reading past i64::MAX from negative start must panic");
     }
 
     #[tokio::test(start_paused = true)]

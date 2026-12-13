@@ -218,12 +218,13 @@ pub fn spawn_run_executor_at(
     (retire, task)
 }
 
-/// [`spawn_run_executor_at`] with a caller-supplied [`CompilerClient`], so a
-/// test Run Executor that serves only Run streams starts no warm compiler
-/// isolate unless a compile reaches it.
+/// [`spawn_run_executor_at`] with a caller-supplied
+/// [`CompilerClient`](crate::CompilerClient), so a test Run Executor that
+/// serves only Run streams starts no warm compiler isolate unless a compile
+/// reaches it.
 ///
 /// The supplied `compiler` owns its own compiler heap limit; pass
-/// [`LazyTestCompiler::client_with_limits`]`(run_limits.isolate)` when
+/// `LazyTestCompiler::client_with_limits(run_limits.isolate)` when
 /// `run_limits.isolate` should govern lazy compiler startup.
 #[must_use]
 pub fn spawn_run_executor_with_compiler_at(
