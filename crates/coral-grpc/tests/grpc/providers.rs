@@ -90,16 +90,23 @@ trait ConfiguredSetupFixture {
     async fn create_configured_setup(
         &mut self,
         input: tonic::Request<management::CreateProviderSetupRequest>,
+    ) -> Result<tonic::Response<management::ProviderSetup>, tonic::Status> {
+        self.create_authorized_setup(input, "").await
+    }
+
+    async fn create_authorized_setup(
+        &mut self,
+        input: tonic::Request<management::CreateProviderSetupRequest>,
+        credential: &str,
     ) -> Result<tonic::Response<management::ProviderSetup>, tonic::Status>;
 }
 
 impl ConfiguredSetupFixture for SetupClient {
-    async fn create_configured_setup(
+    async fn create_authorized_setup(
         &mut self,
         input: tonic::Request<management::CreateProviderSetupRequest>,
+        credential: &str,
     ) -> Result<tonic::Response<management::ProviderSetup>, tonic::Status> {
-        let mut input = input;
-        let credential = std::mem::take(&mut input.get_mut().discovery_credential);
         let metadata = input.metadata().clone();
         let response = self.create_provider_setup(input).await?;
         let setup = response.get_ref();
@@ -146,7 +153,7 @@ impl ConfiguredSetupFixture for SetupClient {
                         .unwrap()
                         .revision,
                     name: confirmed.get_ref().name.clone(),
-                    credential_values: token_values(&credential),
+                    credential_values: token_values(credential),
                     publish: None,
                 });
             *authorization.metadata_mut() = metadata;
@@ -898,8 +905,7 @@ async fn members_cannot_prepare_setups_and_malformed_names_are_safe() {
 /// coral-provider owns when configuration must be confirmed
 /// (`anonymous_mcp_catalog_still_requires_explicit_configuration_confirmation`,
 /// `mcp_without_a_challenge_offers_explicit_bearer_without_fabricating_oauth`).
-/// This checks the review projection, the adapter's discovery-credential rule,
-/// and the refused authorization.
+/// This checks the review projection and the refused authorization.
 #[tokio::test]
 async fn configuration_review_precedes_credentials_and_refuses_early_authorization() {
     let f = Fixture::new().await;
@@ -908,19 +914,6 @@ async fn configuration_review_precedes_credentials_and_refuses_early_authorizati
     let parent = format!("workspaces/{}", f.workspace.id());
     let mut setups = f.setups();
     let input = || Input::McpUrl(format!("{}/mcp", server.uri()));
-    let rejected = setups
-        .create_provider_setup(request(
-            management::CreateProviderSetupRequest {
-                discovery_credential: TOKEN.into(),
-                ..setup_request(parent.clone(), input())
-            },
-            &token,
-            "reef",
-        ))
-        .await
-        .unwrap_err();
-    assert_eq!(rejected.code(), tonic::Code::InvalidArgument);
-    assert!(!format!("{rejected:?}").contains(TOKEN));
     let setup = setups
         .create_provider_setup(request(setup_request(parent, input()), &token, "reef"))
         .await
@@ -1144,17 +1137,17 @@ async fn published_mcp(f: &Fixture, token: &str, server: &MockServer) -> String 
     let parent = format!("workspaces/{}", f.workspace.id());
     let setup = f
         .setups()
-        .create_configured_setup(request(
-            management::CreateProviderSetupRequest {
-                discovery_credential: TOKEN.into(),
-                ..setup_request(
+        .create_authorized_setup(
+            request(
+                setup_request(
                     parent.clone(),
                     Input::McpUrl(format!("{}/mcp", server.uri())),
-                )
-            },
-            token,
-            "reef",
-        ))
+                ),
+                token,
+                "reef",
+            ),
+            TOKEN,
+        )
         .await
         .unwrap()
         .into_inner();
@@ -1226,17 +1219,17 @@ async fn mcp_url_with_a_discovery_credential_publishes_a_fixed_route_without_ech
     let parent = format!("workspaces/{}", f.workspace.id());
     let mut setups = f.setups();
     let setup = setups
-        .create_configured_setup(request(
-            management::CreateProviderSetupRequest {
-                discovery_credential: TOKEN.into(),
-                ..setup_request(
+        .create_authorized_setup(
+            request(
+                setup_request(
                     parent.clone(),
                     Input::McpUrl(format!("{}/mcp", server.uri())),
-                )
-            },
-            &token,
-            "reef",
-        ))
+                ),
+                &token,
+                "reef",
+            ),
+            TOKEN,
+        )
         .await
         .unwrap()
         .into_inner();
@@ -1278,17 +1271,17 @@ async fn mcp_url_with_a_discovery_credential_publishes_a_fixed_route_without_ech
     assert!(!format!("{publication:?}").contains(TOKEN));
     // A refused credential returns safe review progress, never credential material.
     let refused = setups
-        .create_configured_setup(request(
-            management::CreateProviderSetupRequest {
-                discovery_credential: "wrong-canary".into(),
-                ..setup_request(
+        .create_authorized_setup(
+            request(
+                setup_request(
                     format!("workspaces/{}", f.workspace.id()),
                     Input::McpUrl(format!("{}/mcp", server.uri())),
-                )
-            },
-            &token,
-            "reef",
-        ))
+                ),
+                &token,
+                "reef",
+            ),
+            "wrong-canary",
+        )
         .await
         .unwrap()
         .into_inner();

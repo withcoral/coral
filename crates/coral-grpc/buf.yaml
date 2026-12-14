@@ -10,12 +10,16 @@ breaking:
     - WIRE
     - RPC_NO_DELETE
     - PACKAGE_SERVICE_NO_DELETE
-  # SetOrganizationMembershipEnabled was retired after v1.17.0 shipped without
-  # Reef calling it (#3718, #3720); delete this exception in the next release
-  # (ADR 0046).
+  # Buf v2 scopes ignore_only to file paths rather than single RPCs.
+  # organization_membership.proto is listed solely for the one-release removal
+  # of OrganizationMembershipService.SetOrganizationMembershipEnabled (#3718,
+  # #3720, #3922), and shared_tool.proto is listed solely for the one-release
+  # removal of SharedToolService.ListSharedToolEvents (neither had a Reef
+  # caller in v1.17.0). Remove both entries in the next release (ADR 0046).
   ignore_only:
     RPC_NO_DELETE:
       - proto/coral/management/v1/organization_membership.proto
+      - proto/coral/management/v1/shared_tool.proto
 lint:
   use:
     - STANDARD

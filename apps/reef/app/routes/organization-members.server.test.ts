@@ -540,8 +540,7 @@ it('updates another member role in place and redirects when you demote yourself'
   expect(roleUpdates).toHaveLength(beforeCount)
 })
 
-// Catches: last-owner, conflict, or rolling-upgrade `UNIMPLEMENTED` refusals
-// losing their guidance on role forms.
+// Catches: last-owner or conflict refusals losing their guidance on role forms.
 it.each([
   [
     'LAST_ORGANIZATION_OWNER',
@@ -556,13 +555,6 @@ it.each([
     Code.Aborted,
     409,
     "Coral could not change this person's role. This item changed. Reload the page. Review the changes before you try again.",
-  ],
-  [
-    'UNIMPLEMENTED',
-    { role: 'owner' },
-    Code.Unimplemented,
-    501,
-    'Wait for the Coral upgrade to finish. Then try again.',
   ],
 ] as const)('surfaces role refusal %s', async (reason, fields, code, status, error) => {
   refuse = reason
@@ -640,12 +632,6 @@ it.each([
     'Your sign-in settings do not allow this action. Reload the page.',
   ],
   [
-    'an older Coral Instance during a rolling upgrade',
-    new ConnectError('UNIMPLEMENTED', Code.Unimplemented),
-    501,
-    'Wait for the Coral upgrade to finish. Then try again.',
-  ],
-  [
     'an external directory rate limit',
     coralRefusal(Code.ResourceExhausted, 'DIRECTORY_RATE_LIMITED'),
     429,
@@ -686,11 +672,6 @@ it('projects canResendInvitation, resends invitations, and surfaces 429 rate-lim
       coralRefusal(Code.FailedPrecondition, 'NOT_ALLOWED_BY_SIGN_IN'),
       409,
       'Your sign-in settings do not allow this action. Reload the page.',
-    ],
-    [
-      new ConnectError('UNIMPLEMENTED', Code.Unimplemented),
-      501,
-      'Wait for the Coral upgrade to finish. Then try again.',
     ],
   ] as const) {
     resendError = err
@@ -883,6 +864,52 @@ it.each([
     expect(result).toMatchObject({ init: { status }, data: { error } })
   },
 )
+
+// Catches: unexpected gRPC statuses (such as Code.Unimplemented now that the
+// pre-1.17 rolling-upgrade fallback is retired) bypassing actionFailure's 503
+// contract and per-intent prefix.
+it.each([
+  [
+    'inviteOrganizationMember',
+    () => {
+      inviteError = new ConnectError('UNIMPLEMENTED', Code.Unimplemented)
+      return invite({ email: 'ada@example.com' })
+    },
+    'Coral could not invite this person. Coral is not available.',
+  ],
+  [
+    'resendOrganizationMemberInvitation',
+    () => {
+      resendError = new ConnectError('UNIMPLEMENTED', Code.Unimplemented)
+      return resend({}, 'ben')
+    },
+    'Coral could not resend this invitation. Coral is not available.',
+  ],
+  [
+    'setOrganizationMemberRole',
+    () => {
+      refuse = 'UNIMPLEMENTED'
+      refuseCode = Code.Unimplemented
+      return submit('setOrganizationMemberRole', { role: 'owner' }, 'ben')
+    },
+    "Coral could not change this person's role. Coral is not available.",
+  ],
+  [
+    'removeOrganizationMember',
+    () => {
+      refuse = 'UNIMPLEMENTED'
+      refuseCode = Code.Unimplemented
+      return remove({}, 'cy')
+    },
+    'Coral cannot remove this organization membership. Coral is not available.',
+  ],
+] as const)('maps Code.Unimplemented on %s through actionFailure as 503', async (_, run, error) => {
+  const result = await run()
+  expect(result).toMatchObject({
+    init: { status: 503 },
+    data: { error },
+  })
+})
 
 // Catches: forged targets, unknown role strings, blank invite emails, or retired manual enablement
 // intents reaching Coral.

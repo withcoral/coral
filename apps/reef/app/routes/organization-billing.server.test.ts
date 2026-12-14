@@ -98,7 +98,10 @@ const post = (fields: Record<string, string>) => {
 it('returns 404 when [cloud] is unset on Coral', async () => {
   coral.transport = fakeManagementTransport({})
   const failure: unknown = await load().catch((error: unknown) => error)
-  expect(failure).toMatchObject({ status: 404 })
+  expect(failure).toBeInstanceOf(Response)
+  const response = failure as Response
+  expect(response.status).toBe(404)
+  expect(await response.text()).toBe('This item does not exist.')
 })
 
 // Catches: non-Owner Organization Members accessing Billing & Usage.
@@ -226,13 +229,17 @@ it('validates plan minimum spend limits without a second getCloudBilling round-t
   expect(setSpendLimit).toHaveBeenLastCalledWith(undefined)
 })
 
-it('reports 501 with rolling-upgrade copy if a mutation hits an older Coral Instance', async () => {
+it.each([
+  ['switchPlan', { intent: 'switchPlan', plan: 'enterprise' }],
+  ['setSpendLimit', { intent: 'setSpendLimit', limitMode: 'clear' }],
+  ['openPortal', { intent: 'openPortal' }],
+] as const)('returns 404 Not found when %s hits an unmanaged Coral Instance', async (_, fields) => {
   coral.transport = fakeManagementTransport({})
-  const upgrade = await post({ intent: 'switchPlan', plan: 'enterprise' })
-  expect(upgrade).toMatchObject({
-    data: { error: 'Wait for the Coral upgrade to finish. Then try again.' },
-    init: { status: 501 },
-  })
+  const failure: unknown = await post(fields).catch((error: unknown) => error)
+  expect(failure).toBeInstanceOf(Response)
+  const response = failure as Response
+  expect(response.status).toBe(404)
+  expect(await response.text()).toBe('Not found')
 })
 
 it('opens a Stripe Billing Portal session locked to the Organization Host in local and auth-required modes', async () => {

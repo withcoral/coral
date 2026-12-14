@@ -1,6 +1,3 @@
-import type { ActivityPage, ActivityRow } from '@/views/activity/types'
-import { filterQuery } from '@/wax/utils/filter-query'
-
 /** The address key that holds the text typed in the task filter. */
 export const activityFilterKey = 'q'
 /** Fewest characters Coral filters by, as its `INTENT_QUERY_MIN_CHARS`. */
@@ -17,17 +14,4 @@ export function trimActivityFilter(typed: string): string {
 export function activityFilter(typed: string | null): string {
   const text = trimActivityFilter(typed ?? '')
   return [...text].length >= ACTIVITY_FILTER_MIN_CHARS ? text : ''
-}
-
-/**
- * The top-level records of `rows` that the filter `query` lists. Coral says on each Task
- * it filtered what matched. A Coral one release older ignores the filter and says
- * nothing (ADR 0046), so a Task's own intent decides, and no standalone Run has one.
- */
-export function listedRows({ query }: Pick<ActivityPage, 'query'>, rows: ActivityRow[]) {
-  if (!query) return rows
-  const filter = filterQuery(query, { unicode: true, trim: false })
-  return rows.filter(
-    (row) => row.kind === 'task' && (row.intentMatches !== undefined || filter.matches(row.intent)),
-  )
 }

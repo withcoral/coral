@@ -86,12 +86,7 @@ import {
 } from './activity-live-types'
 import { ACTIVITY_PAGE_SIZE } from './activity-list'
 import { activityPageFetchKey } from './activity-page-fetch'
-import {
-  ACTIVITY_FILTER_MAX_CHARS,
-  activityFilter,
-  activityFilterKey,
-  listedRows,
-} from './activity-filter'
+import { ACTIVITY_FILTER_MAX_CHARS, activityFilter, activityFilterKey } from './activity-filter'
 
 /** Activity and its requests, and the current catalog that discovery links open. */
 export type ActivityApi = Pick<
@@ -1137,9 +1132,8 @@ function noteEnd(seen: LoadEvidence, task: string, value: TaskRead) {
  *   of this load that holds the end, else with one read of one child.
  * - `complete`: it read every top-level record and every Task it looked in, so
  *   `running` names every Run that runs that it may follow.
- * Under a filter it decides only among the records the filter lists. An older Coral may
- * return other records too, which it skips; a running Run outside the list holds nothing
- * (`heldOutside`).
+ * Under a filter it decides only among the records the filter lists; a running Run
+ * outside the list holds nothing (`heldOutside`).
  * It reads the Runs of a Task only while its row in the list says a child Run runs
  * (`contextImpactPartial`). In a top-level record of this list, Coral sets it from the
  * state of each child Run you may see, apart from its byte measurement (coral-task
@@ -1280,9 +1274,7 @@ async function liveLatestWork(
    * loaded, then every older page. A standalone Run counts at any age.
    */
   async function everyRoot(): Promise<{ roots: ActivityRow[]; complete: boolean }> {
-    const rows = listedRows(page, [...(newestPage ?? [])])
-    // A Coral one release older answers with records the filter leaves out, so the
-    // cursor follows what it answered, not what is listed.
+    const rows = [...(newestPage ?? [])]
     let after = newestPage?.at(-1)?.name ?? ''
     let more = newestPage ? page.hasAfter : true
     while (more) {
@@ -1298,7 +1290,7 @@ async function liveLatestWork(
         return { roots: rows, complete: false }
       }
       const answered = rootViews(value.roots)
-      rows.push(...listedRows(page, answered))
+      rows.push(...answered)
       for (const root of value.roots) noteRoot(seen, root)
       after = answered.at(-1)?.name ?? ''
       more = value.hasAfter && answered.length > 0
@@ -1632,7 +1624,7 @@ async function filterListsSelected(
       { scope, retained: { names: [task] }, pageSize: 1, query: page.query },
       { signal },
     )
-    return listedRows(page, rootViews(value.roots)).length > 0
+    return value.roots.length > 0
   } catch (error) {
     if (!unavailable(error)) throw error
     return true

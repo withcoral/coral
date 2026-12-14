@@ -56,7 +56,9 @@ it('returns 404 when [cloud] is unset and 403 for non-owner members', async () =
   const notFound: unknown = await loader(authRouteTestArgs(new Request(localUrl), {}, null)).catch(
     (error: unknown) => error,
   )
-  expect(notFound).toMatchObject({ status: 404 })
+  expect(notFound).toBeInstanceOf(Response)
+  expect((notFound as Response).status).toBe(404)
+  expect(await (notFound as Response).text()).toBe('Not found')
 
   cloudManaged = true
   role = OrganizationRole.MEMBER
@@ -88,22 +90,22 @@ it('rejects mismatched confirmation without deleting or clearing the session', a
   expect(deleteOrg).not.toHaveBeenCalled()
 })
 
-it('reports 501 with rolling-upgrade copy if deletion hits an older Coral Instance', async () => {
+it('returns 404 Not found if deletion hits an unmanaged Coral Instance', async () => {
   coral.transport = fakeManagementTransport({})
   const form = new FormData()
   form.set('intent', 'deleteOrganization')
   form.set('confirmName', 'acme')
-  const upgrade = await action(
+  const failure: unknown = await action(
     authRouteTestArgs(
       new Request(localUrl, { method: 'POST', headers: { origin: localOrigin }, body: form }),
       {},
       null,
     ),
-  )
-  expect(upgrade).toMatchObject({
-    data: { error: 'Wait for the Coral upgrade to finish. Then try again.' },
-    init: { status: 501 },
-  })
+  ).catch((error: unknown) => error)
+  expect(failure).toBeInstanceOf(Response)
+  const response = failure as Response
+  expect(response.status).toBe(404)
+  expect(await response.text()).toBe('Not found')
 })
 
 // Catches: Delete organization leaving active Reef cookies behind or redirecting

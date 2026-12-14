@@ -182,9 +182,13 @@ export async function action({ request, context }: Route.ActionArgs) {
       message: 'This person no longer has access to your organization.',
     })
   } catch (error) {
-    // During a rolling upgrade, an older Coral Instance does not serve the new
-    // people management methods yet (ADR 0046).
-    if (error instanceof ConnectError && error.code === Code.Unimplemented)
+    // During a rolling upgrade from v1.17, an older Coral Instance does not
+    // serve MakeCredentialLink or ChangeEmail yet (#3803, ADR 0046).
+    if (
+      error instanceof ConnectError &&
+      error.code === Code.Unimplemented &&
+      (intent === 'makeCredentialLink' || intent === 'changeOrganizationMemberEmail')
+    )
       return data(
         { error: 'Wait for the Coral upgrade to finish. Then try again.' },
         { status: 501 },

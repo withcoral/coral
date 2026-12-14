@@ -1,11 +1,10 @@
-import { Code, ConnectError } from '@connectrpc/connect'
 import { data, redirect } from 'react-router'
 import type { Route } from './+types/organization-general'
 import { markAuthResponsePrivate } from '@/auth/response.server'
 import { appendSignOutCookies } from '@/auth/sign-out.server'
 import { OrganizationRole } from '@/generated/coral/management/v1/organization_membership_pb'
+import { cloudActionFailure } from '@/lib/cloud.server'
 import {
-  actionFailure,
   field,
   formContext,
   management,
@@ -55,13 +54,7 @@ export async function action({ request, context }: Route.ActionArgs) {
   try {
     await management(context).cloud.deleteCloudOrganization({ confirmName })
   } catch (error) {
-    if (error instanceof ConnectError && error.code === Code.Unimplemented) {
-      return data(
-        { error: 'Wait for the Coral upgrade to finish. Then try again.' },
-        { status: 501 },
-      )
-    }
-    return actionFailure(error, 'Coral cannot delete this organization. ')
+    return cloudActionFailure(error, 'Coral cannot delete this organization. ')
   }
 
   const runtimeConfig = context.get(runtimeConfigContext)

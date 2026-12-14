@@ -28,7 +28,7 @@ import { resourcePath } from './management.server'
 export function inviteModeView(mode: InviteMode): InviteModeView {
   if (mode === InviteMode.CREDENTIAL_LINK) return 'credential_link'
   if (mode === InviteMode.IDENTITY_PROVIDER) return 'identity_provider'
-  // An older Coral Instance during a rolling upgrade leaves `inviteMode` unset (ADR 0046).
+  // InviteMode.NONE and any unspecified or newer invite mode offer no invitation action.
   return 'none'
 }
 

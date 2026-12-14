@@ -1,3 +1,4 @@
+import { Code, ConnectError } from '@connectrpc/connect'
 import {
   type CloudBilling,
   CloudCollectionMethod,
@@ -5,6 +6,7 @@ import {
   CloudSubscriptionState,
 } from '@/generated/coral/management/v1/cloud_pb'
 import { cloudPausedReason } from '@/lib/edition.server'
+import { actionFailure } from '@/lib/management.server'
 import {
   type CloudBillingView,
   type CloudPlanId,
@@ -83,4 +85,16 @@ export function cloudBillingView(billing: CloudBilling, nowMs = Date.now()): Clo
         : null,
     executionsPausedReason: cloudPausedReason(billing.executionsPausedReason),
   }
+}
+
+/**
+ * Every `cloud_managed` Coral Instance in v1.17.0+ serves `CloudService`
+ * (ADR 0046), so `Code.Unimplemented` means `[cloud]` is unset on an unmanaged
+ * instance where Cloud settings pages do not exist.
+ */
+export function cloudActionFailure(error: unknown, prefix: string) {
+  if (error instanceof ConnectError && error.code === Code.Unimplemented) {
+    throw new Response('Not found', { status: 404 })
+  }
+  return actionFailure(error, prefix)
 }
