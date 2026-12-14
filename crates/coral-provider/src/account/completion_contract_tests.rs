@@ -6,7 +6,6 @@ use crate::{CredentialRoute, OpenApiDocument, ProviderRegenerationRequest};
 use coral_credentials::Secret;
 use coral_workspace::{IfMatch, OrganizationRole, WorkspaceDisplayName};
 use serde_json::{Value, json};
-coral_test_support::provider_setup_fixtures!(crate);
 
 #[tokio::test]
 async fn secret_completion_rejects_a_changed_authentication_method() {

@@ -1907,8 +1907,6 @@ async fn shared_authorization_survives_restart_and_preserves_account_without_exp
     );
 }
 
-coral_test_support::provider_setup_fixtures!(crate);
-
 async fn assert_invalid_callbacks(
     accounts: &AccountModule,
     context: &coral_workspace::ChangeContext,

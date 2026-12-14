@@ -1,12 +1,14 @@
 use std::sync::Arc;
 
+use super::TestBase;
 use crate::{
     AccessLifecycleModule, DirectoryHook, DirectoryToken, OrganizationPeopleWorkflow, PeopleError,
 };
 use coral_auth::{LoginProvisioning, UserDirectory, VerifiedLogin};
 use coral_db::{Database, UnixNanos, Version};
-use coral_outbound::{Configured, DestinationPolicy, EndpointUrl, NetworkAccess};
-use coral_test_support::{TestDatabase, provision_user};
+use coral_outbound::EndpointUrl;
+use coral_outbound::{Configured, DestinationPolicy, NetworkAccess};
+use coral_test_support::TestDatabase;
 use coral_workspace::{
     AuthenticatedUser, AuthorityRefusal, ChangeContext, EmailAdmission, Error as WorkspaceError,
     IfMatch, InviteMode, OrganizationModule, OrganizationRole, RequestId, TraceId, UserId,
@@ -53,17 +55,16 @@ struct PeopleFixture {
 
 impl PeopleFixture {
     async fn new() -> Self {
-        let test_db = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
-        let database = test_db.database();
-        let owner = provision_user(database.clone(), "user:owner", OrganizationRole::Owner).await;
-        let member =
-            provision_user(database.clone(), "user:member", OrganizationRole::Member).await;
+        let base = TestBase::new().await;
+        let owner = base.user("user:owner", OrganizationRole::Owner).await;
+        let member = base.user("user:member", OrganizationRole::Member).await;
+        let organization = base.organization();
         Self {
-            _test_db: test_db,
-            organization: OrganizationModule::new(database.clone()),
-            workspaces: WorkspaceModule::new(database.clone()),
-            user_directory: UserDirectory::new(database.clone()),
-            database,
+            _test_db: base.db,
+            organization,
+            workspaces: base.workspaces,
+            user_directory: UserDirectory::new(base.database.clone()),
+            database: base.database,
             owner,
             member,
         }

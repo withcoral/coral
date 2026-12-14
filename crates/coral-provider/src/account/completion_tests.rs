@@ -4,7 +4,6 @@ use crate::account_tests::{CREDENTIAL_REQUIRED_OPENAPI, authorization_request, p
 use crate::tests::{change_context, organization_user, test_modules};
 use coral_credentials::Secret;
 use coral_workspace::{AgentDisplayName, OrganizationRole, RequestId, WorkspaceDisplayName};
-coral_test_support::provider_setup_fixtures!(crate);
 
 #[tokio::test]
 async fn user_initial_completion_cannot_resurrect_after_disconnect_and_restart() {

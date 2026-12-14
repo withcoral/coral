@@ -1,12 +1,12 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use coral_agent_model::AgentModels;
 use coral_app::{SubAgentDependencies, SubAgentToolsFactory as _};
 use coral_catalog::{ArgumentProblem, BuiltinArguments, BuiltinTool};
 use coral_credentials::CredentialVault;
-use coral_db::{Clock, Database, UnixNanos};
+use coral_db::{Database, UnixNanos};
 use coral_mcp::{HumanInterfaceUrl, McpCaller, McpModules, ToolCallError};
 use coral_outbound::{DestinationPolicy, NetworkAccess};
 use coral_provider::ProviderModule;
@@ -17,7 +17,8 @@ use coral_run::{
 use coral_search::UniversalSearchModule;
 use coral_task::{AttemptKind, AttributedCommand, TaskCommands, TaskId, TaskIntent, TaskModule};
 use coral_test_support::{
-    EVENTUALLY, ManualClock, TEST_COMPILATION_TIMEOUT, TestDatabase, change, provision_user,
+    EVENTUALLY, ManualClock, TEST_COMPILATION_TIMEOUT, TestDatabase, TickingClock, change,
+    provision_user,
 };
 use coral_workspace::{
     AuthenticatedPrincipal, AuthenticatedUser, IfMatch, OrganizationRole, WorkspaceDisplayName,
@@ -1123,16 +1124,6 @@ async fn the_next_read_interrupts_a_turn_whose_lease_lapsed() {
     assert_eq!(without_cursor(lapsed), interrupted);
 }
 
-/// A clock that reads one nanosecond later each time.
-#[derive(Debug)]
-struct Ticking(AtomicI64);
-
-impl Clock for Ticking {
-    fn now(&self) -> UnixNanos {
-        UnixNanos::new(self.0.fetch_add(1, Ordering::SeqCst))
-    }
-}
-
 // Catches: a wait that reads a Turn as running until its own deadline after
 // the Turn's lease lapsed, since no write marks the lapse.
 #[tokio::test]
@@ -1143,7 +1134,10 @@ async fn a_wait_returns_once_the_lease_of_its_turn_lapses() {
     let started = result(call(&*lead.tools(), &lead.caller(), "agent", agent).await);
     let mut dependencies = lead.dependencies();
     let lease_end = NOON.saturating_add(TURN_LEASE).get();
-    dependencies.clock = Arc::new(Ticking(AtomicI64::new(lease_end - 1)));
+    dependencies.clock = Arc::new(TickingClock::starting_at(
+        UnixNanos::new(lease_end - 1),
+        Duration::from_nanos(1),
+    ));
     let other = SubAgentFactory.build(dependencies);
 
     let wait = json!({"sub_agent_id": field(&started, "sub_agent_id"), "wait_ms": 30_000});

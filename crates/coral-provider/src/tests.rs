@@ -684,5 +684,3 @@ pub(crate) fn assert_lifecycle_delta(
     expected.sort_by_key(|(action, outcome)| (action.as_storage_str(), outcome.as_storage_str()));
     assert_eq!(lifecycle_actions(remaining), expected);
 }
-
-coral_test_support::provider_setup_fixtures!(crate);

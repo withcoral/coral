@@ -18,7 +18,6 @@ use super::{
 use crate::account_tests::{CREDENTIAL_REQUIRED_OPENAPI, authorization_request};
 use crate::tests::{accounts_for, change_context, organization_user, test_modules};
 use crate::{Error, ProviderId, ProviderModule};
-coral_test_support::provider_setup_fixtures!(crate);
 
 const PATH: &str = "team/forecast";
 const TYPED: &str = "typed-canary";

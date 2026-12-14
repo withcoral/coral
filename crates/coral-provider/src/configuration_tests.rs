@@ -4,7 +4,6 @@
     reason = "acceptance journeys retain each race and its public before/after evidence in one place"
 )]
 
-coral_test_support::provider_setup_fixtures!(crate);
 use coral_catalog::AuthenticationConfiguration;
 use coral_db::UnixNanos;
 use coral_outbound::DestinationPolicy;

@@ -3612,8 +3612,6 @@ async fn compatible_regeneration_discards_temporary_credentials_without_reconnec
     assert_eq!(account.connected_at, Some(UnixNanos::new(20)));
 }
 
-coral_test_support::provider_setup_fixtures!(crate);
-
 #[tokio::test]
 async fn public_setup_refuses_local_source_and_mcp_urls_before_sending() {
     let h = harness().await;

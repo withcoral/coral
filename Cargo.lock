@@ -1132,6 +1132,7 @@ dependencies = [
  "coral-outbound",
  "coral-policy",
  "coral-provider",
+ "coral-run-executor",
  "coral-search",
  "coral-secret-store",
  "coral-telemetry",
@@ -1582,6 +1583,7 @@ dependencies = [
  "coral-policy",
  "coral-provider",
  "coral-run",
+ "coral-run-executor",
  "coral-search",
  "coral-task",
  "coral-telemetry",
@@ -1786,6 +1788,7 @@ dependencies = [
  "coral-outbound",
  "coral-policy",
  "coral-provider",
+ "coral-run-executor",
  "coral-telemetry",
  "coral-test-support",
  "coral-tools",
@@ -1809,7 +1812,6 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "unicode-id-start",
- "wiremock",
 ]
 
 [[package]]
@@ -1866,6 +1868,7 @@ dependencies = [
  "coral-policy",
  "coral-provider",
  "coral-run",
+ "coral-run-executor",
  "coral-search",
  "coral-telemetry",
  "coral-test-support",
@@ -1907,7 +1910,6 @@ name = "coral-test-support"
 version = "1.17.0"
 dependencies = [
  "async-trait",
- "coral-credentials",
  "coral-db",
  "coral-secret-store",
  "coral-workspace",

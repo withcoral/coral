@@ -169,8 +169,9 @@ impl SecretStoreAdministration {
 mod tests {
     use std::sync::Arc;
 
-    use coral_test_support::{InMemorySecretStore, TestDatabase, provision_user};
-    use coral_workspace::{OrganizationRole, WorkspaceDisplayName};
+    use crate::tests::TestBase;
+    use coral_test_support::{InMemorySecretStore, TestDatabase};
+    use coral_workspace::OrganizationRole;
 
     use super::*;
 
@@ -197,21 +198,13 @@ mod tests {
 
     /// A deployment that defines only the `platform` store.
     async fn fixture() -> Fixture {
-        let database = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
-        let db = database.database();
-        let governor = provision_user(db.clone(), "user:governor", OrganizationRole::Owner).await;
-        let owner = provision_user(db.clone(), "user:owner", OrganizationRole::Member).await;
-        let workspaces = WorkspaceModule::new(db.clone());
-        let workspace = workspaces
-            .create(
-                &change(&owner),
-                WorkspaceDisplayName::parse("Engineering").unwrap(),
-            )
-            .await
-            .unwrap();
+        let base = TestBase::new().await;
+        let governor = base.user("user:governor", OrganizationRole::Owner).await;
+        let owner = base.user("user:owner", OrganizationRole::Member).await;
+        let workspace = base.create_workspace(&owner, "Engineering").await;
         let administration = SecretStoreAdministration::new(
-            OrganizationModule::new(db),
-            workspaces.clone(),
+            base.organization(),
+            base.workspaces.clone(),
             SecretStores::new([(
                 named("platform"),
                 test_kind(),
@@ -220,9 +213,9 @@ mod tests {
             .unwrap(),
         );
         Fixture {
-            _database: database,
+            _database: base.db,
             administration,
-            workspaces,
+            workspaces: base.workspaces,
             governor,
             owner,
             workspace,

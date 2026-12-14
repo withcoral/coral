@@ -1536,8 +1536,6 @@ async fn disconnect_and_expired_claim_fence_late_refresh_success_and_rejection()
     }
 }
 
-coral_test_support::provider_setup_fixtures!(crate);
-
 #[tokio::test]
 #[expect(
     clippy::too_many_lines,

@@ -23,26 +23,20 @@ use coral_tools::{
     AuthoredToolDescription, AuthoredToolSource, SharedToolOrigin, SharedToolPath,
     SharedToolPublish,
 };
-use coral_workspace::{AuthenticatedPrincipal, AuthenticatedUser, IfMatch, WorkspaceId};
+use coral_workspace::{AuthenticatedPrincipal, IfMatch, WorkspaceId};
 use sea_query::{Alias, Expr, ExprTrait as _, Query};
 use sha2::{Digest as _, Sha256};
 use tokio::sync::watch;
 use tracing_subscriber::layer::SubscriberExt as _;
-use wiremock::MockServer;
 
-use super::{TestModules, change, eventually, exported_keys, organization_user};
+use super::{RECONCILE_INTERVAL, World, change, eventually_holds, exported_keys};
 use crate::index::{BATCH_ROWS, entity_kind};
 use crate::index_text::WhitespaceEmbed;
 use crate::{ModelLoad, SearchIndex, SearchLimit, SearchQuery, SearchRequest};
 
-const USER: &str = "user:search-embedder";
-
-const RECONCILE_INTERVAL: std::time::Duration = std::time::Duration::from_mins(5);
-
 #[tokio::test]
 async fn the_embedder_embeds_the_text_the_bench_measured() {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
+    let world = World::publish_tracer_with_vectors().await;
     let model = FixedVectors::default();
     let index = world.index_with(&model);
     let _background = Background(index.spawn_reconcile_task());
@@ -66,8 +60,7 @@ async fn the_embedder_embeds_the_text_the_bench_measured() {
 
 #[tokio::test]
 async fn a_private_tool_gets_a_vector_of_its_path_description_and_input_names() {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
+    let world = World::publish_tracer_with_vectors().await;
     let principal = coral_workspace::AuthenticatedPrincipal::user(world.user.clone());
     let saved = world
         .modules
@@ -103,8 +96,7 @@ async fn a_private_tool_gets_a_vector_of_its_path_description_and_input_names() 
 
 #[tokio::test]
 async fn a_row_an_older_coral_changed_gets_no_vector_until_a_pass_indexes_it_again() {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
+    let world = World::publish_tracer_with_vectors().await;
     let principal = coral_workspace::AuthenticatedPrincipal::user(world.user.clone());
     let saved = world
         .modules
@@ -141,7 +133,7 @@ async fn a_row_an_older_coral_changed_gets_no_vector_until_a_pass_indexes_it_aga
              WHERE doc_id = '{doc_id}'"
         ))
         .await;
-    let ledger = world.publish_ledger().await;
+    let ledger = world.publish_ledger(LEDGER).await;
     index.index_active_generation(world.workspace.clone(), ledger.clone());
     index.settled().await;
     index.embedded().await;
@@ -182,9 +174,8 @@ async fn a_missing_vector_another_revision_or_a_changed_row_is_embedded_again_an
         ("another revision", Staleness::OtherRevision, 1),
         ("changed rows", Staleness::ChangedRows, 3),
     ];
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
-    let ledger = world.publish_ledger().await;
+    let world = World::publish_tracer_with_vectors().await;
+    let ledger = world.publish_ledger(LEDGER).await;
     let model = FixedVectors::default();
     let index = world.index_with(&model);
     let _background = Background(index.spawn_embedder());
@@ -211,9 +202,8 @@ async fn a_missing_vector_another_revision_or_a_changed_row_is_embedded_again_an
 
 #[tokio::test]
 async fn a_row_written_again_with_the_same_text_keeps_its_vector_and_the_model_does_not_run() {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
-    let ledger = world.publish_ledger().await;
+    let world = World::publish_tracer_with_vectors().await;
+    let ledger = world.publish_ledger(LEDGER).await;
     let model = FixedVectors::default();
     let index = world.index_with(&model);
     let _background = Background(index.spawn_embedder());
@@ -268,9 +258,8 @@ async fn a_new_generation_runs_the_model_only_for_the_tools_whose_text_changed()
             &["listEntries"],
         ),
     ];
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
-    let ledger = world.publish_ledger().await;
+    let world = World::publish_tracer_with_vectors().await;
+    let ledger = world.publish_ledger(LEDGER).await;
     let model = FixedVectors::default();
     let index = world.index_with(&model);
     let _background = Background(index.spawn_embedder());
@@ -354,9 +343,8 @@ async fn a_vector_is_a_source_only_of_a_reusable_revision_and_with_its_digest_wr
         ),
     ];
     for (case, change, embedded_again, expect_copied) in cases {
-        let upstream = MockServer::start().await;
-        let world = World::publish_tracer(&upstream).await;
-        let ledger = world.publish_ledger().await;
+        let world = World::publish_tracer_with_vectors().await;
+        let ledger = world.publish_ledger(LEDGER).await;
         {
             let seed = world.index_with(&FixedVectors::default());
             let _background = Background(seed.spawn_embedder());
@@ -467,9 +455,8 @@ async fn assert_cross_revision_promotion_case(
     expected_embedded: usize,
     expect_in_place: bool,
 ) {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
-    let ledger = world.publish_ledger().await;
+    let world = World::publish_tracer_with_vectors().await;
+    let ledger = world.publish_ledger(LEDGER).await;
     {
         let seed = world.index_with(&FixedVectors::default());
         let _background = Background(seed.spawn_embedder());
@@ -708,8 +695,7 @@ fn assert_shaped_upgrade_documents(model: &FixedVectors, embedded_docs: &[String
 #[tokio::test]
 async fn upgrading_from_the_prior_index_text_revision_promotes_short_and_authored_tools_and_shapes_long_provider_tools()
  {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
+    let world = World::publish_tracer_with_vectors().await;
     let principal = AuthenticatedPrincipal::user(world.user.clone());
     let fixture = seed_prior_revision_upgrade_workspace(&world, &principal).await;
     let vectors_before = world.stored_vectors().await;
@@ -784,8 +770,7 @@ async fn a_long_provider_tool_whose_generation_was_replaced_or_deleted_is_skippe
         StaleGenerationCause::Replaced,
         StaleGenerationCause::Deleted,
     ] {
-        let upstream = MockServer::start().await;
-        let world = World::publish_tracer(&upstream).await;
+        let world = World::publish_tracer_with_vectors().await;
         let long_doc = long_provider_openapi(&long_provider_description());
         let long_provider = world
             .modules
@@ -863,8 +848,7 @@ async fn a_tokenizer_error_during_shaping_triggers_retry_probe_and_row_skip() {
         TokenizerFault::CountTokens,
         TokenizerFault::SliceContentTokens,
     ] {
-        let upstream = MockServer::start().await;
-        let world = World::publish_tracer(&upstream).await;
+        let world = World::publish_tracer_with_vectors().await;
         let long_doc = long_provider_openapi(&long_provider_description());
         let long_provider = world
             .modules
@@ -940,9 +924,8 @@ async fn a_tokenizer_error_during_shaping_triggers_retry_probe_and_row_skip() {
 
 #[tokio::test]
 async fn a_vector_an_older_coral_writes_with_its_column_list_is_kept_and_is_no_source() {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
-    let ledger = world.publish_ledger().await;
+    let world = World::publish_tracer_with_vectors().await;
+    let ledger = world.publish_ledger(LEDGER).await;
     let model = FixedVectors::default();
     let index = world.index_with(&model);
     let _background = Background(index.spawn_embedder());
@@ -987,9 +970,8 @@ async fn a_reused_vector_does_not_reach_a_row_that_changed_or_went_before_the_wr
     // the one whose text changed, and the other two reuse a vector. Before
     // the write, one of those two changes and the other goes.
     for case in ["a copy of another row's vector", "a row's own vector"] {
-        let upstream = MockServer::start().await;
-        let world = World::publish_tracer(&upstream).await;
-        let ledger = world.publish_ledger().await;
+        let world = World::publish_tracer_with_vectors().await;
+        let ledger = world.publish_ledger(LEDGER).await;
         {
             let index = world.index_with(&FixedVectors::default());
             let _background = Background(index.spawn_embedder());
@@ -1080,9 +1062,8 @@ async fn a_reused_vector_does_not_reach_a_row_that_changed_or_went_before_the_wr
 
 #[tokio::test]
 async fn each_write_exports_the_vectors_it_reused_and_those_the_model_made() {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
-    let ledger = world.publish_ledger().await;
+    let world = World::publish_tracer_with_vectors().await;
+    let ledger = world.publish_ledger(LEDGER).await;
     // Keep the first Generation's spans out of the capture even if they end late.
     {
         let seed = world.index_with(&FixedVectors::default());
@@ -1107,7 +1088,7 @@ async fn each_write_exports_the_vectors_it_reused_and_those_the_model_made() {
         .await;
 
     // SQLite's worker can hold the span after it answers the commit.
-    let exported_batch = eventually(coral_test_support::EVENTUALLY, async || {
+    let exported_batch = eventually_holds(coral_test_support::EVENTUALLY, async || {
         exported
             .spans()
             .iter()
@@ -1149,9 +1130,8 @@ async fn each_write_exports_the_vectors_it_reused_and_those_the_model_made() {
 
 #[tokio::test]
 async fn the_same_text_in_another_workspace_runs_the_model() {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
-    let ledger = world.publish_ledger().await;
+    let world = World::publish_tracer_with_vectors().await;
+    let ledger = world.publish_ledger(LEDGER).await;
     let other = world.modules.create_workspace(&world.user).await;
     let model = FixedVectors::default();
     let index = world.index_with(&model);
@@ -1184,9 +1164,8 @@ async fn the_same_text_in_another_workspace_runs_the_model() {
 
 #[tokio::test]
 async fn two_embedders_on_the_same_rows_write_each_vector_once() {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
-    let ledger = world.publish_ledger().await;
+    let world = World::publish_tracer_with_vectors().await;
+    let ledger = world.publish_ledger(LEDGER).await;
     world.index_without_vectors(&[&world.tracer, &ledger]).await;
     let spans = SpanCapture::default();
     let _traced = tracing::subscriber::set_default(spans.subscriber());
@@ -1222,9 +1201,8 @@ async fn two_embedders_on_the_same_rows_write_each_vector_once() {
 
 #[tokio::test]
 async fn a_reconcile_pass_removes_the_vectors_of_a_deleted_provider_and_keeps_the_rest() {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
-    let ledger = world.publish_ledger().await;
+    let world = World::publish_tracer_with_vectors().await;
+    let ledger = world.publish_ledger(LEDGER).await;
     let model = FixedVectors::default();
     let index = world.index_with(&model);
     let _background = Background(index.spawn_embedder());
@@ -1268,9 +1246,8 @@ async fn a_batch_that_fails_with_the_model_or_the_database_down_skips_nothing_an
         ("the model", 4),
         ("the database", 4),
     ] {
-        let upstream = MockServer::start().await;
-        let world = World::publish_tracer(&upstream).await;
-        let ledger = world.publish_ledger().await;
+        let world = World::publish_tracer_with_vectors().await;
+        let ledger = world.publish_ledger(LEDGER).await;
         let many = world.publish_many(4 * BATCH_ROWS).await;
         let model = FixedVectors::default();
         if down == "the model" {
@@ -1304,8 +1281,7 @@ async fn a_batch_that_fails_with_the_model_or_the_database_down_skips_nothing_an
 
 #[tokio::test]
 async fn a_row_that_always_fails_is_skipped_until_its_row_changes_and_holds_back_no_other_row() {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
+    let world = World::publish_tracer_with_vectors().await;
     // More Tools than one batch holds; the first in document order fails.
     let many = world.publish_many(40).await;
     let model = FixedVectors::default();
@@ -1350,8 +1326,7 @@ async fn a_row_that_always_fails_is_skipped_until_its_row_changes_and_holds_back
 /// test. No timer of the test's own races the database writes.
 #[tokio::test]
 async fn four_cores_embed_four_texts_at_once_and_each_search_entity_once() {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
+    let world = World::publish_tracer_with_vectors().await;
     let many = world.publish_many(4 * BATCH_ROWS).await;
     world.index_without_vectors(&[&many]).await;
     let four_texts = Arc::new(std::sync::Barrier::new(4));
@@ -1377,8 +1352,7 @@ async fn four_cores_embed_four_texts_at_once_and_each_search_entity_once() {
 
 #[tokio::test]
 async fn four_cores_write_the_vectors_one_core_writes() {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
+    let world = World::publish_tracer_with_vectors().await;
     let many = world.publish_many(4 * BATCH_ROWS).await;
     world.index_without_vectors(&[&world.tracer, &many]).await;
     let mut written = Vec::new();
@@ -1406,8 +1380,7 @@ async fn the_backlog_goes_to_zero_once_the_embedder_drains_a_provider() {
 }
 
 async fn assert_the_backlog_goes_to_zero_on(cores: usize) {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
+    let world = World::publish_tracer_with_vectors().await;
     let metrics = MetricCapture::default();
     let _measured = tracing::subscriber::set_default(metrics.subscriber());
     let (model, index) = world.index_waiting_for_model(cores);
@@ -1439,8 +1412,7 @@ async fn a_row_on_the_skip_list_shows_in_the_skipped_rows_and_its_batch_as_faile
 }
 
 async fn assert_a_skipped_row_shows_in_the_metrics_on(cores: usize) {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
+    let world = World::publish_tracer_with_vectors().await;
     let many = world.publish_many(40).await;
     let metrics = MetricCapture::default();
     let _measured = tracing::subscriber::set_default(metrics.subscriber());
@@ -1481,8 +1453,7 @@ async fn a_model_panic_fails_its_batch_and_a_new_thread_embeds_the_rows() {
 }
 
 async fn assert_a_model_panic_fails_one_batch_on(cores: usize) {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
+    let world = World::publish_tracer_with_vectors().await;
     let many = world.publish_many(4 * BATCH_ROWS).await;
     let metrics = MetricCapture::default();
     let spans = SpanCapture::default();
@@ -1547,8 +1518,7 @@ fn gauge(metrics: &MetricCapture, name: &str) -> Option<f64> {
 
 #[tokio::test]
 async fn a_failing_row_alone_in_its_batch_is_skipped_and_holds_back_no_other_workspace() {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
+    let world = World::publish_tracer_with_vectors().await;
     let other = world.modules.create_workspace(&world.user).await;
     let ledger = world
         .modules
@@ -1580,9 +1550,8 @@ async fn a_failing_row_alone_in_its_batch_is_skipped_and_holds_back_no_other_wor
 
 #[tokio::test]
 async fn an_index_write_does_not_wait_for_the_embedder() {
-    let upstream = MockServer::start().await;
-    let world = World::publish_tracer(&upstream).await;
-    let ledger = world.publish_ledger().await;
+    let world = World::publish_tracer_with_vectors().await;
+    let ledger = world.publish_ledger(LEDGER).await;
     let held = Arc::new(std::sync::Barrier::new(2));
     let model = FixedVectors::default().holding_first_text_at(&held);
     let index = world.index_with(&model);
@@ -2057,42 +2026,11 @@ enum VectorWriteGuard {
     RewritesOnly,
 }
 
-struct World {
-    modules: TestModules,
-    workspace: WorkspaceId,
-    tracer: coral_provider::ProviderId,
-    user: AuthenticatedUser,
-}
-
 impl World {
-    async fn publish_tracer(upstream: &MockServer) -> Self {
-        let modules = TestModules::new().await;
-        let user = organization_user(modules.search.database.clone(), USER).await;
-        let workspace = modules.create_workspace(&user).await;
-        let tracer = modules
-            .publish_tracer(&user, &workspace, &upstream.uri())
-            .await
-            .provider_id;
-        modules.prepare_vectors().await;
-        Self {
-            modules,
-            workspace,
-            tracer,
-            user,
-        }
-    }
-
     /// Publishes [`many_tools`] with `count` Tools.
     async fn publish_many(&self, count: usize) -> coral_provider::ProviderId {
         self.modules
             .publish_openapi(&self.user, &self.workspace, &many_tools(count), "many", 60)
-            .await
-    }
-
-    /// Publishes [`LEDGER`].
-    async fn publish_ledger(&self) -> coral_provider::ProviderId {
-        self.modules
-            .publish_openapi(&self.user, &self.workspace, LEDGER, "ledger", 50)
             .await
     }
 
@@ -2481,14 +2419,6 @@ impl World {
         self.execute(&sql).await;
     }
 
-    async fn execute(&self, sql: &str) {
-        self.modules
-            .fixture
-            .execute_fixture_sql(sql)
-            .await
-            .expect("change the vector table");
-    }
-
     /// Asserts that each Search Entity of the Workspace has a vector of the
     /// current revision and of its row's stamp, and no other vector exists.
     async fn assert_every_vector_current(&self) {
@@ -2568,33 +2498,23 @@ impl World {
     }
 
     /// Each Search Entity of the Workspace with its source stamp.
-    async fn entity_stamps(&self) -> BTreeMap<String, i64> {
-        let rows: Vec<(String, i64)> = self
-            .modules
-            .search
-            .database
-            .fetch_all(
-                Query::select()
-                    .columns(["doc_id", "indexed_at_unix_nanos"].map(Alias::new))
-                    .from(Alias::new("search_entities"))
-                    .and_where(Expr::col(Alias::new("workspace_id")).eq(self.workspace.to_string()))
-                    .to_owned(),
-            )
-            .await
-            .expect("read the Search Entities");
-        rows.into_iter().collect()
+    async fn entity_stamps(&self) -> BTreeMap<String, coral_db::UnixNanos> {
+        self.row_stamps().await.into_iter().collect()
     }
 
     /// Each vector of the Workspace with its Embedder revision and source
     /// stamp.
-    async fn vectors(&self) -> BTreeMap<String, (String, i64)> {
+    async fn vectors(&self) -> BTreeMap<String, (String, coral_db::UnixNanos)> {
         self.vectors_in(&self.workspace).await
     }
 
     /// Each vector of `workspace` with its Embedder revision and source
     /// stamp.
     /// On `SQLite`, a key row counts only beside its vector.
-    async fn vectors_in(&self, workspace: &WorkspaceId) -> BTreeMap<String, (String, i64)> {
+    async fn vectors_in(
+        &self,
+        workspace: &WorkspaceId,
+    ) -> BTreeMap<String, (String, coral_db::UnixNanos)> {
         let sql = match self.modules.search.database.system() {
             coral_db::DatabaseSystem::Postgres => {
                 "SELECT doc_id, embedder_revision, source_indexed_at_unix_nanos \
@@ -2607,7 +2527,7 @@ impl World {
                  WHERE k.workspace_id = ?1"
             }
         };
-        let rows: Vec<(String, String, i64)> =
+        let rows: Vec<(String, String, coral_db::UnixNanos)> =
             self.read(sql, vec![workspace.to_string().into()]).await;
         rows.into_iter()
             .map(|(doc_id, revision, stamp)| (doc_id, (revision, stamp)))

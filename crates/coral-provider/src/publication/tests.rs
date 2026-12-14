@@ -188,8 +188,6 @@ components:
 
 use crate::tests::*;
 
-coral_test_support::provider_setup_fixtures!(crate);
-
 mod creation;
 mod evidence;
 mod expiry;

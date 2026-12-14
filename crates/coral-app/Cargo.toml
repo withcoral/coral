@@ -76,6 +76,7 @@ coral-auth = { workspace = true, features = ["test-support"] }
 coral-edition = { workspace = true, features = ["test-fixtures"] }
 coral-sign-in = { workspace = true, features = ["test-support"] }
 coral-run = { workspace = true, features = ["test-support"] }
+coral-run-executor = { workspace = true, features = ["test-support"] }
 coral-telemetry = { workspace = true, features = ["test-support"] }
 coral-workspace = { workspace = true, features = ["test-fixtures"] }
 coral-provider = { workspace = true, features = ["test-fixtures"] }

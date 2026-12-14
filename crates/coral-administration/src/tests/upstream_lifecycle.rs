@@ -19,7 +19,7 @@ use coral_auth::{
     VerifiedLogin, WorkspaceFixedBy,
 };
 use coral_db::{Clock as _, UnixNanos};
-use coral_test_support::{ManualClock, TestDatabase};
+use coral_test_support::ManualClock;
 use coral_tools::{
     AuthoredToolDescription, AuthoredToolSource, PrivateToolChangeContext, PrivateToolModule,
     PrivateToolPath, PrivateToolSave,
@@ -50,7 +50,7 @@ fn trace(ch: char) -> TraceId {
 }
 
 struct LifecycleFixture {
-    db: TestDatabase,
+    base: TestBase,
     clock: Arc<ManualClock>,
     tokens: UserTokens,
     authentication: PrincipalAuthentication,
@@ -67,8 +67,8 @@ struct LifecycleFixture {
 
 impl LifecycleFixture {
     async fn new() -> Self {
-        let db = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
-        let database = db.database();
+        let base = TestBase::new().await;
+        let database = base.database.clone();
         let clock = Arc::new(ManualClock::starting_at(UnixNanos::new(NOW)));
         let issuer = SessionTokenIssuer::new(
             Some(AUTH_ISSUER),
@@ -76,8 +76,8 @@ impl LifecycleFixture {
             Duration::from_hours(1),
         )
         .unwrap();
-        let organization = OrganizationModule::new(database.clone());
-        let workspaces = WorkspaceModule::new(database.clone());
+        let organization = base.organization();
+        let workspaces = base.workspaces.clone();
         let authentication = PrincipalAuthentication::new(
             &issuer,
             organization.clone(),
@@ -101,13 +101,9 @@ impl LifecycleFixture {
         };
         let owner = provision("owner-sub", "owner@example.test", 1).await;
         let member = provision("member-sub", "member@example.test", 2).await;
-        let workspace = workspaces
-            .create(
-                &change(&owner),
-                WorkspaceDisplayName::parse("Engineering").unwrap(),
-            )
+        let workspace = base
+            .create_workspace(&owner, "Engineering")
             .await
-            .unwrap()
             .id()
             .clone();
         workspaces
@@ -120,7 +116,7 @@ impl LifecycleFixture {
             .unwrap();
         Self {
             tokens: UserTokens::new(database.clone(), issuer),
-            workflow: UpstreamLifecycleWorkflow::new(database.clone(), workspaces.clone()),
+            workflow: UpstreamLifecycleWorkflow::new(database, workspaces.clone()),
             authentication,
             directory,
             organization,
@@ -130,7 +126,7 @@ impl LifecycleFixture {
             member,
             workspace,
             clock,
-            db,
+            base,
             sign_ins: std::sync::atomic::AtomicUsize::new(0),
         }
     }
@@ -155,7 +151,7 @@ impl LifecycleFixture {
             refresh_eligible: true,
         };
         let code = format!("lifecycle-code-{index}");
-        AuthorizationCodes::new(self.db.database())
+        AuthorizationCodes::new(self.base.database.clone())
             .issue(&code, &format!("sign-in-{index}"), &grant, self.clock.now())
             .await
             .unwrap();
@@ -200,8 +196,7 @@ impl LifecycleFixture {
         use coral_auth::sign_in_credentials::{self, NewPassword};
         let hash = NewPassword::parse(password).unwrap().hash().await.unwrap();
         let at = UnixNanos::new(20);
-        let database = self.db.database();
-        let mut tx = database.begin().await.unwrap();
+        let mut tx = self.base.database.begin().await.unwrap();
         OrganizationModule::hold_profile_updates_in_transaction(&mut tx)
             .await
             .unwrap();
@@ -253,13 +248,7 @@ impl LifecycleFixture {
         PrivateToolPath,
         coral_tools::PrivateToolId,
     ) {
-        let private_tools = PrivateToolModule::new(
-            self.db.database(),
-            self.workspaces.clone(),
-            coral_tools::IsolateLimits::default(),
-            coral_test_support::TEST_COMPILATION_TIMEOUT,
-        )
-        .unwrap();
+        let private_tools = self.base.private_tools();
         let path = PrivateToolPath::parse(name).unwrap();
         let saved = private_tools
             .save(
@@ -287,11 +276,10 @@ impl LifecycleFixture {
 )]
 async fn suspending_a_joined_user_revokes_sessions_and_grants_rejects_tokens_and_preserves_work() {
     let f = LifecycleFixture::new().await;
-    let database = f.db.database();
 
     // Provision a personal Provider Account and a Private Tool for `member`.
     let account_scope = ConnectedScope::new(
-        database.clone(),
+        f.base.database.clone(),
         f.workspaces.clone(),
         &f.owner,
         &f.member,
@@ -993,7 +981,8 @@ async fn owner_recovery_and_unjoined_invitation_sync_cover_email_and_identity_fl
         other => panic!("expected provisioned departing Member, got {other:?}"),
     };
     let departing_row = f.member_membership(&ceo_actor, &departing_id).await;
-    AccessLifecycleModule::new(f.db.database(), f.workspaces.clone())
+    f.base
+        .lifecycle()
         .remove_organization_member(
             &change(&ceo_actor),
             &departing_id,
@@ -1098,7 +1087,7 @@ async fn built_in_sign_in_credential_member_is_suspended_not_removed_on_upstream
     use coral_auth::sign_in_credentials::{self, PasswordCheck};
 
     let f = LifecycleFixture::new().await;
-    let database = f.db.database();
+    let database = f.base.database.clone();
     let password = "correct horse battery";
     let builtin = f
         .create_builtin_member("builtin@example.test", password)

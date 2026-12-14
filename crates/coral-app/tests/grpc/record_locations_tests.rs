@@ -39,13 +39,13 @@ async fn record_run(
         .unwrap();
     let workspace = workspace.id().clone();
     let principal = AuthenticatedPrincipal::user(owner);
-    coral_tools::PrivateToolModule::new(
+    let compiler = coral_run_executor::testing::LazyTestCompiler::client();
+    coral_tools::PrivateToolModule::with_compiler_client(
         database.clone(),
         workspaces.clone(),
-        coral_run::IsolateLimits::default(),
+        compiler.clone(),
         coral_test_support::TEST_COMPILATION_TIMEOUT,
     )
-    .unwrap()
     .save(
         &coral_tools::PrivateToolChangeContext::new(
             principal.clone(),
@@ -81,13 +81,14 @@ async fn record_run(
         .unwrap()
         .skip_search();
     transaction.commit().await.unwrap();
-    let runs = coral_run::RunModule::new(
-        coral_outbound::DestinationPolicy::default(),
+    let runs = coral_run::RunModule::with_compiler_client(
+        coral_run::RunOutbound::new(coral_outbound::DestinationPolicy::default()),
         database.clone(),
         workspaces,
         providers,
         coral_run::RuntimeLimits::default()
             .with_compilation_timeout(coral_test_support::TEST_COMPILATION_TIMEOUT),
+        compiler,
         coral_run::CoralInstanceId::generate(),
     )
     .unwrap();

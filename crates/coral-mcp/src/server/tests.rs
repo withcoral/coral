@@ -15,8 +15,8 @@ use serde_json::{Value, json};
 /// A Run Module over `database`. Nothing takes its Runs: an accepted Run
 /// waits for a take, and none of these tests runs a Program.
 fn run_module(database: &Arc<coral_db::Database>, workspaces: &WorkspaceModule) -> RunModule {
-    RunModule::new(
-        coral_outbound::DestinationPolicy::default(),
+    RunModule::with_compiler_client(
+        coral_run::RunOutbound::new(coral_outbound::DestinationPolicy::default()),
         database.clone(),
         workspaces.clone(),
         coral_provider::ProviderModule::with_running_catalog(
@@ -26,6 +26,7 @@ fn run_module(database: &Arc<coral_db::Database>, workspaces: &WorkspaceModule) 
         ),
         RuntimeLimits::default()
             .with_compilation_timeout(coral_test_support::TEST_COMPILATION_TIMEOUT),
+        coral_run_executor::testing::LazyTestCompiler::client(),
         coral_run::CoralInstanceId::generate(),
     )
     .unwrap()

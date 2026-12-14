@@ -1,11 +1,8 @@
 //! Exact evidence through native private transport, with real owning-domain writes.
 use super::{AuthenticatedPrincipal, Fixture, request, wire};
-use coral_test_support::provider_setup_fixtures;
 use coral_workspace::RequestId;
 use serde_json::json;
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
-
-provider_setup_fixtures!(coral_provider);
 
 #[tokio::test]
 #[expect(
@@ -527,16 +524,9 @@ async fn discovery_wire_projects_typed_context_and_exact_deleted_private_tool_re
         goal.id().clone(),
         coral_task::TaskIntent::parse("Retain exact description").unwrap(),
     );
-    let functions = coral_tools::PrivateToolModule::new(
-        f.database.database(),
-        f.workspaces.clone(),
-        coral_tools::IsolateLimits::default(),
-        coral_test_support::TEST_COMPILATION_TIMEOUT,
-    )
-    .unwrap();
     commands
         .record_retained(
-            &functions,
+            &f.private_tools,
             &call,
             coral_task::RetainedChange::Save {
                 path: "answer",
@@ -557,7 +547,7 @@ async fn discovery_wire_projects_typed_context_and_exact_deleted_private_tool_re
         .unwrap();
     commands
         .record_retained(
-            &functions,
+            &f.private_tools,
             &call,
             coral_task::RetainedChange::Delete { path: "answer" },
         )

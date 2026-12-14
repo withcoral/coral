@@ -676,8 +676,8 @@ impl Fixture {
             "https://auth.example".into(),
         );
         let tasks = coral_task::TaskModule::new(database.clone(), workspaces.clone());
-        let runs = coral_run::RunModule::new(
-            loopback_policy(),
+        let runs = coral_run::RunModule::with_compiler_client(
+            coral_run::RunOutbound::new(loopback_policy()),
             database.clone(),
             workspaces.clone(),
             ProviderModule::new(
@@ -689,6 +689,7 @@ impl Fixture {
             ),
             coral_run::RuntimeLimits::default()
                 .with_compilation_timeout(coral_test_support::TEST_COMPILATION_TIMEOUT),
+            coral_run_executor::testing::LazyTestCompiler::client(),
             coral_run::CoralInstanceId::generate(),
         )
         .unwrap();

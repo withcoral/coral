@@ -2016,9 +2016,11 @@ impl PrivateToolTestModules {
     }
 
     async fn on_plan(plan: &coral_db::MigrationPlan) -> Self {
-        let compiler = coral_run_executor::InProcessCompiler::new(crate::IsolateLimits::default())
-            .expect("start Private Tool compiler");
-        Self::compiling_through(plan, Arc::new(compiler)).await
+        Self::compiling_through(
+            plan,
+            coral_run_executor::testing::LazyTestCompiler::client(),
+        )
+        .await
     }
 
     async fn compiling_through(
@@ -2177,13 +2179,12 @@ async fn an_agents_authority_is_checked_on_the_modules_clock() {
         .private_tools
         .clone()
         .with_clock(Arc::new(clock.clone()));
-    let shared_tools = crate::SharedToolModule::new(
+    let shared_tools = crate::SharedToolModule::with_compiler_client(
         fixture.database.clone(),
         fixture.workspaces.clone(),
-        crate::IsolateLimits::default(),
+        coral_run_executor::testing::LazyTestCompiler::client(),
         coral_test_support::TEST_COMPILATION_TIMEOUT,
     )
-    .expect("start the Shared Tool compiler")
     .with_clock(Arc::new(clock.clone()));
     let (workspace_id, owner) = fixture.user_workspace("user:clock-owner").await;
     let workspaces = &fixture.workspaces;

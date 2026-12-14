@@ -1,5 +1,6 @@
 //! The Sub-agent's model: `coral.agent` follows it into every Workspace,
 //! turned off, and a rule that is on is a consent to the model that is set.
+use super::TestBase;
 use crate::{ProviderWorkflow, SubAgentModelWorkflow, WorkspaceWorkflow};
 use coral_agent_model::{AgentModel, AgentModels, ApiKeyChange, EnteredSettings, ModelProtocol};
 use coral_catalog::{BuiltinCatalog, ToolKey};
@@ -7,7 +8,7 @@ use coral_outbound::DestinationPolicy;
 use coral_policy::{Error, ToolAccessState, ToolPolicyModule, ToolPolicyTarget};
 use coral_provider::ProviderModule;
 use coral_search::SearchIndex;
-use coral_test_support::{TestDatabase, change, provision_user};
+use coral_test_support::{TestDatabase, change};
 use coral_workspace::{
     AuthenticatedUser, IfMatch, OrganizationRole, RequestId, WorkspaceDisplayName, WorkspaceId,
     WorkspaceModule, WorkspaceRole,
@@ -35,36 +36,33 @@ struct Fixture {
 
 impl Fixture {
     async fn new() -> Self {
-        let db = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
-        let database = db.database();
-        let workspaces = WorkspaceModule::new(database.clone());
+        let base = TestBase::new().await;
         let providers = ProviderModule::new(
             DestinationPolicy::default(),
-            database.clone(),
-            workspaces.clone(),
+            base.database.clone(),
+            base.workspaces.clone(),
             BuiltinCatalog::running().unwrap(),
             coral_catalog::SchemaGraphCache::with_default_budget(),
         )
         .with_sub_agent_catalog(BuiltinCatalog::with_sub_agent().unwrap());
-        let index = SearchIndex::inert(database.clone());
+        let index = SearchIndex::inert(base.database.clone());
         let vault_dir = tempfile::tempdir().unwrap();
         let vault =
             coral_credentials::CredentialVault::open(&vault_dir.path().join("key")).unwrap();
-        let models = AgentModels::new(database.clone(), vault, DestinationPolicy::default());
-        let organization_owner =
-            provision_user(database.clone(), "org-owner", OrganizationRole::Owner).await;
-        let owner = provision_user(database.clone(), "owner", OrganizationRole::Member).await;
-        let member = provision_user(database.clone(), "member", OrganizationRole::Member).await;
+        let models = AgentModels::new(base.database.clone(), vault, DestinationPolicy::default());
+        let organization_owner = base.user("org-owner", OrganizationRole::Owner).await;
+        let owner = base.user("owner", OrganizationRole::Member).await;
+        let member = base.user("member", OrganizationRole::Member).await;
         Self {
-            policies: ToolPolicyModule::new(database, workspaces.clone()),
+            policies: ToolPolicyModule::new(base.database, base.workspaces.clone()),
             agent_models: models.clone(),
             models: SubAgentModelWorkflow::new(
                 models,
                 ProviderWorkflow::new(providers.clone(), index.clone()),
             ),
-            db,
+            db: base.db,
             _vault_dir: vault_dir,
-            workspaces,
+            workspaces: base.workspaces,
             providers,
             index,
             organization_owner,

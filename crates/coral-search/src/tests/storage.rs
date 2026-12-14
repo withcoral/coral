@@ -6,15 +6,13 @@ use coral_db::Database;
 use coral_tools::{PrivateToolChangeContext, PrivateToolPath};
 use coral_workspace::{AuthenticatedPrincipal, AuthenticatedUser, WorkspaceId};
 use sea_query::{Alias, Expr, ExprTrait as _, InsertStatement, OnConflict, Order, Query};
-use wiremock::MockServer;
 
 use super::{TestModules, organization_user, trace};
 
 #[tokio::test]
 async fn sqlite_triggers_keep_the_text_index_in_step_with_search_entities() {
     coral_test_support::database_only!(Sqlite);
-    let upstream = MockServer::start().await;
-    let tracer = Tracer::publish(&upstream).await;
+    let tracer = Tracer::publish().await;
     let database = tracer.modules.search.database.clone();
     let doc = tracer.tool_doc();
 
@@ -57,8 +55,7 @@ async fn sqlite_triggers_keep_the_text_index_in_step_with_search_entities() {
 #[tokio::test]
 async fn sqlite_text_index_follows_a_private_tool_removal() {
     coral_test_support::database_only!(Sqlite);
-    let upstream = MockServer::start().await;
-    let tracer = Tracer::publish(&upstream).await;
+    let tracer = Tracer::publish().await;
     let database = tracer.modules.search.database.clone();
     let principal = AuthenticatedPrincipal::user(tracer.user.clone());
     let saved = tracer
@@ -231,8 +228,7 @@ async fn index_two_rows_before_key_step(
 // hide a Workspace's Tool behind one owner.
 #[tokio::test]
 async fn an_authored_tool_row_names_a_principal_only_for_a_private_tool() {
-    let upstream = MockServer::start().await;
-    let tracer = Tracer::publish(&upstream).await;
+    let tracer = Tracer::publish().await;
     let database = tracer.modules.search.database.clone();
     let saved = tracer
         .modules
@@ -282,8 +278,7 @@ async fn an_authored_tool_row_names_a_principal_only_for_a_private_tool() {
 #[tokio::test]
 async fn postgres_vector_weights_each_field_and_splits_names_by_dots_and_camel_case() {
     coral_test_support::database_only!(Postgres);
-    let upstream = MockServer::start().await;
-    let tracer = Tracer::publish(&upstream).await;
+    let tracer = Tracer::publish().await;
     let database = tracer.modules.search.database.clone();
     tracer.upsert_tool_row("GitHub Outlook.report").await;
 
@@ -591,12 +586,12 @@ struct Tracer {
 }
 
 impl Tracer {
-    async fn publish(upstream: &MockServer) -> Self {
+    async fn publish() -> Self {
         let modules = TestModules::new().await;
         let user = organization_user(modules.search.database.clone(), USER).await;
         let workspace = modules.create_workspace(&user).await;
         let published = modules
-            .publish_tracer(&user, &workspace, &upstream.uri())
+            .publish_tracer(&user, &workspace, super::TRACER_UPSTREAM_URL)
             .await;
         let provider_id = published.provider_id.to_string();
         let (generation_id,): (String,) = modules

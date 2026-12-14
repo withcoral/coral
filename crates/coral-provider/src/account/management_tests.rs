@@ -1,8 +1,7 @@
 use super::*;
-use coral_credentials::Secret;
-coral_test_support::provider_setup_fixtures!(crate);
 use crate::account_tests::{authorization_request, publish_provider};
 use crate::tests::{change_context, organization_user, test_modules};
+use coral_credentials::Secret;
 use coral_workspace::{IfMatch, OrganizationRole, RequestId, WorkspaceDisplayName};
 
 #[tokio::test]

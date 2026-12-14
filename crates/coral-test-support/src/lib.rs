@@ -39,6 +39,59 @@ pub const TEST_COMPILATION_TIMEOUT: Duration = Duration::from_secs(30);
 /// runner still passes. A test whose subject is a duration sets its own.
 pub const EVENTUALLY: Duration = Duration::from_secs(60);
 
+/// Polls `ready` every 10 ms until it returns `Some`, or returns `None` once
+/// `limit` passes.
+///
+/// Uses [`tokio::time::sleep`] so callers under
+/// `#[tokio::test(start_paused = true)]` advance Tokio's fake timer without
+/// wall-clock delay. Reserve this helper for background worker convergence
+/// (such as the Universal Search supervisor or Run Executor link tasks) where
+/// no synchronous observer or database change signal exists; prefer
+/// [`ManualClock`] and explicit observer/change signals elsewhere.
+pub async fn eventually_within<T>(
+    limit: Duration,
+    mut ready: impl AsyncFnMut() -> Option<T>,
+) -> Option<T> {
+    tokio::time::timeout(limit, async {
+        loop {
+            if let Some(value) = ready().await {
+                return value;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .ok()
+}
+
+/// Polls `ready` every 10 ms until it holds, or returns `false` once `limit`
+/// passes.
+///
+/// See [`eventually_within`] for fake-timer behavior under
+/// `#[tokio::test(start_paused = true)]` and when to prefer an observer signal
+/// instead of background-worker polling.
+pub async fn eventually_holds(limit: Duration, mut ready: impl AsyncFnMut() -> bool) -> bool {
+    eventually_within(limit, async || ready().await.then_some(()))
+        .await
+        .is_some()
+}
+
+/// Polls `ready` every 10 ms until it returns `Some`, failing after
+/// [`EVENTUALLY`].
+///
+/// See [`eventually_within`] for fake-timer behavior under
+/// `#[tokio::test(start_paused = true)]` and when to prefer an observer signal
+/// instead of background-worker polling.
+///
+/// # Panics
+///
+/// Panics when `ready` does not return `Some` within [`EVENTUALLY`].
+pub async fn eventually<T>(ready: impl AsyncFnMut() -> Option<T>) -> T {
+    eventually_within(EVENTUALLY, ready)
+        .await
+        .expect("condition did not hold within EVENTUALLY")
+}
+
 /// A `config.toml` table that turns semantic search off, for a test server
 /// whose subject is not semantic search. With the default on, a start whose
 /// state root holds no model, as a test's fresh one does, downloads the
@@ -127,8 +180,60 @@ impl coral_db::Clock for ManualClock {
     }
 }
 
-pub use coral_credentials::CredentialValues as FixtureCredentialValues;
-pub use coral_credentials::Secret as FixtureSecret;
+/// A [`coral_db::Clock`] that advances by a fixed step on each reading.
+///
+/// Panics in [`coral_db::Clock::now`] if a reading would cross [`i64::MAX`],
+/// matching [`ManualClock::advance`] rather than wrapping negative.
+#[derive(Debug, Clone)]
+pub struct TickingClock {
+    start: i64,
+    step_nanos: u128,
+    reads: Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl TickingClock {
+    /// A clock whose first reading is `start` and each reading after it is
+    /// `step` later.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `step` does not fit in a signed 64-bit nanosecond step.
+    #[must_use]
+    pub fn starting_at(start: coral_db::UnixNanos, step: Duration) -> Self {
+        let _ = i64::try_from(step.as_nanos()).expect("nanosecond step fits in i64");
+        Self {
+            start: start.get(),
+            step_nanos: step.as_nanos(),
+            reads: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        }
+    }
+
+    fn reading_at(&self, reads: u64) -> Option<coral_db::UnixNanos> {
+        let delta = i128::try_from(u128::from(reads).checked_mul(self.step_nanos)?).ok()?;
+        i128::from(self.start)
+            .checked_add(delta)
+            .and_then(|value| i64::try_from(value).ok())
+            .map(coral_db::UnixNanos::new)
+    }
+}
+
+impl coral_db::Clock for TickingClock {
+    fn now(&self) -> coral_db::UnixNanos {
+        let reads = self
+            .reads
+            .try_update(
+                std::sync::atomic::Ordering::SeqCst,
+                std::sync::atomic::Ordering::SeqCst,
+                |reads| {
+                    let _ = self.reading_at(reads)?;
+                    reads.checked_add(1)
+                },
+            )
+            .expect("an instant a row can hold");
+        self.reading_at(reads).expect("checked in try_update")
+    }
+}
+
 pub use coral_db::DatabaseSystem;
 use coral_db::{Database, DatabaseOptions, MigrationPlan};
 use tempfile::TempDir;
@@ -559,6 +664,57 @@ mod tests {
 
         held_by_the_subject.set(coral_db::UnixNanos::new(40));
         assert_eq!(clock.now(), coral_db::UnixNanos::new(40));
+    }
+
+    #[test]
+    fn ticking_clock_advances_by_its_step_on_each_read() {
+        use coral_db::Clock as _;
+
+        let clock =
+            TickingClock::starting_at(coral_db::UnixNanos::new(100), Duration::from_nanos(5));
+        let clone = clock.clone();
+
+        assert_eq!(clock.now(), coral_db::UnixNanos::new(100));
+        assert_eq!(clone.now(), coral_db::UnixNanos::new(105));
+        assert_eq!(clock.now(), coral_db::UnixNanos::new(110));
+    }
+
+    #[test]
+    fn ticking_clock_reaches_i64_max_and_refuses_to_wrap_past_it() {
+        use coral_db::Clock as _;
+
+        let clock = TickingClock::starting_at(
+            coral_db::UnixNanos::new(i64::MAX - 5),
+            Duration::from_nanos(5),
+        );
+        assert_eq!(clock.now(), coral_db::UnixNanos::new(i64::MAX - 5));
+        assert_eq!(clock.now(), coral_db::UnixNanos::new(i64::MAX));
+        let _overflow =
+            std::panic::catch_unwind(|| clock.now()).expect_err("reading past i64::MAX must panic");
+        let _still_overflows = std::panic::catch_unwind(|| clock.now())
+            .expect_err("subsequent reading past i64::MAX must still panic");
+
+        let from_negative = TickingClock::starting_at(
+            coral_db::UnixNanos::new(i64::MIN),
+            Duration::from_nanos(i64::MAX.unsigned_abs()),
+        );
+        assert_eq!(from_negative.now(), coral_db::UnixNanos::new(i64::MIN));
+        assert_eq!(from_negative.now(), coral_db::UnixNanos::new(-1));
+        assert_eq!(from_negative.now(), coral_db::UnixNanos::new(i64::MAX - 1));
+        let _negative_overflow = std::panic::catch_unwind(|| from_negative.now())
+            .expect_err("reading past i64::MAX from negative start must panic");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn eventually_helpers_poll_until_ready_or_limit() {
+        let mut attempts = 0_u8;
+        let resolved = eventually(async || {
+            attempts += 1;
+            (attempts == 2).then_some(42)
+        })
+        .await;
+        assert_eq!(resolved, 42);
+        assert!(!eventually_holds(Duration::from_millis(15), async || false).await);
     }
 
     static MIGRATOR: std::sync::LazyLock<coral_db::MigrationPlan> =

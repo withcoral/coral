@@ -141,8 +141,17 @@ pub async fn run(
         .await
         .map_err(|_panicked| RunError::Compiler(coral_v8::Error::CompilerUnavailable))?
         .map_err(RunError::Compiler)?;
+    run_with_compiler(config, Arc::new(compiler), health, retire).await
+}
+
+pub(crate) async fn run_with_compiler(
+    config: RunExecutorConfig,
+    compiler: Arc<dyn CompilerClient>,
+    health: Option<TcpListener>,
+    retire: impl Future<Output = ()>,
+) -> Result<(), RunError> {
     let (linked, linked_rx) = watch::channel(false);
-    let link = Link::new(config, Arc::new(compiler), linked);
+    let link = Link::new(config, compiler, linked);
     let health = async {
         match health {
             Some(listener) => {
