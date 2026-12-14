@@ -12,6 +12,7 @@ import {
   type LoginItem,
   type MenuCheckbox,
 } from './background'
+import { desktopNotifications } from './desktop-notifications'
 import { createDockPresence } from './dock'
 import { failureMessage, failurePage, failureTitle, startingPage } from './local-pages'
 import { logSink } from './logs'
@@ -67,9 +68,12 @@ function main() {
     readinessTimeoutMs: packaged ? PACKAGED_READINESS_TIMEOUT_MS : DEV_READINESS_TIMEOUT_MS,
     checkUpdates: updatable,
   })
+  let notifications: Awaited<ReturnType<typeof desktopNotifications>> | undefined
   const quit = createQuitLifecycle({
     platform: process.platform,
-    stopCoral: () => supervisor.stop(),
+    stopCoral: async () => {
+      await Promise.all([notifications?.stop(quit.quitting()), supervisor.stop()])
+    },
     startCoral: async (options) => void (await supervisor.start(options)),
     // quitFromMenu needs the windows, so it is declared below.
     closeWindows: () => quitFromMenu(),
@@ -80,14 +84,15 @@ function main() {
 
   let state: SupervisorState = { status: 'stopped' }
   let window: BrowserWindow | null = null
+  const reefOrigin = () => (state.status === 'running' ? state.endpoints.reef : null)
 
   // Each page appears once it has drawn, so the window never shows blank.
-  const show = () => {
+  const show = (destination?: string) => {
     const current = window
     if (!current) return
     const page =
       state.status === 'running'
-        ? state.endpoints.reef
+        ? (destination ?? state.endpoints.reef)
         : state.status === 'failed'
           ? failurePage(state.failure, state.restarting, logsDir)
           : state.status === 'starting'
@@ -109,7 +114,7 @@ function main() {
     wanted: () => window !== null || !menuBarItem,
     log,
   })
-  const openWindow = () => {
+  const openWindow = (destination?: string) => {
     const opened = createMainWindow(
       join(iconsDir(), process.platform === 'win32' ? 'icon.ico' : 'icon.png'),
     )
@@ -124,7 +129,7 @@ function main() {
     // macOS, on Quit from the failure dialog). Electron emits `destroyed`
     // before it runs that settlement, so show() finds the window forgotten.
     opened.webContents.once('destroyed', forget)
-    show()
+    show(destination)
   }
 
   supervisor.on('state', (next) => {
@@ -135,6 +140,7 @@ function main() {
         : next.status,
     )
     show()
+    notifications?.setReef(quit.quitting() ? null : reefOrigin())
     if (next.status !== 'failed' || next.restarting) return
     if (next.failure.kind === 'port-in-use') void offerNewPort(next.failure)
     else void offerRestart(next.failure)
@@ -190,10 +196,11 @@ function main() {
 
   // Launching Coral again is the way back to the window, and the only one on
   // a desktop that shows no tray.
-  const openOrFocusWindow = () => {
-    if (!window) return openWindow()
+  const openOrFocusWindow = (destination?: string) => {
+    if (!window) return openWindow(destination)
     if (window.isMinimized()) window.restore()
     window.focus()
+    if (destination) show(destination)
   }
   app.on('second-instance', (_event, argv) => {
     // A login item that fires while Coral runs asks for no window.
@@ -234,7 +241,7 @@ function main() {
     // Sessions exist only once the app is ready, and before any web contents.
     let updates: Updates | undefined
     installContentGuards(
-      () => (state.status === 'running' ? state.endpoints.reef : null),
+      reefOrigin,
       log,
       updatable
         ? {
@@ -249,6 +256,13 @@ function main() {
     const hidden =
       startedInBackground ||
       (process.platform === 'darwin' && app.getLoginItemSettings().wasOpenedAtLogin)
+    notifications = await desktopNotifications({
+      desktopFile,
+      open: openOrFocusWindow,
+      onChange: () => menu(),
+      log,
+    })
+    const { setting, help } = notifications
     background = createBackground({
       told: await readToldStillRunning(desktopFile),
       saveTold: () => writeToldStillRunning(desktopFile),
@@ -260,12 +274,12 @@ function main() {
     const { settings: backgroundSettings } = background
     const drawTray = installTray(
       iconsDir(),
-      { open: openOrFocusWindow, quit: quit.quitCompletely },
+      { open: () => openOrFocusWindow(), quit: quit.quitCompletely },
       log,
     )
     menuBarItem = drawTray !== undefined
     const menu = () => {
-      const settings = backgroundSettings()
+      const settings = [...backgroundSettings(), setting()]
       const version = updates?.ready()
       installMenu({
         restart: quit.restart,
@@ -277,6 +291,7 @@ function main() {
       })
       drawTray?.({
         settings,
+        notificationHelp: help(),
         update: updates && version ? { version, item: updates.menuItem() } : undefined,
       })
     }

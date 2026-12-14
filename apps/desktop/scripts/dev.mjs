@@ -6,6 +6,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { resolve } from 'node:path'
 
+import { macDevelopmentElectron } from './dev-electron.mjs'
 import { buildRuntime } from './runtime.mjs'
 
 const desktopRoot = resolve(import.meta.dirname, '..')
@@ -41,7 +42,15 @@ const built = spawnSync(process.execPath, [resolve(desktopRoot, 'scripts/build.m
 })
 if (built.status !== 0) process.exit(built.status ?? 1)
 
-const electron = spawn(createRequire(import.meta.url)('electron'), [desktopRoot], {
+let executable = createRequire(import.meta.url)('electron')
+if (process.platform === 'darwin') {
+  // Launch Services cannot resolve the notification sender in the system temp directory.
+  executable = macDevelopmentElectron(
+    executable,
+    resolve(desktopRoot, 'node_modules/.cache/coral-dev'),
+  )
+}
+const electron = spawn(executable, [desktopRoot], {
   cwd: desktopRoot,
   env: { ...process.env, CORAL_DESKTOP_DEV_RUNTIME: runtime },
   stdio: 'inherit',

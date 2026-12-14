@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest'
 import { authRouteTestArgs } from '@/auth/server-context.test-helper'
 import { hostedRuntimeConfig, requiredAuthConfig } from '@/auth/test-config'
-import { streamEvents } from '@/lib/activity-stream'
+import { streamEvents } from '@/lib/activity-events'
 import { activityChanges } from '@/lib/activity-stream.test-support'
 import { fakeManagementTransport, type ManagementHandlers } from '@/lib/management.test-support'
 import { action } from './activity-notifications'

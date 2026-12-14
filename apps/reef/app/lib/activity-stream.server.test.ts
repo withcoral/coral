@@ -3,8 +3,9 @@ import { Code, ConnectError, createClient, createRouterTransport } from '@connec
 import { afterEach, expect, it, vi } from 'vitest'
 import { ActivityService } from '@/generated/coral/management/v1/activity_pb'
 import { STREAM_LIFETIME_MS, activityStream } from './activity-stream.server'
-import { streamEvents } from './activity-stream'
+import { streamEvents } from './activity-events'
 import { activityChanges } from './activity-stream.test-support'
+import { fakeManagement } from './management.test-support'
 
 const counted = (total: string, approvals = `revision-${total}`) => ({
   total,
@@ -231,6 +232,41 @@ it('ends a healthy stream at its lifetime bound with a reconnect event', async (
   expect((await events.next()).done).toBe(true)
   expect(reads).toBe(1)
 })
+
+it.each(['initial', 'unchanged'] as const)(
+  'waits for a slow %s snapshot before reconnecting at the stream lifetime',
+  async (kind) => {
+    vi.useFakeTimers()
+    const changes = activityChanges()
+    const api = fakeManagement({ activity: { watchActivity: changes.watch } })
+    const snapshot = { kind: 'notifications' as const, notifications: [] }
+    let slow = kind === 'initial'
+    const response = activityStream(
+      new Request('http://reef/activity/notifications'),
+      api,
+      async function* () {
+        if (slow) yield { kind: 'heartbeat' as const }
+        return snapshot
+      },
+    )
+    const events = streamEvents(response)
+    try {
+      if (!slow) {
+        expect((await events.next()).value).toEqual(snapshot)
+        slow = true
+        changes.emit()
+      }
+      // Pause the read at its heartbeat until the routine reconnect is due.
+      expect((await events.next()).value).toEqual({ kind: 'heartbeat' })
+      await vi.advanceTimersByTimeAsync(STREAM_LIFETIME_MS)
+      if (kind === 'initial') expect((await events.next()).value).toEqual(snapshot)
+      expect((await events.next()).value).toEqual({ kind: 'reconnect' })
+      expect((await events.next()).done).toBe(true)
+    } finally {
+      await events.return(undefined)
+    }
+  },
+)
 
 // Catches a stream that reports a renewable access token's expiry as the end of
 // the session, which would send the reader to sign in while the session holds.
