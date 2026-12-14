@@ -10,6 +10,7 @@ use sea_query::{Alias, Expr, ExprTrait as _, JoinType, Query, SelectStatement, U
 pub(crate) struct QueuedEvidence {
     pub workspace: WorkspaceId,
     pub run: RunId,
+    pub provider: coral_provider::ProviderId,
     pub action: ActionEvidence,
 }
 
@@ -61,6 +62,7 @@ fn candidates(now: i64) -> SelectStatement {
             Alias::new("authority_deadline"),
         )
         .expr_as(col("i", "call_path"), Alias::new("call_path"))
+        .expr_as(col("i", "provider_id"), Alias::new("provider_id"))
         .expr_as(
             coral_provider::history_repository::display_label(
                 column("i", "workspace_id"),
@@ -106,6 +108,7 @@ fn requests(candidates: &SelectStatement) -> SelectStatement {
             .expr_as(Expr::val(kind), Alias::new("kind"))
             .expr_as(col("candidate", kind), Alias::new("request"))
             .expr_as(col("candidate", "call_path"), Alias::new("call_path"))
+            .expr_as(col("candidate", "provider_id"), Alias::new("provider_id"))
             .expr_as(
                 col("candidate", "provider_label"),
                 Alias::new("provider_label"),
@@ -330,6 +333,7 @@ fn queued_requests(authority: &coral_workspace::HistoryAuthority, now: i64) -> S
         "kind",
         "request",
         "run",
+        "provider_id",
         "provider_label",
         "run_deadline",
         "request_deadline",
@@ -353,6 +357,7 @@ fn queued_requests(authority: &coral_workspace::HistoryAuthority, now: i64) -> S
     let earlier = Query::select()
         .expr(Expr::val(1))
         .from_subquery(per_run.clone(), Alias::new("other"))
+        .and_where(col("other", "workspace").eq(col("chosen", "workspace")))
         .and_where(col("other", "kind").eq(col("chosen", "kind")))
         .and_where(col("other", "request").eq(col("chosen", "request")))
         .and_where(
@@ -396,6 +401,7 @@ pub(crate) async fn queue(
     struct QueueRow {
         workspace: String,
         run: String,
+        provider_id: String,
         kind: String,
         request: String,
         first_call_path: String,
@@ -435,6 +441,7 @@ pub(crate) async fn queue(
             Ok(QueuedEvidence {
                 workspace: WorkspaceId::parse(&row.workspace)?,
                 run: RunId::parse(&row.run)?,
+                provider: coral_provider::ProviderId::parse(&row.provider_id)?,
                 action: ActionEvidence {
                     request: RequiredActionRequest::from_parts(&row.kind, &row.request)
                         .ok_or_else(|| Error::CorruptData("invalid action request".into()))?,

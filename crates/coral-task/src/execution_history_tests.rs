@@ -1,6 +1,58 @@
 use super::*;
 
 #[tokio::test]
+async fn required_actions_fetch_task_context_without_a_query_per_run() {
+    let f = Fixture::new().await;
+    // A POST waits for approval by default. Queue distinct Task submissions.
+    f.publish_openapi(
+        "notes",
+        &serde_json::json!({
+            "openapi": "3.1.0", "info": {"title": "Notes", "version": "1"},
+            "servers": [{"url": "https://notes.example"}],
+            "paths": {"/notes": {"post": {"operationId": "createNote",
+                "responses": {"200": {"description": "OK"}}}}}
+        }),
+    )
+    .await;
+    let wait = coral_run::RunObservation::initial(std::time::Duration::from_secs(30)).unwrap();
+    for intent in ["First note", "Second note"] {
+        let goal = f.goal().await;
+        let run = f
+            .commands
+            .submit(
+                &f.call(&goal, intent),
+                "await coral.providers.notes.createNote({});",
+                60_000,
+            )
+            .await
+            .unwrap();
+        let update = f
+            .runs
+            .observe(&f.actor, &f.workspace, run.run_id(), &wait)
+            .await
+            .unwrap();
+        assert!(!update.required_actions().is_empty(), "{update:?}");
+    }
+
+    // The waiting Runs recheck their requests on a different database handle.
+    let reads = std::sync::Arc::new(f.test_database.connect_peer().await.unwrap());
+    let tasks = TaskModule::new(reads.clone(), f.tasks.workspaces.clone());
+    let read = async |limit| {
+        let before = reads.statements_sent();
+        let page = tasks
+            .required_actions(&f.runs, &f.actor, None, None, None, limit)
+            .await
+            .unwrap();
+        (page.actions, reads.statements_sent() - before)
+    };
+    let (short, short_sent) = read(1).await;
+    let (long, long_sent) = read(100).await;
+    assert!(short.len() < long.len());
+    assert!(long.iter().all(|row| row.run.task.is_some()));
+    assert_eq!(short_sent, long_sent);
+}
+
+#[tokio::test]
 #[expect(
     clippy::too_many_lines,
     reason = "one mixed-root journey checks ordering, both page directions, missing anchors and private-work isolation"

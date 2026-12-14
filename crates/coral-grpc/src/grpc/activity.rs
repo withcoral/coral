@@ -443,13 +443,21 @@ impl wire::activity_service_server::ActivityService for GrpcServices {
             action_count: page.action_count,
             actions: page
                 .actions
-                .iter()
+                .into_iter()
                 .map(|queued| wire::ActivityRequiredAction {
                     action: Some(execution::action_summary(
                         &queued.run.run.workspace,
                         &queued.action,
                     )),
                     run: Some(action_run(&queued.run)),
+                    notification: Some(wire::ActivityRequiredActionNotification {
+                        id: queued.notification.id,
+                        title: queued.notification.title,
+                        body: queued.notification.body,
+                        action_path: queued.notification.action_path,
+                        deadline_at_unix_nanos: queued.notification.deadline.get(),
+                        delay_seconds: queued.notification.delay.as_secs(),
+                    }),
                 })
                 .collect(),
             next_after: page.next.map_or_default(|cursor| cursor.to_string()),

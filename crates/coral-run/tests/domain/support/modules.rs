@@ -39,6 +39,15 @@ pub(crate) async fn registered_agent(
     owner: &AuthenticatedPrincipal,
     workspace_id: &coral_workspace::WorkspaceId,
 ) -> AuthenticatedPrincipal {
+    registered_agent_named(workspaces, owner, workspace_id, "Worker").await
+}
+
+pub(crate) async fn registered_agent_named(
+    workspaces: &WorkspaceModule,
+    owner: &AuthenticatedPrincipal,
+    workspace_id: &coral_workspace::WorkspaceId,
+    name: &str,
+) -> AuthenticatedPrincipal {
     let issued = workspaces
         .create_agent(
             &change(
@@ -48,7 +57,7 @@ pub(crate) async fn registered_agent(
             ),
             &RequestId::generate(),
             workspace_id,
-            coral_workspace::AgentDisplayName::parse("Worker").expect("Agent name"),
+            coral_workspace::AgentDisplayName::parse(name).expect("Agent name"),
             None,
         )
         .await

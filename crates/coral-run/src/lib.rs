@@ -209,8 +209,8 @@ use invocation::{InvocationObserver, NoopInvocationObserver};
 use invocation::{ProductionUpstream, UpstreamSender};
 pub use required_actions::{
     ActionCursor, ActionPage, ActionSummary, QueueCursor, QueuedAction, RequiredAction,
-    RequiredActionCounts, RequiredActionKind, RequiredActionRequest, RequiredActionSetRevision,
-    RequiredActions, RequiredActor,
+    RequiredActionCounts, RequiredActionKind, RequiredActionNotification, RequiredActionRequest,
+    RequiredActionSetRevision, RequiredActions, RequiredActor,
 };
 use run_stream::run_loop::Loops;
 pub use summary::{

@@ -87,6 +87,7 @@ impl TaskModule {
                         submissions.get(&(queued.run.workspace.clone(), queued.run.id.clone()));
                     coral_run::QueuedAction {
                         action: queued.action,
+                        notification: queued.notification,
                         run: ActionRun {
                             task: submission.map(|(task, _)| task.clone()),
                             intent: submission.map(|(_, intent)| intent.clone()),

@@ -6749,6 +6749,31 @@ pub struct ActivityRequiredAction {
     /// deadline comes first. Its action_page is absent, sub_agent_id is empty, and sub_agent_turn is zero.
     #[prost(message, optional, tag = "2")]
     pub run: ::core::option::Option<ActivityRun>,
+    /// Absent on older Coral Instances. Keep showing the queue without notifying.
+    #[prost(message, optional, tag = "3")]
+    pub notification: ::core::option::Option<ActivityRequiredActionNotification>,
+}
+/// Only this part of a queue row is safe to show on a lock screen.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ActivityRequiredActionNotification {
+    /// Stable for this Workspace, request kind and request ID, even if the waiting Run changes.
+    #[prost(string, tag = "1")]
+    pub id: ::prost::alloc::string::String,
+    /// Display heading.
+    #[prost(string, tag = "2")]
+    pub title: ::prost::alloc::string::String,
+    /// Display detail.
+    #[prost(string, tag = "3")]
+    pub body: ::prost::alloc::string::String,
+    /// Root-relative Reef path. Opening it still requires normal access.
+    #[prost(string, tag = "4")]
+    pub action_path: ::prost::alloc::string::String,
+    /// Current effective deadline for delivery. Never display it.
+    #[prost(int64, tag = "5")]
+    pub deadline_at_unix_nanos: i64,
+    /// Wait from first observation while the request stays visible. Zero means immediately.
+    #[prost(uint64, tag = "6")]
+    pub delay_seconds: u64,
 }
 /// Selects a page of one Workspace's settled approval requests.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]

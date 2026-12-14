@@ -1735,6 +1735,7 @@ dependencies = [
  "tracing",
  "tracing-opentelemetry",
  "tracing-subscriber",
+ "unicode-general-category",
  "url",
  "uuid",
  "wiremock",
