@@ -31,7 +31,6 @@ impl GrpcServices {
 
 #[tonic::async_trait]
 impl wire::organization_workspace_service_server::OrganizationWorkspaceService for GrpcServices {
-    #[tracing::instrument(skip_all, name = "coral.private.list_organization_workspaces")]
     async fn list_organization_workspaces(
         &self,
         request: Request<wire::ListOrganizationWorkspacesRequest>,
@@ -54,7 +53,6 @@ impl wire::organization_workspace_service_server::OrganizationWorkspaceService f
         }))
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.assign_workspace_owner")]
     async fn assign_workspace_owner(
         &self,
         request: Request<wire::AssignWorkspaceOwnerRequest>,
@@ -75,7 +73,6 @@ impl wire::organization_workspace_service_server::OrganizationWorkspaceService f
         self.organization_workspace_view(&actor, &id).await
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.archive_organization_workspace")]
     async fn archive_organization_workspace(
         &self,
         request: Request<wire::ArchiveOrganizationWorkspaceRequest>,
@@ -91,7 +88,6 @@ impl wire::organization_workspace_service_server::OrganizationWorkspaceService f
         self.organization_workspace_view(&actor, &id).await
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.restore_organization_workspace")]
     async fn restore_organization_workspace(
         &self,
         request: Request<wire::RestoreOrganizationWorkspaceRequest>,

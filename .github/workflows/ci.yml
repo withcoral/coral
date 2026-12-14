@@ -131,6 +131,25 @@ jobs:
       - run: rustup show
       - run: make ee-boundary
 
+  script-tests:
+    name: Dev scripts / Checker tests
+    needs: changes
+    if: ${{ needs.changes.outputs.code != 'false' }}
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # `cargo metadata` in check-ee-boundary.test.sh needs the toolchain, and
+      # `make script-tests` installs Buf from npm.
+      - run: rustup show
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: apps/reef/.node-version
+          package-manager-cache: false
+      - run: make script-tests
+
   rust-embedded-js:
     name: Rust / Embedded JS
     needs: changes
@@ -389,7 +408,7 @@ jobs:
   # requiring the gates one by one would also pass when `changes` fails.
   required:
     name: Required
-    needs: [changes, chart, rust, ee-boundary, rust-embedded-js, postgres, rust-windows, reef, images, dev, desktop, reel-desktop, reel-main, reel-local-mode, reel-multi-instance, reel-helm-install]
+    needs: [changes, chart, rust, ee-boundary, script-tests, rust-embedded-js, postgres, rust-windows, reef, images, dev, desktop, reel-desktop, reel-main, reel-local-mode, reel-multi-instance, reel-helm-install]
     if: ${{ always() }}
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 5

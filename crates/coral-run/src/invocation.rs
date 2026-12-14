@@ -32,8 +32,7 @@ use coral_upstream::{
     AuthorizeError, DispatchAttribution, McpRejection, McpResources, PlanError, ReadyDispatch,
     SendError, UpstreamOutcome,
 };
-use coral_workspace::{AuthenticatedPrincipal, Principal};
-use coral_workspace::{WorkspaceId, WorkspaceModule};
+use coral_workspace::{AuthenticatedPrincipal, Principal, WorkspaceId};
 use tokio::sync::{oneshot, watch};
 use tracing::Instrument as _;
 
@@ -49,7 +48,7 @@ use crate::run_stream::run_loop::{Check, ChunkWork, LoopHandle, ParkedWait, Requ
 use crate::trace::{Gate, Step, gate_span, step_span};
 use crate::types::AcceptedRun;
 use crate::{
-    CoralFailure, Error, InvocationId, InvocationResultKind, Rejection, RunId,
+    CoralFailure, Error, InvocationId, InvocationResultKind, Rejection, RunId, RunShared,
     invocation_repository, run_repository,
 };
 
@@ -264,19 +263,7 @@ impl From<Error> for InvocationHostError {
 /// Exact immutable Run context privately retained by one Tool invoker.
 #[derive(Clone)]
 pub(crate) struct ToolInvoker {
-    accounts: Option<coral_provider::account::AccountModule>,
-    providers: coral_provider::ProviderModule,
-    policies: coral_policy::ToolPolicyModule,
-    provider_renamer: Option<Arc<dyn coral_provider::ProviderRenamer>>,
-    /// What `coral.search` discovers through.
-    search: coral_search::UniversalSearchModule,
-    /// What `coral.addCustomTool`, `updateCustomTool` and `removeCustomTool` author through.
-    private_tools: Option<crate::builtin::PrivateTools>,
-    /// What `coral.agent` and `coral.cancelAgent` reach the Sub-agent through.
-    sub_agents: crate::builtin::SubAgentSlot,
-    human_interface: Option<crate::HumanInterfaceUrl>,
-    database: Arc<coral_db::Database>,
-    workspaces: WorkspaceModule,
+    shared: Arc<RunShared>,
     actor: AuthenticatedPrincipal,
     run_id: RunId,
     workspace_id: WorkspaceId,
@@ -290,50 +277,29 @@ pub(crate) struct ToolInvoker {
     run_loop: LoopHandle,
     stop: Arc<ExecutionStop>,
     mcp_resources: Arc<McpResources>,
-    upstream: Arc<dyn UpstreamSender>,
-    clock: Arc<dyn coral_db::Clock>,
     /// The Run's Run Trace, which each Coral Failure names to the Program.
     trace: Option<coral_telemetry::RunTrace>,
-    #[cfg(test)]
-    observer: Arc<dyn InvocationObserver>,
+}
+
+impl std::ops::Deref for ToolInvoker {
+    type Target = RunShared;
+
+    fn deref(&self) -> &RunShared {
+        &self.shared
+    }
 }
 
 impl ToolInvoker {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the private Run-bound invoker retains every dispatch-authority fact explicitly"
-    )]
     pub(crate) fn new(
-        accounts: Option<coral_provider::account::AccountModule>,
-        providers: coral_provider::ProviderModule,
-        policies: coral_policy::ToolPolicyModule,
-        provider_renamer: Option<Arc<dyn coral_provider::ProviderRenamer>>,
-        search: coral_search::UniversalSearchModule,
-        private_tools: Option<crate::builtin::PrivateTools>,
-        sub_agents: crate::builtin::SubAgentSlot,
-        human_interface: Option<crate::HumanInterfaceUrl>,
-        database: Arc<coral_db::Database>,
-        workspaces: WorkspaceModule,
+        shared: Arc<RunShared>,
         actor: AuthenticatedPrincipal,
         accepted: &AcceptedRun,
         deadline_at_unix_nanos: i64,
         approval_wait_nanos: i64,
         run_loop: LoopHandle,
-        upstream: Arc<dyn UpstreamSender>,
-        clock: Arc<dyn coral_db::Clock>,
-        #[cfg(test)] observer: Arc<dyn InvocationObserver>,
     ) -> Self {
         Self {
-            accounts,
-            providers,
-            policies,
-            provider_renamer,
-            search,
-            private_tools,
-            sub_agents,
-            human_interface,
-            database,
-            workspaces,
+            shared,
             actor,
             run_id: accepted.id.clone(),
             workspace_id: accepted.workspace_id.clone(),
@@ -345,11 +311,7 @@ impl ToolInvoker {
             stop: run_loop.stop(),
             run_loop,
             mcp_resources: Arc::new(McpResources::default()),
-            upstream,
-            clock,
             trace: accepted.trace.clone(),
-            #[cfg(test)]
-            observer,
         }
     }
 
@@ -395,7 +357,7 @@ impl ToolInvoker {
         let arguments_json = self.arguments_json(&arguments)?;
         let (target, policy, builtin) = self.resolve(call_path, &arguments).await?;
         #[cfg(test)]
-        self.observer.tool_resolved().await?;
+        self.invocation_observer.tool_resolved().await?;
         let (admitted, trace) = self.open(
             child.as_ref(),
             &ticket,
@@ -435,7 +397,7 @@ impl ToolInvoker {
         let call_path = linked.kind.call_path(relative_path);
         let (target, policy) = self.resolve_linked(relative_path, linked).await?;
         #[cfg(test)]
-        self.observer.tool_resolved().await?;
+        self.invocation_observer.tool_resolved().await?;
         let (admitted, trace) = self.open(
             child.as_ref(),
             &ticket,
@@ -521,17 +483,25 @@ impl ToolInvoker {
         trace: &crate::trace::InvocationTrace,
         ticket: RequestTicket,
     ) -> Result<(), InvocationHostError> {
-        let answered = self
-            .run_loop
-            .admit(
-                Box::new(AdmissionWork {
-                    admitted: admitted.clone(),
-                }),
-                ticket,
-            )
-            .await;
+        let work = {
+            let admitted = admitted.clone();
+            chunk_work("AdmissionWork", admitted.id.clone(), move |ctx| {
+                let admitted = admitted.clone();
+                Box::pin(async move {
+                    invocation_repository::insert_admission(ctx.transaction, &admitted).await?;
+                    Ok((
+                        (),
+                        vec![PendingEvent::new(
+                            PendingEventKind::InvocationStarted(admitted.id.clone()),
+                            admitted.admitted_at_unix_nanos,
+                        )],
+                    ))
+                })
+            })
+        };
+        let answered = self.run_loop.admit(work, ticket).await;
         #[cfg(test)]
-        self.observer.admission_answered();
+        self.invocation_observer.admission_answered();
         answered?;
         trace.admitted(admitted.target.tool());
         Ok(())
@@ -669,7 +639,7 @@ impl ToolInvoker {
             Err(error) => return Err(error.into()),
         }
         #[cfg(test)]
-        self.observer.before_enforcement().await?;
+        self.invocation_observer.before_enforcement().await?;
         // The slot this Invocation holds under the Fan-out Limit from the
         // enforcement point's decision on: dropped when the dispatch it decided
         // is over, on every path out of here.
@@ -864,7 +834,7 @@ impl ToolInvoker {
             &admitted.id,
         )
         .await?;
-        self.observer
+        self.invocation_observer
             .enforcement_check_finished(matches!(outcome, EnforcementOutcome::Permitted), started);
         Ok(())
     }
@@ -1208,7 +1178,7 @@ impl ToolInvoker {
                 }
                 GateOutcome::Waiting(_) => {
                     #[cfg(test)]
-                    self.observer.approval_waiting().await?;
+                    self.invocation_observer.approval_waiting().await?;
                     // No transaction or credential material is held while a human decides.
                     self.parked(woken).await?;
                 }
@@ -1227,7 +1197,7 @@ impl ToolInvoker {
     /// Run takes no more Program requests.
     async fn parked(&self, woken: oneshot::Receiver<()>) -> Result<(), Error> {
         #[cfg(test)]
-        self.observer.wait_parked();
+        self.invocation_observer.wait_parked();
         tokio::select! {
             biased;
             () = self.stop.requested() => Err(Error::ProgramHostTerminated),
@@ -1263,15 +1233,59 @@ impl ToolInvoker {
         }
     }
 
-    /// Queues `work` on the loop and returns its outcome once its chunk is
-    /// recorded.
-    async fn ask<O>(
+    /// Queues one single-item step on the loop and returns its outcome once its
+    /// chunk is recorded.
+    async fn ask_step<O, F>(
         &self,
-        build: impl FnOnce(Replier<O>) -> Box<dyn ChunkWork>,
-    ) -> Result<O, Error> {
+        name: &'static str,
+        invocation: InvocationId,
+        step: F,
+    ) -> Result<O, Error>
+    where
+        O: Send + 'static,
+        F: for<'a, 'tx> FnMut(StepContext<'a, 'tx>) -> StepFuture<'a, O> + Send + 'static,
+    {
+        self.ask_parkable_step(name, invocation, step, None).await
+    }
+
+    async fn ask_parkable_step<O, F>(
+        &self,
+        name: &'static str,
+        invocation: InvocationId,
+        step: F,
+        park: Option<ParkFn<O>>,
+    ) -> Result<O, Error>
+    where
+        O: Send + 'static,
+        F: for<'a, 'tx> FnMut(StepContext<'a, 'tx>) -> StepFuture<'a, O> + Send + 'static,
+    {
         let (sender, receiver) = oneshot::channel();
-        self.run_loop.work(build(Replier::new(sender)))?;
+        self.run_loop.work(Box::new(InvocationWork {
+            name,
+            invocation,
+            step,
+            park,
+            reply: Replier::new(sender),
+        }))?;
         receiver.await.map_err(|_lost| Error::OwnerLost)?
+    }
+
+    fn park_on<O: 'static>(
+        &self,
+        admitted: &Arc<AdmittedInvocation>,
+        progress: &InvocationProgress,
+        wake: oneshot::Sender<()>,
+        waiting: fn(&O) -> Option<ParkedWait>,
+    ) -> ParkFn<O> {
+        let invoker = self.clone();
+        let admitted = admitted.clone();
+        let progress = progress.clone();
+        Box::new(move |outcome| {
+            let wait = waiting(outcome)?;
+            Some(Box::new(ParkedInvocation::new(
+                &invoker, &admitted, &progress, wait, wake,
+            )))
+        })
     }
 
     /// The held credential selection; `wake` is how the loop sends the
@@ -1282,15 +1296,34 @@ impl ToolInvoker {
         progress: InvocationProgress,
         wake: oneshot::Sender<()>,
     ) -> Result<SelectionOutcome, Error> {
-        self.ask(|reply| {
-            Box::new(SelectCredentialsWork {
-                invoker: self.clone(),
-                admitted: admitted.clone(),
-                progress,
-                reply,
-                wake: Some(wake),
-            })
-        })
+        let invoker = self.clone();
+        let step_admitted = admitted.clone();
+        let park = self.park_on(admitted, &progress, wake, |outcome| match outcome {
+            SelectionOutcome::Waiting { wait, .. } => Some(wait.clone()),
+            _ => None,
+        });
+        self.ask_parkable_step(
+            "SelectCredentialsWork",
+            admitted.id.clone(),
+            move |ctx| {
+                let invoker = invoker.clone();
+                let admitted = step_admitted.clone();
+                let progress = progress.clone();
+                Box::pin(async move {
+                    let outcome = invoker
+                        .select_credentials_in(
+                            ctx.transaction,
+                            ctx.run,
+                            ctx.now_unix_nanos,
+                            &admitted,
+                            progress,
+                        )
+                        .await?;
+                    Ok((outcome, Vec::new()))
+                })
+            },
+            Some(park),
+        )
         .await
     }
 
@@ -1393,15 +1426,37 @@ impl ToolInvoker {
         progress: &InvocationProgress,
         wake: oneshot::Sender<()>,
     ) -> Result<GateOutcome, Error> {
-        self.ask(|reply| {
-            Box::new(ApprovalReadyWork {
-                invoker: self.clone(),
-                admitted: admitted.clone(),
-                progress: progress.clone(),
-                reply,
-                wake: Some(wake),
-            })
-        })
+        let invoker = self.clone();
+        let step_admitted = admitted.clone();
+        let step_progress = progress.clone();
+        let park = self.park_on(admitted, progress, wake, |outcome| match outcome {
+            GateOutcome::Waiting(wait) => Some(wait.clone()),
+            _ => None,
+        });
+        self.ask_parkable_step(
+            "ApprovalReadyWork",
+            admitted.id.clone(),
+            move |ctx| {
+                let invoker = invoker.clone();
+                let admitted = step_admitted.clone();
+                let progress = step_progress.clone();
+                Box::pin(async move {
+                    let mut events = Vec::new();
+                    let outcome = invoker
+                        .approval_ready_in(
+                            ctx.transaction,
+                            ctx.run,
+                            ctx.now_unix_nanos,
+                            &admitted,
+                            &progress,
+                            &mut events,
+                        )
+                        .await?;
+                    Ok((outcome, events))
+                })
+            },
+            Some(park),
+        )
         .await
     }
 
@@ -1499,7 +1554,7 @@ impl ToolInvoker {
         )
         .await?;
         #[cfg(test)]
-        self.observer.approval_authority_checked();
+        self.invocation_observer.approval_authority_checked();
         let now = self.now();
         match shared.checked(&self.run_facts(run), target, now) {
             Ok(checked) => Ok(Some((checked, now))),
@@ -1569,21 +1624,35 @@ impl ToolInvoker {
         rejection: Option<crate::error::UpstreamRejection>,
         slot: &mut DispatchSlot,
     ) -> Result<(), Error> {
-        let work = FinishWork {
+        let completion = Arc::new(InvocationCompletion::Upstream {
+            result_json: result_json.to_string(),
+            rejection,
+        });
+        let dispatch_started = progress.dispatch_started;
+        let step_admitted = admitted.clone();
+        #[cfg(test)]
+        let observer = self.invocation_observer.clone();
+        let work = chunk_work("FinishWork", admitted.id.clone(), move |ctx| {
+            let admitted = step_admitted.clone();
+            let completion = completion.clone();
             #[cfg(test)]
-            observer: self.observer.clone(),
-            admitted: admitted.clone(),
-            dispatch_started: progress.dispatch_started,
-            completion: InvocationCompletion::Upstream {
-                result_json: result_json.to_string(),
-                rejection,
-            },
-            reply: None,
-        };
+            let observer = observer.clone();
+            Box::pin(async move {
+                finish_invocation_in(
+                    ctx,
+                    &admitted,
+                    dispatch_started,
+                    &completion,
+                    #[cfg(test)]
+                    observer.as_ref(),
+                )
+                .await
+            })
+        });
         let frees_slot = slot.carry_with_result();
         let applied = self
             .run_loop
-            .invocation_result(result_json.len(), Box::new(work), frees_slot)
+            .invocation_result(result_json.len(), work, frees_slot)
             .instrument(step_span(&admitted.span, Step::Persist))
             .await;
         if applied.is_err() {
@@ -1617,18 +1686,29 @@ impl ToolInvoker {
         {
             metric::output_rejected(metric::OutputKind::Result);
         }
-        let completion = InvocationCompletion::Failure(failure.clone());
+        let completion = Arc::new(InvocationCompletion::Failure(failure.clone()));
+        let dispatch_started = progress.dispatch_started;
+        let step_admitted = admitted.clone();
         #[cfg(test)]
-        self.observer.before_failure_commit().await?;
+        self.invocation_observer.before_failure_commit().await?;
+        #[cfg(test)]
+        let observer = self.invocation_observer.clone();
         let outcome = self
-            .ask(|reply| {
-                Box::new(FinishWork {
-                    #[cfg(test)]
-                    observer: self.observer.clone(),
-                    admitted: admitted.clone(),
-                    dispatch_started: progress.dispatch_started,
-                    completion,
-                    reply: Some(reply),
+            .ask_step("FinishWork", admitted.id.clone(), move |ctx| {
+                let admitted = step_admitted.clone();
+                let completion = completion.clone();
+                #[cfg(test)]
+                let observer = observer.clone();
+                Box::pin(async move {
+                    finish_invocation_in(
+                        ctx,
+                        &admitted,
+                        dispatch_started,
+                        &completion,
+                        #[cfg(test)]
+                        observer.as_ref(),
+                    )
+                    .await
                 })
             })
             .instrument(step_span(&admitted.span, Step::Persist))
@@ -1646,17 +1726,17 @@ impl ToolInvoker {
             }
         }
         #[cfg(test)]
-        self.observer.invocation_failure_committed(failure.code());
+        self.invocation_observer
+            .invocation_failure_committed(failure.code());
         Ok(InvocationHostError::Rejected(failure))
     }
 
     /// Ends a permitted Invocation that never sent as `run_terminated`.
     async fn end_before_send(&self, admitted: &Arc<AdmittedInvocation>) -> Result<(), Error> {
-        self.ask(|reply| {
-            Box::new(EndBeforeSendWork {
-                admitted: admitted.clone(),
-                reply,
-            })
+        let step_admitted = admitted.clone();
+        self.ask_step("EndBeforeSendWork", admitted.id.clone(), move |ctx| {
+            let admitted = step_admitted.clone();
+            Box::pin(async move { end_before_send_in(ctx, &admitted).await })
         })
         .await
     }
@@ -1858,11 +1938,12 @@ impl PerformedCall {
         // Inside the Invocation's span, so that its end marks this one.
         let span = self.admitted.span.clone();
         span.in_scope(|| {
-            let (sender, _unwatched) = oneshot::channel();
-            let _queued = self.invoker.run_loop.work(Box::new(EndBeforeSendWork {
-                admitted: self.admitted,
-                reply: Replier::new(sender),
-            }));
+            let admitted = self.admitted;
+            let work = chunk_work("EndBeforeSendWork", admitted.id.clone(), move |ctx| {
+                let admitted = admitted.clone();
+                Box::pin(async move { end_before_send_in(ctx, &admitted).await })
+            });
+            let _queued = self.invoker.run_loop.work(work);
             self.trace.run_terminated();
         });
     }
@@ -2173,14 +2254,21 @@ pub(crate) enum EnforcementOutcome {
 /// Invocation task once the chunk is recorded.
 struct Replier<O> {
     outcome: Option<O>,
-    sender: oneshot::Sender<Result<O, Error>>,
+    sender: Option<oneshot::Sender<Result<O, Error>>>,
 }
 
 impl<O> Replier<O> {
     const fn new(sender: oneshot::Sender<Result<O, Error>>) -> Self {
         Self {
             outcome: None,
-            sender,
+            sender: Some(sender),
+        }
+    }
+
+    const fn detached() -> Self {
+        Self {
+            outcome: None,
+            sender: None,
         }
     }
 
@@ -2188,11 +2276,16 @@ impl<O> Replier<O> {
         self.outcome = Some(outcome);
     }
 
+    const fn outcome(&self) -> Option<&O> {
+        self.outcome.as_ref()
+    }
+
     fn settle(self, recorded: Result<(), Error>) {
         // The Invocation task may have stopped waiting; the record stands.
-        let _delivered = self
-            .sender
-            .send(recorded.and_then(|()| self.outcome.ok_or(Error::OwnerLost)));
+        if let Some(sender) = self.sender {
+            let _delivered =
+                sender.send(recorded.and_then(|()| self.outcome.ok_or(Error::OwnerLost)));
+        }
     }
 }
 
@@ -2202,155 +2295,76 @@ impl<O> fmt::Debug for Replier<O> {
     }
 }
 
-/// The Invocation row and `invocation.started`, riding the loop's next chunk.
-struct AdmissionWork {
-    admitted: Arc<AdmittedInvocation>,
+/// Transaction context passed to one closure-backed [`ChunkWork`] step.
+struct StepContext<'a, 'tx> {
+    transaction: &'a mut Transaction<'tx>,
+    run: &'a RunRecord,
+    now_unix_nanos: i64,
 }
 
-impl fmt::Debug for AdmissionWork {
+type StepFuture<'a, O> =
+    std::pin::Pin<Box<dyn Future<Output = Result<(O, Vec<PendingEvent>), Error>> + Send + 'a>>;
+
+type ParkFn<O> = Box<dyn FnOnce(&O) -> Option<Box<ParkedInvocation>> + Send>;
+
+/// Generic closure-backed [`ChunkWork`] adapter for single-Invocation steps.
+struct InvocationWork<O, F> {
+    name: &'static str,
+    invocation: InvocationId,
+    step: F,
+    park: Option<ParkFn<O>>,
+    reply: Replier<O>,
+}
+
+fn chunk_work<O, F>(name: &'static str, invocation: InvocationId, step: F) -> Box<dyn ChunkWork>
+where
+    O: Send + 'static,
+    F: for<'a, 'tx> FnMut(StepContext<'a, 'tx>) -> StepFuture<'a, O> + Send + 'static,
+{
+    Box::new(InvocationWork {
+        name,
+        invocation,
+        step,
+        park: None,
+        reply: Replier::detached(),
+    })
+}
+
+impl<O, F> fmt::Debug for InvocationWork<O, F> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
-            .debug_struct("AdmissionWork")
-            .field("invocation", &self.admitted.id)
+            .debug_struct(self.name)
+            .field("invocation", &self.invocation)
             .finish_non_exhaustive()
     }
 }
 
 #[async_trait]
-impl ChunkWork for AdmissionWork {
-    async fn run(
-        &mut self,
-        transaction: &mut Transaction<'_>,
-        _run: &RunRecord,
-        _now_unix_nanos: i64,
-    ) -> Result<Vec<PendingEvent>, Error> {
-        invocation_repository::insert_admission(transaction, &self.admitted).await?;
-        Ok(vec![PendingEvent::new(
-            PendingEventKind::InvocationStarted(self.admitted.id.clone()),
-            self.admitted.admitted_at_unix_nanos,
-        )])
-    }
-
-    fn settle(self: Box<Self>, _recorded: Result<(), Error>) {}
-}
-
-struct SelectCredentialsWork {
-    invoker: ToolInvoker,
-    admitted: Arc<AdmittedInvocation>,
-    progress: InvocationProgress,
-    reply: Replier<SelectionOutcome>,
-    /// How the loop sends the Invocation back here once the connection
-    /// request the selection parks it on ends.
-    wake: Option<oneshot::Sender<()>>,
-}
-
-impl fmt::Debug for SelectCredentialsWork {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("SelectCredentialsWork")
-            .field("invocation", &self.admitted.id)
-            .finish_non_exhaustive()
-    }
-}
-
-#[async_trait]
-impl ChunkWork for SelectCredentialsWork {
-    async fn run(
-        &mut self,
-        transaction: &mut Transaction<'_>,
-        run: &RunRecord,
-        now_unix_nanos: i64,
-    ) -> Result<Vec<PendingEvent>, Error> {
-        let outcome = self
-            .invoker
-            .select_credentials_in(
-                transaction,
-                run,
-                now_unix_nanos,
-                &self.admitted,
-                self.progress.clone(),
-            )
-            .await?;
-        self.reply.record(outcome);
-        Ok(Vec::new())
-    }
-
-    /// The last attempt's outcome decides: a recommit runs the work again.
-    fn take_parked(&mut self) -> Option<Box<ParkedInvocation>> {
-        let Some(SelectionOutcome::Waiting { wait, .. }) = &self.reply.outcome else {
-            return None;
-        };
-        let wake = self.wake.take()?;
-        Some(Box::new(ParkedInvocation::new(
-            &self.invoker,
-            &self.admitted,
-            &self.progress,
-            wait.clone(),
-            wake,
-        )))
-    }
-
-    fn settle(self: Box<Self>, recorded: Result<(), Error>) {
-        self.reply.settle(recorded);
-    }
-}
-
-struct ApprovalReadyWork {
-    invoker: ToolInvoker,
-    admitted: Arc<AdmittedInvocation>,
-    progress: InvocationProgress,
-    reply: Replier<GateOutcome>,
-    /// How the loop sends the Invocation back here once the Approval
-    /// Request the gate parks it on is decided or expires.
-    wake: Option<oneshot::Sender<()>>,
-}
-
-impl fmt::Debug for ApprovalReadyWork {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("ApprovalReadyWork")
-            .field("invocation", &self.admitted.id)
-            .finish_non_exhaustive()
-    }
-}
-
-#[async_trait]
-impl ChunkWork for ApprovalReadyWork {
+impl<O, F> ChunkWork for InvocationWork<O, F>
+where
+    O: Send + 'static,
+    F: for<'a, 'tx> FnMut(StepContext<'a, 'tx>) -> StepFuture<'a, O> + Send,
+{
     async fn run(
         &mut self,
         transaction: &mut Transaction<'_>,
         run: &RunRecord,
         now_unix_nanos: i64,
     ) -> Result<Vec<PendingEvent>, Error> {
-        let mut events = Vec::new();
-        let outcome = self
-            .invoker
-            .approval_ready_in(
-                transaction,
-                run,
-                now_unix_nanos,
-                &self.admitted,
-                &self.progress,
-                &mut events,
-            )
-            .await?;
+        let (outcome, events) = (self.step)(StepContext {
+            transaction,
+            run,
+            now_unix_nanos,
+        })
+        .await?;
         self.reply.record(outcome);
         Ok(events)
     }
 
-    /// The last attempt's outcome decides: a recommit runs the work again.
     fn take_parked(&mut self) -> Option<Box<ParkedInvocation>> {
-        let Some(GateOutcome::Waiting(wait)) = &self.reply.outcome else {
-            return None;
-        };
-        let wake = self.wake.take()?;
-        Some(Box::new(ParkedInvocation::new(
-            &self.invoker,
-            &self.admitted,
-            &self.progress,
-            wait.clone(),
-            wake,
-        )))
+        let outcome = self.reply.outcome()?;
+        let park = self.park.take()?;
+        park(outcome)
     }
 
     fn settle(self: Box<Self>, recorded: Result<(), Error>) {
@@ -2763,7 +2777,10 @@ impl ChunkWork for EnforcementBatch {
         )
         .await?;
         #[cfg(test)]
-        invoker.observer.enforcement_checks_loaded().await;
+        invoker
+            .invocation_observer
+            .enforcement_checks_loaded()
+            .await;
         // Every awaited read is done: one clock sample decides the batch and
         // dates every dispatch start it records.
         let now = invoker.now().max(run.accepted_at_unix_nanos);
@@ -2850,127 +2867,69 @@ fn lost_again(error: &Error) -> Error {
     }
 }
 
-/// The Invocation's completion: its row, its closed Approval Request, and
-/// `invocation.ended`. An upstream result is answered at Applied, so it
-/// carries no reply; a failure is answered once recorded.
-struct FinishWork {
-    #[cfg(test)]
-    observer: Arc<dyn InvocationObserver>,
-    admitted: Arc<AdmittedInvocation>,
+async fn finish_invocation_in(
+    ctx: StepContext<'_, '_>,
+    admitted: &AdmittedInvocation,
     dispatch_started: bool,
-    completion: InvocationCompletion,
-    reply: Option<Replier<FinishOutcome>>,
-}
-
-impl fmt::Debug for FinishWork {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("FinishWork")
-            .field("invocation", &self.admitted.id)
-            .field("result_kind", &self.completion.result_kind())
-            .finish_non_exhaustive()
-    }
-}
-
-#[async_trait]
-impl ChunkWork for FinishWork {
-    async fn run(
-        &mut self,
-        transaction: &mut Transaction<'_>,
-        run: &RunRecord,
-        now_unix_nanos: i64,
-    ) -> Result<Vec<PendingEvent>, Error> {
-        let ended_at = now_unix_nanos
-            .max(run.accepted_at_unix_nanos)
-            .max(self.admitted.admitted_at_unix_nanos);
-        let outcome = crate::invocation_lifecycle::finish(
-            transaction,
-            &self.admitted,
-            self.dispatch_started,
-            &self.completion,
-            ended_at,
-        )
-        .await?;
-        #[cfg(test)]
-        self.observer
-            .before_terminal_commit()
-            .await
-            .map_err(Error::InvocationPersistence)?;
-        let events = match (&outcome, &self.completion) {
-            (FinishOutcome::Finished(event), _) => vec![event.clone()],
-            (FinishOutcome::Lost, InvocationCompletion::Upstream { .. }) => {
-                // The Program already continued on the applied result; a row
-                // that is no longer dispatching means termination settled it.
-                return Err(Error::InvocationPersistence(
-                    "Program Run lost Invocation completion".to_string(),
-                ));
-            }
-            (
-                FinishOutcome::SameFailure | FinishOutcome::Superseded(_) | FinishOutcome::Lost,
-                _,
-            ) => Vec::new(),
-        };
-        if let Some(reply) = &mut self.reply {
-            reply.record(outcome);
+    completion: &InvocationCompletion,
+    #[cfg(test)] observer: &dyn InvocationObserver,
+) -> Result<(FinishOutcome, Vec<PendingEvent>), Error> {
+    let ended_at = ctx
+        .now_unix_nanos
+        .max(ctx.run.accepted_at_unix_nanos)
+        .max(admitted.admitted_at_unix_nanos);
+    let outcome = crate::invocation_lifecycle::finish(
+        ctx.transaction,
+        admitted,
+        dispatch_started,
+        completion,
+        ended_at,
+    )
+    .await?;
+    #[cfg(test)]
+    observer
+        .before_terminal_commit()
+        .await
+        .map_err(Error::InvocationPersistence)?;
+    let events = match (&outcome, completion) {
+        (FinishOutcome::Finished(event), _) => vec![event.clone()],
+        (FinishOutcome::Lost, InvocationCompletion::Upstream { .. }) => {
+            // The Program already continued on the applied result; a row
+            // that is no longer dispatching means termination settled it.
+            return Err(Error::InvocationPersistence(
+                "Program Run lost Invocation completion".to_string(),
+            ));
         }
-        Ok(events)
-    }
-
-    fn settle(self: Box<Self>, recorded: Result<(), Error>) {
-        if let Some(reply) = self.reply {
-            reply.settle(recorded);
+        (FinishOutcome::SameFailure | FinishOutcome::Superseded(_) | FinishOutcome::Lost, _) => {
+            Vec::new()
         }
-    }
+    };
+    Ok((outcome, events))
 }
 
-/// Ends a permitted Invocation the loop's stop reached before it sent.
-struct EndBeforeSendWork {
-    admitted: Arc<AdmittedInvocation>,
-    reply: Replier<()>,
-}
-
-impl fmt::Debug for EndBeforeSendWork {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("EndBeforeSendWork")
-            .field("invocation", &self.admitted.id)
-            .finish_non_exhaustive()
-    }
-}
-
-#[async_trait]
-impl ChunkWork for EndBeforeSendWork {
-    async fn run(
-        &mut self,
-        transaction: &mut Transaction<'_>,
-        run: &RunRecord,
-        now_unix_nanos: i64,
-    ) -> Result<Vec<PendingEvent>, Error> {
-        let ended_at = now_unix_nanos.max(run.accepted_at_unix_nanos);
-        let unfinished = UnfinishedInvocation {
-            id: self.admitted.id.clone(),
-            state: InvocationState::Dispatching,
-            generation: self.admitted.target.provider_generation_id().clone(),
-            tool: self.admitted.target.tool().key().clone(),
-        };
-        // A row that is no longer dispatching was settled by the termination
-        // itself; nothing is left to end.
-        let ended = crate::invocation_lifecycle::end_for_termination(
-            transaction,
-            run,
-            &unfinished,
-            InvocationResultKind::RunTerminated,
-            None,
-            ended_at,
-        )
-        .await?;
-        self.reply.record(());
-        Ok(ended.into_iter().collect())
-    }
-
-    fn settle(self: Box<Self>, recorded: Result<(), Error>) {
-        self.reply.settle(recorded);
-    }
+async fn end_before_send_in(
+    ctx: StepContext<'_, '_>,
+    admitted: &AdmittedInvocation,
+) -> Result<((), Vec<PendingEvent>), Error> {
+    let ended_at = ctx.now_unix_nanos.max(ctx.run.accepted_at_unix_nanos);
+    let unfinished = UnfinishedInvocation {
+        id: admitted.id.clone(),
+        state: InvocationState::Dispatching,
+        generation: admitted.target.provider_generation_id().clone(),
+        tool: admitted.target.tool().key().clone(),
+    };
+    // A row that is no longer dispatching was settled by the termination
+    // itself; nothing is left to end.
+    let ended = crate::invocation_lifecycle::end_for_termination(
+        ctx.transaction,
+        ctx.run,
+        &unfinished,
+        InvocationResultKind::RunTerminated,
+        None,
+        ended_at,
+    )
+    .await?;
+    Ok(((), ended.into_iter().collect()))
 }
 
 #[async_trait]
@@ -3004,7 +2963,7 @@ impl crate::builtin::InvokingRun for ToolInvoker {
 
     #[cfg(test)]
     fn prepared(&self) {
-        self.observer.builtin_prepared();
+        self.invocation_observer.builtin_prepared();
     }
 }
 

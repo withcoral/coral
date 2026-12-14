@@ -22,7 +22,7 @@ pub use config::AuthSettings;
 /// Visible to the crate so the bootstrap composition root can build the services
 /// these settings configure; resolution still happens only in this module.
 pub(crate) use config::{
-    AuthListenerSettings, AuthSection, BuiltInAvailability, ResolvedAuthSettings,
+    AuthListenerSettings, BuiltInAvailability, RawAuthSettings, ResolvedAuthSettings,
     ResolvedDirectorySettings, WebSettings,
 };
 pub use error::AuthServerError;

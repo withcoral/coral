@@ -2,7 +2,7 @@
 //! Modules own authority, sealing, promotion, and the terminal transaction.
 use super::status::{self, invalid, safe_status};
 use super::workspaces::{RollingPageToken, change, page, timestamp, workspace_id};
-use super::{GrpcServices, management as wire};
+use super::{GrpcServices, ResourcePath, management as wire};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use coral_catalog::AuthenticationKind;
 use coral_db::UnixNanos;
@@ -21,19 +21,6 @@ pub(super) fn scope(parent: &str) -> Result<WorkspaceId, Status> {
 
 pub(super) fn parent(owner: &WorkspaceId) -> String {
     format!("workspaces/{owner}")
-}
-
-pub(super) fn resource<'a>(
-    name: &'a str,
-    collection: &str,
-) -> Result<(WorkspaceId, &'a str), Status> {
-    let (prefix, id) = name
-        .rsplit_once(&format!("/{collection}/"))
-        .ok_or_else(invalid)?;
-    if id.is_empty() || id.contains('/') {
-        return Err(invalid());
-    }
-    Ok((scope(prefix)?, id))
 }
 
 pub(super) fn provider_name(provider: &domain::Provider) -> String {
@@ -417,7 +404,7 @@ impl GrpcServices {
     }
 
     pub(super) fn accounts(&self) -> Result<&domain::account::AccountModule, Status> {
-        self.accounts.as_ref().ok_or_else(status::unavailable)
+        self.deps.accounts.as_ref().ok_or_else(status::unavailable)
     }
 
     /// Resolves one Provider through the scope's visibility; concealed ones are absent.
@@ -555,14 +542,13 @@ impl GrpcServices {
 
 #[tonic::async_trait]
 impl wire::provider_setup_service_server::ProviderSetupService for GrpcServices {
-    #[tracing::instrument(skip_all, name = "coral.private.confirm_provider_setup_configuration")]
     async fn confirm_provider_setup_configuration(
         &self,
         request: Request<wire::ConfirmProviderSetupConfigurationRequest>,
     ) -> Result<Response<wire::ProviderSetup>, Status> {
         let context = change(self.management_user(&request).await?);
         let req = request.into_inner();
-        let (owner, id) = resource(&req.name, "providerSetups")?;
+        let (owner, id) = ResourcePath::new(&req.name).in_workspace("providerSetups")?;
         let id = ProviderSetupId::parse(id).map_err(error)?;
         let mut configuration = req.configuration.ok_or_else(invalid)?;
         let application = match configuration.authentication.as_mut() {
@@ -619,7 +605,6 @@ impl wire::provider_setup_service_server::ProviderSetupService for GrpcServices 
         }
         Ok(response)
     }
-    #[tracing::instrument(skip_all, name = "coral.private.create_provider_setup")]
     async fn create_provider_setup(
         &self,
         request: Request<wire::CreateProviderSetupRequest>,
@@ -631,7 +616,8 @@ impl wire::provider_setup_service_server::ProviderSetupService for GrpcServices 
         let update_target = if req.provider.is_empty() {
             None
         } else {
-            let (target_owner, target) = resource(&req.provider, "providers")?;
+            let (target_owner, target) =
+                ResourcePath::new(&req.provider).in_workspace("providers")?;
             if target_owner != owner {
                 return Err(invalid());
             }
@@ -669,14 +655,13 @@ impl wire::provider_setup_service_server::ProviderSetupService for GrpcServices 
             .await
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.start_provider_setup_authorization")]
     async fn start_provider_setup_authorization(
         &self,
         request: Request<wire::StartProviderSetupAuthorizationRequest>,
     ) -> Result<Response<wire::ProviderSetup>, Status> {
         let context = change(self.management_user(&request).await?);
         let req = request.into_inner();
-        let (owner, id) = resource(&req.name, "providerSetups")?;
+        let (owner, id) = ResourcePath::new(&req.name).in_workspace("providerSetups")?;
         let id = ProviderSetupId::parse(id).map_err(error)?;
         let client = configuration::application_input(req.application, req.redirect_uri)?;
         let client = if req.replacement_grant.is_empty() {
@@ -699,13 +684,13 @@ impl wire::provider_setup_service_server::ProviderSetupService for GrpcServices 
         self.setup_response(context.actor(), &owner, &id, now).await
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.retry_provider_setup_discovery")]
     async fn retry_provider_setup_discovery(
         &self,
         request: Request<wire::RetryProviderSetupDiscoveryRequest>,
     ) -> Result<Response<wire::ProviderSetup>, Status> {
         let context = change(self.management_user(&request).await?);
-        let (owner, id) = resource(&request.get_ref().name, "providerSetups")?;
+        let (owner, id) =
+            ResourcePath::new(&request.get_ref().name).in_workspace("providerSetups")?;
         let id = ProviderSetupId::parse(id).map_err(error)?;
         if request.get_ref().use_existing_account {
             self.accounts()?
@@ -728,13 +713,13 @@ impl wire::provider_setup_service_server::ProviderSetupService for GrpcServices 
         self.setup_response(context.actor(), &owner, &id, now).await
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.cancel_provider_setup")]
     async fn cancel_provider_setup(
         &self,
         request: Request<wire::CancelProviderSetupRequest>,
     ) -> Result<Response<wire::ProviderSetup>, Status> {
         let context = change(self.management_user(&request).await?);
-        let (owner, id) = resource(&request.get_ref().name, "providerSetups")?;
+        let (owner, id) =
+            ResourcePath::new(&request.get_ref().name).in_workspace("providerSetups")?;
         let id = ProviderSetupId::parse(id).map_err(error)?;
         self.accounts()?
             .cancel_setup(&context, &owner, &id)
@@ -744,25 +729,24 @@ impl wire::provider_setup_service_server::ProviderSetupService for GrpcServices 
             .await
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.get_provider_setup")]
     async fn get_provider_setup(
         &self,
         request: Request<wire::GetProviderSetupRequest>,
     ) -> Result<Response<wire::ProviderSetup>, Status> {
         let user = self.management_user(&request).await?;
-        let (owner, id) = resource(&request.get_ref().name, "providerSetups")?;
+        let (owner, id) =
+            ResourcePath::new(&request.get_ref().name).in_workspace("providerSetups")?;
         let id = ProviderSetupId::parse(id).map_err(error)?;
         self.setup_response(&user, &owner, &id, user.now()).await
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.authorize_provider_setup")]
     async fn authorize_provider_setup(
         &self,
         request: Request<wire::AuthorizeProviderSetupRequest>,
     ) -> Result<Response<wire::ProviderSetup>, Status> {
         let context = change(self.management_user(&request).await?);
         let req = request.into_inner();
-        let (owner, id) = resource(&req.name, "providerSetups")?;
+        let (owner, id) = ResourcePath::new(&req.name).in_workspace("providerSetups")?;
         let id = ProviderSetupId::parse(id).map_err(error)?;
         let publish = setup_publication(req.publish)?;
         let authentication = self
@@ -793,13 +777,12 @@ impl wire::provider_setup_service_server::ProviderSetupService for GrpcServices 
 
 #[tonic::async_trait]
 impl wire::provider_service_server::ProviderService for GrpcServices {
-    #[tracing::instrument(skip_all, name = "coral.private.get_provider_oauth_client")]
     async fn get_provider_o_auth_client(
         &self,
         request: Request<wire::GetProviderOAuthClientRequest>,
     ) -> Result<Response<wire::ProviderOAuthClient>, Status> {
         let context = change(self.management_user(&request).await?);
-        let (owner, id) = resource(&request.get_ref().name, "providers")?;
+        let (owner, id) = ResourcePath::new(&request.get_ref().name).in_workspace("providers")?;
         let id = domain::ProviderId::parse(id).map_err(error)?;
         let status = self
             .accounts()?
@@ -813,14 +796,13 @@ impl wire::provider_service_server::ProviderService for GrpcServices {
         }))
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.rotate_provider_oauth_client_secret")]
     async fn rotate_provider_o_auth_client_secret(
         &self,
         request: Request<wire::RotateProviderOAuthClientSecretRequest>,
     ) -> Result<Response<()>, Status> {
         let context = change(self.management_user(&request).await?);
         let request = request.into_inner();
-        let (owner, id) = resource(&request.name, "providers")?;
+        let (owner, id) = ResourcePath::new(&request.name).in_workspace("providers")?;
         let id = domain::ProviderId::parse(id).map_err(error)?;
         let secret =
             coral_credentials::Secret::new(request.client_secret).map_err(|_error| invalid())?;
@@ -831,7 +813,6 @@ impl wire::provider_service_server::ProviderService for GrpcServices {
         Ok(Response::new(()))
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.publish_provider")]
     async fn publish_provider(
         &self,
         request: Request<wire::PublishProviderRequest>,
@@ -839,14 +820,15 @@ impl wire::provider_service_server::ProviderService for GrpcServices {
         let context = change(self.management_user(&request).await?);
         let req = request.into_inner();
         let owner = scope(&req.parent)?;
-        let (setup_owner, setup_id) = resource(&req.setup, "providerSetups")?;
+        let (setup_owner, setup_id) =
+            ResourcePath::new(&req.setup).in_workspace("providerSetups")?;
         if setup_owner != owner {
             return Err(invalid());
         }
         let setup_id = ProviderSetupId::parse(setup_id).map_err(error)?;
         let request_id = ManagementRequestId::parse(&req.request_id).map_err(error)?;
         if !req.provider.is_empty() {
-            let (target_owner, id) = resource(&req.provider, "providers")?;
+            let (target_owner, id) = ResourcePath::new(&req.provider).in_workspace("providers")?;
             if target_owner != owner {
                 return Err(invalid());
             }
@@ -915,7 +897,6 @@ impl wire::provider_service_server::ProviderService for GrpcServices {
         Ok(Response::new(publication_view(&publication)))
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.list_providers")]
     async fn list_providers(
         &self,
         request: Request<wire::ListProvidersRequest>,
@@ -955,27 +936,25 @@ impl wire::provider_service_server::ProviderService for GrpcServices {
         }))
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.get_provider")]
     async fn get_provider(
         &self,
         request: Request<wire::GetProviderRequest>,
     ) -> Result<Response<wire::Provider>, Status> {
         let user = self.management_user(&request).await?;
         let req = request.into_inner();
-        let (owner, id) = resource(&req.name, "providers")?;
+        let (owner, id) = ResourcePath::new(&req.name).in_workspace("providers")?;
         let id = domain::ProviderId::parse(id).map_err(error)?;
         self.provider_projection(&user, &owner, &id)
             .await
             .map(Response::new)
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.get_provider_source")]
     async fn get_provider_source(
         &self,
         request: Request<wire::GetProviderSourceRequest>,
     ) -> Result<Response<wire::ProviderSource>, Status> {
         let user = self.management_user(&request).await?;
-        let (owner, id) = resource(&request.get_ref().name, "providers")?;
+        let (owner, id) = ResourcePath::new(&request.get_ref().name).in_workspace("providers")?;
         let id = domain::ProviderId::parse(id).map_err(error)?;
         let source = self
             .providers
@@ -999,7 +978,7 @@ impl wire::provider_service_server::ProviderService for GrpcServices {
         let context = change(self.management_user(&request).await?);
         let if_match = IfMatch::parse(&request.get_ref().etag).map_err(super::workspaces::error)?;
         let req = request.into_inner();
-        let (workspace, id) = resource(&req.name, "providers")?;
+        let (workspace, id) = ResourcePath::new(&req.name).in_workspace("providers")?;
         let provider = self
             .provider_workflow
             .rename_provider(
@@ -1016,13 +995,13 @@ impl wire::provider_service_server::ProviderService for GrpcServices {
             .map(Response::new)
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.get_provider_icon")]
     async fn get_provider_icon(
         &self,
         request: Request<wire::GetProviderIconRequest>,
     ) -> Result<Response<wire::ProviderIcon>, Status> {
         let user = self.management_user(&request).await?;
-        let (workspace, id) = resource(&request.get_ref().name, "providers")?;
+        let (workspace, id) =
+            ResourcePath::new(&request.get_ref().name).in_workspace("providers")?;
         let icon = self
             .providers
             .inspect_provider_icon(
@@ -1040,7 +1019,6 @@ impl wire::provider_service_server::ProviderService for GrpcServices {
         }))
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.set_provider_icon")]
     async fn set_provider_icon(
         &self,
         request: Request<wire::SetProviderIconRequest>,
@@ -1048,7 +1026,7 @@ impl wire::provider_service_server::ProviderService for GrpcServices {
         let context = change(self.management_user(&request).await?);
         let if_match = IfMatch::parse(&request.get_ref().etag).map_err(super::workspaces::error)?;
         let req = request.into_inner();
-        let (workspace, id) = resource(&req.name, "providers")?;
+        let (workspace, id) = ResourcePath::new(&req.name).in_workspace("providers")?;
         let id = domain::ProviderId::parse(id).map_err(error)?;
         let icon = domain::ProviderIcon::parse(req.content).map_err(error)?;
         let provider = self
@@ -1061,14 +1039,14 @@ impl wire::provider_service_server::ProviderService for GrpcServices {
             .map(Response::new)
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.delete_provider_icon")]
     async fn delete_provider_icon(
         &self,
         request: Request<wire::DeleteProviderIconRequest>,
     ) -> Result<Response<wire::Provider>, Status> {
         let context = change(self.management_user(&request).await?);
         let if_match = IfMatch::parse(&request.get_ref().etag).map_err(super::workspaces::error)?;
-        let (workspace, id) = resource(&request.get_ref().name, "providers")?;
+        let (workspace, id) =
+            ResourcePath::new(&request.get_ref().name).in_workspace("providers")?;
         let id = domain::ProviderId::parse(id).map_err(error)?;
         let provider = self
             .providers
@@ -1080,14 +1058,13 @@ impl wire::provider_service_server::ProviderService for GrpcServices {
             .map(Response::new)
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.disable_provider")]
     async fn disable_provider(
         &self,
         request: Request<wire::DisableProviderRequest>,
     ) -> Result<Response<wire::Provider>, Status> {
         let context = change(self.management_user(&request).await?);
         let if_match = IfMatch::parse(&request.get_ref().etag).map_err(super::workspaces::error)?;
-        let (owner, id) = resource(&request.get_ref().name, "providers")?;
+        let (owner, id) = ResourcePath::new(&request.get_ref().name).in_workspace("providers")?;
         let provider = self
             .providers
             .disable_provider(
@@ -1103,14 +1080,13 @@ impl wire::provider_service_server::ProviderService for GrpcServices {
             .map(Response::new)
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.restore_provider")]
     async fn restore_provider(
         &self,
         request: Request<wire::RestoreProviderRequest>,
     ) -> Result<Response<wire::Provider>, Status> {
         let context = change(self.management_user(&request).await?);
         let if_match = IfMatch::parse(&request.get_ref().etag).map_err(super::workspaces::error)?;
-        let (owner, id) = resource(&request.get_ref().name, "providers")?;
+        let (owner, id) = ResourcePath::new(&request.get_ref().name).in_workspace("providers")?;
         let provider = self
             .providers
             .restore_provider(
@@ -1126,14 +1102,13 @@ impl wire::provider_service_server::ProviderService for GrpcServices {
             .map(Response::new)
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.delete_provider")]
     async fn delete_provider(
         &self,
         request: Request<wire::DeleteProviderRequest>,
     ) -> Result<Response<()>, Status> {
         let context = change(self.management_user(&request).await?);
         let if_match = IfMatch::parse(&request.get_ref().etag).map_err(super::workspaces::error)?;
-        let (owner, id) = resource(&request.get_ref().name, "providers")?;
+        let (owner, id) = ResourcePath::new(&request.get_ref().name).in_workspace("providers")?;
         self.provider_workflow
             .delete_provider(
                 &context,
@@ -1146,14 +1121,13 @@ impl wire::provider_service_server::ProviderService for GrpcServices {
         Ok(Response::new(()))
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.list_tools")]
     async fn list_tools(
         &self,
         request: Request<wire::ListToolsRequest>,
     ) -> Result<Response<wire::ListToolsResponse>, Status> {
         let user = self.management_user(&request).await?;
         let req = request.into_inner();
-        let (owner, id) = resource(&req.parent, "providers")?;
+        let (owner, id) = ResourcePath::new(&req.parent).in_workspace("providers")?;
         let id = domain::ProviderId::parse(id).map_err(error)?;
         let scope = format!("{}:{}:tools", user.user_id(), req.parent);
         let token = RollingPageToken::new(&scope, "");
@@ -1174,14 +1148,13 @@ impl wire::provider_service_server::ProviderService for GrpcServices {
         }))
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.get_tool")]
     async fn get_tool(
         &self,
         request: Request<wire::GetToolRequest>,
     ) -> Result<Response<wire::ProviderTool>, Status> {
         let user = self.management_user(&request).await?;
         let req = request.into_inner();
-        let (owner, id) = resource(&req.parent, "providers")?;
+        let (owner, id) = ResourcePath::new(&req.parent).in_workspace("providers")?;
         let id = domain::ProviderId::parse(id).map_err(error)?;
         let tool = self
             .providers
@@ -1422,15 +1395,15 @@ mod tests {
     }
 
     /// A resource name is exactly `workspaces/{canonical id}/{collection}/{id}`.
-    /// Both name parsers must refuse anything else before a domain lookup.
+    /// Anything else is refused before a domain lookup.
     #[test]
     fn resource_names_parse_only_the_exact_canonical_form() {
         let workspace = "a0000000-0000-4000-8000-00000000000b";
         let exact = format!("workspaces/{workspace}/providers/p1");
-        for parse in [super::resource, super::super::resource] {
-            let (owner, id) = parse(&exact, "providers").unwrap();
-            assert_eq!((owner.to_string().as_str(), id), (workspace, "p1"));
-        }
+        let (owner, id) = super::ResourcePath::new(&exact)
+            .in_workspace("providers")
+            .unwrap();
+        assert_eq!((owner.to_string().as_str(), id), (workspace, "p1"));
         for name in [
             format!("{exact}/"),
             format!("workspaces/{workspace}/providers/"),
@@ -1442,10 +1415,10 @@ mod tests {
             format!("workspaces/{workspace}/providerSetups/p1"),
             "providers/p1".into(),
         ] {
-            for parse in [super::resource, super::super::resource] {
-                let status = parse(&name, "providers").unwrap_err();
-                assert_eq!(status.code(), Code::InvalidArgument, "{name}");
-            }
+            let status = super::ResourcePath::new(&name)
+                .in_workspace("providers")
+                .unwrap_err();
+            assert_eq!(status.code(), Code::InvalidArgument, "{name}");
         }
     }
 

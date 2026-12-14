@@ -1,8 +1,8 @@
 //! Reef Account projection. Domains own authorization, transactions and lifecycle evidence.
-use super::providers::{error, parent, resource, scope};
+use super::providers::{error, parent, scope};
 use super::status::invalid;
 use super::workspaces::{change, timestamp};
-use super::{GrpcServices, management as wire};
+use super::{GrpcServices, ResourcePath, management as wire};
 use coral_provider::account::{self as domain, AccountScope};
 use coral_provider::{ManagementRequestId, ProviderId};
 use coral_workspace::{AuthenticatedUser, PrincipalId, WorkspaceId};
@@ -22,11 +22,7 @@ pub(super) fn credential_fields(
         fields.insert(name, CredentialField::Value(secret));
     }
     for (name, reference) in references {
-        let store = reference
-            .secret_store
-            .strip_prefix("secretStores/")
-            .and_then(|store| coral_secret_store::SecretStoreName::parse(store).ok())
-            .ok_or_else(invalid)?
+        let store = super::secret_stores::store_name(&reference.secret_store)?
             .as_str()
             .to_owned();
         let key = (!reference.key.is_empty()).then_some(reference.key);
@@ -50,7 +46,7 @@ fn authorization_name(owner: &WorkspaceId, id: domain::AuthorizationId) -> Strin
     format!("{}/accountAuthorizations/{id}", parent(owner))
 }
 fn authorization(name: &str) -> Result<(WorkspaceId, domain::AuthorizationId), Status> {
-    let (owner, id) = resource(name, "accountAuthorizations")?;
+    let (owner, id) = ResourcePath::new(name).in_workspace("accountAuthorizations")?;
     Ok((owner, domain::AuthorizationId::parse(id).map_err(error)?))
 }
 fn authorization_view(
@@ -170,14 +166,14 @@ fn agent_provider_view(
 }
 
 fn provider_resource(name: &str) -> Result<(WorkspaceId, ProviderId), Status> {
-    let (workspace, id) = super::resource(name, "providers")?;
+    let (workspace, id) = ResourcePath::new(name).in_workspace("providers")?;
     Ok((workspace, ProviderId::parse(id).map_err(error)?))
 }
 fn agent(name: &str, workspace: &WorkspaceId) -> Result<Option<PrincipalId>, Status> {
     if name.is_empty() {
         return Ok(None);
     }
-    let (ws, id) = super::resource(name, "agents")?;
+    let (ws, id) = ResourcePath::new(name).in_workspace("agents")?;
     if &ws != workspace {
         return Err(invalid());
     }
@@ -186,7 +182,7 @@ fn agent(name: &str, workspace: &WorkspaceId) -> Result<Option<PrincipalId>, Sta
     ))
 }
 fn connection(name: &str) -> Result<(WorkspaceId, domain::ConnectionRequestId), Status> {
-    let (ws, id) = super::resource(name, "accountConnections")?;
+    let (ws, id) = ResourcePath::new(name).in_workspace("accountConnections")?;
     Ok((ws, domain::ConnectionRequestId::parse(id).map_err(error)?))
 }
 fn connection_view(
@@ -225,7 +221,7 @@ impl GrpcServices {
         inspection: &WorkspaceId,
         name: &str,
     ) -> Result<ProviderId, Status> {
-        let (owner, id) = resource(name, "providers")?;
+        let (owner, id) = ResourcePath::new(name).in_workspace("providers")?;
         if &owner != inspection {
             return Err(error(coral_provider::Error::ProviderNotFound));
         }
@@ -237,14 +233,13 @@ impl GrpcServices {
 
 #[tonic::async_trait]
 impl wire::provider_account_service_server::ProviderAccountService for GrpcServices {
-    #[tracing::instrument(skip_all, name = "coral.private.list_agent_providers")]
     async fn list_agent_providers(
         &self,
         request: Request<wire::ListAgentProvidersRequest>,
     ) -> Result<Response<wire::ListAgentProvidersResponse>, Status> {
         let user = self.management_user(&request).await?;
         let req = request.into_inner();
-        let (workspace, agent) = super::resource(&req.parent, "agents")?;
+        let (workspace, agent) = ResourcePath::new(&req.parent).in_workspace("agents")?;
         let agent = PrincipalId::parse(agent).map_err(super::workspaces::error)?;
         let inspections = self
             .provider_readiness
@@ -256,7 +251,6 @@ impl wire::provider_account_service_server::ProviderAccountService for GrpcServi
         }))
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.list_user_accounts")]
     async fn list_user_accounts(
         &self,
         request: Request<wire::ListUserAccountsRequest>,
@@ -284,7 +278,6 @@ impl wire::provider_account_service_server::ProviderAccountService for GrpcServi
         }))
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.get_provider_account")]
     async fn get_provider_account(
         &self,
         request: Request<wire::GetProviderAccountRequest>,
@@ -311,7 +304,6 @@ impl wire::provider_account_service_server::ProviderAccountService for GrpcServi
         Ok(Response::new(account_inspection_view(accounts)))
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.start_account_authorization")]
     async fn start_provider_account_authorization(
         &self,
         request: Request<wire::StartProviderAccountAuthorizationRequest>,
@@ -365,7 +357,6 @@ impl wire::provider_account_service_server::ProviderAccountService for GrpcServi
         Ok(Response::new(authorization_view(&owner, value)))
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.get_account_authorization")]
     async fn get_provider_account_authorization(
         &self,
         request: Request<wire::GetProviderAccountAuthorizationRequest>,
@@ -381,7 +372,6 @@ impl wire::provider_account_service_server::ProviderAccountService for GrpcServi
         )))
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.submit_account_secret")]
     async fn submit_provider_account_secret(
         &self,
         request: Request<wire::SubmitProviderAccountSecretRequest>,
@@ -402,7 +392,6 @@ impl wire::provider_account_service_server::ProviderAccountService for GrpcServi
         Ok(Response::new(authorization_view(&owner, value)))
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.complete_provider_setup_authorization")]
     async fn complete_provider_setup_authorization(
         &self,
         request: Request<wire::CompleteProviderSetupAuthorizationRequest>,
@@ -430,7 +419,6 @@ impl wire::provider_account_service_server::ProviderAccountService for GrpcServi
         ))
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.cancel_account_authorization")]
     async fn cancel_provider_account_authorization(
         &self,
         request: Request<wire::CancelProviderAccountAuthorizationRequest>,
@@ -446,7 +434,6 @@ impl wire::provider_account_service_server::ProviderAccountService for GrpcServi
         )))
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.disconnect_provider_account")]
     async fn disconnect_provider_account(
         &self,
         request: Request<wire::DisconnectProviderAccountRequest>,
@@ -464,7 +451,6 @@ impl wire::provider_account_service_server::ProviderAccountService for GrpcServi
         Ok(Response::new(()))
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.get_account_connection")]
     async fn get_account_connection_request(
         &self,
         request: Request<wire::GetAccountConnectionRequestRequest>,
@@ -482,7 +468,6 @@ impl wire::provider_account_service_server::ProviderAccountService for GrpcServi
         Ok(Response::new(value))
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.resolve_account_connection")]
     async fn resolve_account_connection_request(
         &self,
         request: Request<wire::ResolveAccountConnectionRequestRequest>,

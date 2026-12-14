@@ -1,27 +1,27 @@
 use std::borrow::Cow;
-use std::sync::Arc;
 use std::time::Duration;
 
+use coral_db::UnixNanos;
 use coral_run::{RUN_EVENT_PAGE_MAX, RunCursor, RunId, RunObservation};
 use coral_task::{TaskId, TaskIntent, TaskOutcome};
 use coral_telemetry::safe;
-use coral_workspace::WorkspaceId;
+use coral_workspace::{AuthenticatedPrincipal, WorkspaceId};
 use rmcp::model::{
     CacheScope, CallToolRequestParams, CallToolResponse, CallToolResult, DiscoverResult,
     Implementation, InitializeRequestParams, InitializeResult, ListResourceTemplatesResult,
-    ListResourcesResult, ListToolsResult, PaginatedRequestParams, ProtocolVersion,
-    ReadResourceRequestParams, ReadResourceResponse, ServerCapabilities, ServerConfig, Tool,
+    ListResourcesResult, ListToolsResult, PaginatedRequestParams, ProgressNotificationParam,
+    ProgressToken, ProtocolVersion, ReadResourceRequestParams, ReadResourceResponse,
+    ServerCapabilities, ServerConfig, Tool,
 };
-use rmcp::service::{MaybeSendFuture, RequestContext, RoleServer};
+use rmcp::service::{MaybeSendFuture, Peer, RequestContext, RoleServer};
 use rmcp::{ErrorData, ServerHandler};
 
+use crate::McpModules;
 use crate::arguments::{
     self, CancelArguments, EndTaskArguments, ExecArguments, ShowRequiredActionsArguments,
     TaskOutcomeArgument, ToolArguments, WaitArguments,
 };
-use crate::interface::{McpCaller, McpInterface, Progress, ToolCallError};
 use crate::projection::{self, Reporter, ToolFailure};
-use crate::{McpModules, McpRuntime};
 
 #[cfg(test)]
 mod tests;
@@ -50,19 +50,110 @@ fn fallback_protocol_version() -> ProtocolVersion {
         .clone()
 }
 
-/// The MCP server of one request: the protocol, and the span for each tool
-/// call. It asks `interface` for the instructions, the tools and each call.
+/// Who one MCP request acts as. Only the Adapter builds one, after it
+/// authenticated the Principal and checked its authority in the Workspace.
+#[derive(Clone)]
+pub struct McpCaller {
+    principal: AuthenticatedPrincipal,
+    workspace_id: WorkspaceId,
+    /// The request's time: the instant its authentication read. It dates what
+    /// the request decides before it waits on a Run. Nothing here decides on
+    /// time after such a wait, so the Adapter holds no clock to read again.
+    now: UnixNanos,
+}
+
+impl McpCaller {
+    pub(crate) const fn new(
+        principal: AuthenticatedPrincipal,
+        workspace_id: WorkspaceId,
+        now: UnixNanos,
+    ) -> Self {
+        Self {
+            principal,
+            workspace_id,
+            now,
+        }
+    }
+
+    /// A caller that no MCP request authenticated, for another crate's test
+    /// of a tool surface.
+    #[cfg(feature = "test-fixtures")]
+    #[must_use]
+    pub const fn fixture(
+        principal: AuthenticatedPrincipal,
+        workspace_id: WorkspaceId,
+        now: UnixNanos,
+    ) -> Self {
+        Self::new(principal, workspace_id, now)
+    }
+
+    /// The authenticated Principal.
+    #[must_use]
+    pub const fn principal(&self) -> &AuthenticatedPrincipal {
+        &self.principal
+    }
+
+    /// The Workspace the request acts in.
+    #[must_use]
+    pub const fn workspace_id(&self) -> &WorkspaceId {
+        &self.workspace_id
+    }
+
+    /// The request's time: the instant its authentication read.
+    #[must_use]
+    pub const fn now(&self) -> UnixNanos {
+        self.now
+    }
+}
+
+/// Where one tool call reports progress to the client that asked for it.
+pub(crate) struct Progress {
+    token: ProgressToken,
+    peer: Peer<RoleServer>,
+}
+
+impl Progress {
+    /// Sends one progress message on this call's own response stream. A
+    /// client that cannot take it loses nothing the Run Update does not carry.
+    async fn report(self, message: String) {
+        let sent = self
+            .peer
+            .notify_progress(ProgressNotificationParam::new(self.token, 1.0).with_message(message))
+            .await;
+        if sent.is_err() {
+            tracing::debug!("progress notification not delivered");
+        }
+    }
+}
+
+/// Why a tool call has no result.
+pub enum ToolCallError {
+    /// The request was wrong. The client gets a JSON-RPC error.
+    Protocol(ErrorData),
+    /// Coral could not complete the call, and the client gets the failure as
+    /// the tool's result.
+    Tool(ToolFailure),
+}
+
+impl From<ErrorData> for ToolCallError {
+    fn from(error: ErrorData) -> Self {
+        Self::Protocol(error)
+    }
+}
+
+/// The MCP server of one request: the protocol, the tool surface, and the span
+/// for each tool call.
 #[derive(Clone)]
 pub(crate) struct McpServer {
-    interface: Arc<dyn McpInterface>,
+    modules: McpModules,
     caller: McpCaller,
     title: Option<String>,
 }
 
 impl McpServer {
-    pub(crate) const fn new(interface: Arc<dyn McpInterface>, caller: McpCaller) -> Self {
+    pub(crate) const fn new(modules: McpModules, caller: McpCaller) -> Self {
         Self {
-            interface,
+            modules,
             caller,
             title: None,
         }
@@ -111,7 +202,7 @@ impl ServerHandler for McpServer {
         context: RequestContext<RoleServer>,
     ) -> Result<InitializeResult, ErrorData> {
         context.peer.set_peer_info(request.clone());
-        let instructions = self.interface.instructions(&self.caller).await;
+        let instructions = self.instructions().await;
         Ok(self
             .negotiate_initialize(&request)?
             .with_instructions(instructions))
@@ -121,7 +212,7 @@ impl ServerHandler for McpServer {
         &self,
         _context: RequestContext<RoleServer>,
     ) -> Result<DiscoverResult, ErrorData> {
-        let instructions = self.interface.instructions(&self.caller).await;
+        let instructions = self.instructions().await;
         Ok(DiscoverResult::from_server_info(
             SUPPORTED_PROTOCOL_VERSIONS.to_vec(),
             self.get_info().with_instructions(instructions),
@@ -153,8 +244,8 @@ impl ServerHandler for McpServer {
             token,
             peer: context.peer.clone(),
         });
-        let called = self.interface.call(&self.caller, request, progress);
-        call.run(called).await
+        let called = self.dispatch(request, progress);
+        Box::pin(call.run(called)).await
     }
 
     async fn list_tools(
@@ -162,7 +253,7 @@ impl ServerHandler for McpServer {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        let tools = self.interface.tools(&self.caller).await?;
+        let tools = self.listed_tools().await?;
         // Protocol 2026-07-28 (SEP-2549) requires cache hints on list results
         // and Claude Code rejects a tools/list result that omits them. Older
         // versions ignore the extra fields, so the hints are not version-gated.
@@ -209,65 +300,12 @@ impl ServerHandler for McpServer {
     }
 }
 
-/// Core's tool surface: `exec`, `wait`, `show_required_actions`, `cancel` and
-/// `end_task`.
-pub(crate) struct CoreInterface {
-    modules: McpModules,
-}
-
-#[async_trait::async_trait]
-impl McpInterface for CoreInterface {
-    async fn instructions(&self, caller: &McpCaller) -> &str {
-        if self.for_caller(caller).delegation().await.is_some() {
+impl McpServer {
+    async fn instructions(&self) -> &'static str {
+        if self.delegation().await.is_some() {
             crate::instructions::DELEGATING_INSTRUCTIONS
         } else {
             crate::instructions::INSTRUCTIONS
-        }
-    }
-
-    async fn tools(&self, caller: &McpCaller) -> Result<Vec<Tool>, ErrorData> {
-        self.for_caller(caller).listed_tools().await
-    }
-
-    async fn call(
-        &self,
-        caller: &McpCaller,
-        request: CallToolRequestParams,
-        progress: Option<Progress>,
-    ) -> Result<CallToolResponse, ToolCallError> {
-        self.for_caller(caller).dispatch(request, progress).await
-    }
-}
-
-impl CoreInterface {
-    pub(crate) const fn new(modules: McpModules) -> Self {
-        Self { modules }
-    }
-
-    /// Core's tools as `caller` is served them.
-    fn for_caller(&self, caller: &McpCaller) -> CoreTools {
-        CoreTools::new(
-            McpRuntime {
-                modules: self.modules.clone(),
-                principal: caller.principal().clone(),
-                now: caller.now(),
-            },
-            caller.workspace_id().clone(),
-        )
-    }
-}
-
-/// Core's tools for one caller.
-struct CoreTools {
-    runtime: McpRuntime,
-    workspace_id: WorkspaceId,
-}
-
-impl CoreTools {
-    const fn new(runtime: McpRuntime, workspace_id: WorkspaceId) -> Self {
-        Self {
-            runtime,
-            workspace_id,
         }
     }
 
@@ -276,8 +314,9 @@ impl CoreTools {
     /// this text: the next call says why.
     async fn delegation(&self) -> Option<String> {
         let agent = [coral_search::CallPath::parse("coral.agent").ok()?];
-        let search = &self.runtime.modules.search;
-        let described = search.describe_tools(&self.runtime.principal, &self.workspace_id, &agent);
+        let search = &self.modules.search;
+        let described =
+            search.describe_tools(self.caller.principal(), self.caller.workspace_id(), &agent);
         let agent = described.await.ok()?.into_iter().next()?;
         let enabled = coral_search::ApprovalRequirement::NotRequired;
         (agent.approval_requirement() == enabled)
@@ -293,10 +332,9 @@ impl CoreTools {
     /// out.
     async fn listed_tools(&self) -> Result<Vec<Tool>, ErrorData> {
         let searchable = self
-            .runtime
             .modules
             .search
-            .searchable_providers(&self.runtime.principal, &self.workspace_id)
+            .searchable_providers(self.caller.principal(), self.caller.workspace_id())
             .await;
         let namespaces = match &searchable {
             Ok(providers) => arguments::Namespaces::Listed(providers),
@@ -305,7 +343,7 @@ impl CoreTools {
             }
             Err(error) => {
                 tracing::error!(
-                    coral.workspace.id = safe::id(&self.workspace_id),
+                    coral.workspace.id = safe::id(self.caller.workspace_id()),
                     error.type = safe::kind(lookup_error_kind(error)),
                     "failed to list the namespaces for exec's description"
                 );
@@ -317,7 +355,7 @@ impl CoreTools {
         Ok(arguments::tools(description))
     }
 
-    async fn dispatch(
+    pub(crate) async fn dispatch(
         &self,
         request: CallToolRequestParams,
         progress: Option<Progress>,
@@ -369,8 +407,8 @@ impl CoreTools {
                 ExecTarget::Task(self.attributed_command(task_id, &arguments.intent)?)
             }
             (None, Some(goal)) => ExecTarget::Goal(coral_task::NewTaskCommand::new(
-                self.runtime.principal.clone(),
-                self.workspace_id.clone(),
+                self.caller.principal().clone(),
+                self.caller.workspace_id().clone(),
                 // The call's own `intent` fails with the same text, so name
                 // which of the two this is.
                 TaskIntent::parse(goal)
@@ -398,7 +436,6 @@ impl CoreTools {
         let (started, accepted) = match target {
             ExecTarget::Task(call) => {
                 let accepted = self
-                    .runtime
                     .modules
                     .commands
                     .submit(&call, &arguments.program, timeout)
@@ -408,7 +445,6 @@ impl CoreTools {
             }
             ExecTarget::Goal(call) => {
                 let (task, launched) = self
-                    .runtime
                     .modules
                     .commands
                     .submit_new_task(&call, &arguments.program, timeout)
@@ -431,7 +467,7 @@ impl CoreTools {
                     let run_id = accepted.telemetry_id();
                     let task_id = started.as_ref().map(coral_task::Task::telemetry_id);
                     tracing::warn!(
-                        coral.workspace.id = safe::id(&self.workspace_id),
+                        coral.workspace.id = safe::id(self.caller.workspace_id()),
                         coral.run.id = safe::id(&run_id),
                         coral.task.id = task_id.as_ref().map(safe::id),
                         error.type = safe::kind(error.code()),
@@ -474,7 +510,7 @@ impl CoreTools {
                 .without_trace_link();
             let current = self.observe(&run_id, &peek).await.map_err(run_failure)?;
             if let Some(message) =
-                projection::handoff_progress(&current, &self.runtime.modules.human_interface)
+                projection::handoff_progress(&current, &self.modules.human_interface)
             {
                 progress.report(message).await;
             }
@@ -511,12 +547,11 @@ impl CoreTools {
         run_id: &RunId,
         observation: &RunObservation,
     ) -> Result<coral_run::RunUpdate, coral_run::Error> {
-        self.runtime
-            .modules
+        self.modules
             .runs
             .observe(
-                &self.runtime.principal,
-                &self.workspace_id,
+                self.caller.principal(),
+                self.caller.workspace_id(),
                 run_id,
                 observation,
             )
@@ -538,7 +573,7 @@ impl CoreTools {
             .observe(&run_id, &observation)
             .await
             .map_err(run_failure)?;
-        projection::shown_required_actions(&update, &self.runtime.modules.human_interface)
+        projection::shown_required_actions(&update, &self.modules.human_interface)
             .map_err(ToolCallError::Tool)
     }
 
@@ -553,12 +588,11 @@ impl CoreTools {
         let observation =
             RunObservation::immediate(cursor, RUN_EVENT_PAGE_MAX).map_err(invalid_input)?;
         let update = self
-            .runtime
             .modules
             .runs
             .cancel(
-                &self.runtime.principal,
-                &self.workspace_id,
+                self.caller.principal(),
+                self.caller.workspace_id(),
                 &run_id,
                 &observation,
             )
@@ -575,16 +609,15 @@ impl CoreTools {
             TaskOutcomeArgument::Failure => TaskOutcome::Failure,
         };
         let task = self
-            .runtime
             .modules
             .tasks
             .end(
-                &self.runtime.principal,
-                &self.workspace_id,
+                self.caller.principal(),
+                self.caller.workspace_id(),
                 &task_id,
                 outcome,
                 arguments.feedback.as_deref(),
-                self.runtime.now,
+                self.caller.now(),
             )
             .await
             .map_err(task_failure)?;
@@ -604,12 +637,11 @@ impl CoreTools {
         update: &coral_run::RunUpdate,
         reporter: Reporter<'_>,
     ) -> Result<CallToolResult, ToolFailure> {
-        let modules = &self.runtime.modules;
         projection::run_update(
             update,
             reporter,
-            &modules.human_interface,
-            modules.run_update_page_bytes.get(),
+            &self.modules.human_interface,
+            self.modules.run_update_page_bytes.get(),
         )
     }
 
@@ -620,8 +652,8 @@ impl CoreTools {
     ) -> Result<coral_task::AttributedCommand, ToolCallError> {
         let task_id = TaskId::parse(task_id).map_err(invalid_input)?;
         Ok(coral_task::AttributedCommand::new(
-            self.runtime.principal.clone(),
-            self.workspace_id.clone(),
+            self.caller.principal().clone(),
+            self.caller.workspace_id().clone(),
             task_id,
             TaskIntent::parse(intent).map_err(invalid_input)?,
         ))

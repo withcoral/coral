@@ -29,7 +29,7 @@ use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
 use crate::authoring::{
-    Authoring, PreparedAuthoredTool, Typing, missing_linked_tool, tool_paths_overlap, v8_compiler,
+    Authoring, PreparedAuthoredTool, Typing, missing_linked_tool, tool_paths_overlap,
 };
 use crate::tool_typing::ToolDeclarationReader;
 use crate::types::AuthoredToolPath;
@@ -828,7 +828,7 @@ impl SharedToolModule {
         compilation_timeout: Duration,
     ) -> Self {
         Self {
-            authoring: Authoring::new(database.clone(), v8_compiler(compiler), compilation_timeout),
+            authoring: Authoring::new(database.clone(), compiler, compilation_timeout),
             clock: Arc::new(coral_db::SystemClock),
             database,
             workspaces,

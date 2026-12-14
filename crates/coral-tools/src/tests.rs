@@ -6,14 +6,17 @@ use std::time::Duration;
 use tokio::sync::Notify;
 
 use coral_catalog::ToolAccessState;
+use coral_run_executor::{
+    AnalysisError, CompileError, CompilerClient, Diagnostics as CompilerDiagnostics,
+    Unavailable as CompilerUnavailable,
+};
 use coral_test_support::{TestDatabase, provision_user as organization_user};
-use coral_v8::CompileFailure;
+use coral_v8::AuthoredToolCompilation;
 use coral_workspace::{
     AuthenticatedPrincipal, IfMatch, OrganizationRole, RequestId, TraceId, WorkspaceDisplayName,
     WorkspaceModule, WorkspaceRole,
 };
 
-use crate::authoring::{AuthoredToolCompiler, PreparedAuthoredTool};
 use crate::{
     AuthoredToolDescription, AuthoredToolSource, Error,
     LifecycleAction as PrivateToolLifecycleAction, PrivateToolChangeContext, PrivateToolDeletion,
@@ -1045,36 +1048,44 @@ async fn a_compile_failure_keeps_its_cause_and_saves_nothing() {
 
     for (failure, kind, rejection) in [
         (
-            CompileFailure::Rejected("scripted rejection".to_string()),
+            CompileError::Diagnostics(CompilerDiagnostics::Message {
+                kind: "compilation",
+                message: "scripted rejection".to_string(),
+            }),
             "private_tool_admission",
             Some("private_tool_admission_failed"),
         ),
         (
-            CompileFailure::Busy,
+            CompileError::Unavailable(CompilerUnavailable::Busy),
             "compiler_busy",
             Some("authoring_compiler_busy"),
         ),
         (
-            CompileFailure::TimedOut,
+            CompileError::TimedOut,
             "private_tool_compilation_timed_out",
             Some("private_tool_compilation_timed_out"),
         ),
-        (CompileFailure::Stopped, "compiler_worker_stopped", None),
         (
-            CompileFailure::NoCompiler,
+            CompileError::Unavailable(CompilerUnavailable::Stopped),
+            "compiler_worker_stopped",
+            None,
+        ),
+        (
+            CompileError::Unavailable(CompilerUnavailable::NoCompiler),
             "no_compiler",
             Some("authoring_compiler_unavailable"),
         ),
         (
-            CompileFailure::Failed("engine"),
+            CompileError::Unavailable(CompilerUnavailable::Failed("engine")),
             "compiler_unavailable",
             None,
         ),
     ] {
-        let module = PrivateToolModule::with_compiler(
+        let module = PrivateToolModule::with_compiler_client(
             fixture.database.clone(),
             fixture.workspaces.clone(),
-            Arc::new(GatedAuthoredToolCompiler::failing(failure)),
+            Arc::new(GatedCompilerClient::failing(failure)),
+            coral_test_support::TEST_COMPILATION_TIMEOUT,
         );
         let error = module
             .save(
@@ -1138,10 +1149,11 @@ async fn a_save_whose_intent_the_path_refuses_never_compiles_and_changes_nothing
         .await
         .expect("the first save");
     // Every compile times out, so only a check before it can refuse.
-    let timing_out = PrivateToolModule::with_compiler(
+    let timing_out = PrivateToolModule::with_compiler_client(
         fixture.database.clone(),
         fixture.workspaces.clone(),
-        Arc::new(GatedAuthoredToolCompiler::failing(CompileFailure::TimedOut)),
+        Arc::new(GatedCompilerClient::failing(CompileError::TimedOut)),
+        coral_test_support::TEST_COMPILATION_TIMEOUT,
     );
     let missing = PrivateToolPath::parse("reports.missing").expect("path");
     let current = fixture
@@ -1246,10 +1258,11 @@ async fn a_save_whose_intent_the_path_refuses_never_compiles_and_changes_nothing
 async fn concurrent_first_saves_serialize_virtual_namespace_conflicts() {
     let fixture = PrivateToolTestModules::new().await;
     let (workspace_id, principal) = fixture.user_workspace("user:path-conflict-race").await;
-    let private_tools = PrivateToolModule::with_compiler(
+    let private_tools = PrivateToolModule::with_compiler_client(
         fixture.database.clone(),
         fixture.workspaces.clone(),
-        Arc::new(GatedAuthoredToolCompiler::paired()),
+        Arc::new(GatedCompilerClient::paired()),
+        coral_test_support::TEST_COMPILATION_TIMEOUT,
     );
 
     let first_module = private_tools.clone();
@@ -1302,11 +1315,12 @@ async fn concurrent_first_saves_serialize_virtual_namespace_conflicts() {
 async fn private_tool_compilation_holds_no_write_transaction_and_rechecks_active_workspace() {
     let fixture = PrivateToolTestModules::new().await;
     let (workspace_id, principal) = fixture.user_workspace("user:authoring-race").await;
-    let (compiler, compiling, release) = GatedAuthoredToolCompiler::held();
-    let blocked_private_tools = PrivateToolModule::with_compiler(
+    let (compiler, compiling, release) = GatedCompilerClient::held();
+    let blocked_private_tools = PrivateToolModule::with_compiler_client(
         fixture.database.clone(),
         fixture.workspaces.clone(),
         Arc::new(compiler),
+        coral_test_support::TEST_COMPILATION_TIMEOUT,
     );
     let saving_module = blocked_private_tools.clone();
     let saving_workspace = workspace_id.clone();
@@ -1920,11 +1934,11 @@ async fn one_users_private_tools_at_the_same_path_stay_scoped_to_each_workspace(
 
 /// Compiles every source to one fixed declaration once its gate opens. The
 /// gate blocks, so it waits on a blocking worker as a compiler does.
-struct GatedAuthoredToolCompiler {
-    gate: Arc<dyn Fn() -> Result<(), CompileFailure> + Send + Sync>,
+struct GatedCompilerClient {
+    gate: Arc<dyn Fn() -> Result<(), CompileError> + Send + Sync>,
 }
 
-impl GatedAuthoredToolCompiler {
+impl GatedCompilerClient {
     /// Each compilation waits until a second one reaches the gate.
     fn paired() -> Self {
         let barrier = Barrier::new(2);
@@ -1945,11 +1959,12 @@ impl GatedAuthoredToolCompiler {
         let compiler = Self {
             gate: Arc::new(move || {
                 started.notify_one();
+                let stopped = || CompileError::Unavailable(CompilerUnavailable::Stopped);
                 released
                     .lock()
-                    .map_err(|error| error.to_string())?
+                    .map_err(|_error| stopped())?
                     .recv()
-                    .map_err(|error| error.to_string())?;
+                    .map_err(|_error| stopped())?;
                 Ok(())
             }),
         };
@@ -1957,7 +1972,7 @@ impl GatedAuthoredToolCompiler {
     }
 
     /// Compilation always ends in `failure`.
-    fn failing(failure: CompileFailure) -> Self {
+    fn failing(failure: CompileError) -> Self {
         Self {
             gate: Arc::new(move || Err(failure.clone())),
         }
@@ -1965,38 +1980,49 @@ impl GatedAuthoredToolCompiler {
 }
 
 #[async_trait::async_trait]
-impl AuthoredToolCompiler for GatedAuthoredToolCompiler {
+impl CompilerClient for GatedCompilerClient {
     async fn analyze(
         &self,
-        _deadline: std::time::Instant,
+        _time_left: Duration,
+        sources: &[coral_v8::AnalyzedSource],
+    ) -> Result<Vec<coral_v8::SourceReferences>, AnalysisError> {
+        Ok(sources
+            .iter()
+            .map(|_| coral_v8::SourceReferences::default())
+            .collect())
+    }
+
+    async fn compile(
+        &self,
+        _time_left: Duration,
         _source: &str,
-    ) -> Option<coral_v8::SourceReferences> {
-        None
+        _linked_tools: &[coral_v8::LinkedToolSource],
+        _builtin_tools: &coral_v8::BuiltinTools,
+        _callable: Option<&[String]>,
+    ) -> Result<coral_v8::CompiledProgram, CompileError> {
+        unreachable!("authored tools never call CompilerClient::compile")
     }
 
     async fn prepare(
         &self,
-        _deadline: std::time::Instant,
+        _time_left: Duration,
         _source: &str,
+        _builtin_tools: &coral_v8::BuiltinTools,
         _declarations: Option<&coral_v8::CoralDeclarations>,
-    ) -> Result<PreparedAuthoredTool, CompileFailure> {
+    ) -> Result<AuthoredToolCompilation, CompileError> {
         let gate = Arc::clone(&self.gate);
         tokio::task::spawn_blocking(move || gate())
             .await
-            .map_err(|_join_error| CompileFailure::Stopped)??;
-        Ok(PreparedAuthoredTool {
-            declaration: crate::AuthoredToolDeclaration::from_compiler(
-                "declare const _default: () => number;\nexport default _default;\n",
-            )?,
-            declaration_field_projection: crate::AuthoredToolDeclarationFieldProjection::Ready(
-                Vec::new(),
-            ),
-            diagnostics: Vec::new(),
-            diagnostics_truncated: false,
-            linked: Vec::new(),
-            tools: coral_v8::ToolReferences::default(),
-            not_data: None,
-        })
+            .map_err(|_join_error| CompileError::Unavailable(CompilerUnavailable::Stopped))??;
+        Ok(AuthoredToolCompilation::new(
+            "declare const _default: () => number;\nexport default _default;\n".to_string(),
+            Ok(Vec::new()),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            coral_v8::ToolReferences::default(),
+            None,
+        ))
     }
 }
 
@@ -2290,11 +2316,12 @@ async fn agent_authoring_rechecks_lifecycle_and_keeps_previous_source_and_events
             )
             .await
             .unwrap();
-        let (compiler, compiling, release) = GatedAuthoredToolCompiler::held();
-        let module = PrivateToolModule::with_compiler(
+        let (compiler, compiling, release) = GatedCompilerClient::held();
+        let module = PrivateToolModule::with_compiler_client(
             fixture.database.clone(),
             fixture.workspaces.clone(),
             Arc::new(compiler),
+            coral_test_support::TEST_COMPILATION_TIMEOUT,
         );
         let caller = agent.clone();
         let target = workspace_id.clone();

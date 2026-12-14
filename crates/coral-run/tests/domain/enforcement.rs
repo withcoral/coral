@@ -517,7 +517,7 @@ async fn run_expiry_during_final_checks_prevents_dispatch_and_earlier_time_does_
         )
         .await;
         let observer = AdvanceEnforcementTime::new(fixture.clock.clone(), now);
-        fixture.runs.invocation_observer = observer.clone();
+        fixture.runs.set_invocation_observer(observer.clone());
         fixture.serve().await;
         let tool = fixture
             .user_tool("user:late-time", "Late enforcement time")

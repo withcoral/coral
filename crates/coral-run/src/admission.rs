@@ -146,7 +146,7 @@ impl RunModule {
         submission: RunSubmission,
     ) -> Result<RunUpdate, Error> {
         let prepared = self.prepare(actor, workspace_id, submission).await?;
-        let mut transaction = self.database.begin().await?;
+        let mut transaction = self.shared.database.begin().await?;
         let staged = self
             .accept_in_transaction(&mut transaction, prepared)
             .await?;
@@ -167,7 +167,8 @@ impl RunModule {
     ) -> Result<PreparedRun, Error> {
         self.admission.check()?;
         self.check_cloud_unpaused()?;
-        self.workspaces
+        self.shared
+            .workspaces
             .check_run_admission(actor, workspace_id, coral_db::UnixNanos::new(self.now()))
             .await?;
         let (package, linked) = self
@@ -207,6 +208,7 @@ impl RunModule {
         let actor = &actor;
         let workspace_id = &workspace_id;
         let authority = self
+            .shared
             .workspaces
             .check_run_admission_in_transaction(
                 transaction,
@@ -285,7 +287,7 @@ impl RunModule {
     /// # Errors
     /// Returns an error if durable acceptance cannot be read; never undoes acceptance.
     pub async fn launch(&self, staged: StagedRun) -> Result<RunUpdate, Error> {
-        let mut transaction = self.database.begin_read_snapshot().await?;
+        let mut transaction = self.shared.database.begin_read_snapshot().await?;
         run_repository::find_exact_in_transaction(
             &mut transaction,
             &staged.run.workspace_id,
@@ -458,7 +460,7 @@ impl RunModule {
             .iter()
             .map(|reference| reference.path.clone())
             .collect::<Vec<_>>();
-        let mut transaction = self.database.begin_read_snapshot().await?;
+        let mut transaction = self.shared.database.begin_read_snapshot().await?;
         let mut level = roots;
         let mut snapshots = BTreeMap::new();
         let mut dependencies = BTreeMap::new();
@@ -629,8 +631,8 @@ impl RunModule {
         compilation_deadline: Instant,
     ) -> Error {
         let search = coral_search::UniversalSearchModule::new(
-            self.database.clone(),
-            self.workspaces.clone(),
+            self.shared.database.clone(),
+            self.shared.workspaces.clone(),
         );
         let mut named = Vec::<&coral_v8::UnknownToolCall>::new();
         for call in unknown {
@@ -687,8 +689,8 @@ impl RunModule {
         let source_name = pending.source.name();
         let call_path = pending.path.call_path();
         let search = coral_search::UniversalSearchModule::new(
-            self.database.clone(),
-            self.workspaces.clone(),
+            self.shared.database.clone(),
+            self.shared.workspaces.clone(),
         );
         let suggestions = timeout_at(
             compilation_deadline.into(),
@@ -718,7 +720,7 @@ impl RunModule {
     /// a Tool this version cannot perform fails when called, as
     /// `tool_unavailable`, and not as a missing member.
     async fn builtin_tools(&self, workspace_id: &WorkspaceId) -> Result<BuiltinTools, Error> {
-        let mut transaction = self.database.begin_read_snapshot().await?;
+        let mut transaction = self.shared.database.begin_read_snapshot().await?;
         let paths =
             coral_provider::builtin_tool_paths_in_transaction(&mut transaction, workspace_id)
                 .await?;
@@ -734,7 +736,7 @@ impl RunModule {
         workspace_id: &WorkspaceId,
         call_paths: &[String],
     ) -> Result<Vec<String>, Error> {
-        let mut transaction = self.database.begin_read_snapshot().await?;
+        let mut transaction = self.shared.database.begin_read_snapshot().await?;
         let now = self.now();
         let mut callable = Vec::new();
         for call_path in call_paths {
@@ -742,7 +744,7 @@ impl RunModule {
                 &mut transaction,
                 workspace_id,
                 coral_provider::InvocationCaller::new(
-                    &self.workspaces,
+                    &self.shared.workspaces,
                     actor,
                     coral_db::UnixNanos::new(now),
                 ),

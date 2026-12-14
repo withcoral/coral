@@ -1,6 +1,6 @@
 use super::{
-    GrpcServices, PrivateAudience, Request, Response, Status, WorkspaceId, error, limit, resource,
-    wire,
+    GrpcServices, PrivateAudience, Request, ResourcePath, Response, Status, WorkspaceId, error,
+    limit, wire,
 };
 use crate::grpc::status;
 use coral_run::InvocationStatus;
@@ -521,7 +521,7 @@ pub(super) async fn inspect_run(
         .principal(&request, None, PrivateAudience::Reef)
         .await?;
     let input = request.into_inner();
-    let (workspace, id) = resource(&input.name, "runs")?;
+    let (workspace, id) = ResourcePath::new(&input.name).in_workspace("runs")?;
     let action_after = if input.action_after.is_empty() {
         None
     } else {
@@ -530,7 +530,8 @@ pub(super) async fn inspect_run(
     let account_connection = if input.account_connection.is_empty() {
         None
     } else {
-        let (selected_workspace, id) = resource(&input.account_connection, "accountConnections")?;
+        let (selected_workspace, id) =
+            ResourcePath::new(&input.account_connection).in_workspace("accountConnections")?;
         let id = coral_provider::account::ConnectionRequestId::parse(id)
             .map_err(|_invalid| status::invalid())?;
         (selected_workspace == workspace).then_some(id)
@@ -637,7 +638,7 @@ pub(super) async fn inspect_invocation(
         .principal(&request, None, PrivateAudience::Reef)
         .await?;
     let input = request.into_inner();
-    let (workspace, id) = resource(&input.name, "invocations")?;
+    let (workspace, id) = ResourcePath::new(&input.name).in_workspace("invocations")?;
     let history = services
         .tasks
         .inspect_invocation(

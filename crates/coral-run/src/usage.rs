@@ -179,28 +179,102 @@ mod tests {
     use coral_workspace::OrganizationRole;
 
     use super::{
-        ApprovalOutcomes, InvocationEndings, approval_outcomes, approval_requests,
-        first_success_before, invocation_endings, private_tool_calls, shared_tool_calls,
+        ApprovalOutcomes, InvocationEndings, RunEndings, approval_outcomes, approval_requests,
+        first_success_before, invocation_endings, private_tool_calls, run_endings,
+        shared_tool_calls,
     };
     use crate::approval::ApprovalState;
-    use crate::{InvocationResultKind, RunState};
+    use crate::{InvocationResultKind, ProgramError, ProgramToolError, RunFailureCode, RunState};
 
-    /// Run `id` in `state`, accepted and ended at `at`.
-    fn run(id: &str, state: RunState, at: i64) -> String {
-        let failure = if state == RunState::Failed {
-            "'program_rejected', 'it failed'"
+    /// Provisions `'runner'` and `'ws1'`, then executes `statements` in order.
+    async fn usage_database(statements: impl IntoIterator<Item = String>) -> TestDatabase {
+        let db = TestDatabase::new(coral_db::migration_plan())
+            .await
+            .expect("test database");
+        provision_user(db.database(), "runner", OrganizationRole::Member).await;
+        db.execute_fixture_sql(
+            "INSERT INTO workspace_records (id, display_name, state, lifecycle_version, \
+                created_at_unix_nanos, updated_at_unix_nanos) VALUES ('ws1', 'One', 'active', 1, 1, 1)",
+        )
+        .await
+        .expect("insert workspace");
+        for statement in statements {
+            db.execute_fixture_sql(&statement).await.expect(&statement);
+        }
+        db
+    }
+
+    /// One Run that ended at `at`, written with coral-run's own storage
+    /// spellings.
+    fn ended_run(
+        id: &str,
+        state: RunState,
+        failure: Option<(RunFailureCode, Option<String>)>,
+        at: i64,
+    ) -> String {
+        let cancel = if state == RunState::Canceled {
+            format!("{at}, 'runner', 'user'")
         } else {
-            "NULL, NULL"
+            "NULL, NULL, NULL".into()
+        };
+        let (code, error) = failure.map_or_else(
+            || ("NULL".to_owned(), "NULL".to_owned()),
+            |(code, error)| {
+                (
+                    format!("'{}'", code.as_storage_str()),
+                    error.map_or_else(|| "NULL".to_owned(), |json| format!("'{json}'")),
+                )
+            },
+        );
+        let message = if code == "NULL" {
+            "NULL"
+        } else {
+            "'it failed'"
         };
         format!(
             "INSERT INTO program_run_records (id, workspace_id, principal_id, principal_kind, state, \
-                accepted_at_unix_nanos, deadline_at_unix_nanos, terminal_at_unix_nanos, \
-                failure_code, failure_message, next_event_sequence, accumulated_output_bytes, \
-                shutdown_grace_nanos, value_limits_json) \
-             VALUES ('{id}', 'ws1', 'runner', 'user', '{state}', {at}, {at}, {at}, {failure}, \
-                2, 0, 0, '{{}}')",
+                accepted_at_unix_nanos, deadline_at_unix_nanos, cancellation_requested_at_unix_nanos, \
+                cancellation_principal_id, cancellation_principal_kind, terminal_at_unix_nanos, \
+                failure_code, failure_message, failure_error_json, next_event_sequence, \
+                accumulated_output_bytes, shutdown_grace_nanos, value_limits_json) \
+             VALUES ('{id}', 'ws1', 'runner', 'user', '{state}', {at}, {at}, {cancel}, {at}, \
+                {code}, {message}, {error}, 2, 0, 0, '{{}}')",
             state = state.as_storage_str(),
         )
+    }
+
+    /// Run `id` in `state`, accepted and ended at `at`.
+    fn run(id: &str, state: RunState, at: i64) -> String {
+        ended_run(
+            id,
+            state,
+            (state == RunState::Failed).then_some((RunFailureCode::ProgramRejected, None)),
+            at,
+        )
+    }
+
+    /// A Program error as coral-run stores it, with or without Coral's
+    /// private `ToolError` mark.
+    fn program_error(tool: bool) -> String {
+        serde_json::to_string(&ProgramError {
+            name: "ToolError".into(),
+            message: "the upstream failed".into(),
+            frames: Vec::new(),
+            tool: tool.then(|| ProgramToolError {
+                code: "upstream_failed".into(),
+                trace_id: None,
+                status: None,
+                body: None,
+                body_truncated: false,
+            }),
+            cause: None,
+            errors: Vec::new(),
+            truncated: false,
+            cause_omitted: false,
+            omitted_errors: 0,
+            circular: false,
+        })
+        .expect("Program error JSON")
     }
 
     /// Tool Invocation `id` of Run r1 that ended at `at` with `kind`.
@@ -237,6 +311,48 @@ mod tests {
         )
     }
 
+    /// Each Run counts once by its state. A CPU budget failure counts by its
+    /// code, and a `ToolError` only by Coral's mark: a Program's own error
+    /// named `ToolError` is not one. Runs outside the window do not count.
+    #[tokio::test]
+    async fn run_endings_count_states_and_trusted_failure_kinds() {
+        let rejected = |error| Some((RunFailureCode::ProgramRejected, Some(error)));
+        let db = usage_database([
+            ended_run("r1", RunState::Succeeded, None, 10),
+            ended_run("r2", RunState::Failed, rejected(program_error(true)), 11),
+            ended_run("r3", RunState::Failed, rejected(program_error(false)), 12),
+            ended_run(
+                "r4",
+                RunState::Failed,
+                Some((RunFailureCode::CpuLimitExceeded, None)),
+                13,
+            ),
+            ended_run("r5", RunState::TimedOut, None, 14),
+            ended_run("r6", RunState::Canceled, None, 15),
+            ended_run("r7", RunState::Interrupted, None, 16),
+            ended_run("r8", RunState::Succeeded, None, 9),
+            ended_run("r9", RunState::Failed, rejected(program_error(true)), 20),
+        ])
+        .await;
+
+        let database = db.database();
+        let mut tx = database.begin_read_snapshot().await.expect("snapshot");
+        let endings = run_endings(&mut tx, 10, 20).await.expect("run endings");
+        tx.commit().await.expect("commit");
+        assert_eq!(
+            endings,
+            RunEndings {
+                succeeded: 1,
+                failed: 3,
+                timed_out: 1,
+                canceled: 1,
+                interrupted: 1,
+                tool_error: 1,
+                cpu_budget: 1,
+            }
+        );
+    }
+
     /// An upstream answer succeeds; a Coral failure or an unknown result
     /// fails; a Run's end is neither. A decision counts by its state; a closed
     /// request is not one. Each count holds to its window.
@@ -244,17 +360,8 @@ mod tests {
     async fn invocations_and_approvals_count_by_their_stored_kind() {
         use ApprovalState::{Approved, Closed, Declined, Expired};
         use InvocationResultKind::{CoralFailure, Indeterminate, RunTerminated, UpstreamOutcome};
-        let db = TestDatabase::new(coral_db::migration_plan())
-            .await
-            .expect("test database");
-        provision_user(db.database(), "runner", OrganizationRole::Member).await;
-        let mut fixture = vec![
-            "INSERT INTO workspace_records (id, display_name, state, lifecycle_version, \
-                created_at_unix_nanos, updated_at_unix_nanos) VALUES ('ws1', 'One', 'active', 1, 1, 1)"
-                .to_owned(),
+        let db = usage_database([
             run("r1", RunState::Succeeded, 10),
-        ];
-        fixture.extend([
             invocation("v1", UpstreamOutcome, 10),
             invocation("v2", CoralFailure, 11),
             invocation("v3", Indeterminate, 12),
@@ -271,10 +378,8 @@ mod tests {
             approval_event(Expired, 12),
             approval_event(Closed, 13),
             approval_event(Approved, 20),
-        ]);
-        for statement in &fixture {
-            db.execute_fixture_sql(statement).await.expect(statement);
-        }
+        ])
+        .await;
 
         let database = db.database();
         let mut tx = database.begin_read_snapshot().await.expect("snapshot");
@@ -307,14 +412,7 @@ mod tests {
     /// dates the first success.
     #[tokio::test]
     async fn tool_calls_and_the_first_success_hold_to_their_window() {
-        let db = TestDatabase::new(coral_db::migration_plan())
-            .await
-            .expect("test database");
-        provision_user(db.database(), "runner", OrganizationRole::Member).await;
         let mut fixture = vec![
-            "INSERT INTO workspace_records (id, display_name, state, lifecycle_version, \
-                created_at_unix_nanos, updated_at_unix_nanos) VALUES ('ws1', 'One', 'active', 1, 1, 1)"
-                .to_owned(),
             run("r1", RunState::Failed, 5),
             run("r2", RunState::Succeeded, 10),
             run("r3", RunState::Succeeded, 20),
@@ -338,9 +436,7 @@ mod tests {
                  VALUES ('{run}', 'ws1', 's1', 'mail', 1, 'return 1')"
             ));
         }
-        for statement in &fixture {
-            db.execute_fixture_sql(statement).await.expect(statement);
-        }
+        let db = usage_database(fixture).await;
 
         let database = db.database();
         let mut tx = database.begin_read_snapshot().await.expect("snapshot");

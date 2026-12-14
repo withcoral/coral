@@ -3,7 +3,6 @@ use tonic::{Request, Response, Status};
 
 #[tonic::async_trait]
 impl wire::release_service_server::ReleaseService for GrpcServices {
-    #[tracing::instrument(skip_all, name = "coral.private.get_newer_release")]
     async fn get_newer_release(
         &self,
         request: Request<wire::GetNewerReleaseRequest>,

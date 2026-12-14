@@ -132,8 +132,7 @@ export function createConfig(
       // `coral` is the runtime binary's name, and `coral-desktop` is the 0.x
       // package, which apt would upgrade to this app.
       executableName: 'coral-app',
-      // A directory, so electron-builder generates every hicolor icon size.
-      icon: 'resources/icons',
+      icon: 'resources/icons/icon.png',
       maintainer: 'Coral <support@withcoral.com>',
       synopsis: 'Coral desktop app',
       // Matches StartupWMClass to the WM_CLASS that Electron takes from
@@ -141,7 +140,6 @@ export function createConfig(
       syncDesktopName: true,
       target: [{ target: 'AppImage', arch: ['x64'] }],
     },
-    deb: { packageName: 'coral-app' },
     win: {
       icon: 'resources/icons/icon.ico',
       target: [{ target: 'nsis', arch: ['x64'] }],

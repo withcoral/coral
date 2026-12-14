@@ -37,7 +37,7 @@ impl RunModule {
         validate_cursor(run_id, observation)?;
         // A snapshot answers a caller who may not see the Run, and a terminal
         // Run, without the write lock.
-        let mut snapshot = self.database.begin_read_snapshot().await?;
+        let mut snapshot = self.shared.database.begin_read_snapshot().await?;
         let run = self
             .visible_run_in_transaction(&mut snapshot, actor, workspace_id, run_id)
             .await?;
@@ -68,7 +68,7 @@ impl RunModule {
         workspace_id: &WorkspaceId,
         run_id: &RunId,
     ) -> Result<(), Error> {
-        let mut transaction = self.database.begin().await?;
+        let mut transaction = self.shared.database.begin().await?;
         let run = self
             .visible_run_in_transaction(&mut transaction, actor, workspace_id, run_id)
             .await?;
@@ -140,7 +140,7 @@ impl RunModule {
         by: Interrupter,
         attempted: &mut Option<RunTerminationKind>,
     ) -> Result<(), Error> {
-        let mut transaction = self.database.begin().await?;
+        let mut transaction = self.shared.database.begin().await?;
         let run = run_repository::find_exact_in_transaction(&mut transaction, workspace_id, run_id)
             .await?
             .ok_or(Error::ClaimMismatch)?;

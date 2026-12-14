@@ -26,22 +26,28 @@ pub const DIRECTORY_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// Maximum response body read on a `2xx` directory response.
 const DIRECTORY_RESPONSE_MAX_BYTES: usize = 16 * 1024;
 
-/// Shared bearer token for `[auth.directory]`, kept in zeroizing memory and
-/// redacted in [`fmt::Debug`].
+/// Shared bearer token for `[auth.directory]`, kept in
+/// [`coral_credentials::Secret`] and redacted in [`fmt::Debug`].
 #[derive(Clone)]
-pub struct DirectoryToken(Arc<Zeroizing<String>>);
+pub struct DirectoryToken(Arc<coral_credentials::Secret>);
 
 impl DirectoryToken {
-    /// Wraps resolved bearer-token material for shared outbound use.
-    #[must_use]
-    pub fn new(token: Zeroizing<String>) -> Self {
-        Self(Arc::new(token))
+    /// Validates and wraps non-empty visible-ASCII bearer-token material
+    /// (`1 B..=16 KiB`) for shared outbound use.
+    ///
+    /// # Errors
+    ///
+    /// Rejects empty, non-graphic-ASCII, or oversized tokens.
+    pub fn new(mut token: Zeroizing<String>) -> Result<Self, coral_credentials::BearerTokenError> {
+        coral_credentials::Secret::new_graphic_ascii(std::mem::take::<String>(&mut token))
+            .map(|secret| Self(Arc::new(secret)))
+            .map_err(|_invalid| coral_credentials::BearerTokenError::InvalidFormat)
     }
 
     /// Exposes the bearer token for outbound `Authorization` header assembly.
     #[must_use]
     pub fn expose(&self) -> &str {
-        self.0.as_str()
+        self.0.expose()
     }
 }
 

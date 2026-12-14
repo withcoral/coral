@@ -491,14 +491,17 @@ async fn challenge_produces_a_resumable_setup_that_consent_and_discovery_make_re
         )
         .await
         .unwrap();
-    let AuthenticationConfiguration::OAuthAuthorizationCode {
+    let Some(AuthenticationConfiguration::OAuthAuthorizationCode {
         resource,
         issuer,
         client: policy,
         ..
-    } = &saved.authentication
+    }) = &saved.configuration.authentication
     else {
-        panic!("OAuth configuration, got {:?}", saved.authentication);
+        panic!(
+            "OAuth configuration, got {:?}",
+            saved.configuration.authentication
+        );
     };
     assert_eq!(
         (
@@ -5088,38 +5091,26 @@ async fn a_provider_configuration_holds_no_secret_or_credential_value() {
     )
     .await;
     let context = change_context(actor.clone(), 10, '1');
-    let workspace = harness
-        .workspaces
-        .create(
-            &context,
-            coral_workspace::WorkspaceDisplayName::parse("Saved").unwrap(),
-        )
-        .await
-        .unwrap();
+    let display = coral_workspace::WorkspaceDisplayName::parse("Saved").unwrap();
+    let workspace = harness.workspaces.create(&context, display).await.unwrap();
     let owner = workspace.id().clone();
+    let source = ProviderSetupSource::OpenApiDocument(api.document("Saved"));
     let setup = harness
         .providers
-        .prepare_setup(
-            &context,
-            &owner,
-            ProviderSetupSource::OpenApiDocument(api.document("Saved")),
-            None,
-        )
+        .prepare_setup(&context, &owner, source, None)
         .await
         .unwrap();
     configure_publication_application(&harness, &context, &owner, setup.id(), Some(SECRET)).await;
+    let req = publication_request(
+        workspace.id(),
+        setup.id(),
+        "saved",
+        CredentialRoute::Caller,
+        "e0000000-0000-4000-8000-0000000000a1",
+    );
     let publication = harness
         .providers
-        .publish_workspace_provider(
-            &context,
-            publication_request(
-                workspace.id(),
-                setup.id(),
-                "saved",
-                CredentialRoute::Caller,
-                "e0000000-0000-4000-8000-0000000000a1",
-            ),
-        )
+        .publish_workspace_provider(&context, req)
         .await
         .unwrap()
         .skip_search();
@@ -5133,6 +5124,11 @@ async fn a_provider_configuration_holds_no_secret_or_credential_value() {
         } },
         "paths": { "/forecast": { "get": { "operationId": "getForecast", "responses": { "200": { "description": "OK" } } } } },
     });
+    let creds = coral_credentials::CredentialValues::new(std::collections::BTreeMap::from([(
+        "api_key_auth".to_owned(),
+        Secret::new(CREDENTIAL.to_owned()).unwrap(),
+    )]))
+    .unwrap();
     harness
         .providers
         .publish_shared_fixture(
@@ -5141,40 +5137,35 @@ async fn a_provider_configuration_holds_no_secret_or_credential_value() {
             crate::OpenApiDocument::parse(&document.to_string()).unwrap(),
             "private",
             &harness.accounts,
-            coral_credentials::CredentialValues::new(std::collections::BTreeMap::from([(
-                "api_key_auth".to_owned(),
-                Secret::new(CREDENTIAL.to_owned()).unwrap(),
-            )]))
-            .unwrap(),
+            creds,
         )
         .await
         .unwrap();
 
-    let inspect = |namespace: &str| {
-        let namespace = crate::ProviderNamespace::parse(namespace).unwrap();
-        let providers = &harness.providers;
-        let actor = &actor;
-        let owner = &owner;
-        async move {
-            providers
-                .inspect_provider_configuration(actor, owner, &namespace)
-                .await
-                .unwrap()
-        }
-    };
-    let saved = inspect("saved").await;
+    let saved_ns = crate::ProviderNamespace::parse("saved").unwrap();
+    let saved = harness
+        .providers
+        .inspect_provider_configuration(&actor, &owner, &saved_ns)
+        .await
+        .unwrap();
     let client = saved
+        .configuration
         .authentication
-        .oauth_client()
+        .as_ref()
+        .and_then(AuthenticationConfiguration::oauth_client)
         .expect("the application in use");
+    assert_eq!(client.client_id, "manual-client");
     assert_eq!(
-        (client.client_id.as_str(), client.authentication),
-        (
-            "manual-client",
-            coral_catalog::OAuthClientAuthenticationMethod::ClientSecretPost
-        )
+        client.authentication,
+        coral_catalog::OAuthClientAuthenticationMethod::ClientSecretPost
     );
-    let shown = format!("{saved:?}{:?}", inspect("private").await);
+    let private_ns = crate::ProviderNamespace::parse("private").unwrap();
+    let private = harness
+        .providers
+        .inspect_provider_configuration(&actor, &owner, &private_ns)
+        .await
+        .unwrap();
+    let shown = format!("{saved:?}{private:?}");
     for canary in [SECRET, CREDENTIAL] {
         assert!(!shown.contains(canary), "{canary} leaked: {shown}");
     }

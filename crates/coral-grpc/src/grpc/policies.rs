@@ -1,10 +1,11 @@
 //! Exact transport-safe Tool addresses, with atomic writes in the policy domain.
 use super::status::{self, invalid};
 use super::workspaces::{RollingPageToken, change};
-use super::{GrpcServices, management as wire};
+use super::{GrpcServices, ResourcePath, management as wire};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use coral_policy::{ToolAccessState, ToolPolicyTarget};
 use coral_provider::ProviderId;
+use coral_workspace::WorkspaceId;
 use tonic::{Request, Response, Status};
 
 pub(super) fn error(value: coral_policy::Error) -> Status {
@@ -51,9 +52,12 @@ fn view(tool: String, decision: &coral_policy::ToolPolicyDecision) -> wire::Tool
         explicit: decision.is_explicit(),
     }
 }
-fn tool_access(parent: &str, listed: &coral_policy::ListedTool) -> wire::ToolAccess {
+fn tool_access(
+    workspace: &WorkspaceId,
+    parent: &str,
+    listed: &coral_policy::ListedTool,
+) -> wire::ToolAccess {
     let (tool, decision) = (&listed.listing, &listed.decision);
-    let workspace = parent.split("/providers/").next().unwrap_or_default();
     wire::ToolAccess {
         tool: super::providers::tool_name(parent, &tool.key),
         relative_path: tool.relative_path.clone(),
@@ -66,7 +70,7 @@ fn tool_access(parent: &str, listed: &coral_policy::ListedTool) -> wire::ToolAcc
         agent: listed
             .agent
             .as_ref()
-            .map_or_default(|agent| format!("{workspace}/agents/{agent}")),
+            .map_or_default(|agent| format!("workspaces/{workspace}/agents/{agent}")),
     }
 }
 impl GrpcServices {
@@ -80,19 +84,16 @@ impl GrpcServices {
         if tools.is_empty() || tools.len() > 100 || tools.iter().any(|op| !distinct.insert(op)) {
             return Err(invalid());
         }
-        let (ws, id) = super::resource(parent, "providers")?;
+        let (ws, id) = ResourcePath::new(parent).in_workspace("providers")?;
         let id = ProviderId::parse(id).map_err(super::providers::error)?;
         let provider_access = self.provider_access(actor, &ws, &id).await?;
         let mut targets = Vec::with_capacity(tools.len());
         for tool in tools {
-            let (provider_name, encoded) = tool.rsplit_once("/tools/").ok_or_else(invalid)?;
-            let (owner, provider) = super::providers::resource(provider_name, "providers")?;
+            let (owner, provider, encoded) =
+                ResourcePath::new(tool).child_in_workspace("providers", "tools")?;
             let provider =
                 coral_provider::ProviderId::parse(provider).map_err(super::providers::error)?;
-            if &provider != provider_access.id() {
-                return Err(invalid());
-            }
-            if owner != ws {
+            if &provider != provider_access.id() || owner != ws {
                 return Err(invalid());
             }
             let key = String::from_utf8(
@@ -115,14 +116,13 @@ impl GrpcServices {
 }
 #[tonic::async_trait]
 impl wire::tool_policy_service_server::ToolPolicyService for GrpcServices {
-    #[tracing::instrument(skip_all, name = "coral.private.list_tool_access")]
     async fn list_tool_access(
         &self,
         request: Request<wire::ListToolAccessRequest>,
     ) -> Result<Response<wire::ListToolAccessResponse>, Status> {
         let actor = self.management_user(&request).await?;
         let req = request.into_inner();
-        let (workspace, id) = super::resource(&req.parent, "providers")?;
+        let (workspace, id) = ResourcePath::new(&req.parent).in_workspace("providers")?;
         let id = ProviderId::parse(id).map_err(super::providers::error)?;
         let scope = format!("{}:{}:tool-access", actor.user_id(), req.parent);
         let token =
@@ -138,12 +138,11 @@ impl wire::tool_policy_service_server::ToolPolicyService for GrpcServices {
             tools: page
                 .items
                 .iter()
-                .map(|listed| tool_access(&req.parent, listed))
+                .map(|listed| tool_access(&workspace, &req.parent, listed))
                 .collect(),
             next_page_token,
         }))
     }
-    #[tracing::instrument(skip_all, name = "coral.private.update_tool_policies")]
     async fn update_tool_policies(
         &self,
         request: Request<wire::UpdateToolPoliciesRequest>,

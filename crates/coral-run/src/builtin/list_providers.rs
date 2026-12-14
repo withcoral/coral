@@ -53,8 +53,8 @@ impl RunModule {
         workspace_id: &WorkspaceId,
     ) -> Result<Vec<ListedProvider>, Error> {
         reached_providers(
-            &self.database,
-            &self.providers,
+            &self.shared.database,
+            &self.shared.providers,
             actor,
             workspace_id,
             coral_db::UnixNanos::new(self.now()),

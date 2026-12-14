@@ -38,7 +38,7 @@ fn hook(url: &str) -> DirectoryHook {
     DirectoryHook::new(
         policy,
         endpoint,
-        DirectoryToken::new(Zeroizing::new(TOKEN.to_owned())),
+        DirectoryToken::new(Zeroizing::new(TOKEN.to_owned())).unwrap(),
     )
     .unwrap()
 }
@@ -832,5 +832,29 @@ async fn remove_sends_upstream_identifiers_for_each_identity_kind() {
             .await
             .unwrap();
         assert_single_directory_request(&server, &expected_key, &expected_payload).await;
+    }
+}
+
+#[test]
+fn directory_token_accepts_nonempty_visible_ascii_up_to_16_kib_and_redacts_debug() {
+    for valid in ["x", "short-dir-token", TOKEN, &"x".repeat(16 * 1024)] {
+        let token = DirectoryToken::new(Zeroizing::new(valid.to_owned())).expect("valid token");
+        assert_eq!(token.expose(), valid);
+        assert_eq!(format!("{token:?}"), "<redacted>");
+    }
+    for bad in [
+        "",
+        " ",
+        "two words",
+        "line\nbreak",
+        "\x00",
+        "caf\u{e9}",
+        &"x".repeat(16 * 1024 + 1),
+    ] {
+        assert_eq!(
+            DirectoryToken::new(Zeroizing::new(bad.to_owned())).unwrap_err(),
+            coral_credentials::BearerTokenError::InvalidFormat,
+            "{bad:.16}"
+        );
     }
 }

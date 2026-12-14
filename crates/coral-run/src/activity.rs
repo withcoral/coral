@@ -106,7 +106,7 @@ impl RunModule {
         limit: u16,
         selection: Option<&coral_workspace::HistoryScope>,
     ) -> Result<RunEntries, Error> {
-        let mut tx = self.database.begin_read_snapshot().await?;
+        let mut tx = self.shared.database.begin_read_snapshot().await?;
         let page = self
             .activity_entries_in_transaction(
                 &mut tx, actor, workspace, id, window, level, limit, selection,
@@ -152,6 +152,7 @@ impl RunModule {
         let now = self.now();
         if let Some(selection) = selection {
             let authority = self
+                .shared
                 .workspaces
                 .history_authority_in_transaction(tx, actor, selection)
                 .await?;

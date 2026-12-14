@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use coral_credentials::Secret;
+use coral_credentials::{BearerToken, Secret};
 use coral_telemetry::metric::{self, RunExecutorRoom};
 use coral_telemetry::safe;
 use tokio::net::TcpListener;
@@ -209,6 +209,12 @@ pub struct Token(Arc<Secret>);
 #[error("the Run Executor token must be non-empty visible ASCII, at most 16 KiB")]
 pub struct TokenError;
 
+impl From<BearerToken> for Token {
+    fn from(token: BearerToken) -> Self {
+        Self(token.into_secret())
+    }
+}
+
 impl Token {
     /// The credential for `token`.
     ///
@@ -217,11 +223,9 @@ impl Token {
     /// Returns [`TokenError`] for an empty token, one outside visible ASCII,
     /// or one longer than 16 KiB.
     pub fn new(token: String) -> Result<Self, TokenError> {
-        if !token.bytes().all(|byte| byte.is_ascii_graphic()) {
-            return Err(TokenError);
-        }
-        let secret = Secret::new(token).map_err(|_invalid| TokenError)?;
-        Ok(Self(Arc::new(secret)))
+        Secret::new_graphic_ascii(token)
+            .map(|secret| Self(Arc::new(secret)))
+            .map_err(|_invalid| TokenError)
     }
 
     /// The token itself, for the stdin of the local child that carries it.

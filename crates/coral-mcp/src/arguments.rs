@@ -47,8 +47,8 @@ A non-empty `required_actions` means the Run waits for a person: for an `invokin
 // list fills the rest, up to EXEC_DESCRIPTION_MAX_BYTES.
 const _: () = assert!(EXEC_TOOL_DESCRIPTION.len() <= 2304);
 
-/// `wait`'s description. A surface that wraps core's reuses it.
-pub const WAIT_TOOL_DESCRIPTION: &str = concat!(
+/// `wait`'s description.
+pub(crate) const WAIT_TOOL_DESCRIPTION: &str = concat!(
     "Observe one program run: its authored emissions and logs, current `required_actions`, and `state`. Returns when `required_actions` change, the run ends, or `wait_ms` runs out, with the output that arrived by then. New output alone does not end the wait. Observing consumes nothing, so an earlier cursor reads the same output again.",
     // What to do when the Run waits on a person: write the link,
     // show the app, then keep waiting. `exec` returns the same Run Update, but
@@ -61,8 +61,8 @@ pub const WAIT_TOOL_DESCRIPTION: &str = concat!(
 /// shows one for every call of a tool that links one, and tells the assistant
 /// that the person already sees the result.
 const SHOW_REQUIRED_ACTIONS_TOOL_DESCRIPTION: &str = "Show the user what one program run waits for from them. In a client that renders MCP Apps, the result is a card for each `required_actions` entry whose `required_actor` is `invoking_user`, with a control that opens its `url`. Call it once each time `exec` or `wait` returns a new such entry, after you write the `url` as reply text, then keep calling `wait`. The card shows the entries the run has at that call and does not change afterwards. Other clients render nothing, so the reply text still carries the link. The card decides nothing.";
-/// `cancel`'s description. A surface that wraps core's reuses it.
-pub const CANCEL_TOOL_DESCRIPTION: &str = "Request cancellation of one program run.";
+/// `cancel`'s description.
+pub(crate) const CANCEL_TOOL_DESCRIPTION: &str = "Request cancellation of one program run.";
 
 /// The most UTF-8 bytes `exec`'s description takes with its namespace list.
 /// A client counts characters or UTF-16 units, and neither ever exceeds the
@@ -159,9 +159,8 @@ fn namespace_line(provider: &coral_search::SearchableProvider) -> String {
 pub(crate) const DEFAULT_RUN_TIMEOUT_MS: u64 = 900_000;
 pub(crate) const DEFAULT_EXEC_WAIT_MS: u64 = 30_000;
 pub(crate) const DEFAULT_WAIT_MS: u64 = 0;
-/// The longest one tool call waits, in milliseconds. A surface that wraps
-/// core's holds a wait of its own to it.
-pub const MAX_WAIT_MS: u64 = 30_000;
+/// The longest one tool call waits, in milliseconds.
+pub(crate) const MAX_WAIT_MS: u64 = 30_000;
 
 /// Claude Code sends a tool with this `_meta` key in its first request instead
 /// of deferring it behind tool search. Other clients ignore the key.

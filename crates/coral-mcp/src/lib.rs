@@ -8,7 +8,6 @@ mod arguments;
 mod authentication;
 mod http;
 mod instructions;
-mod interface;
 mod projection;
 mod server;
 mod urls;
@@ -21,23 +20,20 @@ use {
 };
 
 use std::num::NonZeroUsize;
-use std::sync::Arc;
 
 use coral_run::RunModule;
 use coral_search::UniversalSearchModule;
 use coral_task::{TaskCommands, TaskModule};
-use coral_workspace::{AuthenticatedPrincipal, WorkspaceModule};
+use coral_workspace::WorkspaceModule;
 
-pub use arguments::{CANCEL_TOOL_DESCRIPTION, MAX_WAIT_MS, WAIT_TOOL_DESCRIPTION};
 pub use authentication::{AuthenticationError, OauthProtectedResource, WorkspaceAuthenticator};
 pub use coral_run::{HumanInterfaceUrl, HumanInterfaceUrlError};
 pub use http::{
     McpHttpConfig, McpHttpError, ReadinessProbe, RunningMcpHttpServer, start_authenticated,
     start_local,
 };
-pub use interface::{McpCaller, McpInterface, Progress, ToolCallError};
 pub use projection::ToolFailure;
-pub use server::SUPPORTED_PROTOCOL_VERSIONS;
+pub use server::{McpCaller, SUPPORTED_PROTOCOL_VERSIONS, ToolCallError};
 pub use urls::{
     McpEndpoint, ORGANIZATION_MCP_ROUTE, WORKSPACE_MCP_ROUTE, parse_workspace_mcp_path,
     workspace_mcp_path,
@@ -102,19 +98,21 @@ impl McpModules {
         &self.human_interface
     }
 
-    /// Core's tool surface over these modules.
-    #[must_use]
-    pub fn core_interface(&self) -> Arc<dyn McpInterface> {
-        Arc::new(server::CoreInterface::new(self.clone()))
+    /// Runs one tool call for `caller` without an HTTP request, for another
+    /// crate's tests.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ToolCallError`] for protocol refusals and projected tool
+    /// failures.
+    #[cfg(feature = "test-fixtures")]
+    pub async fn call_tool(
+        &self,
+        caller: &McpCaller,
+        request: rmcp::model::CallToolRequestParams,
+    ) -> Result<rmcp::model::CallToolResponse, ToolCallError> {
+        server::McpServer::new(self.clone(), caller.clone())
+            .dispatch(request, None)
+            .await
     }
-}
-
-#[derive(Clone)]
-pub(crate) struct McpRuntime {
-    modules: McpModules,
-    principal: AuthenticatedPrincipal,
-    /// The request's time: the instant its authentication read. It dates what
-    /// the request decides before it waits on a Run. Nothing here decides on
-    /// time after such a wait, so the Adapter holds no clock to read again.
-    now: coral_db::UnixNanos,
 }

@@ -12,6 +12,7 @@ mod policies;
 mod private_tools;
 mod providers;
 mod releases;
+mod resource_path;
 mod secret_stores;
 mod shared_tools;
 mod status;
@@ -21,9 +22,11 @@ mod workspaces;
 use std::sync::Arc;
 
 use crate::coral::{internal::v1 as internal, management::v1 as management};
-use coral_auth::{PrincipalAuthentication, PrivateAudience};
+use coral_auth::PrincipalAuthentication;
+use coral_auth::PrivateAudience;
 use coral_db::{Clock, UnixNanos};
-use coral_workspace::{AuthenticatedPrincipal, WorkspaceId, WorkspaceModule};
+use coral_workspace::{AuthenticatedPrincipal, WorkspaceId};
+use resource_path::ResourcePath;
 use tonic::{Request, Response, Status};
 
 /// Application-constructed domain modules, sharing the application's state and identities.
@@ -36,7 +39,7 @@ pub struct Dependencies {
     /// Organization Member invitations, invitation resends, and removals, synchronized with `[auth.directory]`.
     pub organization_people: coral_administration::OrganizationPeopleWorkflow,
     /// Workspace and Organization authority.
-    pub workspaces: WorkspaceModule,
+    pub workspaces: coral_workspace::WorkspaceModule,
     /// Provider setup, publication, and lifecycle.
     pub providers: coral_provider::ProviderModule,
     /// Provider publication, removal, and rename, one owned transaction each.
@@ -82,6 +85,7 @@ pub struct Dependencies {
 }
 
 /// Resolved transport context supplied by application composition.
+#[derive(Clone)]
 pub struct TransportContext {
     /// Principal authentication. With [`PrincipalAuthentication::local`] the
     /// application must bind to loopback.
@@ -207,67 +211,23 @@ pub fn routes(dependencies: Dependencies, context: TransportContext) -> tonic::s
 
 #[derive(Clone)]
 struct GrpcServices {
-    organization: coral_workspace::OrganizationModule,
-    user_directory: coral_auth::UserDirectory,
-    organization_people: coral_administration::OrganizationPeopleWorkflow,
-    authentication: PrincipalAuthentication,
-    clock: Arc<dyn Clock>,
-    mcp_origin: Arc<std::sync::OnceLock<String>>,
-    invite_mode: coral_workspace::InviteMode,
-    stopping: tokio::sync::watch::Receiver<bool>,
-    workspaces: WorkspaceModule,
-    providers: coral_provider::ProviderModule,
-    provider_workflow: coral_administration::ProviderWorkflow,
-    workspace_workflow: coral_administration::WorkspaceWorkflow,
-    provider_readiness: coral_search::UniversalSearchModule,
-    policies: coral_policy::ToolPolicyModule,
-    accounts: Option<coral_provider::account::AccountModule>,
-    tasks: coral_task::TaskModule,
-    private_tools: coral_tools::PrivateToolInspection,
-    private_tool_workflow: coral_administration::PrivateToolWorkflow,
-    shared_tools: coral_tools::SharedToolModule,
-    shared_tool_workflow: coral_administration::SharedToolWorkflow,
-    runs: coral_run::RunModule,
-    access_lifecycle: coral_administration::AccessLifecycleModule,
-    releases: Option<coral_release::ReleaseCheck>,
-    edition: coral_edition::EditionInspection,
-    usage: Option<coral_usage::UsageData>,
-    secret_stores: coral_administration::SecretStoreAdministration,
-    sub_agent_models: coral_administration::SubAgentModelWorkflow,
-    cloud: Option<coral_cloud::CloudModule>,
+    deps: Arc<Dependencies>,
+    context: TransportContext,
+}
+
+impl std::ops::Deref for GrpcServices {
+    type Target = Dependencies;
+
+    fn deref(&self) -> &Dependencies {
+        &self.deps
+    }
 }
 
 impl GrpcServices {
     fn new(dependencies: Dependencies, context: TransportContext) -> Self {
         Self {
-            organization: dependencies.organization,
-            user_directory: dependencies.user_directory,
-            organization_people: dependencies.organization_people,
-            authentication: context.authentication,
-            clock: context.clock,
-            mcp_origin: context.mcp_origin,
-            invite_mode: context.invite_mode,
-            stopping: context.stopping,
-            workspaces: dependencies.workspaces,
-            providers: dependencies.providers,
-            provider_workflow: dependencies.provider_workflow,
-            workspace_workflow: dependencies.workspace_workflow,
-            provider_readiness: dependencies.provider_readiness,
-            policies: dependencies.policies,
-            accounts: dependencies.accounts,
-            tasks: dependencies.tasks,
-            private_tools: dependencies.private_tools,
-            private_tool_workflow: dependencies.private_tool_workflow,
-            shared_tools: dependencies.shared_tools,
-            shared_tool_workflow: dependencies.shared_tool_workflow,
-            runs: dependencies.runs,
-            access_lifecycle: dependencies.access_lifecycle,
-            releases: dependencies.releases,
-            edition: dependencies.edition,
-            usage: dependencies.usage,
-            secret_stores: dependencies.secret_stores,
-            sub_agent_models: dependencies.sub_agent_models,
-            cloud: dependencies.cloud,
+            deps: Arc::new(dependencies),
+            context,
         }
     }
 
@@ -277,7 +237,7 @@ impl GrpcServices {
         name: &str,
         audience: PrivateAudience,
     ) -> Result<Response<internal::Task>, Status> {
-        let (workspace, id) = resource(name, "tasks")?;
+        let (workspace, id) = ResourcePath::new(name).in_workspace("tasks")?;
         let id = coral_task::TaskId::parse(id).map_err(|_error| status::invalid())?;
         let principal = self.principal(request, Some(&workspace), audience).await?;
         let task = self
@@ -333,7 +293,8 @@ impl GrpcServices {
         // audience authenticates Users only, whatever the caller's metadata.
         match audience {
             PrivateAudience::Mcp => {
-                self.authentication
+                self.context
+                    .authentication
                     .authenticate_scoped(
                         workspace.ok_or_else(status::invalid)?,
                         bearer,
@@ -342,7 +303,8 @@ impl GrpcServices {
                     .await
             }
             PrivateAudience::Reef => {
-                self.authentication
+                self.context
+                    .authentication
                     .authenticate_user(bearer, audience.as_str())
                     .await
             }
@@ -355,7 +317,7 @@ impl GrpcServices {
     /// the request's time is stale by then. Every other decision takes the
     /// request's time from its `ManagementUser`.
     fn now_after_outside_work(&self) -> UnixNanos {
-        self.clock.now()
+        self.context.clock.now()
     }
 }
 
@@ -386,27 +348,8 @@ fn single_header<'a>(
         .transpose()
 }
 
-fn resource<'a>(name: &'a str, collection: &str) -> Result<(WorkspaceId, &'a str), Status> {
-    let mut parts = name.split('/');
-    let (Some("workspaces"), Some(workspace), Some(kind), Some(id), None) = (
-        parts.next(),
-        parts.next(),
-        parts.next(),
-        parts.next(),
-        parts.next(),
-    ) else {
-        return Err(status::invalid());
-    };
-    if kind != collection || id.is_empty() {
-        return Err(status::invalid());
-    }
-    let workspace = WorkspaceId::parse(workspace).map_err(|_error| status::invalid())?;
-    Ok((workspace, id))
-}
-
 #[tonic::async_trait]
 impl management::task_service_server::TaskService for GrpcServices {
-    #[tracing::instrument(skip_all, name = "coral.private.get_task")]
     async fn get_task(
         &self,
         request: Request<management::GetTaskRequest>,
@@ -418,7 +361,6 @@ impl management::task_service_server::TaskService for GrpcServices {
 
 #[tonic::async_trait]
 impl internal::task_service_server::TaskService for GrpcServices {
-    #[tracing::instrument(skip_all, name = "coral.private.get_task")]
     async fn get_task(
         &self,
         request: Request<internal::GetTaskRequest>,

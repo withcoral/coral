@@ -234,19 +234,32 @@ fn an_address_dials_only_http_with_a_host() {
 #[test]
 fn a_token_is_visible_ascii_up_to_16_kib() {
     for (token, accepted) in [
+        ("x".to_owned(), true),
+        ("x".repeat(31), true),
+        ("x".repeat(32), true),
         ("x".repeat(16 * 1024), true),
         (String::new(), false),
+        (" ".to_owned(), false),
         ("two words".to_owned(), false),
         ("line\nbreak".to_owned(), false),
+        ("\x00".to_owned(), false),
         ("caf\u{e9}".to_owned(), false),
         ("x".repeat(16 * 1024 + 1), false),
     ] {
         let created = Token::new(token.clone());
         assert_eq!(created.is_ok(), accepted, "{token:.16}");
+        if let Ok(created) = &created {
+            assert_eq!(created.expose(), token);
+            assert!(!format!("{created:?}").contains(&token));
+        }
         if let Err(error) = created {
             assert!(matches!(error, TokenError), "{token:.16}");
         }
     }
+    let canary = format!("canary-{}", "t".repeat(BearerToken::MIN_LEN - 7));
+    let from_bearer = Token::from(BearerToken::from_string(canary.clone()).unwrap());
+    assert_eq!(from_bearer.expose(), canary);
+    assert!(!format!("{from_bearer:?}").contains("canary"));
 }
 
 #[tokio::test]

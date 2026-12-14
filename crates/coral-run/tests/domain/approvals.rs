@@ -1602,12 +1602,14 @@ async fn an_approval_counts_by_its_decision_time_whenever_the_dispatch_comes() {
         .await;
         let (wait, release_wait) = EnforcementGate::blocking();
         let (enforcement, release_enforcement) = EnforcementGate::blocking();
-        fixture.runs.invocation_observer = Arc::new(ApprovalEnforcementExpiry {
-            wait: wait.clone(),
-            enforcement: enforcement.clone(),
-            clock: fixture.clock.clone(),
-            expire_at_checks: during_final_checks.then_some(APPROVAL_DEADLINE),
-        });
+        fixture
+            .runs
+            .set_invocation_observer(Arc::new(ApprovalEnforcementExpiry {
+                wait: wait.clone(),
+                enforcement: enforcement.clone(),
+                clock: fixture.clock.clone(),
+                expire_at_checks: during_final_checks.then_some(APPROVAL_DEADLINE),
+            }));
         fixture.serve().await;
         let tool = fixture
             .user_tool("user:approval-expiry", "Approval expiry")

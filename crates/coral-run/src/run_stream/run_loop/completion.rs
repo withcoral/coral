@@ -51,7 +51,7 @@ impl RunModule {
         completion: &ExecutionCompletion,
     ) -> Result<(), Error> {
         let claim_id = accepted.claim_id.as_str();
-        let mut transaction = self.database.begin().await?;
+        let mut transaction = self.shared.database.begin().await?;
         let Some(run) = run_repository::find_exact_in_transaction(
             &mut transaction,
             &accepted.workspace_id,
@@ -78,7 +78,8 @@ impl RunModule {
         )
         .await?;
         #[cfg(test)]
-        self.invocation_observer
+        self.shared
+            .invocation_observer
             .run_completion_checked(has_nonterminal_invocation);
         if has_nonterminal_invocation {
             transaction.rollback().await?;

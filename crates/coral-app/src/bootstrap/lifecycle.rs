@@ -31,8 +31,6 @@ use zeroize::Zeroizing;
 use crate::ListenerReadiness;
 
 const BODY_LIMIT_BYTES: usize = 16 * 1024;
-const MAX_TOKEN_BYTES: usize = 16 * 1024;
-pub(crate) const MIN_LIFECYCLE_TOKEN_CHARS: usize = 32;
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Errors starting or stopping the lifecycle HTTP listener.
@@ -67,12 +65,9 @@ pub(crate) enum LifecycleTokenError {
     /// No bearer tokens were supplied.
     #[error("requires at least one bearer token")]
     Missing,
-    /// Fewer than [`MIN_LIFECYCLE_TOKEN_CHARS`] characters.
-    #[error("is under 32 characters")]
-    TooShort,
-    /// Outside visible ASCII or longer than 16 KiB.
-    #[error("must be visible ASCII, at most 16 KiB")]
-    InvalidFormat,
+    /// Invalid bearer token format or length.
+    #[error("{0}")]
+    Invalid(coral_credentials::BearerTokenError),
 }
 
 /// SHA-256 verifiers for the bearer tokens configured on `[listeners.lifecycle]`.
@@ -102,14 +97,10 @@ impl LifecycleCredentials {
         tokens: impl IntoIterator<Item = Zeroizing<String>>,
     ) -> Result<Self, (usize, LifecycleTokenError)> {
         let mut verifiers = Vec::new();
-        for (index, token) in tokens.into_iter().enumerate() {
-            if token.chars().count() < MIN_LIFECYCLE_TOKEN_CHARS {
-                return Err((index, LifecycleTokenError::TooShort));
-            }
-            if token.len() > MAX_TOKEN_BYTES || !token.bytes().all(|byte| byte.is_ascii_graphic()) {
-                return Err((index, LifecycleTokenError::InvalidFormat));
-            }
-            let digest: [u8; 32] = Sha256::digest(token.as_bytes()).into();
+        for (index, raw) in tokens.into_iter().enumerate() {
+            let token = coral_credentials::BearerToken::new(raw)
+                .map_err(|error| (index, LifecycleTokenError::Invalid(error)))?;
+            let digest: [u8; 32] = Sha256::digest(token.expose().as_bytes()).into();
             verifiers.push(digest);
         }
         if verifiers.is_empty() {
@@ -138,7 +129,7 @@ impl LifecycleCredentials {
         };
         if !scheme.eq_ignore_ascii_case("Bearer")
             || token.is_empty()
-            || token.len() > MAX_TOKEN_BYTES
+            || token.len() > coral_credentials::BearerToken::MAX_LEN
         {
             return false;
         }

@@ -1,12 +1,6 @@
 # syntax=docker/dockerfile:1.7
 # Coral runtime image: the `coral` executable behind docker/entrypoint.sh.
 # It is the released binary, built from ee/crates/coral-ee (ADR 0033).
-#
-# The default build compiles this checkout. A release build repackages a
-# published binary instead: extract it to dist/${TARGETARCH}/coral and pass
-# --build-arg CORAL_BINARY=prebuilt. The final stage is COPY-only, so a
-# prebuilt build never executes target-architecture code.
-ARG CORAL_BINARY=source
 
 FROM --platform=$BUILDPLATFORM debian:trixie-slim AS prep
 ARG TARGETARCH
@@ -83,16 +77,10 @@ RUN --mount=type=cache,id=coral-cargo-registry,target=/usr/local/cargo/registry,
     RUSTY_V8_ARCHIVE_SHA256="$v8_sha" cargo build --locked --release -p coral-ee --bin coral-ee; \
     install -D -m 0755 target/release/coral-ee /coral
 
-FROM scratch AS prebuilt
-ARG TARGETARCH
-COPY --chmod=0755 dist/${TARGETARCH}/coral /coral
-
-FROM ${CORAL_BINARY} AS binary
-
 FROM debian:trixie-slim
 COPY --from=prep /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=prep /grpc_health_probe /usr/local/bin/grpc_health_probe
-COPY --from=binary /coral /usr/local/bin/coral
+COPY --from=source /coral /usr/local/bin/coral
 COPY --from=prep --chown=0:0 /opt/coral/ /opt/coral/
 COPY --chown=0:0 --chmod=0755 docker/entrypoint.sh /usr/local/bin/entrypoint.sh
 # g=u (0775) with GID 0 so any uid running with --user <uid>:0 can write the volume.

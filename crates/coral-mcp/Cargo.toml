@@ -10,7 +10,7 @@ publish = false
 workspace = true
 
 [features]
-# `McpCaller::fixture`, for another crate's tests of a tool surface.
+# `McpCaller::fixture` and `McpModules::call_tool`, for another crate's tests.
 # Dev-dependencies enable this; production crates never do.
 test-fixtures = []
 

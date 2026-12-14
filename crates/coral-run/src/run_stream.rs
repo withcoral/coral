@@ -347,7 +347,7 @@ impl RunModule {
         // The package and the linked Tools are written once, at acceptance:
         // no snapshot is needed to read them beside the row.
         let Some((run, package)) =
-            run_repository::find_taken(&self.database, run_id, claim_id).await?
+            run_repository::find_taken(&self.shared.database, run_id, claim_id).await?
         else {
             return Ok(None);
         };
@@ -355,7 +355,7 @@ impl RunModule {
             return Ok(Some((run, None)));
         }
         let linked =
-            run_repository::linked_tools(&self.database, &run.workspace_id, &run.id).await?;
+            run_repository::linked_tools(&self.shared.database, &run.workspace_id, &run.id).await?;
         Ok(Some((run, Some((package, linked)))))
     }
 
@@ -392,7 +392,7 @@ impl RunModule {
         reread: bool,
         started_at: &std::sync::atomic::AtomicI64,
     ) -> Result<Start, Error> {
-        let mut transaction = self.database.begin().await?;
+        let mut transaction = self.shared.database.begin().await?;
         let run = if reread {
             let Some(run) = run_repository::find_exact_in_transaction(
                 &mut transaction,
@@ -449,6 +449,7 @@ impl RunModule {
             return Ok(Start::Ended(WireEnd::TimedOut));
         }
         let checked = self
+            .shared
             .workspaces
             .check_run_start_in_transaction(
                 &mut transaction,
@@ -579,7 +580,7 @@ impl RunModule {
                 RunTerminationKind::Interrupted.outcome()
             }
         };
-        let mut transaction = self.database.begin().await?;
+        let mut transaction = self.shared.database.begin().await?;
         let Some(run) = run_repository::find_exact_in_transaction(
             &mut transaction,
             &taken.workspace_id,

@@ -16,10 +16,6 @@ if (!source.includes(placement))
   throw new Error(`Reef's app icon no longer places its mark with ${placement}; update this script`)
 // Enlarge the mark by 35% around the tile's center without changing the tile.
 const favicon = source.replace(placement, 'translate(5.2 5.2) scale(1.08)')
-const darkFavicon = favicon.replace(
-  /fill="(#FFFFFF|#111111)"/g,
-  (_, color) => `fill="${color === '#FFFFFF' ? '#111111' : '#FFFFFF'}"`,
-)
 // The macOS menu bar takes a template image: the mark alone, in black on a
 // transparent ground, which macOS tints for a light or dark menu bar. The
 // image is as tall as the menu bar, 24 points, and the mark fills 19 of them,
@@ -43,25 +39,21 @@ const reefFavicon = (await readFile(join(reefPublic, 'favicon.svg'), 'utf8'))
 
 const scratch = await mkdtemp(join(tmpdir(), 'coral-icons-'))
 try {
-  await writeFile(join(directory, 'icon.svg'), macArtwork(favicon))
-  for (const [name, svg] of [
-    ['icon', favicon],
-    ['icon-dark', darkFavicon],
-  ]) {
-    for (const [suffix, artwork, format] of [
-      ['', svg, 'ico'],
-      ['-mac', macArtwork(svg), 'icns'],
-    ]) {
-      const output = join(scratch, `${name}${suffix}`)
-      await mkdir(output)
-      const inputFile = join(output, 'source.svg')
-      await writeFile(inputFile, artwork)
-      await runIconsTool({ inputFile, outputFormat: 'set', outDir: output })
-      await runIconsTool({ inputFile, outputFormat: format, outDir: output })
-      await copyFile(join(output, '512x512.png'), join(directory, `${name}${suffix}.png`))
-      await copyFile(join(output, `icon.${format}`), join(directory, `${name}.${format}`))
-    }
-  }
+  const flat = join(scratch, 'icon')
+  await mkdir(flat)
+  const flatInput = join(flat, 'source.svg')
+  await writeFile(flatInput, favicon)
+  await runIconsTool({ inputFile: flatInput, outputFormat: 'set', outDir: flat })
+  await runIconsTool({ inputFile: flatInput, outputFormat: 'ico', outDir: flat })
+  await copyFile(join(flat, '512x512.png'), join(directory, 'icon.png'))
+  await copyFile(join(flat, 'icon.ico'), join(directory, 'icon.ico'))
+
+  const mac = join(scratch, 'icon-mac')
+  await mkdir(mac)
+  const macInput = join(mac, 'source.svg')
+  await writeFile(macInput, macArtwork(favicon))
+  await runIconsTool({ inputFile: macInput, outputFormat: 'icns', outDir: mac })
+  await copyFile(join(mac, 'icon.icns'), join(directory, 'icon.icns'))
   const tray = join(scratch, 'tray')
   await mkdir(tray)
   const inputFile = join(tray, 'source.svg')
