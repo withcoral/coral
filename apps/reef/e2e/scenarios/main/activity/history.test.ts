@@ -256,7 +256,7 @@ test('Activity keeps one hierarchy, exact retained evidence, and narrow-screen r
         },
       )
       await step(
-        'Return from narrow detail to the same continuous history and scroll position',
+        'Close narrow details onto the same continuous history, as far down as they left it',
         async () => {
           await page.setViewportSize({ width: 390, height: 844 })
           await page.goto(
@@ -291,7 +291,7 @@ test('Activity keeps one hierarchy, exact retained evidence, and narrow-screen r
             .waitFor({ state: 'detached', timeout: 30_000 })
           // The Task's drawer slides in as the page opens. A click on a link that still moves
           // makes Playwright scroll the link to the foot of the list first. That moves the
-          // position this step returns to, and the list's horizontal scrollbar takes the click.
+          // list before the record opens, and the list's horizontal scrollbar takes the click.
           // A cancelled slide rejects `finished` and another can start, so check until none runs.
           await page
             .getByRole('dialog', { name: 'Task activity', exact: true })
@@ -304,24 +304,47 @@ test('Activity keeps one hierarchy, exact retained evidence, and narrow-screen r
                 await Promise.allSettled(running.map((animation) => animation.finished))
               }
             })
-          await list.evaluate((element) => {
-            element.scrollTop = element.scrollHeight
-          })
-          expect(await list.evaluate((element) => element.scrollTop)).toBeGreaterThan(0)
           const selectedLink = list.getByRole('link', { name: 'Find tools', exact: true }).last()
-          const relativePosition = async () =>
-            (await selectedLink.boundingBox())!.y - (await list.boundingBox())!.y
-          const before = await relativePosition()
+          const scrollTop = () => list.evaluate((element) => element.scrollTop)
+          const end = () => list.evaluate((element) => element.scrollHeight - element.clientHeight)
+          // Whether the link's centre takes a click, under no heading and no scroll bar.
+          const shown = () =>
+            selectedLink.evaluate((link) => {
+              const box = link.getBoundingClientRect()
+              const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)
+              return hit === link || Boolean(hit && link.contains(hit))
+            })
+          // The record's row sits near the Task's end. Showing it 20 px above the list's foot
+          // keeps it clear of the sideways scroll bar, so the click scrolls nothing. It also
+          // leaves the list 20 px short of its end, so a list that goes back on close shows.
+          await selectedLink.evaluate((link) => link.scrollIntoView({ block: 'end' }))
+          await list.evaluate((element) => {
+            element.scrollTop += 20
+          })
+          await expect.poll(shown).toBe(true)
+          const before = await scrollTop()
+          const fullHeightEnd = await end()
+          expect(before).toBeLessThan(fullHeightEnd - 1)
           await selectedLink.click()
           await openRecordedSource(page, 'replacement-source-249')
           await page.getByRole('region', { name: 'Activity details' }).waitFor()
           expect(await list.isVisible()).toBe(true)
+          // The details take the lower part of the screen, so the list moves the row up, past
+          // where the list ends at full height.
+          await expect.poll(scrollTop).toBeGreaterThan(fullHeightEnd + 1)
           await page.getByRole('button', { name: 'Close details', exact: true }).click()
           await list.waitFor({ state: 'visible' })
           await page
             .getByRole('region', { name: 'Activity details', exact: true })
-            .waitFor({ state: 'hidden' })
-          await expect.poll(relativePosition, { timeout: 10_000 }).toBeCloseTo(before, 0)
+            .waitFor({ state: 'detached' })
+          // At full height again, the list stays as far down as its end allows.
+          await expect
+            .poll(async () => (await end()) - (await scrollTop()), {
+              message: 'Pixels the list stops short of its end',
+              timeout: 10_000,
+            })
+            .toBeLessThan(2)
+          await expect.poll(shown).toBe(true)
           expect(new URL(page.url()).searchParams.getAll('expand')).toContain(
             `workspaces/${first}/tasks/${task}`,
           )
