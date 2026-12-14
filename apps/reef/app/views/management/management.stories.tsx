@@ -1290,6 +1290,7 @@ export const OrganizationMemberStates: Story = {
     <OrganizationMembersPage
       {...organizationMembers}
       inviteMode="credential_link"
+      canChangeEmail
       memberships={[
         {
           name: 'organizationMemberships/jordan',
@@ -1298,6 +1299,8 @@ export const OrganizationMemberStates: Story = {
           role: 'Owner',
           state: 'Enabled',
           upstreamDisabled: false,
+          canMakeCredentialLink: true,
+          hasSignInCredential: true,
           soleOwnerOf: [],
         },
         {
@@ -1307,6 +1310,8 @@ export const OrganizationMemberStates: Story = {
           role: 'Member',
           state: 'Invited',
           upstreamDisabled: false,
+          canMakeCredentialLink: true,
+          hasSignInCredential: false,
           soleOwnerOf: [],
         },
         {
@@ -1316,6 +1321,8 @@ export const OrganizationMemberStates: Story = {
           role: 'Member',
           state: 'Not joined',
           upstreamDisabled: false,
+          canMakeCredentialLink: true,
+          hasSignInCredential: true,
           soleOwnerOf: [],
         },
         {
@@ -1325,6 +1332,8 @@ export const OrganizationMemberStates: Story = {
           role: 'Member',
           state: 'Disabled',
           upstreamDisabled: true,
+          canMakeCredentialLink: true,
+          hasSignInCredential: false,
           soleOwnerOf: [],
         },
       ]}
@@ -1350,6 +1359,26 @@ export const InviteOrganizationMemberLink: Story = {
     await userEvent.type(within(dialog).getByLabelText('Email'), 'new@example.com')
     await userEvent.click(within(dialog).getByRole('button', { name: 'Invite' }))
     await body.findByRole('dialog', { name: 'Save the one-time link' })
+  },
+}
+export const NewCredentialLinkDialog: Story = {
+  render: OrganizationMemberStates.render,
+  play: async ({ canvas, canvasElement }) => {
+    await openMemberDialog(canvas, canvasElement, {
+      actionsName: 'Actions for Sam Rivera',
+      menuItem: 'New link',
+      dialogName: 'Make a new link',
+    })
+  },
+}
+export const ChangeOrganizationMemberEmailDialog: Story = {
+  render: OrganizationMemberStates.render,
+  play: async ({ canvas, canvasElement }) => {
+    await openMemberDialog(canvas, canvasElement, {
+      actionsName: 'Actions for Sam Rivera',
+      menuItem: 'Change email',
+      dialogName: "Change Sam Rivera's email",
+    })
   },
 }
 export const DisabledOrganizationMembers: Story = {
