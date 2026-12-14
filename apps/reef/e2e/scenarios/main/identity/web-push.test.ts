@@ -171,7 +171,8 @@ test('A member manages Web Push separately in two browsers', async (context) => 
                   new URLSearchParams(response.request().postData() ?? '').get('intent') ===
                     'renew',
               )
-              await page.goto(target.baseURL)
+              const response = await page.goto(target.baseURL)
+              expect(response?.status()).toBe(200)
               expect((await renewal).status()).toBe(204)
               expect(await page.evaluate(() => sessionStorage.getItem('pushKey'))).toBe(expectedKey)
               expect(await prompts(page)).toBe(1)

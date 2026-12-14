@@ -145,22 +145,37 @@ export function disableNotifications(csrf: string) {
   })
 }
 
-// Never hold sign-out open for a worker, a push service or a tab holding a
-// browser lock. Clear the preference before any of them can fail.
+function clearPreferenceOnSignOut() {
+  try {
+    localStorage.removeItem(preference)
+  } catch {
+    // Blocked site storage must not prevent either unsubscribe attempt.
+  }
+}
+
+// Give a renewal a chance to finish first, but reserve time for removal
+// while the session is still live, even if the other tab is suspended.
 export async function signOutNotifications(csrf: string) {
-  localStorage.removeItem(preference)
-  const signal = AbortSignal.timeout(3000)
+  clearPreferenceOnSignOut()
+  const deadline = AbortSignal.timeout(3000)
   const remove = async () => {
     // An opt-in in another tab may have finished while sign-out waited.
-    localStorage.removeItem(preference)
+    clearPreferenceOnSignOut()
     const subscription = await currentSubscription()
-    if (!subscription || signal.aborted) return
+    if (!subscription || deadline.aborted) return
     await stopDelivery(csrf, subscription)
   }
+  const signal = AbortSignal.timeout(1000)
+  const cleanup = navigator.locks
+    ? navigator.locks.request(preference, { signal }, remove).catch((error) => {
+        if (error !== signal.reason) throw error
+        return remove()
+      })
+    : remove()
   await Promise.race([
-    navigator.locks ? navigator.locks.request(preference, { signal }, remove) : remove(),
+    cleanup,
     new Promise<void>((resolve) =>
-      signal.addEventListener('abort', () => resolve(), { once: true }),
+      deadline.addEventListener('abort', () => resolve(), { once: true }),
     ),
   ])
 }

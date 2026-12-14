@@ -8,19 +8,11 @@ import {
   publicKey,
   renewNotifications,
 } from './web-push'
+import { key, stubPushBrowser, subscription } from './web-push.test-support'
 
-const key = new Uint8Array([4, 1, 2])
 const user = 'users/sam'
 const csrf = 'csrf'
-const unsubscribe = vi.fn(async () => true)
-const subscription = {
-  endpoint: 'https://fcm.googleapis.com/send/browser',
-  options: { applicationServerKey: key.buffer },
-  toJSON: () => ({ keys: { auth: 'auth', p256dh: 'public' } }),
-  unsubscribe,
-}
-const getSubscription = vi.fn(async () => subscription)
-const registration = { pushManager: { getSubscription } }
+const { unsubscribe } = subscription
 const requests: string[] = []
 const resource = vi.fn(async (_path: string, { body }: RequestInit) => {
   const intent = (body as URLSearchParams).get('intent')!
@@ -31,19 +23,11 @@ const resource = vi.fn(async (_path: string, { body }: RequestInit) => {
 })
 
 beforeEach(() => {
-  vi.stubGlobal('isSecureContext', true)
-  vi.stubGlobal('Notification', { permission: 'granted', requestPermission: vi.fn() })
-  vi.stubGlobal('PushManager', vi.fn())
-  vi.stubGlobal('navigator', {
-    serviceWorker: {
-      register: async () => registration,
-      ready: Promise.resolve(registration),
-      getRegistration: async () => registration,
-    },
-  })
+  stubPushBrowser()
   vi.stubGlobal('fetch', resource)
 })
 afterEach(() => {
+  vi.useRealTimers()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
   localStorage.clear()
@@ -67,6 +51,43 @@ it('sign-out stops later renewal even if the browser refuses to unsubscribe', as
   await renewNotifications(user, csrf)
   expect(enabledFor(user)).toBe(false)
   expect(requests).toEqual(['register', 'remove'])
+})
+
+it('sign-out removes this browser even if storage is blocked', async () => {
+  await enableNotifications(user, csrf, key)
+  vi.stubGlobal('localStorage', {
+    removeItem() {
+      throw new Error('Storage blocked')
+    },
+  })
+  await signOutNotifications(csrf)
+  expect(requests).toEqual(['register', 'remove'])
+  expect(unsubscribe).toHaveBeenCalledOnce()
+})
+
+it('sign-out removes this browser even when another tab keeps the lock', async () => {
+  await enableNotifications(user, csrf, key)
+  vi.useFakeTimers()
+  // Happy DOM's AbortSignal.timeout uses the window's real timer.
+  vi.spyOn(AbortSignal, 'timeout').mockImplementation((delay) => {
+    const controller = new AbortController()
+    setTimeout(() => controller.abort(), delay)
+    return controller.signal
+  })
+  Object.assign(navigator, {
+    locks: {
+      request: (_name: string, { signal }: LockOptions) =>
+        new Promise((_, reject) => {
+          signal?.addEventListener('abort', () => reject(signal.reason))
+        }),
+    },
+  })
+  const signedOut = signOutNotifications(csrf)
+  await vi.advanceTimersByTimeAsync(3000)
+  await signedOut
+  expect(enabledFor(user)).toBe(false)
+  expect(requests).toEqual(['register', 'remove'])
+  expect(unsubscribe).toHaveBeenCalledOnce()
 })
 
 it('rolls back registration if the browser cannot save the switch', async () => {
