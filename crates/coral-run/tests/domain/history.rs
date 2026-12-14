@@ -475,7 +475,7 @@ async fn a_read_of_several_runs_conceals_what_the_read_of_one_run_conceals() {
         .history_authority_in_transaction(&mut tx, &reader, &HistoryScope::Personal(None))
         .await
         .unwrap();
-    let now = fixture.clock.now_unix_nanos().unwrap();
+    let now = fixture.clock.now_unix_nanos();
     let several = crate::history_repository::run_summaries(
         &mut tx,
         &authority,

@@ -1228,7 +1228,6 @@ const fn failure_kind(failure: SearchIndexFailure) -> &'static str {
     match failure {
         SearchIndexFailure::InvalidEntry => "invalid_entry",
         SearchIndexFailure::TimedOut => "timed_out",
-        SearchIndexFailure::Clock => "clock",
         SearchIndexFailure::Corrupt => "corrupt",
         SearchIndexFailure::Provider => "provider",
         SearchIndexFailure::Database => "database",
@@ -1237,10 +1236,9 @@ const fn failure_kind(failure: SearchIndexFailure) -> &'static str {
 
 /// Every kind the read can name. A kind missing here reads as no reason;
 /// its test lists every kind with an exhaustive match.
-const FAILURES: [SearchIndexFailure; 6] = [
+const FAILURES: [SearchIndexFailure; 5] = [
     SearchIndexFailure::InvalidEntry,
     SearchIndexFailure::TimedOut,
-    SearchIndexFailure::Clock,
     SearchIndexFailure::Corrupt,
     SearchIndexFailure::Provider,
     SearchIndexFailure::Database,
@@ -1769,7 +1767,6 @@ mod failure_kind_tests {
         let every_kind = [
             SearchIndexFailure::InvalidEntry,
             SearchIndexFailure::TimedOut,
-            SearchIndexFailure::Clock,
             SearchIndexFailure::Corrupt,
             SearchIndexFailure::Provider,
             SearchIndexFailure::Database,
@@ -1779,7 +1776,6 @@ mod failure_kind_tests {
             match kind {
                 SearchIndexFailure::InvalidEntry
                 | SearchIndexFailure::TimedOut
-                | SearchIndexFailure::Clock
                 | SearchIndexFailure::Corrupt
                 | SearchIndexFailure::Provider
                 | SearchIndexFailure::Database => {}

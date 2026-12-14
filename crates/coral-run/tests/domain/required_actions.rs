@@ -2123,7 +2123,7 @@ impl ManyRows {
         rows: &PageRows,
     ) {
         let (actor, workspace) = (&self.tool.principal, &self.tool.workspace_id);
-        let now = self.fixture.clock.now_unix_nanos().unwrap();
+        let now = self.fixture.clock.now_unix_nanos();
         let alone = async |tx: &mut coral_db::Transaction<'_>, run: &crate::RunSummary| {
             let run =
                 crate::history_repository::run_summary(tx, authority, &run.workspace, &run.id, now);

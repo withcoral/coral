@@ -93,7 +93,7 @@ impl RunModule {
         .await?
         .ok_or(Error::RunNotFound)?;
         let actions =
-            required_actions::snapshot(&mut transaction, &run, actor.principal(), self.now()?)
+            required_actions::snapshot(&mut transaction, &run, actor.principal(), self.now())
                 .await?;
         let update = read_update(&mut transaction, run, observation, actions).await?;
         transaction.commit().await?;

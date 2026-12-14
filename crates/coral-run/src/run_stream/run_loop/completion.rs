@@ -61,7 +61,7 @@ impl RunModule {
         else {
             return Ok(());
         };
-        let now = self.now()?.max(run.accepted_at_unix_nanos);
+        let now = self.now().max(run.accepted_at_unix_nanos);
         if run.state != RunState::Running || run.execution_claim_id.as_deref() != Some(claim_id) {
             transaction.commit().await?;
             return Ok(());
@@ -86,7 +86,7 @@ impl RunModule {
                 "Program Run has a nonterminal Tool Invocation".to_string(),
             ));
         }
-        let completed_at = self.now()?.max(run.accepted_at_unix_nanos);
+        let completed_at = self.now().max(run.accepted_at_unix_nanos);
         if let Some(kind) = termination_for_completion(&run, completion, claim_id, completed_at) {
             let end = RequestedTermination::unrequested(kind, completed_at)?;
             let (kind, ended_at) =

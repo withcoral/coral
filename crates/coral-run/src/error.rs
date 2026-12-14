@@ -470,9 +470,6 @@ pub enum Error {
     /// A worker thread stopped before returning its result.
     #[error("Program worker stopped unexpectedly")]
     ProgramWorkerStopped,
-    /// The Run clock could not provide safe durable time evidence.
-    #[error("Program Run clock failed: {0}")]
-    Clock(String),
     /// Coral could not issue an unused Run identifier.
     #[error("Program Run identifier could not be issued: {0}")]
     IdentifierIssuance(String),
@@ -573,7 +570,6 @@ impl Error {
             Self::PackageTooLarge { .. } => "package_too_large",
             Self::ProgramRuntimeUnavailable { .. } => "program_runtime_unavailable",
             Self::ProgramWorkerStopped { .. } => "program_worker_stopped",
-            Self::Clock { .. } => "clock",
             Self::IdentifierIssuance { .. } => "identifier_issuance",
             Self::ProgramValueTooLarge { .. } => "program_value_too_large",
             Self::InvalidProgramValue { .. } => "invalid_program_value",
@@ -634,7 +630,6 @@ impl Error {
             | Self::PackageTooLarge { .. }
             | Self::ProgramRuntimeUnavailable(_)
             | Self::ProgramWorkerStopped
-            | Self::Clock(_)
             | Self::IdentifierIssuance(_)
             | Self::ProgramValueTooLarge
             | Self::InvalidProgramValue
@@ -699,7 +694,6 @@ impl Error {
             | Self::PackageTooLarge { .. }
             | Self::ProgramRuntimeUnavailable(_)
             | Self::ProgramWorkerStopped
-            | Self::Clock(_)
             | Self::IdentifierIssuance(_)
             | Self::ProgramValueTooLarge
             | Self::InvalidProgramValue

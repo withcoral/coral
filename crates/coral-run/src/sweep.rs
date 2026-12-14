@@ -136,12 +136,12 @@ impl RunModule {
     ///
     /// # Errors
     ///
-    /// Returns a clock failure or a database failure of a read.
+    /// Returns a database failure of a read.
     pub async fn release_run_executor(&self, run_executor_id: &str) -> Result<Swept, Error> {
         if self.admission.check().is_err() {
             return Ok(Swept::default());
         }
-        let now = self.now()?;
+        let now = self.now();
         match leases::find(&*self.database, run_executor_id).await? {
             Some(lease) => self.release(&lease, now, PASS_LIMIT).await,
             None => Ok(Swept::default()),
@@ -154,7 +154,7 @@ impl RunModule {
         if self.admission.check().is_err() {
             return Ok(None);
         }
-        let now = UnixNanos::new(self.now()?);
+        let now = UnixNanos::new(self.now());
         let sqlite_boot = pass == Pass::Boot && self.database.system() == DatabaseSystem::Sqlite;
         if !run_repository::elect_sweeper(
             &self.database,

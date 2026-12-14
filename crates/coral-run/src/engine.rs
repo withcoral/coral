@@ -144,18 +144,6 @@ pub(crate) fn output_over_budget() -> ExecutionCompletion {
     ))
 }
 
-pub(crate) trait Clock: Send + Sync {
-    fn now_unix_nanos(&self) -> Result<i64, String>;
-}
-
-pub(crate) struct SystemClock;
-
-impl Clock for SystemClock {
-    fn now_unix_nanos(&self) -> Result<i64, String> {
-        Ok(coral_db::Clock::now(&coral_db::SystemClock).get())
-    }
-}
-
 /// The engine that compiles through a V8 compiler client.
 pub(crate) struct V8ProgramEngine {
     compiler: Arc<dyn CompilerClient>,

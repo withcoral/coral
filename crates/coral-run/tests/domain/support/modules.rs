@@ -2,9 +2,9 @@
 use crate::tests::*;
 use coral_provider::account::AccountModule;
 
+#[derive(Debug)]
 pub(crate) struct TestClock {
     pub(crate) next: AtomicI64,
-    failing: AtomicBool,
 }
 
 impl TestClock {
@@ -15,22 +15,17 @@ impl TestClock {
     pub(crate) const fn starting_at(unix_nanos: i64) -> Self {
         Self {
             next: AtomicI64::new(unix_nanos),
-            failing: AtomicBool::new(false),
         }
     }
 
-    /// Every read from now on fails, as a clock that the host cannot read.
-    pub(crate) fn fail(&self) {
-        self.failing.store(true, Ordering::SeqCst);
+    pub(crate) fn now_unix_nanos(&self) -> i64 {
+        self.next.fetch_add(1, Ordering::SeqCst)
     }
 }
 
-impl Clock for TestClock {
-    fn now_unix_nanos(&self) -> Result<i64, String> {
-        if self.failing.load(Ordering::SeqCst) {
-            return Err("test clock failed".to_string());
-        }
-        Ok(self.next.fetch_add(1, Ordering::SeqCst))
+impl coral_db::Clock for TestClock {
+    fn now(&self) -> coral_db::UnixNanos {
+        coral_db::UnixNanos::new(self.now_unix_nanos())
     }
 }
 
@@ -1420,7 +1415,7 @@ pub(crate) async fn admitted_invocation(
     tool: &ToolFixture,
     run_id: &crate::RunId,
 ) -> Arc<crate::invocation::AdmittedInvocation> {
-    let now = fixture.clock.now_unix_nanos().expect("clock");
+    let now = fixture.clock.now_unix_nanos();
     let mut transaction = fixture.database.begin().await.expect("begin resolution");
     let target = fixture
         .providers
@@ -1450,7 +1445,7 @@ pub(crate) async fn admitted_private_invocation(
     run_id: &crate::RunId,
     relative_path: &str,
 ) -> Arc<crate::invocation::AdmittedInvocation> {
-    let now = fixture.clock.now_unix_nanos().expect("clock");
+    let now = fixture.clock.now_unix_nanos();
     let mut transaction = fixture.database.begin().await.expect("begin resolution");
     let target = fixture
         .providers

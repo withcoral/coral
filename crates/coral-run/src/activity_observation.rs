@@ -79,7 +79,7 @@ impl ActivityObservation {
     async fn reschedule(&mut self) -> Result<(), Error> {
         let mut tx = self.runs.database.begin_read_snapshot().await?;
         let authority = self.authorize(&mut tx).await?;
-        let now = self.runs.now()?;
+        let now = self.runs.now();
         self.deadline =
             crate::required_actions_repository::next_authority_deadline(&mut tx, &authority, now)
                 .await?;
@@ -104,11 +104,10 @@ impl ActivityObservation {
         let until_deadline = self
             .deadline
             .map(|deadline| {
-                self.runs.now().map(|now| {
-                    Duration::from_nanos(u64::try_from(deadline.saturating_sub(now)).unwrap_or(0))
-                })
+                Duration::from_nanos(
+                    u64::try_from(deadline.saturating_sub(self.runs.now())).unwrap_or(0),
+                )
             })
-            .transpose()?
             .filter(|duration| *duration <= heartbeat);
         let changed = tokio::select! {
             result = self.changes.changed() => { result?; true }

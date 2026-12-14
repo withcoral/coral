@@ -91,27 +91,104 @@ async fn a_burst_of_emits_commits_in_chunks_and_stays_prefix_complete() {
     }
 }
 
-/// A clock the host cannot read stops the loop like a failed commit; the
-/// Program's end that follows still reaches the terminal write, which fails
-/// on the same clock, and the loop retires with the Run's end unrecorded.
-/// Without that, the end was discarded with the failed clock read and the
-/// loop stayed registered forever.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_failing_clock_stops_the_loop_and_the_programs_end_still_retires_it() {
+/// `RunModule::with_clock` injects one `coral_db::Clock` into both the Run
+/// Module and the Approval Module it builds, so acceptance, summary windows,
+/// and approval inspection and decisions read the injected clock instead of
+/// the host's wall clock.
+#[tokio::test]
+async fn run_module_and_its_approvals_share_the_injected_clock() {
     let fixture = TestModules::new(Arc::new(ImmediateEngine)).await;
-    let tool = fixture.user_tool("user:clock", "Lose the clock").await;
-    let (run_id, stream) = started_on_a_stream(&fixture.runs, &tool).await;
-    let events = fixture.events_after(&tool.workspace_id, &run_id, 0).await;
-    fixture.clock.fail();
+    let start_at = coral_db::UnixNanos::new(978_307_200_000_000_000);
+    let decision_at = start_at
+        .checked_add(std::time::Duration::from_mins(5))
+        .unwrap();
+    let expiry = start_at
+        .checked_add(std::time::Duration::from_hours(1))
+        .unwrap();
+    let clock = Arc::new(coral_test_support::ManualClock::starting_at(start_at));
+    let runs = RunModule::new(
+        coral_outbound::DestinationPolicy::default(),
+        fixture.database.clone(),
+        fixture.workspaces.clone(),
+        fixture.providers.clone(),
+        crate::RuntimeLimits::default()
+            .with_compilation_timeout(coral_test_support::TEST_COMPILATION_TIMEOUT),
+        crate::CoralInstanceId::generate(),
+    )
+    .expect("build RunModule")
+    .with_clock(clock.clone());
+    let approvals = runs.approvals();
+    let window = runs.summary_window(1).expect("1-day window");
+    assert_eq!(window.since(), start_at.get() - 86_400_000_000_000);
 
-    stream.request(1, finish_with("null"));
-    wait_until(|| !fixture.runs.has_loop(&run_id)).await;
-    let abandoned = fixture.run_record(&tool.workspace_id, &run_id).await;
-    assert_eq!(abandoned.state, RunState::Running);
-    assert_eq!(
-        fixture.events_after(&tool.workspace_id, &run_id, 0).await,
-        events,
-        "no Event is written on a clock the host cannot read"
+    let tool = fixture.user_tool("user:injected-clock", "Clocked").await;
+    fixture.require_approval(&tool).await;
+    let issued = fixture
+        .workspaces
+        .create_agent(
+            &change(
+                tool.principal
+                    .authenticated_user()
+                    .expect("Owner User")
+                    .clone(),
+                start_at.get(),
+                '1',
+            ),
+            &RequestId::generate(),
+            &tool.workspace_id,
+            coral_workspace::AgentDisplayName::parse("Clocked worker").unwrap(),
+            Some(expiry),
+        )
+        .await
+        .unwrap();
+    let agent = fixture
+        .workspaces
+        .authenticate_agent(&tool.workspace_id, issued.credential.expose(), start_at)
+        .await
+        .unwrap();
+
+    let (run_id, _claim, stream) = super::run_streams::started_as(
+        &runs,
+        (&agent, &tool.workspace_id),
+        "await coral.providers.weather.getForecast({});",
+        &super::run_streams::taker(coral_run_executor::Kind::Dialed),
+        || start_at.get(),
+    )
+    .await;
+    stream.request(1, super::run_streams::invoke_forecast());
+    let request = wait_for_approval(&approvals, &tool.principal, &tool.workspace_id, &run_id).await;
+    assert!(
+        request.actionable,
+        "the 2001 Agent Registration is current on approvals' clock"
+    );
+
+    clock.set(decision_at);
+    let decided = approvals
+        .decide(
+            &tool.principal,
+            &tool.workspace_id,
+            &request.id,
+            crate::approval::ApprovalDecision::Decline,
+            None,
+            &TraceId::parse(&"a".repeat(32)).unwrap(),
+        )
+        .await
+        .expect("decide on injected clock");
+    assert_eq!(decided.state, crate::approval::ApprovalState::Declined);
+    assert_eq!(decided.decided_at_unix_nanos, Some(decision_at.get()));
+
+    clock.set(expiry);
+    let expired = runs
+        .start(&agent, &tool.workspace_id, submission("return 42;"))
+        .await;
+    assert!(
+        matches!(
+            expired,
+            Err(Error::Workspace(
+                coral_workspace::Error::AgentRegistrationExpired
+            ))
+        ),
+        "{expired:?}"
     );
 }
 

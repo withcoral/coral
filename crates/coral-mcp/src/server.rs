@@ -647,20 +647,20 @@ fn invalid_input_message(message: String) -> ToolCallError {
 }
 
 fn task_failure(error: coral_task::Error) -> ToolCallError {
+    if let Some(refusal) = error.workspace_refusal() {
+        return ToolCallError::Tool(refusal_failure(refusal));
+    }
     let failure = match error {
         coral_task::Error::InvalidInput(message) => ToolFailure::safe("invalid_input", message),
         coral_task::Error::TaskNotFound => {
             ToolFailure::stable("task_not_found", "Task was not found")
         }
-        coral_task::Error::WorkspaceNotFound => {
-            refusal_failure(coral_workspace::AuthorityRefusal::WorkspaceNotFound)
-        }
         coral_task::Error::PermissionDenied(_) => {
             refusal_failure(coral_workspace::AuthorityRefusal::PermissionDenied)
         }
-        coral_task::Error::Workspace(error) => workspace_tool_failure(error),
+        coral_task::Error::Workspace(error) => workspace_failure(&error),
         coral_task::Error::Search(error) => return search_failure(error),
-        coral_task::Error::Tools(error) => return tools_failure(error),
+        coral_task::Error::Tools(error) => return tools_failure(&error),
         coral_task::Error::Run(error) => return run_failure(error),
         // With no start_task, the refusal is the agent's only hint that new
         // work starts a new Task.
@@ -734,8 +734,8 @@ fn search_failure(error: coral_search::Error) -> ToolCallError {
         coral_search::Error::PermissionDenied(_) => {
             refusal_failure(coral_workspace::AuthorityRefusal::PermissionDenied)
         }
-        coral_search::Error::Workspace(error) => workspace_tool_failure(error),
-        coral_search::Error::Tools(error) => return tools_failure(error),
+        coral_search::Error::Workspace(error) => workspace_failure(&error),
+        coral_search::Error::Tools(error) => return tools_failure(&error),
         // Name every remaining variant so a new one needs a decision here.
         // `safe_rejection` answers these before the match.
         coral_search::Error::InvalidInput(_)
@@ -752,13 +752,13 @@ fn search_failure(error: coral_search::Error) -> ToolCallError {
     ToolCallError::Tool(failure)
 }
 
-fn tools_failure(error: coral_tools::Error) -> ToolCallError {
+fn tools_failure(error: &coral_tools::Error) -> ToolCallError {
     use coral_tools::Error;
     if let Some((code, message)) = error.safe_rejection() {
         return ToolCallError::Tool(ToolFailure::safe(code, message));
     }
     let failure = match error {
-        Error::Workspace(error) => workspace_tool_failure(error),
+        Error::Workspace(error) => workspace_failure(error),
         // Name every remaining variant so a new one needs a decision here.
         // `safe_rejection` answers these before the match.
         Error::InvalidInput(_)
@@ -805,7 +805,7 @@ fn run_failure(error: coral_run::Error) -> ToolCallError {
             "run_request_not_yet_recorded",
             "Program Run request is not yet recorded; retry",
         ),
-        coral_run::Error::Tools(error) => return tools_failure(error),
+        coral_run::Error::Tools(error) => return tools_failure(&error),
         coral_run::Error::ProgramValueTooLarge => ToolFailure::stable(
             "program_value_too_large",
             "Program Final Value is too large",
@@ -813,7 +813,7 @@ fn run_failure(error: coral_run::Error) -> ToolCallError {
         coral_run::Error::InvocationRejected(failure) => {
             ToolFailure::safe("invocation_rejected", failure.message())
         }
-        coral_run::Error::Workspace(error) => workspace_tool_failure(error),
+        coral_run::Error::Workspace(error) => workspace_failure(&error),
         // Name every remaining variant so a new one needs a decision here.
         // `safe_rejection` answers these before the match.
         coral_run::Error::InvalidInput(_)
@@ -828,7 +828,6 @@ fn run_failure(error: coral_run::Error) -> ToolCallError {
         // `safe_rejection` has no answer for the rest.
         | coral_run::Error::ProgramRuntimeUnavailable(_)
         | coral_run::Error::ProgramWorkerStopped
-        | coral_run::Error::Clock(_)
         | coral_run::Error::IdentifierIssuance(_)
         | coral_run::Error::InvalidProgramValue
         | coral_run::Error::ProgramValueJson(_)
@@ -847,55 +846,21 @@ fn run_failure(error: coral_run::Error) -> ToolCallError {
     ToolCallError::Tool(failure)
 }
 
-/// A refusal reports the same code and message whichever module's error
-/// wrapped it.
-fn refusal_failure(refusal: coral_workspace::AuthorityRefusal) -> ToolFailure {
-    ToolFailure::stable(refusal.code(), refusal.message())
-}
-
-fn workspace_tool_failure(error: coral_workspace::Error) -> ToolFailure {
-    if let Some(refusal) = error.refusal() {
-        return refusal_failure(refusal);
-    }
+/// Non-refusal Workspace errors (`workspace_refusal` and `safe_rejection`
+/// answered refusals first).
+fn workspace_failure(error: &coral_workspace::Error) -> ToolFailure {
     match error {
         coral_workspace::Error::InvalidInput(message) => {
             ToolFailure::safe("invalid_input", message)
         }
-        // Name every remaining variant so a new one needs a decision here.
-        // `refusal` answers these before the match.
-        coral_workspace::Error::WorkspaceNotFound
-        | coral_workspace::Error::WorkspaceArchived
-        | coral_workspace::Error::PermissionDenied(_)
-        | coral_workspace::Error::AgentNotFound
-        | coral_workspace::Error::InvalidAgentCredential
-        | coral_workspace::Error::AgentDisabled
-        | coral_workspace::Error::AgentRegistrationExpired
-        // `refusal` has no answer for the rest.
-        | coral_workspace::Error::OrganizationAuthorityConflict
-        | coral_workspace::Error::EtagMismatch
-        | coral_workspace::Error::RequestAlreadyApplied
-        | coral_workspace::Error::CredentialGeneration
-        | coral_workspace::Error::WorkspaceAlreadyActive
-        | coral_workspace::Error::WorkspaceAlreadyArchived
-        | coral_workspace::Error::MembershipAlreadyExists
-        | coral_workspace::Error::MembershipNotFound
-        | coral_workspace::Error::LastWorkspaceOwner
-        | coral_workspace::Error::OwnerTransferRequired
-        | coral_workspace::Error::OwnerTargetNotEnabled
-        | coral_workspace::Error::OrganizationMembershipNotFound
-        | coral_workspace::Error::LastOrganizationOwner
-        | coral_workspace::Error::OrganizationOwnerAlreadyExists
-        | coral_workspace::Error::MemberTargetNotEnabled
-        | coral_workspace::Error::AccessRemovalMismatch
-        | coral_workspace::Error::CorruptData(_)
-        | coral_workspace::Error::Database(_)
-        | coral_workspace::Error::EventFields(_)
-        | coral_workspace::Error::AmbiguousEmail
-        | coral_workspace::Error::EmailHeld(_)
-        | coral_workspace::Error::EmailAdmissionOff
-        | coral_workspace::Error::EmailChangesOff
-        | coral_workspace::Error::ProfileNameChangesOff => ToolFailure::internal(),
+        _ => ToolFailure::internal(),
     }
+}
+
+/// A refusal reports the same code and message whichever module's error
+/// wrapped it.
+fn refusal_failure(refusal: coral_workspace::AuthorityRefusal) -> ToolFailure {
+    ToolFailure::stable(refusal.code(), refusal.message())
 }
 
 /// The Task an `exec` continues, or the goal of the Task it starts.

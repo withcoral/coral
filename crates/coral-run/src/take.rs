@@ -209,7 +209,7 @@ impl RunModule {
         units: u32,
     ) -> Result<Vec<Claimed>, Error> {
         let claimed =
-            run_repository::take_oldest(&mut transaction, units, taker, self.now()?).await?;
+            run_repository::take_oldest(&mut transaction, units, taker, self.now()).await?;
         transaction.commit().await?;
         Ok(claimed)
     }

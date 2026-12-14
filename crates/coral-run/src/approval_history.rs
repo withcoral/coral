@@ -106,7 +106,7 @@ impl crate::RunModule {
                 "invalid approval history page size".into(),
             ));
         }
-        let now = self.now()?;
+        let now = self.now();
         let (rows, has_more) =
             crate::approval_history_repository::page(tx, authority, after, limit).await?;
         let runs = crate::history_repository::run_summaries(

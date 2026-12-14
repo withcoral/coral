@@ -56,7 +56,7 @@ pub(crate) fn start(
     else {
         return;
     };
-    let now = module.now().unwrap_or(deadline_at_unix_nanos);
+    let now = module.now();
     let cpu_budget = module.cpu_budget.and_then(|budget| {
         accepted
             .time_limit_nanos

@@ -131,8 +131,8 @@ impl Fixture {
         Self::at(std::sync::Arc::new(coral_db::SystemClock)).await
     }
 
-    /// The fixture whose Task, search and Private Tool modules read `clock`,
-    /// for a test that moves time. Its Run Module reads the host's clock.
+    /// The fixture whose Task, Run, search and Private Tool modules all read
+    /// `clock`, for a test that moves time.
     async fn at(clock: std::sync::Arc<dyn coral_db::Clock>) -> Self {
         let migrator = coral_test_support::migration_plan_with([sqlx::migrate::Migration::new(
             9000,
@@ -185,7 +185,8 @@ impl Fixture {
                 .with_compilation_timeout(coral_test_support::TEST_COMPILATION_TIMEOUT),
             coral_run::CoralInstanceId::generate(),
         )
-        .unwrap();
+        .unwrap()
+        .with_clock(clock.clone());
         let (runs, serving) = coral_run::testing::serve_on_run_executor(runs).await;
         let index = coral_search::SearchIndex::new(database.clone(), RECONCILE_INTERVAL)
             .with_clock(clock.clone());
@@ -1698,15 +1699,11 @@ async fn search_request_validation_happens_after_durable_begin() {
 /// Catches: the Module or its commands reading the host's clock, a quarter
 /// of a century later. The recheck after transaction work would refuse the
 /// Agent from the start, and the host would date the Attempt.
-#[tokio::test]
-async fn the_task_modules_clock_dates_its_rechecks_and_its_commands_attempts() {
-    // 2001-01-01.
-    let start = UnixNanos::new(978_307_200 * 1_000_000_000);
-    let expiry = start
-        .checked_add(std::time::Duration::from_hours(1))
-        .unwrap();
-    let clock = coral_test_support::ManualClock::starting_at(start);
-    let fixture = Fixture::at(std::sync::Arc::new(clock.clone())).await;
+async fn expiring_agent(
+    fixture: &Fixture,
+    start: UnixNanos,
+    expiry: UnixNanos,
+) -> AuthenticatedPrincipal {
     let issued = fixture
         .tasks
         .workspaces
@@ -1719,56 +1716,73 @@ async fn the_task_modules_clock_dates_its_rechecks_and_its_commands_attempts() {
         )
         .await
         .unwrap();
-    let agent = fixture
+    fixture
         .tasks
         .workspaces
         .authenticate_agent(&fixture.workspace, issued.credential.expose(), start)
         .await
-        .unwrap();
+        .unwrap()
+}
+
+#[tokio::test]
+async fn the_task_modules_clock_dates_its_rechecks_and_its_commands_attempts() {
+    // 2001-01-01.
+    let start = UnixNanos::new(978_307_200 * 1_000_000_000);
+    let expiry = start.saturating_add(std::time::Duration::from_hours(1));
+    let clock = coral_test_support::ManualClock::starting_at(start);
+    let fixture = Fixture::at(std::sync::Arc::new(clock.clone())).await;
+    let agent = expiring_agent(&fixture, start, expiry).await;
     let start_task = async |intent: &str, at: UnixNanos| {
+        let intent = TaskIntent::parse(intent).unwrap();
         fixture
             .tasks
-            .start(
-                &agent,
-                &fixture.workspace,
-                TaskIntent::parse(intent).unwrap(),
-                at,
-            )
+            .start(&agent, &fixture.workspace, intent, at)
             .await
     };
     let end_task = async |task: &Task, at: UnixNanos| {
+        let outcome = TaskOutcome::Success;
         fixture
             .tasks
-            .end(
-                &agent,
-                &fixture.workspace,
-                task.id(),
-                TaskOutcome::Success,
-                None,
-                at,
-            )
+            .end(&agent, &fixture.workspace, task.id(), outcome, None, at)
             .await
     };
+    let call = |task: &Task, intent: &str| {
+        AttributedCommand::new(
+            agent.clone(),
+            fixture.workspace.clone(),
+            task.id().clone(),
+            TaskIntent::parse(intent).unwrap(),
+        )
+    };
 
-    let goal = start_task("Finish before expiry", start)
-        .await
-        .expect("the Registration lasts on the Module's clock");
+    let goal = start_task("Finish before expiry", start).await.unwrap();
     let left_open = start_task("Still open at expiry", start).await.unwrap();
-    let a_minute_in = start
-        .checked_add(std::time::Duration::from_mins(1))
-        .unwrap();
+    let a_minute_in = start.saturating_add(std::time::Duration::from_mins(1));
     clock.set(a_minute_in);
-    let call = AttributedCommand::new(
-        agent.clone(),
-        fixture.workspace.clone(),
-        goal.id().clone(),
-        TaskIntent::parse("Search on the Module's clock").unwrap(),
-    );
+    let empty_search = coral_search::SearchInput::default();
     fixture
         .commands
-        .search(&fixture.search, &call, coral_search::SearchInput::default())
+        .search(
+            &fixture.search,
+            &call(&goal, "Search on clock"),
+            empty_search,
+        )
         .await
         .expect("the commands recheck the Agent on the Module's clock");
+    let accepted = fixture
+        .commands
+        .submit(&call(&goal, "Run on clock"), "return 42;", 30_000)
+        .await
+        .expect("RunModule accepts and runs the Program on the shared clock");
+    let wait = coral_run::RunObservation::initial(std::time::Duration::from_secs(5)).unwrap();
+    while !fixture
+        .runs
+        .observe(&fixture.actor, &fixture.workspace, accepted.run_id(), &wait)
+        .await
+        .unwrap()
+        .state()
+        .is_terminal()
+    {}
     // The Workspace Owner reads the Agent's history.
     let attempts = fixture
         .tasks
@@ -1780,7 +1794,10 @@ async fn the_task_modules_clock_dates_its_rechecks_and_its_commands_attempts() {
             .iter()
             .map(|attempt| (attempt.started_at, attempt.completed_at))
             .collect::<Vec<_>>(),
-        [(a_minute_in, Some(a_minute_in))]
+        [
+            (a_minute_in, Some(a_minute_in)),
+            (a_minute_in, Some(a_minute_in))
+        ]
     );
     let ended = end_task(&goal, a_minute_in)
         .await
@@ -1788,16 +1805,22 @@ async fn the_task_modules_clock_dates_its_rechecks_and_its_commands_attempts() {
     assert_eq!(ended.ended_at(), Some(a_minute_in));
 
     clock.set(expiry);
+    let refused_run = fixture
+        .commands
+        .submit(&call(&left_open, "Run past expiry"), "return 42;", 30_000)
+        .await;
     let refused = end_task(&left_open, a_minute_in).await;
-    assert!(
-        matches!(
-            refused,
-            Err(Error::Workspace(
-                coral_workspace::Error::AgentRegistrationExpired
-            ))
-        ),
-        "{refused:?}"
-    );
+    for outcome in [refused_run.map(|_| ()), refused.map(|_| ())] {
+        assert!(
+            matches!(
+                outcome,
+                Err(Error::Workspace(
+                    coral_workspace::Error::AgentRegistrationExpired
+                ))
+            ),
+            "{outcome:?}"
+        );
+    }
     let unchanged = fixture
         .tasks
         .get(&fixture.actor, &fixture.workspace, left_open.id())
@@ -1807,48 +1830,22 @@ async fn the_task_modules_clock_dates_its_rechecks_and_its_commands_attempts() {
 }
 
 #[tokio::test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "the same real lock-wait expiry scenario checks attempt admission and Run acceptance"
-)]
 async fn registration_expiry_during_lock_waits_prevents_attempt_and_run_acceptance() {
     for point in [Checkpoint::BeforeBeginLock, Checkpoint::AfterBegin] {
-        let fixture = Fixture::new().await;
-        let expiry = wall_time() + 1_000_000_000;
-        let change = ChangeContext::new(
-            fixture.actor.authenticated_user().unwrap().clone(),
-            UnixNanos::new(wall_time()),
-            coral_test_support::trace('1'),
-        );
-        let issued = fixture
-            .tasks
-            .workspaces
-            .create_agent(
-                &change,
-                &RequestId::generate(),
-                &fixture.workspace,
-                coral_workspace::AgentDisplayName::parse("Expiring worker").unwrap(),
-                Some(UnixNanos::new(expiry)),
-            )
-            .await
+        let start = UnixNanos::new(978_307_200 * 1_000_000_000);
+        let expiry = start
+            .checked_add(std::time::Duration::from_hours(1))
             .unwrap();
-        let agent = fixture
-            .tasks
-            .workspaces
-            .authenticate_agent(
-                &fixture.workspace,
-                issued.credential.expose(),
-                UnixNanos::new(wall_time()),
-            )
-            .await
-            .unwrap();
+        let clock = coral_test_support::ManualClock::starting_at(start);
+        let fixture = Fixture::at(std::sync::Arc::new(clock.clone())).await;
+        let agent = expiring_agent(&fixture, start, expiry).await;
         let goal = fixture
             .tasks
             .start(
                 &agent,
                 &fixture.workspace,
                 TaskIntent::parse("Finish before expiry").unwrap(),
-                UnixNanos::new(wall_time()),
+                start,
             )
             .await
             .unwrap();
@@ -1883,13 +1880,12 @@ async fn registration_expiry_during_lock_waits_prevents_attempt_and_run_acceptan
                 &mut blocker,
                 &fixture.actor,
                 &fixture.workspace,
-                UnixNanos::new(wall_time()),
+                start,
             )
             .await
             .unwrap();
         fixture.commands.control.release.notify_one();
-        let remaining = u64::try_from((expiry - wall_time()).max(0)).unwrap();
-        tokio::time::sleep(std::time::Duration::from_nanos(remaining + 1_000_000)).await;
+        clock.set(expiry);
         blocker.commit().await.unwrap();
         let refused = request
             .await

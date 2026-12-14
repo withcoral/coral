@@ -64,6 +64,7 @@ pub async fn serve_on_run_executor_within(
         runs.database.clone(),
         runs.instance.as_str().to_owned(),
     )
+    .with_clock(runs.clock.clone())
     .with_run_streams(runs.run_stream_server());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await

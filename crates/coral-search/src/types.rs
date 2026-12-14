@@ -824,9 +824,6 @@ pub enum RetrieverState {
     ResultsFound,
     /// The retriever searched every unit and nothing matched.
     Empty,
-    /// An earlier Coral's Provider filter left this kind out. No search
-    /// reports it now; a search retained before then holds it.
-    Skipped,
     /// Some units could not be searched: not yet indexed, or failed.
     Partial,
     /// The retriever could not rank at all.
@@ -1056,9 +1053,6 @@ pub enum SearchIndexFailure {
     InvalidEntry,
     /// The write did not finish within its limit.
     TimedOut,
-    /// An earlier Coral could not read the system clock to stamp the
-    /// attempt. This Coral records no such failure and still reads one.
-    Clock,
     /// A search-owned row held a value its column does not admit.
     Corrupt,
     /// Reading or preparing the Provider's Generation failed.

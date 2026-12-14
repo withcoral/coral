@@ -59,9 +59,9 @@ pub(super) fn validate_client_id(client_id: &str) -> Result<(), Error> {
 /// HTTPS, or HTTP on an explicit loopback host, without credentials or fragment.
 pub(super) fn validate_redirect_uri(redirect_uri: &str) -> Result<(), Error> {
     let url = url::Url::parse(redirect_uri).map_err(|_error| Error::AccountInput)?;
-    let secure = match (url.scheme(), url.host_str()) {
-        ("https", Some(_)) => true,
-        ("http", Some(host)) => is_loopback_host(host),
+    let secure = match url.scheme() {
+        "https" => url.host().is_some(),
+        "http" => coral_outbound::is_explicit_loopback(&url),
         _ => false,
     };
     if redirect_uri.len() > 4096
@@ -73,16 +73,6 @@ pub(super) fn validate_redirect_uri(redirect_uri: &str) -> Result<(), Error> {
         return Err(Error::AccountInput);
     }
     Ok(())
-}
-
-/// The explicit loopback exception to the HTTPS requirement.
-pub(crate) fn is_loopback_host(host: &str) -> bool {
-    host.eq_ignore_ascii_case("localhost")
-        || host
-            .trim_start_matches('[')
-            .trim_end_matches(']')
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|address| address.is_loopback())
 }
 
 pub(super) struct Flow {
@@ -843,7 +833,45 @@ impl TokenResponse {
 
 #[cfg(test)]
 mod tests {
-    use super::{Error, TokenExchangeFailure, TokenResponse, UnixNanos};
+    use super::{Error, TokenExchangeFailure, TokenResponse, UnixNanos, validate_redirect_uri};
+
+    // Catches: redirect URI loopback checking drifting from `coral-outbound` on
+    // IPv4-mapped IPv6 loopback or trailing-dot `localhost.`, or admitting
+    // private-network plain HTTP.
+    #[test]
+    fn redirect_uri_allows_https_and_explicit_loopback_http_only() {
+        for allowed in [
+            "https://reef.example.test/callback",
+            "https://10.0.0.8/callback",
+            "http://localhost:14554/callback",
+            "http://localhost.:14554/callback",
+            "http://LOCALHOST.:14554/callback",
+            "http://127.0.0.1:14554/callback",
+            "http://127.42.0.1:14554/callback",
+            "http://[::1]:14554/callback",
+            "http://[::ffff:127.0.0.1]:14554/callback",
+        ] {
+            validate_redirect_uri(allowed).expect(allowed);
+        }
+
+        for rejected in [
+            "http://reef.example.test/callback",
+            "http://10.0.0.8:14554/callback",
+            "http://192.168.1.1:14554/callback",
+            "http://[::ffff:192.0.2.1]:14554/callback",
+            "http://[::ffff:10.0.0.1]:14554/callback",
+            "http://sub.localhost:14554/callback",
+            "http://.:14554/callback",
+            "https://user:secret@reef.example.test/callback",
+            "https://reef.example.test/callback#fragment",
+            "ftp://localhost/callback",
+        ] {
+            assert!(
+                matches!(validate_redirect_uri(rejected), Err(Error::AccountInput)),
+                "{rejected}"
+            );
+        }
+    }
 
     fn response(token_type: &str, scope: Option<&str>, expires_in: Option<u64>) -> TokenResponse {
         TokenResponse {

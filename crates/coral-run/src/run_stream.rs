@@ -440,7 +440,7 @@ impl RunModule {
         resumed: bool,
         started_at: &std::sync::atomic::AtomicI64,
     ) -> Result<Start, Error> {
-        let checked_at = self.now()?.max(run.accepted_at_unix_nanos);
+        let checked_at = self.now().max(run.accepted_at_unix_nanos);
         // A start mark that landed unanswered may have outlived its
         // deadline meanwhile: the Run times out, unstarted.
         if resumed && run.deadline_passed(checked_at) {
@@ -460,7 +460,7 @@ impl RunModule {
             .map_err(Error::from);
         // The start mark is dated after the recheck's holds, and authority
         // must still hold at that instant.
-        let now = self.now()?.max(checked_at);
+        let now = self.now().max(checked_at);
         let authority = checked.and_then(|(actor, evidence)| {
             evidence
                 .require_current_at(coral_db::UnixNanos::new(now))
@@ -597,7 +597,7 @@ impl RunModule {
             transaction.commit().await?;
             return Ok(WireEnd::NotHeld);
         }
-        let now = self.now()?.max(run.accepted_at_unix_nanos);
+        let now = self.now().max(run.accepted_at_unix_nanos);
         run_repository::finish_taken_run(&mut transaction, &run, claim_id, &outcome, now).await?;
         transaction.commit().await?;
         crate::trace::record_run_end(&run, &RunEnd::Unstarted(&outcome), now);

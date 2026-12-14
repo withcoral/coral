@@ -149,7 +149,7 @@ impl RunModule {
         let agents = self
             .visibility_scope_in_transaction(tx, actor, workspace)
             .await?;
-        let now = self.now()?;
+        let now = self.now();
         if let Some(selection) = selection {
             let authority = self
                 .workspaces

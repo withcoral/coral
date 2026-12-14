@@ -220,7 +220,7 @@ impl RunModule {
             return Err(Error::InvalidInput("invalid Event page size".into()));
         }
         let run = self.human_run(tx, actor, workspace, id).await?;
-        let now = self.now()?;
+        let now = self.now();
         let mut summary = human_summary(tx, actor, &run, now).await?;
         crate::required_actions::populate_summaries(
             tx,
@@ -333,7 +333,7 @@ impl RunModule {
                 tx, workspace, id, sequence,
             )
             .await?,
-            run: human_summary(tx, actor, &run, self.now()?).await?,
+            run: human_summary(tx, actor, &run, self.now()).await?,
             event,
         })
     }
@@ -367,7 +367,7 @@ impl RunModule {
             .await?
             .ok_or(Error::RunNotFound)?;
         let run = self.human_run(tx, actor, workspace, &run_id).await?;
-        crate::inspection_repository::invocation(tx, &run, id, self.now()?).await
+        crate::inspection_repository::invocation(tx, &run, id, self.now()).await
     }
 }
 async fn human_summary(

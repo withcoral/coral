@@ -76,7 +76,7 @@ impl RunModule {
             transaction.commit().await?;
             return Ok(());
         }
-        let now = self.now()?.max(run.accepted_at_unix_nanos);
+        let now = self.now().max(run.accepted_at_unix_nanos);
         let cancellation = RequestedTermination::new(
             RunTerminationKind::Canceled,
             Some(actor.principal().clone()),
@@ -172,7 +172,7 @@ impl RunModule {
         {
             return Err(Error::ClaimMismatch);
         }
-        let now = self.now()?.max(run.accepted_at_unix_nanos);
+        let now = self.now().max(run.accepted_at_unix_nanos);
         let (kind, ended_at) =
             end_in_one_chunk(&mut transaction, &run, decided.cloned(), now).await?;
         *attempted = Some(kind);

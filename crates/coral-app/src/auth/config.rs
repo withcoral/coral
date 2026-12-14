@@ -428,7 +428,9 @@ impl ResolvedAuthSettings {
 
     /// How an Organization Owner invites people in this deployment.
     pub(crate) fn invite_mode(&self) -> coral_workspace::InviteMode {
-        if self.admission() == Admission::Invited || self.directory.is_some() {
+        if self.is_built_in() {
+            coral_workspace::InviteMode::CredentialLink
+        } else if self.admission() == Admission::Invited || self.directory.is_some() {
             coral_workspace::InviteMode::IdentityProvider
         } else {
             coral_workspace::InviteMode::None
@@ -1842,6 +1844,25 @@ mod tests {
             .expect("the built-in mode");
         assert_eq!(name.as_str(), "built-in");
         assert_eq!(mode.first_owner(), None);
+        assert_eq!(
+            resolved.invite_mode(),
+            coral_workspace::InviteMode::CredentialLink
+        );
+        let with_directory = auth_settings_with_built_in(&format!(
+            "{}\n[auth.directory]\nurl = 'https://directory.example.test/v1'\ntoken_env = 'DIRECTORY_TOKEN'\n",
+            with_mode("'built-in'", "")
+        ))
+        .expect("built-in with directory hook")
+        .expect("auth settings")
+        .resolve_runtime_dependencies(&dir.path().join("config.toml"), &|name| {
+            Ok((name == "DIRECTORY_TOKEN").then(|| "dir-token-0123456789".to_string()))
+        })
+        .expect("resolved built-in with directory")
+        .0;
+        assert_eq!(
+            with_directory.invite_mode(),
+            coral_workspace::InviteMode::CredentialLink
+        );
 
         for (extra, field) in [
             (

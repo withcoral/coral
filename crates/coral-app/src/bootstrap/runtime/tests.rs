@@ -1310,11 +1310,21 @@ async fn user_identifier_rows(dir: &std::path::Path) -> Vec<(String, String, Str
 }
 
 /// Every sign-in mode (`oidc`, `built-in`, and a registered mode) reports its
-/// own mode name on the running runtime, and local mode reports none.
+/// own mode name and [`coral_workspace::InviteMode`] on the runtime, and local
+/// mode reports none.
 #[tokio::test]
 async fn runtime_reports_the_configured_sign_in_mode_in_every_mode() {
+    use coral_workspace::InviteMode;
+
     let cases = [
-        ("local mode without [auth]", None, false, false, None),
+        (
+            "local mode without [auth]",
+            None,
+            false,
+            false,
+            None,
+            InviteMode::None,
+        ),
         (
             "OIDC with omitted mode",
             Some(
@@ -1324,6 +1334,7 @@ async fn runtime_reports_the_configured_sign_in_mode_in_every_mode() {
             false,
             false,
             Some("oidc"),
+            InviteMode::None,
         ),
         (
             "OIDC with explicit mode",
@@ -1334,6 +1345,19 @@ async fn runtime_reports_the_configured_sign_in_mode_in_every_mode() {
             false,
             false,
             Some("oidc"),
+            InviteMode::None,
+        ),
+        (
+            "OIDC with invited admission",
+            Some(
+                "mode = 'oidc'\nadmission = 'invited'\n\
+                 issuer = 'https://accounts.example.test'\n\
+                 client_id = 'upstream-client'\nclient_secret = 'test-secret'\n",
+            ),
+            false,
+            false,
+            Some("oidc"),
+            InviteMode::IdentityProvider,
         ),
         (
             "registered sign-in mode",
@@ -1341,6 +1365,7 @@ async fn runtime_reports_the_configured_sign_in_mode_in_every_mode() {
             true,
             false,
             Some("test"),
+            InviteMode::None,
         ),
         (
             "Built-in Sign-in",
@@ -1348,10 +1373,13 @@ async fn runtime_reports_the_configured_sign_in_mode_in_every_mode() {
             false,
             true,
             Some("built-in"),
+            InviteMode::CredentialLink,
         ),
     ];
 
-    for (case, provider, register_test_mode, enable_built_in, expected_mode) in cases {
+    for (case, provider, register_test_mode, enable_built_in, expected_mode, expected_invite) in
+        cases
+    {
         let temp = TempDir::new().unwrap();
         match provider {
             Some(provider_toml) => write_auth_config_with_provider(temp.path(), provider_toml),
@@ -1371,6 +1399,7 @@ async fn runtime_reports_the_configured_sign_in_mode_in_every_mode() {
             .await
             .unwrap_or_else(|error| panic!("{case}: {error}"));
         assert_eq!(server.sign_in_mode(), expected_mode, "{case}");
+        assert_eq!(server.invite_mode, expected_invite, "{case}");
         server.shutdown().await.unwrap();
     }
 }

@@ -168,7 +168,7 @@ impl RunModule {
         self.admission.check()?;
         self.check_cloud_unpaused()?;
         self.workspaces
-            .check_run_admission(actor, workspace_id, coral_db::UnixNanos::new(self.now()?))
+            .check_run_admission(actor, workspace_id, coral_db::UnixNanos::new(self.now()))
             .await?;
         let (package, linked) = self
             .compile_submission(actor, workspace_id, submission.source())
@@ -212,11 +212,11 @@ impl RunModule {
                 transaction,
                 actor,
                 workspace_id,
-                coral_db::UnixNanos::new(self.now()?),
+                coral_db::UnixNanos::new(self.now()),
             )
             .await?;
         hold_linked_sources(transaction, workspace_id, actor, &linked).await?;
-        let accepted_at_unix_nanos = self.now()?;
+        let accepted_at_unix_nanos = self.now();
         authority.require_current_at(coral_db::UnixNanos::new(accepted_at_unix_nanos))?;
         // The primary key proves the identifier unused: a conflict writes
         // nothing, and the next attempt draws fresh words.
@@ -735,7 +735,7 @@ impl RunModule {
         call_paths: &[String],
     ) -> Result<Vec<String>, Error> {
         let mut transaction = self.database.begin_read_snapshot().await?;
-        let now = self.now()?;
+        let now = self.now();
         let mut callable = Vec::new();
         for call_path in call_paths {
             if coral_provider::resolves_invocation_tool_in_snapshot(

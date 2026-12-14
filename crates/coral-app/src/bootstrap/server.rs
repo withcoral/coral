@@ -551,7 +551,7 @@ pub(crate) struct PrivateListeners {
     authentication: coral_auth::PrincipalAuthentication,
     /// The instance's one clock, the one `authentication` reads.
     clock: Arc<dyn coral_db::Clock>,
-    invite_mode: coral_workspace::InviteMode,
+    pub(super) invite_mode: coral_workspace::InviteMode,
     run_executors: RunExecutorLink,
     held_authorization_server: Option<Box<CoralAuthorizationServer>>,
     /// What startup made of the configured License, for the launcher to show.
