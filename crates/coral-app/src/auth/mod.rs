@@ -12,6 +12,9 @@ pub use request::WorkspaceAuthentication;
 #[cfg(test)]
 mod request_tests;
 
+pub use authorization_server::credential_link_page::{
+    CREDENTIAL_LINK_PATH, CredentialLinkUrl, credential_link_url,
+};
 #[cfg(test)]
 pub(crate) use authorization_server::test_workspace_workflow;
 pub use authorization_server::{CoralAuthorizationServer, RunningCoralAuthorizationServer};

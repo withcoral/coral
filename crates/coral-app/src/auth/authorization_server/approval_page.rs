@@ -105,7 +105,8 @@ pub(super) fn browser_binding_for_page(
 }
 
 /// Verified browser-bound POST form envelope shared by authorization-server
-/// HTML pages (approval, Workspace choice, first-owner claim, and password join).
+/// HTML pages (approval, Workspace choice, first-owner claim, password join,
+/// and Credential Link).
 pub(super) struct BrowserBoundForm {
     pub(super) browser_binding: BrowserBinding,
     pub(super) body: Zeroizing<Vec<u8>>,
