@@ -139,34 +139,43 @@ pub(super) async fn register(
     user: &UserId,
     subscription: &Subscription<'_>,
     now: UnixNanos,
-) -> Result<String, Error> {
+    transfer: bool,
+) -> Result<Option<String>, Error> {
     use NotificationSubscriptions as S;
     let (id, sealed) = seal_subscription(vault, user, subscription)?;
-    tx.execute_change(
-        Query::insert()
-            .into_table(S::Table)
-            .columns([
-                S::EndpointDigest,
-                S::UserId,
-                S::SealedSubscription,
-                S::LastSignedInAt,
-            ])
-            .values_panic([
-                id.as_str().into(),
-                user.as_str().into(),
-                sealed.into(),
-                now.into(),
-            ])
-            .on_conflict(
-                OnConflict::column(S::EndpointDigest)
-                    .update_columns([S::UserId, S::SealedSubscription])
-                    .value(S::LastSignedInAt, last_use(user, now))
-                    .to_owned(),
-            )
-            .to_owned(),
-    )
-    .await?;
-    Ok(id)
+    let mut conflict = OnConflict::column(S::EndpointDigest);
+    if transfer {
+        conflict
+            .update_columns([S::UserId, S::SealedSubscription])
+            .value(S::LastSignedInAt, last_use(user, now));
+    } else {
+        // Restore a missing browser, but only advance last use for an existing one.
+        conflict
+            .value(S::LastSignedInAt, now)
+            .action_and_where(Expr::col((S::Table, S::UserId)).eq(user.as_str()))
+            .action_and_where(Expr::col((S::Table, S::LastSignedInAt)).lt(now));
+    }
+    let written = tx
+        .execute_change(
+            Query::insert()
+                .into_table(S::Table)
+                .columns([
+                    S::EndpointDigest,
+                    S::UserId,
+                    S::SealedSubscription,
+                    S::LastSignedInAt,
+                ])
+                .values_panic([
+                    id.as_str().into(),
+                    user.as_str().into(),
+                    sealed.into(),
+                    now.into(),
+                ])
+                .on_conflict(conflict)
+                .to_owned(),
+        )
+        .await?;
+    Ok((written == 1).then_some(id))
 }
 
 pub(super) async fn renew(

@@ -11,7 +11,7 @@ import { useTheme } from '@/wax/theme/theme-provider'
 import { ActionDialog, NameInput } from '@/views/management/forms'
 import type { FormContext, WorkspaceView } from '@/views/management/types'
 import type { ActionCount } from '@/lib/activity-live-types'
-import { settingsNav } from '@/components/settings/settings-nav'
+import { settingsPath } from '@/components/settings/settings-nav'
 import { useReturnTo } from '@/components/settings/use-return-to'
 import { SettingsSidebar } from './settings-sidebar'
 import * as styles from './sidebar.css'
@@ -238,8 +238,6 @@ function SidebarContents({
   const showProfile = people && builtInSignIn
   const inSettings = area === 'settings'
   const reader = { organizationOwner, people, secretStoresEnabled, cloudManaged }
-  // The section Settings opens: the first one this reader has.
-  const firstSection = settingsNav(reader)[0]
   const switchOrganizationUrl = people && consoleUrl ? `${consoleUrl}/organizations` : undefined
   const logout = useRef<HTMLFormElement>(null)
   // You open a Workspace only as its member, so every entry here is one of yours.
@@ -363,27 +361,20 @@ function SidebarContents({
           <Menu.Content align={isMinimized ? 'end' : 'start'} side={isMinimized ? 'right' : 'top'}>
             <AppearanceMenu />
             <Menu.Separator />
-            {(showProfile || firstSection || switchOrganizationUrl) && (
-              <>
-                {showProfile && (
-                  <Menu.Item to="/profile" icon="User">
-                    Profile
-                  </Menu.Item>
-                )}
-                {/* Only an organization owner has settings. */}
-                {firstSection && (
-                  <Menu.Item to={firstSection.to} icon="Settings">
-                    Settings
-                  </Menu.Item>
-                )}
-                {switchOrganizationUrl && (
-                  <Menu.Item href={switchOrganizationUrl} icon="Building2">
-                    Switch organization
-                  </Menu.Item>
-                )}
-                <Menu.Separator />
-              </>
+            {showProfile && (
+              <Menu.Item to="/profile" icon="User">
+                Profile
+              </Menu.Item>
             )}
+            <Menu.Item to={settingsPath.notifications} icon="Settings">
+              Settings
+            </Menu.Item>
+            {switchOrganizationUrl && (
+              <Menu.Item href={switchOrganizationUrl} icon="Building2">
+                Switch organization
+              </Menu.Item>
+            )}
+            <Menu.Separator />
             {auth.mode === 'required' ? (
               <Form action="/logout" method="post" ref={logout}>
                 <input name="csrf" type="hidden" value={auth.csrfToken} />

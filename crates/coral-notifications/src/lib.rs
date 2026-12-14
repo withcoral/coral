@@ -99,16 +99,32 @@ impl<'a> Registration<'a> {
     ///
     /// # Errors
     /// A storage or encryption failure rolls back the registration.
-    pub async fn commit(mut self, now: UnixNanos) -> Result<(), Error> {
-        let id = repository::register(
+    pub async fn commit(self, now: UnixNanos) -> Result<(), Error> {
+        self.save(now, true).await
+    }
+
+    /// Restore a missing subscription or advance last use without changing ownership or keys.
+    ///
+    /// # Errors
+    /// A storage or encryption failure rolls back the renewal.
+    pub async fn renew(self, now: UnixNanos) -> Result<(), Error> {
+        self.save(now, false).await
+    }
+
+    async fn save(mut self, now: UnixNanos, transfer: bool) -> Result<(), Error> {
+        if let Some(id) = repository::register(
             &mut self.transaction,
             self.vault,
             self.user,
             &self.browser,
             now,
+            transfer,
         )
-        .await?;
-        repository::trim_others(&mut self.transaction, self.user, &id, MAX_BROWSERS - 1).await?;
+        .await?
+        {
+            repository::trim_others(&mut self.transaction, self.user, &id, MAX_BROWSERS - 1)
+                .await?;
+        }
         self.transaction.commit().await?;
         Ok(())
     }

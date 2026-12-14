@@ -817,6 +817,7 @@ async fn web_push_is_reef_only_and_keeps_subscription_details_out_of_errors() {
         .renew_web_push(request(
             wire::RenewWebPushRequest {
                 subscription: Some(browser),
+                web_session_digest: session,
             },
             &token,
             "reef",

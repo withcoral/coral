@@ -33,9 +33,10 @@ export default [
       route('workspaces/:workspace/approvals', 'routes/approvals.tsx'),
       route('workspaces/:workspace/approvals/:approval', 'routes/approval.tsx'),
       route('workspaces/:workspace/runs/:run', 'routes/run.tsx'),
-      // The organization's settings. Their layout is what tells the shell to show
+      // The settings. Their layout is what tells the shell to show
       // the settings nav, whatever the page's path.
       layout('routes/settings.tsx', [
+        route('settings/notifications', 'routes/settings-notifications.tsx'),
         route('organization/general', 'routes/organization-general.tsx'),
         route('organization/members', 'routes/organization-members.tsx'),
         route('organization/workspaces', 'routes/organization-workspaces.tsx'),

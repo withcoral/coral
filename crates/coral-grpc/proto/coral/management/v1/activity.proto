@@ -12,7 +12,7 @@ service ActivityService {
   }
   // Explicitly enables this browser for the signed-in User across Workspaces.
   rpc RegisterWebPush(RegisterWebPushRequest) returns (RegisterWebPushResponse);
-  // Refreshes the caller's existing subscription without creating or transferring one.
+  // Renews or restores the caller's subscription without transferring ownership.
   rpc RenewWebPush(RenewWebPushRequest) returns (RenewWebPushResponse);
   // Removes this browser only if the caller owns it.
   rpc RemoveWebPush(RemoveWebPushRequest) returns (RemoveWebPushResponse);
@@ -117,10 +117,13 @@ message RegisterWebPushRequest {
 // The caller now owns the subscription.
 message RegisterWebPushResponse {}
 
-// A signed-in page load can renew only the caller's existing subscription.
+// A signed-in page load never takes another User's subscription.
 message RenewWebPushRequest {
   // The browser's current subscription.
   WebPushSubscription subscription = 1;
+  // Base64url SHA-256 of the requesting Web Session handle. Without it,
+  // older Reef clients can only refresh an existing registration.
+  string web_session_digest = 2;
 }
 // Does not reveal whether the browser is registered or who owns it.
 message RenewWebPushResponse {}

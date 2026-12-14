@@ -1,3 +1,4 @@
+import { useEffect, useEffectEvent } from 'react'
 import { OrganizationRole } from '@/generated/coral/management/v1/organization_membership_pb'
 import {
   data,
@@ -11,6 +12,7 @@ import type { Route } from './+types/app-shell'
 import { requestAuthContext } from '@/auth/server-context'
 import type { BrowserAuth, RequestAuth } from '@/auth/types'
 import { Sidebar } from '@/components/sidebar'
+import { renewNotifications } from '@/lib/web-push'
 import { loadActionCounts } from '@/lib/action-count.server'
 import { LocalDeploymentContext } from '@/lib/deployment'
 import { EditionContext } from '@/lib/edition'
@@ -67,6 +69,7 @@ export async function loader({ request, context }: Route.LoaderArgs) {
           ? { version: release.release.version, notesUrl: release.release.notesUrl }
           : undefined,
       auth,
+      currentUser: profile?.user,
       userName: profile?.displayName.trim() || profile?.email.trim() || undefined,
       workspaces: workspaces.map(sidebarWorkspaceView),
       form: formContext(context),
@@ -104,6 +107,17 @@ function browserAuth(auth: RequestAuth): BrowserAuth {
     : { mode: 'disabled' }
 }
 export default function AppShell({ loaderData }: Route.ComponentProps) {
+  // CSRF masks change on every loader revalidation. Renew once per signed-in
+  // document, without making notification availability a condition of opening it.
+  const renew = useEffectEvent((currentUser: string) => {
+    const { auth } = loaderData
+    if (auth.mode === 'required')
+      void renewNotifications(currentUser, auth.csrfToken).catch(() => {})
+  })
+  useEffect(() => {
+    if (loaderData.currentUser) renew(loaderData.currentUser)
+  }, [loaderData.currentUser])
+
   const actionSignal = useActionSignal(loaderData.actionCounts)
   const rootData = useRouteLoaderData('root') as { sidebarIsMinimized: boolean } | undefined
   const location = useLocation()

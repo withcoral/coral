@@ -8,9 +8,20 @@ import { coralWebSessionHandle } from '@/auth/session.server'
 import { appendSignOutCookies } from '@/auth/sign-out.server'
 import { assertManagementOrigin } from '@/lib/management.server'
 import { runtimeConfigContext } from '@/lib/runtime-config.server'
+import { signOutNotifications } from '@/lib/web-push'
 
 export async function loader() {
   return markAuthResponsePrivate(redirect('/'))
+}
+
+// Explicit sign-out alone clears this browser's preference. Session expiry
+// goes directly to the sign-in screen and leaves its subscription in place.
+export async function clientAction({ request, serverAction }: Route.ClientActionArgs) {
+  const csrf = (await request.clone().formData()).get('csrf')
+  if (typeof csrf === 'string') {
+    await signOutNotifications(csrf).catch(() => {})
+  }
+  return serverAction()
 }
 
 export async function action({ context, request }: Route.ActionArgs) {

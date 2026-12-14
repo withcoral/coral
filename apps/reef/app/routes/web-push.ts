@@ -28,13 +28,13 @@ export async function action({ request, context }: Route.ActionArgs) {
           p256dh: field(form, 'p256dh'),
           auth: field(form, 'auth'),
         }
+        const webSessionDigest = createHash('sha256')
+          .update(auth.session.handle)
+          .digest('base64url')
         if (intent === 'renew') {
-          await activity.renewWebPush({ subscription })
+          await activity.renewWebPush({ subscription, webSessionDigest })
         } else {
-          await activity.registerWebPush({
-            subscription,
-            webSessionDigest: createHash('sha256').update(auth.session.handle).digest('base64url'),
-          })
+          await activity.registerWebPush({ subscription, webSessionDigest })
         }
         break
       }

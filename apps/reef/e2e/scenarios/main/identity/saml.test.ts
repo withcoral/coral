@@ -120,8 +120,10 @@ test('SAML 2.0 sign-in provisions the first Owner and Members, preserves NameID 
         await gracePage
           .getByRole('button', { name: 'Open account menu for Grace Hopper', exact: true })
           .click()
+        await gracePage.getByRole('menuitem', { name: 'Settings', exact: true }).click()
+        await gracePage.getByRole('heading', { name: 'Notifications', exact: true }).waitFor()
         expect(
-          await gracePage.getByRole('menuitem', { name: 'Settings', exact: true }).count(),
+          await gracePage.getByRole('group', { name: 'Organization', exact: true }).count(),
         ).toBe(0)
 
         const minted = await browserOAuthIdentity(gracePage, target)
