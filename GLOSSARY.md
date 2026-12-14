@@ -861,7 +861,7 @@ Approval Request or an Account Connection Request. Any later kind (a Provider's 
 the same shape: one request with a deadline, decided by the person or role the Run names, and the first answer counts. A
 Run Update's `required_actions` lists the Run's current Required Actions.
 
-A Required Action of a Run that a User invoked reaches that User one way:
+Inside the AI app, the assistant's link reaches the User who invoked the Run.
 
 - The observing tool call returns it with the link to the page where the User decides it (an Approval Request's own
   address on the Approvals Page, or the person's account page for the Provider for a connection request).
@@ -869,13 +869,30 @@ A Required Action of a Run that a User invoked reaches that User one way:
 - The waiting call shows it to a client that asks for progress.
 - A client that renders MCP Apps shows it as one, when the assistant calls the tool that links the app.
 
-Reef holds the request from the moment it exists, so a page is never a second way in, and the assistant has no path to
-decide. Coral sends no MCP elicitation for a Required Action, and no notification apart from the waiting call's progress
-message. An Account Connection Request that several Runs wait on is one Required Action in each of their Run Updates.
+Reef holds the request from the moment it exists. The assistant cannot decide it. Coral sends no MCP
+elicitation or unsolicited MCP message. A Required Action Notification only opens the same Reef page.
+An Account Connection Request that several Runs wait on is one Required Action in each of their Run Updates.
 Each assistant passes it on, and the first answer settles it for all of them.
 
-_Avoid_: pending action, human action, elicitation, prompt, in-band prompt, notification, per-client route, assistant
-approval, allow-tool prompt as approval, Run preflight
+_Avoid_: pending action, human action, elicitation, prompt, in-band prompt, notification (a Required Action is not
+one; see Required Action Notification), per-client route, assistant approval, allow-tool prompt as approval, Run
+preflight
+
+**Required Action Notification**: A message outside the AI app that tells a person about a Required Action they
+can see in Reef. The invoking User gets a short time to answer first. An Agent's Approval Request can notify every
+Workspace Owner immediately. Coral sends no reminders while the request stays visible, though a sender crash or
+Desktop restart can cause a repeat. A request that leaves the queue and returns can notify again.
+The message carries safe Coral labels and a link to the Reef page where the person decides. It includes no
+arguments, Account details, Provider or Program text, or controls to decide.
+_Avoid_: reminder, treating a Required Action as a notification
+
+**Notification Subscription**: One browser profile's Web Push address and keys, registered to one User across
+Workspaces. The subscription survives Web Session expiry. It expires separately after 30 days without a signed-in
+Reef page load in that browser. It also ends when the User signs out there or the push service reports the
+endpoint gone. Organization Membership removal, User Disablement and a new Sign-in Credential end every
+subscription of that User. A Workspace Membership change affects which requests the User can see.
+Coral Desktop reads current notifications locally without a Notification Subscription.
+_Avoid_: device registration, Desktop subscription
 
 **Run Status Page**: The directly linked detail of one Program Run within Reef's activity interface, at one stable,
 non-secret URL. It is not a required standalone page. Every supported local or hosted deployment provides this
