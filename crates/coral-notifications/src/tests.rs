@@ -250,7 +250,7 @@ async fn refused_registrations_leave_all_subscriptions_unchanged() {
 /// Exercise the transport boundary without sending anything. The native VAPID
 /// helper drops :8443 and uses the message TTL as the token lifetime.
 #[test]
-fn an_encrypted_post_can_use_a_clock_selected_expiry_and_the_full_origin() {
+fn an_encrypted_post_can_use_an_explicit_expiry_and_the_full_origin() {
     use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation};
     use web_push_native::{WebPushBuilder, p256::pkcs8::EncodePrivateKey as _};
     let key = SecretKey::generate();

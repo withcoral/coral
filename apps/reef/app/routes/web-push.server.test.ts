@@ -87,19 +87,52 @@ it.each(['key', 'register', 'renew', 'remove'])(
   },
 )
 
-it('explains a blocked push host without exposing the endpoint or keys', async () => {
-  coral.transport = fakeManagementTransport({
-    activity: {
-      registerWebPush() {
-        throw coralRefusal(Code.InvalidArgument, 'WEB_PUSH_HOST_NOT_ALLOWED')
-      },
-    },
-  })
-  const response = await post('register', browser)
-  expect(response.status).toBe(400)
-  expect(await response.json()).toEqual({
+it.each([
+  {
+    reason: 'WEB_PUSH_DISABLED',
+    code: Code.FailedPrecondition,
+    status: 503,
+    error: 'Browser notifications are unavailable.',
+  },
+  {
+    reason: 'WEB_PUSH_HOST_NOT_ALLOWED',
+    code: Code.InvalidArgument,
+    status: 400,
     error: 'Your organization does not allow this push service.',
-  })
+  },
+  {
+    reason: 'INVALID_WEB_PUSH_ENDPOINT',
+    code: Code.InvalidArgument,
+    status: 400,
+    error: 'The push service needs a valid HTTPS address.',
+  },
+  {
+    reason: 'INVALID_WEB_PUSH_KEYS',
+    code: Code.InvalidArgument,
+    status: 400,
+    error: 'The browser notification keys are invalid.',
+  },
+])(
+  'explains $reason without exposing the endpoint or keys',
+  async ({ reason, code, status, error }) => {
+    coral.transport = fakeManagementTransport({
+      activity: {
+        registerWebPush() {
+          throw coralRefusal(code, reason)
+        },
+      },
+    })
+    const response = await post('register', browser)
+    expect(response.status).toBe(status)
+    expect(await response.json()).toEqual({ error })
+  },
+)
+
+it('rejects an unknown notification intent', async () => {
+  coral.transport = fakeManagementTransport({ activity: {} })
+  const response = await post('unknown', browser)
+  expect(response.status).toBe(400)
+  expect(await response.json()).toEqual({ error: 'Invalid notification request.' })
 })
 
 it('rejects local deployments and hosted requests without a CSRF token', async () => {

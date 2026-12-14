@@ -56,7 +56,7 @@ fn claims(token: &WebSessionToken) -> serde_json::Value {
 }
 
 #[tokio::test]
-async fn a_write_requires_a_live_web_session_even_if_its_access_token_still_works() {
+async fn a_web_session_can_be_held_until_sign_out() {
     let fixture = Fixture::new().await;
     let handle = fixture.web_session(HOUR).await;
     let digest = super::digest(&handle).unwrap();
