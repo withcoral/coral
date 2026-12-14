@@ -2,16 +2,43 @@
 
 use std::io;
 use std::path::Path;
+use std::time::Duration;
 
 use coral_db::{DatabaseOptions, DatabaseSystem, ReadOnlyDatabase};
 use rusqlite::OpenFlags;
 use sea_query::{Alias, Expr, ExprTrait as _, JoinType, Order, Query, SelectStatement};
 
-use super::migrations::rows_agree_with_migration_plan;
+use super::migrations::{rows_agree_with_migration_plan, rows_match_migration_plan_exactly};
 use crate::bootstrap::{AppError, StateRefusal};
 
 const CURRENT_DATABASE_FORMAT: &str = "coral-state-v1";
 const DATABASE_FORMAT_TABLE: &str = "coral_state_format";
+const SQLITE_INSPECT_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Result of inspecting a database read-only against this build's exact schema.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SchemaCheck {
+    /// The database has the current state format marker and its applied
+    /// migration ledger matches this build's migration plan step for step,
+    /// with no pending migrations and no migrations from a newer build.
+    CurrentBuild,
+    /// The database is missing, uninitialized, pre-v1, malformed, behind this
+    /// build's migrations, ahead of this build's migrations, or has drifted
+    /// migrations. Nothing was written or created.
+    Mismatch,
+}
+
+/// Verifies read-only that `config` already exists and has the current state
+/// format marker and exact migration-ledger agreement with this build's plan —
+/// without creating any file, table, or migration row.
+pub(crate) async fn check_exact_database_schema(
+    config: &DatabaseOptions,
+) -> Result<SchemaCheck, AppError> {
+    match config {
+        DatabaseOptions::Sqlite { path } => check_exact_sqlite_schema(path),
+        DatabaseOptions::Postgres { url } => check_exact_postgres_schema(url).await,
+    }
+}
 
 /// Verifies that an existing configured database belongs to the current Coral
 /// state format. An empty database is fresh and can be initialized later.
@@ -25,6 +52,179 @@ pub(super) async fn validate_database_state(config: &DatabaseOptions) -> Result<
     }
 }
 
+fn check_exact_sqlite_schema(path: &Path) -> Result<SchemaCheck, AppError> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() => {}
+        Ok(_) => return Ok(SchemaCheck::Mismatch),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(SchemaCheck::Mismatch),
+        Err(error) => return Err(error.into()),
+    }
+
+    let connection = match open_sqlite_read_only(path) {
+        Ok(connection) => connection,
+        Err(error) => return sqlite_exact_probe_error(&error),
+    };
+    let marker_exists = match sqlite_table_exists(&connection, DATABASE_FORMAT_TABLE) {
+        Ok(exists) => exists,
+        Err(error) => return sqlite_exact_probe_error(&error),
+    };
+    if !marker_exists {
+        return Ok(SchemaCheck::Mismatch);
+    }
+    let marker_rows = match read_sqlite_marker_rows(&connection) {
+        Ok(rows) => rows,
+        Err(error) => return sqlite_exact_probe_error(&error),
+    };
+    if validate_marker_rows(&marker_rows).is_err() {
+        return Ok(SchemaCheck::Mismatch);
+    }
+    let ledger_exists = match sqlite_table_exists(&connection, "_sqlx_migrations") {
+        Ok(exists) => exists,
+        Err(error) => return sqlite_exact_probe_error(&error),
+    };
+    if !ledger_exists {
+        return Ok(SchemaCheck::Mismatch);
+    }
+    let rows = match read_sqlite_ledger_rows(&connection) {
+        Ok(rows) => rows,
+        Err(error) => return sqlite_exact_probe_error(&error),
+    };
+    if rows_match_migration_plan_exactly(&rows, DatabaseSystem::Sqlite) {
+        Ok(SchemaCheck::CurrentBuild)
+    } else {
+        Ok(SchemaCheck::Mismatch)
+    }
+}
+
+async fn check_exact_postgres_schema(url: &str) -> Result<SchemaCheck, AppError> {
+    let database = ReadOnlyDatabase::connect_read_only(DatabaseOptions::Postgres {
+        url: url.to_string(),
+    })
+    .await?;
+    let result = check_exact_postgres_schema_on(&database).await;
+    database.close().await;
+    result
+}
+
+async fn check_exact_postgres_schema_on(
+    database: &ReadOnlyDatabase,
+) -> Result<SchemaCheck, AppError> {
+    let current_schema = postgres_current_schema(database).await?;
+    if !postgres_table_exists(database, &current_schema, DATABASE_FORMAT_TABLE).await? {
+        return Ok(SchemaCheck::Mismatch);
+    }
+    let marker_rows = match database.fetch_all(postgres_marker_rows()).await {
+        Ok(rows) => rows,
+        Err(error) => return postgres_exact_probe_error(error),
+    };
+    if validate_marker_rows(&marker_rows).is_err() {
+        return Ok(SchemaCheck::Mismatch);
+    }
+    if !postgres_table_exists(database, &current_schema, "_sqlx_migrations").await? {
+        return Ok(SchemaCheck::Mismatch);
+    }
+    let rows: Vec<(i64, Vec<u8>, bool)> = match database.fetch_all(postgres_ledger_rows()).await {
+        Ok(rows) => rows,
+        Err(error) => return postgres_exact_probe_error(error),
+    };
+    if rows_match_migration_plan_exactly(&rows, DatabaseSystem::Postgres) {
+        Ok(SchemaCheck::CurrentBuild)
+    } else {
+        Ok(SchemaCheck::Mismatch)
+    }
+}
+
+fn open_sqlite_read_only(path: &Path) -> Result<rusqlite::Connection, rusqlite::Error> {
+    let connection = rusqlite::Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    connection.busy_timeout(SQLITE_INSPECT_BUSY_TIMEOUT)?;
+    Ok(connection)
+}
+
+fn sqlite_table_exists(
+    connection: &rusqlite::Connection,
+    table_name: &str,
+) -> Result<bool, rusqlite::Error> {
+    connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?1)",
+        [table_name],
+        |row| row.get(0),
+    )
+}
+
+fn read_sqlite_marker_rows(
+    connection: &rusqlite::Connection,
+) -> Result<Vec<(String, String)>, rusqlite::Error> {
+    connection
+        .prepare("SELECT id, format FROM coral_state_format ORDER BY id")
+        .and_then(|mut statement| {
+            statement
+                .query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })?
+                .collect::<Result<Vec<_>, _>>()
+        })
+}
+
+fn read_sqlite_ledger_rows(
+    connection: &rusqlite::Connection,
+) -> Result<Vec<(i64, Vec<u8>, bool)>, rusqlite::Error> {
+    connection
+        .prepare("SELECT version, checksum, success FROM _sqlx_migrations ORDER BY version")
+        .and_then(|mut statement| {
+            statement
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+                .collect::<Result<Vec<_>, _>>()
+        })
+}
+
+async fn postgres_current_schema(database: &ReadOnlyDatabase) -> Result<String, AppError> {
+    let current_schema: Option<(String,)> = database
+        .fetch_optional(
+            Query::select()
+                .expr(Expr::cust("current_schema()"))
+                .to_owned(),
+        )
+        .await?;
+    Ok(current_schema
+        .ok_or_else(|| {
+            AppError::from(coral_db::Error::Config(
+                "Postgres has no current schema".to_owned(),
+            ))
+        })?
+        .0)
+}
+
+fn postgres_ledger_rows() -> SelectStatement {
+    Query::select()
+        .columns([
+            Alias::new("version"),
+            Alias::new("checksum"),
+            Alias::new("success"),
+        ])
+        .from(Alias::new("_sqlx_migrations"))
+        .order_by(Alias::new("version"), Order::Asc)
+        .to_owned()
+}
+
+fn sqlite_exact_probe_error(error: &rusqlite::Error) -> Result<SchemaCheck, AppError> {
+    if is_sqlite_unavailable(error) {
+        Err(database_probe_unavailable_error())
+    } else {
+        Ok(SchemaCheck::Mismatch)
+    }
+}
+
+fn postgres_exact_probe_error(error: coral_db::Error) -> Result<SchemaCheck, AppError> {
+    if error.is_schema_shape_error() {
+        Ok(SchemaCheck::Mismatch)
+    } else {
+        Err(error.into())
+    }
+}
+
 fn validate_sqlite(path: &Path) -> Result<(), AppError> {
     match std::fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_file() => {}
@@ -33,29 +233,11 @@ fn validate_sqlite(path: &Path) -> Result<(), AppError> {
         Err(error) => return Err(error.into()),
     }
 
-    let connection = rusqlite::Connection::open_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(pre_v1_database_probe_error)?;
-    let marker_exists: bool = connection
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?1)",
-            [DATABASE_FORMAT_TABLE],
-            |row| row.get(0),
-        )
+    let connection = open_sqlite_read_only(path).map_err(pre_v1_database_probe_error)?;
+    let marker_exists = sqlite_table_exists(&connection, DATABASE_FORMAT_TABLE)
         .map_err(pre_v1_database_probe_error)?;
     if marker_exists {
-        let rows = connection
-            .prepare("SELECT id, format FROM coral_state_format ORDER BY id")
-            .and_then(|mut statement| {
-                statement
-                    .query_map([], |row| {
-                        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-                    })?
-                    .collect::<Result<Vec<_>, _>>()
-            })
-            .map_err(malformed_database_probe_error)?;
+        let rows = read_sqlite_marker_rows(&connection).map_err(malformed_database_probe_error)?;
         validate_marker_rows(&rows)?;
         return validate_sqlite_migration_ledger(&connection);
     }
@@ -85,20 +267,7 @@ async fn validate_postgres(url: &str) -> Result<(), AppError> {
 }
 
 async fn validate_postgres_on(database: &ReadOnlyDatabase) -> Result<(), AppError> {
-    let current_schema: Option<(String,)> = database
-        .fetch_optional(
-            Query::select()
-                .expr(Expr::cust("current_schema()"))
-                .to_owned(),
-        )
-        .await?;
-    let current_schema = current_schema
-        .ok_or_else(|| {
-            AppError::from(coral_db::Error::Config(
-                "Postgres has no current schema".to_owned(),
-            ))
-        })?
-        .0;
+    let current_schema = postgres_current_schema(database).await?;
     if postgres_table_exists(database, &current_schema, DATABASE_FORMAT_TABLE).await? {
         let marker_rows = database
             .fetch_all(postgres_marker_rows())
@@ -189,24 +358,12 @@ fn postgres_schema_objects(current_schema: &str) -> SelectStatement {
 }
 
 fn validate_sqlite_migration_ledger(connection: &rusqlite::Connection) -> Result<(), AppError> {
-    let ledger_exists: bool = connection
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = '_sqlx_migrations')",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(malformed_database_probe_error)?;
-    if !ledger_exists {
+    if !sqlite_table_exists(connection, "_sqlx_migrations")
+        .map_err(malformed_database_probe_error)?
+    {
         return Err(malformed_database_marker_error());
     }
-    let rows = connection
-        .prepare("SELECT version, checksum, success FROM _sqlx_migrations ORDER BY version")
-        .and_then(|mut statement| {
-            statement
-                .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
-                .collect::<Result<Vec<_>, _>>()
-        })
-        .map_err(malformed_database_probe_error)?;
+    let rows = read_sqlite_ledger_rows(connection).map_err(malformed_database_probe_error)?;
     validate_ledger_rows(&rows, DatabaseSystem::Sqlite)
 }
 
@@ -218,17 +375,7 @@ async fn validate_postgres_migration_ledger(
         return Err(malformed_database_marker_error());
     }
     let rows: Vec<(i64, Vec<u8>, bool)> = database
-        .fetch_all(
-            Query::select()
-                .columns([
-                    Alias::new("version"),
-                    Alias::new("checksum"),
-                    Alias::new("success"),
-                ])
-                .from(Alias::new("_sqlx_migrations"))
-                .order_by(Alias::new("version"), Order::Asc)
-                .to_owned(),
-        )
+        .fetch_all(postgres_ledger_rows())
         .await
         .map_err(malformed_database_probe_error)?;
     validate_ledger_rows(&rows, DatabaseSystem::Postgres)
@@ -257,9 +404,9 @@ fn validate_marker_rows(rows: &[(String, String)]) -> Result<(), AppError> {
     }
 }
 
-fn pre_v1_database_probe_error(error: rusqlite::Error) -> AppError {
-    let unavailable = matches!(
-        &error,
+fn is_sqlite_unavailable(error: &rusqlite::Error) -> bool {
+    matches!(
+        error,
         rusqlite::Error::SqliteFailure(code, _)
             if matches!(
                 code.code,
@@ -271,7 +418,11 @@ fn pre_v1_database_probe_error(error: rusqlite::Error) -> AppError {
                     | rusqlite::ffi::ErrorCode::CannotOpen
                     | rusqlite::ffi::ErrorCode::FileLockingProtocolFailed
             )
-    );
+    )
+}
+
+fn pre_v1_database_probe_error(error: rusqlite::Error) -> AppError {
+    let unavailable = is_sqlite_unavailable(&error);
     drop(error);
     if unavailable {
         database_probe_unavailable_error()
@@ -685,5 +836,171 @@ mod tests {
         url.query_pairs_mut()
             .append_pair("options[search_path]", search_path);
         DatabaseOptions::Postgres { url: url.into() }
+    }
+
+    #[tokio::test]
+    async fn exact_schema_check_accepts_only_this_builds_plan_without_writing() {
+        use sqlx::SqlSafeStr as _;
+
+        // Current build schema is accepted.
+        let current = TestDatabase::new(coral_db::migration_plan())
+            .await
+            .expect("apply current migrations");
+        let before = ledger_rows(&current).await;
+        assert_eq!(
+            super::check_exact_database_schema(current.options())
+                .await
+                .expect("check current schema"),
+            super::SchemaCheck::CurrentBuild
+        );
+        assert_eq!(ledger_rows(&current).await, before);
+
+        // Missing / uninitialized database is refused without creating a file or table.
+        let system = coral_test_support::selected_database().expect("selected database");
+        match system {
+            coral_db::DatabaseSystem::Sqlite => {
+                let temp = tempfile::tempdir().expect("tempdir");
+                let missing = temp.path().join("missing.db");
+                assert_eq!(
+                    super::check_exact_database_schema(&DatabaseOptions::Sqlite {
+                        path: missing.clone(),
+                    })
+                    .await
+                    .expect("check missing sqlite"),
+                    super::SchemaCheck::Mismatch
+                );
+                assert!(!missing.exists(), "missing sqlite file must not be created");
+            }
+            coral_db::DatabaseSystem::Postgres => {
+                let empty = coral_test_support::empty_postgres_schema(
+                    coral_test_support::SearchPath::WithPublic,
+                )
+                .await
+                .expect("empty postgres schema");
+                assert_eq!(
+                    super::check_exact_database_schema(&empty)
+                        .await
+                        .expect("check empty postgres"),
+                    super::SchemaCheck::Mismatch
+                );
+            }
+        }
+
+        // Behind by 1 migration (pending migration) is refused without applying it.
+        let behind = TestDatabase::new(coral_db::migration_plan())
+            .await
+            .expect("apply current migrations");
+        behind
+            .execute_fixture_sql(
+                "DELETE FROM _sqlx_migrations \
+                 WHERE version = (SELECT MAX(version) FROM _sqlx_migrations)",
+            )
+            .await
+            .expect("drop latest migration ledger row");
+        let before_behind = ledger_rows(&behind).await;
+        assert_eq!(
+            super::check_exact_database_schema(behind.options())
+                .await
+                .expect("check behind schema"),
+            super::SchemaCheck::Mismatch
+        );
+        assert_eq!(ledger_rows(&behind).await, before_behind);
+
+        // Ahead by 1 migration (newer build) is refused without modifying the ledger.
+        let newer = coral_test_support::migration_plan_with([sqlx::migrate::Migration::new(
+            9001,
+            "from a newer Coral".into(),
+            sqlx::migrate::MigrationType::Simple,
+            "CREATE TABLE newer_coral_exact_fixture (id TEXT PRIMARY KEY)".into_sql_str(),
+            false,
+        )]);
+        let ahead = TestDatabase::new(&newer)
+            .await
+            .expect("apply newer migrations");
+        let before_ahead = ledger_rows(&ahead).await;
+        assert_eq!(
+            super::check_exact_database_schema(ahead.options())
+                .await
+                .expect("check ahead schema"),
+            super::SchemaCheck::Mismatch
+        );
+        assert_eq!(ledger_rows(&ahead).await, before_ahead);
+    }
+
+    #[derive(Debug)]
+    struct FakePgError(&'static str);
+
+    impl std::fmt::Display for FakePgError {
+        fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(formatter, "sqlstate {}", self.0)
+        }
+    }
+
+    impl std::error::Error for FakePgError {}
+
+    impl sqlx::error::DatabaseError for FakePgError {
+        fn message(&self) -> &str {
+            self.0
+        }
+
+        fn code(&self) -> Option<std::borrow::Cow<'_, str>> {
+            Some(std::borrow::Cow::Borrowed(self.0))
+        }
+
+        fn as_error(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+
+        fn as_error_mut(&mut self) -> &mut (dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+
+        fn into_error(self: Box<Self>) -> Box<dyn std::error::Error + Send + Sync + 'static> {
+            self
+        }
+
+        fn kind(&self) -> sqlx::error::ErrorKind {
+            sqlx::error::ErrorKind::Other
+        }
+    }
+
+    #[test]
+    fn postgres_exact_probe_error_preserves_permission_and_operational_errors() {
+        for code in ["42703", "42P01", "42804", "42809"] {
+            let err = coral_db::Error::Sqlx(sqlx::Error::Database(Box::new(FakePgError(code))));
+            assert_eq!(
+                super::postgres_exact_probe_error(err).expect(code),
+                super::SchemaCheck::Mismatch,
+                "{code}"
+            );
+        }
+        assert_eq!(
+            super::postgres_exact_probe_error(coral_db::Error::Sqlx(sqlx::Error::ColumnNotFound(
+                "format".to_owned()
+            )))
+            .expect("column not found"),
+            super::SchemaCheck::Mismatch
+        );
+
+        for (label, err) in [
+            (
+                "insufficient privilege (42501)",
+                coral_db::Error::Sqlx(sqlx::Error::Database(Box::new(FakePgError("42501")))),
+            ),
+            (
+                "admin shutdown (57P01)",
+                coral_db::Error::Sqlx(sqlx::Error::Database(Box::new(FakePgError("57P01")))),
+            ),
+            (
+                "pool timeout",
+                coral_db::Error::Sqlx(sqlx::Error::PoolTimedOut),
+            ),
+        ] {
+            let result = super::postgres_exact_probe_error(err);
+            assert!(
+                matches!(result, Err(AppError::Database(_))),
+                "{label}: {result:?}"
+            );
+        }
     }
 }

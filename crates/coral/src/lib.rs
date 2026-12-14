@@ -1,5 +1,6 @@
-//! The `coral` process: starts the runtime, runs a Run Executor, or reports
-//! its version. A hidden `embed-check` times the embedding model.
+//! The `coral` process: starts the runtime, runs a Run Executor, recovers an
+//! Organization Owner, or reports its version. A hidden `embed-check` times
+//! the embedding model.
 //!
 //! Application composition belongs to `coral-app`. This process parses its
 //! arguments, reports where the runtime listens, and maps signals and errors
@@ -32,6 +33,7 @@ use coral_app::bootstrap::is_loopback_ip;
 use tokio::sync::oneshot;
 
 mod embed_check;
+mod recover_owner;
 
 /// This binary's version and the commit it was built from.
 const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "+", env!("CORAL_GIT_SHA"));
@@ -48,6 +50,8 @@ struct ProcessArgs {
 enum Command {
     /// Runs a Run Executor, which dials Coral and holds its pull stream.
     RunExecutor(RunExecutorArgs),
+    /// Issues a one-time Credential Link for an Organization Owner.
+    RecoverOwner(recover_owner::RecoverOwnerArgs),
     /// Loads the embedding model and times query embedding.
     #[command(hide = true)]
     EmbedCheck(embed_check::EmbedCheckArgs),
@@ -153,6 +157,9 @@ pub async fn run(extensions: coral_app::Extensions) -> ExitCode {
             let result = run_executor(args).await;
             let _flushed = tokio::task::spawn_blocking(coral_app::shutdown_tracing).await;
             Some(result)
+        }
+        Some(Command::RecoverOwner(args)) => {
+            Some(recover_owner::run(&args, extensions.clone()).await)
         }
         Some(Command::EmbedCheck(args)) => Some(embed_check::run(&args)),
         None => None,
@@ -729,5 +736,16 @@ mod tests {
                     .to_owned()
             )
         );
+    }
+
+    #[test]
+    fn recover_owner_subcommand_parses_email_argument() {
+        let parsed = ProcessArgs::try_parse_from(["coral", "recover-owner", "owner@example.test"])
+            .expect("parse recover-owner");
+        match parsed.command {
+            Some(Command::RecoverOwner(args)) => assert_eq!(args.email, "owner@example.test"),
+            other => panic!("expected RecoverOwner, got {other:?}"),
+        }
+        let _ = ProcessArgs::try_parse_from(["coral", "recover-owner"]).unwrap_err();
     }
 }

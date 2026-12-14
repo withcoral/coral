@@ -26,10 +26,11 @@ pub use auth::{
 };
 pub use bootstrap::{
     AppError, Extensions, LOCAL_OUTBOUND_DEFAULTS, Launch, LifecycleServerError, ListenerReadiness,
-    McpHttpServeConfig, McpStartError, MigrationProgress, MigrationReport, PreparedServerBuilder,
-    RunningRuntime, RunningServer, RuntimeError, SearchModel, SearchModelState, SearchModelStop,
-    ServeSettings, ServerBuilder, ServerMode, SessionAuthSettings, ShutdownFailures, StateRefusal,
-    SubAgentDependencies, SubAgentToolsFactory, start_runtime,
+    McpHttpServeConfig, McpStartError, MigrationProgress, MigrationReport, OwnerRecovery,
+    PreparedServerBuilder, RecoverOwnerError, RecoveredOwnerLink, RunningRuntime, RunningServer,
+    RuntimeError, SearchModel, SearchModelState, SearchModelStop, ServeSettings, ServerBuilder,
+    ServerMode, SessionAuthSettings, ShutdownFailures, StateRefusal, SubAgentDependencies,
+    SubAgentToolsFactory, recover_owner, start_runtime,
 };
 pub use config_toml::ConfigDecodeError;
 pub use oauth_resource::{CanonicalOauthUrl, OauthUrlError};

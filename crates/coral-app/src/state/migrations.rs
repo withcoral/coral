@@ -32,6 +32,17 @@ pub(super) fn rows_agree_with_migration_plan(
             })
 }
 
+/// Reports whether `rows`, in version order, match `system`'s half of the plan
+/// step for step, with no pending migrations and no migrations from a newer
+/// build.
+pub(super) fn rows_match_migration_plan_exactly(
+    rows: &[(i64, Vec<u8>, bool)],
+    system: coral_db::DatabaseSystem,
+) -> bool {
+    let migrations = &coral_db::migration_plan().for_system(system).migrations;
+    rows.len() == migrations.len() && rows_agree_with_migration_plan(rows, system)
+}
+
 #[cfg(test)]
 mod tests {
     use coral_db::DatabaseSystem;
