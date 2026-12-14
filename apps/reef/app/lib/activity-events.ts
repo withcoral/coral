@@ -15,7 +15,7 @@ export type ActivityNotificationsValue = {
   notifications: ActivityNotification[]
 }
 /** One stream's server-sent events. A stream carries only its own value kind. */
-export type ActivityStreamEvent<Value> =
+export type ActivityStreamEvent<Value extends { kind: string }> =
   | Value
   | { kind: 'heartbeat' }
   | { kind: 'unavailable' }

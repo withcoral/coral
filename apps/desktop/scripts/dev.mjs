@@ -2,7 +2,7 @@
 // starts Electron. Electron's supervisor runs that runtime and Reef's Vite dev
 // server, as a packaged app runs its bundled ones.
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { resolve } from 'node:path'
 
@@ -44,13 +44,11 @@ if (built.status !== 0) process.exit(built.status ?? 1)
 
 let executable = createRequire(import.meta.url)('electron')
 if (process.platform === 'darwin') {
-  // Launch Services cannot resolve the notification sender in the system
-  // temp directory. Keep each launch's bundle alongside the development tools.
-  const cache = resolve(desktopRoot, 'node_modules/.cache')
-  mkdirSync(cache, { recursive: true })
-  const directory = mkdtempSync(resolve(cache, 'coral-dev-'))
-  process.once('exit', () => rmSync(directory, { recursive: true, force: true }))
-  executable = macDevelopmentElectron(executable, directory)
+  // Launch Services cannot resolve the notification sender in the system temp directory.
+  executable = macDevelopmentElectron(
+    executable,
+    resolve(desktopRoot, 'node_modules/.cache/coral-dev'),
+  )
 }
 const electron = spawn(executable, [desktopRoot], {
   cwd: desktopRoot,

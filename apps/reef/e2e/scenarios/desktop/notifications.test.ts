@@ -1,6 +1,7 @@
 import type { ElectronApplication } from 'playwright'
 import { expect, test } from 'vitest'
 
+import { loopbackFixtures } from '../../support/config.ts'
 import {
   answerDialogs,
   appWindows,
@@ -8,14 +9,18 @@ import {
   copyMcpEndpoint,
   desktopProcesses,
   desktopProfile,
+  switchNotifications,
   withDesktopApp,
 } from '../../support/desktop-app.ts'
-import { openApiDocument } from '../../support/provider-fixtures.ts'
+import { oauthApiServer, openApiDocument } from '../../support/provider-fixtures.ts'
 import {
   addProviderFromFile,
   createWorkspaceViaUi,
+  observeRun,
   pausedForApproval,
   programRunner,
+  waitForNoAccount,
+  waitForYourAccount,
 } from '../../support/providers.ts'
 
 // Keep the Electron objects and their click handlers. Replace only the OS calls.
@@ -49,23 +54,6 @@ async function recordNotifications(app: ElectronApplication) {
     streamAborted: () => recorder.evaluate((record) => record.streamAborted()),
     click: (index: number) => recorder.evaluate((record, i) => record.click(i), index),
   }
-}
-
-// The tray and the application menu share the switch. Xvfb has no system tray.
-function switchNotifications(app: ElectronApplication, toggle = false) {
-  return app.evaluate(({ Menu }, click) => {
-    const item = () => {
-      for (const menu of Menu.getApplicationMenu()!.items) {
-        const found = menu.submenu?.items.find(
-          (entry: { label: string }) => entry.label === 'Show notifications',
-        )
-        if (found) return found
-      }
-      throw new Error('No Show notifications switch')
-    }
-    if (click) item().click()
-    return item().checked
-  }, toggle)
 }
 
 test('Desktop notifies with no windows, reconnects, opens the request and stops when switched off', async (context) => {
@@ -145,5 +133,52 @@ test('Desktop notifies with no windows, reconnects, opens the request and stops 
     await request()
     expect(await native.streamAborted()).toBe(true)
     expect(await native.read()).toEqual({ shown: [notice, notice], closed: [0, 1] })
+  })
+})
+
+test('Desktop opens the requested account and withdraws the notification after connection', async (context) => {
+  const token = `desktop-account-${crypto.randomUUID()}`
+  const upstream = await oauthApiServer(context, token, { address: loopbackFixtures })
+  const profile = await desktopProfile(context)
+  await withDesktopApp(context, profile, async ({ page, app, reef, target, step }) => {
+    const native = await recordNotifications(app)
+    const name = 'Desktop connections'
+    const workspace = await createWorkspaceViaUi(page, name)
+    const provider = await addProviderFromFile(
+      page,
+      workspace,
+      openApiDocument(
+        'Records',
+        { listRecords: { summary: 'List records' } },
+        { server: upstream.origin },
+      ),
+      'records',
+      { authentication: 'Bearer token', account: 'own-later' },
+    )
+    const endpoint = await copyMcpEndpoint(page, app, name)
+    const runner = programRunner(page, { ...target, mcpURL: new URL(endpoint).origin }, workspace, {
+      waitMs: 1000,
+    })
+    const request = await runner.exec('return await coral.providers.records.listRecords({});')
+    expect(request.isError).not.toBe(true)
+    const notice = { title: 'Connect your Records account', body: name }
+    await step('Click the notification to open the Records account in this workspace', async () => {
+      await expect.poll(native.read, { timeout: 30000 }).toEqual({ shown: [notice], closed: [] })
+      await native.click(0)
+      await page.waitForURL(
+        `${reef}/workspaces/${workspace}/accounts/${provider.split('/').at(-1)}`,
+      )
+      await waitForNoAccount(page)
+    })
+    await step(
+      'Connect the account and check that the notification closes and the run finishes',
+      async () => {
+        await page.getByLabel('Token', { exact: true }).fill(token)
+        await page.getByRole('button', { name: 'Connect', exact: true }).click()
+        await waitForYourAccount(page)
+        await expect.poll(native.read).toEqual({ shown: [notice], closed: [0] })
+        await observeRun(runner, request)
+      },
+    )
   })
 })

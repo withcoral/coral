@@ -62,9 +62,14 @@ turn off **Show notifications** in the tray, the Coral menu on macOS or the
 File menu elsewhere. The switch starts on and affects only this Desktop
 profile. A separate browser keeps its own settings.
 
-Desktop keeps only the switch in `desktop.json`. A restart can show a current
-request again. If the system reports a display failure, open **Notification
-help…** in the tray.
+Desktop saves your **Show notifications** setting in `desktop.json`. It keeps
+the list of requests it has shown in memory. After a restart, you may see
+another notification for a request that still needs your attention.
+
+If notifications don't appear, allow notifications for Coral in your system
+settings. Check that Do Not Disturb is off. On desktops with a tray, Coral
+also offers **Notification help…** there when the system reports a display
+failure.
 
 ## Lifecycle
 
@@ -102,10 +107,11 @@ Development runs on macOS and Linux. On Windows, package the app instead.
 Development keeps its data in `<appData>/com.withcoral.app.dev`, apart from an
 installed app.
 
-On macOS the dev script signs a copy of Electron under `node_modules/.cache`
-for each launch and removes it on exit. Allow
-notifications for **Coral Dev** when macOS asks. The installed app and other
-Electron apps keep their own permissions.
+On macOS the dev script signs a copy of Electron on first launch. It reuses
+that copy in `node_modules/.cache/coral-dev` for the same Electron version
+and architecture. A later launch removes unfinished copies left by interrupted
+builds. Allow notifications for **Coral Dev** when macOS asks. The installed
+app and other Electron apps keep their own permissions.
 
 The runtime completes provider OAuth on the fixed port 8779. A development
 Desktop, an installed Desktop and a local `coral` runtime cannot run together:
@@ -160,12 +166,20 @@ The Reel `desktop` suite drives the packaged Linux app. The Desktop on Windows
 workflow also drives the installed Windows app. See
 [Reel's run guide](../reef/e2e/README.md).
 
-Reel replaces the native display calls. To check the real banners on macOS
-and Windows, use a signed build with system notifications allowed. Close all
-windows and start a tool call that needs approval. Wait for the banner and
-click it. Check that Coral opens the correct review. Decline the request
-and check whether the system removes the notification. Repeat with **Show
-notifications** off and check that no banner appears.
+Reel replaces the native display calls. To check real banners on macOS and
+Windows, use a signed build with system notifications allowed. Turn on
+**Show notifications**. Close all Coral windows before each check.
+
+1. Start a tool call that needs approval. Click the banner and check that
+   Coral opens the correct approval request. Decline the request and check
+   whether the system removes the notification.
+2. Start a tool call that requires you to connect an account. Leave the
+   request unanswered for at least 10 seconds. Click the banner and check
+   that Coral opens the account page for the correct provider and workspace.
+   Connect the account and check whether the system removes the notification.
+3. Turn off **Show notifications**. Trigger a new request of each kind.
+   Leave both unanswered past the 10-second delay and check that no banner
+   appears.
 
 ## Releases
 
@@ -246,7 +260,7 @@ Desktop keeps everything under `<appData>/com.withcoral.app`, which is
   every launch.
 - `desktop.json`: the kept MCP and Reef ports, the background notice, the notification switch and the
   database and search settings, if you set them. See [Ports](#ports),
-  [Background](#background), [Database](#database) and
+  [Background](#background), [Notifications](#notifications), [Database](#database) and
   [Semantic search](#semantic-search).
 - `logs/`: `coral.log`, `reef.log` and `desktop.log`, Desktop's own record of
   starts, failures and restarts. Help > Show logs opens this folder. A log

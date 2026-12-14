@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -8,13 +8,26 @@ import { expect, it } from 'vitest'
 import { macDevelopmentElectron } from './dev-electron.mjs'
 
 it.runIf(process.platform === 'darwin')(
-  'binds the dev app identity to the macOS signature for notifications',
+  'reuses the signed Coral Dev bundle across launches',
   () => {
     const directory = mkdtempSync(join(tmpdir(), 'coral-electron-test-'))
     try {
-      const binary = macDevelopmentElectron(createRequire(import.meta.url)('electron'), directory)
+      const electron = createRequire(import.meta.url)('electron')
+      const binary = macDevelopmentElectron(electron, directory)
       const bundle = resolve(binary, '../../..')
-      expect(bundle).toBe(join(directory, 'Coral Dev.app'))
+      const original = statSync(binary, { bigint: true })
+      // An interrupted launch left a partial copy. Another launch is still signing.
+      const exited = execFileSync(process.execPath, ['-p', 'process.pid'], {
+        encoding: 'utf8',
+      }).trim()
+      const abandoned = mkdtempSync(join(directory, `building-${exited}-`))
+      const active = mkdtempSync(join(directory, `building-${process.pid}-`))
+      const unrelated = mkdtempSync(join(directory, 'other-'))
+      expect(macDevelopmentElectron(electron, directory)).toBe(binary)
+      expect(existsSync(abandoned)).toBe(false)
+      expect(existsSync(active)).toBe(true)
+      expect(existsSync(unrelated)).toBe(true)
+      expect(statSync(binary, { bigint: true }).ctimeNs).toBe(original.ctimeNs)
       execFileSync('codesign', ['--verify', '--deep', '--strict', bundle])
       const id = execFileSync(
         'plutil',
