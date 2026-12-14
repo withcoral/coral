@@ -368,9 +368,10 @@ test('Activity automatically streams new rows and reads a long Task in full with
         const selected = `${run}/events/301`
         // A narrow screen shows the waterfall alone. Its mark opens the full-screen detail.
         const link = trace.getByRole('link', { name: 'emission #301', exact: true })
-        // The mark comes into view at the table's edge, under its scroll bar. The pointer
-        // rests on the table first, as a hand does, so the bar is there to take the press.
-        await link.scrollIntoViewIfNeeded()
+        // Scrolling directly to the mark can move its overflow-hidden track
+        // independently of the timeline axis.
+        const runRow = trace.locator(`[data-record-key="${run}"]`)
+        await runRow.getByRole('cell').first().scrollIntoViewIfNeeded()
         await trace.hover({ position: { x: 40, y: 40 } })
         // Geometric visibility alone can leave a mark under the name cell, sticky
         // heading or scrollbar. Use the timeline's normal wheel pan to expose it.
@@ -396,21 +397,12 @@ test('Activity automatically streams new rows and reads a long Task in full with
         await page.mouse.wheel(0, (await markCenter()).y - place.y)
         await expect.poll(async () => Math.abs((await markCenter()).y - place.y)).toBeLessThan(2)
         const pan = (await markCenter()).x - place.x
-        // scrollIntoView can scroll the overflow-hidden track too. A forward pan
-        // first consumes that native offset as the track's scroll range contracts.
-        const innerOffset = await link.evaluate(
-          (mark) => (mark.closest('[data-timeline-track]') as HTMLElement).scrollLeft,
-        )
-        const delta = pan + (pan > 0 ? innerOffset : 0)
-        if (delta !== 0) {
+        if (pan !== 0) {
           const waterfall = page.locator('[data-activity-waterfall]')
           const beforePan = await waterfall.getAttribute('style')
-          await page.mouse.wheel(delta, 0)
+          await page.mouse.wheel(pan, 0)
           await expect.poll(() => waterfall.getAttribute('style')).not.toBe(beforePan)
         }
-        // The inner track can retain a native offset when another mark or bar still
-        // overflows it. The wheel need not centre this mark to the pixel: it must
-        // finish with the whole mark clear of sticky cells, headings and scrollbars.
         await expect
           .poll(() =>
             link.evaluate((mark) => {
