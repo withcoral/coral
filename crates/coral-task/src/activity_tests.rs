@@ -1319,7 +1319,11 @@ async fn activity_roots_and_interactions_send_a_constant_number_of_statements_ac
     };
     let search = async |goal: &Task, intent: &str| {
         f.commands
-            .search(&f.call(goal, intent), coral_search::SearchInput::default())
+            .search(
+                &f.search,
+                &f.call(goal, intent),
+                coral_search::SearchInput::default(),
+            )
             .await
             .unwrap();
     };
