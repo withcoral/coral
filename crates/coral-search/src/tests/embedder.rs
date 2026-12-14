@@ -30,7 +30,7 @@ use tokio::sync::watch;
 use tracing_subscriber::layer::SubscriberExt as _;
 use wiremock::MockServer;
 
-use super::{TestModules, change, exported_keys, organization_user};
+use super::{TestModules, change, eventually, exported_keys, organization_user};
 use crate::index::{BATCH_ROWS, entity_kind};
 use crate::index_text::WhitespaceEmbed;
 use crate::{ModelLoad, SearchIndex, SearchLimit, SearchQuery, SearchRequest};
@@ -1083,16 +1083,20 @@ async fn each_write_exports_the_vectors_it_reused_and_those_the_model_made() {
     let upstream = MockServer::start().await;
     let world = World::publish_tracer(&upstream).await;
     let ledger = world.publish_ledger().await;
+    // Keep the first Generation's spans out of the capture even if they end late.
+    {
+        let seed = world.index_with(&FixedVectors::default());
+        let _background = Background(seed.spawn_embedder());
+        world
+            .index_and_embed(&seed, &[&world.tracer, &ledger])
+            .await;
+    }
+
     let exported = ExportCapture::default();
     let spans = SpanCapture::exporting_to(&exported);
     let _traced = tracing::subscriber::set_default(spans.subscriber());
     let index = world.index_with(&FixedVectors::default());
     let _background = Background(index.spawn_embedder());
-    world
-        .index_and_embed(&index, &[&world.tracer, &ledger])
-        .await;
-    let before = exported.spans().len();
-
     world
         .publish_generation(
             &index,
@@ -1102,10 +1106,18 @@ async fn each_write_exports_the_vectors_it_reused_and_those_the_model_made() {
         )
         .await;
 
+    // SQLite's worker can hold the span after it answers the commit.
+    let exported_batch = eventually(coral_test_support::EVENTUALLY, async || {
+        exported
+            .spans()
+            .iter()
+            .any(|span| span.name == "coral.search.embed_batch")
+    })
+    .await;
+    assert!(exported_batch, "the batch span leaves the host");
     let batches = exported
         .spans()
         .into_iter()
-        .skip(before)
         .filter(|span| span.name == "coral.search.embed_batch")
         .collect::<Vec<_>>();
     let [batch] = &batches[..] else {
