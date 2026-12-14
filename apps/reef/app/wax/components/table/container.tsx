@@ -12,6 +12,7 @@ import {
   type RefObject,
 } from 'react'
 import { Container as ScrollArea } from '@/wax/components/scroll-area'
+import { shownHeight, SIDEWAYS_ATTRIBUTE } from '@/wax/utils/scroll-padding'
 
 import { usePinnedGroup } from './pinned-group'
 import { ReadingPosition } from './reading-position'
@@ -261,7 +262,8 @@ export function Container({
 /**
  * Whether a scroll table is too short to pin its group headings: the headings one above
  * the other, one for each level of groups it holds, would leave no room for a row under
- * them. Its headings then scroll with their rows, so every row can still show in full.
+ * them, above the lane at its foot when it scrolls sideways. Its headings then scroll with
+ * their rows, so every row can still show in full.
  */
 function useUnpinnedHeadings(
   table: RefObject<HTMLDivElement | null>,
@@ -282,15 +284,20 @@ function useUnpinnedHeadings(
         )
       // A row as tall as a heading, under every level of headings.
       setUnpinned(
-        levels > 0 && element.clientHeight - headingHeight < (levels + 1) * groupHeadingHeight,
+        levels > 0 && shownHeight(element) - headingHeight < (levels + 1) * groupHeadingHeight,
       )
     }
     measure()
     const observer = new ResizeObserver(measure)
     observer.observe(element)
-    // Groups open and close between resizes, which changes how many levels pin.
+    // Groups open and close between resizes, which changes how many levels pin, and the
+    // lane comes and goes with no resize.
     const mutations = new MutationObserver(measure)
-    mutations.observe(element, { childList: true, subtree: true })
+    mutations.observe(element, {
+      attributeFilter: [SIDEWAYS_ATTRIBUTE],
+      childList: true,
+      subtree: true,
+    })
     return () => {
       observer.disconnect()
       mutations.disconnect()
