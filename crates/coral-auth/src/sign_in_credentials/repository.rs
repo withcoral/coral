@@ -35,7 +35,7 @@ struct CredentialRow {
     last_failed_at_unix_nanos: Option<UnixNanos>,
 }
 
-pub(super) struct StoredCredential {
+pub(crate) struct StoredCredential {
     pub(super) password_hash: PasswordHash,
     pub(super) set_at: UnixNanos,
     pub(super) failed_attempts: i64,
