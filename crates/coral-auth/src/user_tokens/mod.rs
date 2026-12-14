@@ -1139,7 +1139,7 @@ pub async fn test_web_session_digest(
 }
 
 /// Ends every Refresh Grant (and cascading Web Session) that `user` holds, in
-/// the caller's transaction, such as when upstream suspends the User.
+/// the caller's transaction. Ordinary grant expiry leaves browser subscriptions alone.
 ///
 /// # Errors
 ///
@@ -1149,6 +1149,20 @@ pub async fn retire_user_grants_in_transaction(
     user: &UserId,
 ) -> Result<(), coral_db::Error> {
     repository::delete_user_grants(tx, user).await
+}
+
+/// Ends every Refresh Grant, Web Session and Notification Subscription on
+/// User Disablement or Organization Membership removal. The caller holds
+/// the Organization Membership through commit, as browser registration does.
+///
+/// # Errors
+/// Returns a persistence failure requiring rollback.
+pub async fn retire_for_organization_access_loss_in_transaction(
+    tx: &mut Transaction<'_>,
+    user: &UserId,
+) -> Result<(), coral_db::Error> {
+    retire_user_grants_in_transaction(tx, user).await?;
+    crate::repository::delete_user_subscriptions(tx, user).await
 }
 
 /// Ends the Refresh Grants that an access removal takes away, in its
@@ -1165,7 +1179,7 @@ pub async fn retire_for_access_removal_in_transaction(
 ) -> Result<(), crate::Error> {
     prepared.verify_transaction(tx, context)?;
     if let Some(user) = prepared.departing_organization_member() {
-        repository::delete_user_grants(tx, user).await?;
+        retire_for_organization_access_loss_in_transaction(tx, user).await?;
         return Ok(());
     }
     for lost in prepared.lost_access() {

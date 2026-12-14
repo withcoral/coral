@@ -13,6 +13,29 @@ use sea_query::{ColumnRef, Expr, ExprTrait as _, Iden, Query, UnionType};
 use crate::user_identifiers::repository::UserIdentifiers;
 use crate::{Error, UpstreamLogin, UserId};
 
+// Authentication ends subscriptions across all browsers for a User.
+// coral-notifications owns the individual endpoints and their keys.
+#[derive(Iden)]
+enum NotificationSubscriptions {
+    Table,
+    UserId,
+}
+
+pub(crate) async fn delete_user_subscriptions(
+    tx: &mut Transaction<'_>,
+    user: &UserId,
+) -> Result<(), coral_db::Error> {
+    use NotificationSubscriptions as S;
+    tx.execute_change(
+        Query::delete()
+            .from_table(S::Table)
+            .and_where(Expr::col(S::UserId).eq(user.as_str()))
+            .to_owned(),
+    )
+    .await?;
+    Ok(())
+}
+
 #[derive(sqlx::FromRow)]
 struct UserIdRow {
     user_id: String,

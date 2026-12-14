@@ -2,8 +2,10 @@
 
 use super::*;
 use coral_auth::user_tokens::{retire_user_grants_in_transaction, test_web_session_digest};
-use coral_test_support::{TestDatabase, provision_user};
+use coral_db::Clock as _;
+use coral_test_support::{ManualClock, TestDatabase, provision_user};
 use coral_workspace::OrganizationRole;
+use std::time::Duration;
 
 struct SignedIn {
     user: AuthenticatedUser,
@@ -90,6 +92,135 @@ async fn first_use_across_instances_and_recovery_agree_on_one_public_key() {
 const P256DH: &str =
     "BLn9b-VR0ca83knDNZ32dCHGyjJp-1riX9ZTN40MqV8K_LpQmLqxC_DoHvqvFXO_nGdAB4W9dogZb_sM-uV4JbY";
 const AUTH: &str = "_ordMnz7uTCmrpBTeUV4Bw";
+
+#[tokio::test]
+async fn only_the_idle_browser_expires_at_thirty_days_even_after_the_session_expires() {
+    let f = Fixture::new().await;
+    let push = f.push();
+    let clock = ManualClock::starting_at(UnixNanos::new(0));
+    let idle = "https://fcm.googleapis.com/send/idle";
+    let active = "https://fcm.googleapis.com/send/active";
+    let now = clock.now();
+    for url in [idle, active] {
+        f.member.register(&push, url, now.get()).await.unwrap();
+    }
+    clock.advance(Duration::from_hours(24));
+    let now = clock.now();
+    let db = f.database.database();
+    let before = repository::subscription_snapshot(&db).await.unwrap();
+    assert!(matches!(
+        f.member.register(&push, idle, now.get()).await,
+        Err(Error::PermissionDenied)
+    ));
+    assert_eq!(
+        repository::subscription_snapshot(&db).await.unwrap(),
+        before
+    );
+    f.member.renew(&push, active, now.get()).await;
+    clock.advance(Duration::from_hours(29 * 24) - Duration::from_nanos(1));
+    assert_eq!(push.expire_idle(clock.now()).await.unwrap(), 0);
+    clock.advance(Duration::from_nanos(1));
+    assert_eq!(push.expire_idle(clock.now()).await.unwrap(), 1);
+    assert!(!push.remove(&f.member.user, idle).await.unwrap());
+    clock.advance(Duration::from_hours(24));
+    assert_eq!(push.expire_idle(clock.now()).await.unwrap(), 1);
+    assert!(!push.remove(&f.member.user, active).await.unwrap());
+}
+
+#[tokio::test]
+async fn expiry_cannot_delete_a_concurrent_transfer_to_an_active_browser() {
+    let f = Fixture::new().await;
+    let push = f.push();
+    let clock = ManualClock::starting_at(UnixNanos::new(0));
+    let url = "https://fcm.googleapis.com/send/transferred";
+    f.member
+        .register(&push, url, clock.now().get())
+        .await
+        .unwrap();
+    clock.advance(Duration::from_hours(30 * 24));
+    let now = clock.now();
+    let fresh = SignedIn {
+        session: test_web_session_digest(&f.database.database(), f.owner.user.user_id(), now)
+            .await
+            .unwrap(),
+        user: f.owner.user.clone(),
+    };
+    let peer = f.push();
+    let (registered, expired) =
+        tokio::join!(fresh.register(&peer, url, now.get()), push.expire_idle(now));
+    registered.unwrap();
+    expired.unwrap();
+    assert!(push.remove(&fresh.user, url).await.unwrap());
+}
+
+#[tokio::test]
+async fn postgres_rechecks_last_use_when_expiry_waited_for_a_renewal() {
+    coral_test_support::database_only!(Postgres);
+    let f = Fixture::new().await;
+    let push = f.push();
+    let clock = ManualClock::starting_at(UnixNanos::new(0));
+    let url = "https://fcm.googleapis.com/send/renewing";
+    f.member
+        .register(&push, url, clock.now().get())
+        .await
+        .unwrap();
+    clock.advance(Duration::from_hours(30 * 24));
+    let now = clock.now();
+
+    // Leave the renewal uncommitted so the pass sees the old last use.
+    let db = f.database.database();
+    let mut tx = db.begin().await.unwrap();
+    let browser = Subscription::parse(&PushHosts::default(), url, P256DH, AUTH).unwrap();
+    repository::renew(&mut tx, f.member.user.user_id(), &browser.endpoint, now)
+        .await
+        .unwrap();
+    let peer = f.push();
+    let pass = tokio::spawn(async move { peer.expire_idle(now).await });
+    // Wait for the DELETE to reach this row before releasing the lock.
+    tokio::time::timeout(coral_test_support::EVENTUALLY, async {
+        loop {
+            assert!(!pass.is_finished(), "expiry must wait for the renewal");
+            let waiting: Vec<(bool,)> = tx
+                .fetch_all_sql(
+                    "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted \
+                 AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))",
+                    sea_query::Values(Vec::new()),
+                )
+                .await
+                .unwrap();
+            if waiting == [(true,)] {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(pass.await.unwrap().unwrap(), 0);
+    assert!(push.remove(&f.member.user, url).await.unwrap());
+}
+
+#[tokio::test]
+async fn a_pass_leaves_excess_idle_browsers_for_the_next_pass() {
+    let f = Fixture::new().await;
+    let push = f.push();
+    let clock = ManualClock::starting_at(UnixNanos::new(0));
+    let now = clock.now();
+    for group in 0..=EXPIRY_BATCH / MAX_BROWSERS {
+        let user = format!("user:batch-{group}");
+        let member = SignedIn::new(&f.database, &user, OrganizationRole::Member).await;
+        let start = group * MAX_BROWSERS;
+        for id in start..(start + MAX_BROWSERS).min(EXPIRY_BATCH + 1) {
+            let url = format!("https://fcm.googleapis.com/send/{id}");
+            member.register(&push, &url, now.get()).await.unwrap();
+        }
+    }
+    clock.advance(Duration::from_hours(30 * 24));
+    let now = clock.now();
+    assert_eq!(push.expire_idle(now).await.unwrap(), EXPIRY_BATCH);
+    assert_eq!(push.expire_idle(now).await.unwrap(), 1);
+}
 
 #[tokio::test]
 async fn only_a_live_registration_can_move_a_browser_between_users() {

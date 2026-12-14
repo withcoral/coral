@@ -17,6 +17,7 @@ use coral_db::{Database, Transaction, UnixNanos};
 use coral_outbound::{EndpointUrl, PushEndpoint, PushError, PushHosts};
 use coral_workspace::{AuthenticatedUser, OrganizationModule};
 use std::sync::Arc;
+use std::time::Duration;
 use web_push_native::p256::{
     SecretKey,
     elliptic_curve::{Generate as _, sec1::ToSec1Point as _},
@@ -76,6 +77,8 @@ pub struct WebPush {
 }
 
 const MAX_BROWSERS: u64 = 20;
+const IDLE_LIMIT: Duration = Duration::from_hours(30 * 24);
+const EXPIRY_BATCH: u64 = 100;
 
 /// Only explicit registration from a live Web Session can change ownership.
 pub enum SubscriptionChange<'a> {
@@ -193,6 +196,19 @@ impl WebPush {
         }
         tx.commit().await?;
         Ok(())
+    }
+
+    /// End one batch of idle subscriptions, even when Web Push is off.
+    /// # Errors
+    /// Returns a storage failure if the pass cannot commit.
+    pub async fn expire_idle(&self, now: UnixNanos) -> Result<u64, coral_db::Error> {
+        let Some(cutoff) = now.checked_sub(IDLE_LIMIT) else {
+            return Ok(0);
+        };
+        let mut tx = self.database.begin().await?;
+        let removed = repository::expire_idle(&mut tx, cutoff, EXPIRY_BATCH).await?;
+        tx.commit().await?;
+        Ok(removed)
     }
 
     /// Remove just this User's browser, even after Web Push is switched off.

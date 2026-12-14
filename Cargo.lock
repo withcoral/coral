@@ -1175,6 +1175,7 @@ dependencies = [
  "coral-catalog",
  "coral-credentials",
  "coral-db",
+ "coral-notifications",
  "coral-outbound",
  "coral-policy",
  "coral-provider",

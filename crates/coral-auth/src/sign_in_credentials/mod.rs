@@ -205,7 +205,8 @@ pub enum SignInCheck {
 }
 
 /// Sets or replaces the Sign-in Credential of `user`, and clears the count of
-/// failed attempts. The User may be disabled, but must hold a current
+/// failed attempts. Ends all Notification Subscriptions, including the
+/// browser setting the password. The User may be disabled, but must hold a current
 /// Organization Membership, which this holds through the caller's commit.
 ///
 /// # Errors
@@ -220,6 +221,7 @@ pub async fn set_in_transaction(
 ) -> Result<(), SignInCredentialError> {
     OrganizationModule::hold_current_membership_in_transaction(tx, user).await?;
     repository::upsert(tx, user, hash, set_at).await?;
+    crate::repository::delete_user_subscriptions(tx, user).await?;
     Ok(())
 }
 

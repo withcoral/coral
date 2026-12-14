@@ -207,6 +207,32 @@ pub(super) async fn remove(
         == 1)
 }
 
+pub(super) async fn expire_idle(
+    tx: &mut Transaction<'_>,
+    cutoff: UnixNanos,
+    limit: u64,
+) -> Result<u64, coral_db::Error> {
+    use NotificationSubscriptions as S;
+    let idle = Expr::col(S::LastSignedInAt).lte(cutoff);
+    let oldest = Query::select()
+        .column(S::EndpointDigest)
+        .from(S::Table)
+        .and_where(idle.clone())
+        .order_by(S::LastSignedInAt, sea_query::Order::Asc)
+        .order_by(S::EndpointDigest, sea_query::Order::Asc)
+        .limit(limit)
+        .to_owned();
+    // Recheck after waiting for a concurrent renewal or transfer on Postgres.
+    tx.execute_change(
+        Query::delete()
+            .from_table(S::Table)
+            .and_where(idle)
+            .and_where(Expr::col(S::EndpointDigest).in_subquery(oldest))
+            .to_owned(),
+    )
+    .await
+}
+
 pub(super) async fn trim_others(
     tx: &mut Transaction<'_>,
     user: &UserId,
