@@ -10,13 +10,18 @@ import { storybookTest } from '@storybook/addon-vitest/vitest-plugin'
 import { playwright } from '@vitest/browser-playwright'
 import { defineConfig } from 'vite'
 
+import { vitestBrowserReconnect } from './vitest-browser-reconnect.ts'
 import { shared } from './vitest.config.ts'
 
 const dirname = import.meta.dirname
 
 export default defineConfig({
   ...shared,
-  plugins: [...shared.plugins, storybookTest({ configDir: path.join(dirname, '.storybook') })],
+  plugins: [
+    ...shared.plugins,
+    storybookTest({ configDir: path.join(dirname, '.storybook') }),
+    vitestBrowserReconnect(),
+  ],
   test: {
     // addon-vitest turns these off unless set. `app/wax/storybook/browser.ts` needs both for
     // CDP. The API server listens on localhost only.
