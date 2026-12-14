@@ -269,6 +269,26 @@ impl TaskModule {
         Ok(task)
     }
 
+    /// Whether the Run was submitted by a Sub-agent in this Workspace.
+    /// The caller already acts as the Run's Principal.
+    /// # Errors
+    /// Returns a persistence failure.
+    pub async fn run_started_by_sub_agent(
+        &self,
+        workspace_id: &WorkspaceId,
+        run_id: &coral_run::RunId,
+    ) -> Result<bool, Error> {
+        let mut transaction = self.database.begin_read_snapshot().await?;
+        let started = interaction_repository::run_started_by_sub_agent(
+            &mut transaction,
+            workspace_id,
+            run_id,
+        )
+        .await?;
+        transaction.commit().await?;
+        Ok(started)
+    }
+
     /// [`Self::hold_open_in_transaction`], with `refused` deciding what a
     /// Workspace refusal becomes.
     pub(crate) async fn hold_open(

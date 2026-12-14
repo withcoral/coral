@@ -132,7 +132,7 @@ impl RunTools {
         started
             .unwrap_or_else(PoisonError::into_inner)
             .push(accepted.run_id().clone());
-        // The record that keeps this Run's Program from calling the agent.
+        // A previous-release Instance's guard still reads this record during a rolling upgrade.
         let (workspace_id, task_id) = (&caller.workspace_id, &caller.task_id);
         let run = repository::insert_sub_agent_run(
             &self.database,

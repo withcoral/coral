@@ -511,6 +511,25 @@ pub(super) async fn run_interaction(
     row.map(|(task, interaction)| Ok((TaskId::parse(&task)?, InteractionId::parse(&interaction)?)))
         .transpose()
 }
+pub(super) async fn run_started_by_sub_agent(
+    transaction: &mut Transaction<'_>,
+    workspace: &WorkspaceId,
+    run: &coral_run::RunId,
+) -> Result<bool, Error> {
+    let row: Option<(String,)> = transaction
+        .fetch_optional(
+            Query::select()
+                .column(TaskInteractions::Id)
+                .from(TaskInteractions::Table)
+                .and_where(Expr::col(TaskInteractions::WorkspaceId).eq(workspace.to_string()))
+                .and_where(Expr::col(TaskInteractions::RunId).eq(run.to_string()))
+                .and_where(Expr::col(TaskInteractions::SubAgentId).is_not_null())
+                .to_owned(),
+        )
+        .await?;
+    Ok(row.is_some())
+}
+
 pub(super) async fn run_task(
     transaction: &mut Transaction<'_>,
     workspace: &WorkspaceId,
