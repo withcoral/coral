@@ -207,7 +207,7 @@ async fn parse_submission(
     let form =
         approval_page::read_browser_bound_form(request, expected_origin, secure_cookie).await?;
     let browser_binding = form.browser_binding;
-    let body = Zeroizing::new(Vec::from(form.body));
+    let body = form.body;
     if std::str::from_utf8(&body).is_err() {
         return Err(());
     }

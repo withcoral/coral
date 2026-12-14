@@ -105,14 +105,15 @@ pub(super) fn browser_binding_for_page(
 }
 
 /// Verified browser-bound POST form envelope shared by authorization-server
-/// HTML pages (approval, Workspace choice, and first-owner claim).
+/// HTML pages (approval, Workspace choice, first-owner claim, and password join).
 pub(super) struct BrowserBoundForm {
     pub(super) browser_binding: BrowserBinding,
-    pub(super) body: axum::body::Bytes,
+    pub(super) body: Zeroizing<Vec<u8>>,
 }
 
 /// Checks exact `Origin`, the browser-binding cookie, and
-/// `application/x-www-form-urlencoded`, and reads at most `MAX_FORM_BYTES`.
+/// `application/x-www-form-urlencoded`, and reads at most `MAX_FORM_BYTES`
+/// into a zeroizing buffer.
 pub(super) async fn read_browser_bound_form(
     request: Request,
     expected_origin: &str,
@@ -135,7 +136,7 @@ pub(super) async fn read_browser_bound_form(
     let body = to_bytes(body, MAX_FORM_BYTES).await.map_err(|_error| ())?;
     Ok(BrowserBoundForm {
         browser_binding,
-        body,
+        body: Zeroizing::new(Vec::from(body)),
     })
 }
 
@@ -143,15 +144,17 @@ pub(super) async fn read_browser_bound_form(
 ///
 /// A sealed ticket is base64url; anything else cannot open, so it is rejected
 /// with the rest of the malformed form.
-pub(super) fn parse_base64url_ticket(ticket: Option<String>) -> Result<Zeroizing<String>, ()> {
+pub(super) fn parse_base64url_ticket(
+    ticket: Option<impl Into<Zeroizing<String>>>,
+) -> Result<Zeroizing<String>, ()> {
     ticket
+        .map(Into::into)
         .filter(|ticket| {
             !ticket.is_empty()
                 && ticket
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
         })
-        .map(Zeroizing::new)
         .ok_or(())
 }
 
