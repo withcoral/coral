@@ -29,6 +29,9 @@ export default defineConfig({
       provider: playwright(),
     },
     css: true,
+    // Storybook cleans up between stories. Reuse each worker's iframe so a
+    // new WebSocket handshake per file cannot stall the run for 60 seconds.
+    isolate: false,
     // One Node process serves every page and relays each real key press. Past four
     // pages it falls behind, and stories that press keys time out.
     maxWorkers: Math.min(4, availableParallelism()),

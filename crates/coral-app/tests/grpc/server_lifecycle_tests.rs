@@ -657,8 +657,9 @@ fn cloud_and_license_conflict_or_cloud_origin_refusal_stops_startup_before_servi
                 "{error:?}"
             );
 
-            // Cold-boot + shutdown flush verification against a disposable mock Control Plane.
-            let cp = MockServer::start().await;
+            // A pooled server can still answer the next boot's sync after drop.
+            // Give this test its own listener so dropping it stops the Control Plane.
+            let cp = MockServer::builder().start().await;
             let expected_auth = format!("Bearer {TOKEN_VALUE}");
             let pushed_counts: Arc<Mutex<Vec<i64>>> = Arc::new(Mutex::new(Vec::new()));
             let pushed_capture = Arc::clone(&pushed_counts);
