@@ -11,7 +11,7 @@ use coral_workspace::{
 };
 
 use crate::authoring::{
-    Authoring, PreparedAuthoredTool, Typing, missing_linked_tool, tool_paths_overlap, v8_compiler,
+    Authoring, PreparedAuthoredTool, Typing, missing_linked_tool, tool_paths_overlap,
 };
 use crate::linking::LinkedToolReference;
 use crate::repository::{self, PrivateToolRecord};
@@ -89,19 +89,10 @@ impl PrivateToolModule {
         compiler: Arc<dyn CompilerClient>,
         compilation_timeout: Duration,
     ) -> Self {
-        Self::over(
-            Authoring::new(database.clone(), v8_compiler(compiler), compilation_timeout),
-            database,
-            workspaces,
-        )
-    }
-
-    /// The Module over `authoring`, reading the host's clock.
-    fn over(authoring: Authoring, database: Arc<Database>, workspaces: WorkspaceModule) -> Self {
         Self {
             inspection: PrivateToolInspection::new(database.clone(), workspaces.clone()),
             deletion: PrivateToolDeletion::new(workspaces.clone()),
-            authoring,
+            authoring: Authoring::new(database.clone(), compiler, compilation_timeout),
             clock: Arc::new(coral_db::SystemClock),
             database,
             workspaces,
@@ -117,23 +108,6 @@ impl PrivateToolModule {
         self.deletion = self.deletion.with_clock(clock.clone());
         self.clock = clock;
         self
-    }
-
-    #[cfg(test)]
-    pub(crate) fn with_compiler(
-        database: Arc<Database>,
-        workspaces: WorkspaceModule,
-        compiler: Arc<dyn crate::authoring::AuthoredToolCompiler>,
-    ) -> Self {
-        Self::over(
-            Authoring::new(
-                database.clone(),
-                compiler,
-                coral_test_support::TEST_COMPILATION_TIMEOUT,
-            ),
-            database,
-            workspaces,
-        )
     }
 
     /// Atomically creates or replaces the current definition at one owned path.

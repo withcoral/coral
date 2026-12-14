@@ -814,7 +814,8 @@ fn test_directory_hook(url: &str) -> coral_administration::DirectoryHook {
         endpoint,
         coral_administration::DirectoryToken::new(zeroize::Zeroizing::new(
             DIRECTORY_TOKEN.to_owned(),
-        )),
+        ))
+        .unwrap(),
     )
     .unwrap()
 }

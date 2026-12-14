@@ -102,7 +102,6 @@ impl GrpcServices {
 
 #[tonic::async_trait]
 impl wire::cloud_service_server::CloudService for GrpcServices {
-    #[tracing::instrument(skip_all, name = "coral.private.get_cloud_billing")]
     async fn get_cloud_billing(
         &self,
         request: Request<wire::GetCloudBillingRequest>,
@@ -116,7 +115,6 @@ impl wire::cloud_service_server::CloudService for GrpcServices {
         Ok(Response::new(billing_wire(summary)))
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.switch_cloud_plan")]
     async fn switch_cloud_plan(
         &self,
         request: Request<wire::SwitchCloudPlanRequest>,
@@ -131,7 +129,6 @@ impl wire::cloud_service_server::CloudService for GrpcServices {
         Ok(Response::new(billing_wire(summary)))
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.set_cloud_spend_limit")]
     async fn set_cloud_spend_limit(
         &self,
         request: Request<wire::SetCloudSpendLimitRequest>,
@@ -146,7 +143,6 @@ impl wire::cloud_service_server::CloudService for GrpcServices {
         Ok(Response::new(billing_wire(summary)))
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.create_cloud_billing_portal_session")]
     async fn create_cloud_billing_portal_session(
         &self,
         request: Request<wire::CreateCloudBillingPortalSessionRequest>,
@@ -162,7 +158,6 @@ impl wire::cloud_service_server::CloudService for GrpcServices {
         ))
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.delete_cloud_organization")]
     async fn delete_cloud_organization(
         &self,
         request: Request<wire::DeleteCloudOrganizationRequest>,

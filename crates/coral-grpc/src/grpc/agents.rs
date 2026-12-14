@@ -1,7 +1,6 @@
-use super::resource;
 use super::status::invalid;
 use super::workspaces::{RollingPageToken, change, error, mask, timestamp, workspace_id};
-use super::{GrpcServices, management as wire};
+use super::{GrpcServices, ResourcePath, management as wire};
 use coral_workspace::{
     Agent, AgentDisplayName, AgentRegistration, AgentState, IfMatch, IssuedAgentCredential,
     PrincipalId, RequestId, ResourceMetadata, WorkspaceId,
@@ -9,11 +8,12 @@ use coral_workspace::{
 use tonic::{Request, Response, Status};
 
 fn agent_id(name: &str) -> Result<(WorkspaceId, PrincipalId), Status> {
-    let (w, id) = resource(name, "agents")?;
+    let (w, id) = ResourcePath::new(name).in_workspace("agents")?;
     Ok((w, PrincipalId::parse(id).map_err(error)?))
 }
 fn registration_id(name: &str) -> Result<(WorkspaceId, PrincipalId), Status> {
-    agent_id(name.strip_suffix("/registration").ok_or_else(invalid)?)
+    let (w, id) = ResourcePath::new(name).singleton_in_workspace("agents", "registration")?;
+    Ok((w, PrincipalId::parse(id).map_err(error)?))
 }
 #[expect(
     clippy::needless_pass_by_value,
@@ -110,7 +110,6 @@ fn agent_view(view: coral_workspace::AgentInspection, now: coral_db::UnixNanos) 
 
 #[tonic::async_trait]
 impl wire::agent_service_server::AgentService for GrpcServices {
-    #[tracing::instrument(skip_all, name = "coral.private.create_agent")]
     async fn create_agent(
         &self,
         request: Request<wire::CreateAgentRequest>,
@@ -131,7 +130,6 @@ impl wire::agent_service_server::AgentService for GrpcServices {
             .map_err(error)?;
         Ok(Response::new(issued(created, actor.now())))
     }
-    #[tracing::instrument(skip_all, name = "coral.private.list_agents")]
     async fn list_agents(
         &self,
         request: Request<wire::ListAgentsRequest>,
@@ -161,7 +159,6 @@ impl wire::agent_service_server::AgentService for GrpcServices {
             next_page_token,
         }))
     }
-    #[tracing::instrument(skip_all, name = "coral.private.get_agent")]
     async fn get_agent(
         &self,
         request: Request<wire::GetAgentRequest>,
@@ -175,7 +172,6 @@ impl wire::agent_service_server::AgentService for GrpcServices {
             .map_err(error)?;
         Ok(Response::new(agent_view(view, actor.now())))
     }
-    #[tracing::instrument(skip_all, name = "coral.private.update_agent")]
     async fn update_agent(
         &self,
         request: Request<wire::UpdateAgentRequest>,
@@ -207,7 +203,6 @@ impl wire::agent_service_server::AgentService for GrpcServices {
             .map_err(error)?;
         Ok(Response::new(agent_view(view, actor.now())))
     }
-    #[tracing::instrument(skip_all, name = "coral.private.delete_agent")]
     async fn delete_agent(
         &self,
         request: Request<wire::DeleteAgentRequest>,
@@ -230,7 +225,6 @@ impl wire::agent_service_server::AgentService for GrpcServices {
 
 #[tonic::async_trait]
 impl wire::agent_registration_service_server::AgentRegistrationService for GrpcServices {
-    #[tracing::instrument(skip_all, name = "coral.private.get_agent_registration")]
     async fn get_agent_registration(
         &self,
         request: Request<wire::GetAgentRegistrationRequest>,
@@ -247,7 +241,6 @@ impl wire::agent_registration_service_server::AgentRegistrationService for GrpcS
             view.registration_metadata,
         )))
     }
-    #[tracing::instrument(skip_all, name = "coral.private.update_agent_registration")]
     async fn update_agent_registration(
         &self,
         request: Request<wire::UpdateAgentRegistrationRequest>,
@@ -293,7 +286,6 @@ impl wire::agent_registration_service_server::AgentRegistrationService for GrpcS
             view.registration_metadata,
         )))
     }
-    #[tracing::instrument(skip_all, name = "coral.private.rotate_agent_credential")]
     async fn rotate_agent_credential(
         &self,
         request: Request<wire::RotateAgentCredentialRequest>,

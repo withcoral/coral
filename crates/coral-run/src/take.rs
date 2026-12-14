@@ -83,7 +83,11 @@ impl RunModule {
         let mut rang_since_ask = true;
         loop {
             if queue.is_none() {
-                queue = self.database.subscribe_signal(run_repository::QUEUE).ok();
+                queue = self
+                    .shared
+                    .database
+                    .subscribe_signal(run_repository::QUEUE)
+                    .ok();
                 // A Run may have started to wait while no subscription
                 // listened: read the queue as if it rang.
                 rang_since_ask = true;
@@ -115,7 +119,7 @@ impl RunModule {
                     if let Some(children) = &children
                         && std::mem::take(&mut rang_since_ask)
                     {
-                        match run_repository::any_waiting(&self.database).await {
+                        match run_repository::any_waiting(&self.shared.database).await {
                             Ok(true) => children.request_room(),
                             Ok(false) => {}
                             Err(error) => {
@@ -166,13 +170,13 @@ impl RunModule {
             return Ok(false);
         };
         // A read first, so a take with nothing to claim takes no write lock.
-        if !run_repository::any_waiting(&self.database).await? {
+        if !run_repository::any_waiting(&self.shared.database).await? {
             return Ok(false);
         }
         let units = stream.free.min(TAKE_MAX);
         // Begun before the hold, so no room is held while the take waits
         // for the writer lock.
-        let transaction = self.database.begin().await?;
+        let transaction = self.shared.database.begin().await?;
         // The room moved since the look: look again.
         if streams.hold_units(stream.stream, units).is_err() {
             return Ok(true);

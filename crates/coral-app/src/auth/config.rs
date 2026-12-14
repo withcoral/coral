@@ -48,20 +48,15 @@ const CONFLICTING_KEY_SOURCES: &str = "configure only one of signing_key_env or 
 pub struct AuthSettings {
     auth: RawAuthSettings,
     sign_in: SignIn<OidcProviderSettings>,
-    directory: Option<DirectorySettings>,
     bind_addr: SocketAddr,
     authorization_server: AuthorizationServerSettings,
 }
 
 /// The `[auth]` table as bootstrap decodes it from `config.toml`, before
 /// [`AuthSettings::from_sections`] validates it.
-#[derive(Deserialize)]
-#[serde(transparent)]
-pub(crate) struct AuthSection(RawAuthSettings);
-
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RawAuthSettings {
+pub(crate) struct RawAuthSettings {
     /// Additional public-surface resource identifiers registered with the
     /// authorization server, independent of which clients may skip consent.
     #[serde(default)]
@@ -81,12 +76,6 @@ struct RawDirectorySettings {
     token_env: String,
 }
 
-#[derive(Clone)]
-struct DirectorySettings {
-    url: EndpointUrl<Configured>,
-    token_env: String,
-}
-
 /// Resolved `[auth.directory]` outbound synchronization hook settings.
 #[derive(Clone, Debug)]
 pub(crate) struct ResolvedDirectorySettings {
@@ -95,21 +84,21 @@ pub(crate) struct ResolvedDirectorySettings {
 }
 
 impl RawDirectorySettings {
-    fn validate(self) -> Result<DirectorySettings, AuthServerError> {
+    fn validate(&mut self) -> Result<(), AuthServerError> {
         let raw_url = required("auth.directory.url", &self.url)?;
         let url = validate_endpoint("auth.directory.url", &raw_url)?;
-        let token_env = crate::bootstrap::env_var_name("auth.directory.token_env", &self.token_env)
-            .map_err(config_error)?;
-        Ok(DirectorySettings { url, token_env })
+        url.as_url().as_str().clone_into(&mut self.url);
+        self.token_env =
+            crate::bootstrap::env_var_name("auth.directory.token_env", &self.token_env)
+                .map_err(config_error)?;
+        Ok(())
     }
-}
 
-impl DirectorySettings {
     fn resolve(
         self,
         get_var: &impl Fn(&str) -> Result<Option<String>, String>,
     ) -> Result<ResolvedDirectorySettings, AuthServerError> {
-        const MAX_DIRECTORY_TOKEN_BYTES: usize = 16 * 1024;
+        let url = validate_endpoint("auth.directory.url", &self.url)?;
         let env_name = &self.token_env;
         let raw = Zeroizing::new(
             get_var(env_name)
@@ -120,19 +109,13 @@ impl DirectorySettings {
                     ))
                 })?,
         );
-        let trimmed = raw.trim();
-        if trimmed.is_empty()
-            || trimmed.len() > MAX_DIRECTORY_TOKEN_BYTES
-            || !trimmed.bytes().all(|byte| byte.is_ascii_graphic())
-        {
-            return Err(config_error(format!(
-                "auth.directory.token_env names `{env_name}`, whose value must be visible ASCII bearer token material"
-            )));
-        }
-        Ok(ResolvedDirectorySettings {
-            url: self.url,
-            token: coral_administration::DirectoryToken::new(Zeroizing::new(trimmed.to_owned())),
-        })
+        let trimmed = Zeroizing::new(raw.trim().to_owned());
+        let token = coral_administration::DirectoryToken::new(trimmed).map_err(|invalid| {
+            config_error(format!(
+                "auth.directory.token_env names `{env_name}`, whose value {invalid}"
+            ))
+        })?;
+        Ok(ResolvedDirectorySettings { url, token })
     }
 }
 
@@ -168,7 +151,7 @@ impl AuthSettings {
     /// cross-section relationship is invalid, or when `[auth.provider]`
     /// names a sign-in mode that `modes` lacks.
     pub(crate) fn from_sections(
-        auth: Option<AuthSection>,
+        auth: Option<RawAuthSettings>,
         listener: &AuthListenerSettings,
         web: Option<&WebSettings>,
         modes: &SignInModes,
@@ -180,15 +163,13 @@ impl AuthSettings {
         // serves as the home link after an authenticated password change.
         let web_home_url = web.map(|web| web.public_url.as_str().to_owned());
         let fresh_sign_in_url = web.map(|web| web.public_url.page_url(FRESH_SIGN_IN_PATH));
-        let Some(AuthSection(mut auth)) = auth else {
+        let Some(mut auth) = auth else {
             return Ok(None);
         };
         auth.validate()?;
-        let directory = auth
-            .directory
-            .take()
-            .map(RawDirectorySettings::validate)
-            .transpose()?;
+        if let Some(directory) = &mut auth.directory {
+            directory.validate()?;
+        }
         let issuer =
             issuer.ok_or_else(|| config_error("[auth] requires listeners.auth.public_url"))?;
         let sign_in =
@@ -214,7 +195,6 @@ impl AuthSettings {
         Ok(Some(Self {
             auth,
             sign_in,
-            directory,
             bind_addr: listener.bind.unwrap_or(DEFAULT_BIND_ADDR),
             authorization_server,
         }))
@@ -279,6 +259,7 @@ impl AuthSettings {
             SignIn::Mode(name, mode) => SignIn::Mode(name, mode),
         };
         let directory = self
+            .auth
             .directory
             .map(|directory| directory.resolve(get_var))
             .transpose()?;
@@ -2202,7 +2183,7 @@ mod tests {
 
     #[test]
     fn directory_hook_validates_url_resolves_zeroized_token_and_enables_invitations() {
-        const TOKEN: &str = "dir-secret-token-canary-0123456789";
+        const TOKEN: &str = "short-dir-token";
         assert!(resolved(&valid("")).directory().is_none());
 
         for url in [
@@ -2288,13 +2269,19 @@ mod tests {
             "{unreadable}"
         );
         assert!(!unreadable.contains("host-env-secret"), "{unreadable}");
-        for bad_token in ["   ", "two words-secret", "line\nsecret"] {
+        for bad_token in [
+            "   ",
+            "two words-secret",
+            "line\nsecret",
+            "secret-\x07",
+            &format!("secret-{}", "x".repeat(16 * 1024)),
+        ] {
             let error = resolve_error(&raw, &|_| Ok(Some(bad_token.to_string())));
             assert!(
                 error.contains("auth.directory.token_env"),
-                "{bad_token:?}: {error}"
+                "{bad_token:.16}: {error}"
             );
-            assert!(!error.contains("secret"), "{bad_token:?}: {error}");
+            assert!(!error.contains("secret"), "{bad_token:.16}: {error}");
         }
     }
 }

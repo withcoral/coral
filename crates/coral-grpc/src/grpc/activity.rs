@@ -1,7 +1,7 @@
 mod execution;
 mod tree;
 use super::status;
-use super::{GrpcServices, management as wire, resource};
+use super::{GrpcServices, ResourcePath, management as wire};
 use coral_auth::PrivateAudience;
 use coral_run::approval::ApprovalState as S;
 use coral_task::{
@@ -44,16 +44,18 @@ pub(super) fn error(error: coral_task::Error) -> Status {
     }
 }
 fn task_identity(name: &str) -> Result<TaskIdentity, Status> {
-    let (workspace, id) = resource(name, "tasks")?;
+    let (workspace, id) = ResourcePath::new(name).in_workspace("tasks")?;
     let task = coral_task::TaskId::parse(id).map_err(|_invalid| status::invalid())?;
     Ok(TaskIdentity { workspace, task })
 }
 fn interaction_identity(name: &str) -> Result<(TaskIdentity, InteractionId), Status> {
-    let (task, id) = name
-        .rsplit_once("/interactions/")
-        .ok_or_else(status::invalid)?;
+    let (workspace, task, id) =
+        ResourcePath::new(name).child_in_workspace("tasks", "interactions")?;
     Ok((
-        task_identity(task)?,
+        TaskIdentity {
+            workspace,
+            task: coral_task::TaskId::parse(task).map_err(|_invalid| status::invalid())?,
+        },
         InteractionId::parse(id).map_err(|_invalid| status::invalid())?,
     ))
 }
@@ -62,9 +64,7 @@ fn workspace_filter(name: &str) -> Result<Option<WorkspaceId>, Status> {
     if name.is_empty() {
         return Ok(None);
     }
-    WorkspaceId::parse(name.strip_prefix("workspaces/").unwrap_or_default())
-        .map(Some)
-        .map_err(|_invalid| status::invalid())
+    ResourcePath::new(name).workspace().map(Some)
 }
 
 fn required_action_kind(kind: i32) -> Result<Option<coral_run::RequiredActionKind>, Status> {
@@ -143,7 +143,7 @@ fn scope(scope: &wire::ActivityScope) -> Result<HistoryScope, Status> {
     if scope.agent.is_empty() {
         return Ok(HistoryScope::Personal(workspace));
     }
-    let (agent_workspace, agent) = resource(&scope.agent, "agents")?;
+    let (agent_workspace, agent) = ResourcePath::new(&scope.agent).in_workspace("agents")?;
     if workspace.as_ref() != Some(&agent_workspace) {
         return Err(status::invalid());
     }
@@ -217,12 +217,10 @@ fn interaction(parent: &str, value: &coral_task::InteractionSummary) -> wire::Ac
         started_at_unix_nanos: value.started_at.get(),
         completed_at_unix_nanos: value.completed_at.map(coral_db::UnixNanos::get),
         run: None,
-        accepted_run: value.run.as_ref().map_or_default(|id| {
-            format!(
-                "{}/runs/{id}",
-                parent.split("/tasks/").next().unwrap_or_default()
-            )
-        }),
+        accepted_run: value
+            .run
+            .as_ref()
+            .map_or_default(|id| format!("workspaces/{}/runs/{id}", value.workspace)),
         sub_agent_id,
         sub_agent_turn,
     }
@@ -272,7 +270,7 @@ fn interaction_window(
     if input.anchor.contains("/interactions/") {
         return Ok(W::At(child(&input.anchor)?));
     }
-    let (workspace, id) = resource(&input.anchor, "runs")?;
+    let (workspace, id) = ResourcePath::new(&input.anchor).in_workspace("runs")?;
     if workspace != identity.workspace {
         return Err(status::invalid());
     }
@@ -312,7 +310,7 @@ impl wire::activity_service_server::ActivityService for GrpcServices {
             .await
             .map_err(execution::run_error)?;
         let services = self.clone();
-        let mut stopping = self.stopping.clone();
+        let mut stopping = self.context.stopping.clone();
         let (sender, receiver) = tokio::sync::mpsc::channel(1);
         // The subscription predates the caller's first read, so that read is current.
         sender
@@ -372,7 +370,7 @@ impl wire::activity_service_server::ActivityService for GrpcServices {
     ) -> Result<Response<wire::InspectAgentHistoryResponse>, Status> {
         let user = self.management_user(&request).await?;
         let input = request.into_inner();
-        let (workspace, id) = resource(&input.name, "agents")?;
+        let (workspace, id) = ResourcePath::new(&input.name).in_workspace("agents")?;
         let id = PrincipalId::parse(id).map_err(super::workspaces::error)?;
         let history = self
             .workspaces
@@ -537,7 +535,7 @@ impl wire::activity_service_server::ActivityService for GrpcServices {
             .principal(&request, None, PrivateAudience::Reef)
             .await?;
         let input = request.into_inner();
-        let (workspace, id) = resource(&input.name, "approvals")?;
+        let (workspace, id) = ResourcePath::new(&input.name).in_workspace("approvals")?;
         let id = coral_run::approval::ApprovalId::parse(id).map_err(execution::run_error)?;
         let decision = match input.decision.as_str() {
             "approve" => coral_run::approval::ApprovalDecision::Approve,
@@ -571,7 +569,7 @@ impl wire::activity_service_server::ActivityService for GrpcServices {
             return Err(status::not_found());
         }
         let input = request.into_inner();
-        let (workspace, id) = resource(&input.name, "runs")?;
+        let (workspace, id) = ResourcePath::new(&input.name).in_workspace("runs")?;
         let id = coral_run::RunId::parse(id).map_err(execution::run_error)?;
         let result = self
             .runs
@@ -595,7 +593,7 @@ impl wire::activity_service_server::ActivityService for GrpcServices {
             .principal(&request, None, PrivateAudience::Reef)
             .await?;
         let input = request.into_inner();
-        let (workspace, id) = resource(&input.name, "approvals")?;
+        let (workspace, id) = ResourcePath::new(&input.name).in_workspace("approvals")?;
         let id = coral_run::approval::ApprovalId::parse(id).map_err(execution::run_error)?;
         let value = self
             .runs

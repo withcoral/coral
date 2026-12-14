@@ -90,7 +90,6 @@ fn entered(settings: Option<wire::SubAgentModelSettings>) -> Result<EnteredSetti
 
 #[tonic::async_trait]
 impl wire::sub_agent_model_service_server::SubAgentModelService for GrpcServices {
-    #[tracing::instrument(skip_all, name = "coral.private.get_sub_agent_model")]
     async fn get_sub_agent_model(
         &self,
         request: Request<wire::GetSubAgentModelRequest>,
@@ -103,7 +102,6 @@ impl wire::sub_agent_model_service_server::SubAgentModelService for GrpcServices
         }))
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.create_sub_agent_model")]
     async fn create_sub_agent_model(
         &self,
         request: Request<wire::CreateSubAgentModelRequest>,
@@ -120,7 +118,6 @@ impl wire::sub_agent_model_service_server::SubAgentModelService for GrpcServices
         Ok(Response::new(model(&set)))
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.update_sub_agent_model")]
     async fn update_sub_agent_model(
         &self,
         request: Request<wire::UpdateSubAgentModelRequest>,
@@ -142,7 +139,6 @@ impl wire::sub_agent_model_service_server::SubAgentModelService for GrpcServices
         Ok(Response::new(model(&changed)))
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.delete_sub_agent_model")]
     async fn delete_sub_agent_model(
         &self,
         request: Request<wire::DeleteSubAgentModelRequest>,
@@ -157,7 +153,6 @@ impl wire::sub_agent_model_service_server::SubAgentModelService for GrpcServices
         Ok(Response::new(()))
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.test_sub_agent_model")]
     async fn test_sub_agent_model(
         &self,
         request: Request<wire::TestSubAgentModelRequest>,
@@ -187,7 +182,6 @@ impl wire::sub_agent_model_service_server::SubAgentModelService for GrpcServices
         }))
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.get_workspace_sub_agent_model")]
     async fn get_workspace_sub_agent_model(
         &self,
         request: Request<wire::GetWorkspaceSubAgentModelRequest>,
@@ -205,7 +199,6 @@ impl wire::sub_agent_model_service_server::SubAgentModelService for GrpcServices
         }))
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.turn_on_sub_agent")]
     async fn turn_on_sub_agent(
         &self,
         request: Request<wire::TurnOnSubAgentRequest>,

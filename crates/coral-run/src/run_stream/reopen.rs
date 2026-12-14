@@ -184,7 +184,7 @@ impl RunModule {
         run: &RunRecord,
         linked: &LinkedTools,
     ) -> Result<RetainedTools, Error> {
-        let mut snapshot = self.database.begin_read_snapshot().await?;
+        let mut snapshot = self.shared.database.begin_read_snapshot().await?;
         let invocations = invocation_repository::for_run_stream(&mut snapshot, run, &[]).await?;
         let mut retained = HashMap::with_capacity(invocations.len());
         for invocation in &invocations {
@@ -209,7 +209,7 @@ impl RunModule {
         awaited: &[Awaited],
         retained: &RetainedTools,
     ) -> Result<Reopen, Error> {
-        let mut transaction = self.database.begin().await?;
+        let mut transaction = self.shared.database.begin().await?;
         let Some(run) = run_repository::find_exact_in_transaction(
             &mut transaction,
             &opened.workspace_id,
@@ -224,6 +224,7 @@ impl RunModule {
             return Ok(Reopen::Ended(end));
         }
         let actor = match self
+            .shared
             .workspaces
             .run_actor_in_transaction(&mut transaction, &run.principal, &run.workspace_id)
             .await
@@ -354,6 +355,7 @@ impl RunModule {
                 return Ok(None);
             };
             return Ok(self
+                .shared
                 .providers
                 .resolve_authored_tool_in_transaction(
                     transaction,
@@ -366,6 +368,7 @@ impl RunModule {
                 .await?);
         }
         Ok(self
+            .shared
             .providers
             .retained_invocation_tool_in_transaction(
                 transaction,
@@ -397,7 +400,8 @@ impl RunModule {
         if link.moving.load(Ordering::SeqCst) {
             return link.close(Closing::Moved);
         }
-        if let Ok(Some(run)) = run_repository::find_exact(&self.database, workspace_id, id).await
+        if let Ok(Some(run)) =
+            run_repository::find_exact(&self.shared.database, workspace_id, id).await
             && run.state.is_terminal()
         {
             link.end(wire_end(run.state));

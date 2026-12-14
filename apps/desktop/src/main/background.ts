@@ -15,9 +15,7 @@ export const BACKGROUND_ARG = '--background'
  */
 export async function readToldStillRunning(file: string): Promise<boolean> {
   const sections = await readDesktopFile(file).catch((): Record<string, unknown> => ({}))
-  // 1.0.0-beta.8 kept a setting here. A person who left it on was told then;
-  // one who turned it off must learn that closing the window no longer quits.
-  return sections.toldStillRunning === true || sections.keepRunning === true
+  return sections.toldStillRunning === true
 }
 
 /** Keeps that in `file`, beside the sections that other modules own. */

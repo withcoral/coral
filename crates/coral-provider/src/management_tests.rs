@@ -549,8 +549,9 @@ async fn an_owner_reads_a_providers_configuration_by_namespace() {
             kind: coral_catalog::ProviderSetupInputKind::OpenApi,
         }
     );
+    assert_eq!(inspected.configuration.display_name, "Forecasts");
     assert_eq!(
-        inspected.servers,
+        inspected.configuration.servers,
         std::collections::BTreeMap::from([(
             "#/servers".to_owned(),
             coral_catalog::ServerSelection::Declared {
@@ -560,11 +561,11 @@ async fn an_owner_reads_a_providers_configuration_by_namespace() {
         )])
     );
     assert_eq!(
-        inspected.authentication,
-        coral_catalog::AuthenticationConfiguration::None
+        inspected.configuration.authentication,
+        Some(coral_catalog::AuthenticationConfiguration::None)
     );
-    assert!(inspected.request_headers.is_empty());
-    assert!(inspected.credential_fields.is_empty());
+    assert!(inspected.configuration.request_headers.is_empty());
+    assert!(inspected.configuration.credential_fields.is_empty());
 
     let not_found: fn(&Error) -> bool = |error| matches!(error, Error::ProviderNotFound);
     let not_an_owner: fn(&Error) -> bool = |error| {

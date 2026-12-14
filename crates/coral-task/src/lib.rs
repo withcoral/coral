@@ -72,7 +72,7 @@ mod interaction_repository;
 mod repository;
 mod retention;
 mod types;
-pub mod usage_repository;
+pub mod usage;
 #[cfg(any(test, feature = "test-fixtures"))]
 pub use commands::RetainedChange;
 pub use commands::TaskCommands;

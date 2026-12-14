@@ -1,7 +1,6 @@
-use super::resource;
 use super::status::invalid;
 use super::workspaces::{RollingPageToken, change, error, mask, role, timestamp, workspace_id};
-use super::{GrpcServices, management as wire};
+use super::{GrpcServices, ResourcePath, management as wire};
 use coral_workspace::{
     AuthenticatedUser, IfMatch, RequestId, ResourceMetadata, UserId, WorkspaceMembership,
     WorkspaceRole,
@@ -9,7 +8,7 @@ use coral_workspace::{
 use tonic::{Request, Response, Status};
 
 fn member(name: &str) -> Result<(coral_workspace::WorkspaceId, UserId), Status> {
-    let (workspace, user) = resource(name, "memberships")?;
+    let (workspace, user) = ResourcePath::new(name).in_workspace("memberships")?;
     Ok((workspace, UserId::parse(user).map_err(error)?))
 }
 fn membership(
@@ -63,7 +62,6 @@ impl GrpcServices {
 
 #[tonic::async_trait]
 impl wire::workspace_membership_service_server::WorkspaceMembershipService for GrpcServices {
-    #[tracing::instrument(skip_all, name = "coral.private.list_memberships")]
     async fn list_workspace_memberships(
         &self,
         request: Request<wire::ListWorkspaceMembershipsRequest>,
@@ -95,7 +93,6 @@ impl wire::workspace_membership_service_server::WorkspaceMembershipService for G
             next_page_token,
         }))
     }
-    #[tracing::instrument(skip_all, name = "coral.private.get_membership")]
     async fn get_workspace_membership(
         &self,
         request: Request<wire::GetWorkspaceMembershipRequest>,
@@ -106,7 +103,6 @@ impl wire::workspace_membership_service_server::WorkspaceMembershipService for G
             self.membership_view(&actor, &w, &user).await?,
         ))
     }
-    #[tracing::instrument(skip_all, name = "coral.private.create_membership")]
     async fn create_workspace_membership(
         &self,
         request: Request<wire::CreateWorkspaceMembershipRequest>,
@@ -130,7 +126,6 @@ impl wire::workspace_membership_service_server::WorkspaceMembershipService for G
             self.membership_view(&actor, &w, granted.user_id()).await?,
         ))
     }
-    #[tracing::instrument(skip_all, name = "coral.private.update_membership")]
     async fn update_workspace_membership(
         &self,
         request: Request<wire::UpdateWorkspaceMembershipRequest>,
@@ -157,7 +152,6 @@ impl wire::workspace_membership_service_server::WorkspaceMembershipService for G
             self.membership_view(&actor, &w, &user).await?,
         ))
     }
-    #[tracing::instrument(skip_all, name = "coral.private.delete_membership")]
     async fn delete_workspace_membership(
         &self,
         request: Request<wire::DeleteWorkspaceMembershipRequest>,
@@ -176,7 +170,6 @@ impl wire::workspace_membership_service_server::WorkspaceMembershipService for G
             .map_err(super::workspaces::administration_error)?;
         Ok(Response::new(()))
     }
-    #[tracing::instrument(skip_all, name = "coral.private.list_workspace_owners")]
     async fn list_workspace_owners(
         &self,
         request: Request<wire::ListWorkspaceOwnersRequest>,

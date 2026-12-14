@@ -172,7 +172,7 @@ async fn try_take_for(
     taker: &Taker<'_>,
     taken_at_unix_nanos: i64,
 ) -> Option<String> {
-    let mut transaction = runs.database.begin().await.expect("begin the take");
+    let mut transaction = runs.shared.database.begin().await.expect("begin the take");
     let claimed = run_repository::take_oldest(&mut transaction, 1, taker, taken_at_unix_nanos)
         .await
         .expect("take a waiting Run");

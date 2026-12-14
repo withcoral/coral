@@ -1,5 +1,5 @@
 use super::status::{self, invalid, safe_status, safe_status_with};
-use super::{GrpcServices, PrivateAudience, management as wire};
+use super::{GrpcServices, PrivateAudience, ResourcePath, management as wire};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use coral_db::{PageKey, PageRequest, PageSize, UnixNanos};
 use coral_workspace::{
@@ -85,16 +85,20 @@ impl GrpcServices {
         let mut view = workspace(evidence, meta);
         view.current_user = format!("users/{}", user.user_id());
         view.current_user_profile = Some(own);
-        view.mcp_endpoint = self.mcp_origin.get().map_or_else(String::new, |origin| {
-            format!("{origin}/workspaces/{id}/mcp")
-        });
+        view.mcp_endpoint = self
+            .context
+            .mcp_origin
+            .get()
+            .map_or_else(String::new, |origin| {
+                format!("{origin}/workspaces/{id}/mcp")
+            });
         // Only a deployment with sign-in can ask which Workspace `/mcp` serves.
-        if self.authentication.signs_in()
-            && let Some(origin) = self.mcp_origin.get()
+        if self.context.authentication.signs_in()
+            && let Some(origin) = self.context.mcp_origin.get()
         {
             view.organization_mcp_endpoint = format!("{origin}/mcp");
         }
-        view.invite_mode = invite_mode(self.invite_mode).into();
+        view.invite_mode = invite_mode(self.context.invite_mode).into();
         view
     }
 }
@@ -104,10 +108,7 @@ pub(super) fn change(user: ManagementUser) -> ChangeContext {
     ChangeContext::new(user.user, user.now, TraceId::current_or_new())
 }
 pub(super) fn workspace_id(name: &str) -> Result<WorkspaceId, Status> {
-    let Some(id) = name.strip_prefix("workspaces/") else {
-        return Err(invalid());
-    };
-    WorkspaceId::parse(id).map_err(error)
+    ResourcePath::new(name).workspace()
 }
 /// An instant as the wire carries it. This is the adapter's one conversion
 /// from an instant to a protobuf `Timestamp`.
@@ -474,7 +475,6 @@ fn page_token(scope: &str, after: &str) -> Result<String, Status> {
 
 #[tonic::async_trait]
 impl wire::workspace_service_server::WorkspaceService for GrpcServices {
-    #[tracing::instrument(skip_all, name = "coral.private.create_workspace")]
     async fn create_workspace(
         &self,
         request: Request<wire::CreateWorkspaceRequest>,
@@ -494,7 +494,6 @@ impl wire::workspace_service_server::WorkspaceService for GrpcServices {
             self.workspace_view(&user, created.id()).await?,
         ))
     }
-    #[tracing::instrument(skip_all, name = "coral.private.list_workspaces")]
     async fn list_workspaces(
         &self,
         request: Request<wire::ListWorkspacesRequest>,
@@ -523,7 +522,6 @@ impl wire::workspace_service_server::WorkspaceService for GrpcServices {
             next_page_token,
         }))
     }
-    #[tracing::instrument(skip_all, name = "coral.private.get_workspace")]
     async fn get_workspace(
         &self,
         request: Request<wire::GetWorkspaceRequest>,
@@ -534,7 +532,6 @@ impl wire::workspace_service_server::WorkspaceService for GrpcServices {
                 .await?,
         ))
     }
-    #[tracing::instrument(skip_all, name = "coral.private.update_workspace")]
     async fn update_workspace(
         &self,
         request: Request<wire::UpdateWorkspaceRequest>,
@@ -555,7 +552,6 @@ impl wire::workspace_service_server::WorkspaceService for GrpcServices {
             .map_err(error)?;
         Ok(Response::new(self.workspace_view(&user, &id).await?))
     }
-    #[tracing::instrument(skip_all, name = "coral.private.archive_workspace")]
     async fn archive_workspace(
         &self,
         request: Request<wire::ArchiveWorkspaceRequest>,
@@ -573,7 +569,6 @@ impl wire::workspace_service_server::WorkspaceService for GrpcServices {
             .map_err(error)?;
         Ok(Response::new(self.workspace_view(&user, &id).await?))
     }
-    #[tracing::instrument(skip_all, name = "coral.private.restore_workspace")]
     async fn restore_workspace(
         &self,
         request: Request<wire::RestoreWorkspaceRequest>,

@@ -143,7 +143,7 @@ impl RunModule {
             return Ok(Swept::default());
         }
         let now = self.now();
-        match leases::find(&*self.database, run_executor_id).await? {
+        match leases::find(&*self.shared.database, run_executor_id).await? {
             Some(lease) => self.release(&lease, now, PASS_LIMIT).await,
             None => Ok(Swept::default()),
         }
@@ -156,9 +156,10 @@ impl RunModule {
             return Ok(None);
         }
         let now = UnixNanos::new(self.now());
-        let sqlite_boot = pass == Pass::Boot && self.database.system() == DatabaseSystem::Sqlite;
+        let sqlite_boot =
+            pass == Pass::Boot && self.shared.database.system() == DatabaseSystem::Sqlite;
         if !run_repository::elect_sweeper(
-            &self.database,
+            &self.shared.database,
             &self.instance,
             now.saturating_add(SWEEPER_LEASE),
             (!sqlite_boot).then_some(now),
@@ -169,20 +170,20 @@ impl RunModule {
         }
         let mut swept = Swept::default();
         if sqlite_boot {
-            let local = leases::local(&*self.database, limit).await?;
+            let local = leases::local(&*self.shared.database, limit).await?;
             swept += self.release_each(&local, now.get(), limit).await;
         }
         swept.ended += self.end_past_deadline(now, limit).await?;
         swept.expired += self.expire_past_deadline(now, limit).await?;
         swept.put_back += self.put_back_unstarted(now, limit).await?;
-        let lapsed = leases::lapsed(&*self.database, now, limit).await?;
+        let lapsed = leases::lapsed(&*self.shared.database, now, limit).await?;
         swept += self.release_each(&lapsed, now.get(), limit).await;
         Ok(Some(swept))
     }
 
     async fn end_past_deadline(&self, now: UnixNanos, limit: u64) -> Result<usize, Error> {
         let mut ended = 0;
-        for held in run_repository::past_deadline(&*self.database, now, limit).await? {
+        for held in run_repository::past_deadline(&*self.shared.database, now, limit).await? {
             let Some(held) = decoded(held) else { continue };
             ended += tally(self.end_on_deadline(&held, now.get()).await, &held.run_id);
         }
@@ -192,7 +193,7 @@ impl RunModule {
     /// Ends the Run as timed out when it is still running and its deadline
     /// passed as the transaction reads it.
     async fn end_on_deadline(&self, held: &HeldRun, now: i64) -> Result<bool, Error> {
-        let mut transaction = self.database.begin().await?;
+        let mut transaction = self.shared.database.begin().await?;
         match run_repository::find_exact_in_transaction(
             &mut transaction,
             &held.workspace_id,
@@ -209,7 +210,7 @@ impl RunModule {
 
     async fn expire_past_deadline(&self, now: UnixNanos, limit: u64) -> Result<usize, Error> {
         let mut expired = 0;
-        for request in approval::undecided_for_sweep(&*self.database, now, limit).await? {
+        for request in approval::undecided_for_sweep(&*self.shared.database, now, limit).await? {
             let Some((workspace_id, run_id, approval)) = decoded(request) else {
                 continue;
             };
@@ -231,7 +232,7 @@ impl RunModule {
         approval: &ApprovalId,
         now: i64,
     ) -> Result<bool, Error> {
-        let mut transaction = self.database.begin().await?;
+        let mut transaction = self.shared.database.begin().await?;
         let Some(run) =
             run_repository::find_exact_in_transaction(&mut transaction, workspace_id, run_id)
                 .await?
@@ -262,9 +263,11 @@ impl RunModule {
             .checked_sub(START_CONFIRMATION)
             .unwrap_or(UnixNanos::new(i64::MIN));
         let mut put_back = 0;
-        for held in run_repository::unstarted_takes(&*self.database, taken_before, limit).await? {
+        for held in
+            run_repository::unstarted_takes(&*self.shared.database, taken_before, limit).await?
+        {
             let Some(held) = decoded(held) else { continue };
-            let written = match self.database.begin().await {
+            let written = match self.shared.database.begin().await {
                 Ok(transaction) => put_back_in(transaction, &held).await,
                 Err(error) => Err(error.into()),
             };
@@ -305,7 +308,8 @@ impl RunModule {
         now: i64,
         limit: u64,
     ) -> Result<Swept, Error> {
-        let held = run_repository::held_by_run_executor(&*self.database, lease.id(), limit).await?;
+        let held =
+            run_repository::held_by_run_executor(&*self.shared.database, lease.id(), limit).await?;
         let mut swept = Swept::default();
         for run in held {
             let Some(run) = decoded(run) else { continue };
@@ -317,7 +321,7 @@ impl RunModule {
                 Err(error) => skip_failed(&run.run_id, &error),
             }
         }
-        let mut transaction = self.database.begin().await?;
+        let mut transaction = self.shared.database.begin().await?;
         if leases::hold(&mut transaction, lease).await?
             && !run_repository::names_run_executor(&mut transaction, lease.id()).await?
             && leases::delete(&mut transaction, lease).await?
@@ -336,7 +340,7 @@ impl RunModule {
         held: &HeldRun,
         now: i64,
     ) -> Result<Released, Error> {
-        let mut transaction = self.database.begin().await?;
+        let mut transaction = self.shared.database.begin().await?;
         if !leases::hold(&mut transaction, lease).await? {
             return Ok(Released::Renewed);
         }

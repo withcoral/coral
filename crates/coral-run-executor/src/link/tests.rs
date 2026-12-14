@@ -234,10 +234,15 @@ fn an_address_dials_only_http_with_a_host() {
 #[test]
 fn a_token_is_visible_ascii_up_to_16_kib() {
     for (token, accepted) in [
+        ("x".to_owned(), true),
+        ("x".repeat(31), true),
+        ("x".repeat(32), true),
         ("x".repeat(16 * 1024), true),
         (String::new(), false),
+        (" ".to_owned(), false),
         ("two words".to_owned(), false),
         ("line\nbreak".to_owned(), false),
+        ("\x00".to_owned(), false),
         ("caf\u{e9}".to_owned(), false),
         ("x".repeat(16 * 1024 + 1), false),
     ] {

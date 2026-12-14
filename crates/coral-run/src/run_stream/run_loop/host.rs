@@ -360,25 +360,12 @@ fn invoker(
     deadline_at_unix_nanos: i64,
 ) -> ToolInvoker {
     ToolInvoker::new(
-        module.accounts.clone(),
-        module.providers.clone(),
-        module.policies.clone(),
-        module.provider_renamer.clone(),
-        module.search.clone(),
-        module.private_tools.clone(),
-        module.sub_agents.clone(),
-        module.human_interface.clone(),
-        module.database.clone(),
-        module.workspaces.clone(),
+        module.shared.clone(),
         actor.clone(),
         accepted,
         deadline_at_unix_nanos,
         module.execution_policy.approval_wait_nanos(),
         handle.clone(),
-        module.upstream.clone(),
-        module.clock.clone(),
-        #[cfg(test)]
-        module.invocation_observer.clone(),
     )
 }
 
@@ -449,7 +436,7 @@ fn spawn_commit(
             // `Terminate`.
             Some(Err(CommitRejection::RunEnded)) => {
                 let read = run_repository::find_exact(
-                    &module.database,
+                    &module.shared.database,
                     &accepted.workspace_id,
                     &accepted.id,
                 )
@@ -730,9 +717,12 @@ async fn reread_until_resolved(
         if handle.is_retired() {
             return None;
         }
-        let reread =
-            run_repository::find_exact(&module.database, &accepted.workspace_id, &accepted.id)
-                .await;
+        let reread = run_repository::find_exact(
+            &module.shared.database,
+            &accepted.workspace_id,
+            &accepted.id,
+        )
+        .await;
         match reread {
             Err(failed) => error = failed,
             Ok(None) => return Some(Resolution::Rejected(CommitRejection::ClaimMismatch)),
@@ -823,7 +813,7 @@ async fn commit_once(
         return Attempt::Unanswered(Error::Database(coral_db::Error::WriterBusy));
     }
     let outcome: Result<(), CommitFailure> = async {
-        let mut transaction = module.database.begin().await.map_err(Error::from)?;
+        let mut transaction = module.shared.database.begin().await.map_err(Error::from)?;
         let run = run_repository::find_exact_in_transaction(
             &mut transaction,
             &accepted.workspace_id,
@@ -896,8 +886,12 @@ async fn commit_once(
         // which writer it could be; an answer it does not give is an
         // unanswered attempt, resolved by the reread.
         Err(CommitFailure::Error(Error::HeadMismatch)) => {
-            match run_repository::find_exact(&module.database, &accepted.workspace_id, &accepted.id)
-                .await
+            match run_repository::find_exact(
+                &module.shared.database,
+                &accepted.workspace_id,
+                &accepted.id,
+            )
+            .await
             {
                 Ok(Some(run)) if written.moved_on(&run, claim_id) => Attempt::Moved(Box::new(run)),
                 Ok(Some(run)) => Attempt::Rejected(

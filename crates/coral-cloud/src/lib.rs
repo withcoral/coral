@@ -43,56 +43,12 @@ pub const MAX_BUCKETS_PER_PUSH: usize = 288;
 /// Timeout applied to each outbound Control Plane HTTPS request.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
+pub use coral_credentials::{BearerToken as CloudToken, BearerTokenError as CloudTokenError};
+
 /// Minimum character length for a Cell Control Plane bearer token.
-pub const MIN_CLOUD_TOKEN_CHARS: usize = 32;
+pub const MIN_CLOUD_TOKEN_CHARS: usize = CloudToken::MIN_LEN;
 
-const MAX_CLOUD_TOKEN_BYTES: usize = 16 * 1024;
 const MAX_CONTROL_PLANE_RESPONSE_BYTES: usize = 64 * 1024;
-
-/// Invalid `[cloud]` bearer token supplied via `cloud.token_env`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub enum CloudTokenError {
-    /// Fewer than [`MIN_CLOUD_TOKEN_CHARS`] characters.
-    #[error("is under 32 characters")]
-    TooShort,
-    /// Outside visible ASCII or longer than 16 KiB.
-    #[error("must be visible ASCII, at most 16 KiB")]
-    InvalidFormat,
-}
-
-/// Shared bearer token for `[cloud]`, kept in zeroizing memory and redacted in [`fmt::Debug`].
-#[derive(Clone)]
-pub struct CloudToken(Arc<Zeroizing<String>>);
-
-impl CloudToken {
-    /// Validates and wraps resolved bearer-token material for outbound Control Plane requests.
-    ///
-    /// # Errors
-    ///
-    /// Rejects short, non-graphic-ASCII, or oversized tokens without repeating token characters.
-    pub fn new(token: Zeroizing<String>) -> Result<Self, CloudTokenError> {
-        if token.chars().count() < MIN_CLOUD_TOKEN_CHARS {
-            return Err(CloudTokenError::TooShort);
-        }
-        if token.len() > MAX_CLOUD_TOKEN_BYTES || !token.bytes().all(|byte| byte.is_ascii_graphic())
-        {
-            return Err(CloudTokenError::InvalidFormat);
-        }
-        Ok(Self(Arc::new(token)))
-    }
-
-    /// Exposes the bearer token for outbound `Authorization` header assembly.
-    #[must_use]
-    pub fn expose(&self) -> &str {
-        self.0.as_str()
-    }
-}
-
-impl fmt::Debug for CloudToken {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("<redacted>")
-    }
-}
 
 /// Managed-service Organization Plan.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -44,6 +44,92 @@ impl Secret {
     }
 }
 
+/// Invalid graphic-ASCII bearer token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum BearerTokenError {
+    /// Fewer than [`BearerToken::MIN_LEN`] characters.
+    #[error("is under 32 characters")]
+    TooShort,
+    /// Empty, outside visible ASCII, or longer than [`BearerToken::MAX_LEN`] bytes.
+    #[error("must be non-empty visible ASCII, at most 16 KiB")]
+    InvalidFormat,
+}
+
+/// A validated graphic-ASCII bearer token (`1 B..=16 KiB` via
+/// [`Self::nonempty`], or `32 B..=16 KiB` via [`Self::new`]), kept in zeroizing
+/// memory and redacted in [`std::fmt::Debug`].
+#[derive(Clone)]
+pub struct BearerToken(Arc<Zeroizing<String>>);
+
+impl std::fmt::Debug for BearerToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<redacted>")
+    }
+}
+
+impl BearerToken {
+    /// Shortest bearer token accepted by [`Self::new`], in bytes and characters.
+    pub const MIN_LEN: usize = 32;
+    /// Longest accepted bearer token, in bytes.
+    pub const MAX_LEN: usize = 16 * 1024;
+
+    /// Validates and wraps bearer-token material (`32 B..=16 KiB` graphic
+    /// ASCII) without repeating token characters in errors.
+    ///
+    /// # Errors
+    ///
+    /// Rejects short, non-graphic-ASCII, or oversized tokens.
+    pub fn new(token: Zeroizing<String>) -> Result<Self, BearerTokenError> {
+        if token.chars().count() < Self::MIN_LEN {
+            return Err(BearerTokenError::TooShort);
+        }
+        Self::nonempty(token)
+    }
+
+    /// Validates and wraps an owned [`String`] (`32 B..=16 KiB` graphic ASCII)
+    /// in zeroizing memory.
+    ///
+    /// # Errors
+    ///
+    /// Rejects short, non-graphic-ASCII, or oversized tokens.
+    pub fn from_string(token: String) -> Result<Self, BearerTokenError> {
+        Self::new(Zeroizing::new(token))
+    }
+
+    /// Validates and wraps non-empty graphic-ASCII bearer-token material
+    /// (`1 B..=16 KiB`) without a 32-character floor.
+    ///
+    /// # Errors
+    ///
+    /// Rejects empty, non-graphic-ASCII, or oversized tokens.
+    pub fn nonempty(token: Zeroizing<String>) -> Result<Self, BearerTokenError> {
+        if token.is_empty()
+            || token.len() > Self::MAX_LEN
+            || !token.bytes().all(|byte| byte.is_ascii_graphic())
+        {
+            return Err(BearerTokenError::InvalidFormat);
+        }
+        Ok(Self(Arc::new(token)))
+    }
+
+    /// Validates and wraps a non-empty graphic-ASCII [`String`] (`1 B..=16 KiB`)
+    /// in zeroizing memory.
+    ///
+    /// # Errors
+    ///
+    /// Rejects empty, non-graphic-ASCII, or oversized tokens.
+    pub fn nonempty_from_string(token: String) -> Result<Self, BearerTokenError> {
+        Self::nonempty(Zeroizing::new(token))
+    }
+
+    /// Exposes the bearer token for outbound `Authorization` header assembly or
+    /// host verifier hashing.
+    #[must_use]
+    pub fn expose(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
 /// The Credential Field values of one account, keyed by field name. A bearer
 /// token or OAuth access token is the one field [`CredentialValues::TOKEN`].
 pub struct CredentialValues(std::collections::BTreeMap<String, Secret>);
@@ -299,8 +385,76 @@ pub enum Error {
 
 #[cfg(test)]
 mod tests {
-    use super::{CredentialField, CredentialVault, Error, STANDARD, SecretReference};
+    use super::{
+        BearerToken, BearerTokenError, CredentialField, CredentialVault, Error, STANDARD,
+        SecretReference,
+    };
     use base64::Engine as _;
+    use zeroize::Zeroizing;
+
+    #[test]
+    fn bearer_tokens_enforce_min_length_or_nonempty_graphic_ascii_up_to_16_kib_and_redact_debug() {
+        let canary = format!("canary-{}", "t".repeat(BearerToken::MIN_LEN - 7));
+        let token = BearerToken::new(Zeroizing::new(canary.clone())).expect("32-byte token");
+        assert_eq!(token.expose(), canary);
+        assert_eq!(format!("{token:?}"), "<redacted>");
+        BearerToken::new(Zeroizing::new("x".repeat(BearerToken::MAX_LEN))).unwrap();
+
+        for short in [
+            "x",
+            "short-canary-token",
+            &"x".repeat(BearerToken::MIN_LEN - 1),
+        ] {
+            assert_eq!(
+                BearerToken::new(Zeroizing::new(short.to_owned())).unwrap_err(),
+                BearerTokenError::TooShort,
+                "{short}"
+            );
+            let accepted =
+                BearerToken::nonempty(Zeroizing::new(short.to_owned())).expect("nonempty token");
+            assert_eq!(accepted.expose(), short);
+            assert_eq!(format!("{accepted:?}"), "<redacted>");
+        }
+        BearerToken::nonempty_from_string("x".repeat(BearerToken::MAX_LEN)).unwrap();
+
+        for (bad, expected) in [
+            (String::new(), BearerTokenError::TooShort),
+            (
+                format!("{}\n", "x".repeat(BearerToken::MIN_LEN)),
+                BearerTokenError::InvalidFormat,
+            ),
+            (
+                format!("{} {}", "x".repeat(16), "y".repeat(16)),
+                BearerTokenError::InvalidFormat,
+            ),
+            (
+                format!("{}é", "x".repeat(BearerToken::MIN_LEN)),
+                BearerTokenError::InvalidFormat,
+            ),
+            (
+                "x".repeat(BearerToken::MAX_LEN + 1),
+                BearerTokenError::InvalidFormat,
+            ),
+        ] {
+            assert_eq!(
+                BearerToken::new(Zeroizing::new(bad.clone())).unwrap_err(),
+                expected,
+                "{bad:.16}"
+            );
+            assert_eq!(
+                BearerToken::nonempty(Zeroizing::new(bad.clone())).unwrap_err(),
+                BearerTokenError::InvalidFormat,
+                "{bad:.16}"
+            );
+        }
+        for bad in ["\n", " ", "two words", "line\nbreak", "é"] {
+            assert_eq!(
+                BearerToken::nonempty_from_string(bad.to_owned()).unwrap_err(),
+                BearerTokenError::InvalidFormat,
+                "{bad:?}"
+            );
+        }
+    }
 
     fn vault(dir: &tempfile::TempDir, name: &str) -> CredentialVault {
         CredentialVault::open(&dir.path().join(name)).expect("open vault")

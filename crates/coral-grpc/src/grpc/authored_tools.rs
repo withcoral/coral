@@ -1,8 +1,8 @@
 //! What the Private Tool and Shared Tool services share: one status for
 //! each coral-tools failure, the diagnostic projection, and the Agent a
 //! request names as a Private Tool's owner.
+use super::ResourcePath;
 use super::management as wire;
-use super::resource;
 use super::status::{invalid, safe_status, safe_status_with};
 use super::workspaces::error as workspace_error;
 use coral_catalog::AuthoredToolKind::{Private, Shared};
@@ -21,7 +21,7 @@ pub(super) fn private_tool_agent(
     if name.is_empty() {
         return Ok(None);
     }
-    let (agent_workspace, agent) = resource(name, "agents")?;
+    let (agent_workspace, agent) = ResourcePath::new(name).in_workspace("agents")?;
     if &agent_workspace != workspace {
         return Err(invalid());
     }

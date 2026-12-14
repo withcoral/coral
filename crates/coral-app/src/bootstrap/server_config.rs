@@ -9,12 +9,12 @@ use zeroize::Zeroizing;
 
 use super::env::AppEnvironment;
 use super::lifecycle::{LifecycleCredentials, LifecycleListener};
-use super::secret_store_config::SecretStoreDefinitions;
+use super::secret_store_config::{self, SecretStoreDefinitions};
 use super::sub_agent::SubAgentToolsFactory;
 use super::{AppError, is_loopback_ip};
 use crate::auth::{
-    AuthListenerSettings, AuthSection, AuthServerError, AuthSettings, BuiltInAvailability,
-    CoralAuthorizationServer, ResolvedAuthSettings, WebSettings,
+    AuthListenerSettings, AuthServerError, AuthSettings, BuiltInAvailability,
+    CoralAuthorizationServer, RawAuthSettings, ResolvedAuthSettings, WebSettings,
 };
 use crate::config_toml::Document;
 use crate::oauth_resource::CanonicalOauthUrl;
@@ -35,10 +35,10 @@ struct ServerConfigFile {
     credentials: CredentialSettings,
     updates: UpdateSettings,
     license: Option<LicenseSettings>,
-    cloud: Option<CloudSettings>,
+    cloud: Option<RawCloudSettings>,
     /// Decoded entry by entry in `secret_store_config`, so a failure can name the store.
     secret_stores: Vec<toml::Value>,
-    auth: Option<AuthSection>,
+    auth: Option<RawAuthSettings>,
     otel: OtlpConfig,
     /// The state fence reads this section before anything here is decoded.
     #[serde(rename = "database")]
@@ -192,13 +192,14 @@ impl LoadedServerConfig {
         grpc_bind: Option<SocketAddr>,
     ) -> Result<DeploymentConfig, AppError> {
         let document = Document::parse(&self.raw).map_err(AppError::ConfigDecode)?;
+        let named_variables = secret_store_config::named_variables(document.table());
         let mut file = ServerConfigFile::decode(document)?;
         let auth = file.auth_settings(
             &launcher.extensions.sign_in_modes,
             launcher.built_in_sign_in,
         )?;
         let ServerConfigFile {
-            listeners,
+            mut listeners,
             runtime,
             outbound,
             search,
@@ -222,7 +223,7 @@ impl LoadedServerConfig {
             .defined_secret_stores(&secret_stores)?
             .map(|defined| {
                 SecretStoreDefinitions::validate(
-                    &self.raw,
+                    named_variables,
                     defined.to_vec(),
                     &launcher.extensions.secret_store_kinds,
                 )
@@ -230,11 +231,10 @@ impl LoadedServerConfig {
             .transpose()?;
         let (mcp_http, auth_bind_addr, session_auth) =
             listeners.validate_session_surfaces(auth, grpc_bind, launcher.desktop)?;
-        let run_executor = listeners.run_executor.validate()?;
-        let lifecycle = listeners
-            .lifecycle
-            .map(|settings| settings.validate(session_auth.is_some()))
-            .transpose()?;
+        listeners.run_executor.validate()?;
+        if let Some(lifecycle) = &mut listeners.lifecycle {
+            lifecycle.validate(session_auth.is_some())?;
+        }
         let human_interface = human_interface(
             listeners.web,
             session_auth.is_some(),
@@ -246,8 +246,8 @@ impl LoadedServerConfig {
             mcp_http,
             auth_bind_addr,
             human_interface,
-            run_executor,
-            lifecycle,
+            run_executor: listeners.run_executor,
+            lifecycle: listeners.lifecycle,
             local_run_executors,
             runtime_limits,
             outbound,
@@ -281,8 +281,8 @@ pub(crate) struct DeploymentConfig {
     mcp_http: McpHttpServeConfig,
     auth_bind_addr: SocketAddr,
     human_interface: coral_mcp::HumanInterfaceUrl,
-    run_executor: RunExecutorListenerConfig,
-    lifecycle: Option<LifecycleListenerConfig>,
+    run_executor: RawRunExecutorListenerSettings,
+    lifecycle: Option<RawLifecycleListenerSettings>,
     local_run_executors: Option<LocalRunExecutorSettings>,
     runtime_limits: coral_run::RuntimeLimits,
     outbound: OutboundSettings,
@@ -294,7 +294,7 @@ pub(crate) struct DeploymentConfig {
     /// Where the License is. None without `[license]`.
     license: Option<LicenseSource>,
     /// Managed cloud control-plane endpoint and Cell token variable. None without `[cloud]`.
-    cloud: Option<CloudConfig>,
+    cloud: Option<RawCloudSettings>,
     /// None when the deployment turned Secret Stores off.
     secret_stores: Option<SecretStoreDefinitions>,
     /// Builds the Sub-agent's Tools. None when the launch registered none.
@@ -818,9 +818,9 @@ impl LicenseSettings {
 }
 
 /// The `[cloud]` section: managed cloud control-plane endpoint and Cell token variable.
-#[derive(Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-struct CloudSettings {
+struct RawCloudSettings {
     url: Option<String>,
     token_env: Option<String>,
 }
@@ -834,56 +834,52 @@ pub(crate) struct ResolvedCloud {
     pub(crate) token: coral_cloud::CloudToken,
 }
 
-#[derive(Clone, Debug)]
-pub(crate) struct CloudConfig {
-    url: coral_outbound::EndpointUrl<coral_outbound::Configured>,
-    token_env: String,
-}
-
-impl CloudConfig {
-    fn resolve(
+impl RawCloudSettings {
+    fn parsed_url(
         &self,
-        env: &dyn Fn(&str, &str) -> Result<String, AppError>,
-    ) -> Result<ResolvedCloud, AppError> {
-        let raw = Zeroizing::new(env(CLOUD_TOKEN_ENV, &self.token_env)?);
-        let token = coral_cloud::CloudToken::new(raw).map_err(|invalid| {
-            AppError::invalid_secret(
-                CLOUD_TOKEN_ENV,
-                &self.token_env,
-                format!(
-                    "{CLOUD_TOKEN_ENV} names `{}`, whose value {invalid}",
-                    self.token_env
-                ),
-            )
-        })?;
-        Ok(ResolvedCloud {
-            url: self.url.clone(),
-            token,
-        })
-    }
-}
-
-impl CloudSettings {
-    fn validate(self) -> Result<CloudConfig, AppError> {
+    ) -> Result<coral_outbound::EndpointUrl<coral_outbound::Configured>, AppError> {
         let raw_url = self.url.as_deref().map_or("", str::trim);
         if raw_url.is_empty() {
             return Err(refused(CLOUD_URL, "is required"));
         }
-        let url = coral_outbound::EndpointUrl::<coral_outbound::Configured>::parse(raw_url)
-            .map_err(|error| refused(CLOUD_URL, format_args!("is invalid: {error}")))?;
+        coral_outbound::EndpointUrl::<coral_outbound::Configured>::parse(raw_url)
+            .map_err(|error| refused(CLOUD_URL, format_args!("is invalid: {error}")))
+    }
+
+    fn validate(mut self) -> Result<Self, AppError> {
+        let url = self.parsed_url()?;
         let Some(raw_token_env) = self.token_env.as_deref() else {
             return Err(refused(CLOUD_TOKEN_ENV, "is required"));
         };
         let token_env = super::env_var_name(CLOUD_TOKEN_ENV, raw_token_env)
             .map_err(|message| AppError::config(CLOUD_TOKEN_ENV, message))?;
-        Ok(CloudConfig { url, token_env })
+        self.url = Some(url.as_url().as_str().to_owned());
+        self.token_env = Some(token_env);
+        Ok(self)
+    }
+
+    fn resolve(
+        &self,
+        env: &dyn Fn(&str, &str) -> Result<String, AppError>,
+    ) -> Result<ResolvedCloud, AppError> {
+        let url = self.parsed_url()?;
+        let token_env = self.token_env.as_deref().unwrap_or("");
+        let raw = Zeroizing::new(env(CLOUD_TOKEN_ENV, token_env)?);
+        let token = coral_cloud::CloudToken::new(raw).map_err(|invalid| {
+            AppError::invalid_secret(
+                CLOUD_TOKEN_ENV,
+                token_env,
+                format!("{CLOUD_TOKEN_ENV} names `{token_env}`, whose value {invalid}"),
+            )
+        })?;
+        Ok(ResolvedCloud { url, token })
     }
 }
 
 fn edition_sources(
     license: Option<LicenseSettings>,
-    cloud: Option<CloudSettings>,
-) -> Result<(Option<LicenseSource>, Option<CloudConfig>), AppError> {
+    cloud: Option<RawCloudSettings>,
+) -> Result<(Option<LicenseSource>, Option<RawCloudSettings>), AppError> {
     if license.is_some() && cloud.is_some() {
         return Err(AppError::config(
             "cloud",
@@ -892,7 +888,7 @@ fn edition_sources(
     }
     Ok((
         license.map(LicenseSettings::validate).transpose()?,
-        cloud.map(CloudSettings::validate).transpose()?,
+        cloud.map(RawCloudSettings::validate).transpose()?,
     ))
 }
 
@@ -1082,8 +1078,8 @@ struct ListenerSettings {
     mcp: RawMcpHttpSettings,
     auth: AuthListenerSettings,
     web: Option<WebSettings>,
-    run_executor: RunExecutorListenerSettings,
-    lifecycle: Option<LifecycleListenerSettings>,
+    run_executor: RawRunExecutorListenerSettings,
+    lifecycle: Option<RawLifecycleListenerSettings>,
 }
 
 impl ListenerSettings {
@@ -1123,19 +1119,16 @@ impl ListenerSettings {
     }
 }
 
-/// The shortest operator token the Run Executor listener accepts.
-const MIN_RUN_EXECUTOR_TOKEN_CHARS: usize = 32;
-
 /// `[listeners.run_executor]`: where Run Executors dial, over plaintext h2c,
 /// and the variables that hold the operator tokens they present.
 #[derive(Deserialize)]
 #[serde(default, deny_unknown_fields)]
-struct RunExecutorListenerSettings {
+struct RawRunExecutorListenerSettings {
     bind: SocketAddr,
     token_env: Option<TokenEnv>,
 }
 
-impl Default for RunExecutorListenerSettings {
+impl Default for RawRunExecutorListenerSettings {
     fn default() -> Self {
         Self {
             bind: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
@@ -1153,10 +1146,10 @@ enum TokenEnv {
 }
 
 impl TokenEnv {
-    fn validate(self, setting: &'static str) -> Result<Vec<String>, AppError> {
+    fn validate(&mut self, setting: &'static str) -> Result<(), AppError> {
         let names = match self {
-            Self::One(name) => vec![name],
-            Self::Rotation(names) if (1..=2).contains(&names.len()) => names,
+            Self::One(name) => vec![std::mem::take(name)],
+            Self::Rotation(names) if (1..=2).contains(&names.len()) => std::mem::take(names),
             Self::Rotation(_) => {
                 return Err(refused(
                     setting,
@@ -1164,13 +1157,22 @@ impl TokenEnv {
                 ));
             }
         };
-        names
+        let validated = names
             .iter()
             .map(|name| {
                 super::env_var_name(setting, name)
                     .map_err(|message| AppError::config(setting, message))
             })
-            .collect()
+            .collect::<Result<Vec<_>, _>>()?;
+        *self = Self::Rotation(validated);
+        Ok(())
+    }
+
+    fn names(&self) -> &[String] {
+        match self {
+            Self::One(name) => std::slice::from_ref(name),
+            Self::Rotation(names) => names,
+        }
     }
 }
 
@@ -1180,61 +1182,46 @@ pub(crate) struct RunExecutorListener {
     pub(crate) tokens: Vec<coral_run_executor::Token>,
 }
 
-/// The validated Run Executor listener: where it binds, and the variables
-/// that hold its operator tokens.
-struct RunExecutorListenerConfig {
-    bind: SocketAddr,
-    token_env: Vec<String>,
-}
-
 const RUN_EXECUTOR_TOKEN_ENV: &str = "listeners.run_executor.token_env";
 
-impl RunExecutorListenerSettings {
+impl RawRunExecutorListenerSettings {
     /// Checks the section without reading a token. Off loopback it needs an
     /// operator token, with or without `[auth]`: Coral admits a Run Executor
     /// by its token, never by the network it dials from (ADR 0027).
-    fn validate(self) -> Result<RunExecutorListenerConfig, AppError> {
-        let token_env = match self.token_env {
+    fn validate(&mut self) -> Result<(), AppError> {
+        match &mut self.token_env {
             Some(token_env) => token_env.validate(RUN_EXECUTOR_TOKEN_ENV)?,
-            None if is_loopback_ip(self.bind.ip()) => Vec::new(),
+            None if is_loopback_ip(self.bind.ip()) => {}
             None => {
                 return Err(refused(
                     "listeners.run_executor.bind",
                     format_args!("off loopback requires {RUN_EXECUTOR_TOKEN_ENV}"),
                 ));
             }
-        };
-        Ok(RunExecutorListenerConfig {
-            bind: self.bind,
-            token_env,
-        })
+        }
+        Ok(())
     }
-}
 
-impl RunExecutorListenerConfig {
     /// Reads each operator token through `env`.
     fn resolve(
         &self,
         env: &dyn Fn(&str, &str) -> Result<String, AppError>,
     ) -> Result<RunExecutorListener, AppError> {
         const SETTING: &str = RUN_EXECUTOR_TOKEN_ENV;
-        let refuse = |name: &str, message: String| AppError::invalid_secret(SETTING, name, message);
-        let tokens = self
-            .token_env
+        let names = self.token_env.as_ref().map_or(&[][..], TokenEnv::names);
+        let tokens = names
             .iter()
             .map(|name| {
                 let value = env(SETTING, name)?;
-                if value.chars().count() < MIN_RUN_EXECUTOR_TOKEN_CHARS {
-                    return Err(refuse(
-                        name,
-                        format!(
-                            "{SETTING} names `{name}`, whose value is under {MIN_RUN_EXECUTOR_TOKEN_CHARS} characters"
-                        ),
-                    ));
-                }
-                coral_run_executor::Token::new(value).map_err(|invalid| {
-                    refuse(name, format!("{SETTING} names `{name}`: {invalid}"))
-                })
+                coral_credentials::BearerToken::from_string(value)
+                    .map(coral_run_executor::Token::from)
+                    .map_err(|invalid| {
+                        AppError::invalid_secret(
+                            SETTING,
+                            name,
+                            format!("{SETTING} names `{name}`, whose value {invalid}"),
+                        )
+                    })
             })
             .collect::<Result<_, _>>()?;
         Ok(RunExecutorListener {
@@ -1248,53 +1235,43 @@ impl RunExecutorListenerConfig {
 /// suspension sync and Organization Owner recovery.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct LifecycleListenerSettings {
+struct RawLifecycleListenerSettings {
     bind: SocketAddr,
     token_env: Option<TokenEnv>,
 }
 
-struct LifecycleListenerConfig {
-    bind: SocketAddr,
-    token_env: Vec<String>,
-}
-
 const LIFECYCLE_TOKEN_ENV: &str = "listeners.lifecycle.token_env";
 
-impl LifecycleListenerSettings {
-    fn validate(self, authenticated: bool) -> Result<LifecycleListenerConfig, AppError> {
+impl RawLifecycleListenerSettings {
+    fn validate(&mut self, authenticated: bool) -> Result<(), AppError> {
         if !authenticated {
             return Err(refused_without_auth(
                 "listeners.lifecycle",
                 "requires [auth]",
             ));
         }
-        let Some(token_env) = self.token_env else {
+        let Some(token_env) = &mut self.token_env else {
             return Err(refused(
                 LIFECYCLE_TOKEN_ENV,
                 "must name one environment variable, or two during a rotation",
             ));
         };
-        let token_env = token_env.validate(LIFECYCLE_TOKEN_ENV)?;
-        Ok(LifecycleListenerConfig {
-            bind: self.bind,
-            token_env,
-        })
+        token_env.validate(LIFECYCLE_TOKEN_ENV)
     }
-}
 
-impl LifecycleListenerConfig {
     fn resolve(
         &self,
         env: &dyn Fn(&str, &str) -> Result<String, AppError>,
     ) -> Result<LifecycleListener, AppError> {
         const SETTING: &str = LIFECYCLE_TOKEN_ENV;
-        let mut raw_tokens = Vec::with_capacity(self.token_env.len());
-        for name in &self.token_env {
+        let names = self.token_env.as_ref().map_or(&[][..], TokenEnv::names);
+        let mut raw_tokens = Vec::with_capacity(names.len());
+        for name in names {
             raw_tokens.push(Zeroizing::new(env(SETTING, name)?));
         }
         let credentials =
             LifecycleCredentials::from_tokens(raw_tokens).map_err(|(index, invalid)| {
-                let name = self.token_env.get(index).map_or("", String::as_str);
+                let name = names.get(index).map_or("", String::as_str);
                 AppError::invalid_secret(
                     SETTING,
                     name,

@@ -1,6 +1,6 @@
 use super::status::{self, invalid, safe_status};
 use super::workspaces::{RollingPageToken, auth_error, change, error, invite_mode, profile};
-use super::{GrpcServices, management as wire};
+use super::{GrpcServices, ResourcePath, management as wire};
 use coral_auth::credential_links::CredentialLinkIssuance;
 use coral_workspace::{IfMatch, OrganizationRole, RequestId, UserId};
 use tonic::{Request, Response, Status};
@@ -10,10 +10,7 @@ pub(super) fn member_name(user: &UserId) -> String {
 }
 
 pub(super) fn member_id(name: &str) -> Result<UserId, Status> {
-    let user = name
-        .strip_prefix("organizationMemberships/")
-        .filter(|id| !id.contains('/'))
-        .ok_or_else(invalid)?;
+    let user = ResourcePath::new(name).root("organizationMemberships")?;
     UserId::parse(user).map_err(error)
 }
 
@@ -89,7 +86,6 @@ fn parse_role(value: i32) -> Result<OrganizationRole, Status> {
 
 #[tonic::async_trait]
 impl wire::organization_membership_service_server::OrganizationMembershipService for GrpcServices {
-    #[tracing::instrument(skip_all, name = "coral.private.get_current_organization_membership")]
     async fn get_current_organization_membership(
         &self,
         request: Request<wire::GetCurrentOrganizationMembershipRequest>,
@@ -103,7 +99,6 @@ impl wire::organization_membership_service_server::OrganizationMembershipService
         )))
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.list_organization_memberships")]
     async fn list_organization_memberships(
         &self,
         request: Request<wire::ListOrganizationMembershipsRequest>,
@@ -123,13 +118,12 @@ impl wire::organization_membership_service_server::OrganizationMembershipService
         Ok(Response::new(wire::ListOrganizationMembershipsResponse {
             memberships,
             next_page_token,
-            invite_mode: invite_mode(self.invite_mode).into(),
-            can_change_email: self.invite_mode.can_change_email(),
+            invite_mode: invite_mode(self.context.invite_mode).into(),
+            can_change_email: self.context.invite_mode.can_change_email(),
             can_resend_invitation: self.organization_people.can_resend_invitation(),
         }))
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.invite_organization_member")]
     async fn invite_organization_member(
         &self,
         request: Request<wire::InviteOrganizationMemberRequest>,
@@ -139,7 +133,12 @@ impl wire::organization_membership_service_server::OrganizationMembershipService
         let request_id = RequestId::parse(&input.request_id).map_err(error)?;
         let invited = self
             .organization_people
-            .invite(&change(actor), &request_id, &input.email, self.invite_mode)
+            .invite(
+                &change(actor),
+                &request_id,
+                &input.email,
+                self.context.invite_mode,
+            )
             .await
             .map_err(people_error)?;
         Ok(Response::new(wire::InviteOrganizationMemberResponse {
@@ -150,7 +149,6 @@ impl wire::organization_membership_service_server::OrganizationMembershipService
         }))
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.resend_organization_member_invitation")]
     async fn resend_organization_member_invitation(
         &self,
         request: Request<wire::ResendOrganizationMemberInvitationRequest>,
@@ -166,7 +164,6 @@ impl wire::organization_membership_service_server::OrganizationMembershipService
         Ok(Response::new(()))
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.make_credential_link")]
     async fn make_credential_link(
         &self,
         request: Request<wire::MakeCredentialLinkRequest>,
@@ -175,8 +172,10 @@ impl wire::organization_membership_service_server::OrganizationMembershipService
         let input = request.into_inner();
         let user = member_id(&input.name)?;
         let request_id = RequestId::parse(&input.request_id).map_err(error)?;
-        let issuance =
-            CredentialLinkIssuance::for_sign_in(self.authentication.signs_in(), self.invite_mode);
+        let issuance = CredentialLinkIssuance::for_sign_in(
+            self.context.authentication.signs_in(),
+            self.context.invite_mode,
+        );
         let issued = self
             .organization_people
             .make_credential_link(&actor, &user, &request_id, issuance, actor.now())
@@ -187,7 +186,6 @@ impl wire::organization_membership_service_server::OrganizationMembershipService
         }))
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.change_email")]
     async fn change_email(
         &self,
         request: Request<wire::ChangeEmailRequest>,
@@ -203,14 +201,13 @@ impl wire::organization_membership_service_server::OrganizationMembershipService
                 &user,
                 &if_match,
                 &input.email,
-                self.invite_mode.email_changes(),
+                self.context.invite_mode.email_changes(),
             )
             .await
             .map_err(error)?;
         Ok(Response::new(membership(updated)))
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.set_current_user_profile_name")]
     async fn set_current_user_profile_name(
         &self,
         request: Request<wire::SetCurrentUserProfileNameRequest>,
@@ -222,14 +219,13 @@ impl wire::organization_membership_service_server::OrganizationMembershipService
             .set_own_profile_name(
                 &actor,
                 &input.display_name,
-                self.invite_mode.profile_name_changes(),
+                self.context.invite_mode.profile_name_changes(),
             )
             .await
             .map_err(error)?;
         Ok(Response::new(membership(updated)))
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.set_organization_membership_role")]
     async fn set_organization_membership_role(
         &self,
         request: Request<wire::SetOrganizationMembershipRoleRequest>,
@@ -247,7 +243,6 @@ impl wire::organization_membership_service_server::OrganizationMembershipService
         Ok(Response::new(membership(updated)))
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.delete_organization_membership")]
     async fn delete_organization_membership(
         &self,
         request: Request<wire::DeleteOrganizationMembershipRequest>,

@@ -1519,23 +1519,11 @@ pub(crate) fn test_invoker(
         false,
     );
     crate::invocation::ToolInvoker::new(
-        None,
-        fixture.providers.clone(),
-        fixture.policies.clone(),
-        None,
-        fixture.runs.search.clone(),
-        None,
-        Arc::default(),
-        Some(test_reef()),
-        fixture.database.clone(),
-        fixture.workspaces.clone(),
+        fixture.runs.shared.clone(),
         tool.principal.clone(),
         &accepted,
         deadline,
         fixture.runs.execution_policy.approval_wait_nanos(),
         run_loop,
-        fixture.upstream.clone(),
-        fixture.clock.clone(),
-        Arc::new(NoopInvocationObserver),
     )
 }

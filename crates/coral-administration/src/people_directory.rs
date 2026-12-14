@@ -29,25 +29,29 @@ const DIRECTORY_RESPONSE_MAX_BYTES: usize = 16 * 1024;
 /// Shared bearer token for `[auth.directory]`, kept in zeroizing memory and
 /// redacted in [`fmt::Debug`].
 #[derive(Clone)]
-pub struct DirectoryToken(Arc<Zeroizing<String>>);
+pub struct DirectoryToken(coral_credentials::BearerToken);
 
 impl DirectoryToken {
-    /// Wraps resolved bearer-token material for shared outbound use.
-    #[must_use]
-    pub fn new(token: Zeroizing<String>) -> Self {
-        Self(Arc::new(token))
+    /// Validates and wraps non-empty visible-ASCII bearer-token material
+    /// (`1 B..=16 KiB`) for shared outbound use.
+    ///
+    /// # Errors
+    ///
+    /// Rejects empty, non-graphic-ASCII, or oversized tokens.
+    pub fn new(token: Zeroizing<String>) -> Result<Self, coral_credentials::BearerTokenError> {
+        coral_credentials::BearerToken::nonempty(token).map(Self)
     }
 
     /// Exposes the bearer token for outbound `Authorization` header assembly.
     #[must_use]
     pub fn expose(&self) -> &str {
-        self.0.as_str()
+        self.0.expose()
     }
 }
 
 impl fmt::Debug for DirectoryToken {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("<redacted>")
+        self.0.fmt(f)
     }
 }
 

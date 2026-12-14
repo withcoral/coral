@@ -27,6 +27,32 @@ function failure(step: string, error: unknown, timeout: number) {
 }
 
 /**
+ * Detect `docker` or `podman`, preferring Docker unless `POSTGRES_CONTAINER_ENGINE`
+ * overrides it.
+ */
+export async function selectContainerEngine(
+  env: NodeJS.ProcessEnv,
+  purpose = 'local Postgres',
+): Promise<string> {
+  if (env.POSTGRES_CONTAINER_ENGINE) return env.POSTGRES_CONTAINER_ENGINE
+  const failures: string[] = []
+  for (const candidate of ['docker', 'podman']) {
+    try {
+      await exec(candidate, ['--version'], {
+        env,
+        timeout: 5000,
+        killSignal: 'SIGKILL',
+      })
+      return candidate
+    } catch (error) {
+      // Prefer Docker, then try Podman if it is unavailable.
+      failures.push(failure(`${candidate} --version`, error, 5000))
+    }
+  }
+  throw new Error(`Docker or Podman is required for ${purpose}\n${failures.join('\n')}`)
+}
+
+/**
  * Own the reusable local test container and its disposable databases. Bootstrap
  * supplies the environment; no process environment or Make recipes are read here.
  */
@@ -45,24 +71,7 @@ export class LocalPostgres {
   }
 
   private selectedEngine() {
-    this.engine ??= (async () => {
-      if (this.env.POSTGRES_CONTAINER_ENGINE) return this.env.POSTGRES_CONTAINER_ENGINE
-      const failures: string[] = []
-      for (const candidate of ['docker', 'podman']) {
-        try {
-          await exec(candidate, ['--version'], {
-            env: this.env,
-            timeout: 5000,
-            killSignal: 'SIGKILL',
-          })
-          return candidate
-        } catch (error) {
-          // Prefer Docker, then try Podman if it is unavailable.
-          failures.push(failure(`${candidate} --version`, error, 5000))
-        }
-      }
-      throw new Error(`Docker or Podman is required for local Postgres\n${failures.join('\n')}`)
-    })()
+    this.engine ??= selectContainerEngine(this.env)
     return this.engine
   }
 

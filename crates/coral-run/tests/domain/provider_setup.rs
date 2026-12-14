@@ -700,9 +700,12 @@ impl InvocationObserver for RunEndsAfterPreparation {
 #[tokio::test]
 async fn a_run_that_ends_before_the_call_returns_leaves_nothing_behind() {
     let mut scope = AdminScope::new("user:ended-before-return").await;
-    scope.fixture.runs.invocation_observer = Arc::new(RunEndsAfterPreparation {
-        clock: scope.fixture.clock.clone(),
-    });
+    scope
+        .fixture
+        .runs
+        .set_invocation_observer(Arc::new(RunEndsAfterPreparation {
+            clock: scope.fixture.clock.clone(),
+        }));
     scope.fixture.serve().await;
     scope.set_access(ToolAccessState::Enabled).await;
     let before = scope.created_setups().await;

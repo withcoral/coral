@@ -471,7 +471,7 @@ required gates below after the change stabilizes, then report what ran:
 
 | Change                   | Required gate                                                                                                                                                                                |
 | ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Dev scripts              | `./dev test`                                                                                                                                                                                 |
+| Dev scripts              | `./dev test`, `make script-tests`                                                                                                                                                            |
 | Rust                     | `make rust-checks`                                                                                                                                                                           |
 | coral-v8 embedded JS     | `npm run check --prefix crates/coral-v8`                                                                                                                                                     |
 | Postgres-backed behavior | `make postgres-tests`                                                                                                                                                                        |

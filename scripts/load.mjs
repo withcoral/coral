@@ -46,7 +46,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
-import { LocalPostgres } from './postgres.ts'
+import { LocalPostgres, selectContainerEngine } from './postgres.ts'
 
 const exec = promisify(execFile)
 const env = { ...process.env }
@@ -160,22 +160,9 @@ export class Toxiproxy {
     this.engine = undefined
   }
 
-  async selectedEngine() {
-    if (this.engine) return this.engine
-    if (this.env.POSTGRES_CONTAINER_ENGINE) return (this.engine = this.env.POSTGRES_CONTAINER_ENGINE)
-    for (const candidate of ['docker', 'podman']) {
-      try {
-        await exec(candidate, ['--version'], { env: this.env, timeout: 5000 })
-        return (this.engine = candidate)
-      } catch {
-        /* try the next engine */
-      }
-    }
-    throw new Error('Docker or Podman is required for added latency')
-  }
-
   async command(args, timeout = 90_000) {
-    return exec(await this.selectedEngine(), args, { env: this.env, timeout })
+    this.engine ??= selectContainerEngine(this.env, 'added latency')
+    return exec(await this.engine, args, { env: this.env, timeout })
   }
 
   async api(method, path, body) {

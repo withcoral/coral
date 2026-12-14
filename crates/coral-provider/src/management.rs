@@ -4,10 +4,7 @@ use std::collections::BTreeMap;
 use crate::{
     Error, Provider, ProviderCallRoot, ProviderId, ProviderModule, ProviderNamespace, repository,
 };
-use coral_catalog::{
-    AuthenticationConfiguration, CredentialField, ProviderConfiguration, ServerSelection, ToolKey,
-    ToolSummary,
-};
+use coral_catalog::{ProviderConfiguration, ToolKey, ToolSummary};
 use coral_workspace::AuthenticatedUser;
 use coral_workspace::WorkspaceAction;
 use coral_workspace::WorkspaceEvidence;
@@ -33,28 +30,9 @@ pub struct ProviderWithConfiguration {
     pub provider: Provider,
     /// Where it was last published from.
     pub source: ProviderSource,
-    /// A server per server declaration.
-    pub servers: BTreeMap<String, ServerSelection>,
-    /// The authentication method, with the OAuth application in use.
-    pub authentication: AuthenticationConfiguration,
-    /// Non-secret headers sent with every request.
-    pub request_headers: BTreeMap<String, String>,
-    /// The values a person enters when they sign in.
-    pub credential_fields: BTreeMap<String, CredentialField>,
-}
-
-impl ProviderWithConfiguration {
-    /// The Provider Configuration, with the Provider's display name.
-    #[must_use]
-    pub fn configuration(&self) -> ProviderConfiguration {
-        ProviderConfiguration {
-            display_name: self.provider.display_name().to_owned(),
-            servers: self.servers.clone(),
-            authentication: Some(self.authentication.clone()),
-            request_headers: self.request_headers.clone(),
-            credential_fields: self.credential_fields.clone(),
-        }
-    }
+    /// Its confirmed Provider Configuration, under the Provider's current
+    /// display name and with the OAuth application in use.
+    pub configuration: ProviderConfiguration,
 }
 
 impl ProviderModule {
@@ -82,16 +60,11 @@ impl ProviderModule {
         )
         .await?
         .ok_or(Error::ProviderNotFound)?;
-        let configuration =
-            crate::configuration::current_configuration_in_transaction(&mut tx, &active).await?;
         // Publication requires a confirmed method, so every Generation retains one.
-        let Some(ProviderConfiguration {
-            authentication: Some(authentication),
-            servers,
-            request_headers,
-            credential_fields,
-            ..
-        }) = configuration
+        let Some(configuration) =
+            crate::configuration::current_configuration_in_transaction(&mut tx, &active)
+                .await?
+                .filter(|configuration| configuration.authentication.is_some())
         else {
             return Err(Error::CorruptData(
                 "a published Provider has no confirmed configuration".into(),
@@ -106,10 +79,7 @@ impl ProviderModule {
                 url: active.source_url,
                 kind,
             },
-            servers,
-            authentication,
-            request_headers,
-            credential_fields,
+            configuration,
         })
     }
 

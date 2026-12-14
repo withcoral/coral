@@ -1366,6 +1366,7 @@ name = "coral-cloud"
 version = "1.17.0"
 dependencies = [
  "chrono",
+ "coral-credentials",
  "coral-db",
  "coral-edition",
  "coral-outbound",
@@ -1549,7 +1550,6 @@ dependencies = [
  "tonic",
  "tonic-health",
  "tonic-prost",
- "tracing",
  "tracing-subscriber",
  "url",
  "uuid",

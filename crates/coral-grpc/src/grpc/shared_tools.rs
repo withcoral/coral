@@ -1,9 +1,8 @@
 use super::authored_tools::{correctable, diagnostic, error, private_tool_agent};
 use super::policies::{access, access_state};
-use super::resource;
 use super::status::invalid;
 use super::workspaces::{change, next_after, page_request, timestamp, workspace_id};
-use super::{GrpcServices, management as wire};
+use super::{GrpcServices, ResourcePath, management as wire};
 use coral_tools::{
     AuthoredToolDescription, AuthoredToolSource, PrivateToolPath, SharedTool, SharedToolId,
     SharedToolOrigin, SharedToolPath, SharedToolPublish, SharedToolReview, SharedToolRevision,
@@ -29,7 +28,7 @@ fn resource_name(workspace: &WorkspaceId, id: &SharedToolId) -> String {
 
 /// The Workspace and identity a Shared Tool's resource name holds.
 fn parse_resource_name(name: &str) -> Result<(WorkspaceId, SharedToolId), Status> {
-    let (workspace, id) = resource(name, "sharedTools")?;
+    let (workspace, id) = ResourcePath::new(name).in_workspace("sharedTools")?;
     let id = SharedToolId::parse(id).map_err(|_error| invalid())?;
     Ok((workspace, id))
 }
@@ -138,7 +137,6 @@ fn origin(
 
 #[tonic::async_trait]
 impl wire::shared_tool_service_server::SharedToolService for GrpcServices {
-    #[tracing::instrument(skip_all, name = "coral.private.list_shared_tools")]
     async fn list_shared_tools(
         &self,
         request: Request<wire::ListSharedToolsRequest>,
@@ -168,7 +166,6 @@ impl wire::shared_tool_service_server::SharedToolService for GrpcServices {
         }))
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.get_shared_tool")]
     async fn get_shared_tool(
         &self,
         request: Request<wire::GetSharedToolRequest>,
@@ -185,7 +182,6 @@ impl wire::shared_tool_service_server::SharedToolService for GrpcServices {
         Ok(Response::new(shared_tool(&tool)))
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.list_shared_tool_revisions")]
     async fn list_shared_tool_revisions(
         &self,
         request: Request<wire::ListSharedToolRevisionsRequest>,
@@ -203,7 +199,6 @@ impl wire::shared_tool_service_server::SharedToolService for GrpcServices {
         }))
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.get_shared_tool_revision")]
     async fn get_shared_tool_revision(
         &self,
         request: Request<wire::GetSharedToolRevisionRequest>,
@@ -224,7 +219,6 @@ impl wire::shared_tool_service_server::SharedToolService for GrpcServices {
         Ok(Response::new(revision(&found)))
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.publish_shared_tool")]
     async fn publish_shared_tool(
         &self,
         request: Request<wire::PublishSharedToolRequest>,
@@ -259,7 +253,6 @@ impl wire::shared_tool_service_server::SharedToolService for GrpcServices {
         }))
     }
 
-    #[tracing::instrument(skip_all, name = "coral.private.remove_shared_tool")]
     async fn remove_shared_tool(
         &self,
         request: Request<wire::RemoveSharedToolRequest>,
