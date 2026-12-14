@@ -1,8 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { createClient, Code, ConnectError } from '@connectrpc/connect'
-import { data, type RouterContextProvider } from 'react-router'
-import { validateCsrfToken } from '@/auth/csrf.server'
+import { createContext, data, type RouterContextProvider } from 'react-router'
+import { readCsrfValidatedForm } from '@/auth/csrf.server'
 import { requestAuthContext } from '@/auth/server-context'
+import type { RequestAuth } from '@/auth/types'
 import {
   AgentService,
   AgentRegistrationService,
@@ -24,14 +25,12 @@ import { SharedToolService } from '@/generated/coral/management/v1/shared_tool_p
 import { UsageDataService } from '@/generated/coral/management/v1/usage_data_pb'
 import { SecretStoreService } from '@/generated/coral/management/v1/secret_store_pb'
 import { SubAgentModelService } from '@/generated/coral/management/v1/sub_agent_model_pb'
+import type { CoralEndpointPolicy } from './coral-endpoint.server'
 import { managementTransportForRequest } from './coral-request.server'
 import { refusalMetadata } from './error-info.server'
 import { runtimeConfigContext } from './runtime-config.server'
 
-export const privateHeaders = { 'Cache-Control': 'private, no-store', Pragma: 'no-cache' }
-export function management(context: Readonly<RouterContextProvider>) {
-  const auth = context.get(requestAuthContext)
-  const endpoint = context.get(runtimeConfigContext).endpoint
+function createManagementApi(auth: RequestAuth, endpoint: CoralEndpointPolicy) {
   const transport = managementTransportForRequest(auth, endpoint)
   // Provider requests include a bounded 30-second source fetch and synchronous catalog work.
   // Keep ordinary management requests short without cutting off supported Provider imports.
@@ -58,7 +57,46 @@ export function management(context: Readonly<RouterContextProvider>) {
     subAgentModel: createClient(SubAgentModelService, transport),
   }
 }
-export type ManagementApi = ReturnType<typeof management>
+export type ManagementApi = ReturnType<typeof createManagementApi>
+
+const managementApiContext = createContext<{
+  api: ManagementApi
+  auth: RequestAuth
+  endpoint: CoralEndpointPolicy
+} | null>(null)
+
+export function management(context: Readonly<RouterContextProvider>): ManagementApi {
+  const auth = context.get(requestAuthContext)
+  const { endpoint } = context.get(runtimeConfigContext)
+  const cached = context.get(managementApiContext)
+  if (cached && cached.auth === auth && cached.endpoint === endpoint) return cached.api
+  const api = createManagementApi(auth, endpoint)
+  context.set(managementApiContext, { api, auth, endpoint })
+  return api
+}
+
+/** Yields each page of a paginated Coral list in order by following `nextPageToken`. */
+export async function* pages<Page extends { nextPageToken: string }>(
+  fetchPage: (pageToken: string) => Promise<Page>,
+): AsyncGenerator<Page, void, undefined> {
+  let pageToken = ''
+  do {
+    const page = await fetchPage(pageToken)
+    yield page
+    pageToken = page.nextPageToken
+  } while (pageToken)
+}
+
+/** Reads every item across all pages of a paginated Coral list. */
+export async function collectPages<Page extends { nextPageToken: string }, Item>(
+  fetchPage: (pageToken: string) => Promise<Page>,
+  items: (page: Page) => readonly Item[],
+): Promise<Item[]> {
+  const collected: Item[] = []
+  for await (const page of pages(fetchPage)) collected.push(...items(page))
+  return collected
+}
+
 export function formContext(context: Readonly<RouterContextProvider>) {
   const auth = context.get(requestAuthContext)
   return { csrf: auth.mode === 'required' ? auth.csrfToken : '', requestId: randomUUID() }
@@ -72,34 +110,30 @@ export function isLocalDeployment(context: Readonly<RouterContextProvider>) {
 }
 /** People pages do not exist in a local deployment. */
 export function assertPeopleManagement(context: Readonly<RouterContextProvider>) {
-  if (isLocalDeployment(context))
-    throw new Response('Not found', { status: 404, headers: privateHeaders })
+  if (isLocalDeployment(context)) throw new Response('Not found', { status: 404 })
 }
 export function assertManagementOrigin(request: Request, context: Readonly<RouterContextProvider>) {
   const config = context.get(runtimeConfigContext).auth
   const origin = new URL(config.mode === 'required' ? config.publicUrl : request.url).origin
   if (request.headers.get('origin') !== origin)
-    throw new Response('Invalid request origin', { status: 403, headers: privateHeaders })
+    throw new Response('Invalid request origin', { status: 403 })
 }
 export async function mutationForm(request: Request, context: Readonly<RouterContextProvider>) {
-  if (request.method !== 'POST')
-    throw new Response('Method Not Allowed', { status: 405, headers: privateHeaders })
+  if (request.method !== 'POST') throw new Response('Method Not Allowed', { status: 405 })
   assertManagementOrigin(request, context)
   const config = context.get(runtimeConfigContext).auth
+  if (config.mode === 'disabled') return request.formData()
   const auth = context.get(requestAuthContext)
-  if (
-    config.mode === 'required' &&
-    (auth.mode !== 'required' || !(await validateCsrfToken(request, config, auth.session)))
-  ) {
-    throw new Response('Invalid CSRF token', { status: 403, headers: privateHeaders })
-  }
-  return request.formData()
+  const form =
+    auth.mode === 'required' ? await readCsrfValidatedForm(request, config, auth.session) : null
+  if (!form) throw new Response('Invalid CSRF token', { status: 403 })
+  return form
 }
 /** One text field of a form, of at most `max` characters. */
 export function field(form: FormData, name: string, max = 4096) {
   const value = form.get(name)
   if (typeof value !== 'string' || value.length > max)
-    throw new Response('Invalid form', { status: 400, headers: privateHeaders })
+    throw new Response('Invalid form', { status: 400 })
   return value
 }
 export function membershipRole(value: string): WorkspaceRole {
@@ -109,7 +143,7 @@ export function membershipRole(value: string): WorkspaceRole {
     case 'member':
       return WorkspaceRole.MEMBER
     default:
-      throw new Response('Invalid Membership role', { status: 400, headers: privateHeaders })
+      throw new Response('Invalid Membership role', { status: 400 })
   }
 }
 export function agentState(value: string): AgentState {
@@ -119,7 +153,7 @@ export function agentState(value: string): AgentState {
     case 'disabled':
       return AgentState.DISABLED
     default:
-      throw new Response('Invalid Agent state', { status: 400, headers: privateHeaders })
+      throw new Response('Invalid Agent state', { status: 400 })
   }
 }
 // A malformed identifier in the URL names nothing, so it reads as not found
@@ -127,13 +161,11 @@ export function agentState(value: string): AgentState {
 const WORKSPACE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const AGENT_ID = /^[A-Za-z0-9][A-Za-z0-9:._-]{0,127}$/
 export function workspaceName(id: string) {
-  if (!WORKSPACE_ID.test(id))
-    throw new Response('Not found', { status: 404, headers: privateHeaders })
+  if (!WORKSPACE_ID.test(id)) throw new Response('Not found', { status: 404 })
   return `workspaces/${id}`
 }
 export function agentName(workspace: string, agent: string) {
-  if (!AGENT_ID.test(agent))
-    throw new Response('Not found', { status: 404, headers: privateHeaders })
+  if (!AGENT_ID.test(agent)) throw new Response('Not found', { status: 404 })
   return `${workspaceName(workspace)}/agents/${agent}`
 }
 /** An agent's one Registration, which holds its API key, access and expiration. */
@@ -144,34 +176,51 @@ export function resourcePath(name: string) {
   return `/${name.split('/').map(encodeURIComponent).join('/')}`
 }
 
-const errors: Partial<Record<Code, [number, string]>> = {
-  [Code.NotFound]: [404, 'This item does not exist.'],
-  [Code.AlreadyExists]: [
-    409,
-    'This person is already a member. Use their actions menu to change their role.',
-  ],
-  [Code.PermissionDenied]: [403, 'You do not have permission for this action.'],
-  [Code.Unauthenticated]: [401, 'Sign in again to continue.'],
-  [Code.Aborted]: [
-    409,
-    'This item changed. Reload the page. Review the changes before you try again.',
-  ],
-  [Code.InvalidArgument]: [400, 'Check the form fields.'],
-  [Code.ResourceExhausted]: [429, 'Wait a moment. Then try again.'],
-  [Code.FailedPrecondition]: [
-    409,
-    'The current settings do not allow this change. Reload the page. Check the settings before you try again.',
-  ],
+const coralStatuses: Partial<Record<Code, number>> = {
+  [Code.InvalidArgument]: 400,
+  [Code.Unauthenticated]: 401,
+  [Code.PermissionDenied]: 403,
+  [Code.NotFound]: 404,
+  [Code.AlreadyExists]: 409,
+  [Code.FailedPrecondition]: 409,
+  [Code.Aborted]: 409,
+  [Code.ResourceExhausted]: 429,
 }
-export function managementFailure(error: unknown): never {
+
+const errorMessages: Partial<Record<Code, string>> = {
+  [Code.NotFound]: 'This item does not exist.',
+  [Code.AlreadyExists]:
+    'This person is already a member. Use their actions menu to change their role.',
+  [Code.PermissionDenied]: 'You do not have permission for this action.',
+  [Code.Unauthenticated]: 'Sign in again to continue.',
+  [Code.Aborted]: 'This item changed. Reload the page. Review the changes before you try again.',
+  [Code.InvalidArgument]: 'Check the form fields.',
+  [Code.ResourceExhausted]: 'Wait a moment. Then try again.',
+  [Code.FailedPrecondition]:
+    'The current settings do not allow this change. Reload the page. Check the settings before you try again.',
+}
+
+/**
+ * Rethrows a route `Response`, logs unexpected Reef defects when `logDefect`
+ * names a prefix, and maps Coral `ConnectError` codes to HTTP statuses.
+ */
+export function coralErrorStatus(error: unknown, options: { logDefect?: string } = {}): number {
   if (error instanceof Response) throw error
+  if (!(error instanceof ConnectError)) {
+    if (options.logDefect) console.error(options.logDefect, error)
+    return 503
+  }
+  return coralStatuses[error.code] ?? 503
+}
+
+function coralErrorMessage(error: unknown): string {
+  return (error instanceof ConnectError && errorMessages[error.code]) || 'Coral is not available.'
+}
+
+export function managementFailure(error: unknown): never {
   // A defect in Reef itself must not hide behind an outage message.
-  if (!(error instanceof ConnectError)) console.error('Unexpected failure in a Reef loader:', error)
-  const [status, message] =
-    error instanceof ConnectError
-      ? (errors[error.code] ?? [503, 'Coral is not available.'])
-      : [503, 'Coral is not available.']
-  throw new Response(message, { status, headers: privateHeaders })
+  const status = coralErrorStatus(error, { logDefect: 'Unexpected failure in a Reef loader:' })
+  throw new Response(coralErrorMessage(error), { status })
 }
 /**
  * Why Coral refused a change. A specific reason stands alone; a generic one
@@ -182,11 +231,8 @@ export function failureReason(
   tool = 'Coral could not apply this change. ',
   notFoundMessage?: string,
 ): [status: number, message: string] {
-  if (error instanceof Response) throw error
-  const [status, message] =
-    error instanceof ConnectError
-      ? (errors[error.code] ?? [503, 'Coral is not available.'])
-      : [503, 'Coral is not available.']
+  const status = coralErrorStatus(error, { logDefect: 'Unexpected failure in a Reef action:' })
+  const message = coralErrorMessage(error)
   if (error instanceof ConnectError && error.rawMessage === 'EXECUTIONS_PAUSED') {
     const { reason, billing_url: billingUrl } = refusalMetadata(error)
     const destination = billingUrl || '/organization/billing'
@@ -232,7 +278,7 @@ export function actionFailure(
   notFoundMessage?: string,
 ) {
   const [status, message] = failureReason(error, tool, notFoundMessage)
-  return data({ error: message, credential: null }, { status, headers: privateHeaders })
+  return data({ error: message }, { status })
 }
 
 /**
@@ -242,7 +288,7 @@ export function actionFailure(
  */
 export function requestIdFor(requestId: string, key: string) {
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(requestId))
-    throw new Response('Invalid form', { status: 400, headers: privateHeaders })
+    throw new Response('Invalid form', { status: 400 })
   const hex = createHash('sha256').update(`${requestId}\0${key}`).digest('hex')
   // UUIDv8: custom bits, with the version and RFC 9562 variant set.
   const variant = ((parseInt(hex[16], 16) & 0x3) | 0x8).toString(16)

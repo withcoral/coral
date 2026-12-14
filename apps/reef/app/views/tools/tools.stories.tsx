@@ -25,7 +25,6 @@ const meta = {
           ? new Promise(() => {})
           : {
               error: context.parameters.dialogError ?? null,
-              credential: null,
             }
       const Stub = createRoutesStub([
         // The consent dialog reads the sub-agent's model here and sends its answer here.
@@ -1078,7 +1077,6 @@ export const TreeAfterAdded: Story = {
       selectedProvider="prov-github"
       result={{
         error: null,
-        credential: null,
         message: 'Added. Check the tools before you use them.',
       }}
     />
@@ -1091,7 +1089,6 @@ export const TreeConflict: Story = {
       selectedProvider="prov-weather"
       result={{
         error: 'This provider changed. Reload the page. Review the changes before you try again.',
-        credential: null,
       }}
     />
   ),

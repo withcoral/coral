@@ -1,6 +1,6 @@
 import { Code, ConnectError } from '@connectrpc/connect'
 import { data, redirect, type RouterContextProvider } from 'react-router'
-import { field, privateHeaders } from './management.server'
+import { field } from './management.server'
 import type { ManagementApi } from './management.server'
 import {
   accessStateOf,
@@ -38,43 +38,28 @@ export async function applyProviderChange(
           etag: field(form, 'etag'),
           displayName: field(form, 'displayName'),
         })
-        return data(
-          { error: null, credential: null, message: 'Provider name saved.' },
-          { headers: privateHeaders },
-        )
+        return data({ error: null, message: 'Provider name saved.' })
       }
       case 'setProviderIcon': {
         const icon = form.get('icon')
         if (!(icon instanceof File) || icon.size === 0)
-          return data(
-            { error: `Choose an icon file. ${PROVIDER_ICON_RULE}`, credential: null },
-            { status: 400, headers: privateHeaders },
-          )
+          return data({ error: `Choose an icon file. ${PROVIDER_ICON_RULE}` }, { status: 400 })
         if (icon.size > PROVIDER_ICON_MAX_BYTES)
-          return data(
-            { error: `This file is too large. ${PROVIDER_ICON_RULE}`, credential: null },
-            { status: 400, headers: privateHeaders },
-          )
+          return data({ error: `This file is too large. ${PROVIDER_ICON_RULE}` }, { status: 400 })
         // Coral reads the image's type from its bytes, not from the browser.
         await api.providers.setProviderIcon({
           name: providerName(w.name, field(form, 'provider')),
           etag: field(form, 'etag'),
           content: new Uint8Array(await icon.arrayBuffer()),
         })
-        return data(
-          { error: null, credential: null, message: 'Icon saved.' },
-          { headers: privateHeaders },
-        )
+        return data({ error: null, message: 'Icon saved.' })
       }
       case 'deleteProviderIcon': {
         await api.providers.deleteProviderIcon({
           name: providerName(w.name, field(form, 'provider')),
           etag: field(form, 'etag'),
         })
-        return data(
-          { error: null, credential: null, message: 'Icon removed.' },
-          { headers: privateHeaders },
-        )
+        return data({ error: null, message: 'Icon removed.' })
       }
       case 'disableProvider':
       case 'enableProvider': {
@@ -82,24 +67,20 @@ export async function applyProviderChange(
         const etag = field(form, 'etag')
         if (intent === 'disableProvider') await api.providers.disableProvider({ name, etag })
         else await api.providers.restoreProvider({ name, etag })
-        return data(
-          {
-            error: null,
-            credential: null,
-            message:
-              intent === 'disableProvider'
-                ? 'Provider disabled. Coral blocks unsent tool calls. Calls already sent can finish.'
-                : 'Provider enabled. Other access restrictions still apply.',
-          },
-          { headers: privateHeaders },
-        )
+        return data({
+          error: null,
+          message:
+            intent === 'disableProvider'
+              ? 'Provider disabled. Coral blocks unsent tool calls. Calls already sent can finish.'
+              : 'Provider enabled. Other access restrictions still apply.',
+        })
       }
       case 'removeProvider': {
         await api.providers.deleteProvider({
           name: `${w.name}/providers/${uuidOr404(field(form, 'provider'))}`,
           etag: field(form, 'etag'),
         })
-        return redirect(`${w.path}/tools`, { headers: privateHeaders })
+        return redirect(`${w.path}/tools`)
       }
       case 'policy': {
         const accessState = accessStateOf(field(form, 'access'))
@@ -112,10 +93,7 @@ export async function applyProviderChange(
           new Set(selected.map((target) => selectionKey(target.provider, target.tool))).size !==
             selected.length
         )
-          throw new Response('Select distinct tools and a policy.', {
-            status: 400,
-            headers: privateHeaders,
-          })
+          throw new Response('Select distinct tools and a policy.', { status: 400 })
         const byProvider = new Map<string, string[]>()
         for (const target of selected) {
           const provider = uuidOr404(target.provider)
@@ -133,19 +111,15 @@ export async function applyProviderChange(
           failed.length === 0
             ? `Tool policy saved for ${countLabel(selected.length, 'tool')}.`
             : `Tool policy saved for ${countLabel(selected.length - failed.length, 'tool')}. ${countLabel(failed.length, 'tool')} not saved: ${failed[0]!.reason}`
-        return data(
-          {
-            error: null,
-            message,
-            credential: null,
-            tools: outcomes,
-            blockers,
-          },
-          { headers: privateHeaders },
-        )
+        return data({
+          error: null,
+          message,
+          tools: outcomes,
+          blockers,
+        })
       }
       default:
-        throw new Response('Invalid action', { status: 400, headers: privateHeaders })
+        throw new Response('Invalid action', { status: 400 })
     }
   } catch (error) {
     // Coral refuses an image it cannot read as one of the accepted types.
@@ -156,8 +130,8 @@ export async function applyProviderChange(
       error.rawMessage === 'INVALID_PROVIDER_INPUT'
     )
       return data(
-        { error: `Coral cannot use this file as an icon. ${PROVIDER_ICON_RULE}`, credential: null },
-        { status: 400, headers: privateHeaders },
+        { error: `Coral cannot use this file as an icon. ${PROVIDER_ICON_RULE}` },
+        { status: 400 },
       )
     const failures: Record<string, string> = {
       renameProvider: 'Coral could not change the provider name. ',

@@ -12,7 +12,6 @@ import {
   management,
   managementFailure,
   mutationForm,
-  privateHeaders,
 } from '@/lib/management.server'
 import { isoTime } from '@/lib/management-views.server'
 import type { SendBlock, UsageDataView } from '@/views/usage-data/types'
@@ -23,7 +22,7 @@ export { ManagementErrorBoundary as ErrorBoundary } from '@/views/management/man
 export async function loader({ context }: Route.LoaderArgs) {
   try {
     const usage = await management(context).usageData.getUsageData({})
-    return data({ view: usageView(usage), form: formContext(context) }, { headers: privateHeaders })
+    return data({ view: usageView(usage), form: formContext(context) })
   } catch (error) {
     managementFailure(error)
   }
@@ -32,11 +31,10 @@ export async function loader({ context }: Route.LoaderArgs) {
 export async function action({ request, context }: Route.ActionArgs) {
   const form = await mutationForm(request, context)
   const sharing = field(form, 'sharing')
-  if (sharing !== 'on' && sharing !== 'off')
-    throw new Response('Invalid form', { status: 400, headers: privateHeaders })
+  if (sharing !== 'on' && sharing !== 'off') throw new Response('Invalid form', { status: 400 })
   try {
     await management(context).usageData.setUsageDataSharing({ sharing: sharing === 'on' })
-    return data({ error: null }, { headers: privateHeaders })
+    return data({ error: null })
   } catch (error) {
     return actionFailure(error, 'Coral could not change usage data sharing. ')
   }

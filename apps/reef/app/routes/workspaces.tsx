@@ -5,14 +5,13 @@ import {
   field,
   management,
   mutationForm,
-  privateHeaders,
   resourcePath,
 } from '@/lib/management.server'
 
 // The sidebar lists Workspaces, so this path only accepts creation. Old links
 // to the former directory land on home.
 export function loader() {
-  return redirect('/', { headers: privateHeaders })
+  return redirect('/')
 }
 export async function action({ request, context }: Route.ActionArgs) {
   const form = await mutationForm(request, context)
@@ -23,7 +22,7 @@ export async function action({ request, context }: Route.ActionArgs) {
       displayName: field(form, 'displayName'),
       requestId: field(form, 'requestId'),
     })
-    return redirect(resourcePath(workspace.name), { headers: privateHeaders })
+    return redirect(resourcePath(workspace.name))
   } catch (error) {
     return actionFailure(error, 'Coral could not create the workspace. ')
   }

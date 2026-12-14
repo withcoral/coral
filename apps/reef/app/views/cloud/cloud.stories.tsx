@@ -36,7 +36,7 @@ const meta = {
         {
           path: '*',
           Component: Story,
-          action: async () => ({ error: null, credential: null, message: 'Saved.' }),
+          action: async () => ({ error: null, message: 'Saved.' }),
         },
       ])
       return <Stub initialEntries={['/organization/billing']} />

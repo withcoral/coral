@@ -42,7 +42,8 @@ import {
   credentialFieldsFrom,
   credentialValuesFrom,
 } from '../credential-fields.server'
-import { field, privateHeaders, type ManagementApi } from '../management.server'
+import { field, type ManagementApi } from '../management.server'
+import { isoTime } from '../management-views.server'
 import { safeInternalPath } from '@/auth/safe-path.server'
 import {
   toolGroup,
@@ -65,10 +66,6 @@ import {
   type FrozenAttempt,
   type PublicationAttempt,
 } from './model'
-
-function isoTime(time: { seconds: bigint; nanos: number } | undefined) {
-  return time ? new Date(Number(time.seconds) * 1000).toISOString() : ''
-}
 
 function enumLabel<T extends string>(value: number, labels: Partial<Record<number, T>>): T {
   const label = labels[value]
@@ -623,7 +620,7 @@ export function setupName(parent: string, id: string) {
 function setupScope(name: string) {
   const [scope, workspace, resource, id] = name.split('/')
   if (scope !== 'workspaces' || resource !== 'providerSetups' || !id)
-    throw new Response('Not found', { status: 404, headers: privateHeaders })
+    throw new Response('Not found', { status: 404 })
   const validatedWorkspace = uuidOr404(workspace ?? '')
   return {
     parent: `workspaces/${validatedWorkspace}`,
@@ -725,7 +722,7 @@ export async function prepareSetup(
         discoveryCredential: '',
       }),
     }
-  throw new Response('Invalid form', { status: 400, headers: privateHeaders })
+  throw new Response('Invalid form', { status: 400 })
 }
 
 /** Reef's own callback, from its validated origin; never from a browser field. */
@@ -741,17 +738,10 @@ export function callbackRedirectUri(request: Request, context: Readonly<RouterCo
       callback.search ||
       callback.hash
     )
-      throw new Response('Invalid local callback configuration', {
-        status: 503,
-        headers: privateHeaders,
-      })
+      throw new Response('Invalid local callback configuration', { status: 503 })
     return callback.toString()
   }
-  if (!isExplicitLoopbackUrl(origin))
-    throw new Response('Invalid request origin', {
-      status: 403,
-      headers: privateHeaders,
-    })
+  if (!isExplicitLoopbackUrl(origin)) throw new Response('Invalid request origin', { status: 403 })
   return new URL('/provider-setup/oauth/callback', origin.origin).toString()
 }
 
@@ -787,18 +777,13 @@ export function publicationOutcomeResponse(
   destination: string,
   updating = false,
 ) {
-  if (publication.outcome === ProviderPublicationOutcome.SUCCEEDED)
-    return redirect(destination, { headers: privateHeaders })
-  return data(
-    {
-      error: null,
-      credential: null,
-      failed:
-        publication.diagnostic?.message ||
-        `Start over to ${updating ? 'update' : 'add'} this provider again.`,
-    },
-    { headers: privateHeaders },
-  )
+  if (publication.outcome === ProviderPublicationOutcome.SUCCEEDED) return redirect(destination)
+  return data({
+    error: null,
+    failed:
+      publication.diagnostic?.message ||
+      `Start over to ${updating ? 'update' : 'add'} this provider again.`,
+  })
 }
 function callbackCookie(workflow: string, context: Readonly<RouterContextProvider>) {
   const auth: AuthConfig = context.get(runtimeConfigContext).auth
@@ -942,13 +927,11 @@ function applicationFields(form: FormData): ApplicationFields {
   if (mode !== 'automatic' && mode !== 'explicit')
     throw new Response('Invalid form', {
       status: 400,
-      headers: privateHeaders,
     })
   const parameters = form.get('authorizationParameters') ?? ''
   if (typeof parameters !== 'string' || parameters.length > 8192)
     throw new Response('Invalid form', {
       status: 400,
-      headers: privateHeaders,
     })
   const authentication = optionalField(form, 'clientAuthentication')
   return {
@@ -994,9 +977,8 @@ function rejectConfiguration(
       error: null,
       configurationErrors: errors,
       configurationDraft: draft,
-      credential: null,
     },
-    { status, headers: privateHeaders },
+    { status },
   )
 }
 
@@ -1166,13 +1148,12 @@ export async function setupAction<Published = never>(
           if (savesDirectly(view, publication.account))
             return publication.publish(freezeAttempt(draft, view, field(form, 'requestId')))
         }
-        return redirect(stepper(chosen), { headers: privateHeaders })
+        return redirect(stepper(chosen))
       }
       case 'account': {
         if (!chosen)
           throw new Response('Invalid form', {
             status: 400,
-            headers: privateHeaders,
           })
         const setup = await api.setups.getProviderSetup({ name })
         // Coral reports no routes before the configuration is confirmed, and
@@ -1187,10 +1168,9 @@ export async function setupAction<Published = never>(
         )
           throw new Response('Invalid form', {
             status: 400,
-            headers: privateHeaders,
           })
         if (draft.kind === 'workspace') draft.accountGrant = accountGrant || undefined
-        return redirect(stepper(chosen), { headers: privateHeaders })
+        return redirect(stepper(chosen))
       }
       case 'secret': {
         const publish = publishing()
@@ -1230,7 +1210,7 @@ export async function setupAction<Published = never>(
             )
         }
         if (draft.kind === 'workspace') draft.accountGrant = undefined
-        return redirect(stepper(chosen), { headers: privateHeaders })
+        return redirect(stepper(chosen))
       }
       case 'oauth-start': {
         if (draft.kind === 'workspace') draft.accountGrant = undefined
@@ -1248,7 +1228,7 @@ export async function setupAction<Published = never>(
           ...(publish ? { publish: publish.wire } : {}),
         })
         if (started.credentialMethod === CredentialMethod.OAUTH_DEVICE_CODE)
-          return redirect(stepper(chosen), { headers: privateHeaders })
+          return redirect(stepper(chosen))
         return await redirectToConsent(
           api,
           {
@@ -1273,7 +1253,7 @@ export async function setupAction<Published = never>(
             },
             context,
           )
-        return redirect(stepper(chosen), { headers: privateHeaders })
+        return redirect(stepper(chosen))
       }
       case 'borrow-account':
         await api.setups.retryProviderSetupDiscovery({
@@ -1281,10 +1261,10 @@ export async function setupAction<Published = never>(
           useExistingAccount: true,
           configurationRevision: BigInt(field(form, 'configurationRevision')),
         })
-        return redirect(stepper(chosen), { headers: privateHeaders })
+        return redirect(stepper(chosen))
       case 'oauth-retry':
         await api.setups.retryProviderSetupDiscovery({ name })
-        return redirect(stepper(chosen), { headers: privateHeaders })
+        return redirect(stepper(chosen))
       case 'cancel': {
         await api.setups.cancelProviderSetup({ name })
         // A discard through a link goes where the link pointed, if that stays on this origin.
@@ -1293,20 +1273,13 @@ export async function setupAction<Published = never>(
           typeof leaveTo === 'string' && leaveTo !== '/' && safeInternalPath(leaveTo) === leaveTo
             ? leaveTo
             : cancelPath
-        return redirect(target, { headers: privateHeaders })
+        return redirect(target)
       }
       default:
-        throw new Response('Invalid action', {
-          status: 400,
-          headers: privateHeaders,
-        })
+        throw new Response('Invalid action', { status: 400 })
     }
   } catch (error) {
-    if (error instanceof ConfigurationFormError)
-      throw new Response(error.message, {
-        status: 400,
-        headers: privateHeaders,
-      })
+    if (error instanceof ConfigurationFormError) throw new Response(error.message, { status: 400 })
     const failures: Record<string, string> = {
       configure: 'Coral could not confirm the configuration. ',
       account: 'Coral could not save this choice. ',

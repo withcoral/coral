@@ -35,13 +35,13 @@ import { selectionKey, type SelectionKey } from '@/views/providers/selection'
 import type { ToolCalls } from './activity-summary'
 import { accountLabels } from '@/views/providers/account-labels'
 import { authorizationDiscoveryMessage } from './authorization-discovery'
-import { privateHeaders, type ManagementApi } from './management.server'
+import { collectPages, coralErrorStatus, type ManagementApi } from './management.server'
 import { OPENAPI_DOCUMENT_SIZE_LABEL } from './provider-input-limits'
 
 // A malformed identifier names nothing, so it reads as not found.
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 export function uuidOr404(id: string) {
-  if (!UUID.test(id)) throw new Response('Not found', { status: 404, headers: privateHeaders })
+  if (!UUID.test(id)) throw new Response('Not found', { status: 404 })
   return id.toLowerCase()
 }
 export function providerName(workspace: string, id: string) {
@@ -75,15 +75,11 @@ export async function listAllProviders(
   api: Pick<ManagementApi, 'providers'>,
   parent: string,
   signal?: AbortSignal,
-) {
-  const providers: Provider[] = []
-  let pageToken = ''
-  do {
-    const page = await api.providers.listProviders({ parent, pageSize: 100, pageToken }, { signal })
-    providers.push(...page.providers)
-    pageToken = page.nextPageToken
-  } while (pageToken)
-  return providers
+): Promise<Provider[]> {
+  return collectPages(
+    (pageToken) => api.providers.listProviders({ parent, pageSize: 100, pageToken }, { signal }),
+    (page) => page.providers,
+  )
 }
 /**
  * The logo that stands for a provider: Coral's mark for the Built-in Provider, the icon an
@@ -153,19 +149,14 @@ export async function providerLogos(
   return new Map(logos.flatMap(({ provider, icons }) => (icons ? [[provider.name, icons]] : [])))
 }
 
-export async function listAllTools(api: Pick<ManagementApi, 'providers'>, parent: string) {
-  const tools: ProviderTool[] = []
-  let pageToken = ''
-  do {
-    const page = await api.providers.listTools({
-      parent,
-      pageSize: 100,
-      pageToken,
-    })
-    tools.push(...page.tools)
-    pageToken = page.nextPageToken
-  } while (pageToken)
-  return tools
+export async function listAllTools(
+  api: Pick<ManagementApi, 'providers'>,
+  parent: string,
+): Promise<ProviderTool[]> {
+  return collectPages(
+    (pageToken) => api.providers.listTools({ parent, pageSize: 100, pageToken }),
+    (page) => page.tools,
+  )
 }
 export function accountLabel(route: CredentialRoute | undefined): AccountLabel {
   switch (route?.kind) {
@@ -201,10 +192,7 @@ export function routeFromLabel(value: string): CredentialRoute {
     case 'fixed':
       return { kind: CredentialRoute_Kind.FIXED } as CredentialRoute
     default:
-      throw new Response('Invalid sign-in choice', {
-        status: 400,
-        headers: privateHeaders,
-      })
+      throw new Response('Invalid sign-in choice', { status: 400 })
   }
 }
 
@@ -313,18 +301,15 @@ export async function listAllToolAccess(
   api: Pick<ManagementApi, 'policies'>,
   parent: string,
   signal?: AbortSignal,
-) {
-  const tools: ToolAccess[] = []
-  let pageToken = ''
-  do {
-    const page = await api.policies.listToolAccess(
-      { parent, pageSize: TOOL_ACCESS_PAGE_SIZE, pageToken },
-      { signal },
-    )
-    tools.push(...page.tools)
-    pageToken = page.nextPageToken
-  } while (pageToken)
-  return tools
+): Promise<ToolAccess[]> {
+  return collectPages(
+    (pageToken) =>
+      api.policies.listToolAccess(
+        { parent, pageSize: TOOL_ACCESS_PAGE_SIZE, pageToken },
+        { signal },
+      ),
+    (page) => page.tools,
+  )
 }
 
 function enabled(state: ProviderState) {
@@ -494,15 +479,6 @@ const reasons: Record<string, string> = {
   INVALID_PROVIDER_INPUT: 'Coral cannot use this document. Check the fields.',
   ...SECRET_STORE_PROBLEMS,
 }
-const statuses: Partial<Record<Code, number>> = {
-  [Code.Unauthenticated]: 401,
-  [Code.PermissionDenied]: 403,
-  [Code.NotFound]: 404,
-  [Code.InvalidArgument]: 400,
-  [Code.FailedPrecondition]: 409,
-  [Code.AlreadyExists]: 409,
-  [Code.Aborted]: 409,
-}
 const DISCOVERY_PREFIX = 'AUTHORIZATION_DISCOVERY_'
 function failureReason(code: string): string | undefined {
   if (!code.startsWith(DISCOVERY_PREFIX)) return reasons[code]
@@ -513,28 +489,20 @@ function failureReason(code: string): string | undefined {
     "Coral does not support this server's sign-in requirements."
   )
 }
+const providerStatusMessages: Record<number, string> = {
+  401: 'Sign in again to continue.',
+  403: 'You do not have permission for this action.',
+  404: 'Coral cannot find this item. Reload the page.',
+  429: 'Wait a moment. Then try again.',
+  503: 'Reload the page to check whether Coral applied the change before you submit it again.',
+}
 /** Maps a failed Provider mutation to one safe sentence and a status the form can show. */
 export function providerFailure(error: unknown, tool = 'Coral could not apply this change. ') {
-  if (error instanceof Response) throw error
-  if (!(error instanceof ConnectError)) console.error('Unexpected failure in a Reef action:', error)
-  const status = error instanceof ConnectError ? (statuses[error.code] ?? 503) : 503
+  const status = coralErrorStatus(error, { logDefect: 'Unexpected failure in a Reef action:' })
   const reason = error instanceof ConnectError ? failureReason(error.rawMessage) : undefined
   const message =
     reason ??
-    (status === 503
-      ? 'Reload the page to check whether Coral applied the change before you submit it again.'
-      : status === 401
-        ? 'Sign in again to continue.'
-        : status === 403
-          ? 'You do not have permission for this action.'
-          : status === 404
-            ? 'Coral cannot find this item. Reload the page.'
-            : 'Check the form fields. Correct any errors before you try again.')
-  return data(
-    {
-      error: reason ? message : `${tool}${message}`,
-      credential: null,
-    },
-    { status, headers: privateHeaders },
-  )
+    providerStatusMessages[status] ??
+    'Check the form fields. Correct any errors before you try again.'
+  return data({ error: reason ? message : `${tool}${message}` }, { status })
 }

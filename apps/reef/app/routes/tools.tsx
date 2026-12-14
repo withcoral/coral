@@ -6,7 +6,6 @@ import {
   formContext,
   managementFailure,
   mutationForm,
-  privateHeaders,
   type ManagementApi,
 } from '@/lib/management.server'
 import { deletePrivateTool, privateGroup } from '@/lib/private-tools.server'
@@ -150,26 +149,23 @@ export async function loader({ context, params, request }: Route.LoaderArgs) {
         params.group !== undefined &&
         !(group && addressedTool(group, tool, agent ?? null)))
     )
-      throw new Response('Not found', { status: 404, headers: privateHeaders })
+      throw new Response('Not found', { status: 404 })
     const toolReads = Object.fromEntries(
       headers.map(({ id }, i) => [
         id,
         id === addressed && early ? early : readTools(api, listed[i]!.name),
       ]),
     )
-    return data(
-      {
-        workspace: w,
-        providers,
-        toolReads,
-        toolCalls,
-        recipes: RECIPE_CHOICES,
-        form: formContext(context),
-        // The browser's loader numbers each read as it starts it.
-        readOrder: 0,
-      },
-      { headers: privateHeaders },
-    )
+    return data({
+      workspace: w,
+      providers,
+      toolReads,
+      toolCalls,
+      recipes: RECIPE_CHOICES,
+      form: formContext(context),
+      // The browser's loader numbers each read as it starts it.
+      readOrder: 0,
+    })
   } catch (error) {
     stop.abort()
     managementFailure(error)

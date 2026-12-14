@@ -10,7 +10,6 @@ import type { CredentialFieldView, SavedReferenceView } from '@/views/providers/
 import { CREDENTIAL_INPUT_PREFIX as PREFIX, REFERENCE_INPUT_PREFIX } from './credential-field-names'
 import { ProviderAccountScope } from '@/generated/coral/management/v1/account_pb'
 import type { ManagementApi } from './management.server'
-import { privateHeaders } from './management.server'
 import { secretStoreId } from './organization.server'
 import { secretStoreBlockers } from './secret-store-state'
 import { referenceFormView } from './reference-form'
@@ -117,14 +116,14 @@ export function credentialValuesFrom(form: FormData): Record<string, string> {
       entries > MAX_FIELDS ||
       field in values
     )
-      throw new Response('Invalid form', { status: 400, headers: privateHeaders })
+      throw new Response('Invalid form', { status: 400 })
     values[field] = value
   }
-  if (entries === 0) throw new Response('Invalid form', { status: 400, headers: privateHeaders })
+  if (entries === 0) throw new Response('Invalid form', { status: 400 })
   return values
 }
 
-const invalidForm = () => new Response('Invalid form', { status: 400, headers: privateHeaders })
+const invalidForm = () => new Response('Invalid form', { status: 400 })
 
 /**
  * Each Credential Field as a typed value or a Secret Reference. A reference is the

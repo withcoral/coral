@@ -62,12 +62,8 @@ import type {
   LiveLatest,
   PendingAction,
 } from '@/views/activity/types'
-import {
-  privateHeaders,
-  resourcePath,
-  workspaceName,
-  type ManagementApi,
-} from './management.server'
+import { resourcePath, workspaceName, type ManagementApi } from './management.server'
+import { isoTime } from './management-views.server'
 import { privateToolHref } from '@/views/tools/addresses'
 import { listAllTools, listAllProviders, providerPath } from './providers.server'
 import { privateToolPath, toolOwner } from './call-root'
@@ -600,10 +596,7 @@ function requestReferenceView({ request }: ActivityRequestReference): RequestRef
 function eventCursor(value: string | null) {
   if (!value) return 0n
   if (!/^\d{1,20}$/.test(value) || BigInt(value) > 2n ** 64n - 1n)
-    throw new Response('Invalid event page', {
-      status: 400,
-      headers: privateHeaders,
-    })
+    throw new Response('Invalid event page', { status: 400 })
   return BigInt(value)
 }
 
@@ -622,7 +615,7 @@ export function transient(error: unknown) {
   )
 }
 function invalid(message: string): never {
-  throw new Response(message, { status: 400, headers: privateHeaders })
+  throw new Response(message, { status: 400 })
 }
 function workspaceOf(name: string) {
   return name.split('/').slice(0, 2).join('/')
@@ -977,11 +970,7 @@ async function selectedDetail(
             name: request.name,
             provider: request.provider,
             state: connectionState(request.state),
-            expiresAt: request.expireTime
-              ? timestamp(
-                  request.expireTime.seconds * 1_000_000_000n + BigInt(request.expireTime.nanos),
-                )
-              : null,
+            expiresAt: request.expireTime ? isoTime(request.expireTime) : null,
           }
         } else detail.requestUnavailable = true
       } catch (error) {
@@ -1681,7 +1670,7 @@ async function redirectToAnchor(
     // The destination reports an unavailable list itself.
     if (!unavailable(error)) throw error
   }
-  throw redirect(`${url.pathname}${url.search}`, { headers: privateHeaders })
+  throw redirect(`${url.pathname}${url.search}`)
 }
 
 const EXPANSION_CONCURRENCY = 16
@@ -2072,8 +2061,7 @@ export function loadRunActivity(
   params: { workspace: string; run: string },
 ) {
   const workspace = workspaceName(params.workspace)
-  if (!RUN_IDENTIFIER.test(params.run))
-    throw new Response('Not found', { status: 404, headers: privateHeaders })
+  if (!RUN_IDENTIFIER.test(params.run)) throw new Response('Not found', { status: 404 })
   return loadActivity(request, api, {
     scope: { workspace },
     run: `${workspace}/runs/${params.run}`,

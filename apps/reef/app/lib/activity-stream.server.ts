@@ -2,9 +2,10 @@ import { createHash } from 'node:crypto'
 import { Code, ConnectError } from '@connectrpc/connect'
 import type { ActivityStreamEvent } from './activity-events'
 import type { ActivityStreamValue } from './activity-live-types'
+import { markAuthResponsePrivate } from '@/auth/response.server'
 import type { RequestAuth } from '@/auth/types'
 
-import { privateHeaders, type ManagementApi } from './management.server'
+import type { ManagementApi } from './management.server'
 
 /** Compare authorized evidence, not clock samples. Otherwise unrelated private
  * mutations could leak through changing duration fields in an unchanged view.
@@ -144,11 +145,12 @@ export function activityStream<Value extends ActivityStreamValue>(
     },
     { highWaterMark: 0 },
   )
-  return new Response(body, {
-    headers: {
-      ...privateHeaders,
-      'Content-Type': 'text/event-stream',
-      'X-Accel-Buffering': 'no',
-    },
-  })
+  return markAuthResponsePrivate(
+    new Response(body, {
+      headers: {
+        'Content-Type': 'text/event-stream',
+        'X-Accel-Buffering': 'no',
+      },
+    }),
+  )
 }

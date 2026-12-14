@@ -20,7 +20,7 @@ import {
   type AuthoredToolDiagnostic,
 } from '@/generated/coral/management/v1/authored_tool_pb'
 import type { PrivateTool } from '@/generated/coral/management/v1/private_tool_pb'
-import type { Timestamp } from '@bufbuild/protobuf/wkt'
+import { timestampDate, type Timestamp } from '@bufbuild/protobuf/wkt'
 import type { InviteModeView } from '@/views/management/types'
 import type { PrivateToolDetailView, ToolDiagnosticView } from '@/views/tools/types'
 import { resourcePath } from './management.server'
@@ -173,5 +173,5 @@ export function diagnosticView(d: AuthoredToolDiagnostic): ToolDiagnosticView {
   }
 }
 export function isoTime(time: Timestamp | undefined) {
-  return time ? new Date(Number(time.seconds) * 1000 + time.nanos / 1_000_000).toISOString() : ''
+  return time ? timestampDate(time).toISOString() : ''
 }

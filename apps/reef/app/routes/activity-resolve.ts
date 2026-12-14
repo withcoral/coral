@@ -3,13 +3,7 @@ import { data } from 'react-router'
 import type { Route } from './+types/activity-resolve'
 import { ActivityRunState } from '@/generated/coral/management/v1/activity_pb'
 import { connectionState } from '@/lib/accounts.server'
-import {
-  actionFailure,
-  field,
-  management,
-  mutationForm,
-  privateHeaders,
-} from '@/lib/management.server'
+import { actionFailure, field, management, mutationForm } from '@/lib/management.server'
 
 /**
  * Sends a cancellation or a decision, and sends it once more if Coral has not recorded it yet.
@@ -30,7 +24,7 @@ async function sendWithOneRetry<Result>(send: () => Promise<Result>) {
     })
   return (await attempt()) ?? (await attempt())
 }
-const recording = () => data({ recording: true as const }, { status: 202, headers: privateHeaders })
+const recording = () => data({ recording: true as const }, { status: 202 })
 
 export async function action({ request, context }: Route.ActionArgs) {
   const form = await mutationForm(request, context)
@@ -49,10 +43,7 @@ export async function action({ request, context }: Route.ActionArgs) {
         [ActivityRunState.TIMED_OUT]: 'The run timed out.',
         [ActivityRunState.INTERRUPTED]: 'The run was interrupted.',
       }
-      return data(
-        { message: messages[result.state] ?? 'Check the current run state.' },
-        { headers: privateHeaders },
-      )
+      return data({ message: messages[result.state] ?? 'Check the current run state.' })
     }
     if (intent === 'decline_connection') {
       // Only the invoking User can decline; Coral conceals anyone else's request.
@@ -60,10 +51,10 @@ export async function action({ request, context }: Route.ActionArgs) {
         name,
         decision: { case: 'decline', value: {} },
       })
-      return data({ connection: connectionState(result.state) }, { headers: privateHeaders })
+      return data({ connection: connectionState(result.state) })
     }
     if (intent !== 'approve' && intent !== 'decline')
-      throw new Response('Invalid action', { status: 400, headers: privateHeaders })
+      throw new Response('Invalid action', { status: 400 })
     // Queue rows decide without a comment field; review forms always send one.
     const comment = (form.has('comment') && field(form, 'comment')) || undefined
     const result = await sendWithOneRetry(() =>
@@ -71,7 +62,7 @@ export async function action({ request, context }: Route.ActionArgs) {
     )
     if (!result) return recording()
     // The view words the state. Another decision may have won, so this is not the request echoed.
-    return data({ state: result.state }, { headers: privateHeaders })
+    return data({ state: result.state })
   } catch (error) {
     return actionFailure(error)
   }

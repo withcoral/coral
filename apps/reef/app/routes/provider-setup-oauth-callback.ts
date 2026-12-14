@@ -1,7 +1,7 @@
 import { redirect } from 'react-router'
 import { Code, ConnectError } from '@connectrpc/connect'
 import type { Route } from './+types/provider-setup-oauth-callback'
-import { management, privateHeaders } from '@/lib/management.server'
+import { management } from '@/lib/management.server'
 import { authorizationPath } from '@/lib/accounts.server'
 import {
   clearCallbackReturn,
@@ -12,7 +12,7 @@ import {
 
 /** Coral completes the callback. Reef uses the safe workflow reference to return to its page. */
 export async function loader({ request, context }: Route.LoaderArgs) {
-  const headers = { ...privateHeaders, 'Referrer-Policy': 'no-referrer' }
+  const headers = { 'Referrer-Policy': 'no-referrer' }
   if (request.method !== 'GET')
     throw new Response('Invalid authorization callback', { status: 400, headers })
   const api = management(context)

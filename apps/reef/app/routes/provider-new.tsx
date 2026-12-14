@@ -2,13 +2,7 @@ import { data, redirect, useNavigation } from 'react-router'
 import { useAuthorizationProgress } from '@/lib/use-authorization-progress'
 import { inProgress } from '@/lib/provider-publication-attempt/model'
 import type { Route } from './+types/provider-new'
-import {
-  field,
-  formContext,
-  managementFailure,
-  mutationForm,
-  privateHeaders,
-} from '@/lib/management.server'
+import { field, formContext, managementFailure, mutationForm } from '@/lib/management.server'
 import { offeredSecretStores } from '@/lib/credential-fields.server'
 import { callbackRedirectUri } from '@/lib/provider-publication-attempt/setup.server'
 import { adHocSource, RECIPE_PARAM, SOURCE_PARAM, URL_PARAM } from '@/lib/provider-recipes/choice'
@@ -41,10 +35,7 @@ async function resolveScope(
     ownerOnly: true,
   })
   if (w.state !== 'active' && !options.recovery)
-    throw new Response('Restore the workspace before you add a provider.', {
-      status: 409,
-      headers: privateHeaders,
-    })
+    throw new Response('Restore the workspace before you add a provider.', { status: 409 })
   return {
     api,
     workspace: w,
@@ -76,9 +67,7 @@ export async function loader({ request, context, params }: Route.LoaderArgs) {
       setup.publicationResult?.outcome === 'succeeded' &&
       setup.publicationResult.provider
     )
-      return redirect(providerPath(workspace.path, setup.publicationResult.provider), {
-        headers: privateHeaders,
-      })
+      return redirect(providerPath(workspace.path, setup.publicationResult.provider))
     const callbackUrl = callbackRedirectUri(request, context)
     const chosen = recipeById(attempt.recipe)
     // Configuration refuses a namespace or name another provider has, before the person goes on to sign in.
@@ -90,31 +79,28 @@ export async function loader({ request, context, params }: Route.LoaderArgs) {
       setup?.state === 'ready' && setup.credentialFields.length > 0
         ? await offeredSecretStores(api, parent)
         : []
-    return data(
-      {
-        // Recipes are offered only before a source is read.
-        recipes: setup ? [] : RECIPE_CHOICES,
-        recipe,
-        // The chosen recipe fills in a first configuration, checked against what Coral read.
-        recipeConfiguration:
-          setup && chosen ? recipeConfiguration(chosen, setup, { callbackUrl }) : null,
-        // Where to find the credentials the account step asks for.
-        recipeDocumentationUrl:
-          setup && chosen ? recipeDocumentationUrl(chosen, setup.credentialMethod) : null,
-        takenNamespaces,
-        takenDisplayNames,
-        secretStores,
-        // The shell reads a top-level Workspace to keep the sidebar in place.
-        workspace,
-        basePath,
-        cancelPath,
-        setup,
-        callbackUrl,
-        attempt,
-        form: formContext(context),
-      },
-      { headers: privateHeaders },
-    )
+    return data({
+      // Recipes are offered only before a source is read.
+      recipes: setup ? [] : RECIPE_CHOICES,
+      recipe,
+      // The chosen recipe fills in a first configuration, checked against what Coral read.
+      recipeConfiguration:
+        setup && chosen ? recipeConfiguration(chosen, setup, { callbackUrl }) : null,
+      // Where to find the credentials the account step asks for.
+      recipeDocumentationUrl:
+        setup && chosen ? recipeDocumentationUrl(chosen, setup.credentialMethod) : null,
+      takenNamespaces,
+      takenDisplayNames,
+      secretStores,
+      // The shell reads a top-level Workspace to keep the sidebar in place.
+      workspace,
+      basePath,
+      cancelPath,
+      setup,
+      callbackUrl,
+      attempt,
+      form: formContext(context),
+    })
   } catch (error) {
     managementFailure(error)
   }

@@ -3,12 +3,7 @@ import type { Route } from './+types/index'
 import type { loader as shellLoader } from './app-shell'
 import { EmptyPage } from '@/components/empty-page'
 import { PageLayout } from '@/wax/components/page-layout'
-import {
-  management,
-  managementFailure,
-  privateHeaders,
-  resourcePath,
-} from '@/lib/management.server'
+import { management, managementFailure, resourcePath } from '@/lib/management.server'
 import { activeWorkspaces } from '@/lib/workspace-route.server'
 import { ActionDialog, NameInput } from '@/views/management/forms'
 import { trail } from '@/views/management/layout'
@@ -23,7 +18,7 @@ export async function loader({ request, context }: Route.LoaderArgs) {
     managementFailure(error)
   }
   if (!workspaces.length) return null
-  return redirect(resourcePath(workspaces[0].name), { headers: privateHeaders })
+  return redirect(resourcePath(workspaces[0].name))
 }
 // Home renders only for someone with no active Workspace: nothing else in
 // Coral works until they create one.

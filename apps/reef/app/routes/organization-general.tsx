@@ -11,7 +11,6 @@ import {
   management,
   managementFailure,
   mutationForm,
-  privateHeaders,
 } from '@/lib/management.server'
 import { runtimeConfigContext } from '@/lib/runtime-config.server'
 import { routePath } from '@/routing/routemap'
@@ -27,21 +26,15 @@ export async function loader({ context }: Route.LoaderArgs) {
       api.organizationMemberships.getCurrentOrganizationMembership({}),
     ])
     if (!edition.cloudManaged) {
-      throw new Response('Not found', { status: 404, headers: privateHeaders })
+      throw new Response('Not found', { status: 404 })
     }
     if (membership.role !== OrganizationRole.OWNER) {
-      throw new Response('You do not have permission for this action.', {
-        status: 403,
-        headers: privateHeaders,
-      })
+      throw new Response('You do not have permission for this action.', { status: 403 })
     }
-    return data(
-      {
-        organizationName: edition.organizationName,
-        form: formContext(context),
-      },
-      { headers: privateHeaders },
-    )
+    return data({
+      organizationName: edition.organizationName,
+      form: formContext(context),
+    })
   } catch (error) {
     managementFailure(error)
   }
@@ -50,13 +43,13 @@ export async function loader({ context }: Route.LoaderArgs) {
 export async function action({ request, context }: Route.ActionArgs) {
   const form = await mutationForm(request, context)
   if (field(form, 'intent', 64) !== 'deleteOrganization') {
-    throw new Response('Invalid action', { status: 400, headers: privateHeaders })
+    throw new Response('Invalid action', { status: 400 })
   }
   const confirmName = field(form, 'confirmName', 256).trim()
   if (!confirmName) {
     return data(
-      { error: 'Enter the exact organization name to confirm deletion.', credential: null },
-      { status: 400, headers: privateHeaders },
+      { error: 'Enter the exact organization name to confirm deletion.' },
+      { status: 400 },
     )
   }
 
@@ -65,16 +58,15 @@ export async function action({ request, context }: Route.ActionArgs) {
   } catch (error) {
     if (error instanceof ConnectError && error.code === Code.Unimplemented) {
       return data(
-        { error: 'Wait for the Coral upgrade to finish. Then try again.', credential: null },
-        { status: 501, headers: privateHeaders },
+        { error: 'Wait for the Coral upgrade to finish. Then try again.' },
+        { status: 501 },
       )
     }
     return actionFailure(error, 'Coral cannot delete this organization. ')
   }
 
   const runtimeConfig = context.get(runtimeConfigContext)
-  const headers = new Headers(privateHeaders)
-  headers.set('Referrer-Policy', 'no-referrer')
+  const headers = new Headers({ 'Referrer-Policy': 'no-referrer' })
 
   if (runtimeConfig.auth.mode === 'required') {
     await appendSignOutCookies(headers, request, runtimeConfig.auth)

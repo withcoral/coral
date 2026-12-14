@@ -536,3 +536,17 @@ describe('readCallbackReturn publish fallback validation', () => {
     expect(await roundTrip(publish)).toBeNull()
   })
 })
+
+// Catches: setupView dropping sub-second precision from protobuf Timestamps.
+it('preserves sub-second precision on setup expiry timestamp', () => {
+  const view = setupView(
+    create(ProviderSetupSchema, {
+      name: 'workspaces/11111111-1111-4111-8111-111111111111/providerSetups/22222222-2222-4222-8222-222222222222',
+      state: ProviderSetupState.READY,
+      inputKind: ProviderSetupInputKind.OPENAPI,
+      credentialMethod: CredentialMethod.BEARER,
+      expireTime: { seconds: 1_767_225_600n, nanos: 456_000_000 },
+    }),
+  )
+  expect(view.expiresAt).toBe('2026-01-01T00:00:00.456Z')
+})

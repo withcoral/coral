@@ -24,7 +24,7 @@ import { PausedExecutionsBanner } from '@/views/cloud/paused-executions-banner'
 import { ToastContainer } from '@/wax/components/toast'
 import { BreadcrumbRoot } from '@/wax/components/breadcrumbs/breadcrumbs'
 import { AppFrame } from '@/wax/components/app-frame'
-import { formContext, management, managementFailure, privateHeaders } from '@/lib/management.server'
+import { formContext, management, managementFailure } from '@/lib/management.server'
 import { sidebarWorkspaceView } from '@/lib/management-views.server'
 import { toolGroupAddress } from '@/views/tools/addresses'
 import type { SidebarWorkspace } from '@/components/sidebar/sidebar'
@@ -52,24 +52,21 @@ export async function loader({ request, context }: Route.LoaderArgs) {
           )
         : false,
     ])
-    return data(
-      {
-        actionCounts,
-        edition,
-        organizationOwner,
-        secretStoresEnabled,
-        consoleUrl: context.get(runtimeConfigContext).consoleUrl,
-        newerRelease:
-          organizationOwner && release?.release
-            ? { version: release.release.version, notesUrl: release.release.notesUrl }
-            : undefined,
-        auth: browserAuth(context.get(requestAuthContext)),
-        userName: profile?.displayName.trim() || profile?.email.trim() || undefined,
-        workspaces: workspaces.map(sidebarWorkspaceView),
-        form: formContext(context),
-      },
-      { headers: privateHeaders },
-    )
+    return data({
+      actionCounts,
+      edition,
+      organizationOwner,
+      secretStoresEnabled,
+      consoleUrl: context.get(runtimeConfigContext).consoleUrl,
+      newerRelease:
+        organizationOwner && release?.release
+          ? { version: release.release.version, notesUrl: release.release.notesUrl }
+          : undefined,
+      auth: browserAuth(context.get(requestAuthContext)),
+      userName: profile?.displayName.trim() || profile?.email.trim() || undefined,
+      workspaces: workspaces.map(sidebarWorkspaceView),
+      form: formContext(context),
+    })
   } catch (error) {
     managementFailure(error)
   }

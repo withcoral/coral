@@ -268,7 +268,6 @@ it('stays on connecting after Coral refuses a replacement', () => {
     account: 'fixed',
     result: {
       error: 'The secret store has no entry at this path. Check the path.',
-      credential: null,
       connecting: 'fixed',
     },
   })

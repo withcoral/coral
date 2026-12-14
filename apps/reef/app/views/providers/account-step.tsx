@@ -172,7 +172,7 @@ export function AccountStep({
   )
   const failed = publicationFailure(attempt, setup, result)
   const publicationResult =
-    failed && !result?.failed ? { error: result?.error ?? null, credential: null, failed } : result
+    failed && !result?.failed ? { error: result?.error ?? null, failed } : result
   const publication = usePublication({
     attempt: submission,
     setup,

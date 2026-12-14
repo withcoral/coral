@@ -23,7 +23,6 @@ const meta = {
               ? new Promise(() => {})
               : {
                   error: context.parameters.dialogError ?? null,
-                  credential: null,
                 },
         },
       ])
@@ -153,7 +152,6 @@ export const ConfigurationFieldError: Story = {
       setup={configurationSetup}
       result={{
         error: 'Choose a server and complete its variables.',
-        credential: null,
       }}
     />
   ),
@@ -286,7 +284,6 @@ export const ConfigurationRefusedAutomaticClient: Story = {
       }}
       result={{
         error: null,
-        credential: null,
         configurationErrors: {
           'application.client_id':
             'The service did not accept automatic client registration. ' +
@@ -352,7 +349,6 @@ export const ConfigurationRejectedOAuthDraft: Story = {
       setup={configurationSetup}
       result={{
         error: null,
-        credential: null,
         configurationErrors: {
           'application.parameters': 'Enter each authorization parameter once.',
         },
@@ -794,7 +790,6 @@ export const StepWhereIsItInvalid: Story = {
       setup={null}
       result={{
         error: 'Coral could not read it. Check the address and any bearer token.',
-        credential: null,
       }}
     />
   ),
@@ -1132,7 +1127,6 @@ export const StepAccountFailed: Story = {
       result={{
         error:
           'Coral could not save the bearer token or API key. Reload the page to check whether Coral applied the change before you submit it again.',
-        credential: null,
       }}
     />
   ),
@@ -1198,7 +1192,6 @@ export const StepNameItFailed: Story = {
       setup={setupReady}
       result={{
         error: null,
-        credential: null,
         failed: 'The document declares no server URL Coral can call.',
       }}
     />
@@ -1277,7 +1270,6 @@ export const UpdatePublicationFailedAfterReplay: Story = {
       result={{
         failed: 'The document declares duplicate tools.',
         error: null,
-        credential: null,
       }}
     />
   ),
@@ -1394,7 +1386,6 @@ export const UpdateFailed: Story = {
       form={form}
       result={{
         error: null,
-        credential: null,
         failed: 'The new document needs a different sign-in than the current account provides.',
       }}
     />
