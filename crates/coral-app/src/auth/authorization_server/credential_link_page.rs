@@ -132,7 +132,7 @@ pub(super) async fn post(
         }
     };
     let eligibility = state.credential_link_eligibility();
-    match credential_links::consume_with_eligibility(
+    match coral_administration::consume_credential_link(
         &state.database,
         pending.link_value(),
         &name,

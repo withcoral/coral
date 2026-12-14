@@ -11,11 +11,10 @@ mod repository;
 mod tests;
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use coral_auth::user_tokens::hold_web_session_in_transaction;
 use coral_credentials::CredentialVault;
 use coral_db::{Database, Transaction, UnixNanos};
 use coral_outbound::{EndpointUrl, PushEndpoint, PushError, PushHosts};
-use coral_workspace::{AuthenticatedUser, OrganizationModule};
+use coral_workspace::{AuthenticatedUser, OrganizationModule, UserId};
 use std::sync::Arc;
 use std::time::Duration;
 use web_push_native::p256::{
@@ -80,12 +79,39 @@ const MAX_BROWSERS: u64 = 20;
 const IDLE_LIMIT: Duration = Duration::from_hours(30 * 24);
 const EXPIRY_BATCH: u64 = 100;
 
-/// Only explicit registration from a live Web Session can change ownership.
-pub enum SubscriptionChange<'a> {
-    /// Enable this browser with the requesting Web Session's digest.
-    Register(&'a str),
-    /// Advance last use without replacing the caller's stored browser keys.
-    Renew,
+/// A validated registration holding the User's membership until commit.
+/// The caller must verify authority in the same transaction before committing.
+#[must_use]
+pub struct Registration<'a> {
+    transaction: Transaction<'a>,
+    vault: &'a CredentialVault,
+    user: &'a UserId,
+    browser: Subscription<'a>,
+}
+
+impl<'a> Registration<'a> {
+    /// The transaction in which the caller checks the registration.
+    pub fn transaction(&mut self) -> &mut Transaction<'a> {
+        &mut self.transaction
+    }
+
+    /// Register or transfer this browser, evicting the oldest other browser at capacity.
+    ///
+    /// # Errors
+    /// A storage or encryption failure rolls back the registration.
+    pub async fn commit(mut self, now: UnixNanos) -> Result<(), Error> {
+        let id = repository::register(
+            &mut self.transaction,
+            self.vault,
+            self.user,
+            &self.browser,
+            now,
+        )
+        .await?;
+        repository::trim_others(&mut self.transaction, self.user, &id, MAX_BROWSERS - 1).await?;
+        self.transaction.commit().await?;
+        Ok(())
+    }
 }
 
 /// A browser subscription after endpoint and key validation.
@@ -128,6 +154,18 @@ impl<'a> Subscription<'a> {
     }
 }
 
+/// End every subscription of this User in the caller's transaction.
+/// The caller holds the Organization Membership through commit, as registration does.
+///
+/// # Errors
+/// A storage failure requires rolling back the transaction.
+pub async fn remove_user_subscriptions_in_transaction(
+    tx: &mut Transaction<'_>,
+    user: &UserId,
+) -> Result<(), coral_db::Error> {
+    repository::delete_user_subscriptions(tx, user).await
+}
+
 impl WebPush {
     /// Pass no hosts when the deployment cannot offer Web Push.
     #[must_use]
@@ -164,36 +202,51 @@ impl WebPush {
         Ok(URL_SAFE_NO_PAD.encode(key.public_key().as_affine().to_sec1_point(false).as_bytes()))
     }
 
-    /// Apply a registration or renewal to this browser across Workspaces.
+    fn subscription<'a>(
+        &self,
+        endpoint: &str,
+        p256dh: &'a str,
+        auth: &'a str,
+    ) -> Result<Subscription<'a>, Error> {
+        let hosts = self.hosts.as_ref().ok_or(Error::Disabled)?;
+        Subscription::parse(hosts, endpoint, p256dh, auth)
+    }
+
+    /// Validate the browser and hold the membership that serializes registrations for this User.
+    ///
     /// # Errors
     /// Refuses unavailable Web Push, invalid endpoints or keys, and inactive Users.
-    /// Registration requires a live session and evicts the oldest other browser at capacity.
-    pub async fn update_subscription(
+    pub async fn begin_registration<'a>(
+        &'a self,
+        user: &'a AuthenticatedUser,
+        endpoint: &str,
+        p256dh: &'a str,
+        auth: &'a str,
+    ) -> Result<Registration<'a>, Error> {
+        let browser = self.subscription(endpoint, p256dh, auth)?;
+        Ok(Registration {
+            transaction: self.begin(user).await?,
+            vault: &self.vault,
+            user: user.user_id(),
+            browser,
+        })
+    }
+
+    /// Advance last use only for an existing subscription the caller still owns.
+    ///
+    /// # Errors
+    /// Refuses unavailable Web Push, invalid endpoints or keys, and inactive Users.
+    pub async fn renew(
         &self,
         user: &AuthenticatedUser,
-        change: SubscriptionChange<'_>,
         endpoint: &str,
         p256dh: &str,
         auth: &str,
         now: UnixNanos,
     ) -> Result<(), Error> {
-        let hosts = self.hosts.as_ref().ok_or(Error::Disabled)?;
-        let browser = Subscription::parse(hosts, endpoint, p256dh, auth)?;
+        let browser = self.subscription(endpoint, p256dh, auth)?;
         let mut tx = self.begin(user).await?;
-        let user = user.user_id();
-        match change {
-            SubscriptionChange::Register(session) => {
-                if !hold_web_session_in_transaction(&mut tx, user, session, now).await? {
-                    return Err(Error::PermissionDenied);
-                }
-                // The membership hold serializes registrations for this User.
-                let id = repository::register(&mut tx, &self.vault, user, &browser, now).await?;
-                repository::trim_others(&mut tx, user, &id, MAX_BROWSERS - 1).await?;
-            }
-            SubscriptionChange::Renew => {
-                repository::renew(&mut tx, user, &browser.endpoint, now).await?;
-            }
-        }
+        repository::renew(&mut tx, user.user_id(), &browser.endpoint, now).await?;
         tx.commit().await?;
         Ok(())
     }

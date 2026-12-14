@@ -3,7 +3,6 @@ mod tree;
 use super::status;
 use super::{GrpcServices, ResourcePath, management as wire};
 use coral_auth::PrivateAudience;
-use coral_notifications::SubscriptionChange;
 use coral_run::approval::ApprovalState as S;
 use coral_task::{
     AttemptEvidence, AttemptKind, AttemptOutcome, InteractionId, TaskIdentity, TaskOutcome,
@@ -293,25 +292,6 @@ fn notification(
     }
 }
 
-impl GrpcServices {
-    async fn update_web_push(
-        &self,
-        user: &super::workspaces::ManagementUser,
-        subscription: Option<wire::WebPushSubscription>,
-        change: SubscriptionChange<'_>,
-    ) -> Result<(), Status> {
-        let wire::WebPushSubscription {
-            endpoint,
-            p256dh,
-            auth,
-        } = subscription.ok_or_else(status::invalid)?;
-        self.web_push
-            .update_subscription(user, change, &endpoint, &p256dh, &auth, user.now())
-            .await
-            .map_err(|error| web_push_error(&error))
-    }
-}
-
 fn web_push_error(error: &coral_notifications::Error) -> Status {
     use coral_notifications::Error;
     use tonic::Code;
@@ -348,9 +328,18 @@ impl wire::activity_service_server::ActivityService for GrpcServices {
     ) -> Result<Response<wire::RegisterWebPushResponse>, Status> {
         let user = self.management_user(&request).await?;
         let request = request.into_inner();
-        let change = SubscriptionChange::Register(&request.web_session_digest);
-        self.update_web_push(&user, request.subscription, change)
-            .await?;
+        let browser = request.subscription.ok_or_else(status::invalid)?;
+        coral_administration::register_web_push(
+            &self.web_push,
+            &user,
+            &request.web_session_digest,
+            &browser.endpoint,
+            &browser.p256dh,
+            &browser.auth,
+            user.now(),
+        )
+        .await
+        .map_err(|error| web_push_error(&error))?;
         Ok(Response::new(wire::RegisterWebPushResponse {}))
     }
 
@@ -359,9 +348,20 @@ impl wire::activity_service_server::ActivityService for GrpcServices {
         request: Request<wire::RenewWebPushRequest>,
     ) -> Result<Response<wire::RenewWebPushResponse>, Status> {
         let user = self.management_user(&request).await?;
-        let subscription = request.into_inner().subscription;
-        self.update_web_push(&user, subscription, SubscriptionChange::Renew)
-            .await?;
+        let browser = request
+            .into_inner()
+            .subscription
+            .ok_or_else(status::invalid)?;
+        self.web_push
+            .renew(
+                &user,
+                &browser.endpoint,
+                &browser.p256dh,
+                &browser.auth,
+                user.now(),
+            )
+            .await
+            .map_err(|error| web_push_error(&error))?;
         Ok(Response::new(wire::RenewWebPushResponse {}))
     }
 

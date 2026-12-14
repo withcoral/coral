@@ -207,6 +207,21 @@ pub(super) async fn remove(
         == 1)
 }
 
+pub(super) async fn delete_user_subscriptions(
+    tx: &mut Transaction<'_>,
+    user: &UserId,
+) -> Result<(), coral_db::Error> {
+    use NotificationSubscriptions as S;
+    tx.execute_change(
+        Query::delete()
+            .from_table(S::Table)
+            .and_where(Expr::col(S::UserId).eq(user.as_str()))
+            .to_owned(),
+    )
+    .await?;
+    Ok(())
+}
+
 pub(super) async fn expire_idle(
     tx: &mut Transaction<'_>,
     cutoff: UnixNanos,
