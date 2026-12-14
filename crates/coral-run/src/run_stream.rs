@@ -1,8 +1,8 @@
 //! Coral's side of a Run stream: the transient work of one open stream.
 //! `Open` is answered by the Run row; `Loaded` rechecks the Principal's
-//! authority and commits the start chunk; then the loop commits
-//! the Program's requests, in number order, with the stream in place of the
-//! in-process isolate ([`program`]).
+//! authority and commits the start chunk; then the loop commits the
+//! Program's requests, in number order, as the stream reader dispatches
+//! them ([`program`]).
 //!
 //! The `Open` of a started Run reopens its stream on this Coral Instance
 //! ([`reopen`]).

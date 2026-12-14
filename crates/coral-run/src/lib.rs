@@ -286,15 +286,12 @@ pub struct RunModule {
 }
 
 impl RunModule {
-    /// Builds the runtime with the deployment's outbound policy and runtime limits.
-    /// Built-in Tools prepare Setups through `providers`, the bootstrap's
-    /// Provider Module. `instance` is the Coral Instance the process runs as,
-    /// which every Run stream it serves records. Each accepted Run waits,
-    /// `running`, until a take claims it for a Run Executor (ADR 0027). The
-    /// runtime starts a warm compiler of its own; a composed process shares
-    /// its one compiler through [`Self::with_compiler_client`] instead.
+    /// Builds the runtime as [`Self::with_compiler_client`] does, starting an
+    /// in-process compiler of its own for tests.
+    ///
     /// # Errors
     /// Returns an initialization error when the runtime or HTTP client cannot start.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn new(
         policy: coral_outbound::DestinationPolicy,
         database: Arc<Database>,
@@ -316,9 +313,13 @@ impl RunModule {
         )
     }
 
-    /// Builds the runtime as [`Self::new`] does, except that Program
-    /// Admission compiles through `compiler`, the process's one warm compiler,
-    /// and outbound dispatches follow `outbound`.
+    /// Builds the runtime with the deployment's outbound policy, runtime
+    /// limits, and `compiler`, the Coral Instance's compiler client. Built-in
+    /// Tools prepare Setups through `providers`, the bootstrap's Provider
+    /// Module. `instance` is the Coral Instance the process runs as, which
+    /// every Run stream it serves records. Each accepted Run waits,
+    /// `running`, until a take claims it for a Run Executor (ADR 0027).
+    ///
     /// # Errors
     /// Returns an initialization error when the HTTP client cannot start.
     pub fn with_compiler_client(

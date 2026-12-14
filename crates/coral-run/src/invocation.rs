@@ -361,13 +361,15 @@ impl ToolInvoker {
             .map(|trace| trace.trace_id().as_str().to_string())
     }
 
-    /// Starts one Tool call when the Program makes it, on the Program's
-    /// thread. A call that `body` makes opens as its child here, so the body
-    /// cannot end first; once the body has ended, the call is refused. The
-    /// Program's own calls and its modules' top-level calls have no body.
+    /// Starts one Tool call as its Run stream request is read. A call that
+    /// `body` makes opens as its child synchronously, before the next request
+    /// is read, so the body cannot end first; once the body has ended, the
+    /// call is refused. The Program's own calls and its modules' top-level
+    /// calls have no body.
     pub(crate) fn start(
         self: &Arc<Self>,
         body: Option<&Arc<ToolBody>>,
+        ticket: RequestTicket,
     ) -> Result<ToolCall, InvocationHostError> {
         let child = body
             .map(|body| {
@@ -379,7 +381,7 @@ impl ToolInvoker {
         Ok(ToolCall {
             invoker: self.clone(),
             child,
-            ticket: self.run_loop.take_request(),
+            ticket,
         })
     }
 
@@ -506,7 +508,7 @@ impl ToolInvoker {
             source_location,
             parent_invocation_id: child.map(OpenChild::parent),
             admitted_at_unix_nanos: self.now()?.max(self.accepted_at_unix_nanos),
-            request_number: ticket.number(),
+            request_number: Some(ticket.number()),
             span: trace.span().clone(),
         });
         Ok((admitted, trace))
@@ -1721,6 +1723,19 @@ impl ToolCall {
     }
 }
 
+/// How a Private or Shared Tool's body ended on the Run Executor.
+pub(crate) enum ToolBodyOutcome {
+    Returned(String),
+    NotData {
+        field: String,
+        reason: String,
+    },
+    Threw {
+        message: String,
+        tool_error: Option<String>,
+    },
+}
+
 /// A permitted call to a Private Tool whose body runs in the Program. Its
 /// Invocation is dispatching until [`Self::complete`] records how the body
 /// ended, and holds no slot under the Fan-out Limit meanwhile.
@@ -1756,7 +1771,7 @@ impl PerformedCall {
     /// it as `run_terminated`.
     pub(crate) fn complete(
         self,
-        outcome: coral_v8::ToolBodyOutcome,
+        outcome: ToolBodyOutcome,
     ) -> impl Future<Output = Result<String, InvocationHostError>> + Send + 'static {
         self.body.end();
         async move {
@@ -1778,15 +1793,12 @@ impl PerformedCall {
         }
     }
 
-    async fn finish(
-        mut self,
-        outcome: coral_v8::ToolBodyOutcome,
-    ) -> Result<String, InvocationHostError> {
+    async fn finish(mut self, outcome: ToolBodyOutcome) -> Result<String, InvocationHostError> {
         let invoker = &self.invoker;
         let (admitted, progress) = (&self.admitted, &self.progress);
         let ended = async {
             match outcome {
-                coral_v8::ToolBodyOutcome::Returned(json) => {
+                ToolBodyOutcome::Returned(json) => {
                     match serde_json::from_str::<serde_json::Value>(&json) {
                         Ok(value) => {
                             invoker
@@ -1804,7 +1816,7 @@ impl PerformedCall {
                             .await?),
                     }
                 }
-                coral_v8::ToolBodyOutcome::NotData { field, reason } => Err(invoker
+                ToolBodyOutcome::NotData { field, reason } => Err(invoker
                     .finish_failure(
                         admitted,
                         progress,
@@ -1814,7 +1826,7 @@ impl PerformedCall {
                         ),
                     )
                     .await?),
-                coral_v8::ToolBodyOutcome::Threw {
+                ToolBodyOutcome::Threw {
                     message,
                     tool_error,
                 } => Err(invoker
