@@ -32,6 +32,8 @@ const SIGN_IN_SESSION_AAD: &[u8] = b"coral-oauth-sign-in-session-v1\0";
 const PENDING_APPROVAL_AAD: &[u8] = b"coral-oauth-pending-approval-v1\0";
 const WORKSPACE_CHOICE_AAD: &[u8] = b"coral-oauth-workspace-choice-v1\0";
 const FIRST_OWNER_CLAIM_AAD: &[u8] = b"coral-first-owner-claim-v1\0";
+const PASSWORD_CHANGE_TICKET_AAD: &[u8] = b"coral-oauth-password-change-ticket-v1\0";
+const PENDING_PASSWORD_CHANGE_AAD: &[u8] = b"coral-oauth-pending-password-change-v1\0";
 
 /// Keys derived from the session signing key for sealing sign-in state.
 pub(crate) struct HandshakeKeys {
@@ -426,6 +428,152 @@ impl PendingFirstOwnerClaim {
     }
 }
 
+/// A short-lived password-change ticket issued to Reef for one Web Session,
+/// carried in `/change-password?ticket=...`.
+///
+/// Only the SHA-256 digest of the Web Session handle and the SHA-256
+/// fingerprint of the User's current Sign-in Credential hash are sealed inside
+/// it, never the raw session handle or password hash.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct PasswordChangeTicket {
+    pub(crate) binding: coral_auth::user_tokens::WebSessionPasswordTicket,
+    pub(crate) expires_at: coral_db::UnixNanos,
+}
+
+impl fmt::Debug for PasswordChangeTicket {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("PasswordChangeTicket(<redacted>)")
+    }
+}
+
+impl PasswordChangeTicket {
+    /// Seals this ticket for `/change-password?ticket=...`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SealError`] when a field is too long to frame or randomness
+    /// is unavailable.
+    pub(crate) fn seal(&self, keys: &HandshakeKeys) -> Result<String, SealError> {
+        let frame = seal_password_change_frame(&self.binding, self.expires_at)?;
+        keys.seal(&aad(PASSWORD_CHANGE_TICKET_AAD, b""), &frame.0)
+    }
+
+    /// Opens a ticket from `/change-password?ticket=...`, if it is intact and
+    /// `now < expires_at`.
+    pub(crate) fn open(
+        keys: &HandshakeKeys,
+        sealed: &[u8],
+        now: coral_db::UnixNanos,
+    ) -> Option<Self> {
+        let aad = aad(PASSWORD_CHANGE_TICKET_AAD, b"");
+        let (binding, expires_at) = open_password_change_frame(keys, &aad, sealed)?;
+        (now < expires_at).then_some(Self {
+            binding,
+            expires_at,
+        })
+    }
+}
+
+/// A password-change form ticket bound to the browser's approval cookie,
+/// preserving the original [`PasswordChangeTicket`]'s deadline so re-rendering
+/// on validation errors never extends the ticket's short life.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct PendingPasswordChange {
+    pub(crate) binding: coral_auth::user_tokens::WebSessionPasswordTicket,
+    pub(crate) expires_at: coral_db::UnixNanos,
+}
+
+/// What opening a browser-bound [`PendingPasswordChange`] found when the
+/// ciphertext was authentic for that browser.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum OpenedPendingPasswordChange {
+    /// Intact and `now < expires_at`.
+    Live(PendingPasswordChange),
+    /// Intact for that browser, and `now >= expires_at`.
+    Expired,
+}
+
+impl fmt::Debug for PendingPasswordChange {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("PendingPasswordChange(<redacted>)")
+    }
+}
+
+impl PendingPasswordChange {
+    /// Seals this form ticket for the browser holding `browser_binding`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SealError`] when a field is too long to frame or randomness
+    /// is unavailable.
+    pub(crate) fn seal(
+        &self,
+        keys: &HandshakeKeys,
+        browser_binding: &[u8],
+    ) -> Result<String, SealError> {
+        let frame = seal_password_change_frame(&self.binding, self.expires_at)?;
+        keys.seal(&aad(PENDING_PASSWORD_CHANGE_AAD, browser_binding), &frame.0)
+    }
+
+    /// Opens a form ticket sealed for `browser_binding`, distinguishing an
+    /// authentic expired ticket from a tampered or cross-browser ciphertext.
+    pub(crate) fn open(
+        keys: &HandshakeKeys,
+        browser_binding: &[u8],
+        sealed: &[u8],
+        now: coral_db::UnixNanos,
+    ) -> Option<OpenedPendingPasswordChange> {
+        let aad = aad(PENDING_PASSWORD_CHANGE_AAD, browser_binding);
+        let (binding, expires_at) = open_password_change_frame(keys, &aad, sealed)?;
+        if now < expires_at {
+            Some(OpenedPendingPasswordChange::Live(Self {
+                binding,
+                expires_at,
+            }))
+        } else {
+            Some(OpenedPendingPasswordChange::Expired)
+        }
+    }
+}
+
+fn seal_password_change_frame(
+    binding: &coral_auth::user_tokens::WebSessionPasswordTicket,
+    expires_at: coral_db::UnixNanos,
+) -> Result<Frame, SealError> {
+    let nanos = u64::try_from(expires_at.get()).map_err(|_negative| SealError::Seal)?;
+    let ceil_secs = (nanos / 1_000_000_000).saturating_add(u64::from(nanos % 1_000_000_000 != 0));
+    Frame::sealing(ceil_secs, |frame| {
+        frame.put_str(binding.session_digest())?;
+        frame.put_bytes(binding.credential_fingerprint());
+        frame.put_u64(nanos);
+        Ok(())
+    })
+}
+
+fn open_password_change_frame(
+    keys: &HandshakeKeys,
+    aad: &[u8],
+    sealed: &[u8],
+) -> Option<(
+    coral_auth::user_tokens::WebSessionPasswordTicket,
+    coral_db::UnixNanos,
+)> {
+    let plaintext = keys.open(aad, sealed)?;
+    let mut reader = Reader(plaintext.as_slice());
+    let session_digest = reader.str()?;
+    let fingerprint: [u8; 32] = reader.take(32)?.try_into().ok()?;
+    let expires_at_nanos = i64::try_from(reader.u64()?).ok()?;
+    let _expires_at_secs = reader.u64()?;
+    if !reader.0.is_empty() {
+        return None;
+    }
+    let binding = coral_auth::user_tokens::WebSessionPasswordTicket::try_from_parts(
+        session_digest,
+        fingerprint,
+    )?;
+    Some((binding, coral_db::UnixNanos::new(expires_at_nanos)))
+}
+
 /// Binds a seal to `purpose` and to what it belongs to: a sign-in's value or
 /// a browser binding.
 fn aad(purpose: &[u8], binding: &[u8]) -> Vec<u8> {
@@ -481,6 +629,10 @@ impl Frame {
 
     fn put_u64(&mut self, value: u64) {
         self.0.extend_from_slice(&value.to_be_bytes());
+    }
+
+    fn put_bytes(&mut self, bytes: &[u8]) {
+        self.0.extend_from_slice(bytes);
     }
 }
 
@@ -766,6 +918,79 @@ mod tests {
             *HandshakeKeys::derive(b"session signing key")
                 .expect("keys")
                 .pkce_verifier(STATE)
+        );
+    }
+
+    #[test]
+    fn password_change_tickets_preserve_nanosecond_expiry_separate_purposes_and_redact_debug() {
+        const BROWSER: [u8; 32] = [0x42; 32];
+        let now = coral_db::UnixNanos::new(1_800_000_000_500_000_000);
+        let expires_at = coral_db::UnixNanos::new(1_800_000_300_500_000_000);
+        let binding = coral_auth::user_tokens::WebSessionPasswordTicket::try_from_parts(
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into(),
+            [0x11; 32],
+        )
+        .expect("43-char canonical 32-byte base64url digest");
+        let url_ticket = PasswordChangeTicket {
+            binding: binding.clone(),
+            expires_at,
+        };
+        let form_ticket = PendingPasswordChange {
+            binding,
+            expires_at,
+        };
+        assert_eq!(
+            format!("{url_ticket:?}"),
+            "PasswordChangeTicket(<redacted>)"
+        );
+        assert_eq!(
+            format!("{form_ticket:?}"),
+            "PendingPasswordChange(<redacted>)"
+        );
+
+        let sealed_url = url_ticket.seal(&keys()).expect("sealed url ticket");
+        let sealed_form = form_ticket
+            .seal(&keys(), &BROWSER)
+            .expect("sealed form ticket");
+
+        let just_before = coral_db::UnixNanos::new(expires_at.get() - 1);
+        assert_eq!(
+            PasswordChangeTicket::open(&keys(), sealed_url.as_bytes(), just_before),
+            Some(url_ticket.clone())
+        );
+        assert_eq!(
+            PasswordChangeTicket::open(&keys(), sealed_url.as_bytes(), expires_at),
+            None,
+            "expired at exact deadline"
+        );
+        assert_eq!(
+            PendingPasswordChange::open(&keys(), &BROWSER, sealed_form.as_bytes(), just_before),
+            Some(super::OpenedPendingPasswordChange::Live(form_ticket))
+        );
+        assert_eq!(
+            PendingPasswordChange::open(&keys(), &BROWSER, sealed_form.as_bytes(), expires_at),
+            Some(super::OpenedPendingPasswordChange::Expired),
+            "expired form ticket reports Expired when authentic"
+        );
+        for (case, browser, sealed, at) in [
+            ("wrong browser", [0x43; 32], sealed_form.as_bytes(), now),
+            (
+                "url ticket presented as form ticket",
+                BROWSER,
+                sealed_url.as_bytes(),
+                now,
+            ),
+        ] {
+            assert_eq!(
+                PendingPasswordChange::open(&keys(), &browser, sealed, at),
+                None,
+                "{case}"
+            );
+        }
+        assert_eq!(
+            PasswordChangeTicket::open(&keys(), sealed_form.as_bytes(), now),
+            None,
+            "form ticket cannot open as url ticket"
         );
     }
 }
