@@ -256,15 +256,18 @@ async fn upstream_identity_holders(
     .await
 }
 
-/// Every current Organization Member holding a User Identifier in the store or
-/// a Subject from before the store on `users.subject`, read in one statement.
-pub(super) async fn current_member_identifier_holders(
+/// The Users among `users` holding a User Identifier in the store or a Subject
+/// from before the store on `users.subject`, read in one statement.
+pub(super) async fn identifier_holders_among(
     tx: &mut Transaction<'_>,
+    users: &[&UserId],
 ) -> Result<HashSet<UserId>, Error> {
-    upstream_identity_holders(
-        tx,
-        coral_workspace::organization_member_repository::restrict_current_members,
-    )
+    if users.is_empty() {
+        return Ok(HashSet::new());
+    }
+    upstream_identity_holders(tx, |query, user| {
+        query.and_where(Expr::col(user).is_in(users.iter().map(|id| id.as_str())));
+    })
     .await
 }
 

@@ -1191,6 +1191,176 @@ async fn agent_and_organization_membership_pages_round_trip_and_bind_their_token
     );
 }
 
+async fn check_rolling_cursor_contract(
+    label: &str,
+    owner: &AuthenticatedUser,
+    other_owner: &AuthenticatedUser,
+    prefix: &str,
+    bad_cursor: &str,
+    call: impl AsyncFn(&AuthenticatedUser, String) -> Result<(Vec<String>, String), tonic::Status>,
+) -> (String, String, String) {
+    let (first, scoped_token) = call(owner, String::new()).await.unwrap();
+    assert_eq!(first.len(), 1, "{label}: first page");
+    assert!(!scoped_token.is_empty(), "{label}: continuation token");
+    let (second, second_next) = call(owner, scoped_token.clone()).await.unwrap();
+    assert_eq!(second.len(), 1, "{label}: second page");
+    let first_item = first.into_iter().next().unwrap();
+    let second_item = second.into_iter().next().unwrap();
+    assert!(first_item < second_item, "{label}: byte order");
+    let plain_cursor = first_item
+        .strip_prefix(prefix)
+        .unwrap_or_else(|| panic!("{label}: {first_item} starts with {prefix}"))
+        .to_owned();
+    let (from_plain, plain_next) = call(owner, plain_cursor).await.unwrap();
+    assert_eq!(
+        (from_plain.as_slice(), plain_next.as_str()),
+        (std::slice::from_ref(&second_item), second_next.as_str()),
+        "{label}: plain cursor matches scoped token"
+    );
+    assert_eq!(
+        call(other_owner, scoped_token).await.unwrap_err().code(),
+        tonic::Code::InvalidArgument,
+        "{label}: cross-user scoped token rejected"
+    );
+    assert_eq!(
+        call(owner, bad_cursor.to_owned()).await.unwrap_err().code(),
+        tonic::Code::InvalidArgument,
+        "{label}: malformed cursor rejected"
+    );
+    (first_item, second_item, second_next)
+}
+
+macro_rules! check_rolling_list {
+    (
+        $f:ident,
+        $other:ident,
+        $client:ident . $method:ident ( $req:ident $( { parent: $parent:ident } )? ),
+        $prefix:expr,
+        $bad:expr => $items:ident . $field:ident
+    ) => {
+        check_rolling_cursor_contract(
+            stringify!($method),
+            &$f.owner,
+            &$other,
+            $prefix,
+            $bad,
+            async |user: &AuthenticatedUser, page_token: String| {
+                $f.$client()
+                    .$method(request(
+                        management::$req {
+                            $( parent: $parent.clone(), )?
+                            page_size: 1,
+                            page_token,
+                        },
+                        &$f.token(user, "reef"),
+                        "reef",
+                    ))
+                    .await
+                    .map(|res| {
+                        let inner = res.into_inner();
+                        (
+                            inner.$items.into_iter().map(|item| item.$field).collect(),
+                            inner.next_page_token,
+                        )
+                    })
+            },
+        )
+        .await
+    };
+}
+
+#[tokio::test]
+async fn workspace_and_organization_lists_accept_plain_cursors_and_bind_scoped_tokens() {
+    let f = Fixture::new().await;
+    let other = second_owner(&f).await;
+    let parent = format!("workspaces/{}", f.workspace.id());
+    for name in ["first", "second"] {
+        f.workspaces
+            .create_agent(
+                &change(&f.owner),
+                &RequestId::generate(),
+                f.workspace.id(),
+                AgentDisplayName::parse(name).unwrap(),
+                None,
+            )
+            .await
+            .unwrap();
+    }
+    f.workspaces
+        .set_membership(
+            &change(&f.owner),
+            f.workspace.id(),
+            &other,
+            coral_workspace::WorkspaceRole::Owner,
+        )
+        .await
+        .unwrap();
+    f.workspaces
+        .create(
+            &change(&f.owner),
+            WorkspaceDisplayName::parse("second").unwrap(),
+        )
+        .await
+        .unwrap();
+
+    let (_, _, agents_next) = check_rolling_list!(
+        f,
+        other,
+        agents.list_agents(ListAgentsRequest { parent: parent }),
+        &format!("{parent}/agents/"),
+        "not an agent" => agents.name
+    );
+    assert_eq!(agents_next, "");
+
+    let (org_m1, org_m2, _) = check_rolling_list!(
+        f,
+        other,
+        organization_memberships.list_organization_memberships(ListOrganizationMembershipsRequest),
+        "organizationMemberships/",
+        "not a user" => memberships.name
+    );
+    assert_eq!(
+        (org_m1.as_str(), org_m2.as_str()),
+        (
+            "organizationMemberships/member",
+            "organizationMemberships/owner"
+        )
+    );
+
+    let (ws_m1, ws_m2, _) = check_rolling_list!(
+        f,
+        other,
+        memberships.list_workspace_memberships(ListWorkspaceMembershipsRequest { parent: parent }),
+        "users/",
+        "not a user" => memberships.user
+    );
+    assert_eq!(
+        (ws_m1.as_str(), ws_m2.as_str()),
+        ("users/member", "users/owner")
+    );
+
+    let (owner_1, owner_2, owners_next) = check_rolling_list!(
+        f,
+        other,
+        memberships.list_workspace_owners(ListWorkspaceOwnersRequest { parent: parent }),
+        "users/",
+        "not a user" => owners.user
+    );
+    assert_eq!(
+        (owner_1.as_str(), owner_2.as_str(), owners_next.as_str()),
+        ("users/owner", "users/second-owner", "")
+    );
+
+    let (_, _, org_ws_next) = check_rolling_list!(
+        f,
+        other,
+        organization_workspaces.list_organization_workspaces(ListOrganizationWorkspacesRequest),
+        "workspaces/",
+        "not-a-uuid" => workspaces.name
+    );
+    assert_eq!(org_ws_next, "");
+}
+
 /// Reef sends a unary call again after Coral drops the shared HTTP/2
 /// session only when its method declares that repeating it is safe. A read
 /// without that fails the page whenever a session ends under it.

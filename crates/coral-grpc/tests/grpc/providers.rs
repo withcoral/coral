@@ -1701,6 +1701,149 @@ async fn tool_reads_project_the_catalog_and_bound_their_pages() {
     );
 }
 
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one two-tool catalog checks plain cursors and cross-scope tokens across both tool list RPCs"
+)]
+async fn tool_and_tool_access_pages_accept_plain_keys_and_refuse_cross_scope_tokens() {
+    let f = Fixture::new().await;
+    let token = f.token(&f.owner, "reef");
+    let mut two_tools: Value = serde_json::from_str(&openapi_document(false)).unwrap();
+    two_tools["paths"]["/alerts"] = json!({
+        "get": {
+            "operationId": "getAlerts",
+            "responses": {"200": {"description": "Alerts"}}
+        }
+    });
+    let two = publish_workspace_document(
+        &f,
+        &token,
+        two_tools.to_string(),
+        &format!("workspaces/{}", f.workspace.id()),
+        "b0000000-0000-4000-8000-000000000013",
+    )
+    .await
+    .provider;
+    let list_tools = |caller: &str, page_size: i32, page_token: String| {
+        request(
+            management::ListToolsRequest {
+                parent: two.clone(),
+                page_size,
+                page_token,
+            },
+            caller,
+            "reef",
+        )
+    };
+    let list_access = |caller: &str, page_size: i32, page_token: String| {
+        request(
+            management::ListToolAccessRequest {
+                parent: two.clone(),
+                page_size,
+                page_token,
+            },
+            caller,
+            "reef",
+        )
+    };
+
+    let t1 = f
+        .providers()
+        .list_tools(list_tools(&token, 1, String::new()))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(t1.tools[0].relative_path, "getAlerts");
+    let t2 = f
+        .providers()
+        .list_tools(list_tools(&token, 1, t1.next_page_token.clone()))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(
+        (
+            t2.tools[0].relative_path.as_str(),
+            t2.next_page_token.as_str()
+        ),
+        ("getForecast", "")
+    );
+    assert_eq!(
+        f.providers()
+            .list_tools(list_tools(&token, 1, "getAlerts".into()))
+            .await
+            .unwrap()
+            .into_inner(),
+        t2
+    );
+
+    let a1 = f
+        .policies()
+        .list_tool_access(list_access(&token, 1, String::new()))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(a1.tools[0].relative_path, "getAlerts");
+    let a2 = f
+        .policies()
+        .list_tool_access(list_access(&token, 1, a1.next_page_token.clone()))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(
+        (
+            a2.tools[0].relative_path.as_str(),
+            a2.next_page_token.as_str()
+        ),
+        ("getForecast", "")
+    );
+    assert_eq!(
+        f.policies()
+            .list_tool_access(list_access(&token, 1, "getAlerts".into()))
+            .await
+            .unwrap()
+            .into_inner(),
+        a2
+    );
+
+    let member = f.token(&f.member, "reef");
+    for rejected in [
+        f.providers()
+            .list_tools(list_tools(&token, 101, String::new()))
+            .await
+            .unwrap_err(),
+        f.providers()
+            .list_tools(list_tools(&token, 1, a1.next_page_token.clone()))
+            .await
+            .unwrap_err(),
+        f.providers()
+            .list_tools(list_tools(&member, 1, t1.next_page_token.clone()))
+            .await
+            .unwrap_err(),
+        f.providers()
+            .list_tools(list_tools(&token, 1, "bad\0key".into()))
+            .await
+            .unwrap_err(),
+        f.policies()
+            .list_tool_access(list_access(&token, 1, t1.next_page_token))
+            .await
+            .unwrap_err(),
+        f.policies()
+            .list_tool_access(list_access(&member, 1, a1.next_page_token))
+            .await
+            .unwrap_err(),
+        f.policies()
+            .list_tool_access(list_access(&token, 1, "bad\0key".into()))
+            .await
+            .unwrap_err(),
+    ] {
+        assert_eq!(
+            (rejected.code(), error_reason(&rejected).as_str()),
+            (tonic::Code::InvalidArgument, "INVALID_ARGUMENT")
+        );
+    }
+}
+
 /// Catches: a widening warning listed beside the reason a Tool cannot run,
 /// which ran them together into one unreadable sentence in Reef.
 #[tokio::test]

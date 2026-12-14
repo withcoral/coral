@@ -260,15 +260,24 @@ async fn organization_owner_lists_workspaces_assigns_owners_archives_and_restore
     assert_eq!(
         owners(
             &module
-                .list_organization_workspaces(&organization_owner)
+                .list_organization_workspaces(
+                    &organization_owner,
+                    &coral_test_support::page_request(None, crate::MAX_LIST_PAGE_SIZE),
+                )
                 .await
                 .expect("Organization Owner lists every Workspace")
+                .items
         ),
         [(creator.user_id().clone(), true)]
     );
     // Listing and assignment need Organization Owner authority, not Workspace ownership.
     assert!(matches!(
-        module.list_organization_workspaces(&creator).await,
+        module
+            .list_organization_workspaces(
+                &creator,
+                &coral_test_support::page_request(None, crate::MAX_LIST_PAGE_SIZE)
+            )
+            .await,
         Err(Error::PermissionDenied(Denial::OrganizationOwnerRequired))
     ));
     let before = events().await;
@@ -312,9 +321,13 @@ async fn organization_owner_lists_workspaces_assigns_owners_archives_and_restore
     assert_eq!(
         owners(
             &module
-                .list_organization_workspaces(&organization_owner)
+                .list_organization_workspaces(
+                    &organization_owner,
+                    &coral_test_support::page_request(None, crate::MAX_LIST_PAGE_SIZE),
+                )
                 .await
                 .expect("list Workspaces")
+                .items
         ),
         [(creator.user_id().clone(), true)]
     );
@@ -597,9 +610,14 @@ async fn the_last_designated_owner_cannot_leave_be_removed_or_be_demoted() {
     set_upstream_disabled(&module.database, second.user_id(), true).await;
     assert_eq!(
         module
-            .list_owners(&owner, workspace.id())
+            .list_owners(
+                &owner,
+                workspace.id(),
+                &coral_test_support::page_request(None, crate::MAX_LIST_PAGE_SIZE),
+            )
             .await
             .expect("list Owners")
+            .items
             .iter()
             .filter(|listed| !listed.enabled)
             .map(|listed| listed.profile.user_id.clone())
@@ -633,9 +651,13 @@ async fn the_last_designated_owner_cannot_leave_be_removed_or_be_demoted() {
         .expect("a Member still starts Runs while the only Owner is disabled");
     assert_eq!(
         module
-            .list_organization_workspaces(&organization_owner)
+            .list_organization_workspaces(
+                &organization_owner,
+                &coral_test_support::page_request(None, crate::MAX_LIST_PAGE_SIZE),
+            )
             .await
             .expect("list Workspaces")
+            .items
             .iter()
             .find(|found| found.workspace.id() == workspace.id())
             .expect("Workspace is listed")
@@ -668,9 +690,13 @@ async fn the_last_designated_owner_cannot_leave_be_removed_or_be_demoted() {
         assert!(matches!(result, Ok(()) | Err(Error::LastWorkspaceOwner)));
     }
     let listed = module
-        .list_organization_workspaces(&organization_owner)
+        .list_organization_workspaces(
+            &organization_owner,
+            &coral_test_support::page_request(None, crate::MAX_LIST_PAGE_SIZE),
+        )
         .await
-        .expect("list Workspaces");
+        .expect("list Workspaces")
+        .items;
     assert_eq!(
         listed
             .iter()
@@ -1524,6 +1550,52 @@ pub(crate) async fn remove_access(
     Ok(())
 }
 
+/// Reads one page of Organization Memberships in its own read snapshot, through
+/// the same transaction entry point that `UserDirectory` calls in production.
+pub(crate) async fn list_organization_memberships_page(
+    organization: &crate::OrganizationModule,
+    actor: &crate::AuthenticatedUser,
+    request: &coral_db::PageRequest<UserId>,
+) -> Result<coral_db::Page<(crate::OrganizationMembership, crate::UserProfile), UserId>, Error> {
+    let mut tx = organization.database.begin_read_snapshot().await?;
+    let page =
+        crate::OrganizationModule::list_memberships_page_in_transaction(&mut tx, actor, request)
+            .await?;
+    tx.commit().await?;
+    Ok(page)
+}
+
+/// Every current Organization Membership and profile, read page-by-page through
+/// [`list_organization_memberships_page`].
+pub(crate) async fn list_organization_memberships(
+    organization: &crate::OrganizationModule,
+    actor: &crate::AuthenticatedUser,
+) -> Result<Vec<(crate::OrganizationMembership, crate::UserProfile)>, Error> {
+    let mut after = None;
+    let mut items = Vec::new();
+    let mut pages = 0usize;
+    loop {
+        let page = list_organization_memberships_page(
+            organization,
+            actor,
+            &coral_test_support::page_request(after.clone(), crate::MAX_LIST_PAGE_SIZE),
+        )
+        .await?;
+        pages += 1;
+        assert!(pages <= 1000, "the list does not end");
+        items.extend(page.items);
+        match page.next_after {
+            Some(next) => {
+                if let Some(previous) = &after {
+                    assert!(previous < &next, "the list cursor does not advance");
+                }
+                after = Some(next);
+            }
+            None => return Ok(items),
+        }
+    }
+}
+
 /// A database from before Workspace Membership became the only authority:
 /// the backfill gives each enabled Organization Owner the designated Owner
 /// Membership that replaces the authority they held.
@@ -1642,11 +1714,14 @@ async fn upgrade_makes_enabled_organization_owners_designated_owners_everywhere(
             "{name}"
         );
         let memberships = module
-            .inspect_memberships(&organization_owner, workspace.id())
+            .inspect_memberships(
+                &organization_owner,
+                workspace.id(),
+                &coral_test_support::page_request(None, crate::MAX_LIST_PAGE_SIZE),
+            )
             .await
-            .unwrap_or_else(|error| {
-                panic!("{name}: backfilled Memberships have metadata: {error}")
-            });
+            .unwrap_or_else(|error| panic!("{name}: backfilled Memberships have metadata: {error}"))
+            .items;
         let mut roles = memberships
             .iter()
             .map(|(membership, ..)| (membership.user_id().clone(), membership.role()))

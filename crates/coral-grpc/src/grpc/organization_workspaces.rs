@@ -1,5 +1,5 @@
 use super::organization_memberships::member_id;
-use super::workspaces::{change, error, owner, page, state, workspace_id};
+use super::workspaces::{RollingPageToken, change, error, owner, state, workspace_id};
 use super::{GrpcServices, management as wire};
 use coral_workspace::{AuthenticatedUser, IfMatch, OrganizationWorkspace, RequestId, WorkspaceId};
 use tonic::{Request, Response, Status};
@@ -38,21 +38,16 @@ impl wire::organization_workspace_service_server::OrganizationWorkspaceService f
     ) -> Result<Response<wire::ListOrganizationWorkspacesResponse>, Status> {
         let actor = self.management_user(&request).await?;
         let input = request.into_inner();
-        let values = self
+        let scope = format!("{}:organizationWorkspaces", actor.user_id());
+        let token = RollingPageToken::new(&scope, "workspaces/");
+        let asked = token.page_request::<WorkspaceId>(input.page_size, &input.page_token)?;
+        let page = self
             .workspaces
-            .list_organization_workspaces(&actor)
+            .list_organization_workspaces(&actor, &asked)
             .await
-            .map_err(error)?
-            .into_iter()
-            .map(view)
-            .collect();
-        let (workspaces, next_page_token) = page(
-            values,
-            input.page_size,
-            &input.page_token,
-            &format!("{}:organizationWorkspaces", actor.user_id()),
-            |w| w.name.clone(),
-        )?;
+            .map_err(error)?;
+        let workspaces = page.items.into_iter().map(view).collect();
+        let next_page_token = token.next_page_token(page.next_after.as_ref())?;
         Ok(Response::new(wire::ListOrganizationWorkspacesResponse {
             workspaces,
             next_page_token,

@@ -102,7 +102,9 @@ mod management;
 mod management_repository;
 mod profile;
 mod profile_repository;
-pub use management::{AgentAccessBlocker, AgentInspection, ResourceMetadata, WorkspaceInspections};
+pub use management::{
+    AgentAccessBlocker, AgentInspection, MAX_LIST_PAGE_SIZE, ResourceMetadata, WorkspaceInspections,
+};
 pub use profile::{MAX_PROFILE_NAME_CHARS, ProfileName, UserProfile, VerifiedUserProfile};
 mod agent_repository;
 mod agent_types;

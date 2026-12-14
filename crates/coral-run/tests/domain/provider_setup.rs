@@ -441,11 +441,11 @@ impl AdminScope {
                 &self.owner_user(),
                 &self.workspace_id,
                 builtin.id(),
-                None,
-                100,
+                &coral_test_support::page_request(None, 100),
             )
             .await
             .unwrap()
+            .items
             .len()
     }
 }

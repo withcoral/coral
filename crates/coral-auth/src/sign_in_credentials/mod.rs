@@ -541,10 +541,11 @@ pub(crate) async fn exists(
     repository::exists(executor, user).await
 }
 
-pub(crate) async fn current_member_holders(
+pub(crate) async fn holders_among(
     tx: &mut Transaction<'_>,
+    users: &[&UserId],
 ) -> Result<std::collections::HashSet<UserId>, crate::Error> {
-    repository::current_member_holders(tx).await
+    repository::holders_among(tx, users).await
 }
 
 pub(crate) async fn has_unjoined_current_member(

@@ -664,11 +664,11 @@ impl BuiltinWorkspace {
                 &self.owner,
                 self.workspace.id(),
                 self.builtin.id(),
-                None,
-                100,
+                &coral_test_support::page_request(None, 100),
             )
             .await
             .unwrap()
+            .items
             .into_iter()
             .map(|tool| tool.key.as_str().to_string())
             .collect()
@@ -1072,17 +1072,31 @@ async fn management_reads_show_each_principal_the_builtin_tools_it_reaches() {
         // One Tool a page: a Tool left out must not cost the
         // page its lookahead row, nor add one.
         for page_size in [1, 100] {
-            let tools = providers
-                .inspect_catalog_page(actor, workspace, builtin, None, page_size)
+            let page = providers
+                .inspect_catalog_page(
+                    actor,
+                    workspace,
+                    builtin,
+                    &coral_test_support::page_request(None, page_size),
+                )
                 .await
                 .unwrap();
-            let keys = tools
+            let keys = page
+                .items
                 .iter()
                 .map(|tool| tool.key.as_str())
                 .collect::<Vec<_>>();
-            let lookahead = usize::try_from(page_size).unwrap() + 1;
-            let expected = reached.iter().copied().take(lookahead).collect::<Vec<_>>();
-            assert_eq!(keys, expected, "{actor:?}, page of {page_size}");
+            let limit = usize::try_from(page_size).unwrap();
+            let expected_items = reached.iter().copied().take(limit).collect::<Vec<_>>();
+            let expected_next = (reached.len() > limit)
+                .then(|| reached.get(limit - 1).copied())
+                .flatten();
+            assert_eq!(keys, expected_items, "{actor:?}, page of {page_size}");
+            assert_eq!(
+                page.next_after.as_ref().map(coral_catalog::ToolKey::as_str),
+                expected_next,
+                "{actor:?}, next_after for page of {page_size}"
+            );
 
             let mut tx = database.begin_read_snapshot().await.unwrap();
             let listed =
@@ -1094,7 +1108,11 @@ async fn management_reads_show_each_principal_the_builtin_tools_it_reaches() {
                 .iter()
                 .map(|tool| tool.key.as_str())
                 .collect::<Vec<_>>();
-            assert_eq!(keys, expected, "listing for {actor:?}, page of {page_size}");
+            let expected_lookahead = reached.iter().copied().take(limit + 1).collect::<Vec<_>>();
+            assert_eq!(
+                keys, expected_lookahead,
+                "listing for {actor:?}, page of {page_size}"
+            );
         }
         for key in [
             "addProvider",

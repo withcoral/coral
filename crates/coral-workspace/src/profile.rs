@@ -205,7 +205,7 @@ pub(crate) const MAX_EMAIL_BYTES: usize = 320;
 async fn members_by_email_in_set(
     tx: &mut Transaction<'_>,
     email: &str,
-    users: Users<'_>,
+    users: Users,
 ) -> Result<Vec<(UserId, Option<bool>)>, Error> {
     let key = email_key(email);
     if key.is_empty() || key.len() > MAX_EMAIL_BYTES {
@@ -303,12 +303,14 @@ impl ListedProfiles {
     }
 }
 
-/// Reads the profile of every User of one list in one statement.
-pub(super) async fn read_listed_profiles(
+/// Reads the profile of each of `users` in one statement.
+pub(super) async fn read_profiles_for_users(
     tx: &mut Transaction<'_>,
-    users: Users<'_>,
+    users: &[&UserId],
 ) -> Result<ListedProfiles, Error> {
-    repository::find_listed(tx, users).await.map(ListedProfiles)
+    repository::find_for_users(tx, users)
+        .await
+        .map(ListedProfiles)
 }
 
 async fn eligible_matches(tx: &mut Transaction<'_>, email: &str) -> Result<UserId, Error> {

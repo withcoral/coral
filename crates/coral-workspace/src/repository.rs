@@ -563,24 +563,86 @@ pub(super) async fn list_memberships(
     fetch_memberships(database, statement).await
 }
 
-/// The designated Owner Memberships of one Workspace, or of every Workspace,
-/// ordered by User.
-pub(super) async fn list_owner_memberships(
-    database: impl QueryExecutor,
-    workspace_id: Option<&WorkspaceId>,
-) -> Result<Vec<WorkspaceMembership>, Error> {
+/// One page of the Memberships of one Workspace, ordered by User in byte
+/// order, each with its concurrency metadata.
+pub(super) async fn list_memberships_page(
+    tx: &mut Transaction<'_>,
+    workspace_id: &WorkspaceId,
+    request: &coral_db::PageRequest<UserId>,
+) -> Result<coral_db::Page<(WorkspaceMembership, ResourceMetadata), UserId>, Error> {
+    memberships_page(tx, workspace_id, None, request).await
+}
+
+/// One page of the designated Owner Memberships of one Workspace, ordered by
+/// User in byte order.
+pub(super) async fn list_owner_memberships_page(
+    tx: &mut Transaction<'_>,
+    workspace_id: &WorkspaceId,
+    request: &coral_db::PageRequest<UserId>,
+) -> Result<coral_db::Page<WorkspaceMembership, UserId>, Error> {
+    let page = memberships_page(tx, workspace_id, Some(WorkspaceRole::Owner), request).await?;
+    Ok(coral_db::Page {
+        items: page
+            .items
+            .into_iter()
+            .map(|(membership, _metadata)| membership)
+            .collect(),
+        next_after: page.next_after,
+    })
+}
+
+async fn memberships_page(
+    tx: &mut Transaction<'_>,
+    workspace_id: &WorkspaceId,
+    role: Option<WorkspaceRole>,
+    request: &coral_db::PageRequest<UserId>,
+) -> Result<coral_db::Page<(WorkspaceMembership, ResourceMetadata), UserId>, Error> {
+    let key = coral_db::text_key_order(tx.system(), WorkspaceMemberships::UserId);
     let mut statement = memberships();
     statement
-        .and_where(Expr::col(WorkspaceMemberships::Role).eq(WorkspaceRole::Owner.as_storage_str()));
-    if let Some(workspace_id) = workspace_id {
-        statement
-            .and_where(Expr::col(WorkspaceMemberships::WorkspaceId).eq(workspace_id.to_string()));
+        .and_where(Expr::col(WorkspaceMemberships::WorkspaceId).eq(workspace_id.to_string()))
+        .order_by_expr(key.clone(), Order::Asc)
+        .limit(request.size.lookahead_limit());
+    if let Some(role) = role {
+        statement.and_where(Expr::col(WorkspaceMemberships::Role).eq(role.as_storage_str()));
     }
-    Ok(fetch_memberships(database, statement)
-        .await?
+    if let Some(after) = &request.after {
+        statement.and_where(key.gt(after.as_str()));
+    }
+    let rows: Vec<MembershipRow> = tx.fetch_all(statement).await?;
+    let decoded = rows
         .into_iter()
-        .map(|(membership, _metadata)| membership)
-        .collect())
+        .map(MembershipRow::decode)
+        .collect::<Result<Vec<_>, Error>>()?;
+    Ok(coral_db::Page::from_lookahead(
+        decoded,
+        request.size,
+        |(membership, _metadata)| membership.user_id().clone(),
+    ))
+}
+
+/// The designated Owner Memberships of each of `workspaces`, ordered by User in
+/// byte order.
+pub(super) async fn owner_memberships_for_workspaces(
+    tx: &mut Transaction<'_>,
+    workspaces: &[&WorkspaceId],
+) -> Result<Vec<WorkspaceMembership>, Error> {
+    if workspaces.is_empty() {
+        return Ok(Vec::new());
+    }
+    let key = coral_db::text_key_order(tx.system(), WorkspaceMemberships::UserId);
+    let mut statement = memberships();
+    statement
+        .and_where(Expr::col(WorkspaceMemberships::Role).eq(WorkspaceRole::Owner.as_storage_str()))
+        .and_where(
+            Expr::col(WorkspaceMemberships::WorkspaceId)
+                .is_in(workspaces.iter().map(ToString::to_string)),
+        )
+        .order_by_expr(key, Order::Asc);
+    let rows: Vec<MembershipRow> = tx.fetch_all(statement).await?;
+    rows.into_iter()
+        .map(|row| row.decode().map(|(membership, _metadata)| membership))
+        .collect()
 }
 
 fn memberships() -> sea_query::SelectStatement {
@@ -608,26 +670,6 @@ async fn fetch_memberships(
         .collect::<Result<Vec<_>, Error>>()?;
     memberships.sort_by(|(left, _), (right, _)| left.user_id().cmp(right.user_id()));
     Ok(memberships)
-}
-
-/// Selects the User ids of Memberships, in one column: of one Workspace or of
-/// every Workspace, and of one role or of every role.
-pub(super) fn membership_user_ids(
-    workspace_id: Option<&WorkspaceId>,
-    role: Option<WorkspaceRole>,
-) -> sea_query::SelectStatement {
-    let mut statement = Query::select();
-    statement
-        .column(WorkspaceMemberships::UserId)
-        .from(WorkspaceMemberships::Table);
-    if let Some(workspace_id) = workspace_id {
-        statement
-            .and_where(Expr::col(WorkspaceMemberships::WorkspaceId).eq(workspace_id.to_string()));
-    }
-    if let Some(role) = role {
-        statement.and_where(Expr::col(WorkspaceMemberships::Role).eq(role.as_storage_str()));
-    }
-    statement
 }
 
 /// Each Workspace where the User holds a Membership, with that Membership's role.
@@ -743,6 +785,34 @@ pub(super) async fn all_workspaces(
         )
         .await?;
     rows.into_iter().map(WorkspaceRow::decode).collect()
+}
+
+/// One page of every Workspace in the Organization, ordered by id in byte
+/// order.
+pub(super) async fn workspaces_page(
+    tx: &mut Transaction<'_>,
+    request: &coral_db::PageRequest<WorkspaceId>,
+) -> Result<coral_db::Page<Workspace, WorkspaceId>, Error> {
+    let key = coral_db::text_key_order(tx.system(), WorkspaceRecords::Id);
+    let mut statement = Query::select();
+    statement
+        .columns(WORKSPACE_COLUMNS)
+        .from(WorkspaceRecords::Table)
+        .order_by_expr(key.clone(), Order::Asc)
+        .limit(request.size.lookahead_limit());
+    if let Some(after) = &request.after {
+        statement.and_where(key.gt(after.to_string()));
+    }
+    let rows: Vec<WorkspaceRow> = tx.fetch_all(statement).await?;
+    let decoded = rows
+        .into_iter()
+        .map(WorkspaceRow::decode)
+        .collect::<Result<Vec<_>, Error>>()?;
+    Ok(coral_db::Page::from_lookahead(
+        decoded,
+        request.size,
+        |workspace| workspace.id().clone(),
+    ))
 }
 
 /// Whether the Organization holds any Workspace, active or archived.

@@ -5,7 +5,6 @@ use coral_db::{Transaction, UnixNanos, Version};
 use sea_query::{Expr, ExprTrait as _, Iden, OnConflict, Query};
 
 use super::{OrganizationLifecycleAction, OrganizationLifecycleEvent, OrganizationMembership};
-use crate::list_repository::Users;
 use crate::{ChangeContext, Error, OrganizationRole, UserId};
 
 #[derive(Iden)]
@@ -260,24 +259,41 @@ fn decode_version(revision: i64) -> Result<Version, Error> {
         .ok_or_else(|| Error::CorruptData("invalid Organization authority revision".into()))
 }
 
-/// Every current Organization Membership, ordered by User.
-pub(super) async fn current_memberships(
+/// One page of current Organization Memberships, ordered by User in byte order.
+pub(super) async fn current_memberships_page(
     tx: &mut Transaction<'_>,
-) -> Result<Vec<OrganizationMembership>, Error> {
-    let statement = current_memberships_statement()
-        .order_by(OrganizationAuthorityRecords::UserId, sea_query::Order::Asc)
-        .to_owned();
-    fetch_memberships(tx, statement).await
+    request: &coral_db::PageRequest<UserId>,
+) -> Result<coral_db::Page<OrganizationMembership, UserId>, Error> {
+    let key = coral_db::text_key_order(tx.system(), OrganizationAuthorityRecords::UserId);
+    let mut statement = current_memberships_statement();
+    if let Some(after) = &request.after {
+        statement.and_where(key.clone().gt(after.as_str()));
+    }
+    statement
+        .order_by_expr(key, sea_query::Order::Asc)
+        .limit(request.size.lookahead_limit());
+    let memberships = fetch_memberships(tx, statement).await?;
+    Ok(coral_db::Page::from_lookahead(
+        memberships,
+        request.size,
+        |membership| membership.user_id().clone(),
+    ))
 }
 
-/// The current Organization Membership of every User of one list that has
-/// one, in one statement and in no order.
-pub(super) async fn find_listed_memberships(
+/// The current Organization Membership of each of `users` that has one, in one
+/// statement and in no order.
+pub(super) async fn find_memberships_for_users(
     tx: &mut Transaction<'_>,
-    users: Users<'_>,
+    users: &[&UserId],
 ) -> Result<Vec<OrganizationMembership>, Error> {
+    if users.is_empty() {
+        return Ok(Vec::new());
+    }
     let statement = current_memberships_statement()
-        .and_where(Expr::col(OrganizationAuthorityRecords::UserId).in_subquery(users.ids()))
+        .and_where(
+            Expr::col(OrganizationAuthorityRecords::UserId)
+                .is_in(users.iter().map(|user| user.as_str())),
+        )
         .to_owned();
     fetch_memberships(tx, statement).await
 }

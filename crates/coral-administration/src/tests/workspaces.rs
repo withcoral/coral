@@ -118,9 +118,15 @@ async fn creating_a_workspace_creates_its_coral_defined_providers_with_the_creat
     // The commit notified search of every Built-in Tool; no reconcile pass ran.
     let catalog = f
         .providers
-        .inspect_catalog_page(&f.creator, workspace.id(), provider.id(), None, 100)
+        .inspect_catalog_page(
+            &f.creator,
+            workspace.id(),
+            provider.id(),
+            &coral_test_support::page_request(None, 100),
+        )
         .await
-        .unwrap();
+        .unwrap()
+        .items;
     let mut indexed = indexed_tools(&f.db.database(), workspace.id())
         .await
         .unwrap()

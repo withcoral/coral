@@ -86,21 +86,24 @@ impl PeopleFixture {
     }
 
     async fn snapshot(&self) -> Vec<(UserId, OrganizationRole, bool, Version, Option<String>)> {
-        self.user_directory
-            .list_organization_memberships(&self.owner)
-            .await
-            .unwrap()
-            .into_iter()
-            .map(|m| {
-                (
-                    m.membership.user_id().clone(),
-                    m.membership.role(),
-                    m.membership.enabled(),
-                    m.membership.version(),
-                    m.profile.email,
-                )
-            })
-            .collect()
+        coral_test_support::read_pages(coral_workspace::MAX_LIST_PAGE_SIZE, async |request| {
+            self.user_directory
+                .list_organization_memberships(&self.owner, &request)
+                .await
+        })
+        .await
+        .into_iter()
+        .flatten()
+        .map(|m| {
+            (
+                m.membership.user_id().clone(),
+                m.membership.role(),
+                m.membership.enabled(),
+                m.membership.version(),
+                m.profile.email,
+            )
+        })
+        .collect()
     }
 
     async fn provision_oidc(&self, issuer: &str, subject: &str, email: &str) -> UserId {

@@ -257,11 +257,18 @@ impl Lists {
     /// statements it sent, by list.
     async fn sent_by_list(&self) -> BTreeMap<&'static str, (usize, u64)> {
         let (module, owner, workspace) = (&self.module, &self.owner, self.workspace.id());
+        let page = coral_test_support::page_request(None, 20);
         let mut sent = BTreeMap::new();
         sent.insert(
             "Workspace Member inspections",
-            self.sent(async { module.inspect_memberships(owner, workspace).await.unwrap() })
-                .await,
+            self.sent(async {
+                module
+                    .inspect_memberships(owner, workspace, &page)
+                    .await
+                    .unwrap()
+                    .items
+            })
+            .await,
         );
         sent.insert(
             "Workspace Memberships",
@@ -270,13 +277,29 @@ impl Lists {
         );
         sent.insert(
             "Workspace Owners",
-            self.sent(async { module.list_owners(owner, workspace).await.unwrap() })
-                .await,
+            self.sent(async {
+                module
+                    .list_owners(owner, workspace, &page)
+                    .await
+                    .unwrap()
+                    .items
+            })
+            .await,
         );
         sent.insert(
             "Agent inspections",
-            self.sent(async { module.inspect_agents(owner, workspace).await.unwrap() })
-                .await,
+            self.sent(async {
+                module
+                    .inspect_agents(
+                        owner,
+                        workspace,
+                        &coral_test_support::page_request(None, 20),
+                    )
+                    .await
+                    .unwrap()
+                    .items
+            })
+            .await,
         );
         sent.insert(
             "Agents",
@@ -299,13 +322,31 @@ impl Lists {
         );
         sent.insert(
             "Organization Workspaces",
-            self.sent(async { module.list_organization_workspaces(owner).await.unwrap() })
-                .await,
+            self.sent(async {
+                module
+                    .list_organization_workspaces(
+                        owner,
+                        &coral_test_support::page_request(None, 20),
+                    )
+                    .await
+                    .unwrap()
+                    .items
+            })
+            .await,
         );
         sent.insert(
             "Organization Memberships",
-            self.sent(async { self.organization.list_memberships(owner).await.unwrap() })
-                .await,
+            self.sent(async {
+                crate::tests::list_organization_memberships_page(
+                    &self.organization,
+                    owner,
+                    &coral_test_support::page_request(None, 20),
+                )
+                .await
+                .unwrap()
+                .items
+            })
+            .await,
         );
         sent.insert(
             "Workspaces with one designated Owner",
@@ -378,10 +419,19 @@ async fn a_list_returns_each_row_as_its_own_inspection_does_in_the_order_of_the_
             .unwrap();
         members.push((membership, metadata, profile, enabled));
     }
-    assert_eq!(
-        shown(&module.inspect_memberships(owner, workspace).await.unwrap()),
-        shown(&members)
-    );
+    let paged_members = coral_test_support::read_pages(3, |request| {
+        let (module, owner, workspace) = (module.clone(), owner.clone(), workspace.clone());
+        async move {
+            module
+                .inspect_memberships(&owner, &workspace, &request)
+                .await
+        }
+    })
+    .await
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>();
+    assert_eq!(shown(&paged_members), shown(&members));
     assert_eq!(
         module.list_memberships(owner, workspace).await.unwrap(),
         members
@@ -406,26 +456,31 @@ async fn a_list_returns_each_row_as_its_own_inspection_does_in_the_order_of_the_
         })
         .collect::<Vec<_>>();
     assert!(owners.iter().any(|owner| !owner.enabled));
-    assert_eq!(
-        shown(&module.list_owners(owner, workspace).await.unwrap()),
-        shown(&owners)
-    );
+    let paged_owners = coral_test_support::read_pages(3, |request| {
+        let (module, owner, workspace) = (module.clone(), owner.clone(), workspace.clone());
+        async move { module.list_owners(&owner, &workspace, &request).await }
+    })
+    .await
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>();
+    assert_eq!(shown(&paged_owners), shown(&owners));
 
-    // Agents, in the order the list of Agents has.
+    // Agents, ordered by id.
     let listed = module.list_agents(owner, workspace).await.unwrap();
     let mut agents = Vec::new();
-    for agent in &listed {
-        agents.push(
-            module
-                .inspect_agent(owner, workspace, agent.principal().id())
-                .await
-                .unwrap(),
-        );
+    for id in &lists.agents {
+        agents.push(module.inspect_agent(owner, workspace, id).await.unwrap());
     }
-    assert_eq!(
-        shown(&module.inspect_agents(owner, workspace).await.unwrap()),
-        shown(&agents)
-    );
+    let paged_agents = coral_test_support::read_pages(3, |request| {
+        let (module, owner, workspace) = (module.clone(), owner.clone(), workspace.clone());
+        async move { module.inspect_agents(&owner, &workspace, &request).await }
+    })
+    .await
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>();
+    assert_eq!(shown(&paged_agents), shown(&agents));
     let mut ids = listed
         .iter()
         .map(|agent| agent.principal().id().clone())
@@ -474,17 +529,31 @@ async fn a_list_returns_each_row_as_its_own_inspection_does_in_the_order_of_the_
                 .unwrap(),
         );
     }
-    assert_eq!(
-        shown(&module.list_organization_workspaces(owner).await.unwrap()),
-        shown(&every_workspace)
-    );
+    let paged_every_workspace = coral_test_support::read_pages(3, |request| {
+        let (module, owner) = (module.clone(), owner.clone());
+        async move { module.list_organization_workspaces(&owner, &request).await }
+    })
+    .await
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>();
+    assert_eq!(shown(&paged_every_workspace), shown(&every_workspace));
     let mut sorted = ids.clone();
     sorted.sort();
     assert_eq!(sorted, lists.every_workspace);
 
     // Organization Memberships, ordered by User. An enabled User inspects
     // their own; a disabled one cannot, and is a Member of the Workspace.
-    let listed = lists.organization.list_memberships(owner).await.unwrap();
+    let listed = coral_test_support::read_pages(3, |request| {
+        let (organization, owner) = (lists.organization.clone(), owner.clone());
+        async move {
+            crate::tests::list_organization_memberships_page(&organization, &owner, &request).await
+        }
+    })
+    .await
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>();
     for (membership, profile) in &listed {
         let user = membership.user_id();
         if membership.enabled() {
@@ -533,4 +602,121 @@ async fn a_list_returns_each_row_as_its_own_inspection_does_in_the_order_of_the_
         assert_eq!(lists.sole_owner_workspaces(user).await, sole, "{user}");
     }
     assert_ne!(lists.sole_owner_workspaces(owner.user_id()).await, []);
+}
+
+// Catches: a deleted cursor row breaking continuation, or an oversized page
+// request escaping domain bounds.
+#[tokio::test]
+async fn paged_workspace_lists_continue_past_a_deleted_cursor_and_bound_page_size() {
+    let lists = lists(4).await;
+    let (module, owner, workspace) = (&lists.module, &lists.owner, lists.workspace.id());
+
+    assert!(matches!(
+        module
+            .inspect_agents(
+                owner,
+                workspace,
+                &coral_test_support::page_request(None, crate::MAX_LIST_PAGE_SIZE + 1),
+            )
+            .await,
+        Err(crate::Error::InvalidInput(_))
+    ));
+    assert!(matches!(
+        module
+            .inspect_memberships(
+                owner,
+                workspace,
+                &coral_test_support::page_request(None, crate::MAX_LIST_PAGE_SIZE + 1),
+            )
+            .await,
+        Err(crate::Error::InvalidInput(_))
+    ));
+    assert!(matches!(
+        module
+            .list_owners(
+                owner,
+                workspace,
+                &coral_test_support::page_request(None, crate::MAX_LIST_PAGE_SIZE + 1),
+            )
+            .await,
+        Err(crate::Error::InvalidInput(_))
+    ));
+    assert!(matches!(
+        module
+            .list_organization_workspaces(
+                owner,
+                &coral_test_support::page_request(None, crate::MAX_LIST_PAGE_SIZE + 1),
+            )
+            .await,
+        Err(crate::Error::InvalidInput(_))
+    ));
+    assert!(matches!(
+        crate::tests::list_organization_memberships_page(
+            &lists.organization,
+            owner,
+            &coral_test_support::page_request(None, crate::MAX_LIST_PAGE_SIZE + 1),
+        )
+        .await,
+        Err(crate::Error::InvalidInput(_))
+    ));
+
+    let first_agent = module
+        .inspect_agents(owner, workspace, &coral_test_support::page_request(None, 1))
+        .await
+        .unwrap();
+    let deleted_cursor = first_agent.next_after.expect("more Agents follow");
+    remove_access(
+        module,
+        &change(owner.clone(), 99, 'a'),
+        AccessRemovalTarget::Agent(workspace, &deleted_cursor, &IfMatch::any()),
+    )
+    .await
+    .unwrap();
+    let after_deleted = module
+        .inspect_agents(
+            owner,
+            workspace,
+            &coral_test_support::page_request(Some(deleted_cursor), 10),
+        )
+        .await
+        .unwrap();
+    let remaining_ids = after_deleted
+        .items
+        .iter()
+        .map(|view| view.agent.principal().id().clone())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        remaining_ids,
+        lists.agents.iter().skip(1).cloned().collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn workspace_page_keys_round_trip_valid_cursors_and_refuse_invalid_text() {
+    use coral_db::PageKey;
+
+    fn check<K: PageKey + PartialEq + Debug>(valid: &[&str], refused: &[&str]) {
+        for cursor in valid {
+            let parsed = K::from_cursor(cursor).unwrap_or_else(|| panic!("{cursor} is valid"));
+            assert_eq!(parsed.to_cursor(), *cursor);
+        }
+        for bad in refused {
+            assert_eq!(K::from_cursor(bad), None, "{bad:?}");
+        }
+    }
+
+    check::<UserId>(&["user:01", "ada"], &["", "has space", "ctrl\0", "line\n"]);
+    check::<PrincipalId>(
+        &["agent:00000000-0000-4000-8000-000000000001"],
+        &["", "has space", "tab\t"],
+    );
+    check::<WorkspaceId>(
+        &["a0000000-0000-4000-8000-00000000000b"],
+        &[
+            "",
+            "not-a-uuid",
+            "A0000000-0000-4000-8000-00000000000B",
+            "a000000000004000800000000000000b",
+        ],
+    );
 }

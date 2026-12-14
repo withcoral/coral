@@ -180,6 +180,22 @@ impl LifecycleFixture {
         )
     }
 
+    async fn member_membership(
+        &self,
+        actor: &AuthenticatedUser,
+        user_id: &UserId,
+    ) -> coral_workspace::OrganizationMembership {
+        self.directory
+            .list_organization_memberships(actor, &coral_test_support::page_request(None, 100))
+            .await
+            .unwrap()
+            .items
+            .into_iter()
+            .find(|m| m.membership.user_id() == user_id)
+            .unwrap()
+            .membership
+    }
+
     async fn create_builtin_member(&self, email: &str, password: &str) -> AuthenticatedUser {
         use coral_auth::sign_in_credentials::{self, NewPassword};
         let hash = NewPassword::parse(password).unwrap().hash().await.unwrap();
@@ -328,14 +344,8 @@ async fn suspending_a_joined_user_revokes_sessions_and_grants_rejects_tokens_and
         .unwrap()
         .len();
     let member_version_before = f
-        .organization
-        .list_memberships(&f.owner)
+        .member_membership(&f.owner, f.member.user_id())
         .await
-        .unwrap()
-        .into_iter()
-        .find(|(m, _)| m.user_id() == f.member.user_id())
-        .unwrap()
-        .0
         .version();
 
     // Unknown subject is a clean no-op; wrong OIDC issuer is refused without mutating.
@@ -381,14 +391,8 @@ async fn suspending_a_joined_user_revokes_sessions_and_grants_rejects_tokens_and
         Err(LifecycleError::IssuerMismatch)
     ));
     let member_version_after_denial = f
-        .organization
-        .list_memberships(&f.owner)
+        .member_membership(&f.owner, f.member.user_id())
         .await
-        .unwrap()
-        .into_iter()
-        .find(|(m, _)| m.user_id() == f.member.user_id())
-        .unwrap()
-        .0
         .version();
     assert_eq!(member_version_after_denial, member_version_before);
     f.authentication
@@ -988,14 +992,7 @@ async fn owner_recovery_and_unjoined_invitation_sync_cover_email_and_identity_fl
         LoginProvisioning::Provisioned(id) => id,
         other => panic!("expected provisioned departing Member, got {other:?}"),
     };
-    let (departing_row, _) = f
-        .organization
-        .list_memberships(&ceo_actor)
-        .await
-        .unwrap()
-        .into_iter()
-        .find(|(m, _)| m.user_id() == &departing_id)
-        .unwrap();
+    let departing_row = f.member_membership(&ceo_actor, &departing_id).await;
     AccessLifecycleModule::new(f.db.database(), f.workspaces.clone())
         .remove_organization_member(
             &change(&ceo_actor),

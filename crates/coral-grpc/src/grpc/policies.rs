@@ -1,6 +1,6 @@
 //! Exact transport-safe Tool addresses, with atomic writes in the policy domain.
 use super::status::{self, invalid};
-use super::workspaces::{change, page_of, page_start_within};
+use super::workspaces::{RollingPageToken, change};
 use super::{GrpcServices, management as wire};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use coral_policy::{ToolAccessState, ToolPolicyTarget};
@@ -125,31 +125,18 @@ impl wire::tool_policy_service_server::ToolPolicyService for GrpcServices {
         let (workspace, id) = super::resource(&req.parent, "providers")?;
         let id = ProviderId::parse(id).map_err(super::providers::error)?;
         let scope = format!("{}:{}:tool-access", actor.user_id(), req.parent);
-        let (page_size, after) = page_start_within(
-            i32::try_from(coral_catalog::MAX_TOOL_LISTING_PAGE).map_err(|_error| invalid())?,
-            req.page_size,
-            &req.page_token,
-            &scope,
-        )?;
-        let after = if after.is_empty() {
-            None
-        } else {
-            Some(coral_catalog::ToolKey::parse(&after).map_err(|_error| invalid())?)
-        };
-        let listed = self
+        let token =
+            RollingPageToken::new(&scope, "").with_limit(coral_catalog::MAX_TOOL_LISTING_PAGE);
+        let asked = token.page_request::<coral_catalog::ToolKey>(req.page_size, &req.page_token)?;
+        let page = self
             .policies
-            .listed_decisions(&actor, &workspace, &id, after.as_ref(), page_size)
+            .listed_decisions(&actor, &workspace, &id, &asked)
             .await
             .map_err(error)?;
-        let (tools, next_page_token) = page_of(
-            listed,
-            page_size,
-            after.as_ref().map_or("", coral_catalog::ToolKey::as_str),
-            &scope,
-            |listed| listed.listing.key.as_str().to_owned(),
-        )?;
+        let next_page_token = token.next_page_token(page.next_after.as_ref())?;
         Ok(Response::new(wire::ListToolAccessResponse {
-            tools: tools
+            tools: page
+                .items
                 .iter()
                 .map(|listed| tool_access(&req.parent, listed))
                 .collect(),

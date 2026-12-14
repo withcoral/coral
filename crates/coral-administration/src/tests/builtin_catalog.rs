@@ -95,9 +95,15 @@ impl Fixture {
     async fn serves_list_things(&self, workspace: &Workspace) -> bool {
         let builtin = self.builtin(workspace).await;
         self.providers(catalog_b())
-            .inspect_catalog_page(&self.owner, workspace.id(), builtin.id(), None, 100)
+            .inspect_catalog_page(
+                &self.owner,
+                workspace.id(),
+                builtin.id(),
+                &coral_test_support::page_request(None, 100),
+            )
             .await
             .unwrap()
+            .items
             .iter()
             .any(|tool| tool.key.as_str() == "listThings")
     }

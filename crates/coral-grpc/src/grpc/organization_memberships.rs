@@ -1,5 +1,5 @@
 use super::status::{self, invalid, safe_status};
-use super::workspaces::{auth_error, change, error, invite_mode, page, profile};
+use super::workspaces::{RollingPageToken, auth_error, change, error, invite_mode, profile};
 use super::{GrpcServices, management as wire};
 use coral_auth::credential_links::CredentialLinkIssuance;
 use coral_workspace::{IfMatch, OrganizationRole, RequestId, UserId};
@@ -110,21 +110,16 @@ impl wire::organization_membership_service_server::OrganizationMembershipService
     ) -> Result<Response<wire::ListOrganizationMembershipsResponse>, Status> {
         let actor = self.management_user(&request).await?;
         let input = request.into_inner();
-        let values = self
+        let scope = format!("{}:organizationMemberships", actor.user_id());
+        let token = RollingPageToken::new(&scope, "organizationMemberships/");
+        let asked = token.page_request::<UserId>(input.page_size, &input.page_token)?;
+        let page = self
             .user_directory
-            .list_organization_memberships(&actor)
+            .list_organization_memberships(&actor, &asked)
             .await
-            .map_err(auth_error)?
-            .into_iter()
-            .map(listed_membership)
-            .collect();
-        let (memberships, next_page_token) = page(
-            values,
-            input.page_size,
-            &input.page_token,
-            &format!("{}:organizationMemberships", actor.user_id()),
-            |m| m.name.clone(),
-        )?;
+            .map_err(auth_error)?;
+        let memberships = page.items.into_iter().map(listed_membership).collect();
+        let next_page_token = token.next_page_token(page.next_after.as_ref())?;
         Ok(Response::new(wire::ListOrganizationMembershipsResponse {
             memberships,
             next_page_token,
