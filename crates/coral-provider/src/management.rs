@@ -151,28 +151,6 @@ impl ProviderModule {
         })
     }
 
-    /// Lists exact Workspace Providers under current inspection authority.
-    /// A Provider whose Tools `actor` does not reach is left out.
-    ///
-    /// # Errors
-    /// Returns current Workspace authority or persistence failures.
-    pub async fn inspect_providers(
-        &self,
-        actor: &AuthenticatedUser,
-        workspace: &WorkspaceId,
-    ) -> Result<Vec<Provider>, Error> {
-        let mut tx = self.database.begin_read_snapshot().await?;
-        let evidence = self.management_authority(&mut tx, actor, workspace).await?;
-        let mut result = Vec::new();
-        for stored in crate::listed_providers(&mut tx, workspace, None).await? {
-            if crate::inspects(&mut tx, &evidence, &stored).await? {
-                result.push(stored.provider);
-            }
-        }
-        tx.rollback().await?;
-        Ok(result)
-    }
-
     /// Names the Active Providers an Owner added to each of `workspaces` that
     /// `actor` may inspect, alphabetically ignoring case, for display. Every
     /// Principal reaches such a Provider, so no per-Provider check applies; the

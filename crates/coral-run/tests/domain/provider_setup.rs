@@ -269,13 +269,17 @@ impl AdminScope {
 
     /// The Provider that holds the `weather` namespace.
     pub(super) async fn weather(&self) -> Option<coral_provider::Provider> {
-        self.fixture
+        let namespace = coral_provider::ProviderNamespace::parse("weather").unwrap();
+        match self
+            .fixture
             .providers
-            .inspect_providers(&self.owner_user(), &self.workspace_id)
+            .inspect_provider_configuration(&self.owner_user(), &self.workspace_id, &namespace)
             .await
-            .unwrap()
-            .into_iter()
-            .find(|provider| provider.call_root().as_str() == "coral.providers.weather")
+        {
+            Ok(inspected) => Some(inspected.provider),
+            Err(coral_provider::Error::ProviderNotFound) => None,
+            Err(error) => panic!("unexpected error inspecting weather Provider: {error:?}"),
+        }
     }
 
     /// Publishes the Setup that `result` links to, as the person does in Reef
@@ -426,21 +430,24 @@ impl AdminScope {
 
     /// How many Tools the Workspace's Built-in Provider has.
     async fn builtin_tools(&self) -> usize {
-        let builtin = self
+        let mut tx = self
             .fixture
             .providers
-            .inspect_providers(&self.owner_user(), &self.workspace_id)
+            .database()
+            .begin_read_snapshot()
+            .await
+            .unwrap();
+        let builtin = coral_provider::builtin_provider_in_transaction(&mut tx, &self.workspace_id)
             .await
             .unwrap()
-            .into_iter()
-            .find(|provider| provider.call_root().as_str() == "coral")
             .expect("the Workspace has its Built-in Provider");
+        tx.rollback().await.unwrap();
         self.fixture
             .providers
             .inspect_catalog_page(
                 &self.owner_user(),
                 &self.workspace_id,
-                builtin.id(),
+                &builtin,
                 &coral_test_support::page_request(None, 100),
             )
             .await
@@ -639,16 +646,7 @@ async fn a_source_that_fails_to_answer_is_not_the_programs_input_to_correct() {
             assert!(!state.is_open(), "{url} {setup}: {state:?}");
         }
     }
-    assert!(
-        !scope
-            .fixture
-            .providers
-            .inspect_providers(&scope.owner_user(), &scope.workspace_id)
-            .await
-            .unwrap()
-            .iter()
-            .any(|provider| provider.call_root().as_str() == "coral.providers.weather")
-    );
+    assert!(scope.weather().await.is_none());
 }
 
 // Catches: a namespace already in use failing the call with anything but the

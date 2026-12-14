@@ -41,10 +41,7 @@ async fn each_published_builtin_generation_retains_the_coral_defined_catalog() {
     assert_ne!(first, second, "each Workspace gets its own Generation");
 
     let mut transaction = database.begin_read_snapshot().await.unwrap();
-    coral_catalog::verify_generation_in_transaction(&mut transaction, &first)
-        .await
-        .unwrap();
-    let tools = coral_catalog::tools_in_transaction(&mut transaction, &first)
+    coral_catalog::generation_fingerprint_in_transaction(&mut transaction, &first)
         .await
         .unwrap();
     let targets = coral_catalog::available_search_targets_in_transaction(&mut transaction, &first)
@@ -202,19 +199,32 @@ async fn each_published_builtin_generation_retains_the_coral_defined_catalog() {
         ),
     ] {
         let key = tool_key.key();
-        let tool = tools
-            .iter()
-            .find(|tool| tool.key().as_str() == key)
+        let parsed_key = coral_catalog::ToolKey::parse(key).unwrap();
+        let tool = coral_catalog::tool_in_transaction(&mut transaction, &first, &parsed_key)
+            .await
+            .unwrap()
             .unwrap_or_else(|| panic!("the catalog defines {key}"));
         assert_eq!(tool.relative_path(), key);
         assert_eq!(tool.availability(), ToolAvailability::Available);
         assert_eq!(tool.hints(), hints, "{key}");
+        assert_eq!(
+            tool.policy_facts().declares_enabled_by_default(),
+            [
+                "addCustomTool",
+                "updateCustomTool",
+                "removeCustomTool",
+                "agent",
+                "cancelAgent"
+            ]
+            .contains(&key),
+            "{key}"
+        );
         let ExecutionBinding::Builtin(binding) = tool.execution_binding() else {
             panic!("a built-in Tool has a built-in Execution Binding");
         };
         assert_eq!(binding.tool(), Some(tool_key));
         let declaration =
-            coral_catalog::authoring_declaration_in_transaction(&mut transaction, &first, tool)
+            coral_catalog::authoring_declaration_in_transaction(&mut transaction, &first, &tool)
                 .await
                 .unwrap();
         for expected in declared {
@@ -272,9 +282,6 @@ async fn each_published_builtin_generation_retains_the_coral_defined_catalog() {
             "{key}"
         );
     };
-    for tool in &tools {
-        enabled_by_default(tool.policy_facts(), tool.key().as_str());
-    }
     for target in &targets {
         enabled_by_default(target.policy_facts(), target.key().as_str());
     }
@@ -300,7 +307,10 @@ async fn each_published_builtin_generation_retains_the_coral_defined_catalog() {
         .iter()
         .find(|tool| tool.key() == &key)
         .expect("addProvider is searchable");
-    let full = tools.iter().find(|tool| tool.key() == &key).unwrap();
+    let full = coral_catalog::tool_in_transaction(&mut transaction, &first, &key)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(add_provider.relative_path(), full.relative_path());
     assert_eq!(add_provider.presentation(), full.presentation());
     let prepared = fields.searchable_tool(add_provider).unwrap();
@@ -407,7 +417,7 @@ async fn a_builtin_generation_pins_its_catalog_identity_and_decodes_any_well_for
             .unwrap();
         let mut transaction = database.begin_read_snapshot().await.unwrap();
         let outcome =
-            coral_catalog::verify_generation_in_transaction(&mut transaction, &first).await;
+            coral_catalog::generation_fingerprint_in_transaction(&mut transaction, &first).await;
         transaction.rollback().await.unwrap();
         if decodes {
             assert!(outcome.is_ok(), "{pinned}: {outcome:?}");
@@ -538,7 +548,9 @@ async fn a_builtin_binding_disagreeing_with_its_index_fails_full_and_search_read
             .unwrap();
 
         let mut transaction = database.begin_read_snapshot().await.unwrap();
-        let full = coral_catalog::tools_in_transaction(&mut transaction, &generation).await;
+        let full =
+            coral_catalog::generation_fingerprint_in_transaction(&mut transaction, &generation)
+                .await;
         let searchable =
             coral_catalog::searchable_tools_in_transaction(&mut transaction, &generation).await;
         transaction.rollback().await.unwrap();

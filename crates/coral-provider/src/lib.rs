@@ -107,7 +107,7 @@ pub use types::{
 
 pub use access::{CredentialRoute, ProviderAccess, ProviderCallRoot, ProviderNamespace, RouteFit};
 use account::setup as setup_credentials;
-use coral_catalog::{MaterializedTool, ProviderSetupInput, ToolKey};
+use coral_catalog::{ProviderSetupInput, ToolKey};
 use publication::materialization::{CatalogMaterializer, Materializer};
 #[cfg(test)]
 use publication::{NoopPublicationObserver, PublicationObserver, PublicationPoint};
@@ -280,60 +280,6 @@ impl ProviderModule {
         }
     }
 
-    /// Pins one exact OpenAPI input in an active Workspace.
-    ///
-    /// Structural catalog validation occurs during Publication.
-    ///
-    /// # Errors
-    ///
-    /// Returns an authority, lifecycle, input, or persistence failure. Failure
-    /// creates neither the Setup nor its lifecycle Event.
-    pub async fn create_openapi_setup(
-        &self,
-        context: &ChangeContext,
-        workspace_id: &WorkspaceId,
-        document: OpenApiDocument,
-    ) -> Result<ProviderSetup, Error> {
-        self.create_workspace_setup(context, workspace_id, document.into())
-            .await
-    }
-
-    /// Pins one exact normalized MCP discovery snapshot in an active Workspace.
-    ///
-    /// Structural catalog validation occurs during Publication.
-    ///
-    /// # Errors
-    ///
-    /// Returns an authority, lifecycle, input, or persistence failure. Failure
-    /// creates neither the Setup nor its lifecycle Event.
-    pub async fn create_mcp_setup(
-        &self,
-        context: &ChangeContext,
-        workspace_id: &WorkspaceId,
-        snapshot: McpDiscoverySnapshot,
-    ) -> Result<ProviderSetup, Error> {
-        self.create_workspace_setup(context, workspace_id, snapshot.into())
-            .await
-    }
-
-    async fn create_workspace_setup(
-        &self,
-        context: &ChangeContext,
-        workspace_id: &WorkspaceId,
-        setup_input: ProviderSetupInput,
-    ) -> Result<ProviderSetup, Error> {
-        self.create_setup(
-            context,
-            &workspace_id.clone(),
-            Some(setup_input),
-            &std::collections::BTreeMap::new(),
-            None,
-            None,
-            input::SetupPurpose::Create(None),
-        )
-        .await
-    }
-
     /// Pins exact input and anonymously inspected authorization metadata atomically.
     /// No input-acquisition path can seal an account credential.
     #[expect(
@@ -456,51 +402,6 @@ impl ProviderModule {
             .map(|loaded| loaded.setup)
     }
 
-    /// Inspects one Tool in a Provider's current Materialized Catalog.
-    ///
-    /// Administrative inspection remains available while a Provider is revoked
-    /// or unavailable; those lifecycle facts gate discovery and execution only.
-    /// The private Provider Generation remains inside the Module; callers name
-    /// the stable Provider-plus-Tool-Key address only.
-    ///
-    /// # Errors
-    ///
-    /// Requires current Workspace Owner authority. An absent Provider,
-    /// Generation, Catalog, or Tool returns [`Error::ToolNotFound`].
-    pub async fn inspect_tool(
-        &self,
-        actor: &AuthenticatedUser,
-        workspace_id: &WorkspaceId,
-        provider_id: &ProviderId,
-        tool_key: &ToolKey,
-    ) -> Result<MaterializedTool, Error> {
-        let mut transaction = self.database.begin_read_snapshot().await?;
-        let evidence = self
-            .workspaces
-            .check_in_transaction(
-                &mut transaction,
-                actor,
-                workspace_id,
-                WorkspaceAction::Inspect,
-            )
-            .await?;
-        require_owner(&evidence)?;
-        let generation_id = repository::current_provider(
-            &mut transaction,
-            workspace_id,
-            repository::ProviderKey::Id(provider_id),
-            coral_db::RowLock::None,
-        )
-        .await?
-        .map(|stored| stored.generation_id)
-        .ok_or(Error::ToolNotFound)?;
-        let tool = coral_catalog::tool_in_transaction(&mut transaction, &generation_id, tool_key)
-            .await?
-            .ok_or(Error::ToolNotFound)?;
-        transaction.rollback().await?;
-        Ok(tool)
-    }
-
     /// Disables the exact Workspace-owned Provider that the caller read at
     /// `if_match`.
     ///
@@ -554,6 +455,7 @@ impl ProviderModule {
     /// # Errors
     ///
     /// Requires current Workspace Owner authority.
+    #[cfg(any(test, feature = "test-fixtures"))]
     pub async fn list_lifecycle_events(
         &self,
         actor: &AuthenticatedUser,

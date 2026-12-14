@@ -175,7 +175,7 @@ async fn workspace_provider_deletion_removes_its_accounts_and_cancels_open_autho
     );
     assert_eq!(
         providers
-            .inspect_providers(&owner, workspace.id())
+            .listed_providers(&owner, workspace.id())
             .await
             .unwrap(),
         []
@@ -321,7 +321,16 @@ async fn authorization_request_collision_preserves_workspace_scoping_and_exact_r
     ));
     assert!(matches!(
         accounts
-            .start_secret(&context, &left_scope, provider.id(), request.clone())
+            .start_authorization(
+                &context,
+                &left_scope,
+                provider.id(),
+                crate::account::OAuthClient::from_provider(
+                    "https://coral.example.test/oauth/callback".into(),
+                )
+                .unwrap(),
+                request.clone(),
+            )
             .await,
         Err(crate::Error::RequestIdConflict)
     ));
@@ -1618,9 +1627,19 @@ async fn shared_authorization_survives_restart_and_preserves_account_without_exp
         .disconnect(&context, &scope, provider.id(), original.id)
         .await
         .unwrap();
+    let host_client = crate::account::OAuthClient::from_provider(
+        "https://coral.example.test/oauth/callback".into(),
+    )
+    .unwrap();
     let request = authorization_request();
     let authorization = accounts
-        .start_secret(&context, &scope, provider.id(), request.clone())
+        .start_authorization(
+            &context,
+            &scope,
+            provider.id(),
+            host_client.clone(),
+            request.clone(),
+        )
         .await
         .expect("start");
     assert_eq!(authorization.state, AuthorizationState::Pending);
@@ -1635,7 +1654,13 @@ async fn shared_authorization_survives_restart_and_preserves_account_without_exp
     );
     assert_eq!(
         accounts
-            .start_secret(&context, &scope, provider.id(), request.clone())
+            .start_authorization(
+                &context,
+                &scope,
+                provider.id(),
+                host_client.clone(),
+                request.clone(),
+            )
             .await
             .expect("recover lost start response"),
         authorization
@@ -1649,7 +1674,7 @@ async fn shared_authorization_survives_restart_and_preserves_account_without_exp
         .unwrap();
     assert!(matches!(
         accounts
-            .start_secret(&context, other.id(), provider.id(), request)
+            .start_authorization(&context, other.id(), provider.id(), host_client, request)
             .await,
         Err(crate::Error::ProviderNotFound)
     ));
@@ -1736,7 +1761,7 @@ async fn shared_authorization_survives_restart_and_preserves_account_without_exp
         "reconnect preserves the Account identifier and administrative ownership"
     );
     let provider_inspections = providers
-        .inspect_providers(&owner, workspace.id())
+        .listed_providers(&owner, workspace.id())
         .await
         .unwrap();
     let current = provider_inspections
@@ -1825,7 +1850,7 @@ async fn shared_authorization_survives_restart_and_preserves_account_without_exp
     );
     assert!(matches!(
         accounts
-            .start_secret(
+            .start_authorization(
                 &change_context(
                     organization_user(db.database(), "user:unprivileged", OrganizationRole::Member)
                         .await,
@@ -1834,6 +1859,10 @@ async fn shared_authorization_survives_restart_and_preserves_account_without_exp
                 ),
                 &scope,
                 provider.id(),
+                crate::account::OAuthClient::from_provider(
+                    "https://coral.example.test/oauth/callback".into(),
+                )
+                .unwrap(),
                 authorization_request()
             )
             .await,

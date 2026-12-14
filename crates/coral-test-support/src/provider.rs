@@ -215,7 +215,13 @@ macro_rules! provider_setup_fixtures {
                     workspace: &WorkspaceId,
                     snapshot: coral_catalog::McpDiscoverySnapshot,
                 ) -> Result<providers::ProviderSetup, providers::Error> {
-                    let setup = self.create_mcp_setup(context, workspace, snapshot).await?;
+                    let setup = Box::pin(self.prepare_setup(
+                        context,
+                        workspace,
+                        providers::ProviderSetupSource::McpSnapshot(snapshot),
+                        None,
+                    ))
+                    .await?;
                     let review = self
                         .review_setup_configuration(context.actor(), setup.owner(), setup.id())
                         .await?;
@@ -251,9 +257,13 @@ macro_rules! provider_setup_fixtures {
                     document: OpenApiDocument,
                 ) -> Result<providers::ProviderSetup, providers::Error> {
                     let configuration = fixture_configuration(&document);
-                    let setup = self
-                        .create_openapi_setup(context, workspace, document)
-                        .await?;
+                    let setup = Box::pin(self.prepare_setup(
+                        context,
+                        workspace,
+                        providers::ProviderSetupSource::OpenApiDocument(document),
+                        None,
+                    ))
+                    .await?;
                     let confirmed = self
                         .confirm_setup_configuration(
                             context,

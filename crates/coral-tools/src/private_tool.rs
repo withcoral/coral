@@ -4,9 +4,10 @@ use std::time::Duration;
 use coral_catalog::AuthoredToolKind;
 use coral_db::{Database, Transaction};
 use coral_run_executor::CompilerClient;
+#[cfg(any(test, feature = "test-fixtures"))]
+use coral_workspace::WorkspaceAction;
 use coral_workspace::{
-    AuthenticatedPrincipal, PrincipalWorkspaceEvidence, WorkspaceAction, WorkspaceId,
-    WorkspaceModule,
+    AuthenticatedPrincipal, PrincipalWorkspaceEvidence, WorkspaceId, WorkspaceModule,
 };
 
 use crate::authoring::{
@@ -15,10 +16,12 @@ use crate::authoring::{
 use crate::linking::LinkedToolReference;
 use crate::repository::{self, PrivateToolRecord};
 use crate::tool_typing::ToolDeclarationReader;
+#[cfg(any(test, feature = "test-fixtures"))]
+use crate::types::AdministrativeLifecycleEvent;
 use crate::types::AuthoredToolPath;
 use crate::types::{
-    AdministrativeLifecycleEvent, LifecycleAction, PrivateTool, PrivateToolChangeContext,
-    PrivateToolId, PrivateToolPath, PrivateToolSave,
+    LifecycleAction, PrivateTool, PrivateToolChangeContext, PrivateToolId, PrivateToolPath,
+    PrivateToolSave,
 };
 use crate::{Error, PrivateToolDeletion, PrivateToolInspection};
 
@@ -372,6 +375,7 @@ impl PrivateToolModule {
     /// # Errors
     ///
     /// Returns current Workspace authority, Agent-history, or persistence failure.
+    #[cfg(any(test, feature = "test-fixtures"))]
     pub async fn list_lifecycle_events(
         &self,
         actor: &AuthenticatedPrincipal,

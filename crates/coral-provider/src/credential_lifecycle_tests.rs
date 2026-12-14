@@ -47,14 +47,9 @@ async fn callback(
         .unwrap()
         .1
         .into_owned();
+    let _ = owner;
     accounts
-        .complete_oauth(
-            context,
-            owner,
-            pending.id,
-            &state,
-            Secret::new("code-canary".into()).unwrap(),
-        )
+        .complete_account_code(context, &state, "code-canary")
         .await
         .unwrap()
 }
@@ -363,12 +358,9 @@ async fn refresh_distinguishes_temporary_failure_renewal_and_reconnection() {
         renewed.configured_by_user_id,
         metadata.configured_by_user_id
     );
-    let status = accounts
-        .credential_status(&context, &owner, provider.id(), account_id)
-        .await
-        .unwrap();
-    assert!(!status.requires_authorization);
-    assert_eq!(status.granted_scope, "read write extra");
+    assert_eq!(renewed.id, account_id);
+    assert_eq!(renewed.state, crate::account::AccountState::Ready);
+    assert_eq!(renewed.granted_scope, "read write extra");
     assert_eq!(replacement.account_id, original.account_id);
     assert_eq!(
         accounts
@@ -428,10 +420,18 @@ async fn refresh_distinguishes_temporary_failure_renewal_and_reconnection() {
         "narrowed-canary"
     );
     let status = accounts
-        .credential_status(&context, &owner, provider.id(), account_id)
+        .get_account(
+            &context,
+            &owner,
+            provider.id(),
+            &crate::account::AccountScope::User,
+        )
         .await
+        .unwrap()
+        .account
         .unwrap();
-    assert!(!status.requires_authorization);
+    assert_eq!(status.id, account_id);
+    assert_eq!(status.state, crate::account::AccountState::Ready);
     assert_eq!(status.granted_scope, "read");
     server.reset().await;
     Mock::given(method("POST")).and(path("/token"))
@@ -460,12 +460,20 @@ async fn refresh_distinguishes_temporary_failure_renewal_and_reconnection() {
         .await,
         Err(crate::Error::AccountRequired)
     ));
-    assert!(
+    assert_eq!(
         accounts
-            .credential_status(&context, &owner, provider.id(), account_id)
+            .get_account(
+                &context,
+                &owner,
+                provider.id(),
+                &crate::account::AccountScope::User,
+            )
             .await
             .unwrap()
-            .requires_authorization
+            .account
+            .unwrap()
+            .state,
+        crate::account::AccountState::ReconnectRequired
     );
     let events = accounts
         .list_user_lifecycle_events(&context, workspace.id())
@@ -665,10 +673,18 @@ async fn a_renewed_token_survives_an_application_status_write_failure() {
         "with the fault removed, a renewal clears the failed status"
     );
     let status = accounts
-        .credential_status(&context, workspace.id(), provider.id(), account_id)
+        .get_account(
+            &context,
+            workspace.id(),
+            provider.id(),
+            &crate::account::AccountScope::User,
+        )
         .await
+        .unwrap()
+        .account
         .unwrap();
-    assert!(!status.requires_authorization);
+    assert_eq!(status.id, account_id);
+    assert_eq!(status.state, crate::account::AccountState::Ready);
 }
 
 #[tokio::test]
@@ -1223,12 +1239,20 @@ async fn contract_change_keeps_account_identity_but_only_new_authorization_resto
                 .expose(),
             "winning-reconnect-canary"
         );
-        assert!(
-            !accounts
-                .credential_status(&context, &owner, provider.id(), account_id)
+        assert_eq!(
+            accounts
+                .get_account(
+                    &context,
+                    &owner,
+                    provider.id(),
+                    &crate::account::AccountScope::User,
+                )
                 .await
                 .unwrap()
-                .requires_authorization,
+                .account
+                .unwrap()
+                .state,
+            crate::account::AccountState::Ready,
             "a late refresh success or rejection cannot overwrite reconnect"
         );
     }

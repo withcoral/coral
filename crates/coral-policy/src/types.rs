@@ -6,6 +6,7 @@ use coral_provider::ProviderId;
 use coral_telemetry::TraceId;
 use coral_workspace::{AuthoritySource, UserId, WorkspaceId};
 
+#[cfg(any(test, feature = "test-fixtures"))]
 use crate::Error;
 
 /// Exact address of one Workspace Tool policy decision.
@@ -247,6 +248,7 @@ impl LifecycleAction {
         }
     }
 
+    #[cfg(any(test, feature = "test-fixtures"))]
     pub(crate) fn from_storage_str(value: &str) -> Result<Self, Error> {
         match value {
             "tool_policy.access_state_updated" => Ok(Self::AccessStateUpdated),
@@ -271,6 +273,7 @@ impl LifecycleOutcome {
         }
     }
 
+    #[cfg(any(test, feature = "test-fixtures"))]
     pub(crate) fn from_storage_str(value: &str) -> Result<Self, Error> {
         match value {
             "accepted" => Ok(Self::Accepted),
@@ -295,6 +298,7 @@ pub struct AdministrativeLifecycleEvent {
 }
 
 impl AdministrativeLifecycleEvent {
+    #[cfg(any(test, feature = "test-fixtures"))]
     #[expect(
         clippy::too_many_arguments,
         reason = "the immutable Event projection has one persistence constructor"

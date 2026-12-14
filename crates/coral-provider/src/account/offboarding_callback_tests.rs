@@ -1,7 +1,7 @@
 //! OAuth callbacks that are exchanging when their User is offboarded.
 use std::sync::Arc;
 
-use coral_credentials::{CredentialVault, Secret};
+use coral_credentials::CredentialVault;
 use coral_workspace::{
     IfMatch, OrganizationModule, OrganizationRole, WorkspaceDisplayName, WorkspaceRole,
 };
@@ -127,13 +127,7 @@ async fn offboarding_cancels_in_flight_initial_and_reconnect_callbacks_across_re
                 .await
                 .unwrap();
             let connected = accounts
-                .complete_oauth(
-                    &context,
-                    &scope,
-                    initial.id,
-                    &state_of(&initial),
-                    Secret::new("initial-code".into()).unwrap(),
-                )
+                .complete_account_code(&context, &state_of(&initial), "initial-code")
                 .await
                 .unwrap();
             accounts
@@ -164,17 +158,10 @@ async fn offboarding_cancels_in_flight_initial_and_reconnect_callbacks_across_re
         let callback = {
             let accounts = accounts.clone().with_exchange_gate(gate.clone());
             let context = context.clone();
-            let scope = scope.clone();
             let state = state_of(&pending);
             tokio::spawn(async move {
                 accounts
-                    .complete_oauth(
-                        &context,
-                        &scope,
-                        pending.id,
-                        &state,
-                        Secret::new("late-code".into()).unwrap(),
-                    )
+                    .complete_account_code(&context, &state, "late-code")
                     .await
             })
         };

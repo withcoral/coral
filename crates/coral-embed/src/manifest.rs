@@ -130,27 +130,6 @@ pub struct Merge {
     pub vector_weight: u32,
 }
 
-/// A digest of the manifest fields that change the vector a model makes for
-/// a given text, excluding [`Manifest::index_text`]. Two
-/// [`EmbedderRevision`] values with the same model revision produce identical
-/// vectors for identical text and can reuse stored vectors by text digest.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct ModelRevision(String);
-
-impl ModelRevision {
-    /// The revision as 16 lowercase hex characters.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl std::fmt::Display for ModelRevision {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(&self.0)
-    }
-}
-
 /// A digest of the manifest fields that change stored vectors. A stored
 /// vector with another revision is stale. It is separate from the indexer's
 /// revision, so a model change re-embeds without re-indexing words.
@@ -172,15 +151,8 @@ impl std::fmt::Display for EmbedderRevision {
 }
 
 impl Manifest {
-    /// The [`ModelRevision`] of this manifest: a 16-hex SHA-256 prefix over
-    /// the seven model and inference fields, excluding [`Self::index_text`].
-    #[must_use]
-    pub fn model_revision(&self) -> ModelRevision {
-        ModelRevision(hex(self.model_digest().finalize().iter().take(8)))
-    }
-
-    /// The [`EmbedderRevision`] of this manifest: the seven [`ModelRevision`]
-    /// fields plus [`Self::index_text`].
+    /// The [`EmbedderRevision`] of this manifest: a 16-hex SHA-256 prefix over
+    /// the seven model and inference fields plus [`Self::index_text`].
     #[must_use]
     pub fn embedder_revision(&self) -> EmbedderRevision {
         let mut digest = self.model_digest();
@@ -251,8 +223,8 @@ fn update_field(digest: &mut Sha256, label: &str, value: &[u8]) {
     }
 }
 
-/// `bytes` as lowercase hex: the form of [`ModelFile::sha256`],
-/// [`ModelRevision`], and [`EmbedderRevision`].
+/// `bytes` as lowercase hex: the form of [`ModelFile::sha256`] and
+/// [`EmbedderRevision`].
 pub(crate) fn hex<'a>(bytes: impl IntoIterator<Item = &'a u8>) -> String {
     let mut hex = String::new();
     for byte in bytes {
@@ -305,10 +277,6 @@ mod tests {
     /// from a change to the model or index text, never from a refactor.
     const SHIPPED_REVISION: &str = "bb0ac843cf241e25";
 
-    /// The model revision of the shipped manifest: the 16-hex SHA-256 prefix
-    /// of the seven model and inference fields, excluding `index_text`.
-    const SHIPPED_MODEL_REVISION: &str = "e1641eae12f9864e";
-
     #[test]
     fn shipped_manifest_has_a_pinned_revision() {
         let prior = Manifest {
@@ -324,11 +292,6 @@ mod tests {
             IndexText::BoundedProviderPathTitleDescriptionFieldNames
         );
         assert_eq!(MANIFEST.embedder_revision().as_str(), SHIPPED_REVISION);
-        assert_eq!(MANIFEST.model_revision().as_str(), SHIPPED_MODEL_REVISION);
-        assert_ne!(
-            MANIFEST.model_revision().as_str(),
-            MANIFEST.embedder_revision().as_str()
-        );
         assert_eq!(
             MANIFEST.reusable_embedder_revisions(),
             vec![prior.embedder_revision(), MANIFEST.embedder_revision()]
@@ -336,12 +299,11 @@ mod tests {
     }
 
     #[test]
-    fn model_revision_is_constant_across_all_index_text_variants() {
+    fn reusable_embedder_revisions_are_constant_across_all_index_text_variants() {
         assert!(
             IndexText::ALL.contains(&MANIFEST.index_text),
             "IndexText::ALL includes the shipped variant"
         );
-        let shipped_model = MANIFEST.model_revision();
         let reusable = MANIFEST.reusable_embedder_revisions();
         assert_eq!(reusable.len(), IndexText::ALL.len());
         for &index_text in IndexText::ALL {
@@ -349,7 +311,7 @@ mod tests {
                 index_text,
                 ..MANIFEST
             };
-            assert_eq!(manifest.model_revision(), shipped_model);
+            assert_eq!(manifest.reusable_embedder_revisions(), reusable);
             assert!(reusable.contains(&manifest.embedder_revision()));
         }
     }
@@ -398,7 +360,6 @@ mod tests {
             ("nothing", |_| {}, false),
         ];
         let shipped = MANIFEST.embedder_revision();
-        let shipped_model = MANIFEST.model_revision();
         let shipped_reusable = MANIFEST.reusable_embedder_revisions();
         for (field, change, changes_vectors) in cases {
             let mut manifest = MANIFEST;
@@ -407,11 +368,6 @@ mod tests {
                 manifest.embedder_revision() != shipped,
                 changes_vectors,
                 "{field}: embedder_revision"
-            );
-            assert_eq!(
-                manifest.model_revision() != shipped_model,
-                changes_vectors,
-                "{field}: model_revision"
             );
             let reusable = manifest.reusable_embedder_revisions();
             assert_eq!(reusable.len(), shipped_reusable.len(), "{field}: count");

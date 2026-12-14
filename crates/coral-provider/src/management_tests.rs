@@ -88,7 +88,7 @@ async fn stale_etag_preconditions_abort_lifecycle_and_configuration_changes() {
         .unwrap()
         .skip_search();
     let current = providers
-        .inspect_providers(&owner, &scope)
+        .listed_providers(&owner, &scope)
         .await
         .unwrap()
         .into_iter()
@@ -230,7 +230,7 @@ async fn stale_etag_preconditions_abort_lifecycle_and_configuration_changes() {
         .skip_search();
     assert_eq!(regenerated.outcome(), ProviderPublicationOutcome::Succeeded);
     let after = providers
-        .inspect_providers(&owner, &scope)
+        .listed_providers(&owner, &scope)
         .await
         .unwrap()
         .into_iter()
@@ -321,7 +321,7 @@ async fn provider_and_catalog_inspection_require_current_workspace_access() {
     for actor in [&owner, &member] {
         assert_eq!(
             providers
-                .inspect_providers(actor, workspace.id())
+                .listed_providers(actor, workspace.id())
                 .await
                 .unwrap(),
             std::slice::from_ref(&provider)
@@ -364,7 +364,7 @@ async fn provider_and_catalog_inspection_require_current_workspace_access() {
     // An Organization Owner without a Membership is as much a stranger as any non-Member.
     for actor in [&stranger, &administrator] {
         assert!(matches!(
-            providers.inspect_providers(actor, workspace.id()).await,
+            providers.listed_providers(actor, workspace.id()).await,
             Err(Error::Workspace(coral_workspace::Error::WorkspaceNotFound))
         ));
         assert!(matches!(
@@ -395,7 +395,7 @@ async fn provider_and_catalog_inspection_require_current_workspace_access() {
         ));
     }
     assert!(matches!(
-        providers.inspect_providers(&member, other.id()).await,
+        providers.listed_providers(&member, other.id()).await,
         Err(Error::Workspace(_))
     ));
     assert!(matches!(
@@ -894,7 +894,7 @@ async fn an_owner_sets_and_removes_a_providers_icon_that_members_read() {
     );
     assert_eq!(
         providers
-            .inspect_providers(&member, workspace.id())
+            .listed_providers(&member, workspace.id())
             .await
             .unwrap()
             .into_iter()

@@ -458,17 +458,6 @@ impl SetupOAuthClient {
     }
 }
 
-/// The Setup one completed callback resolved to, with its safe progress.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SetupAuthorizationCompletion {
-    /// Owner of the Setup the callback state named.
-    pub owner: WorkspaceId,
-    /// The Setup the callback state named.
-    pub setup_id: ProviderSetupId,
-    /// Safe progress after the exchange settled.
-    pub authentication: SetupAuthentication,
-}
-
 /// Authorization metadata inspected anonymously while acquiring a source.
 pub(crate) struct InspectedAuthorization {
     pub(crate) requirement: Option<StoredRequirement>,

@@ -338,7 +338,7 @@ fn current_accounts() -> sea_query::SelectStatement {
         .to_owned()
 }
 
-const ACCOUNT_COLUMNS: [ProviderAccounts; 16] = [
+const ACCOUNT_COLUMNS: [ProviderAccounts; 14] = [
     ProviderAccounts::Id,
     ProviderAccounts::ProviderId,
     ProviderAccounts::WorkspaceId,
@@ -350,8 +350,6 @@ const ACCOUNT_COLUMNS: [ProviderAccounts; 16] = [
     ProviderAccounts::UserId,
     ProviderAccounts::AgentId,
     ProviderAccounts::RequiresAuthorization,
-    ProviderAccounts::GrantedScope,
-    ProviderAccounts::AutomaticRefresh,
     ProviderAccounts::RefreshAttemptId,
     ProviderAccounts::RefreshDeadline,
     ProviderAccounts::TokenExpiresAtUnixNanos,
@@ -1576,7 +1574,6 @@ impl AccountInspectionRow {
 
 #[derive(sqlx::FromRow)]
 struct AccountRow {
-    automatic_refresh: Option<i64>,
     id: String,
     provider_id: String,
     workspace_id: String,
@@ -1588,7 +1585,6 @@ struct AccountRow {
     user_id: Option<String>,
     agent_id: Option<String>,
     requires_authorization: i64,
-    granted_scope: String,
     refresh_attempt_id: Option<String>,
     refresh_deadline: Option<UnixNanos>,
     token_expires_at_unix_nanos: Option<UnixNanos>,
@@ -1611,7 +1607,6 @@ impl StoredReferences {
 impl AccountRow {
     fn decode(self) -> Result<LoadedAccount, Error> {
         Ok(LoadedAccount {
-            automatic_refresh: self.automatic_refresh.map(|value| value != 0),
             id: stored(ProviderAccountId::parse(&self.id), "Provider Account id")?,
             provider_id: stored(ProviderId::parse(&self.provider_id), "Provider id")?,
             workspace_id: stored(WorkspaceId::parse(&self.workspace_id), "Workspace id")?,
@@ -1639,7 +1634,6 @@ impl AccountRow {
                 "Account Agent id",
             )?,
             requires_authorization: self.requires_authorization != 0,
-            granted_scope: self.granted_scope,
             refresh_attempt_id: self.refresh_attempt_id,
             refresh_deadline: self.refresh_deadline,
             token_expires_at: self.token_expires_at_unix_nanos,
@@ -1858,7 +1852,6 @@ mod tests {
     fn a_stored_account_that_does_not_decode_is_corrupt_data() {
         type Break = fn(&mut AccountRow);
         let row = || AccountRow {
-            automatic_refresh: None,
             id: ID.into(),
             provider_id: ID.into(),
             workspace_id: WORKSPACE.into(),
@@ -1870,7 +1863,6 @@ mod tests {
             user_id: Some("user:holder".into()),
             agent_id: None,
             requires_authorization: 0,
-            granted_scope: String::new(),
             refresh_attempt_id: None,
             refresh_deadline: None,
             token_expires_at_unix_nanos: None,

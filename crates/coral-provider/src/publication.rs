@@ -86,10 +86,12 @@ use coral_workspace::{
 use crate::account::setup as setup_credentials;
 use crate::change::{Committed, SearchChange};
 use crate::repository as provider_repository;
+#[cfg(any(test, feature = "test-fixtures"))]
+use crate::require_owner;
 use crate::{
     Error, LifecycleAction, LifecycleActor, LifecycleOutcome, ManagementRequestId, Provider,
     ProviderDisplayName, ProviderId, ProviderModule, ProviderSetupId, ProviderState,
-    PublicationDiagnostic, Started, access, require_owner, require_ready,
+    PublicationDiagnostic, Started, access, require_ready,
 };
 use regeneration::Effect;
 
@@ -1037,6 +1039,7 @@ impl ProviderModule {
     ///
     /// Requires current owner inspection authority. An absent Publication or an
     /// owner mismatch returns [`Error::ProviderPublicationNotFound`].
+    #[cfg(any(test, feature = "test-fixtures"))]
     pub async fn get_regeneration_publication(
         &self,
         actor: &AuthenticatedUser,
@@ -1065,6 +1068,7 @@ impl ProviderModule {
     /// Requires current Workspace Owner authority. An absent Publication
     /// or one from another Workspace returns
     /// [`Error::ProviderPublicationNotFound`].
+    #[cfg(any(test, feature = "test-fixtures"))]
     pub async fn get_publication(
         &self,
         actor: &AuthenticatedUser,

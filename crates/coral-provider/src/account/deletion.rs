@@ -11,7 +11,7 @@ use coral_workspace::{AuthoritySource, ChangeContext};
 /// authorizations retain only their existing safe identifiers.
 /// # Errors
 /// Any credential-state or Event failure must roll back the owning transaction.
-pub async fn delete_workspace_provider_current_in_transaction(
+pub(crate) async fn delete_workspace_provider_current_in_transaction(
     tx: &mut coral_db::Transaction<'_>,
     context: &ChangeContext,
     workspace: &WorkspaceId,

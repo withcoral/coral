@@ -1079,16 +1079,11 @@ async fn disabled_provider_remains_an_administrative_policy_target() {
         .await
         .expect("create Workspace");
     let target = publish_weather_forecast(&providers, &owner, workspace.id(), 51).await;
-    let provider_accesses = providers
-        .inspect_providers(&owner, workspace.id())
-        .await
-        .expect("list Providers");
-    let provider_access = provider_accesses.first().expect("published Provider");
     providers
         .disable_provider(
             &change(owner.clone(), 53, '6'),
-            &workspace.id().clone(),
-            provider_access.id(),
+            workspace.id(),
+            target.provider_id(),
             &IfMatch::any(),
         )
         .await

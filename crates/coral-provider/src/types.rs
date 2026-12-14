@@ -129,8 +129,7 @@ impl ProviderSetupState {
     }
 
     /// Whether the Setup still awaits authorization or discovery.
-    #[must_use]
-    pub const fn is_pre_ready(&self) -> bool {
+    const fn is_pre_ready(&self) -> bool {
         matches!(
             self,
             Self::AwaitingConfiguration | Self::AwaitingAuthorization | Self::AwaitingDiscovery
@@ -481,13 +480,6 @@ impl ProviderSearchCatalog {
         Self { active, tools }
     }
 
-    /// Returns the Provider with its active Generation, as the cheap
-    /// Provider reads return it.
-    #[must_use]
-    pub const fn active_provider(&self) -> &crate::ActiveProvider {
-        &self.active
-    }
-
     /// Returns the stable underlying Provider identity.
     #[must_use]
     pub const fn provider_id(&self) -> &ProviderId {
@@ -633,10 +625,10 @@ pub struct ResolvedCallPath<'a> {
     relative_path: &'a str,
 }
 
+#[cfg(any(test, feature = "test-fixtures"))]
 impl<'a> ResolvedCallPath<'a> {
     /// The Call Path `relative_path` under `call_root`, as if a Tool had
     /// been found there.
-    #[cfg(any(test, feature = "test-fixtures"))]
     #[must_use]
     pub const fn fixture(call_root: &'a ProviderCallRoot, relative_path: &'a str) -> Self {
         Self {
@@ -797,6 +789,7 @@ impl LifecycleOutcome {
         }
     }
 
+    #[cfg(any(test, feature = "test-fixtures"))]
     pub(crate) fn from_storage_str(value: &str) -> Result<Self, Error> {
         match value {
             "accepted" => Ok(Self::Accepted),
@@ -837,6 +830,7 @@ pub struct AdministrativeLifecycleEvent {
 }
 
 impl AdministrativeLifecycleEvent {
+    #[cfg(any(test, feature = "test-fixtures"))]
     #[expect(
         clippy::too_many_arguments,
         reason = "the immutable event projection has one persistence constructor"

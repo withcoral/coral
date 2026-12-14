@@ -391,10 +391,14 @@ async fn an_owner_can_only_disable_and_restore_the_providers_coral_defines() {
                 .map(drop),
             BuiltinChange::ConnectAccount => harness
                 .accounts
-                .start_secret(
+                .start_authorization(
                     &context,
                     workspace.id(),
                     provider.id(),
+                    crate::account::OAuthClient::from_provider(
+                        "https://coral.example.test/oauth/callback".into(),
+                    )
+                    .unwrap(),
                     ManagementRequestId::parse("15000000-0000-4000-8000-000000000612").unwrap(),
                 )
                 .await
@@ -1045,7 +1049,7 @@ async fn management_reads_show_each_principal_the_builtin_tools_it_reaches() {
         let Some(actor) = principal.authenticated_user() else {
             continue;
         };
-        let inspected = providers.inspect_providers(actor, workspace).await.unwrap();
+        let inspected = providers.listed_providers(actor, workspace).await.unwrap();
         assert_eq!(roots(inspected.iter().collect()), listed, "{actor:?}");
         let database = arranged.fixture.database();
         let mut tx = database.begin_read_snapshot().await.unwrap();

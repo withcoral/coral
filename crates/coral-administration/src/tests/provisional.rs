@@ -165,13 +165,18 @@ async fn provisional_credentials_roll_back_with_authority_and_cannot_be_promoted
             .await;
         if remove {
             published.unwrap_err();
-            assert_eq!(
-                providers
-                    .inspect_providers(&owner, workspace.id())
-                    .await
-                    .unwrap(),
-                [] as [coral_provider::Provider; 0]
-            );
+            let mut tx = providers.database().begin_read_snapshot().await.unwrap();
+            let listed = providers
+                .published_providers_in_snapshot(
+                    &mut tx,
+                    &coral_workspace::AuthenticatedPrincipal::user(owner.clone()),
+                    workspace.id(),
+                    coral_db::UnixNanos::new(100),
+                )
+                .await
+                .unwrap();
+            tx.rollback().await.unwrap();
+            assert_eq!(listed, [] as [coral_provider::PublishedProvider; 0]);
         } else {
             let publication = published.unwrap().skip_search();
             let provider = publication.published_provider().unwrap().access().id();

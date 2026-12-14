@@ -149,7 +149,7 @@ async fn reconnect_blocks_prepared_credentials_without_changing_account_or_route
         };
         let before = fixture
             .providers
-            .inspect_providers(&tool.user, &tool.workspace_id)
+            .inspect_provider(&tool.user, &tool.workspace_id, &tool.provider_id)
             .await
             .unwrap();
         let (gate, release) = EnforcementGate::blocking();
@@ -205,7 +205,7 @@ async fn reconnect_blocks_prepared_credentials_without_changing_account_or_route
         );
         let after = fixture
             .providers
-            .inspect_providers(&tool.user, &tool.workspace_id)
+            .inspect_provider(&tool.user, &tool.workspace_id, &tool.provider_id)
             .await
             .unwrap();
         assert_eq!(before, after);
@@ -396,14 +396,19 @@ impl PublicClientAccount {
             .unwrap()
             .1
             .into_owned();
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("state", &state)
+            .append_pair("code", "code-canary")
+            .finish();
+        assert_eq!(
+            accounts.complete_callback(context, &query).await.unwrap(),
+            coral_provider::account::CallbackCompletion::Account {
+                owner: tool.workspace_id.clone(),
+                authorization_id: authorization.id,
+            }
+        );
         accounts
-            .complete_oauth(
-                context,
-                &tool.workspace_id,
-                authorization.id,
-                &state,
-                Secret::new("code-canary".into()).unwrap(),
-            )
+            .get_authorization(context, &tool.workspace_id, authorization.id)
             .await
             .unwrap()
             .account_id
@@ -579,31 +584,22 @@ impl PublicClientAccount {
             "private-upstream-canary",
             "account-metadata-canary",
         ]);
-        assert!(
-            !self
-                .accounts
-                .credential_status(
-                    &self.context,
-                    owner,
-                    &self.tool.provider_id,
-                    self.account_id
-                )
-                .await
-                .unwrap()
-                .requires_authorization
-        );
+        let inspected = self
+            .accounts
+            .get_account(
+                &self.context,
+                owner,
+                &self.tool.provider_id,
+                &coral_provider::account::AccountScope::User,
+            )
+            .await
+            .unwrap()
+            .account
+            .unwrap();
+        assert_eq!(inspected.id, self.account_id);
         assert_eq!(
-            self.accounts
-                .get_account(
-                    &self.context,
-                    owner,
-                    &self.tool.provider_id,
-                    &coral_provider::account::AccountScope::User
-                )
-                .await
-                .map(|view| view.account.map(|account| account.id))
-                .unwrap(),
-            Some(self.account_id)
+            inspected.state,
+            coral_provider::account::AccountState::Ready
         );
     }
 }

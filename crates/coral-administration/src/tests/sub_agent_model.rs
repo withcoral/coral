@@ -153,16 +153,19 @@ impl Fixture {
     }
 
     async fn target(&self, workspace: &WorkspaceId, key: &str) -> ToolPolicyTarget {
-        let providers = self
+        let mut tx = self
             .providers
-            .inspect_providers(&self.owner, workspace)
+            .database()
+            .begin_read_snapshot()
             .await
             .unwrap();
-        let builtin = providers
-            .iter()
-            .find(|one| one.call_root().as_str() == "coral");
+        let builtin = coral_provider::builtin_provider_in_transaction(&mut tx, workspace)
+            .await
+            .unwrap()
+            .unwrap();
+        tx.rollback().await.unwrap();
         let key = ToolKey::parse(key).unwrap();
-        ToolPolicyTarget::new(workspace.clone(), builtin.unwrap().id().clone(), key)
+        ToolPolicyTarget::new(workspace.clone(), builtin, key)
     }
 
     /// The state that the Tools page shows of the Tool, or `None` while the

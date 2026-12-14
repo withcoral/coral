@@ -3,7 +3,6 @@
 //! enforcement tests.
 use crate::tests::*;
 use axum::http::StatusCode;
-use coral_credentials::Secret;
 use coral_provider::account::{AccountModule, OAuthClient, SetupOAuthClient};
 use coral_workspace::WorkspaceId;
 
@@ -175,15 +174,20 @@ pub(crate) async fn complete_oauth(
         .unwrap()
         .1
         .into_owned();
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("state", &state)
+        .append_pair("code", "code-canary")
+        .finish();
+    assert_eq!(
+        accounts.complete_callback(context, &query).await.unwrap(),
+        coral_provider::account::CallbackCompletion::Account {
+            owner: workspace.clone(),
+            authorization_id: authorization.id,
+        }
+    );
     assert_eq!(
         accounts
-            .complete_oauth(
-                context,
-                workspace,
-                authorization.id,
-                &state,
-                Secret::new("code-canary".into()).unwrap()
-            )
+            .get_authorization(context, workspace, authorization.id)
             .await
             .unwrap()
             .state,

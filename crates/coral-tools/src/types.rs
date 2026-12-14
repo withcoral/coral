@@ -1060,6 +1060,7 @@ impl LifecycleAction {
         }
     }
 
+    #[cfg(any(test, feature = "test-fixtures"))]
     pub(crate) fn from_storage_str(value: &str) -> Result<Self, Error> {
         match value {
             "private_tool.created" => Ok(Self::Created),
@@ -1086,6 +1087,7 @@ impl LifecycleOutcome {
         }
     }
 
+    #[cfg(any(test, feature = "test-fixtures"))]
     pub(crate) fn from_storage_str(value: &str) -> Result<Self, Error> {
         match value {
             "accepted" => Ok(Self::Accepted),
@@ -1111,6 +1113,7 @@ pub struct AdministrativeLifecycleEvent {
 }
 
 impl AdministrativeLifecycleEvent {
+    #[cfg(any(test, feature = "test-fixtures"))]
     #[expect(
         clippy::too_many_arguments,
         reason = "the immutable Event is decoded once at its persistence boundary"

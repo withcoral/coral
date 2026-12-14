@@ -303,23 +303,6 @@ impl AccountModule {
         Ok((owner, authorization))
     }
 
-    /// Validates an exact callback, then exchanges the code outside persistence.
-    /// The exchange task survives caller disconnection; duplicate callbacks never
-    /// exchange a code twice. Canceled/expired work cannot connect an Account.
-    /// # Errors
-    /// Rejects mismatched state, actor, or callback input without exposing tokens.
-    pub async fn complete_oauth(
-        &self,
-        context: &ChangeContext,
-        owner: &WorkspaceId,
-        id: AuthorizationId,
-        state: &str,
-        code: Secret,
-    ) -> Result<Authorization, Error> {
-        self.complete_oauth_response(context, owner, id, state, CallbackResponse::Code(code))
-            .await
-    }
-
     async fn complete_oauth_response(
         &self,
         context: &ChangeContext,
