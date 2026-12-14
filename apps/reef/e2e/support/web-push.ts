@@ -1,11 +1,14 @@
 import { execFile, type ExecFileException } from 'node:child_process'
+import { createDecipheriv, createECDH, hkdfSync, randomBytes, type ECDH } from 'node:crypto'
+import { buffer } from 'node:stream/consumers'
 import { mkdir } from 'node:fs/promises'
-import { createServer, request } from 'node:http'
+import { createServer, request as proxyRequest } from 'node:http'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { promisify } from 'node:util'
 import { inject, type TestContext } from 'vitest'
 import { provisionSiblingDatabase } from '../../../../scripts/postgres.ts'
+import type { FixtureAddress } from './config.ts'
 import { listen } from './provider-fixtures.ts'
 import { startStack } from './stack.ts'
 
@@ -37,7 +40,64 @@ async function registrations(sqliteFile: string, postgresURL?: string) {
   }
 }
 
-export async function webPushStack(context: TestContext) {
+// RFC 8291. Each supplied browser has its own key pair. Only the addressed
+// browser can authenticate the single encrypted record and read the JSON.
+function decrypt(record: Buffer, receiver: ECDH, auth: Buffer) {
+  const salt = record.subarray(0, 16)
+  const sender = record.subarray(21, 21 + record[20])
+  const info = Buffer.concat([Buffer.from('WebPush: info\0'), receiver.getPublicKey(), sender])
+  const ikm = Buffer.from(hkdfSync('sha256', receiver.computeSecret(sender), auth, info, 32))
+  const derive = (name: string, size: number) =>
+    Buffer.from(hkdfSync('sha256', ikm, salt, 'Content-Encoding: ' + name + '\0', size))
+  const decipher = createDecipheriv('aes-128-gcm', derive('aes128gcm', 16), derive('nonce', 12))
+  decipher.setAuthTag(record.subarray(-16))
+  const plaintext = Buffer.concat([
+    decipher.update(record.subarray(21 + sender.length, -16)),
+    decipher.final(),
+  ])
+  if (plaintext.at(-1) !== 2 || plaintext.length > 2048) throw new Error('Invalid push record')
+  return JSON.parse(plaintext.subarray(0, -1).toString())
+}
+
+async function pushService(context: TestContext, address: FixtureAddress) {
+  const browsers = new Map<string, { receiver: ECDH; auth: Buffer }>()
+  const requests: string[] = []
+  const messages: unknown[] = []
+  const service = { status: 201, requests, messages }
+  const { origin } = await listen(
+    context,
+    createServer(async (request, response) => {
+      requests.push(request.url!)
+      try {
+        const browser = browsers.get(request.url!)
+        if (
+          !browser ||
+          request.method !== 'POST' ||
+          request.headers['content-encoding'] !== 'aes128gcm'
+        )
+          return response.writeHead(400).end()
+        messages.push(decrypt(await buffer(request), browser.receiver, browser.auth))
+        if (service.status === 307) response.setHeader('Location', '/redirected')
+        response.writeHead(service.status).end('Untrusted service response')
+      } catch {
+        response.writeHead(400).end()
+      }
+    }),
+    address,
+  )
+  return Object.assign(service, {
+    browser(name: string) {
+      const receiver = createECDH('prime256v1')
+      const auth = randomBytes(16)
+      const p256dh = receiver.generateKeys().toString('base64url')
+      const path = '/send/' + name
+      browsers.set(path, { receiver, auth })
+      return { endpoint: origin + path, keys: { p256dh, auth: auth.toString('base64url') } }
+    },
+  })
+}
+
+export async function webPushStack(context: TestContext, enabled = true) {
   const { fixtures, tlsDirectory, runDir, target: main } = inject('reel')
   const bootstrap = inject('reelBootstrap')
   if (!fixtures || !tlsDirectory)
@@ -45,11 +105,20 @@ export async function webPushStack(context: TestContext) {
   const logs = join(runDir, main.name, 'web-push')
   await mkdir(logs, { recursive: true })
   let stack: Awaited<ReturnType<typeof startStack>> | undefined
+  const address = {
+    ...fixtures,
+    tls: {
+      certFile: join(tlsDirectory, 'trusted.pem'),
+      keyFile: join(tlsDirectory, 'trusted.key'),
+      caFile: join(tlsDirectory, 'trusted-ca.pem'),
+    },
+  }
+  const service = await pushService(context, address)
   const https = await listen(
     context,
     createServer((incoming, response) => {
       if (!stack) return response.writeHead(503).end()
-      const upstream = request(
+      const upstream = proxyRequest(
         stack.reefURL,
         {
           method: incoming.method,
@@ -65,14 +134,7 @@ export async function webPushStack(context: TestContext) {
       upstream.on('error', () => response.destroy())
       incoming.pipe(upstream)
     }),
-    {
-      ...fixtures,
-      tls: {
-        certFile: join(tlsDirectory, 'trusted.pem'),
-        keyFile: join(tlsDirectory, 'trusted.key'),
-        caFile: join(tlsDirectory, 'trusted-ca.pem'),
-      },
-    },
+    address,
   )
   const db = await provisionSiblingDatabase(bootstrap.postgresURL, bootstrap.childEnv)
   context.onTestFinished(async () => {
@@ -87,7 +149,7 @@ export async function webPushStack(context: TestContext) {
     postgresURL: db.postgresURL,
     authenticated: true,
     runDir: logs,
-    webPushOrigin: https.origin,
+    webPush: { origin: https.origin, host: address.advertisedHost, enabled },
     privateNetworkAccess: 'https',
   })
   const { sqliteFile, lifecycle } = stack
@@ -96,6 +158,7 @@ export async function webPushStack(context: TestContext) {
   if (!lifecycle) throw new Error('Web Push acceptance requires directory sync')
   return {
     target,
+    service,
     registered: () => registrations(sqliteFile, db.postgresURL),
     async sync(subject: string, disabled: boolean) {
       const response = await fetch(`${lifecycle.url}/lifecycle/v1/members/sync`, {

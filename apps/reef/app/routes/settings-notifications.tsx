@@ -7,6 +7,7 @@ import {
   enableNotifications,
   publicKey,
   PushRefusal,
+  sendTestNotification,
   unavailableReason,
 } from '@/lib/web-push'
 import { NotificationsPage } from '@/views/notifications/notifications-page'
@@ -18,7 +19,7 @@ export default function SettingsNotifications() {
   const csrf = auth.mode === 'required' ? auth.csrfToken : undefined
   const [support, setSupport] = useState<Support>({ unavailable: 'Checking notification support…' })
   const [browser, setBrowser] = useState({ enabled: false, blocked: false })
-  const [busy, setBusy] = useState(false)
+  const [status, setStatus] = useState<'change' | 'test' | 'accepted'>()
   const [error, setError] = useState<string>()
 
   const checkKey = useEffectEvent(async (): Promise<Support> => {
@@ -58,22 +59,26 @@ export default function SettingsNotifications() {
     }
   }, [refresh])
 
-  async function choose(next: boolean) {
-    if (!currentUser || !csrf || busy) return
-    setBusy(true)
+  async function choose(action: 'enable' | 'disable' | 'test') {
+    if (!currentUser || !csrf || status === 'change' || status === 'test') return
+    setStatus(action === 'test' ? 'test' : 'change')
     setError(undefined)
     try {
-      if (!next) await disableNotifications(csrf)
+      if (action === 'test') await sendTestNotification(currentUser, csrf)
+      else if (action === 'disable') await disableNotifications(csrf)
       else if ('key' in support) await enableNotifications(currentUser, csrf, support.key)
+      setStatus(action === 'test' ? 'accepted' : undefined)
     } catch (failure) {
+      setStatus(undefined)
       setError(
         failure instanceof PushRefusal
           ? failure.message
-          : 'Cannot change notifications. Try again.',
+          : action === 'test'
+            ? 'Cannot confirm the test result.'
+            : 'Cannot change notifications. Try again.',
       )
     } finally {
       refresh()
-      setBusy(false)
     }
   }
 
@@ -81,7 +86,8 @@ export default function SettingsNotifications() {
     <NotificationsPage
       enabled={browser.enabled}
       blocked={browser.blocked}
-      busy={busy}
+      status={status}
+      onTest={() => choose('test')}
       unavailable={
         'unavailable' in support
           ? support.unavailable
@@ -90,7 +96,7 @@ export default function SettingsNotifications() {
             : undefined
       }
       error={error}
-      onChoose={choose}
+      onChoose={(on) => choose(on ? 'enable' : 'disable')}
     />
   )
 }

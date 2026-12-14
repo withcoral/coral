@@ -62,9 +62,13 @@ test('Disabling or removing a member ends Web Push in both signed-in browsers', 
 
 // Keep the real HTTPS origin and Service Worker. Supply the two browser APIs
 // that would otherwise need a person and a vendor push service.
-async function supplyBrowser(page: Page, browser: string, initial: NotificationPermission) {
+async function supplyBrowser(
+  page: Page,
+  subscriptions: PushSubscriptionJSON[],
+  initial: NotificationPermission,
+) {
   await page.addInitScript(
-    ({ name, permission }) => {
+    ({ addresses, permission }) => {
       if (!window.PushManager || !window.Notification) return
       const grant = () => sessionStorage.getItem('permission') ?? permission
       Object.defineProperties(Notification, {
@@ -80,20 +84,15 @@ async function supplyBrowser(page: Page, browser: string, initial: NotificationP
       function current() {
         const key = sessionStorage.getItem('pushKey')
         if (!key) return null
-        const endpoint = 'https://fcm.googleapis.com/send/' + name
+        const generation = Number(sessionStorage.getItem('generation'))
+        const browser = addresses[generation]
         return {
-          endpoint,
+          endpoint: browser.endpoint,
           options: { applicationServerKey: new Uint8Array(JSON.parse(key)).buffer },
-          toJSON: () => ({
-            endpoint,
-            keys: {
-              p256dh:
-                'BLn9b-VR0ca83knDNZ32dCHGyjJp-1riX9ZTN40MqV8K_LpQmLqxC_DoHvqvFXO_nGdAB4W9dogZb_sM-uV4JbY',
-              auth: '_ordMnz7uTCmrpBTeUV4Bw',
-            },
-          }),
+          toJSON: () => browser,
           unsubscribe: async () => {
             sessionStorage.removeItem('pushKey')
+            sessionStorage.setItem('generation', String(generation + 1))
             return true
           },
         }
@@ -112,7 +111,7 @@ async function supplyBrowser(page: Page, browser: string, initial: NotificationP
         },
       })
     },
-    { name: browser, permission: initial },
+    { addresses: subscriptions, permission: initial },
   )
 }
 
@@ -128,13 +127,17 @@ async function openNotifications(page: Page) {
 }
 
 test('A member manages Web Push separately in two browsers', async (context) => {
-  const { target, registered } = await webPushStack(context)
+  const { target, registered, service } = await webPushStack(context)
   await loginActor(context, target.authentication.owner, target)
   const member = await newUser(context, 'Sam', true, undefined, target)
   const before = await registered()
 
   async function enable(page: Page, name: string, permission: NotificationPermission) {
-    await supplyBrowser(page, name, permission)
+    await supplyBrowser(
+      page,
+      [service.browser(name), service.browser(name + '-new'), service.browser(name + '-fresh')],
+      permission,
+    )
     await signIn(page, member, target)
     await openNotifications(page)
     expect(await prompts(page)).toBe(0)
@@ -155,6 +158,29 @@ test('A member manages Web Push separately in two browsers', async (context) => 
         async ({ page: other, step: otherStep }) => {
           await otherStep('Use an existing permission in the other browser', async () => {
             await enable(other, 'second', 'granted')
+            expect(await registered()).toBe(before + 2)
+          })
+          await step('Send one encrypted test to the first browser only', async () => {
+            await page.getByRole('button', { name: 'Send a test' }).click()
+            await page.getByText('Test notification accepted by the push service.').waitFor()
+            expect(service.requests).toEqual(['/send/first'])
+            expect(service.messages).toEqual([
+              {
+                web_push: 8030,
+                notification: {
+                  title: 'Coral test notification',
+                  body: 'Notifications are on in this browser.',
+                  tag: 'coral-test',
+                  navigate: target.baseURL + '/settings/notifications',
+                },
+              },
+            ])
+          })
+          await otherStep('Refuse a redirect and keep the second browser registered', async () => {
+            service.status = 307
+            await other.getByRole('button', { name: 'Send a test' }).click()
+            await other.getByText('The push service cannot accept the test notification.').waitFor()
+            expect(service.requests).toEqual(['/send/first', '/send/second'])
             expect(await registered()).toBe(before + 2)
           })
           await step(
@@ -196,7 +222,23 @@ test('A member manages Web Push separately in two browsers', async (context) => 
             await page.getByRole('button', { name: 'Sign in', exact: true }).click()
             await openNotifications(page)
           })
-          await otherStep('The second browser still owns its registration', async () => {
+          await otherStep('Replace a gone subscription on reload', async () => {
+            service.status = 410
+            const send = other.getByRole('button', { name: 'Send a test' })
+            await send.click()
+            await other.getByText('This subscription has expired. Reload the page.').waitFor()
+            expect(await registered()).toBe(before)
+            service.status = 201
+            await other.reload()
+            await expect.poll(registered).toBe(before + 1)
+            await send.click()
+            await other.getByText('Test notification accepted by the push service.').waitFor()
+            expect(service.requests).toEqual([
+              '/send/first',
+              '/send/second',
+              '/send/second-new',
+              '/send/second-fresh',
+            ])
             await toggle(other).click()
             await expect.poll(() => toggle(other).isChecked()).toBe(false)
             expect(await registered()).toBe(before)
@@ -207,4 +249,15 @@ test('A member manages Web Push separately in two browsers', async (context) => 
     },
     { target, label: 'First browser' },
   )
+})
+
+test('A deployment with Web Push off refuses even a direct test request', async (context) => {
+  const { target, service } = await webPushStack(context, false)
+  const owner = await loginActor(context, target.authentication.owner, target)
+  const { endpoint } = service.browser('disabled')
+  const { activity } = managementClients(owner.accessToken, target)
+  await expect(activity.sendWebPushTest({ endpoint })).rejects.toMatchObject({
+    rawMessage: 'WEB_PUSH_DISABLED',
+  })
+  expect(service.requests).toEqual([])
 })

@@ -23,13 +23,20 @@ export function enabledFor(user: string) {
   return localStorage.getItem(preference) === user
 }
 
-export class PushRefusal extends Error {}
+export class PushRefusal extends Error {
+  constructor(
+    message: string,
+    readonly status?: number,
+  ) {
+    super(message)
+  }
+}
 
 // A background renewal must neither navigate on session expiry nor revalidate
 // the open page. Only this private resource action receives the subscription.
 async function post(
   csrf: string,
-  intent: 'key' | 'register' | 'renew' | 'remove',
+  intent: 'key' | 'register' | 'renew' | 'remove' | 'test',
   fields: Record<string, string> = {},
 ) {
   // oxlint-disable-next-line no-restricted-globals -- This resource POST must reject redirects, including sign-in.
@@ -37,11 +44,11 @@ async function post(
     method: 'POST',
     redirect: 'error',
     body: new URLSearchParams({ csrf, intent, ...fields }),
-    signal: AbortSignal.timeout(10000),
+    signal: AbortSignal.timeout(intent === 'test' ? 20_000 : 10_000),
   })
   if (!response.ok) {
     const { error } = await response.json()
-    throw new PushRefusal(error)
+    throw new PushRefusal(error, response.status)
   }
   return response
 }
@@ -133,6 +140,24 @@ async function stopDelivery(csrf: string, subscription: PushSubscription) {
 async function currentSubscription() {
   const registration = await navigator.serviceWorker?.getRegistration('/')
   return registration?.pushManager.getSubscription()
+}
+
+export async function sendTestNotification(user: string, csrf: string) {
+  const subscription = await currentSubscription()
+  if (!subscription || !enabledFor(user) || Notification.permission !== 'granted')
+    throw new PushRefusal('Check your browser notification settings. Reload the page.')
+  try {
+    await post(csrf, 'test', { endpoint: subscription.endpoint })
+  } catch (error) {
+    if (error instanceof PushRefusal && error.status === 410) {
+      // Leave the switch on. The next page load can request a fresh endpoint.
+      await exclusive(async () => {
+        if (enabledFor(user) && (await currentSubscription())?.endpoint === subscription.endpoint)
+          await subscription.unsubscribe().catch(() => {})
+      })
+    }
+    throw error
+  }
 }
 
 export function disableNotifications(csrf: string) {

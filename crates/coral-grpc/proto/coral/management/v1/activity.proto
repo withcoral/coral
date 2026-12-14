@@ -16,6 +16,8 @@ service ActivityService {
   rpc RenewWebPush(RenewWebPushRequest) returns (RenewWebPushResponse);
   // Removes this browser only if the caller owns it.
   rpc RemoveWebPush(RemoveWebPushRequest) returns (RemoveWebPushResponse);
+  // Asks the push service to accept one test for the caller's browser. Never replay.
+  rpc SendWebPushTest(SendWebPushTestRequest) returns (SendWebPushTestResponse);
   // Streams hints that activity changed, with no content.
   rpc WatchActivity(WatchActivityRequest) returns (stream WatchActivityResponse);
   // Lists top-level activity (Tasks and standalone Runs), newest first.
@@ -134,6 +136,14 @@ message RemoveWebPushRequest {
 }
 // Does not reveal whether another User owns the endpoint.
 message RemoveWebPushResponse {}
+
+// Selects a registered browser without replacing its keys.
+message SendWebPushTestRequest {
+  // The secret HTTPS endpoint of the subscription.
+  string endpoint = 1;
+}
+// The push service accepted the message. Display is not guaranteed.
+message SendWebPushTestResponse {}
 
 // Watches the calling User's activity. The request has no options.
 message WatchActivityRequest {}

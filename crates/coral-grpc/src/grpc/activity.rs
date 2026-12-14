@@ -330,6 +330,12 @@ fn web_push_error(error: &coral_notifications::Error) -> Status {
             status::safe_status(Code::InvalidArgument, "WEB_PUSH_HOST_NOT_ALLOWED")
         }
         Error::BrowserKeys => status::safe_status(Code::InvalidArgument, "INVALID_WEB_PUSH_KEYS"),
+        Error::Gone => status::safe_status(Code::FailedPrecondition, "WEB_PUSH_GONE"),
+        Error::NotRegistered => {
+            status::safe_status(Code::FailedPrecondition, "WEB_PUSH_NOT_REGISTERED")
+        }
+        Error::Refused => status::safe_status(Code::Unavailable, "WEB_PUSH_REFUSED"),
+        Error::Unconfirmed => status::safe_status(Code::Unavailable, "WEB_PUSH_UNCONFIRMED"),
         Error::Unavailable | Error::Database(_) => status::unavailable(),
     }
 }
@@ -383,6 +389,18 @@ impl wire::activity_service_server::ActivityService for GrpcServices {
             .await
             .map_err(|error| web_push_error(&error))?;
         Ok(Response::new(wire::RemoveWebPushResponse {}))
+    }
+
+    async fn send_web_push_test(
+        &self,
+        request: Request<wire::SendWebPushTestRequest>,
+    ) -> Result<Response<wire::SendWebPushTestResponse>, Status> {
+        let user = self.management_user(&request).await?;
+        self.web_push
+            .send_test(&user, &request.into_inner().endpoint, user.now())
+            .await
+            .map_err(|error| web_push_error(&error))?;
+        Ok(Response::new(wire::SendWebPushTestResponse {}))
     }
 
     type WatchActivityStream =

@@ -41,7 +41,7 @@ pub use destination::{
 #[cfg(feature = "transport")]
 mod transport;
 #[cfg(feature = "transport")]
-pub use transport::{Client, FetchError, MetadataClient};
+pub use transport::{Client, FetchError, MetadataClient, PushClient, PushFailure};
 
 use std::collections::BTreeSet;
 use std::fmt;

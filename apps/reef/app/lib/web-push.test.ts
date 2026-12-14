@@ -3,6 +3,8 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import {
   disableNotifications,
+  PushRefusal,
+  sendTestNotification,
   signOutNotifications,
   enabledFor,
   enableNotifications,
@@ -71,6 +73,30 @@ it('shares the key request when Settings opens during renewal and checks again l
   expect(requests).toEqual(['register', 'key', 'renew'])
   await publicKey(csrf)
   expect(requests.at(-1)).toBe('key')
+})
+
+it('tests only the current subscription without registering or prompting', async () => {
+  await enableNotifications(user, csrf, key)
+  await sendTestNotification(user, csrf)
+  expect(requests).toEqual(['register', 'test'])
+  expect(Object.fromEntries(resource.mock.lastCall![1].body as URLSearchParams)).toEqual({
+    csrf,
+    intent: 'test',
+    endpoint: subscription.endpoint,
+  })
+  await expect(sendTestNotification('users/other', csrf)).rejects.toThrow(PushRefusal)
+  Object.assign(Notification, { permission: 'default' })
+  await expect(sendTestNotification(user, csrf)).rejects.toThrow(PushRefusal)
+  expect(requests).toEqual(['register', 'test'])
+  expect(Notification.requestPermission).not.toHaveBeenCalled()
+})
+
+it('discards a gone subscription but keeps the browser opted in for a fresh one', async () => {
+  await enableNotifications(user, csrf, key)
+  resource.mockResolvedValueOnce(Response.json({ error: 'Expired' }, { status: 410 }))
+  await expect(sendTestNotification(user, csrf)).rejects.toThrow('Expired')
+  expect(unsubscribe).toHaveBeenCalledOnce()
+  expect(enabledFor(user)).toBe(true)
 })
 
 it('sign-out stops later renewal even if the browser refuses to unsubscribe', async () => {

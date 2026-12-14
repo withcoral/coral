@@ -5761,6 +5761,16 @@ pub struct RemoveWebPushRequest {
 /// Does not reveal whether another User owns the endpoint.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct RemoveWebPushResponse {}
+/// Selects a registered browser without replacing its keys.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SendWebPushTestRequest {
+    /// The secret HTTPS endpoint of the subscription.
+    #[prost(string, tag = "1")]
+    pub endpoint: ::prost::alloc::string::String,
+}
+/// The push service accepted the message. Display is not guaranteed.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SendWebPushTestResponse {}
 /// Watches the calling User's activity. The request has no options.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct WatchActivityRequest {}
@@ -7861,6 +7871,36 @@ pub mod activity_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
+        /// Asks the push service to accept one test for the caller's browser. Never replay.
+        pub async fn send_web_push_test(
+            &mut self,
+            request: impl tonic::IntoRequest<super::SendWebPushTestRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::SendWebPushTestResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/coral.management.v1.ActivityService/SendWebPushTest",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new(
+                        "coral.management.v1.ActivityService",
+                        "SendWebPushTest",
+                    ),
+                );
+            self.inner.unary(req, path, codec).await
+        }
         /// Streams hints that activity changed, with no content.
         pub async fn watch_activity(
             &mut self,
@@ -8427,6 +8467,14 @@ pub(crate) mod activity_service_server {
             tonic::Response<super::RemoveWebPushResponse>,
             tonic::Status,
         >;
+        /// Asks the push service to accept one test for the caller's browser. Never replay.
+        async fn send_web_push_test(
+            &self,
+            request: tonic::Request<super::SendWebPushTestRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::SendWebPushTestResponse>,
+            tonic::Status,
+        >;
         /// Server streaming response type for the WatchActivity method.
         type WatchActivityStream: tonic::codegen::tokio_stream::Stream<
                 Item = std::result::Result<super::WatchActivityResponse, tonic::Status>,
@@ -8837,6 +8885,52 @@ pub(crate) mod activity_service_server {
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = RemoveWebPushSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/coral.management.v1.ActivityService/SendWebPushTest" => {
+                    #[allow(non_camel_case_types)]
+                    struct SendWebPushTestSvc<T: ActivityService>(pub Arc<T>);
+                    impl<
+                        T: ActivityService,
+                    > tonic::server::UnaryService<super::SendWebPushTestRequest>
+                    for SendWebPushTestSvc<T> {
+                        type Response = super::SendWebPushTestResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::SendWebPushTestRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as ActivityService>::send_web_push_test(&inner, request)
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = SendWebPushTestSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(

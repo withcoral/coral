@@ -3,9 +3,10 @@
 //! `web-push-native` 0.6 supplies P-256 and builds an encrypted HTTP request
 //! without sending it. Its optional VAPID helper drops non-default ports from
 //! the audience and derives expiry from the system clock and message TTL.
-//! The signing test uses Coral's `jsonwebtoken` instead so the audience keeps
+//! Delivery uses Coral's `jsonwebtoken` instead so the audience keeps
 //! the full origin ([RFC 8292](https://www.rfc-editor.org/rfc/rfc8292#section-2))
 //! and Coral controls expiry independently of the request deadline.
+mod delivery;
 mod repository;
 #[cfg(test)]
 mod tests;
@@ -13,7 +14,9 @@ mod tests;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use coral_credentials::CredentialVault;
 use coral_db::{Database, Transaction, UnixNanos};
-use coral_outbound::{EndpointUrl, PushEndpoint, PushError, PushHosts};
+use coral_outbound::{
+    DestinationPolicy, EndpointUrl, PushClient, PushEndpoint, PushError, PushHosts,
+};
 use coral_workspace::{AuthenticatedUser, OrganizationModule, UserId};
 use std::sync::Arc;
 use std::time::Duration;
@@ -40,6 +43,18 @@ pub enum Error {
     /// Invalid subscription keys.
     #[error("invalid browser keys")]
     BrowserKeys,
+    /// The caller has no current registration for this browser.
+    #[error("browser is not registered")]
+    NotRegistered,
+    /// The service reported that the selected subscription has expired.
+    #[error("subscription expired")]
+    Gone,
+    /// The push service did not accept the test.
+    #[error("push service refused the notification")]
+    Refused,
+    /// The push service may have received the request.
+    #[error("push service acceptance unknown")]
+    Unconfirmed,
     /// A storage operation failed.
     #[error("Web Push storage failed")]
     Database(#[from] coral_db::Error),
@@ -72,7 +87,8 @@ impl From<coral_workspace::Error> for Error {
 pub struct WebPush {
     database: Arc<Database>,
     vault: CredentialVault,
-    hosts: Option<PushHosts>,
+    client: Option<PushClient>,
+    reef: String,
 }
 
 const MAX_BROWSERS: u64 = 20;
@@ -147,26 +163,39 @@ impl<'a> Subscription<'a> {
         auth: &'a str,
     ) -> Result<Self, Error> {
         let endpoint = hosts.endpoint(endpoint)?;
+        BrowserKeys::decode(p256dh, auth)?;
+        Ok(Self {
+            endpoint,
+            p256dh,
+            auth,
+        })
+    }
+}
+
+struct BrowserKeys {
+    public: web_push_native::p256::PublicKey,
+    auth: web_push_native::Auth,
+}
+
+impl BrowserKeys {
+    fn decode(p256dh: &str, auth: &str) -> Result<Self, Error> {
         if p256dh.len() != 87 || auth.len() != 22 {
             return Err(Error::BrowserKeys);
         }
         let key = URL_SAFE_NO_PAD
             .decode(p256dh)
             .map_err(|_invalid| Error::BrowserKeys)?;
-        if key.len() != 65
-            || key.first() != Some(&4)
-            || web_push_native::p256::PublicKey::from_sec1_bytes(&key).is_err()
-            || !URL_SAFE_NO_PAD
-                .decode(auth)
-                .is_ok_and(|bytes| bytes.len() == 16)
-        {
+        if key.first() != Some(&4) {
             return Err(Error::BrowserKeys);
         }
-        Ok(Self {
-            endpoint,
-            p256dh,
-            auth,
-        })
+        let public = web_push_native::p256::PublicKey::from_sec1_bytes(&key)
+            .map_err(|_failure| Error::BrowserKeys)?;
+        let auth = URL_SAFE_NO_PAD
+            .decode(auth)
+            .map_err(|_failure| Error::BrowserKeys)?
+            .try_into()
+            .map_err(|_failure| Error::BrowserKeys)?;
+        Ok(Self { public, auth })
     }
 }
 
@@ -183,14 +212,27 @@ pub async fn remove_user_subscriptions_in_transaction(
 }
 
 impl WebPush {
-    /// Pass no hosts when the deployment cannot offer Web Push.
-    #[must_use]
-    pub fn new(database: Arc<Database>, vault: CredentialVault, hosts: Option<PushHosts>) -> Self {
-        Self {
+    /// Pass the validated Reef origin and no hosts when Web Push is off.
+    /// # Errors
+    /// Returns a setup error if the guarded HTTP client cannot start.
+    pub fn new(
+        database: Arc<Database>,
+        vault: CredentialVault,
+        hosts: Option<PushHosts>,
+        reef: &str,
+        policy: DestinationPolicy,
+    ) -> Result<Self, Error> {
+        let client = hosts
+            .filter(|_| reef.starts_with("https://"))
+            .map(|hosts| PushClient::new(hosts, policy))
+            .transpose()
+            .map_err(|_failure| Error::Unavailable)?;
+        Ok(Self {
             database,
             vault,
-            hosts,
-        }
+            client,
+            reef: reef.to_owned(),
+        })
     }
 
     async fn begin(&self, user: &AuthenticatedUser) -> Result<Transaction<'_>, Error> {
@@ -205,7 +247,7 @@ impl WebPush {
     /// # Errors
     /// Refuses disabled deployments, callers without membership and storage failures.
     pub async fn public_key(&self, user: &AuthenticatedUser) -> Result<String, Error> {
-        self.hosts.as_ref().ok_or(Error::Disabled)?;
+        self.client.as_ref().ok_or(Error::Disabled)?;
         let mut tx = self.begin(user).await?;
         let key = if let Some(key) = repository::hold_key(&mut tx, &self.vault).await? {
             key
@@ -229,7 +271,7 @@ impl WebPush {
         p256dh: &'a str,
         auth: &'a str,
     ) -> Result<Registration<'a>, Error> {
-        let hosts = self.hosts.as_ref().ok_or(Error::Disabled)?;
+        let hosts = self.client.as_ref().ok_or(Error::Disabled)?.hosts();
         let browser = Subscription::parse(hosts, endpoint, p256dh, auth)?;
         Ok(Registration {
             transaction: self.begin(user).await?,
@@ -259,7 +301,7 @@ impl WebPush {
         let url = PushEndpoint::parse_for_removal(endpoint)?;
         let mut tx = self.begin(user).await?;
         let id = repository::digest(&url);
-        let removed = repository::remove(&mut tx, user.user_id(), &id).await?;
+        let removed = repository::remove(&mut tx, user.user_id(), &id, None).await?;
         tx.commit().await?;
         Ok(removed)
     }

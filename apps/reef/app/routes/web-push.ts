@@ -38,6 +38,10 @@ export async function action({ request, context }: Route.ActionArgs) {
         }
         break
       }
+      case 'test':
+        // Leave time for Coral's ten-second push timeout to return a result.
+        await activity.sendWebPushTest({ endpoint: field(form, 'endpoint') }, { timeoutMs: 15_000 })
+        break
       case 'remove':
         await activity.removeWebPush({ endpoint: field(form, 'endpoint') })
         break
@@ -50,6 +54,14 @@ export async function action({ request, context }: Route.ActionArgs) {
       if (error.code === Code.Unimplemented || error.rawMessage === 'WEB_PUSH_DISABLED')
         return refused(503, 'Browser notifications are unavailable.')
       switch (error.rawMessage) {
+        case 'WEB_PUSH_GONE':
+          return refused(410, 'This subscription has expired. Reload the page.')
+        case 'WEB_PUSH_NOT_REGISTERED':
+          return refused(409, 'Turn notifications off. Then turn them on again.')
+        case 'WEB_PUSH_REFUSED':
+          return refused(502, 'The push service cannot accept the test notification.')
+        case 'WEB_PUSH_UNCONFIRMED':
+          return refused(502, 'No confirmation from the push service.')
         case 'WEB_PUSH_HOST_NOT_ALLOWED':
           return refused(400, 'Your organization does not allow this push service.')
         case 'INVALID_WEB_PUSH_ENDPOINT':

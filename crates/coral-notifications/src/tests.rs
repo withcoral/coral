@@ -57,7 +57,10 @@ impl Fixture {
             self.database.database(),
             CredentialVault::open(&self.dir.path().join(file)).unwrap(),
             hosts,
+            "https://reef.example.test",
+            DestinationPolicy::default(),
         )
+        .unwrap()
     }
 
     fn push(&self) -> WebPush {
@@ -360,56 +363,40 @@ async fn refused_registrations_leave_all_subscriptions_unchanged() {
     assert!(off.remove(&f.owner.user, url).await.unwrap());
 }
 
-/// Exercise the transport boundary without sending anything. The native VAPID
-/// helper drops :8443 and uses the message TTL as the token lifetime.
-#[test]
-fn an_encrypted_post_can_use_an_explicit_expiry_and_the_full_origin() {
-    use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation};
-    use web_push_native::{WebPushBuilder, p256::pkcs8::EncodePrivateKey as _};
-    let key = SecretKey::generate();
-    let stored = key.to_bytes();
-    let signing = SecretKey::from_slice(&stored)
-        .unwrap()
-        .to_pkcs8_der()
-        .unwrap();
-    let browser = SecretKey::generate();
-    let auth = [7; 16];
-    let mut post = WebPushBuilder::new(
-        "https://push.example.test:8443/send/1".parse().unwrap(),
-        browser.public_key(),
-        auth,
-    )
-    .with_valid_duration(std::time::Duration::from_secs(30))
-    .build("hello")
-    .unwrap();
-    let claims = serde_json::json!({"aud":"https://push.example.test:8443", "sub":"https://reef.example.test", "exp":3600});
-    let token = jsonwebtoken::encode(
-        &Header::new(Algorithm::ES256),
-        &claims,
-        &EncodingKey::from_ec_der(signing.as_bytes()),
-    )
-    .unwrap();
-    let public = key.public_key().as_affine().to_sec1_point(false);
-    let encoded = URL_SAFE_NO_PAD.encode(public.as_bytes());
-    post.headers_mut().insert(
-        "authorization",
-        format!("vapid t={token}, k={encoded}").parse().unwrap(),
+#[tokio::test]
+async fn a_test_requires_current_ownership_and_the_current_deployment_policy() {
+    let f = Fixture::new().await;
+    let endpoint = "https://127.0.0.1:8443/send/private";
+    let push = f.instance(
+        "original",
+        Some(PushHosts::new(&["127.0.0.1".into()]).unwrap()),
     );
-    assert_eq!(post.method(), "POST");
-    assert_eq!(post.headers()["ttl"], "30");
-    assert_eq!(post.headers()["content-encoding"], "aes128gcm");
-    let mut validation = Validation::new(Algorithm::ES256);
-    validation.validate_exp = false;
-    validation.set_audience(&["https://push.example.test:8443"]);
-    let verified = jsonwebtoken::decode::<serde_json::Value>(
-        &token,
-        &DecodingKey::from_ec_der(public.as_bytes()),
-        &validation,
-    )
-    .unwrap();
-    assert_eq!(verified.claims.get("exp"), Some(&serde_json::json!(3600)));
-    assert_eq!(
-        web_push_native::decrypt(post.into_body(), &browser, &auth).unwrap(),
-        b"hello"
-    );
+    push.public_key(&f.owner.user).await.unwrap();
+    f.owner.register(&push, endpoint, 1).await.unwrap();
+    f.member.register(&push, endpoint, 2).await.unwrap();
+    let now = UnixNanos::new(3);
+    assert!(matches!(
+        push.send_test(&f.owner.user, endpoint, now).await,
+        Err(Error::NotRegistered)
+    ));
+    assert!(matches!(
+        f.instance("original", None)
+            .send_test(&f.member.user, endpoint, now)
+            .await,
+        Err(Error::Disabled)
+    ));
+    assert!(matches!(
+        f.push().send_test(&f.member.user, endpoint, now).await,
+        Err(Error::HostNotAllowed)
+    ));
+    assert!(matches!(
+        push.send_test(&f.member.user, endpoint, now).await,
+        Err(Error::HostNotAllowed)
+    ));
+    assert!(matches!(
+        push.send_test(&f.member.user, endpoint, now.saturating_add(IDLE_LIMIT))
+            .await,
+        Err(Error::NotRegistered)
+    ));
+    assert!(push.remove(&f.member.user, endpoint).await.unwrap());
 }

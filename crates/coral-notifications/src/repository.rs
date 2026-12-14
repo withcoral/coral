@@ -104,6 +104,10 @@ pub(super) fn digest(endpoint: &EndpointUrl<PushEndpoint>) -> String {
     URL_SAFE_NO_PAD.encode(Sha256::digest(endpoint.as_url().as_str().as_bytes()))
 }
 
+fn subscription_record(id: &str, user: &UserId) -> String {
+    format!("notification_subscriptions:{id}:{user}")
+}
+
 fn seal_subscription(
     vault: &CredentialVault,
     user: &UserId,
@@ -113,7 +117,7 @@ fn seal_subscription(
     let browser =
         Zeroizing::new(serde_json::to_string(subscription).map_err(|_failure| Error::Unavailable)?);
     let sealed = vault
-        .seal(&format!("notification_subscriptions:{id}:{user}"), &browser)
+        .seal(&subscription_record(&id, user), &browser)
         .map_err(|_failure| Error::Unavailable)?;
     Ok((id, sealed))
 }
@@ -178,22 +182,88 @@ pub(super) async fn register(
     Ok((written == 1).then_some(id))
 }
 
+pub(super) struct RegisteredBrowser {
+    pub keys: super::BrowserKeys,
+    pub last_signed_in_at: UnixNanos,
+    pub sealed: String,
+}
+
+pub(super) async fn browser(
+    tx: &mut Transaction<'_>,
+    vault: &CredentialVault,
+    user: &UserId,
+    endpoint: &EndpointUrl<PushEndpoint>,
+) -> Result<Option<RegisteredBrowser>, Error> {
+    use NotificationSubscriptions as S;
+    #[derive(serde::Deserialize)]
+    struct Stored<'a> {
+        endpoint: &'a str,
+        p256dh: &'a str,
+        auth: &'a str,
+    }
+    let id = digest(endpoint);
+    let row: Option<(String, UnixNanos)> = tx
+        .fetch_optional(
+            Query::select()
+                .columns([S::SealedSubscription, S::LastSignedInAt])
+                .from(S::Table)
+                .and_where(Expr::col(S::EndpointDigest).eq(id.as_str()))
+                .and_where(Expr::col(S::UserId).eq(user.as_str()))
+                .to_owned(),
+        )
+        .await?;
+    let Some((sealed, last_signed_in_at)) = row else {
+        return Ok(None);
+    };
+    let json = vault
+        .open_sealed(&subscription_record(&id, user), &sealed)
+        .map_err(|_failure| Error::Unavailable)?;
+    let stored: Stored<'_> = serde_json::from_str(&json).map_err(|_failure| Error::Unavailable)?;
+    if stored.endpoint != endpoint.as_url().as_str() {
+        return Err(Error::Unavailable);
+    }
+    let keys = super::BrowserKeys::decode(stored.p256dh, stored.auth)?;
+    Ok(Some(RegisteredBrowser {
+        keys,
+        last_signed_in_at,
+        sealed,
+    }))
+}
+
+pub(super) async fn signing_key(
+    tx: &mut Transaction<'_>,
+    vault: &CredentialVault,
+) -> Result<SecretKey, Error> {
+    let row: Option<(Option<String>,)> = tx
+        .fetch_optional(
+            Query::select()
+                .column(WebPushKeys::SealedPrivateKey)
+                .from(WebPushKeys::Table)
+                .to_owned(),
+        )
+        .await?;
+    row.and_then(|(value,)| value)
+        .and_then(|sealed| open_key(vault, &sealed))
+        .ok_or(Error::Unavailable)
+}
+
 pub(super) async fn remove(
     tx: &mut Transaction<'_>,
     user: &UserId,
     id: &str,
+    sent_registration: Option<&RegisteredBrowser>,
 ) -> Result<bool, coral_db::Error> {
     use NotificationSubscriptions as S;
-    Ok(tx
-        .execute_change(
-            Query::delete()
-                .from_table(S::Table)
-                .and_where(Expr::col(S::UserId).eq(user.as_str()))
-                .and_where(Expr::col(S::EndpointDigest).eq(id))
-                .to_owned(),
-        )
-        .await?
-        == 1)
+    let mut delete = Query::delete();
+    delete
+        .from_table(S::Table)
+        .and_where(Expr::col(S::UserId).eq(user.as_str()))
+        .and_where(Expr::col(S::EndpointDigest).eq(id));
+    // A late 410 must not end a renewal made while the POST was in flight.
+    if let Some(sent) = sent_registration {
+        delete.and_where(Expr::col(S::SealedSubscription).eq(sent.sealed.as_str()));
+    }
+    Ok(tx.execute_change(delete).await? == 1)
 }
 
 pub(super) async fn delete_user_subscriptions(
