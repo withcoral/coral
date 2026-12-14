@@ -801,6 +801,20 @@ describe('the task filter', () => {
   })
 })
 
+const waveId = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
+const waveBarrier = (expected: number) => {
+  let arrived = 0
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  return async () => {
+    arrived += 1
+    if (arrived === expected) release()
+    await gate
+  }
+}
+
 describe('tool calls inside tool calls', () => {
   // Catches: a trace that asks for a tool call's calls in a way the loader does not answer,
   // so the waterfall never shows them or says they are unavailable.
@@ -860,6 +874,173 @@ describe('tool calls inside tool calls', () => {
       [nested.inner, nested.leaf],
     ])
     expect(page.branches[nested.inner]?.rows.map((row) => row.name)).toEqual([nested.leaf])
+  })
+
+  // Catches: sequential awaiting across expanded tasks, runs, or sibling tool-call waves,
+  // unbounded fan-out above 16 reads, non-deterministic branch order when later reads finish
+  // first, one unavailable branch failing its siblings, or sibling workers starting queued reads
+  // after a fatal failure.
+  it('loads each expansion wave concurrently with bounded fan-out and deterministic order', async () => {
+    const tasks = [1, 2, 3].map((n) => `${workspace}/tasks/${waveId(100 + n)}`)
+    const runs = [1, 2, 3].map((n) => `${workspace}/runs/${waveId(200 + n)}`)
+    const siblings = Array.from(
+      { length: 18 },
+      (_, index) => `${workspace}/invocations/${waveId(300 + index)}`,
+    )
+
+    const taskWave = waveBarrier(3)
+    const runWave = waveBarrier(3)
+    const callCapWave = waveBarrier(16)
+    const failWave = waveBarrier(16)
+    let inFlightCalls = 0
+    let maxInFlightCalls = 0
+    let failFirstCall = false
+    const startedOnFailure: string[] = []
+    let releaseSiblings!: () => void
+    const afterFailure = new Promise<void>((resolve) => {
+      releaseSiblings = resolve
+    })
+    let allDrained!: () => void
+    const drained = new Promise<void>((resolve) => {
+      allDrained = resolve
+    })
+
+    const { api } = coral({
+      activity: {
+        browseRequiredActions: () => ({ actions: [], actionCount: 0n }),
+        browseActivityRoots: () => ({
+          roots: [
+            ...tasks.map((name, index) => ({
+              record: {
+                case: 'task' as const,
+                value: {
+                  ...goal,
+                  name,
+                  startedAtUnixNanos: BigInt(10 - index) * 1_000_000_000n,
+                },
+              },
+            })),
+            ...runs.map((name, index) => ({
+              record: {
+                case: 'run' as const,
+                value: {
+                  ...execution,
+                  name,
+                  task: '',
+                  requiresAction: false,
+                  actionPage: undefined,
+                  startedAtUnixNanos: BigInt(5 - index) * 1_000_000_000n,
+                },
+              },
+            })),
+          ],
+        }),
+        inspectTask: async (input) => {
+          await taskWave()
+          if (input.name === tasks[0]) await Promise.resolve()
+          if (input.name === tasks[1]) refuse('task unavailable', Code.NotFound)
+          return {
+            task: { ...goal, name: input.name },
+            offset: 0n,
+            total: 0n,
+            interactions: [],
+            nextAfter: '',
+          }
+        },
+        browseRunEntries: async (input) => {
+          if (input.level?.case !== 'parent') {
+            await runWave()
+            if (input.name === runs[0]) await Promise.resolve()
+            if (input.name === runs[1]) refuse('run unavailable', Code.NotFound)
+            const entries =
+              input.name === runs[0]
+                ? siblings.map((name) => ({
+                    record: {
+                      case: 'invocation' as const,
+                      value: {
+                        ...tool,
+                        name,
+                        run: runs[0]!,
+                        task: '',
+                        callPath: 'coral.private.outer',
+                        toolKind: ActivityToolKind.PRIVATE,
+                        requiresAction: false,
+                        state: ActivityInvocationState.ENDED,
+                        outcome: ActivityInvocationOutcome.UPSTREAM_OUTCOME,
+                      },
+                    },
+                  }))
+                : []
+            return {
+              run: { ...execution, name: input.name, task: '', requiresAction: false },
+              entries,
+              total: BigInt(entries.length),
+              offset: 0n,
+              nextAfter: 0n,
+              hasMore: false,
+            }
+          }
+          const parent = input.level.value
+          inFlightCalls += 1
+          maxInFlightCalls = Math.max(maxInFlightCalls, inFlightCalls)
+          try {
+            if (failFirstCall) {
+              startedOnFailure.push(parent)
+              await failWave()
+              if (parent === siblings[0]) refuse('storage down', Code.Internal)
+              await afterFailure
+            } else {
+              if (siblings.indexOf(parent) < 16) await callCapWave()
+              if (parent === siblings[0]) await Promise.resolve()
+              if (parent === siblings[2]) refuse('call unavailable', Code.NotFound)
+            }
+            return {
+              run: { ...execution, name: runs[0]!, task: '', requiresAction: false },
+              entries: [],
+              total: 0n,
+              offset: 0n,
+              nextAfter: 0n,
+              hasMore: false,
+            }
+          } finally {
+            inFlightCalls -= 1
+            if (failFirstCall && inFlightCalls === 0) allDrained()
+          }
+        },
+      },
+    })
+
+    // First load proves parallel 3-task + 3-run waves with deterministic order & fallback.
+    const multiRoot = await loadActivity(request({ expand: [...tasks, ...runs], tree: '1' }), api, {
+      scope,
+    })
+    expect(Object.keys(multiRoot.branches)).toEqual([...tasks, ...runs])
+    expect(multiRoot.branches[tasks[1]!]).toMatchObject({ unavailable: true, rows: [] })
+    expect(multiRoot.branches[runs[1]!]).toMatchObject({ unavailable: true, rows: [] })
+    expect(multiRoot.branches[tasks[2]!]?.unavailable).toBe(false)
+    expect(multiRoot.branches[runs[2]!]?.unavailable).toBe(false)
+
+    // Second load expands 1 run + 18 sibling private-tool calls (19 <= 20 max expanded).
+    const wideCalls = await loadActivity(
+      request({ expand: [runs[0]!, ...siblings], tree: '1' }),
+      api,
+      { scope },
+    )
+    expect(maxInFlightCalls).toBe(16)
+    expect(Object.keys(wideCalls.branches)).toEqual([runs[0]!, ...siblings])
+    expect(wideCalls.branches[siblings[2]!]).toMatchObject({ unavailable: true, rows: [] })
+    expect(wideCalls.branches[siblings[0]!]?.unavailable).toBe(false)
+    expect(wideCalls.branches[siblings[17]!]?.unavailable).toBe(false)
+
+    // Third load verifies queued reads past the concurrency cap never start after a fatal failure.
+    failFirstCall = true
+    await expect(
+      loadActivity(request({ expand: [runs[0]!, ...siblings], tree: '1' }), api, { scope }),
+    ).rejects.toThrow(/storage down/)
+    releaseSiblings()
+    await drained
+    await Promise.resolve()
+    expect(startedOnFailure).toEqual(siblings.slice(0, 16))
   })
 })
 

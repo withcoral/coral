@@ -195,6 +195,60 @@ pub(crate) fn v8_compiler(compiler: Arc<dyn CompilerClient>) -> Arc<dyn Authored
     })
 }
 
+#[cfg(any(test, feature = "test-fixtures"))]
+struct StubCompilerClient;
+
+#[cfg(any(test, feature = "test-fixtures"))]
+#[async_trait::async_trait]
+impl CompilerClient for StubCompilerClient {
+    async fn analyze(
+        &self,
+        _time_left: Duration,
+        sources: &[AnalyzedSource],
+    ) -> Result<Vec<SourceReferences>, coral_run_executor::AnalysisError> {
+        Ok(vec![SourceReferences::default(); sources.len()])
+    }
+
+    async fn compile(
+        &self,
+        _time_left: Duration,
+        _source: &str,
+        _linked_tools: &[coral_v8::LinkedToolSource],
+        _builtin_tools: &coral_run_executor::BuiltinTools,
+        _callable: Option<&[String]>,
+    ) -> Result<coral_v8::CompiledProgram, coral_run_executor::CompileError> {
+        Err(coral_run_executor::CompileError::Unavailable(
+            coral_run_executor::Unavailable::NoCompiler,
+        ))
+    }
+
+    async fn prepare(
+        &self,
+        _time_left: Duration,
+        _source: &str,
+        _builtin_tools: &coral_run_executor::BuiltinTools,
+        _declarations: Option<&CoralDeclarations>,
+    ) -> Result<coral_v8::AuthoredToolCompilation, coral_run_executor::CompileError> {
+        Ok(coral_v8::AuthoredToolCompilation::new(
+            "declare const _default: () => Promise<number>;\nexport default _default;\n".to_owned(),
+            Ok(Vec::new()),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            coral_v8::ToolReferences::default(),
+            None,
+        ))
+    }
+}
+
+/// A non-executing compiler client that prepares trivial Authored Tool fixtures
+/// without starting V8, for tests whose subject is not compilation.
+#[cfg(any(test, feature = "test-fixtures"))]
+#[must_use]
+pub fn stub_compiler_client() -> Arc<dyn CompilerClient> {
+    Arc::new(StubCompilerClient)
+}
+
 /// Prepares authored sources of both kinds, through the process's one warm
 /// compiler.
 #[derive(Clone)]

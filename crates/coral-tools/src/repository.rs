@@ -313,6 +313,46 @@ pub(crate) async fn list_current_records_in_transaction(
         .collect()
 }
 
+/// How many Tool Keys one path read binds, well under SQLite's parameter
+/// limit alongside the Workspace and Principal predicates.
+const TOOLS_PER_STATEMENT: usize = 500;
+
+/// The path relative to `coral.private` of each of `tools` that names one of
+/// `principal`'s own current Private Tools in the Workspace, by Tool Key.
+pub(crate) async fn own_tool_paths_in_transaction(
+    transaction: &mut Transaction<'_>,
+    workspace_id: &WorkspaceId,
+    principal: &Principal,
+    tools: &[coral_catalog::ToolKey],
+) -> Result<BTreeMap<coral_catalog::ToolKey, PrivateToolPath>, Error> {
+    if tools.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let mut paths = BTreeMap::new();
+    for chunk in tools.chunks(TOOLS_PER_STATEMENT) {
+        let mut statement = owned_statement(
+            workspace_id,
+            principal,
+            [PrivateToolRecords::Id, PrivateToolRecords::Path],
+        );
+        statement.and_where(
+            Expr::col(PrivateToolRecords::Id)
+                .is_in(chunk.iter().map(coral_catalog::ToolKey::as_str)),
+        );
+        let rows: Vec<(String, String)> = transaction.fetch_all(statement).await?;
+        for (id, path) in rows {
+            let id = PrivateToolId::parse(&id).map_err(|_error| {
+                Error::CorruptData("Private Tool has invalid identity".to_string())
+            })?;
+            let path = PrivateToolPath::parse(&path).map_err(|_error| {
+                Error::CorruptData("Private Tool has invalid path".to_string())
+            })?;
+            paths.insert(id.tool_key(), path);
+        }
+    }
+    Ok(paths)
+}
+
 /// The current declaration of each Private Tool of `principal` at `paths`.
 /// A path that names none is left out.
 pub(crate) async fn current_declarations_in_transaction(

@@ -309,17 +309,33 @@ impl ToolPolicyModule {
                     })
                 }
                 ProviderCallRoot::Shared => {
-                    shared_tool_paths_in_transaction(&mut transaction, workspace_id).await?
+                    let keys: Vec<_> = by_key.keys().cloned().collect();
+                    coral_tools::shared_tool_paths_in_transaction(
+                        &mut transaction,
+                        workspace_id,
+                        &keys,
+                    )
+                    .await
+                    .map_err(tools_error)?
+                    .into_iter()
+                    .map(|(key, path)| (key, path.as_str().to_owned()))
+                    .collect()
                 }
                 ProviderCallRoot::Private
                     if owner.takes_rule_on(coral_catalog::AuthoredToolKind::Private) =>
                 {
-                    own_private_tool_paths_in_transaction(
+                    let keys: Vec<_> = by_key.keys().cloned().collect();
+                    coral_tools::own_private_tool_paths_in_transaction(
                         &mut transaction,
                         workspace_id,
                         actor.principal(),
+                        &keys,
                     )
-                    .await?
+                    .await
+                    .map_err(tools_error)?
+                    .into_iter()
+                    .map(|(key, path)| (key, path.as_str().to_owned()))
+                    .collect()
                 }
                 ProviderCallRoot::Private => BTreeMap::new(),
             };
@@ -780,68 +796,6 @@ fn within(call_path: &str, under: &str) -> bool {
 /// under `root`, or `root` under `under`.
 fn overlaps(root: &str, under: &str) -> bool {
     within(root, under) || within(under, root)
-}
-
-/// How many authored Tools one page of a path read holds.
-const AUTHORED_TOOL_PATH_PAGE: u32 = 100;
-
-/// The path relative to `coral.shared` of each live Shared Tool of the
-/// Workspace, by Tool Key.
-async fn shared_tool_paths_in_transaction(
-    transaction: &mut coral_db::Transaction<'_>,
-    workspace_id: &WorkspaceId,
-) -> Result<BTreeMap<ToolKey, String>, Error> {
-    let mut paths = BTreeMap::new();
-    let mut after = None;
-    loop {
-        let page = coral_tools::shared_tool_default_page_in_transaction(
-            transaction,
-            workspace_id,
-            after.as_ref(),
-            AUTHORED_TOOL_PATH_PAGE,
-        )
-        .await
-        .map_err(tools_error)?;
-        let more = page.len() > AUTHORED_TOOL_PATH_PAGE as usize;
-        for tool in page.into_iter().take(AUTHORED_TOOL_PATH_PAGE as usize) {
-            after = Some(tool.key().clone());
-            paths.insert(tool.key().clone(), tool.path().as_str().to_owned());
-        }
-        if !more {
-            return Ok(paths);
-        }
-    }
-}
-
-/// The path relative to `coral.private` of each of `principal`'s own
-/// current Private Tools, by Tool Key.
-async fn own_private_tool_paths_in_transaction(
-    transaction: &mut coral_db::Transaction<'_>,
-    workspace_id: &WorkspaceId,
-    principal: &coral_workspace::Principal,
-) -> Result<BTreeMap<ToolKey, String>, Error> {
-    let mut paths = BTreeMap::new();
-    let mut after = None;
-    loop {
-        let page = coral_tools::readable_page_in_transaction(
-            transaction,
-            workspace_id,
-            principal,
-            coral_tools::PrivateToolScope::Own,
-            after.as_ref(),
-            AUTHORED_TOOL_PATH_PAGE,
-        )
-        .await
-        .map_err(tools_error)?;
-        let more = page.len() > AUTHORED_TOOL_PATH_PAGE as usize;
-        for tool in page.into_iter().take(AUTHORED_TOOL_PATH_PAGE as usize) {
-            after = Some(tool.key().clone());
-            paths.insert(tool.key().clone(), tool.path().as_str().to_owned());
-        }
-        if !more {
-            return Ok(paths);
-        }
-    }
 }
 
 /// The policy target of the authored Tool of `kind` at `relative`, as a

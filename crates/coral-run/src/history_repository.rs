@@ -1,7 +1,7 @@
 //! Run-owned source-free projections. Only repositories compose the position facet.
 use std::collections::{BTreeMap, HashMap};
 
-use crate::{Error, InvocationStatus, InvocationSummary, RunSummary};
+use crate::{Error, InvocationStatus, InvocationSummary, RunSummaries, RunSummary};
 use coral_catalog::AuthoredToolKind;
 use coral_db::{Transaction, col};
 use coral_workspace::{HistoryAuthority, WorkspaceId};
@@ -326,26 +326,6 @@ pub(crate) async fn run_summary(
     restrict(&mut select, authority);
     let row: RunRow = tx.fetch_optional(select).await?.ok_or(Error::RunNotFound)?;
     row.decode()
-}
-
-/// The summaries of one page's Runs, read in one statement.
-pub(crate) struct RunSummaries(HashMap<(WorkspaceId, crate::RunId), RunSummary>);
-
-impl RunSummaries {
-    /// The summary of the Run `id` in `workspace`.
-    /// # Errors
-    /// [`Error::RunNotFound`] for a Run the read did not name or that its
-    /// authority does not cover, as [`run_summary`] answers.
-    pub(crate) fn of(
-        &self,
-        workspace: &WorkspaceId,
-        id: &crate::RunId,
-    ) -> Result<RunSummary, Error> {
-        self.0
-            .get(&(workspace.clone(), id.clone()))
-            .cloned()
-            .ok_or(Error::RunNotFound)
-    }
 }
 
 /// Reads the summary of each of `runs` that `authority` covers, as

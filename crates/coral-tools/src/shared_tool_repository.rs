@@ -380,6 +380,39 @@ pub(crate) async fn live_paths(
     rows.iter().map(|(path,)| decode_path(path)).collect()
 }
 
+/// How many Tool Keys one path read binds, well under SQLite's parameter
+/// limit alongside the Workspace predicate.
+const TOOLS_PER_STATEMENT: usize = 500;
+
+/// The path relative to `coral.shared` of each of `tools` that names a live
+/// Shared Tool of the Workspace that has its current revision, by Tool Key.
+/// It reads no column of the revision.
+pub(crate) async fn linkable_paths_by_tool_key(
+    transaction: &mut Transaction<'_>,
+    workspace_id: &WorkspaceId,
+    tools: &[coral_catalog::ToolKey],
+) -> Result<BTreeMap<coral_catalog::ToolKey, SharedToolPath>, Error> {
+    if tools.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let mut paths = BTreeMap::new();
+    for chunk in tools.chunks(TOOLS_PER_STATEMENT) {
+        let mut statement = linkable_statement(workspace_id);
+        statement
+            .column((SharedToolRecords::Table, SharedToolRecords::Id))
+            .column((SharedToolRecords::Table, SharedToolRecords::Path))
+            .and_where(
+                Expr::col((SharedToolRecords::Table, SharedToolRecords::Id))
+                    .is_in(chunk.iter().map(coral_catalog::ToolKey::as_str)),
+            );
+        let rows: Vec<(String, String)> = transaction.fetch_all(statement).await?;
+        for (id, path) in rows {
+            paths.insert(decode_id(&id)?.tool_key(), decode_path(&path)?);
+        }
+    }
+    Ok(paths)
+}
+
 /// One revision of the Shared Tool `id` in the Workspace.
 pub(crate) async fn find_revision(
     transaction: &mut Transaction<'_>,

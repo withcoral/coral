@@ -62,6 +62,8 @@ pub mod usage_repository;
 use coral_db::Transaction;
 use coral_workspace::{Principal, WorkspaceId};
 
+#[cfg(any(test, feature = "test-fixtures"))]
+pub use authoring::stub_compiler_client;
 pub use coral_v8::IsolateLimits;
 pub use deletion::PrivateToolDeletion;
 pub use discovery::{
@@ -194,6 +196,43 @@ pub async fn shared_tool_default_page_in_transaction(
     page_size: u32,
 ) -> Result<Vec<SharedToolDefault>, Error> {
     shared_tool_repository::live_default_page(transaction, workspace_id, after, page_size).await
+}
+
+/// The path relative to `coral.private` of each of `tools` that names one of
+/// `principal`'s own current Private Tools in the Workspace, by Tool Key,
+/// without loading definitions, schemas or defaults. A key that names none is
+/// left out.
+///
+/// The caller owns Workspace authority and the coherent read transaction.
+///
+/// # Errors
+///
+/// Returns a persistence or corrupt-data failure.
+pub async fn own_private_tool_paths_in_transaction(
+    transaction: &mut Transaction<'_>,
+    workspace_id: &WorkspaceId,
+    principal: &Principal,
+    tools: &[coral_catalog::ToolKey],
+) -> Result<std::collections::BTreeMap<coral_catalog::ToolKey, PrivateToolPath>, Error> {
+    repository::own_tool_paths_in_transaction(transaction, workspace_id, principal, tools).await
+}
+
+/// The path relative to `coral.shared` of each of `tools` that names a live
+/// Shared Tool of the Workspace, by Tool Key, without loading definitions,
+/// schemas or defaults. A key that names a removed Shared Tool is left out
+/// like any key that names no Shared Tool.
+///
+/// The caller owns Workspace authority and the coherent read transaction.
+///
+/// # Errors
+///
+/// Returns a persistence or corrupt-data failure.
+pub async fn shared_tool_paths_in_transaction(
+    transaction: &mut Transaction<'_>,
+    workspace_id: &WorkspaceId,
+    tools: &[coral_catalog::ToolKey],
+) -> Result<std::collections::BTreeMap<coral_catalog::ToolKey, SharedToolPath>, Error> {
+    shared_tool_repository::linkable_paths_by_tool_key(transaction, workspace_id, tools).await
 }
 
 #[cfg(test)]
