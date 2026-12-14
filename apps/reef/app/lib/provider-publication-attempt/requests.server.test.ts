@@ -712,26 +712,44 @@ describe('secret entry', () => {
     },
   )
 
-  it('returns to the account step without publishing when Coral holds no grant for the save', async () => {
-    authorizeProviderSetup.mockResolvedValue(
-      create(ProviderSetupSchema, {
-        name: `${parent}/providerSetups/${setup}`,
-        inputKind: ProviderSetupInputKind.OPENAPI,
-        state: ProviderSetupState.READY,
-        authorized: false,
-        provisionalGrantId: '',
-      }),
-    )
-    const form = entry([['token', 'typed-canary']])
-    form.set('account', 'fixed')
+  // Catches: a second PublishProvider RPC or stale accountGrant query parameter
+  // when AuthorizeProviderSetup returns a READY setup without publicationResult.
+  it.each([
+    ['no grant for the save', false, ''],
+    [
+      'an authorized READY setup with a provisional grant and no publicationResult',
+      true,
+      '33333333-3333-4333-8333-333333333333',
+    ],
+  ] as const)(
+    'returns to the account step without calling PublishProvider when Coral returns %s',
+    async (_, authorized, provisionalGrantId) => {
+      authorizeProviderSetup.mockResolvedValue(
+        create(ProviderSetupSchema, {
+          name: `${parent}/providerSetups/${setup}`,
+          inputKind: ProviderSetupInputKind.OPENAPI,
+          state: ProviderSetupState.READY,
+          authorized,
+          provisionalGrantId,
+          configuration: { revision: 2n },
+        }),
+      )
+      const form = entry([['token', 'typed-canary']])
+      form.set('account', 'fixed')
 
-    const response = (await submit(form)) as Response
+      const response = (await submit(form)) as Response
 
-    expect(publishProvider).not.toHaveBeenCalled()
-    const next = new URL(response.headers.get('Location')!, 'http://127.0.0.1').searchParams
-    expect(next.get('account')).toBe('fixed')
-    expect(next.get('accountGrant')).toBeNull()
-  })
+      expect(authorizeProviderSetup.mock.calls[0][0].publish).toMatchObject({
+        requestId,
+        namespace: 'example',
+        credentialRoute: { kind: CredentialRoute_Kind.FIXED },
+      })
+      expect(publishProvider).not.toHaveBeenCalled()
+      const next = new URL(response.headers.get('Location')!, 'http://127.0.0.1').searchParams
+      expect(next.get('account')).toBe('fixed')
+      expect(next.get('accountGrant')).toBeNull()
+    },
+  )
 
   it('leaves discovery secret entry unpublished and omits returnFromConnect', async () => {
     authorizeProviderSetup.mockResolvedValue(
@@ -831,13 +849,13 @@ describe('consent issuance', () => {
   // (such as a forged agent link) already named a route, a resumed sign-in
   // restarting authorization, or consent redirects carrying returnFromConnect.
   it.each([
-    ['oauth-start', 'the account question', { account: 'caller' }, 'caller', 'published'],
-    ['oauth-start', 'discovery', {}, 'fixed', 'unpublished'],
-    ['oauth-resume', 'the account question', { account: 'caller' }, 'caller', 'resumed'],
-    ['oauth-resume', 'discovery', {}, 'fixed', 'resumed'],
+    ['oauth-start', 'the account question', 'caller', 'published', { account: 'caller' }],
+    ['oauth-start', 'discovery', 'fixed', 'unpublished', {}],
+    ['oauth-resume', 'the account question', 'caller', 'resumed', { account: 'caller' }],
+    ['oauth-resume', 'discovery', 'fixed', 'resumed', {}],
   ] as const)(
-    'issues %s from %s (%s) and strips returnFromConnect',
-    async (intent, _, fields, expectedAccount, outcome) => {
+    'issues %s from %s (account %s, %s) and strips returnFromConnect',
+    async (intent, _, expectedAccount, outcome, fields) => {
       const requestId = '77777777-7777-4777-8777-777777777777'
       const pending = {
         name: `${name}/providerSetups/${setup}`,

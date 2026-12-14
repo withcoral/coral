@@ -865,6 +865,52 @@ it.each([
   },
 )
 
+// Catches: unexpected gRPC statuses (such as Code.Unimplemented now that the
+// pre-1.17 rolling-upgrade fallback is retired) bypassing actionFailure's 503
+// contract and per-intent prefix.
+it.each([
+  [
+    'inviteOrganizationMember',
+    () => {
+      inviteError = new ConnectError('UNIMPLEMENTED', Code.Unimplemented)
+      return invite({ email: 'ada@example.com' })
+    },
+    'Coral could not invite this person. Coral is not available.',
+  ],
+  [
+    'resendOrganizationMemberInvitation',
+    () => {
+      resendError = new ConnectError('UNIMPLEMENTED', Code.Unimplemented)
+      return resend({}, 'ben')
+    },
+    'Coral could not resend this invitation. Coral is not available.',
+  ],
+  [
+    'setOrganizationMemberRole',
+    () => {
+      refuse = 'UNIMPLEMENTED'
+      refuseCode = Code.Unimplemented
+      return submit('setOrganizationMemberRole', { role: 'owner' }, 'ben')
+    },
+    "Coral could not change this person's role. Coral is not available.",
+  ],
+  [
+    'removeOrganizationMember',
+    () => {
+      refuse = 'UNIMPLEMENTED'
+      refuseCode = Code.Unimplemented
+      return remove({}, 'cy')
+    },
+    'Coral cannot remove this organization membership. Coral is not available.',
+  ],
+] as const)('maps Code.Unimplemented on %s through actionFailure as 503', async (_, run, error) => {
+  const result = await run()
+  expect(result).toMatchObject({
+    init: { status: 503 },
+    data: { error },
+  })
+})
+
 // Catches: forged targets, unknown role strings, blank invite emails, or retired manual enablement
 // intents reaching Coral.
 it.each([
