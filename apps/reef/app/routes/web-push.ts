@@ -2,23 +2,16 @@ import { createHash } from 'node:crypto'
 import { Code, ConnectError } from '@connectrpc/connect'
 import type { Route } from './+types/web-push'
 import { requestAuthContext } from '@/auth/server-context'
-import {
-  failureReason,
-  field,
-  management,
-  mutationForm,
-  privateHeaders,
-} from '@/lib/management.server'
+import { failureReason, field, management, mutationForm } from '@/lib/management.server'
 
 function refused(status: number, error: string) {
-  return Response.json({ error }, { status, headers: privateHeaders })
+  return Response.json({ error }, { status })
 }
 
 /** The first key request may create a signing key, so all operations use POST. */
 export async function action({ request, context }: Route.ActionArgs) {
   const auth = context.get(requestAuthContext)
-  if (auth.mode === 'disabled')
-    throw new Response('Not found', { status: 404, headers: privateHeaders })
+  if (auth.mode === 'disabled') throw new Response('Not found', { status: 404 })
   const form = await mutationForm(request, context)
   const { activity } = management(context)
   try {
@@ -26,7 +19,7 @@ export async function action({ request, context }: Route.ActionArgs) {
     switch (intent) {
       case 'key': {
         const { publicKey } = await activity.getWebPushKey({})
-        return Response.json({ publicKey }, { headers: privateHeaders })
+        return Response.json({ publicKey })
       }
       case 'register':
       case 'renew': {
@@ -51,7 +44,7 @@ export async function action({ request, context }: Route.ActionArgs) {
       default:
         return refused(400, 'Invalid notification request.')
     }
-    return new Response(null, { status: 204, headers: privateHeaders })
+    return new Response(null, { status: 204 })
   } catch (error) {
     if (error instanceof ConnectError) {
       if (error.code === Code.Unimplemented || error.rawMessage === 'WEB_PUSH_DISABLED')
