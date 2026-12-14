@@ -281,6 +281,19 @@ fn interaction_window(
     ))
 }
 
+fn notification(
+    item: coral_run::RequiredActionNotification,
+) -> wire::ActivityRequiredActionNotification {
+    wire::ActivityRequiredActionNotification {
+        id: item.id,
+        title: item.title,
+        body: item.body,
+        action_path: item.action_path,
+        deadline_at_unix_nanos: item.deadline.get(),
+        delay_seconds: item.delay.as_secs(),
+    }
+}
+
 #[tonic::async_trait]
 impl wire::activity_service_server::ActivityService for GrpcServices {
     type WatchActivityStream =
@@ -450,19 +463,38 @@ impl wire::activity_service_server::ActivityService for GrpcServices {
                         &queued.action,
                     )),
                     run: Some(action_run(&queued.run)),
-                    notification: Some(wire::ActivityRequiredActionNotification {
-                        id: queued.notification.id,
-                        title: queued.notification.title,
-                        body: queued.notification.body,
-                        action_path: queued.notification.action_path,
-                        deadline_at_unix_nanos: queued.notification.deadline.get(),
-                        delay_seconds: queued.notification.delay.as_secs(),
-                    }),
+                    notification: Some(notification(queued.notification)),
                 })
                 .collect(),
             next_after: page.next.map_or_default(|cursor| cursor.to_string()),
         }))
     }
+
+    type ReadRequiredActionNotificationsStream = std::pin::Pin<
+        Box<
+            dyn tokio_stream::Stream<
+                    Item = Result<wire::ActivityRequiredActionNotification, Status>,
+                > + Send,
+        >,
+    >;
+
+    async fn read_required_action_notifications(
+        &self,
+        request: Request<wire::ReadRequiredActionNotificationsRequest>,
+    ) -> Result<Response<Self::ReadRequiredActionNotificationsStream>, Status> {
+        let actor = self
+            .principal(&request, None, PrivateAudience::Reef)
+            .await?;
+        let snapshot = self
+            .runs
+            .required_action_notifications(&actor)
+            .await
+            .map_err(execution::run_error)?;
+        // No database transaction survives a slow or disconnected reader.
+        let messages = snapshot.into_iter().map(|item| Ok(notification(item)));
+        Ok(Response::new(Box::pin(tokio_stream::iter(messages))))
+    }
+
     async fn browse_settled_approvals(
         &self,
         request: Request<wire::BrowseSettledApprovalsRequest>,

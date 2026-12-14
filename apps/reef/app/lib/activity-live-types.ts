@@ -32,8 +32,23 @@ export interface ActionCount {
 /** Pending-action counts keyed by Workspace path. Null marks a count that is unavailable. */
 export type ActionCounts = Record<string, ActionCount | null>
 export type ActivityCountValue = { kind: 'count'; counts: ActionCounts }
+export interface ActivityNotification {
+  id: string
+  title: string
+  body: string
+  actionPath: string
+  delaySeconds: number
+}
+export type ActivityNotificationsValue = {
+  kind: 'notifications'
+  notifications: ActivityNotification[]
+}
+export type ActivityStreamValue =
+  | ActivityPageValue
+  | ActivityCountValue
+  | ActivityNotificationsValue
 /** One stream's server-sent events. A stream carries only its own value kind. */
-export type ActivityStreamEvent<Value extends ActivityPageValue | ActivityCountValue> =
+export type ActivityStreamEvent<Value extends ActivityStreamValue> =
   | Value
   | { kind: 'heartbeat' }
   | { kind: 'unavailable' }

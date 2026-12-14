@@ -632,11 +632,54 @@ async fn a_run_action_window_is_bounded_but_counts_every_request() {
             .iter()
             .any(|action| action.request == last.request)
     );
-    fixture
-        .runs
-        .cancel(actor, workspace, run, &immediate(None, 1))
-        .await
-        .unwrap();
+    let expected = first
+        .actions
+        .iter()
+        .chain(&rest.actions)
+        .map(|item| format!("{workspace}/{}", item.request))
+        .collect();
+    assert_notification_snapshot_survives_cancellation(&fixture.runs, &tool, run, expected).await;
+}
+
+/// Cancel after the first 100 requests. A new snapshot for the last page
+/// would silently lose the remaining request.
+async fn assert_notification_snapshot_survives_cancellation(
+    runs: &RunModule,
+    tool: &ToolFixture,
+    run: &crate::RunId,
+    mut expected: Vec<String>,
+) {
+    let (actor, workspace) = (&tool.principal, &tool.workspace_id);
+    let (gate, release) = BlockingGate::new();
+    let pause = Arc::new(NotificationPageGate(gate));
+    let mut reader = runs.clone();
+    reader.execution_observer = pause.clone();
+    let cancel_between_pages = async {
+        wait_until(|| pause.0.entered.load(Ordering::SeqCst)).await;
+        runs.cancel(actor, workspace, run, &immediate(None, 1))
+            .await
+            .unwrap();
+        release.send(()).unwrap();
+    };
+    let (snapshot, ()) = tokio::join!(
+        reader.required_action_notifications(actor),
+        cancel_between_pages
+    );
+    let mut ids: Vec<_> = snapshot.unwrap().into_iter().map(|item| item.id).collect();
+    ids.sort_unstable();
+    expected.sort_unstable();
+    assert_eq!(ids, expected);
+    let refreshed = reader.required_action_notifications(actor).await.unwrap();
+    assert_eq!(refreshed, []);
+}
+
+struct NotificationPageGate(BlockingGate);
+
+#[async_trait]
+impl ExecutionObserver for NotificationPageGate {
+    async fn before_next_notification_page(&self) {
+        self.0.hold().await.unwrap();
+    }
 }
 
 /// One Run whose four concurrent Invocations wait on human work: two share one

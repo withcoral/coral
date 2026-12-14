@@ -658,6 +658,10 @@ const actionsWithoutMutationForm = new Map([
     'a read-only SSE stream: assertManagementOrigin, then the session deadline',
   ],
   [
+    'activity-notifications.ts',
+    'a read-only local stream guarded by isLocalDeployment and assertManagementOrigin',
+  ],
+  [
     'activity-observe.ts',
     'a read-only SSE stream: assertManagementOrigin, then the session deadline',
   ],

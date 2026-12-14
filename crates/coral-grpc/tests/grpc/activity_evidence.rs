@@ -736,6 +736,22 @@ async fn action_queue_pages_by_cursor_and_a_run_rejects_a_malformed_action_curso
         second_action.action.as_ref().unwrap().request,
         first_action.action.as_ref().unwrap().request
     );
+    let mut notifications = client
+        .read_required_action_notifications(request(
+            wire::ReadRequiredActionNotificationsRequest {},
+            &token,
+            "reef",
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    for action in [first_action, second_action] {
+        assert_eq!(
+            notifications.message().await.unwrap().unwrap(),
+            action.notification.clone().unwrap()
+        );
+    }
+    assert!(notifications.message().await.unwrap().is_none());
     let group = first_action.run.clone().unwrap();
     assert_eq!(
         client
