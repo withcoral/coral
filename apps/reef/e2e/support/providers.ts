@@ -1190,7 +1190,6 @@ export async function publishWorkspaceProvider(
   const setup = await api.setups.createProviderSetup({
     parent: workspace,
     input: { case: 'openapiDocument', value: document },
-    discoveryCredential: '',
   })
   await confirmFixtureConfiguration(api, setup)
   const publication = await api.providers.publishProvider({

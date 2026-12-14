@@ -165,21 +165,6 @@ export async function attemptAction(
   }
   if (intent === 'publish') return publishAttempt(api, target, form)
   const attempt = requestAttempt(target.kind, new URL(request.url).searchParams, '', 400)
-  const publishChecked = (frozen: PublicationAttempt) =>
-    publishFrozen(
-      api,
-      target,
-      requestAttempt(
-        target.kind,
-        attemptParams(
-          frozen.kind === 'update'
-            ? { ...frozen, account: undefined, accountGrant: undefined }
-            : frozen,
-        ),
-        '',
-        400,
-      ),
-    )
   return setupAction(
     api,
     request,
@@ -197,12 +182,21 @@ export async function attemptAction(
           // same request decoding protects it.
           // Save keeps the account setting: an account the URL still carries
           // from an earlier step never reaches the publication.
-          publish: publishChecked,
+          publish: (frozen) =>
+            publishFrozen(
+              api,
+              target,
+              requestAttempt(
+                'update',
+                attemptParams({ ...frozen, account: undefined, accountGrant: undefined }),
+                '',
+                400,
+              ),
+            ),
         }
       : {
           kind: 'workspace',
           workspacePath: target.workspacePath,
-          publish: publishChecked,
         },
   )
 }

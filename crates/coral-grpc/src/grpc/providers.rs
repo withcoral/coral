@@ -628,9 +628,6 @@ impl wire::provider_setup_service_server::ProviderSetupService for GrpcServices 
         let req = request.into_inner();
         let owner = scope(&req.parent)?;
         let input = req.input.ok_or_else(invalid)?;
-        if !req.discovery_credential.is_empty() {
-            return Err(invalid());
-        }
         let update_target = if req.provider.is_empty() {
             None
         } else {

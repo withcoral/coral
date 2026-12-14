@@ -540,8 +540,7 @@ it('updates another member role in place and redirects when you demote yourself'
   expect(roleUpdates).toHaveLength(beforeCount)
 })
 
-// Catches: last-owner, conflict, or rolling-upgrade `UNIMPLEMENTED` refusals
-// losing their guidance on role forms.
+// Catches: last-owner or conflict refusals losing their guidance on role forms.
 it.each([
   [
     'LAST_ORGANIZATION_OWNER',
@@ -556,13 +555,6 @@ it.each([
     Code.Aborted,
     409,
     "Coral could not change this person's role. This item changed. Reload the page. Review the changes before you try again.",
-  ],
-  [
-    'UNIMPLEMENTED',
-    { role: 'owner' },
-    Code.Unimplemented,
-    501,
-    'Wait for the Coral upgrade to finish. Then try again.',
   ],
 ] as const)('surfaces role refusal %s', async (reason, fields, code, status, error) => {
   refuse = reason
@@ -640,12 +632,6 @@ it.each([
     'Your sign-in settings do not allow this action. Reload the page.',
   ],
   [
-    'an older Coral Instance during a rolling upgrade',
-    new ConnectError('UNIMPLEMENTED', Code.Unimplemented),
-    501,
-    'Wait for the Coral upgrade to finish. Then try again.',
-  ],
-  [
     'an external directory rate limit',
     coralRefusal(Code.ResourceExhausted, 'DIRECTORY_RATE_LIMITED'),
     429,
@@ -686,11 +672,6 @@ it('projects canResendInvitation, resends invitations, and surfaces 429 rate-lim
       coralRefusal(Code.FailedPrecondition, 'NOT_ALLOWED_BY_SIGN_IN'),
       409,
       'Your sign-in settings do not allow this action. Reload the page.',
-    ],
-    [
-      new ConnectError('UNIMPLEMENTED', Code.Unimplemented),
-      501,
-      'Wait for the Coral upgrade to finish. Then try again.',
     ],
   ] as const) {
     resendError = err

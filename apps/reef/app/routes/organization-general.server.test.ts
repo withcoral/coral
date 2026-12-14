@@ -88,22 +88,20 @@ it('rejects mismatched confirmation without deleting or clearing the session', a
   expect(deleteOrg).not.toHaveBeenCalled()
 })
 
-it('reports 501 with rolling-upgrade copy if deletion hits an older Coral Instance', async () => {
+it('returns 404 if deletion hits an unmanaged Coral Instance', async () => {
   coral.transport = fakeManagementTransport({})
   const form = new FormData()
   form.set('intent', 'deleteOrganization')
   form.set('confirmName', 'acme')
-  const upgrade = await action(
-    authRouteTestArgs(
-      new Request(localUrl, { method: 'POST', headers: { origin: localOrigin }, body: form }),
-      {},
-      null,
+  await expect(
+    action(
+      authRouteTestArgs(
+        new Request(localUrl, { method: 'POST', headers: { origin: localOrigin }, body: form }),
+        {},
+        null,
+      ),
     ),
-  )
-  expect(upgrade).toMatchObject({
-    data: { error: 'Wait for the Coral upgrade to finish. Then try again.' },
-    init: { status: 501 },
-  })
+  ).rejects.toMatchObject({ status: 404 })
 })
 
 // Catches: Delete organization leaving active Reef cookies behind or redirecting

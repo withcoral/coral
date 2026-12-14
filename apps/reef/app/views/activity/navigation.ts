@@ -6,12 +6,7 @@ import {
   readingWindow,
   type ActivityViewport,
 } from '@/lib/activity-live-types'
-import {
-  activityFilter,
-  activityFilterKey,
-  listedRows,
-  trimActivityFilter,
-} from '@/lib/activity-filter'
+import { activityFilter, activityFilterKey, trimActivityFilter } from '@/lib/activity-filter'
 import {
   liveScopeOf,
   liveValue,
@@ -458,7 +453,7 @@ function latestTarget(page: ActivityPage, now: number, actionable: boolean): Liv
   const current = liveRun(page.selectedRow)
   if (current && liveHold(page) && !page.liveLatest?.heldOutside) return { kind: 'run', ...current }
   if (page.hasBefore) return { kind: 'newest' }
-  const roots = listedRows(page, page.rows).filter(
+  const roots = page.rows.filter(
     (root) => root.kind === 'run' || (root.kind === 'task' && recentTask(root, now)),
   )
   const next = actionable ? page.liveLatest?.action : undefined

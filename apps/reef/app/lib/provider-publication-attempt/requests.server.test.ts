@@ -712,39 +712,6 @@ describe('secret entry', () => {
     },
   )
 
-  it('falls back to PublishProvider in the same POST when an older Coral leaves the setup ready', async () => {
-    const grant = '33333333-3333-4333-8333-333333333333'
-    authorizeProviderSetup.mockResolvedValue(
-      create(ProviderSetupSchema, {
-        name: `${parent}/providerSetups/${setup}`,
-        inputKind: ProviderSetupInputKind.OPENAPI,
-        state: ProviderSetupState.READY,
-        authorized: true,
-        provisionalGrantId: grant,
-        configuration: { revision: 2n },
-      }),
-    )
-    publishProvider.mockResolvedValue({
-      outcome: ProviderPublicationOutcome.SUCCEEDED,
-      provider: publishedProvider,
-    })
-    const form = entry([['token', 'typed-canary']])
-    form.set('account', 'fixed')
-
-    const response = (await submit(form)) as Response
-
-    expect(publishProvider).toHaveBeenCalledOnce()
-    expect(publishProvider.mock.calls[0][0]).toMatchObject({
-      parent,
-      setup: `${parent}/providerSetups/${setup}`,
-      requestId,
-      namespace: 'example',
-      credentialRoute: { kind: CredentialRoute_Kind.FIXED },
-      accountGrant: grant,
-    })
-    expect(response.headers.get('Location')).toBe(`/${publishedProvider}`)
-  })
-
   it('returns to the account step without publishing when Coral holds no grant for the save', async () => {
     authorizeProviderSetup.mockResolvedValue(
       create(ProviderSetupSchema, {
@@ -860,17 +827,17 @@ describe('consent issuance', () => {
     },
   )
 
-  // Catches: a discovery sign-in or resumed discovery sign-in committing
-  // publication because the page URL (such as a forged agent link) already named
-  // a route, or consent redirects carrying returnFromConnect.
+  // Catches: a discovery sign-in committing publication because the page URL
+  // (such as a forged agent link) already named a route, a resumed sign-in
+  // restarting authorization, or consent redirects carrying returnFromConnect.
   it.each([
-    ['oauth-start', 'the account question', { account: 'fixed' }, true],
-    ['oauth-resume', 'the account question', { account: 'fixed' }, true],
-    ['oauth-start', 'discovery', {}, false],
-    ['oauth-resume', 'discovery', {}, false],
-  ])(
-    'commits publication on %s from %s only when the question started it',
-    async (intent, _, fields, publishes) => {
+    ['oauth-start', 'the account question', { account: 'caller' }, 'caller', 'published'],
+    ['oauth-start', 'discovery', {}, 'fixed', 'unpublished'],
+    ['oauth-resume', 'the account question', { account: 'caller' }, 'caller', 'resumed'],
+    ['oauth-resume', 'discovery', {}, 'fixed', 'resumed'],
+  ] as const)(
+    'issues %s from %s (%s) and strips returnFromConnect',
+    async (intent, _, fields, expectedAccount, outcome) => {
       const requestId = '77777777-7777-4777-8777-777777777777'
       const pending = {
         name: `${name}/providerSetups/${setup}`,
@@ -904,15 +871,18 @@ describe('consent issuance', () => {
         target,
       )
       if (!(response instanceof Response)) throw new Error('expected a consent redirect')
-      if (intent === 'oauth-start') {
+      if (outcome === 'resumed') {
+        expect(startProviderSetupAuthorization).not.toHaveBeenCalled()
+      } else {
+        expect(startProviderSetupAuthorization).toHaveBeenCalledOnce()
         const [started] = startProviderSetupAuthorization.mock.calls[0] as unknown as [
           { publish?: unknown },
         ]
-        if (publishes) {
+        if (outcome === 'published') {
           expect(started.publish).toMatchObject({
             requestId,
             namespace: 'weather',
-            credentialRoute: { kind: CredentialRoute_Kind.FIXED },
+            credentialRoute: { kind: CredentialRoute_Kind.CALLER },
           })
         } else {
           expect(started.publish).toBeUndefined()
@@ -925,20 +895,15 @@ describe('consent issuance', () => {
         pending.name,
         context,
       )
-      if (publishes) {
-        expect(callback?.publish).toEqual({
-          requestId,
-          namespace: 'weather',
-          account: 'fixed',
-        })
-      } else {
-        expect(callback?.publish).toBeUndefined()
-      }
+      expect(callback).toEqual({
+        setup: pending.name,
+        returnTo: response.headers.get('X-Coral-Authorization-Return-To'),
+      })
       const progress = new URL(
         response.headers.get('X-Coral-Authorization-Return-To')!,
         'http://127.0.0.1:3000',
       ).searchParams
-      expect(progress.get('account')).toBe('fixed')
+      expect(progress.get('account')).toBe(expectedAccount)
       expect(progress.has('returnFromConnect')).toBe(false)
     },
   )

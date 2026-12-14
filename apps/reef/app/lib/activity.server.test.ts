@@ -2722,12 +2722,7 @@ const asks = (item: TaskRun) => !item.ended && (item.waits ?? []).some(waiting)
  * Coral holding `roots`, newest first. Your pending requests list each once, under the
  * first Run that waits on it, or under `listedUnder[request]` when given.
  */
-function liveWorld(
-  roots: LiveRoot[],
-  listedUnder: Record<string, string> = {},
-  /** A Coral one release older ignores a filter, and says on no Task what matched. */
-  { older = false } = {},
-) {
+function liveWorld(roots: LiveRoot[], listedUnder: Record<string, string> = {}) {
   const tasks = roots.flatMap((root) => (root.kind === 'task' ? [root] : []))
   const all = roots.flatMap((root) =>
     root.kind === 'task'
@@ -2796,7 +2791,7 @@ function liveWorld(
         retained?: { names: string[] }
         query?: string
       }) => {
-        const filtering = !older && Boolean(input.query)
+        const filtering = Boolean(input.query)
         const listed = roots.flatMap(
           (root): { name: string; record: { case: 'task' | 'run'; value: object } }[] =>
             root.unlisted || (filtering && (root.kind === 'run' || root.filteredOut))
@@ -3024,10 +3019,7 @@ describe("Page live's projection past the list", () => {
     expect(liveNames(page.liveLatest)).toEqual({ running: { [o]: runOf('a') }, complete: true })
   })
   // Intent: Live follows only the tasks that the filter lists (issue #2760).
-  it.each<{ name: string; older: boolean }>([
-    { name: 'Coral filters the list', older: false },
-    { name: 'a Coral one release older ignores the filter', older: true },
-  ])('chooses among the Tasks the filter lists when $name', async ({ older }) => {
+  it('chooses among the Tasks the filter lists', async () => {
     const roots: LiveRoot[] = [
       { kind: 'run', run: { id: 's', waits: [early] } },
       {
@@ -3039,25 +3031,22 @@ describe("Page live's projection past the list", () => {
         runs: [{ id: 'a' }],
       },
       // More Tasks than the first page holds and than one older read takes, so `n` lies
-      // past both, and an older Coral answers a whole read that the filter lists none of.
+      // past both.
       ...Array.from({ length: 130 }, (_, index): LiveRoot => ({
         kind: 'task',
         id: `quiet-${index}`,
-        // Coral lists these for their own intent. An older one answers them too, and
-        // their intent hides them.
-        intent: older ? 'Weekly chores' : 'File invoices',
+        intent: 'File invoices',
         runs: [],
       })),
       {
         kind: 'task',
         id: 'n',
         partial: true,
-        // Coral lists it for a Run that matches; an older one needs its own intent to.
-        ...(!older && { intent: 'Weekly chores' }),
+        intent: 'Weekly chores',
         runs: [{ id: 'b', waits: [late] }],
       },
     ]
-    const world = liveWorld(roots, {}, { older })
+    const world = liveWorld(roots)
     const browse = world.activity!.browseActivityRoots as (input: unknown) => object
     let reads = 0
     const { api } = coral(world, {
@@ -3075,19 +3064,17 @@ describe("Page live's projection past the list", () => {
   })
   // Catches: a Run that runs, hidden by the filter, that holds page live mode, or a
   // filter that lets go of one it lists.
-  it.each<[name: string, older: boolean, open: string, heldOutside: boolean | undefined]>([
-    ['lets go of a Run whose Task the filter hides', false, 'a', true],
-    ['lets go of it with a Coral one release older', true, 'a', true],
-    ['lets go of a standalone Run', false, 's', true],
-    ['stays on a Run whose Task the filter lists', false, 'b', undefined],
-    ['stays on it with a Coral one release older', true, 'b', undefined],
-  ])('%s', async (_, older, open, heldOutside) => {
+  it.each<[name: string, open: string, heldOutside: boolean | undefined]>([
+    ['lets go of a Run whose Task the filter hides', 'a', true],
+    ['lets go of a standalone Run', 's', true],
+    ['stays on a Run whose Task the filter lists', 'b', undefined],
+  ])('%s', async (_, open, heldOutside) => {
     const roots: LiveRoot[] = [
       { kind: 'run', run: { id: 's' } },
       { kind: 'task', id: 'out', filteredOut: true, intent: 'Weekly chores', runs: [{ id: 'a' }] },
       { kind: 'task', id: 'n', partial: true, runs: [{ id: 'b' }] },
     ]
-    const world = liveWorld(roots, {}, { older })
+    const world = liveWorld(roots)
     const inspect = world.activity!.inspectRun as (input: unknown) => { run: object }
     const owner = open === 's' ? '' : taskName(open === 'a' ? 'out' : 'n')
     // The Run you open names its own Task.

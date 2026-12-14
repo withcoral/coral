@@ -13,7 +13,7 @@ import "google/protobuf/timestamp.proto";
 // publishes or removes. A Shared Tool Path names one live Shared Tool in its
 // Workspace, so a read of the live Shared Tool, a publish and a removal carry
 // the Workspace and path. A removal frees the path and keeps the revisions, so
-// revisions and events are read by the Shared Tool's resource name, which
+// revisions are read by the Shared Tool's resource name, which
 // names it for good. A Workspace the caller cannot inspect and an absent path
 // or name return the same NOT_FOUND.
 service SharedToolService {
@@ -56,7 +56,7 @@ service SharedToolService {
   // validate_only request is refused as the publish would be.
   rpc PublishSharedTool(PublishSharedToolRequest) returns (PublishSharedToolResponse);
   // Removes the Shared Tool at a path. The path is free for another Shared
-  // Tool, and the revisions and events stay under the returned name. Programs
+  // Tool, and the revisions stay under the returned name. Programs
   // and Tools that call the path fail at their next admission.
   //
   // PERMISSION_DENIED unless the caller is a Workspace Owner.
@@ -67,11 +67,6 @@ service SharedToolService {
   // "dependent" holds that Shared Tool's path: of several, the first in path
   // order.
   rpc RemoveSharedTool(RemoveSharedToolRequest) returns (RemoveSharedToolResponse);
-  // Lists one page of the publishes and removals of the Workspace's Shared
-  // Tools, newest first, or those of one Shared Tool, live or removed.
-  rpc ListSharedToolEvents(ListSharedToolEventsRequest) returns (ListSharedToolEventsResponse) {
-    option idempotency_level = NO_SIDE_EFFECTS;
-  }
 }
 
 // Lists the Shared Tools of one Workspace.
@@ -134,7 +129,7 @@ message SharedTool {
   // The current revision, which every new Run links.
   SharedToolRevision current_revision = 4;
   // workspaces/{workspace}/sharedTools/{shared_tool}. Names the Shared Tool
-  // for good, after a removal too. Its revisions and events are read by it.
+  // for good, after a removal too. Its revisions are read by it.
   string name = 5;
 }
 
@@ -290,67 +285,6 @@ message RemoveSharedToolRequest {
 // The outcome of a removal.
 message RemoveSharedToolResponse {
   // workspaces/{workspace}/sharedTools/{shared_tool} of the removed Shared
-  // Tool, which still reads its revisions and events.
+  // Tool, which still reads its revisions.
   string shared_tool = 1;
-}
-
-// Lists publishes and removals of Shared Tools.
-message ListSharedToolEventsRequest {
-  // workspaces/{workspace}.
-  string parent = 1;
-  // workspaces/{workspace}/sharedTools/{shared_tool} to list the events of one
-  // Shared Tool, live or removed. Empty lists those of every Shared Tool. A
-  // name in this Workspace that no Shared Tool has lists nothing. A name in
-  // another Workspace is INVALID_ARGUMENT.
-  string shared_tool = 2;
-  // Maximum results, bounded to 100; zero selects the default.
-  int32 page_size = 3;
-  // next_after from the previous page. Empty starts at the newest event. Pass
-  // only a value that this list returned. Coral accepts any text of the form
-  // {event time in Unix nanoseconds}/{event id} as a position, and the format
-  // can change. The value only positions the page: each page lists the events
-  // that parent and shared_tool name. Other text is INVALID_ARGUMENT.
-  string after = 4;
-}
-
-// One page of Shared Tool events, newest first.
-message ListSharedToolEventsResponse {
-  // The events on this page.
-  repeated SharedToolEvent events = 1;
-  // Pass as after to get the next page; empty on the last page. It is the time
-  // and the id of the last event on this page.
-  string next_after = 2;
-}
-
-// One publish or removal of a Shared Tool. It never holds source.
-message SharedToolEvent {
-  // Stable identity of the event.
-  string id = 1;
-  // What happened.
-  SharedToolEventAction action = 2;
-  // workspaces/{workspace}/sharedTools/{shared_tool}, which may since have
-  // been removed.
-  string shared_tool = 3;
-  // The Shared Tool Path it had. After its removal, another Shared Tool may
-  // have it.
-  string path = 4;
-  // The revision a publish made current, or the revision that was current at
-  // a removal.
-  uint64 revision = 5;
-  // Lowercase hex SHA-256 of that revision's description and source.
-  string content_hash = 6;
-  // users/{user} who published or removed.
-  string actor = 7;
-  // When it happened.
-  google.protobuf.Timestamp event_time = 8;
-}
-
-// What one Shared Tool event records.
-enum SharedToolEventAction {
-  // Unknown to this client.
-  SHARED_TOOL_EVENT_ACTION_UNSPECIFIED = 0;
-  // A publish made a new revision current.
-  SHARED_TOOL_EVENT_ACTION_PUBLISHED = 1;
-  // A removal freed the path and kept the revisions.
-  SHARED_TOOL_EVENT_ACTION_REMOVED = 2;
 }

@@ -6,7 +6,7 @@ import { beforeEach, expect, it, onTestFinished, vi } from 'vitest'
 import { renderRoute } from '@/test-support/route'
 import { Activity } from './activity'
 import { TaskFilter } from './task-filter'
-import { activityPage, run, taskRow, workspace } from './fixtures'
+import { activityPage, taskRow, workspace } from './fixtures'
 import type { ActivityPage } from './types'
 
 // Intent: typing in the field above the task list filters the list, and never changes
@@ -100,44 +100,6 @@ it('says that no task matches, and lists none, the open one included', () => {
   expect(screen.getByText('Try a different filter.')).toBeVisible()
   expect(screen.queryByText('No activity yet')).toBeNull()
   expect(within(records()).queryByRole('link')).toBeNull()
-})
-
-// Catches: a Coral one release older, which ignores the filter, leaving every record
-// listed (ADR 0046). It says on no task what matched.
-it('matches Unicode case variants in loaded task intents when an older Coral returns no match metadata', () => {
-  renderRoute(
-    () => (
-      <Activity
-        page={activityPage({
-          listPath,
-          query: 'key',
-          rows: [taskRow('audit', 'Audit the KEY inventory')],
-        })}
-      />
-    ),
-    { entry: `${listPath}?q=key` },
-  )
-  expect(within(records()).getByRole('link', { name: 'Audit the KEY inventory' })).toBeVisible()
-})
-
-it('filters the loaded tasks by their own intent when Coral says nothing matched', () => {
-  renderRoute(
-    () => (
-      <Activity
-        page={activityPage({
-          listPath,
-          query: 'SUPPORT',
-          rows: [support, chores, { ...run, requiresAction: false, actionPage: undefined }],
-        })}
-      />
-    ),
-    { entry: `${listPath}?q=SUPPORT` },
-  )
-  expect(
-    within(records())
-      .getAllByRole('link')
-      .map((link) => link.textContent),
-  ).toEqual(['Audit support history'])
 })
 
 /** Types `text` as a person does: each key after the page shows the one before. */

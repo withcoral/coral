@@ -606,30 +606,6 @@ async fn remove(
         .map(tonic::Response::into_inner)
 }
 
-/// One page of Shared Tool events, of `shared_tool` alone unless it is
-/// empty.
-async fn events(
-    f: &Fixture,
-    user: &AuthenticatedUser,
-    shared_tool: &str,
-    page_size: i32,
-    after: &str,
-) -> Result<management::ListSharedToolEventsResponse, tonic::Status> {
-    f.shared_tools()
-        .list_shared_tool_events(request(
-            management::ListSharedToolEventsRequest {
-                parent: format!("workspaces/{}", f.workspace.id()),
-                shared_tool: shared_tool.into(),
-                page_size,
-                after: after.into(),
-            },
-            &f.token(user, "reef"),
-            "reef",
-        ))
-        .await
-        .map(tonic::Response::into_inner)
-}
-
 // Catches: a removal refusal that reaches Reef with the wrong status, or a
 // refusal over dependents that does not say which Shared Tool to deal with.
 #[tokio::test]
@@ -716,22 +692,35 @@ async fn a_refused_removal_maps_to_its_status_and_reason() {
     }
 }
 
-// Catches: a User outside the Workspace reading its history, or a malformed
-// or foreign Shared Tool name reaching the domain.
+// Catches: a User outside the Workspace reading a Shared Tool's revisions, an
+// absent Shared Tool mapping to the wrong status, or a malformed Shared Tool
+// name reaching the domain.
 #[tokio::test]
-async fn a_refused_history_read_maps_to_its_status_and_reason() {
+async fn a_refused_revision_read_maps_to_its_status_and_reason() {
     let f = Fixture::new().await;
+    save_draft(&f, &f.owner).await;
+    let tool = send(&f, &f.owner, publish(&f, "mail.remind", 0))
+        .await
+        .expect("publish")
+        .shared_tool
+        .expect("the Shared Tool");
     let outsider = outsider(&f).await;
-    let other_workspace = format!(
+    let absent_in_workspace = format!(
         "workspaces/{}/sharedTools/{}",
-        uuid::Uuid::new_v4(),
+        f.workspace.id(),
         uuid::Uuid::new_v4()
     );
     for (case, user, shared_tool, expected) in [
         (
+            "an absent Shared Tool",
+            &f.member,
+            absent_in_workspace.as_str(),
+            (tonic::Code::NotFound, "NOT_FOUND"),
+        ),
+        (
             "the caller is outside the Workspace",
             &outsider,
-            "",
+            tool.name.as_str(),
             (tonic::Code::NotFound, "NOT_FOUND"),
         ),
         (
@@ -740,29 +729,44 @@ async fn a_refused_history_read_maps_to_its_status_and_reason() {
             "mail.remind",
             (tonic::Code::InvalidArgument, "INVALID_ARGUMENT"),
         ),
-        (
-            "the name is in another Workspace",
-            &f.member,
-            other_workspace.as_str(),
-            (tonic::Code::InvalidArgument, "INVALID_ARGUMENT"),
-        ),
     ] {
-        let status = events(&f, user, shared_tool, 10, "").await.expect_err(case);
-        assert_eq!(
-            (status.code(), error_reason(&status).as_str()),
-            expected,
-            "{case}"
-        );
+        let token = f.token(user, "reef");
+        for status in [
+            f.shared_tools()
+                .list_shared_tool_revisions(request(
+                    management::ListSharedToolRevisionsRequest {
+                        shared_tool: shared_tool.into(),
+                    },
+                    &token,
+                    "reef",
+                ))
+                .await
+                .expect_err(case),
+            f.shared_tools()
+                .get_shared_tool_revision(request(
+                    management::GetSharedToolRevisionRequest {
+                        shared_tool: shared_tool.into(),
+                        revision: 1,
+                    },
+                    &token,
+                    "reef",
+                ))
+                .await
+                .expect_err(case),
+        ] {
+            assert_eq!(
+                (status.code(), error_reason(&status).as_str()),
+                expected,
+                "{case}"
+            );
+        }
     }
 }
 
 // Catches: a projection that drops or mislabels what Reef shows of a
-// removed Shared Tool: its name, its events and its kept revisions; or a
-// cursor that repeats or skips an event, is not the time and the id of the
-// page's last event, or shows an event outside the request.
+// removed Shared Tool: its name and its kept revisions.
 #[tokio::test]
-async fn a_member_reads_the_history_and_the_revisions_of_a_removed_shared_tool() {
-    use management::SharedToolEventAction::{Published, Removed};
+async fn a_member_reads_the_revisions_of_a_removed_shared_tool() {
     let f = Fixture::new().await;
     save_draft(&f, &f.owner).await;
     let tool = send(&f, &f.owner, publish(&f, "mail.remind", 0))
@@ -771,94 +775,11 @@ async fn a_member_reads_the_history_and_the_revisions_of_a_removed_shared_tool()
         .shared_tool
         .expect("the Shared Tool");
     let current = tool.current_revision.clone().expect("the current revision");
-    let other = send(&f, &f.owner, publish(&f, "mail.other", 0))
-        .await
-        .expect("publish another")
-        .shared_tool
-        .expect("the other Shared Tool");
 
     let removed = remove(&f, &f.owner, "mail.remind", 1)
         .await
         .expect("remove");
     assert_eq!(removed.shared_tool, tool.name);
-
-    let project = |events: &[management::SharedToolEvent]| {
-        events
-            .iter()
-            .map(|event| {
-                assert!(event.event_time.is_some(), "{event:?}");
-                (
-                    event.action(),
-                    event.shared_tool.clone(),
-                    event.path.clone(),
-                    event.revision,
-                    event.content_hash.clone(),
-                    event.actor.clone(),
-                )
-            })
-            .collect::<Vec<_>>()
-    };
-    let event = |action, tool: &management::SharedTool| {
-        (
-            action,
-            tool.name.clone(),
-            tool.path.clone(),
-            1,
-            tool.current_revision
-                .as_ref()
-                .expect("the current revision")
-                .content_hash
-                .clone(),
-            "users/owner".to_string(),
-        )
-    };
-    let whole = events(&f, &f.member, "", 10, "")
-        .await
-        .expect("list events");
-    assert_eq!(
-        project(&whole.events),
-        [
-            event(Removed, &tool),
-            event(Published, &other),
-            event(Published, &tool),
-        ]
-    );
-    assert_eq!(whole.next_after, "");
-    let of_the_removed = events(&f, &f.member, &tool.name, 10, "")
-        .await
-        .expect("list the removed Shared Tool's events");
-    assert_eq!(
-        project(&of_the_removed.events),
-        [event(Removed, &tool), event(Published, &tool)]
-    );
-
-    // Each page continues the one before it, from the time and the id of
-    // its last event.
-    let first = events(&f, &f.member, "", 2, "").await.expect("page one");
-    let last = first.events.last().expect("the last event of page one");
-    let time = last.event_time.expect("the event time");
-    assert_eq!(
-        first.next_after,
-        format!(
-            "{}/{}",
-            time.seconds * 1_000_000_000 + i64::from(time.nanos),
-            last.id
-        )
-    );
-    let second = events(&f, &f.member, "", 2, &first.next_after)
-        .await
-        .expect("page two");
-    assert_eq!(
-        [first.events.clone(), second.events.clone()].concat(),
-        whole.events
-    );
-    assert_eq!(second.next_after, "");
-    // The cursor binds nothing: in another listing it only positions the
-    // page, which shows that listing's events after it.
-    let reused = events(&f, &f.member, &tool.name, 2, &first.next_after)
-        .await
-        .expect("the removed Shared Tool's events after the position");
-    assert_eq!(project(&reused.events), [event(Published, &tool)]);
 
     // The removed Shared Tool's name still reads its revisions.
     let revisions = revisions(&f, &f.member, &tool.name).await;

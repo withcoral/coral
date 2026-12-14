@@ -4,14 +4,13 @@ import type { Route } from './+types/organization-billing'
 import { settingsPath } from '@/components/settings/settings-nav'
 import { CloudPlan } from '@/generated/coral/management/v1/cloud_pb'
 import {
-  actionFailure,
   field,
   formContext,
   management,
   managementFailure,
   mutationForm,
 } from '@/lib/management.server'
-import { cloudBillingView } from '@/lib/cloud.server'
+import { cloudActionFailure, cloudBillingView } from '@/lib/cloud.server'
 import { runtimeConfigContext } from '@/lib/runtime-config.server'
 import { BillingPage } from '@/views/cloud/billing-page'
 import { type CloudPlanId, minSpendLimitDollars, parseSpendLimitCents } from '@/views/cloud/types'
@@ -20,13 +19,6 @@ export { ManagementErrorBoundary as ErrorBoundary } from '@/views/management/man
 
 export function shouldRevalidate() {
   return true
-}
-
-function cloudActionFailure(error: unknown, prefix: string) {
-  if (error instanceof ConnectError && error.code === Code.Unimplemented) {
-    return data({ error: 'Wait for the Coral upgrade to finish. Then try again.' }, { status: 501 })
-  }
-  return actionFailure(error, prefix)
 }
 
 export async function loader({ context }: Route.LoaderArgs) {
@@ -39,10 +31,6 @@ export async function loader({ context }: Route.LoaderArgs) {
     })
   } catch (error) {
     if (error instanceof ConnectError && error.code === Code.Unimplemented) {
-      const edition = await api.editions.getEdition({}).catch(() => null)
-      if (edition?.cloudManaged) {
-        throw new Response('Wait for the Coral upgrade to finish. Then try again.', { status: 503 })
-      }
       throw new Response('This item does not exist.', { status: 404 })
     }
     managementFailure(error)

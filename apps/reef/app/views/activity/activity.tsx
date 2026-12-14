@@ -44,7 +44,6 @@ import { ExecutionSourceSplit } from './execution-source-split'
 import { TaskDrawer, useNarrowDrawer } from './task-drawer'
 import * as drawerStyles from './task-drawer.css'
 import { TaskFilter } from './task-filter'
-import { listedRows } from '@/lib/activity-filter'
 import { PanelClose } from './panel'
 import {
   ActivityConnectedContext,
@@ -1320,9 +1319,8 @@ export function Activity({
     }),
     [rootName, rootTemplate, taskTemplate, glimpse, drawerOpen],
   )
-  const listed = useMemo(() => listedRows(page, roots), [page, roots])
   // Top-level records sit under the UTC day they started.
-  const tableRows = activityDays(listed).map(({ day, key, rows: dayRows }) => {
+  const tableRows = activityDays(roots).map(({ day, key, rows: dayRows }) => {
     const label = dayLabel(day)
     return (
       <Table.Group
@@ -1341,7 +1339,7 @@ export function Activity({
       </Table.Group>
     )
   })
-  const shownCount = filtered ? listed.length : loadable?.count
+  const shownCount = filtered ? roots.length : loadable?.count
   const providers = useContext(ProviderMarksContext)
   // The open root, when the loaded list does not hold it.
   // A filtered list holds only what matches, so it adds no row for the open record.
@@ -1423,7 +1421,7 @@ export function Activity({
           {loadable?.newer && <LoadRecords control={loadable.newer} direction="newer" />}
           {tableRows}
           {loadable?.older && <LoadRecords control={loadable.older} direction="older" />}
-          {filtered && !listed.length && !page.listUnavailable && !page.anchorUnavailable && (
+          {filtered && !roots.length && !page.listUnavailable && !page.anchorUnavailable && (
             <Table.Status>
               <EmptyPage
                 fullSize={false}

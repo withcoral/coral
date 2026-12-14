@@ -226,12 +226,10 @@ it('validates plan minimum spend limits without a second getCloudBilling round-t
   expect(setSpendLimit).toHaveBeenLastCalledWith(undefined)
 })
 
-it('reports 501 with rolling-upgrade copy if a mutation hits an older Coral Instance', async () => {
+it('returns 404 if a mutation hits an unmanaged Coral Instance', async () => {
   coral.transport = fakeManagementTransport({})
-  const upgrade = await post({ intent: 'switchPlan', plan: 'enterprise' })
-  expect(upgrade).toMatchObject({
-    data: { error: 'Wait for the Coral upgrade to finish. Then try again.' },
-    init: { status: 501 },
+  await expect(post({ intent: 'switchPlan', plan: 'enterprise' })).rejects.toMatchObject({
+    status: 404,
   })
 })
 
