@@ -25,6 +25,7 @@ let inviteMode: InviteMode
 let role: OrganizationRole
 let displayName: string
 let email: string
+let includeProfile: boolean
 let loadError: Error | null
 let setNameError: Error | null
 let savedNames: string[]
@@ -34,6 +35,7 @@ beforeEach(() => {
   role = OrganizationRole.MEMBER
   displayName = 'Ada Lovelace'
   email = 'ada@example.test'
+  includeProfile = true
   loadError = null
   setNameError = null
   savedNames = []
@@ -47,12 +49,16 @@ beforeEach(() => {
           role,
           enabled: true,
           inviteMode,
-          profile: {
-            user: 'users/ada',
-            displayName,
-            email,
-            local: false,
-          },
+          ...(includeProfile
+            ? {
+                profile: {
+                  user: 'users/ada',
+                  displayName,
+                  email,
+                  local: false,
+                },
+              }
+            : {}),
         }
       },
       setCurrentUserProfileName: ({ displayName: next }) => {
@@ -83,9 +89,9 @@ afterEach(() => {
 
 async function hostedPostArgs(
   fields: Record<string, string>,
-  options: { origin?: string; includeCsrf?: boolean; includeSessionCookie?: boolean } = {},
+  options: { origin?: string; includeCsrf?: boolean } = {},
 ) {
-  const { origin = publicUrl, includeCsrf = true, includeSessionCookie = true } = options
+  const { origin = publicUrl, includeCsrf = true } = options
   const context = authTestContext('test-coral-token', hostedRuntimeConfig)
   const auth = context.get(requestAuthContext)
   if (auth.mode !== 'required') throw new Error('expected hosted auth')
@@ -94,14 +100,11 @@ async function hostedPostArgs(
     requiredAuthConfig,
     auth.session,
   )
-  const cookies: string[] = []
-  if (includeSessionCookie) {
-    const sessionSetCookie = await commitCoralWebSession(
-      { endpoint: SESSION_ENDPOINT, expiresIn: 3600, handle: SESSION_HANDLE },
-      requiredAuthConfig,
-    )
-    cookies.push(sessionSetCookie.split(';', 1)[0])
-  }
+  const sessionSetCookie = await commitCoralWebSession(
+    { endpoint: SESSION_ENDPOINT, expiresIn: 3600, handle: SESSION_HANDLE },
+    requiredAuthConfig,
+  )
+  const cookies: string[] = [sessionSetCookie.split(';', 1)[0]]
   if (includeCsrf && csrfSetCookie) {
     cookies.push(csrfSetCookie.split(';', 1)[0])
   }
@@ -168,6 +171,15 @@ it.each([
   expect(response.headers.get('Cache-Control')).toBe('private, no-store')
 })
 
+it('reports missing profile metadata as 503 when loading /profile', async () => {
+  includeProfile = false
+  const response = await thrownResponse(
+    loader(authRouteTestArgs(new Request(url), {}, 'test-coral-token', hostedRuntimeConfig)),
+  )
+  expect(response.status).toBe(503)
+  expect(response.headers.get('Cache-Control')).toBe('private, no-store')
+})
+
 it('reports Coral outages through managementFailure when loading /profile', async () => {
   loadError = new ConnectError('UNAVAILABLE', Code.Unavailable)
   const response = await thrownResponse(
@@ -176,6 +188,69 @@ it('reports Coral outages through managementFailure when loading /profile', asyn
   expect(response.status).toBe(503)
   expect(response.headers.get('Cache-Control')).toBe('private, no-store')
 })
+
+// Catches: direct POSTs to /profile bypassing the Built-in Sign-in 404 gate
+// when Built-in Sign-in is off or an older Coral Instance omits invite_mode.
+it.each([
+  [
+    'invite_mode is none (setProfileName)',
+    InviteMode.NONE,
+    { intent: 'setProfileName', displayName: '' },
+  ],
+  [
+    'invite_mode is identity_provider (setProfileName)',
+    InviteMode.IDENTITY_PROVIDER,
+    { intent: 'setProfileName', displayName: 'Grace' },
+  ],
+  ['invite_mode is unset (changePassword)', InviteMode.UNSPECIFIED, { intent: 'changePassword' }],
+] as const)('refuses /profile POST with 404 when %s', async (_, mode, fields) => {
+  inviteMode = mode
+  const fetch = vi.fn<typeof globalThis.fetch>()
+  vi.stubGlobal('fetch', fetch)
+
+  const response = await thrownResponse(action(await hostedPostArgs(fields)))
+
+  expect(response.status).toBe(404)
+  expect(response.headers.get('Cache-Control')).toBe('private, no-store')
+  expect(savedNames).toEqual([])
+  expect(fetch).not.toHaveBeenCalled()
+})
+
+// Catches: membership check outages/auth failures crashing the form action instead
+// of returning an inline notice.
+it.each([
+  [
+    'setProfileName outage',
+    { intent: 'setProfileName', displayName: 'Grace' },
+    new ConnectError('UNAVAILABLE', Code.Unavailable),
+    503,
+    'Coral cannot save your name. Coral is not available.',
+  ],
+  [
+    'changePassword unauthenticated',
+    { intent: 'changePassword' },
+    new ConnectError('UNAUTHENTICATED', Code.Unauthenticated),
+    401,
+    'Sign in again to continue.',
+  ],
+  [
+    'changePassword outage',
+    { intent: 'changePassword' },
+    new ConnectError('UNAVAILABLE', Code.Unavailable),
+    503,
+    'You cannot open the password page right now. Try again.',
+  ],
+] as const)(
+  'returns an inline notice when membership verification fails (%s)',
+  async (_, fields, err, status, error) => {
+    loadError = err
+    const result = await action(await hostedPostArgs(fields))
+    expect(result).toMatchObject({
+      init: { status },
+      data: { error, credential: null },
+    })
+  },
+)
 
 // Catches: CSRF or Origin bypass on /profile mutations.
 it.each([
@@ -241,7 +316,7 @@ it.each([
     'invalid argument from Coral',
     coralRefusal(Code.InvalidArgument, 'INVALID_ARGUMENT'),
     400,
-    'Coral could not save your name. Check the form fields.',
+    'Coral cannot save your name. Check the form fields.',
   ],
   [
     'sign-in mode forbids name edits',
@@ -253,13 +328,13 @@ it.each([
     'permission denied',
     coralRefusal(Code.PermissionDenied, 'PERMISSION_DENIED'),
     403,
-    'Coral could not save your name. You do not have permission for this action.',
+    'Coral cannot save your name. You do not have permission for this action.',
   ],
   [
     'unauthenticated / disabled membership',
     coralRefusal(Code.Unauthenticated, 'UNAUTHENTICATED'),
     401,
-    'Coral could not save your name. Sign in again to continue.',
+    'Coral cannot save your name. Sign in again to continue.',
   ],
   [
     'older Coral Instance during rolling upgrade',
@@ -271,7 +346,7 @@ it.each([
     'Coral unavailable',
     new ConnectError('UNAVAILABLE', Code.Unavailable),
     503,
-    'Coral could not save your name. Coral is not available.',
+    'Coral cannot save your name. Coral is not available.',
   ],
 ] as const)('surfaces SetCurrentUserProfileName refusal for %s', async (_, err, status, error) => {
   setNameError = err
@@ -340,7 +415,7 @@ it.each([
     'authorization server unavailable (503)',
     () => Promise.resolve(new Response(null, { status: 503 })),
     503,
-    'Coral could not open the password page. Try again.',
+    'You cannot open the password page right now. Try again.',
   ],
 ] as const)(
   'handles password-ticket failure when %s',

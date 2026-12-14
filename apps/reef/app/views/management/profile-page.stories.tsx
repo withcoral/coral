@@ -56,7 +56,7 @@ export const EmptyName: Story = {
 export const PasswordTicketError: Story = {
   args: {
     result: {
-      error: 'Coral could not open the password page. Try again.',
+      error: 'You cannot open the password page right now. Try again.',
       credential: null,
     },
   },

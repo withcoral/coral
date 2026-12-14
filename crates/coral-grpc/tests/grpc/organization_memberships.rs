@@ -568,7 +568,8 @@ async fn people_management_capabilities_and_member_flags_project_across_invite_m
         assert_eq!(own.has_sign_in_credential, None, "{configured:?}");
         assert_eq!(own.has_user_identifier, None, "{configured:?}");
         assert_eq!(own.invite_mode, expected_mode, "{configured:?}");
-        assert_zero_workspace_member_invite_mode(&f, &expected_members[2].0, expected_mode).await;
+        let [_, _, (credentialed, _), ..] = &expected_members;
+        assert_zero_workspace_member_invite_mode(&f, credentialed, expected_mode).await;
 
         let listed = org
             .list_organization_memberships(request(

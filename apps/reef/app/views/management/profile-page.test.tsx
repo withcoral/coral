@@ -138,19 +138,22 @@ it('saves a changed name, handles refusals without wiping input, and syncs to th
   ])
 })
 
-// Catches: password-change document-POST failures not surfacing on the Profile page.
-it('surfaces a page-level error notice when a password-ticket action fails', () => {
+// Catches: page-level action errors not surfacing on the Profile page.
+it('renders a supplied page-level error notice', () => {
   renderRoute(
     <ProfilePage
       displayName="Ada Lovelace"
       email="ada@example.test"
       form={form}
-      result={{ error: 'Coral could not open the password page. Try again.', credential: null }}
+      result={{
+        error: 'You cannot open the password page right now. Try again.',
+        credential: null,
+      }}
     />,
     { entry: '/profile', wrapper: WithToasts },
   )
 
   expect(screen.getByRole('alert')).toHaveTextContent(
-    'Coral could not open the password page. Try again.',
+    'You cannot open the password page right now. Try again.',
   )
 })

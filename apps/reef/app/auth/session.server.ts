@@ -184,7 +184,8 @@ export type PasswordChangeUrlResult =
 
 /**
  * Requests a short-lived password-change URL from Coral's authorization server
- * for this request's web session. The raw session handle never leaves Reef.
+ * for this request's web session. Reef sends the raw session handle server-side
+ * and does not expose it to callers or the browser.
  */
 export async function requestCoralPasswordChangeUrl(
   request: Request,

@@ -419,6 +419,18 @@ describe('Coral web auth sessions', () => {
       () => Promise.resolve(jsonResponse({ ticket: 't', url: `${config.issuer}/change-password` })),
       'unavailable',
     ],
+    [
+      'Coral returns 200 with a missing url field',
+      async () => requestWith(await startedSession()),
+      () => Promise.resolve(jsonResponse({})),
+      'unavailable',
+    ],
+    [
+      'Coral returns 200 with non-JSON text',
+      async () => requestWith(await startedSession()),
+      () => Promise.resolve(new Response('not json', { status: 200 })),
+      'unavailable',
+    ],
   ] as const)(
     'reports %s as a safe password-ticket refusal',
     async (_label, buildRequest, response, expectedReason) => {

@@ -22,15 +22,23 @@ export { ManagementErrorBoundary as ErrorBoundary } from '@/views/management/man
 const MAX_PROFILE_NAME_CHARS = 256
 // Matches Rust `char::is_control`: Unicode General Category Cc (C0, DEL, C1).
 const CONTROL_CHAR = /\p{Cc}/u
+const NAME_SAVE_FAILURE_PREFIX = 'Coral cannot save your name. '
+const PASSWORD_PAGE_UNAVAILABLE = 'You cannot open the password page right now. Try again.'
+
+async function assertBuiltInSignIn(context: Route.LoaderArgs['context']) {
+  const membership = await management(
+    context,
+  ).organizationMemberships.getCurrentOrganizationMembership({})
+  if (membership.inviteMode !== InviteMode.CREDENTIAL_LINK) {
+    throw new Response('Not found', { status: 404, headers: privateHeaders })
+  }
+  return membership
+}
 
 export async function loader({ context }: Route.LoaderArgs) {
   assertPeopleManagement(context)
   try {
-    const api = management(context)
-    const membership = await api.organizationMemberships.getCurrentOrganizationMembership({})
-    if (membership.inviteMode !== InviteMode.CREDENTIAL_LINK) {
-      throw new Response('Not found', { status: 404, headers: privateHeaders })
-    }
+    const membership = await assertBuiltInSignIn(context)
     const profile = membership.profile
     if (!profile?.user) {
       throw new Response('Missing user profile', { status: 503, headers: privateHeaders })
@@ -53,6 +61,27 @@ export async function action({ request, context }: Route.ActionArgs) {
   assertPeopleManagement(context)
   const form = await mutationForm(request, context)
   const intent = field(form, 'intent')
+  try {
+    await assertBuiltInSignIn(context)
+  } catch (error) {
+    if (error instanceof Response) throw error
+    if (intent === 'setProfileName') {
+      return actionFailure(error, NAME_SAVE_FAILURE_PREFIX)
+    }
+    if (intent === 'changePassword') {
+      if (error instanceof ConnectError && error.code === Code.Unauthenticated) {
+        return data(
+          { error: 'Sign in again to continue.', credential: null },
+          { status: 401, headers: privateHeaders },
+        )
+      }
+      return data(
+        { error: PASSWORD_PAGE_UNAVAILABLE, credential: null },
+        { status: 503, headers: privateHeaders },
+      )
+    }
+    managementFailure(error)
+  }
 
   if (intent === 'setProfileName') {
     const raw = form.get('displayName')
@@ -94,7 +123,7 @@ export async function action({ request, context }: Route.ActionArgs) {
           { status: 501, headers: privateHeaders },
         )
       }
-      return actionFailure(error, 'Coral could not save your name. ')
+      return actionFailure(error, NAME_SAVE_FAILURE_PREFIX)
     }
   }
 
@@ -126,7 +155,7 @@ export async function action({ request, context }: Route.ActionArgs) {
       )
     }
     return data(
-      { error: 'Coral could not open the password page. Try again.', credential: null },
+      { error: PASSWORD_PAGE_UNAVAILABLE, credential: null },
       { status: 503, headers: privateHeaders },
     )
   }
