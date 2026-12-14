@@ -1,7 +1,8 @@
 import { useDeferredValue, useState, type ReactNode } from 'react'
-import { CatalogFilterMenu, CatalogToolbar, type CatalogFilterOptions } from '@/components/catalog'
+import { CatalogToolbar } from '@/components/catalog'
 import { Table } from '@/wax/components'
 import { Icon, type IconName } from '@/wax/components/icon'
+import { Picker, type PickerOption } from '@/wax/components/picker'
 import { Pill, type PillColor } from '@/wax/components/pill'
 import { Person, personLabel } from './person'
 import type { MemberState, PersonView } from './types'
@@ -26,7 +27,7 @@ const MEMBER_STATES: Record<MemberState, { color: PillColor; icon: IconName }> =
 
 type RoleFilter = 'all' | 'Owner' | 'Member'
 
-const ROLE_FILTERS: CatalogFilterOptions<RoleFilter> = [
+const ROLE_FILTERS: readonly PickerOption<RoleFilter>[] = [
   { value: 'all', label: 'All roles', icon: 'ListFilter' },
   { value: 'Owner', label: 'Owner', icon: 'Crown' },
   { value: 'Member', label: 'Member', icon: 'User' },
@@ -55,7 +56,7 @@ export function MembersTable({
   const [input, setInput] = useState('')
   const [role, setRole] = useState<RoleFilter>('all')
   const [state, setState] = useState<'all' | MemberState>('all')
-  const stateFilters: CatalogFilterOptions<'all' | MemberState> | null = states
+  const stateFilters: readonly PickerOption<'all' | MemberState>[] | null = states
     ? [
         { value: 'all', label: 'All states', icon: 'ListFilter' },
         ...states.map((value) => ({
@@ -88,15 +89,17 @@ export function MembersTable({
           onChange: setInput,
         }}
       >
-        <CatalogFilterMenu
+        <Picker
           ariaLabel="Filter members by role"
+          announceValue
           options={ROLE_FILTERS}
           value={role}
           onChange={setRole}
         />
         {stateFilters && (
-          <CatalogFilterMenu
+          <Picker
             ariaLabel="Filter members by state"
+            announceValue
             options={stateFilters}
             value={activeState}
             onChange={setState}

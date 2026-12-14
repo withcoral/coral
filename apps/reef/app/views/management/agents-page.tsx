@@ -1,11 +1,7 @@
 import { useDeferredValue, useRef, useState } from 'react'
 import { Button, Table } from '@/wax/components'
-import {
-  CatalogFilterMenu,
-  CatalogToolbar,
-  toolbarActionLabel,
-  type CatalogFilterOptions,
-} from '@/components/catalog'
+import { Picker, type PickerOption } from '@/wax/components/picker'
+import { CatalogToolbar, toolbarActionLabel } from '@/components/catalog'
 import { EmptyPage } from '@/components/empty-page'
 import { Status } from '@/wax/components/status'
 import { AgentKeyDialog } from './agent-key-dialog'
@@ -18,7 +14,7 @@ import { filterQuery } from '@/wax/utils/filter-query'
 
 type StatusFilter = 'all' | 'ready' | 'blocked'
 
-const STATUS_FILTERS: CatalogFilterOptions<StatusFilter> = [
+const STATUS_FILTERS: readonly PickerOption<StatusFilter>[] = [
   { value: 'all', label: 'All statuses', icon: 'ListFilter' },
   { value: 'ready', label: 'Ready', icon: 'CircleCheck' },
   // The same shape a blocked row's status shows.
@@ -104,8 +100,9 @@ export function AgentsPage({ workspace: w, agents, nextPage, form, result }: Age
           onChange: setInput,
         }}
       >
-        <CatalogFilterMenu
+        <Picker
           ariaLabel="Filter agents by status"
+          announceValue
           options={STATUS_FILTERS}
           value={status}
           onChange={setStatus}

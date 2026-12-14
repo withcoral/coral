@@ -1,4 +1,4 @@
-import { useId, useState, type ReactNode } from 'react'
+import { useEffect, useId, useState, type ReactNode } from 'react'
 import { automaticApplicationAllowed } from '@/lib/provider-publication-attempt/model'
 import { Button, Inputs, Radio, Typography } from '@/wax/components'
 import { Markdown } from '@/wax/components/markdown'
@@ -23,6 +23,7 @@ export function OAuthApplicationBlock({
   clientSecretInput,
   applicationError,
   clientIdRefused = false,
+  onDirtyChange,
 }: {
   setup: SetupView
   device?: boolean
@@ -40,6 +41,8 @@ export function OAuthApplicationBlock({
    * and the callback URL shown above it.
    */
   clientIdRefused?: boolean
+  /** Reports whether the application fields differ from what the block first showed. */
+  onDirtyChange?: (dirty: boolean) => void
 }) {
   const automaticAllowed = automaticApplicationAllowed(setup, device)
   // The OAuth host holds the registration; it can differ from the API host.
@@ -59,24 +62,41 @@ export function OAuthApplicationBlock({
     .filter(Boolean)
     .join(' ')
   const used = setup.authorization
-  const [client, setClient] = useState(
-    configured
-      ? configured.mode === 'manual'
-        ? configured.clientId
-        : ''
-      : used?.bootstrap === 'manual'
-        ? used.clientId
-        : '',
-  )
+  const initialClient = configured
+    ? configured.mode === 'manual'
+      ? configured.clientId
+      : ''
+    : used?.bootstrap === 'manual'
+      ? used.clientId
+      : ''
+  const initialMode: ApplicationMode =
+    automaticAllowed && !initialClient.trim() ? 'automatic' : 'explicit'
+  const initialAuthentication = configured?.authentication ?? 'none'
+  const initialPkce = configured?.pkce ?? 's256'
+  const parameters = configured?.parameters ?? ''
+  const [client, setClient] = useState(initialClient)
   const mode: ApplicationMode = automaticAllowed && !client.trim() ? 'automatic' : 'explicit'
-  const [authentication, setAuthentication] = useState(configured?.authentication ?? 'none')
+  const [authentication, setAuthentication] = useState(initialAuthentication)
+  const [pkce, setPkce] = useState(initialPkce)
+  const [authorizationParameters, setAuthorizationParameters] = useState(parameters)
   const clientId = useId()
   const clientHelpId = useId()
   const clientErrorId = useId()
   const callbackId = useId()
   const parameterId = useId()
   const confidential = mode === 'explicit' && authentication !== 'none'
-  const parameters = configured?.parameters ?? ''
+  const dirty =
+    configuring &&
+    (mode !== initialMode ||
+      client !== initialClient ||
+      (mode === 'explicit' && authentication !== initialAuthentication) ||
+      (!device && setup.kind === 'openapi' && confidential && pkce !== initialPkce) ||
+      (!device && authorizationParameters !== parameters))
+  useEffect(() => {
+    if (!configuring) return
+    onDirtyChange?.(dirty)
+    return () => onDirtyChange?.(false)
+  }, [configuring, dirty, onDirtyChange])
   // Once the application is settled, it is a fact about the sign-in rather than
   // a section of the page: one muted line, and the id in the shape of an id.
   const settled = configured?.mode === 'manual' ? configured.clientId : ''
@@ -196,7 +216,8 @@ export function OAuthApplicationBlock({
                 layout="stack"
                 aria-label="PKCE"
                 name="pkce"
-                defaultValue={configured?.pkce ?? 's256'}
+                value={pkce}
+                onValueChange={(value) => setPkce(value as 's256' | 'disabled')}
               >
                 <Radio.Item value="s256">Use S256 PKCE</Radio.Item>
                 <Radio.Item value="disabled">Disable PKCE for this service</Radio.Item>
@@ -212,7 +233,8 @@ export function OAuthApplicationBlock({
                 id={parameterId}
                 name="authorizationParameters"
                 maxLength={8192}
-                defaultValue={parameters}
+                value={authorizationParameters}
+                onChange={setAuthorizationParameters}
                 placeholder="access_type=offline"
               />
               <Typography.BodySmall as="p" variant="tertiary">

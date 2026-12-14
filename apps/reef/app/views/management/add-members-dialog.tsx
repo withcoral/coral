@@ -1,8 +1,9 @@
 import { useRef, useState } from 'react'
 
 import { Button, Typography } from '@/wax/components'
+import { Picker } from '@/wax/components/picker'
 
-import { ActionDialog, RoleField } from './forms'
+import { ActionDialog, ROLE_OPTIONS } from './forms'
 import { PeopleField } from './people-field'
 import type { FormContext, InviteModeView, PersonView } from './types'
 import * as styles from './management.css'
@@ -31,7 +32,7 @@ export function AddMembersDialog({
 }) {
   const [open, setOpen] = useState(false)
   const [emails, setEmails] = useState<string[]>([])
-  const [role, setRole] = useState('member')
+  const [role, setRole] = useState<'member' | 'owner'>('member')
   const trigger = useRef<HTMLButtonElement>(null)
   const noun = role === 'owner' ? 'owner' : 'member'
   return (
@@ -74,7 +75,15 @@ export function AddMembersDialog({
           />
           <div className={styles.addField}>
             <Typography.BodySmallStrong as="span">Role</Typography.BodySmallStrong>
-            <RoleField label="Role" defaultValue={role} fullWidth onChange={setRole} />
+            <Picker
+              ariaLabel="Role"
+              announceValue
+              fill
+              name="role"
+              options={ROLE_OPTIONS}
+              value={role}
+              onChange={setRole}
+            />
           </div>
         </div>
       </ActionDialog>

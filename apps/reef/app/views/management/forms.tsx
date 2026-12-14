@@ -1,11 +1,11 @@
 import { createContext, useEffect, useId, useRef, useState } from 'react'
 import { useFetcher } from 'react-router'
 
-import { Banner, Button, Dialog, Inputs, Menu, Typography } from '@/wax/components'
+import { Banner, Button, Dialog, Inputs, Typography } from '@/wax/components'
 import type { ButtonSize, ButtonVariant } from '@/wax/components/button/button.css'
+import type { PickerOption } from '@/wax/components/picker'
 
-import { personName } from './person'
-import type { ActionResult, FormContext, OrganizationPersonView } from './types'
+import type { ActionResult, FormContext } from './types'
 import * as styles from './management.css'
 
 /** The app shell's form context, for controls that sit outside any one page's loader. */
@@ -51,154 +51,10 @@ export function Fields({
   )
 }
 
-export function RoleField({
-  label,
-  defaultValue = 'member',
-  disabled,
-  formId,
-  fullWidth,
-  onChange,
-}: {
-  label: string
-  defaultValue?: string
-  disabled?: boolean
-  fullWidth?: boolean
-  formId?: string
-  onChange?: (role: string) => void
-}) {
-  const [role, setRole] = useState(defaultValue)
-  const name = role === 'owner' ? 'Owner' : 'Member'
-  return (
-    <>
-      <input type="hidden" name="role" value={role} form={formId} />
-      <Menu.Container>
-        <Menu.Trigger
-          render={
-            <Button.Container
-              ariaLabel={`${label}: ${name}`}
-              className={styles.roleTrigger}
-              disabled={disabled}
-              fullWidth={fullWidth}
-              variant="secondary"
-            />
-          }
-        >
-          <Button.Text>{name}</Button.Text>
-          <Button.Icon name="ChevronDown" />
-        </Menu.Trigger>
-        <Menu.Content align="start">
-          <Menu.RadioGroup
-            value={role}
-            onValueChange={(value) => {
-              setRole(value)
-              onChange?.(value)
-            }}
-          >
-            <Menu.RadioItem value="member">Member</Menu.RadioItem>
-            <Menu.RadioItem value="owner">Owner</Menu.RadioItem>
-          </Menu.RadioGroup>
-        </Menu.Content>
-      </Menu.Container>
-    </>
-  )
-}
-
-/**
- * Chooses one enabled organization member. The form field holds their
- * organization membership name, and stays empty until you choose.
- */
-export function PersonField({
-  label,
-  name,
-  people,
-  currentUser,
-  onChange,
-}: {
-  label: string
-  /** The form field name. */
-  name: string
-  people: OrganizationPersonView[]
-  currentUser: string
-  onChange?: (membership: string) => void
-}) {
-  const [chosen, setChosen] = useState('')
-  const text = (p: OrganizationPersonView) => personName(p.profile, currentUser)
-  const person = people.find((p) => p.name === chosen)
-  return (
-    <div className={styles.field}>
-      <Typography.BodySmallStrong as="span">{label}</Typography.BodySmallStrong>
-      <input type="hidden" name={name} value={chosen} />
-      <Menu.Container>
-        <Menu.Trigger
-          render={
-            <Button.Container
-              ariaLabel={person ? `${label}: ${text(person)}` : label}
-              className={styles.roleTrigger}
-              fullWidth
-              variant="secondary"
-            />
-          }
-        >
-          <Button.Text>{person ? text(person) : 'Choose a person'}</Button.Text>
-          <Button.Icon name="ChevronDown" />
-        </Menu.Trigger>
-        <Menu.Content align="start">
-          <Menu.RadioGroup
-            value={chosen}
-            onValueChange={(value) => {
-              setChosen(value)
-              onChange?.(value)
-            }}
-          >
-            {people.map((p) => (
-              <Menu.RadioItem key={p.name} value={p.name}>
-                {text(p)}
-              </Menu.RadioItem>
-            ))}
-          </Menu.RadioGroup>
-        </Menu.Content>
-      </Menu.Container>
-    </div>
-  )
-}
-
-export function ConfirmAction({
-  form,
-  intent,
-  etag,
-  label,
-  confirm,
-  explanation,
-  pending,
-  name,
-  children,
-}: {
-  name?: string
-  children?: React.ReactNode
-  form: FormContext
-  intent: string
-  etag: string
-  label: string
-  confirm: string
-  explanation: string
-  pending: boolean
-}) {
-  return (
-    <ActionDialog
-      title={label}
-      description={explanation}
-      submit={confirm}
-      form={form}
-      intent={intent}
-      etag={etag}
-      name={name}
-      disabled={pending}
-      destructive
-    >
-      {children}
-    </ActionDialog>
-  )
-}
+export const ROLE_OPTIONS: readonly PickerOption<'member' | 'owner'>[] = [
+  { value: 'member', label: 'Member' },
+  { value: 'owner', label: 'Owner' },
+]
 
 interface ActionDialogProps {
   title: string
