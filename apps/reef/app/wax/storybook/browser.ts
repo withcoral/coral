@@ -30,6 +30,10 @@ export async function resizeViewport(width: number, height: number) {
     `a ${width}×${height} viewport`,
     () => window.innerWidth === width && window.innerHeight === height,
   )
+  // The window reports its new size before the page renders at it. A ResizeObserver reports
+  // only the change between two renders, so a second resize before the next one would hide
+  // both from it. The first frame runs ahead of that render and the second one after it.
+  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
   return true
 }
 
@@ -68,6 +72,18 @@ export async function click(element: Element) {
   const context = await browser()
   if (!context) return false
   await context.userEvent.click(element)
+  return true
+}
+
+/** Clicks a point of the viewport with the test browser's own mouse, whatever lies there. */
+export async function clickAt(at: { x: number; y: number }) {
+  const context = await browser()
+  if (!context) return false
+  const cdp = context.cdp()
+  const press = { ...at, button: 'left' as const, clickCount: 1 }
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...at })
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...press, buttons: 1 })
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...press })
   return true
 }
 
@@ -112,6 +128,14 @@ export async function drag(from: { x: number; y: number }, to: { x: number; y: n
   } finally {
     await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', ...to })
   }
+  return true
+}
+
+/** Moves the test browser's own mouse to a point of the viewport. */
+export async function movePointer(to: { x: number; y: number }) {
+  const context = await browser()
+  if (!context) return false
+  await context.cdp().send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...to })
   return true
 }
 
