@@ -159,7 +159,6 @@ it.each([
     email: 'ada@example.test',
     form: { csrf: 'test-csrf-token', requestId: expect.any(String) },
   })
-  expect(result.init?.headers).toMatchObject({ 'Cache-Control': 'private, no-store' })
   const serialized = JSON.stringify(result.data)
   expect(serialized).not.toContain('coral_ws_')
   expect(serialized).not.toContain('lastSignIn')
@@ -175,7 +174,6 @@ it.each([
     loader(authRouteTestArgs(new Request(url), {}, 'test-coral-token', hostedRuntimeConfig)),
   )
   expect(response.status).toBe(404)
-  expect(response.headers.get('Cache-Control')).toBe('private, no-store')
 })
 
 it('reports missing profile metadata as 503 when loading /profile', async () => {
@@ -184,7 +182,6 @@ it('reports missing profile metadata as 503 when loading /profile', async () => 
     loader(authRouteTestArgs(new Request(url), {}, 'test-coral-token', hostedRuntimeConfig)),
   )
   expect(response.status).toBe(503)
-  expect(response.headers.get('Cache-Control')).toBe('private, no-store')
 })
 
 it('reports Coral outages through managementFailure when loading /profile', async () => {
@@ -193,7 +190,6 @@ it('reports Coral outages through managementFailure when loading /profile', asyn
     loader(authRouteTestArgs(new Request(url), {}, 'test-coral-token', hostedRuntimeConfig)),
   )
   expect(response.status).toBe(503)
-  expect(response.headers.get('Cache-Control')).toBe('private, no-store')
 })
 
 // Catches: direct POSTs to /profile bypassing the Built-in Sign-in 404 gate
@@ -218,7 +214,6 @@ it.each([
   const response = await thrownResponse(action(await hostedPostArgs(fields)))
 
   expect(response.status).toBe(404)
-  expect(response.headers.get('Cache-Control')).toBe('private, no-store')
   expect(savedNames).toEqual([])
   expect(fetch).not.toHaveBeenCalled()
 })
@@ -256,7 +251,7 @@ it.each([
       const result = await action(await hostedPostArgs(fields))
       expect(result).toMatchObject({
         init: { status },
-        data: { error, credential: null },
+        data: { error },
       })
       expect(errorLog).not.toHaveBeenCalled()
     } finally {
@@ -275,7 +270,7 @@ it('logs unexpected non-ConnectError failures during /profile actions', async ()
     const result = await action(await hostedPostArgs({ intent: 'changePassword' }))
     expect(result).toMatchObject({
       init: { status: 503 },
-      data: { error: 'You cannot open the password page right now. Try again.', credential: null },
+      data: { error: 'You cannot open the password page right now. Try again.' },
     })
     expect(errorLog).toHaveBeenCalledWith('Unexpected failure in a Reef action:', defect)
   } finally {
@@ -305,7 +300,7 @@ it.each([
     await hostedPostArgs({ intent: 'setProfileName', displayName: submitted }),
   )
   expect(result).toMatchObject({
-    data: { error: null, credential: null, message: 'Name saved.' },
+    data: { error: null, message: 'Name saved.' },
   })
   expect(savedNames).toEqual([expected])
 })
@@ -336,7 +331,7 @@ it.each([
   )
   expect(result).toMatchObject({
     init: { status: 400 },
-    data: { error: expectedError, credential: null },
+    data: { error: expectedError },
   })
   expect(savedNames).toEqual([])
 })
@@ -386,7 +381,7 @@ it.each([
   )
   expect(result).toMatchObject({
     init: { status },
-    data: { error, credential: null },
+    data: { error },
   })
 })
 
@@ -412,6 +407,7 @@ it('mints a password-change ticket server-side and redirects with 303', async ()
   expect(result.headers.get('Location')).toBe(passwordUrl)
   expect(result.headers.get('Location')).not.toContain(SESSION_HANDLE)
   expect(result.headers.get('Cache-Control')).toBe('private, no-store')
+  expect(result.headers.get('Vary')).toBe('Cookie')
   expect(result.headers.get('Referrer-Policy')).toBe('no-referrer')
   const [endpoint, init] = fetch.mock.calls[0] as [string, RequestInit]
   expect(endpoint).toBe(`${SESSION_ENDPOINT}/password-ticket`)
@@ -457,7 +453,7 @@ it.each([
 
     expect(result).toMatchObject({
       init: { status: expectedStatus },
-      data: { error: expectedError, credential: null },
+      data: { error: expectedError },
     })
     expect(JSON.stringify(result)).not.toContain(SESSION_HANDLE)
   },

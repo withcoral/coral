@@ -1,17 +1,18 @@
 import { Code, ConnectError } from '@connectrpc/connect'
 import { data, redirect } from 'react-router'
 import type { Route } from './+types/profile'
+import { markAuthResponsePrivate } from '@/auth/response.server'
 import { requestCoralPasswordChangeUrl } from '@/auth/session.server'
 import { InviteMode } from '@/generated/coral/management/v1/workspace_pb'
 import {
   actionFailure,
   assertPeopleManagement,
+  coralErrorStatus,
   field,
   formContext,
   management,
   managementFailure,
   mutationForm,
-  privateHeaders,
 } from '@/lib/management.server'
 import { profileView } from '@/lib/management-views.server'
 import { runtimeConfigContext } from '@/lib/runtime-config.server'
@@ -30,7 +31,7 @@ async function assertBuiltInSignIn(context: Route.LoaderArgs['context']) {
     context,
   ).organizationMemberships.getCurrentOrganizationMembership({})
   if (membership.inviteMode !== InviteMode.CREDENTIAL_LINK) {
-    throw new Response('Not found', { status: 404, headers: privateHeaders })
+    throw new Response('Not found', { status: 404 })
   }
   return membership
 }
@@ -41,17 +42,14 @@ export async function loader({ context }: Route.LoaderArgs) {
     const membership = await assertBuiltInSignIn(context)
     const profile = membership.profile
     if (!profile?.user) {
-      throw new Response('Missing user profile', { status: 503, headers: privateHeaders })
+      throw new Response('Missing user profile', { status: 503 })
     }
     const view = profileView(profile, profile.user)
-    return data(
-      {
-        displayName: view.name,
-        email: view.email,
-        form: formContext(context),
-      },
-      { headers: privateHeaders },
-    )
+    return data({
+      displayName: view.name,
+      email: view.email,
+      form: formContext(context),
+    })
   } catch (error) {
     managementFailure(error)
   }
@@ -66,66 +64,43 @@ export async function action({ request, context }: Route.ActionArgs) {
   } catch (error) {
     if (error instanceof Response) throw error
     if (intent !== 'setProfileName' && intent !== 'changePassword') managementFailure(error)
-    if (!(error instanceof ConnectError)) {
-      console.error('Unexpected failure in a Reef action:', error)
-    }
     if (intent === 'setProfileName') {
       return actionFailure(error, NAME_SAVE_FAILURE_PREFIX)
     }
-    if (error instanceof ConnectError && error.code === Code.Unauthenticated) {
-      return data(
-        { error: 'Sign in again to continue.', credential: null },
-        { status: 401, headers: privateHeaders },
-      )
+    const status = coralErrorStatus(error, { logDefect: 'Unexpected failure in a Reef action:' })
+    if (status === 401) {
+      return data({ error: 'Sign in again to continue.' }, { status: 401 })
     }
-    return data(
-      { error: PASSWORD_PAGE_UNAVAILABLE, credential: null },
-      { status: 503, headers: privateHeaders },
-    )
+    return data({ error: PASSWORD_PAGE_UNAVAILABLE }, { status: 503 })
   }
 
   if (intent === 'setProfileName') {
     const raw = form.get('displayName')
     if (typeof raw !== 'string') {
-      throw new Response('Invalid form', { status: 400, headers: privateHeaders })
+      throw new Response('Invalid form', { status: 400 })
     }
     const trimmed = raw.trim()
     if (!trimmed) {
-      return data(
-        { error: 'Enter your name.', credential: null },
-        { status: 400, headers: privateHeaders },
-      )
+      return data({ error: 'Enter your name.' }, { status: 400 })
     }
     if (raw.length > 4096 || [...trimmed].length > MAX_PROFILE_NAME_CHARS) {
-      return data(
-        { error: 'Use at most 256 characters.', credential: null },
-        { status: 400, headers: privateHeaders },
-      )
+      return data({ error: 'Use at most 256 characters.' }, { status: 400 })
     }
     if (CONTROL_CHAR.test(trimmed)) {
-      return data(
-        { error: 'Remove control characters from your name.', credential: null },
-        { status: 400, headers: privateHeaders },
-      )
+      return data({ error: 'Remove control characters from your name.' }, { status: 400 })
     }
     try {
       await management(context).organizationMemberships.setCurrentUserProfileName({
         displayName: trimmed,
       })
-      return data(
-        { error: null, credential: null, message: 'Name saved.' },
-        { headers: privateHeaders },
-      )
+      return data({ error: null, message: 'Name saved.' })
     } catch (error) {
       // During a rolling upgrade, an older Coral Instance does not serve this RPC yet (ADR 0046).
       if (error instanceof ConnectError && error.code === Code.Unimplemented) {
         return data(
-          { error: 'Wait for the Coral upgrade to finish. Then try again.', credential: null },
-          { status: 501, headers: privateHeaders },
+          { error: 'Wait for the Coral upgrade to finish. Then try again.' },
+          { status: 501 },
         )
-      }
-      if (!(error instanceof ConnectError) && !(error instanceof Response)) {
-        console.error('Unexpected failure in a Reef action:', error)
       }
       return actionFailure(error, NAME_SAVE_FAILURE_PREFIX)
     }
@@ -134,37 +109,30 @@ export async function action({ request, context }: Route.ActionArgs) {
   if (intent === 'changePassword') {
     const config = context.get(runtimeConfigContext).auth
     if (config.mode !== 'required') {
-      throw new Response('Not found', { status: 404, headers: privateHeaders })
+      throw new Response('Not found', { status: 404 })
     }
     const ticket = await requestCoralPasswordChangeUrl(request, config)
     if (ticket.ok) {
-      return redirect(ticket.url, {
-        status: 303,
-        headers: { ...privateHeaders, 'Referrer-Policy': 'no-referrer' },
-      })
+      return markAuthResponsePrivate(
+        redirect(ticket.url, {
+          status: 303,
+          headers: { 'Referrer-Policy': 'no-referrer' },
+        }),
+      )
     }
     if (ticket.reason === 'invalid_grant') {
-      return data(
-        { error: 'Sign in again to continue.', credential: null },
-        { status: 401, headers: privateHeaders },
-      )
+      return data({ error: 'Sign in again to continue.' }, { status: 401 })
     }
     if (ticket.reason === 'not_allowed') {
       return data(
-        {
-          error: 'Your sign-in settings do not allow this action. Reload the page.',
-          credential: null,
-        },
-        { status: 409, headers: privateHeaders },
+        { error: 'Your sign-in settings do not allow this action. Reload the page.' },
+        { status: 409 },
       )
     }
-    return data(
-      { error: PASSWORD_PAGE_UNAVAILABLE, credential: null },
-      { status: 503, headers: privateHeaders },
-    )
+    return data({ error: PASSWORD_PAGE_UNAVAILABLE }, { status: 503 })
   }
 
-  throw new Response('Invalid action', { status: 400, headers: privateHeaders })
+  throw new Response('Invalid action', { status: 400 })
 }
 
 export default function ProfileRoute({ loaderData, actionData }: Route.ComponentProps) {

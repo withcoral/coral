@@ -74,7 +74,6 @@ it('saves a changed name, handles refusals without wiping input, and syncs to th
   }[] = []
   let nextResult: ActionResult = {
     error: 'Remove control characters from your name.',
-    credential: null,
   }
 
   renderRoute(<LoadedProfile />, {
@@ -123,7 +122,7 @@ it('saves a changed name, handles refusals without wiping input, and syncs to th
 
   // Editing clears the stale refusal; submitting a valid name saves, shows confirmation,
   // and syncs to the server-trimmed name.
-  nextResult = { error: null, credential: null, message: 'Name saved.' }
+  nextResult = { error: null, message: 'Name saved.' }
   await user.clear(input)
   expect(screen.queryByRole('alert')).toBeNull()
   await user.type(input, '  Grace Hopper  ')
@@ -147,7 +146,6 @@ it('renders a supplied page-level error notice', () => {
       form={form}
       result={{
         error: 'You cannot open the password page right now. Try again.',
-        credential: null,
       }}
     />,
     { entry: '/profile', wrapper: WithToasts },

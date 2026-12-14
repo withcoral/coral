@@ -34,7 +34,6 @@ const meta = {
           action: async () =>
             context.parameters.actionResult ?? {
               error: null,
-              credential: null,
               message: 'Name saved.',
             },
         },
@@ -57,7 +56,6 @@ export const PasswordTicketError: Story = {
   args: {
     result: {
       error: 'You cannot open the password page right now. Try again.',
-      credential: null,
     },
   },
 }
@@ -68,7 +66,6 @@ export const NameRefusal: Story = {
   parameters: {
     actionResult: {
       error: 'Your sign-in settings do not allow this action. Reload the page.',
-      credential: null,
     },
   },
   play: async ({ canvasElement }) => {
