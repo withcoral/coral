@@ -355,7 +355,7 @@ function summarizeFanOut(reports) {
     return [
       cellName(r, `${r.calls} calls`),
       `${seconds(r.run.all_visible_after_ms)}${r.run.all_visible ? '' : ' (incomplete)'}`,
-      `${r.run.state}${r.run.termination_kind ? `/${r.run.termination_kind}` : ''}`,
+      `${r.run.state}`,
       dist3(burst.begin),
       dist3(steady.begin),
       `${failed(burst.ready)} / ${failed(steady.ready)}`,

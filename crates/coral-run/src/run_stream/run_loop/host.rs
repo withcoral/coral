@@ -783,7 +783,7 @@ fn refusal(run: &RunRecord, claim_id: &str, head: u64) -> Option<CommitRejection
     if run.chunk_sequence < head {
         return Some(CommitRejection::Corrupt);
     }
-    if !run.holds_loop_claim(claim_id) {
+    if !run.accepts_loop_chunk(claim_id) {
         return Some(CommitRejection::Refused);
     }
     if run.chunk_sequence != head {

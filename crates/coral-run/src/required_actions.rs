@@ -529,11 +529,11 @@ pub(crate) async fn populate_summaries(
     Ok(())
 }
 
-/// Whether the Run still takes human actions, as recorded: running, with no
-/// termination intent. A Run past its deadline keeps its actions until its
-/// loop records the timeout; readers never derive it from the clock.
+/// Whether the Run still takes human actions, as recorded: running. A Run
+/// past its deadline keeps its actions until its loop or the sweeper records
+/// the timeout; readers never derive it from the clock.
 pub(crate) fn run_accepts_actions(run: &RunRecord) -> bool {
-    !run.state.is_terminal() && run.termination.is_none()
+    !run.state.is_terminal()
 }
 
 /// The Run's current actions as recorded, each with its deadline. `now`

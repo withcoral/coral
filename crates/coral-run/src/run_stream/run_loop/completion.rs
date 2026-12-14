@@ -37,11 +37,9 @@ impl RunModule {
 
     /// The terminal write for the Program's completion, after the loop has
     /// recorded every chunk it applied. A Run that ends otherwise ends in
-    /// one chunk with its open Invocations, and no grace (ADR 0027): a
-    /// termination an older build recorded and did not end the Run with, or
-    /// one decided here (past the deadline, a claim no longer current, a
-    /// limit or a lost Program host that reached a loop whose commit was
-    /// refused).
+    /// one chunk with its open Invocations, and no grace (ADR 0027): one
+    /// decided here (past the deadline, a claim no longer current, a limit or
+    /// a lost Program host that reached a loop whose commit was refused).
     ///
     /// # Errors
     ///
@@ -68,13 +66,9 @@ impl RunModule {
             transaction.commit().await?;
             return Ok(());
         }
-        // An older build's recorded termination precedes the decided one.
-        let decided = termination_for_completion(&run, completion, claim_id, now);
-        if run.termination.is_some() || decided.is_some() {
-            let end = decided
-                .map(|kind| RequestedTermination::unrequested(kind, now))
-                .transpose()?;
-            return commit_end(transaction, &run, end, now).await;
+        if let Some(kind) = termination_for_completion(&run, completion, claim_id, now) {
+            let end = RequestedTermination::unrequested(kind, now)?;
+            return commit_end(transaction, &run, Some(end), now).await;
         }
 
         let has_nonterminal_invocation = invocation_repository::has_nonterminal_for_run(

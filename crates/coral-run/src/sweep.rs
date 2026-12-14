@@ -12,9 +12,7 @@
 //! on the claim and the head it shows, so a loop that writes first wins, and
 //! two sweepers write nothing twice. A Run Executor's Runs are released only
 //! under a hold of its row at the lease the pass read: a Run Executor that
-//! renewed it since is back, and its Runs are its own. The sweeper never
-//! touches a Run that an older release's Run Owner holds: a worker claim
-//! fences each one.
+//! renewed it since is back, and its Runs are its own.
 
 use std::ops::AddAssign;
 use std::time::Duration;
@@ -30,7 +28,7 @@ use crate::run_repository::{self, Chunk, HeldRun, UndecodableRun};
 use crate::run_stream::run_loop::ChunkWork as _;
 use crate::termination::commit_end;
 use crate::types::HeldRunId;
-use crate::{Error, RunId, RunModule};
+use crate::{Error, RunId, RunModule, RunState};
 
 /// How often bootstrap runs [`RunModule::sweep_runs`].
 pub const RUN_SWEEP_INTERVAL: Duration = Duration::from_secs(15);
@@ -190,19 +188,27 @@ impl RunModule {
         Ok(ended)
     }
 
-    /// Ends the Run with its recorded termination, else timed out, when its
-    /// deadline still passed as the transaction reads it.
+    /// Ends the Run as timed out when it is still running and its deadline
+    /// passed as the transaction reads it.
     async fn end_on_deadline(&self, held: &HeldRun, now: i64) -> Result<bool, Error> {
         let mut transaction = self.database.begin().await?;
-        match find_without_worker_claim(&mut transaction, &held.workspace_id, &held.run_id).await? {
-            Some(run) if run.deadline_passed(now) => self.end(transaction, &run, now).await,
+        match run_repository::find_exact_in_transaction(
+            &mut transaction,
+            &held.workspace_id,
+            &held.run_id,
+        )
+        .await?
+        {
+            Some(run) if run.state == RunState::Running && run.deadline_passed(now) => {
+                self.end(transaction, &run, now).await
+            }
             _ => Ok(false),
         }
     }
 
     async fn expire_past_deadline(&self, now: UnixNanos, limit: u64) -> Result<usize, Error> {
         let mut expired = 0;
-        for request in approval::undecided_on_run_executors(&*self.database, now, limit).await? {
+        for request in approval::undecided_for_sweep(&*self.database, now, limit).await? {
             let Some((workspace_id, run_id, approval)) = decoded(request) else {
                 continue;
             };
@@ -215,8 +221,8 @@ impl RunModule {
     }
 
     /// Expires `approval` in one chunk under the Run's claim and head, when
-    /// it is still undecided past its deadline and the Run records no
-    /// termination: a recorded one closes it in the Run's end.
+    /// the Run is still running and the request is still undecided past its
+    /// deadline.
     async fn expire(
         &self,
         workspace_id: &WorkspaceId,
@@ -225,11 +231,13 @@ impl RunModule {
         now: i64,
     ) -> Result<bool, Error> {
         let mut transaction = self.database.begin().await?;
-        let Some(run) = find_without_worker_claim(&mut transaction, workspace_id, run_id).await?
+        let Some(run) =
+            run_repository::find_exact_in_transaction(&mut transaction, workspace_id, run_id)
+                .await?
         else {
             return Ok(false);
         };
-        if run.termination.is_some()
+        if run.state != RunState::Running
             || !approval::undecided_past(&mut transaction, &run, approval, now).await?
         {
             return Ok(false);
@@ -333,13 +341,21 @@ impl RunModule {
         }
         // A take mints a new claim: the same one means the same take, so the
         // Run still names this Run Executor.
-        let run =
-            match find_without_worker_claim(&mut transaction, &held.workspace_id, &held.run_id)
-                .await?
+        let run = match run_repository::find_exact_in_transaction(
+            &mut transaction,
+            &held.workspace_id,
+            &held.run_id,
+        )
+        .await?
+        {
+            Some(run)
+                if run.state == RunState::Running
+                    && run.execution_claim_id.as_deref() == Some(held.claim.as_str()) =>
             {
-                Some(run) if run.execution_claim_id.as_deref() == Some(held.claim.as_str()) => run,
-                _ => return Ok(Released::Skipped),
-            };
+                run
+            }
+            _ => return Ok(Released::Skipped),
+        };
         let written = if run.execution_started() {
             self.end(transaction, &run, now)
                 .await?
@@ -354,10 +370,10 @@ impl RunModule {
 }
 
 impl RunModule {
-    /// The one chunk that ends `run`, read in `transaction`: its recorded
-    /// termination, else timed out past its deadline, else interrupted. Its
-    /// loop, wherever its stream is, sees the Run end and terminates the
-    /// Program. `false` when another writer moved the Run on first.
+    /// The one chunk that ends `run`, read in `transaction`: timed out past
+    /// its deadline, else interrupted. Its loop, wherever its stream is, sees
+    /// the Run end and terminates the Program. `false` when another writer
+    /// moved the Run on first.
     async fn end(
         &self,
         transaction: Transaction<'_>,
@@ -371,21 +387,6 @@ impl RunModule {
         }
         Ok(ended.is_some())
     }
-}
-
-/// The Run as `transaction` reads it, while a Run Executor waits for, has
-/// taken or holds it ([`RunRecord::runs_on_run_executor`]). It is `None` for
-/// an older release's Run Owner's Run, which holds a worker claim.
-async fn find_without_worker_claim(
-    transaction: &mut Transaction<'_>,
-    workspace_id: &WorkspaceId,
-    run_id: &RunId,
-) -> Result<Option<RunRecord>, Error> {
-    Ok(
-        run_repository::find_exact_in_transaction(transaction, workspace_id, run_id)
-            .await?
-            .filter(RunRecord::runs_on_run_executor),
-    )
 }
 
 /// Puts `held` back in `transaction` and commits, then counts it by the

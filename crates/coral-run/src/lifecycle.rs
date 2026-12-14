@@ -13,17 +13,11 @@ pub(crate) struct RunRecord {
     /// The start mark's instant plus the Run's time limit; `None` before the
     /// Run starts, and a Run with none never times out.
     pub(crate) deadline_at_unix_nanos: Option<i64>,
-    /// The worker claim an older release's Run Owner wrote with acceptance;
-    /// a Run this release accepts has none (dropped by #2916).
-    pub(crate) worker_claim_id: Option<String>,
     /// The Coral Instance that holds the Run's stream, which its start or
     /// a reopen records.
     pub(crate) holder_instance_id: Option<crate::CoralInstanceId>,
     pub(crate) execution_claim_id: Option<String>,
     pub(crate) execution_started_at_unix_nanos: Option<i64>,
-    /// A termination an older build recorded. This release records none:
-    /// it ends a Run in the chunk that decides its termination.
-    pub(crate) termination: Option<RunTermination>,
     /// The Run Ledger head: the number of chunk commits since acceptance.
     pub(crate) chunk_sequence: u64,
     /// The last Event sequence on the Run as of the read, `0` before
@@ -44,9 +38,8 @@ pub(crate) struct RunRecord {
     /// Coral Instance that served the take.
     pub(crate) taken_at_unix_nanos: Option<i64>,
     /// The kind of Run Executor whose take holds the Run; `None` while no
-    /// take does: before the first, after a put-back, or on an older
-    /// release's Run Owner's Run. A local child's Run stream reaches only its
-    /// parent Coral Instance.
+    /// take does: before the first, or after a put-back. A local child's Run
+    /// stream reaches only its parent Coral Instance.
     pub(crate) run_executor_kind: Option<coral_run_executor::Kind>,
     /// The highest Run stream request number committed.
     pub(crate) committed_request_number: Option<u64>,
@@ -92,32 +85,19 @@ impl RunRecord {
     }
 
     /// Whether the Run row still takes the loop's chunks: a running Run that
-    /// holds `claim_id` as its loop's claim ([`Self::holds_loop_claim`]).
-    /// Never the clock: the loop applies the Run deadline itself, and an
-    /// older build's recorded termination intent does not stop the loop
-    /// recording what it applied before the intent.
+    /// holds `claim_id` as the execution claim a take gave it for a Run
+    /// Executor. Never the clock: the loop applies the Run deadline itself.
     pub(crate) fn accepts_loop_chunk(&self, claim_id: &str) -> bool {
-        self.state == RunState::Running && self.holds_loop_claim(claim_id)
-    }
-
-    /// Whether `claim_id` is the execution claim a take gave the Run for a
-    /// Run Executor. An older release's Run Owner's Run, which a worker
-    /// claim fences, takes no chunk of a loop.
-    pub(crate) fn holds_loop_claim(&self, claim_id: &str) -> bool {
-        self.execution_claim_id.as_deref() == Some(claim_id)
+        self.state == RunState::Running
+            && self.execution_claim_id.as_deref() == Some(claim_id)
             && self.run_executor_kind.is_some()
-            && self.worker_claim_id.is_none()
     }
 
     /// Whether the loop holding `claim_id` may still do Program work on
-    /// this Run. True when the Run is running, no termination is recorded,
-    /// it holds `claim_id` as its loop's claim ([`Self::holds_loop_claim`]),
-    /// and the deadline has not passed.
+    /// this Run. True when the Run still takes the loop's chunks and the
+    /// deadline has not passed.
     pub(crate) fn program_work_is_current(&self, claim_id: &str, now_unix_nanos: i64) -> bool {
-        self.state == RunState::Running
-            && self.termination.is_none()
-            && self.holds_loop_claim(claim_id)
-            && !self.deadline_passed(now_unix_nanos)
+        self.accepts_loop_chunk(claim_id) && !self.deadline_passed(now_unix_nanos)
     }
 
     /// Whether the recorded Run deadline passed at `now_unix_nanos`; never
@@ -132,17 +112,6 @@ impl RunRecord {
     pub(crate) fn bounded_by_deadline(&self, at_unix_nanos: i64) -> i64 {
         self.deadline_at_unix_nanos
             .map_or(at_unix_nanos, |deadline| deadline.min(at_unix_nanos))
-    }
-
-    /// Whether a Run Executor waits for, has taken or holds the Run: it is
-    /// running with no worker claim, and started only if a take gave it to a
-    /// Run Executor. An older release's Run Owner's Run holds a worker claim
-    /// until it ends, unless that release released it when it recorded the
-    /// Run's interruption.
-    pub(crate) fn runs_on_run_executor(&self) -> bool {
-        self.state == RunState::Running
-            && self.worker_claim_id.is_none()
-            && (!self.execution_started() || self.run_executor_kind.is_some())
     }
 
     pub(crate) const fn execution_started(&self) -> bool {
@@ -165,15 +134,6 @@ pub(crate) struct RequestedTermination {
 }
 
 impl RequestedTermination {
-    /// A termination the Run row records, written again as it is: the row
-    /// keeps a recorded cancellation's requester.
-    pub(crate) const fn recorded(termination: RunTermination) -> Self {
-        Self {
-            termination,
-            requester: None,
-        }
-    }
-
     pub(crate) fn new(
         kind: RunTerminationKind,
         requester: Option<Principal>,

@@ -106,12 +106,6 @@ impl<'a> Chunk<'a> {
 /// Run, moves the head by one, writes the output total and the commit time,
 /// and appends the Events after the Run's last one. The caller commits the transaction.
 ///
-/// The update also advances `next_event_sequence` by the chunk's Event count.
-/// This release never reads it, but the previous release numbers its Events
-/// from it, and during a rolling update both may write one Run: a cancel or
-/// an approval decision served by the new process must leave the counter
-/// where the old process's next write expects it.
-///
 /// # Errors
 ///
 /// [`Error::ClaimMismatch`] when the Run row holds another execution claim,
@@ -145,8 +139,6 @@ pub(super) async fn commit_chunk_with(
         .ok_or_else(|| Error::CorruptData("Run Ledger head overflowed".to_string()))?;
     let output_bytes = i64::try_from(chunk.output_bytes)
         .map_err(|_error| Error::CorruptData("Run output bytes overflowed".to_string()))?;
-    let event_count = i64::try_from(chunk.events.len())
-        .map_err(|_error| Error::CorruptData("Run Event sequence overflowed".to_string()))?;
     let mut statement = Query::update();
     statement
         .table(ProgramRunRecords::Table)
@@ -155,10 +147,6 @@ pub(super) async fn commit_chunk_with(
             (
                 ProgramRunRecords::AccumulatedOutputBytes,
                 Expr::val(output_bytes),
-            ),
-            (
-                ProgramRunRecords::NextEventSequence,
-                Expr::col(ProgramRunRecords::NextEventSequence).add(event_count),
             ),
             (
                 ProgramRunRecords::LastCommitAtUnixNanos,

@@ -108,7 +108,6 @@ async fn a_failing_clock_stops_the_loop_and_the_programs_end_still_retires_it() 
     wait_until(|| !fixture.runs.has_loop(&run_id)).await;
     let abandoned = fixture.run_record(&tool.workspace_id, &run_id).await;
     assert_eq!(abandoned.state, RunState::Running);
-    assert!(abandoned.termination.is_none());
     assert_eq!(
         fixture.events_after(&tool.workspace_id, &run_id, 0).await,
         events,

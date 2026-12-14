@@ -37,7 +37,6 @@ async fn a_chunk_built_on_a_stale_claim_matches_no_row_and_changes_nothing() {
     for (label, taken, chunk_claim) in cases {
         let (workspace_id, run_id, _claim) = arranged_run(&fixture, label, taken).await;
         let before = fixture.run_record(&workspace_id, &run_id).await;
-        let counter_before = fixture.compatibility_counter(&workspace_id, &run_id).await;
         let events_before = fixture.events_after(&workspace_id, &run_id, 0).await;
 
         let mut transaction = fixture.database.begin().await.expect("begin");
@@ -71,11 +70,6 @@ async fn a_chunk_built_on_a_stale_claim_matches_no_row_and_changes_nothing() {
             events_before,
             "{label}: no Event landed"
         );
-        assert_eq!(
-            fixture.compatibility_counter(&workspace_id, &run_id).await,
-            counter_before,
-            "{label}: the previous release's counter is unchanged"
-        );
     }
 }
 
@@ -99,7 +93,6 @@ async fn a_chunk_built_on_a_stale_head_matches_no_row_and_changes_nothing() {
     .expect("the first chunk commits");
     transaction.commit().await.expect("commit");
     let before = fixture.run_record(&workspace_id, &run_id).await;
-    let counter_before = fixture.compatibility_counter(&workspace_id, &run_id).await;
     let events_before = fixture.events_after(&workspace_id, &run_id, 0).await;
     assert_eq!(before.chunk_sequence, 1);
 
@@ -136,11 +129,6 @@ async fn a_chunk_built_on_a_stale_head_matches_no_row_and_changes_nothing() {
             events_before,
             "head {stale_head}: no Event landed"
         );
-        assert_eq!(
-            fixture.compatibility_counter(&workspace_id, &run_id).await,
-            counter_before,
-            "head {stale_head}: the previous release's counter is unchanged"
-        );
     }
 }
 
@@ -151,7 +139,6 @@ async fn a_chunk_of_n_events_moves_the_head_once_and_lands_prefix_complete() {
     let fixture = TestModules::new(Arc::new(ImmediateEngine)).await;
     let (workspace_id, run_id, claim) = arranged_run(&fixture, "chunk", true).await;
     let before = fixture.run_record(&workspace_id, &run_id).await;
-    let counter_before = fixture.compatibility_counter(&workspace_id, &run_id).await;
     let last_commit_at = async || {
         crate::run_repository::last_commit_at(&fixture.database, &workspace_id, &run_id)
             .await
@@ -202,12 +189,6 @@ async fn a_chunk_of_n_events_moves_the_head_once_and_lands_prefix_complete() {
         last_commit_at().await,
         Some(2_000),
         "the chunk records its commit time"
-    );
-    // The previous release numbers its Events from this counter during a
-    // rolling update, so the chunk moves it by exactly its Event count.
-    assert_eq!(
-        fixture.compatibility_counter(&workspace_id, &run_id).await - counter_before,
-        i64::try_from(EVENTS).expect("a small chunk")
     );
     let landed = fixture
         .events_after(&workspace_id, &run_id, last_sequence(&before))
@@ -320,7 +301,6 @@ async fn no_chunk_lands_after_run_ended() {
     transaction.commit().await.expect("commit");
     let ended = fixture.run_record(&workspace_id, &run_id).await;
     assert_eq!(ended.state, RunState::Succeeded);
-    let counter_ended = fixture.compatibility_counter(&workspace_id, &run_id).await;
     let events_before = fixture.events_after(&workspace_id, &run_id, 0).await;
 
     // A chunk built on the ended Run's own head and claim: nothing stale about
@@ -346,9 +326,5 @@ async fn no_chunk_lands_after_run_ended() {
     assert_eq!(
         fixture.events_after(&workspace_id, &run_id, 0).await,
         events_before
-    );
-    assert_eq!(
-        fixture.compatibility_counter(&workspace_id, &run_id).await,
-        counter_ended
     );
 }

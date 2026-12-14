@@ -4,7 +4,7 @@ use coral_workspace::{Principal, PrincipalId, WorkspaceId};
 use sqlx::FromRow;
 
 use super::principal_kind_from_storage;
-use crate::lifecycle::{RunRecord, RunTermination, RunTerminationKind};
+use crate::lifecycle::RunRecord;
 use crate::types::HeldRunId;
 use crate::{
     Error, FinalValue, ProgramValue, RunFailure, RunFailureCode, RunId, RunState,
@@ -20,15 +20,10 @@ pub(super) struct RunRow {
     state: String,
     accepted_at_unix_nanos: i64,
     deadline_at_unix_nanos: Option<i64>,
-    worker_claim_id: Option<String>,
-    worker_claim_expires_at_unix_nanos: Option<i64>,
     holder_instance_id: Option<String>,
     trace_parent: Option<String>,
     execution_claim_id: Option<String>,
     execution_started_at_unix_nanos: Option<i64>,
-    termination_kind: Option<String>,
-    termination_started_at_unix_nanos: Option<i64>,
-    termination_deadline_at_unix_nanos: Option<i64>,
     cancellation_requested_at_unix_nanos: Option<i64>,
     cancellation_principal_id: Option<String>,
     cancellation_principal_kind: Option<String>,
@@ -79,33 +74,6 @@ pub(super) fn decode_program_error(json: &str) -> Result<crate::ProgramError, Er
         .map_err(|_error| Error::CorruptData("Run has invalid Program error".to_string()))
 }
 
-impl RunTerminationKind {
-    /// How an older build stored the kind; tests write such a row with it.
-    #[cfg(test)]
-    pub(crate) const fn as_storage_str(self) -> &'static str {
-        match self {
-            Self::Canceled => "canceled",
-            Self::TimedOut => "timed_out",
-            Self::Interrupted => "interrupted",
-            Self::MemoryLimitExceeded => "memory_limit_exceeded",
-            Self::CpuLimitExceeded => "cpu_limit_exceeded",
-        }
-    }
-
-    pub(super) fn from_storage_str(value: &str) -> Result<Self, Error> {
-        match value {
-            "canceled" => Ok(Self::Canceled),
-            "timed_out" => Ok(Self::TimedOut),
-            "interrupted" => Ok(Self::Interrupted),
-            "memory_limit_exceeded" => Ok(Self::MemoryLimitExceeded),
-            "cpu_limit_exceeded" => Ok(Self::CpuLimitExceeded),
-            _ => Err(Error::CorruptData(format!(
-                "Run has unrecognized termination kind '{value}'"
-            ))),
-        }
-    }
-}
-
 /// A Run row that does not decode to a [`RunRecord`]: which Run, when its
 /// stored ID is one Coral issues, and why.
 #[derive(Debug)]
@@ -115,10 +83,6 @@ pub(crate) struct UndecodableRun {
 }
 
 impl RunRow {
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one decode checks every lifecycle column of the Run row together"
-    )]
     pub(super) fn decode(self) -> Result<RunRecord, Error> {
         let id = RunId::parse(&self.id)
             .map_err(|_error| Error::CorruptData("Run has invalid identity".to_string()))?;
@@ -142,10 +106,12 @@ impl RunRow {
         if self
             .deadline_at_unix_nanos
             .is_some_and(|deadline| deadline < self.accepted_at_unix_nanos)
-            || self.worker_claim_id.is_some() != self.worker_claim_expires_at_unix_nanos.is_some()
             // A take writes the claim before the start mark (ADR 0027), so
             // only a running Run has a claim and no start mark.
             || (self.execution_started_at_unix_nanos.is_some() && self.execution_claim_id.is_none())
+            || (state == RunState::Running
+                && self.execution_started_at_unix_nanos.is_some()
+                && self.run_executor_kind.is_none())
             || (state != RunState::Running
                 && self.execution_claim_id.is_some()
                 && self.execution_started_at_unix_nanos.is_none())
@@ -156,45 +122,20 @@ impl RunRow {
                 != self.cancellation_principal_id.is_some()
             || self.cancellation_requested_at_unix_nanos.is_some()
                 != self.cancellation_principal_kind.is_some()
+            || (state == RunState::Running && self.cancellation_requested_at_unix_nanos.is_some())
         {
             return Err(Error::CorruptData(
                 "Run has inconsistent lifecycle evidence".to_string(),
             ));
         }
-        if let Some(expires_at) = self.worker_claim_expires_at_unix_nanos
-            && expires_at < self.accepted_at_unix_nanos
-        {
-            return Err(Error::CorruptData(
-                "Run has invalid worker claim expiry".to_string(),
-            ));
-        }
-        let termination = decode_termination(&self, state)?;
-        // An earlier release released the worker claim when it recorded an
-        // interruption.
-        let released_on_interruption = self.worker_claim_id.is_none()
-            && termination
-                .is_some_and(|termination| termination.kind == RunTerminationKind::Interrupted);
-        // A taken Run has its claim and no worker claim, and a Run that a
-        // Run Executor holds never has one.
-        let taken = self.worker_claim_id.is_none()
-            && (self.execution_started_at_unix_nanos.is_none() || self.run_executor_kind.is_some());
-        if state == RunState::Running
-            && self.execution_claim_id.is_some()
-            && self.worker_claim_id != self.execution_claim_id
-            && !released_on_interruption
-            && !taken
-        {
-            return Err(Error::CorruptData(
-                "running execution has no valid worker claim".to_string(),
-            ));
-        }
-        if state.is_terminal()
-            && (self.worker_claim_id.is_some()
-                || termination.is_some_and(|value| value.kind.outcome().state() != state))
-        {
-            return Err(Error::CorruptData(
-                "terminal Run has active or mismatched execution evidence".to_string(),
-            ));
+        if let (Some(id), Some(principal_kind)) = (
+            self.cancellation_principal_id.as_deref(),
+            self.cancellation_principal_kind.as_deref(),
+        ) {
+            PrincipalId::parse(id).map_err(|_error| {
+                Error::CorruptData("Run has invalid cancellation Principal".to_string())
+            })?;
+            principal_kind_from_storage(principal_kind)?;
         }
 
         let value_limits: coral_value::ValueLimits = serde_json::from_str(&self.value_limits_json)
@@ -219,13 +160,11 @@ impl RunRow {
             state,
             accepted_at_unix_nanos: self.accepted_at_unix_nanos,
             deadline_at_unix_nanos: self.deadline_at_unix_nanos,
-            worker_claim_id: self.worker_claim_id,
             holder_instance_id: self
                 .holder_instance_id
                 .map(crate::CoralInstanceId::from_stored),
             execution_claim_id: self.execution_claim_id,
             execution_started_at_unix_nanos: self.execution_started_at_unix_nanos,
-            termination,
             chunk_sequence,
             last_event_sequence,
             accumulated_output_bytes,
@@ -260,60 +199,6 @@ fn decode_trace(stored: Option<&str>) -> Option<coral_telemetry::RunTrace> {
             );
         })
         .ok()
-}
-
-fn decode_termination(row: &RunRow, state: RunState) -> Result<Option<RunTermination>, Error> {
-    if let (Some(id), Some(principal_kind)) = (
-        row.cancellation_principal_id.as_deref(),
-        row.cancellation_principal_kind.as_deref(),
-    ) {
-        PrincipalId::parse(id).map_err(|_error| {
-            Error::CorruptData("Run has invalid cancellation Principal".to_string())
-        })?;
-        principal_kind_from_storage(principal_kind)?;
-    }
-    let fields_present = [
-        row.termination_kind.is_some(),
-        row.termination_started_at_unix_nanos.is_some(),
-        row.termination_deadline_at_unix_nanos.is_some(),
-    ];
-    if fields_present.iter().all(|present| !present) {
-        if state == RunState::Running && row.cancellation_requested_at_unix_nanos.is_some() {
-            return Err(Error::CorruptData(
-                "running cancellation has no termination evidence".to_string(),
-            ));
-        }
-        return Ok(None);
-    }
-    if !fields_present.iter().all(|present| *present) {
-        return Err(Error::CorruptData(
-            "Run has partial termination evidence".to_string(),
-        ));
-    }
-    let kind = RunTerminationKind::from_storage_str(
-        row.termination_kind
-            .as_deref()
-            .ok_or_else(|| Error::CorruptData("Run termination has no kind".to_string()))?,
-    )?;
-    let started_at_unix_nanos = row
-        .termination_started_at_unix_nanos
-        .ok_or_else(|| Error::CorruptData("Run termination has no start".to_string()))?;
-    let deadline_at_unix_nanos = row
-        .termination_deadline_at_unix_nanos
-        .ok_or_else(|| Error::CorruptData("Run termination has no deadline".to_string()))?;
-    if started_at_unix_nanos < row.accepted_at_unix_nanos
-        || deadline_at_unix_nanos < started_at_unix_nanos
-        || (kind == RunTerminationKind::Canceled)
-            != row.cancellation_requested_at_unix_nanos.is_some()
-    {
-        return Err(Error::CorruptData(
-            "Run has invalid termination evidence".to_string(),
-        ));
-    }
-    Ok(Some(RunTermination {
-        kind,
-        started_at_unix_nanos,
-    }))
 }
 
 fn decode_terminal(
@@ -394,13 +279,14 @@ pub(super) fn taken_kind(stored: Option<&str>) -> Option<coral_run_executor::Kin
 
 #[cfg(test)]
 mod tests {
-    use super::{RunFailureCode as C, RunTerminationKind as K};
+    use super::RunFailureCode as C;
     use crate::RunState;
+    use crate::lifecycle::RunTerminationKind as K;
 
     /// Catches: a code stored under one name and read back as another, or
-    /// a recorded termination that ends the Run in the wrong state.
+    /// a termination kind that ends the Run in the wrong state.
     #[test]
-    fn failure_codes_and_termination_kinds_round_trip_through_storage() {
+    fn failure_codes_round_trip_through_storage_and_termination_kinds_map_to_outcomes() {
         for (code, stored) in [
             (C::ProgramRejected, "program_rejected"),
             (C::InvalidProgramValue, "invalid_program_value"),
@@ -414,40 +300,26 @@ mod tests {
             assert_eq!(C::from_storage_str(stored).unwrap(), code);
         }
 
-        for (kind, stored, state, failure) in [
-            (K::Canceled, "canceled", RunState::Canceled, None),
-            (
-                K::TimedOut,
-                "timed_out",
-                RunState::TimedOut,
-                Some("timed_out"),
-            ),
-            (
-                K::Interrupted,
-                "interrupted",
-                RunState::Interrupted,
-                Some("interrupted"),
-            ),
+        for (kind, state, failure) in [
+            (K::Canceled, RunState::Canceled, None),
+            (K::TimedOut, RunState::TimedOut, Some("timed_out")),
+            (K::Interrupted, RunState::Interrupted, Some("interrupted")),
             (
                 K::MemoryLimitExceeded,
-                "memory_limit_exceeded",
                 RunState::Failed,
                 Some("memory_limit_exceeded"),
             ),
             (
                 K::CpuLimitExceeded,
-                "cpu_limit_exceeded",
                 RunState::Failed,
                 Some("cpu_limit_exceeded"),
             ),
         ] {
-            assert_eq!(kind.as_storage_str(), stored);
-            assert_eq!(K::from_storage_str(stored).unwrap(), kind);
             let outcome = kind.outcome();
             assert_eq!(
                 (outcome.state(), outcome.failure_code()),
                 (state, failure),
-                "{stored}"
+                "{kind:?}"
             );
         }
     }

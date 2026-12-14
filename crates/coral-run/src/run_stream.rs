@@ -441,11 +441,6 @@ impl RunModule {
         started_at: &std::sync::atomic::AtomicI64,
     ) -> Result<Start, Error> {
         let checked_at = self.now()?.max(run.accepted_at_unix_nanos);
-        if resumed && run.termination.is_some() {
-            // An older build recorded a termination: no Program starts on it.
-            transaction.commit().await?;
-            return Ok(Start::Unavailable("the Run is being terminated"));
-        }
         // A start mark that landed unanswered may have outlived its
         // deadline meanwhile: the Run times out, unstarted.
         if resumed && run.deadline_passed(checked_at) {

@@ -26,8 +26,7 @@ impl RunModule {
     ///
     /// Applies the same concealment and cursor rules as [`Self::observe`].
     /// [`Error::RunRequestNotYetRecorded`] when other writers moved the Run
-    /// under every attempt, or for a Run that an older release's Run Owner
-    /// still holds: retry.
+    /// under every attempt: retry.
     pub async fn cancel(
         &self,
         actor: &AuthenticatedPrincipal,
@@ -45,43 +44,24 @@ impl RunModule {
         snapshot.commit().await?;
         // The caller may see the Run: this request links to its trace once.
         crate::trace::link_request(run.trace.as_ref());
-        if run.runs_on_run_executor() {
-            self.cancel_on_run_executor(actor, workspace_id, run_id)
+        if !run.state.is_terminal() {
+            crate::run_wake::until_written(|| self.cancel_once(actor, workspace_id, run_id))
                 .await?;
-        } else if !run.state.is_terminal() {
-            // An older release's Run Owner holds it, and only that owner
-            // writes it: its Coral Instance ends the Run when it stops.
-            return Err(Error::RunRequestNotYetRecorded);
         }
         self.observe_linking(actor, workspace_id, run_id, observation, false)
             .await
     }
 
-    /// Ends the Run a Run Executor holds as canceled by `actor`, in one
-    /// chunk under its claim and head: the Run's stream loop, whichever Coral
-    /// Instance holds it, sees the Run end and terminates the Program. Every
-    /// nonterminal Invocation ends, and the open Approval Requests close. A Run waiting for a take, or taken and not
-    /// started, ends at once too. It compares no clock: the head orders it
-    /// against a deadline that the loop or the sweeper writes. A Run that
-    /// ended, or whose termination is recorded, writes nothing: the record
-    /// answers.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::RunRequestNotYetRecorded`] when other writers moved the Run
-    /// under every attempt.
-    async fn cancel_on_run_executor(
-        &self,
-        actor: &AuthenticatedPrincipal,
-        workspace_id: &WorkspaceId,
-        run_id: &RunId,
-    ) -> Result<(), Error> {
-        crate::run_wake::until_written(|| self.cancel_once(actor, workspace_id, run_id)).await
-    }
-
-    /// One attempt of [`Self::cancel_on_run_executor`]. It reads the Run
-    /// without a hold, as the loop's chunk does, so both take their rows in
-    /// one order: the Invocation and Approval Request rows, then the Run row.
+    /// One attempt to end the Run as canceled by `actor`, in one chunk under
+    /// its claim and head: the Run's stream loop, whichever Coral Instance
+    /// holds it, sees the Run end and terminates the Program. Every
+    /// nonterminal Invocation ends, and the open Approval Requests close. A
+    /// Run waiting for a take, or taken and not started, ends at once too. It
+    /// compares no clock: the head orders it against a deadline that the loop
+    /// or the sweeper writes. A Run that ended writes nothing: the record
+    /// answers. It reads the Run without a hold, as the loop's chunk does, so
+    /// both take their rows in one order: the Invocation and Approval Request
+    /// rows, then the Run row.
     async fn cancel_once(
         &self,
         actor: &AuthenticatedPrincipal,
@@ -92,7 +72,7 @@ impl RunModule {
         let run = self
             .visible_run_in_transaction(&mut transaction, actor, workspace_id, run_id)
             .await?;
-        if run.state.is_terminal() || run.termination.is_some() {
+        if run.state.is_terminal() {
             transaction.commit().await?;
             return Ok(());
         }
@@ -133,12 +113,11 @@ impl RunModule {
     /// Invocations end `run_terminated`, dispatching ones `indeterminate`,
     /// their Approval Requests close (a timeout expires them), and the Run
     /// ends `interrupted` (or `timed_out` past its deadline), or with the
-    /// termination an older build recorded. A Run stream's loop passes the
-    /// termination it `decided` (its deadline, a limit or a lost Program
-    /// host, or the end of the Shutdown Drain for a local child), which a
-    /// recorded one still precedes. A reopen that finds the Run's Principal
-    /// gone, its `Open` broken, or an older build's termination, ends it
-    /// too, as [`Interrupter::Reopen`]. The Run row is read without a hold:
+    /// termination `decided`. A Run stream's loop passes the termination it
+    /// `decided` (its deadline, a limit or a lost Program host, or the end of
+    /// the Shutdown Drain for a local child). A reopen that finds the Run's
+    /// Principal gone or its `Open` broken ends it too, as
+    /// [`Interrupter::Reopen`]. The Run row is read without a hold:
     /// the write's predicate on the claim and the head fences it.
     ///
     /// # Errors
@@ -168,9 +147,7 @@ impl RunModule {
         if run.state.is_terminal() {
             // An earlier attempt of this very interruption may have landed
             // without an answer: the row then carries the claim it wrote and
-            // the outcome it chose. Only that attempt knows which end it
-            // chose, the decided one or one an older build recorded, since
-            // an older build also records the end of a Run it ended itself.
+            // the outcome it chose.
             let recorded_by_us = run.execution_claim_id.as_deref() == Some(claim_id)
                 && attempted.map_or(
                     matches!(run.state, RunState::Interrupted | RunState::TimedOut),
@@ -232,11 +209,10 @@ impl RunModule {
 }
 
 /// The one chunk that ends `run`, as read in `transaction`. The Run ends
-/// with the termination an older build recorded on its row, else the one
-/// the writer `decided` (a Principal's cancellation, with its
-/// `cancellation.requested`, or a Run stream loop's end), else timed out at
-/// `now_unix_nanos` past its deadline (as every deadline path records), else
-/// interrupted then. Every nonterminal Invocation ends (`run_terminated`
+/// with the termination the writer `decided` (a Principal's cancellation, with
+/// its `cancellation.requested`, or a Run stream loop's end), else timed out
+/// at `now_unix_nanos` past its deadline (as every deadline path records),
+/// else interrupted then. Every nonterminal Invocation ends (`run_terminated`
 /// before its dispatch, `indeterminate` once dispatching, `run_terminated`
 /// for a Tool whose body ran in the Program) with its Approval
 /// Request closed (a timeout expires it and fails the Invocation
@@ -251,9 +227,8 @@ pub(crate) async fn end_in_one_chunk(
     now_unix_nanos: i64,
 ) -> Result<(RunTerminationKind, i64), Error> {
     let mut events = Vec::new();
-    let termination = match (run.termination, decided) {
-        (Some(recorded), _) => RequestedTermination::recorded(recorded),
-        (None, Some(decided)) => {
+    let termination = match decided {
+        Some(decided) => {
             events.extend(decided.requester.clone().map(|requester| {
                 PendingEvent::new(
                     PendingEventKind::CancellationRequested(requester),
@@ -262,12 +237,10 @@ pub(crate) async fn end_in_one_chunk(
             }));
             decided
         }
-        (None, None) if run.deadline_passed(now_unix_nanos) => {
+        None if run.deadline_passed(now_unix_nanos) => {
             RequestedTermination::unrequested(RunTerminationKind::TimedOut, now_unix_nanos)?
         }
-        (None, None) => {
-            RequestedTermination::unrequested(RunTerminationKind::Interrupted, now_unix_nanos)?
-        }
+        None => RequestedTermination::unrequested(RunTerminationKind::Interrupted, now_unix_nanos)?,
     };
     let ended_at_unix_nanos = now_unix_nanos.max(termination.termination.started_at_unix_nanos);
     events.extend(
@@ -292,9 +265,9 @@ pub(crate) enum Interrupter {
     /// Coral Instance as the stream's holder: a reopen elsewhere keeps the
     /// claim.
     Loop,
-    /// A reopen that found the Run's Principal gone, its `Open` broken, or
-    /// an older build's termination. It read the row just now and does not
-    /// hold the stream yet, so the claim and the head fence it.
+    /// A reopen that found the Run's Principal gone or its `Open` broken. It
+    /// read the row just now and does not hold the stream yet, so the claim
+    /// and the head fence it.
     Reopen,
 }
 

@@ -511,9 +511,8 @@ pub enum Error {
     #[error("Program Run stream stopped before recording the request")]
     OwnerLost,
     /// An outside Run Request was not recorded: other writers moved the Run
-    /// under every attempt, or an older release's Run Owner still holds the
-    /// Run. Retry: the retry finds it recorded, or the Run ended without it,
-    /// when the record answers.
+    /// under every attempt. Retry: the retry finds it recorded, or the Run
+    /// ended without it, when the record answers.
     #[error("Program Run request is not yet recorded; retry")]
     RunRequestNotYetRecorded,
     /// The process is shutting down and accepts no new Run: its Shutdown

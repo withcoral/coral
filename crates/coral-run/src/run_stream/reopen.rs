@@ -53,9 +53,6 @@ enum Reopen {
     Ended(WireEnd),
     /// No actor can be rebuilt for the Run: its Principal is gone.
     Unowned,
-    /// An older build recorded a termination, and the loop that recorded it
-    /// is gone.
-    Terminating(Box<RunRecord>),
     Unavailable(&'static str),
 }
 
@@ -102,9 +99,6 @@ impl RunModule {
                     Ok(()) => link.end(WireEnd::Interrupted),
                     Err(_unanswered) => link.close(Closing::Unavailable("the end is not written")),
                 };
-            }
-            Ok(Reopen::Terminating(run)) => {
-                return self.end_terminating(&run, &claim_id, link).await;
             }
             Ok(Reopen::Unavailable(reason)) => return link.close(Closing::Unavailable(reason)),
             Err(_unanswered) => {
@@ -160,19 +154,6 @@ impl RunModule {
             crate::termination::Interrupter::Reopen,
         )
         .await
-    }
-
-    /// Ends a Run whose termination an older build's loop recorded and did
-    /// not end the Run with: one chunk ends its open Invocations, whose
-    /// dispatches were lost with that loop, and the Run with the recorded
-    /// termination, under the claim and the head; no grace. The Run Executor
-    /// then learns how it ended.
-    async fn end_terminating(&self, run: &RunRecord, claim_id: &str, link: &StreamLink) {
-        let ended = self.interrupt_on_reopen(run, claim_id).await;
-        if !matches!(ended, Ok(()) | Err(Error::RunEnded)) {
-            return link.close(Closing::Unavailable("the end is not written"));
-        }
-        self.close_served(link, &run.workspace_id, &run.id).await;
     }
 
     async fn reopen(
@@ -241,10 +222,6 @@ impl RunModule {
         if let Some(end) = taken_end(&run, claim_id) {
             transaction.commit().await?;
             return Ok(Reopen::Ended(end));
-        }
-        if run.termination.is_some() {
-            transaction.commit().await?;
-            return Ok(Reopen::Terminating(Box::new(run)));
         }
         let actor = match self
             .workspaces
