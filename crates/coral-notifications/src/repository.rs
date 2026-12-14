@@ -104,6 +104,35 @@ pub(super) fn digest(endpoint: &EndpointUrl<PushEndpoint>) -> String {
     URL_SAFE_NO_PAD.encode(Sha256::digest(endpoint.as_url().as_str().as_bytes()))
 }
 
+fn seal_subscription(
+    vault: &CredentialVault,
+    user: &UserId,
+    subscription: &Subscription<'_>,
+) -> Result<(String, String), Error> {
+    let id = digest(&subscription.endpoint);
+    let browser =
+        Zeroizing::new(serde_json::to_string(subscription).map_err(|_failure| Error::Unavailable)?);
+    let sealed = vault
+        .seal(&format!("notification_subscriptions:{id}:{user}"), &browser)
+        .map_err(|_failure| Error::Unavailable)?;
+    Ok((id, sealed))
+}
+
+// Keep last use monotonic for one User without discarding fresh browser keys.
+// A transfer starts the new owner's own last-use time.
+fn last_use(user: &UserId, now: UnixNanos) -> sea_query::SimpleExpr {
+    use NotificationSubscriptions as S;
+    let previous = Expr::col((S::Table, S::LastSignedInAt));
+    Expr::case(
+        Expr::col((S::Table, S::UserId))
+            .eq(user.as_str())
+            .and(previous.clone().gt(now)),
+        previous,
+    )
+    .finally(now)
+    .into()
+}
+
 pub(super) async fn register(
     tx: &mut Transaction<'_>,
     vault: &CredentialVault,
@@ -112,12 +141,7 @@ pub(super) async fn register(
     now: UnixNanos,
 ) -> Result<String, Error> {
     use NotificationSubscriptions as S;
-    let id = digest(&subscription.endpoint);
-    let browser =
-        Zeroizing::new(serde_json::to_string(subscription).map_err(|_failure| Error::Unavailable)?);
-    let sealed = vault
-        .seal(&format!("notification_subscriptions:{id}:{user}"), &browser)
-        .map_err(|_failure| Error::Unavailable)?;
+    let (id, sealed) = seal_subscription(vault, user, subscription)?;
     tx.execute_change(
         Query::insert()
             .into_table(S::Table)
@@ -135,14 +159,8 @@ pub(super) async fn register(
             ])
             .on_conflict(
                 OnConflict::column(S::EndpointDigest)
-                    .update_columns([S::UserId, S::SealedSubscription, S::LastSignedInAt])
-                    // Let database writes order transfers across instances.
-                    // Ignore older renewals only for the same User.
-                    .action_and_where(
-                        Expr::col((S::Table, S::UserId))
-                            .ne(user.as_str())
-                            .or(Expr::col((S::Table, S::LastSignedInAt)).lte(now)),
-                    )
+                    .update_columns([S::UserId, S::SealedSubscription])
+                    .value(S::LastSignedInAt, last_use(user, now))
                     .to_owned(),
             )
             .to_owned(),
@@ -151,7 +169,28 @@ pub(super) async fn register(
     Ok(id)
 }
 
-// The conditional upsert holds the conflicting row even when it skips the update.
+pub(super) async fn renew(
+    tx: &mut Transaction<'_>,
+    vault: &CredentialVault,
+    user: &UserId,
+    subscription: &Subscription<'_>,
+    now: UnixNanos,
+) -> Result<(), Error> {
+    use NotificationSubscriptions as S;
+    let (id, sealed) = seal_subscription(vault, user, subscription)?;
+    tx.execute_change(
+        Query::update()
+            .table(S::Table)
+            .value(S::SealedSubscription, sealed)
+            .value(S::LastSignedInAt, last_use(user, now))
+            .and_where(Expr::col(S::EndpointDigest).eq(id))
+            .and_where(Expr::col(S::UserId).eq(user.as_str()))
+            .to_owned(),
+    )
+    .await?;
+    Ok(())
+}
+
 pub(super) async fn owns(
     tx: &mut Transaction<'_>,
     user: &UserId,

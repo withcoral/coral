@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { Code } from '@connectrpc/connect'
 import { expect, it, vi } from 'vitest'
 import { csrfTokenForRequest } from '@/auth/csrf.server'
@@ -47,8 +48,14 @@ it('passes a supplied browser subscription to Coral and returns only the public 
     },
   })
   expect(await (await post('key')).json()).toEqual({ publicKey: 'server-key' })
-  expect((await post('register', browser)).status).toBe(204)
-  expect(register).toHaveBeenCalledWith(expect.objectContaining(browser), expect.anything())
+  expect((await post('register', { ...browser, webSessionDigest: 'untrusted' })).status).toBe(204)
+  expect(register).toHaveBeenCalledWith(
+    expect.objectContaining({
+      subscription: expect.objectContaining(browser),
+      webSessionDigest: createHash('sha256').update('coral_ws_test-session').digest('base64url'),
+    }),
+    expect.anything(),
+  )
   expect((await post('remove', browser)).status).toBe(204)
   expect(remove).toHaveBeenCalledWith(
     expect.objectContaining({ endpoint: browser.endpoint }),
@@ -56,12 +63,29 @@ it('passes a supplied browser subscription to Coral and returns only the public 
   )
 })
 
-it.each(['key', 'register', 'remove'])('handles an older Coral without %s', async (intent) => {
-  coral.transport = fakeManagementTransport({ activity: {} })
-  const response = await post(intent, browser)
-  expect(response.status).toBe(503)
-  expect(await response.json()).toEqual({ error: 'Browser notifications are unavailable.' })
+it('a page load only renews and never falls back to registration', async () => {
+  const register = vi.fn(() => ({}))
+  const renew = vi.fn(() => ({}))
+  coral.transport = fakeManagementTransport({
+    activity: { registerWebPush: register, renewWebPush: renew },
+  })
+  expect((await post('renew', browser)).status).toBe(204)
+  expect(renew).toHaveBeenCalledWith(
+    expect.objectContaining({ subscription: expect.objectContaining(browser) }),
+    expect.anything(),
+  )
+  expect(register).not.toHaveBeenCalled()
 })
+
+it.each(['key', 'register', 'renew', 'remove'])(
+  'handles an older Coral without %s',
+  async (intent) => {
+    coral.transport = fakeManagementTransport({ activity: {} })
+    const response = await post(intent, browser)
+    expect(response.status).toBe(503)
+    expect(await response.json()).toEqual({ error: 'Browser notifications are unavailable.' })
+  },
+)
 
 it('explains a blocked push host without exposing the endpoint or keys', async () => {
   coral.transport = fakeManagementTransport({

@@ -782,13 +782,21 @@ async fn web_push_is_reef_only_and_keeps_subscription_details_out_of_errors() {
         .public_key;
     assert_eq!(public_key.len(), 87);
     let endpoint = "https://fcm.googleapis.com/send/secret".to_owned();
-    let mut browser = wire::RegisterWebPushRequest {
+    let db = f.database.database();
+    let session = coral_auth::user_tokens::test_web_session_digest(&db, f.member.user_id(), start)
+        .await
+        .unwrap();
+    let register = |subscription| wire::RegisterWebPushRequest {
+        subscription: Some(subscription),
+        web_session_digest: session.clone(),
+    };
+    let mut browser = wire::WebPushSubscription {
         endpoint: endpoint.clone(),
         p256dh: "BLn9b-VR0ca83knDNZ32dCHGyjJp-1riX9ZTN40MqV8K_LpQmLqxC_DoHvqvFXO_nGdAB4W9dogZb_sM-uV4JbY".into(),
         auth: "bad-secret".into(),
     };
     let refused = client
-        .register_web_push(request(browser.clone(), &token, "reef"))
+        .register_web_push(request(register(browser.clone()), &token, "reef"))
         .await
         .unwrap_err();
     assert_eq!(refused.code(), tonic::Code::InvalidArgument);
@@ -796,20 +804,29 @@ async fn web_push_is_reef_only_and_keeps_subscription_details_out_of_errors() {
     browser.auth = "_ordMnz7uTCmrpBTeUV4Bw".into();
     clock.advance(std::time::Duration::from_millis(1));
     client
-        .register_web_push(request(browser.clone(), &token, "reef"))
+        .register_web_push(request(register(browser.clone()), &token, "reef"))
         .await
         .unwrap();
-    // The next registration reaches an instance whose clock trails by 1 ms.
-    clock.set(start);
     let owner = f.token(&f.owner, "reef");
+    let mismatch = client
+        .register_web_push(request(register(browser.clone()), &owner, "reef"))
+        .await
+        .unwrap_err();
+    assert_eq!(mismatch.code(), tonic::Code::PermissionDenied);
     client
-        .register_web_push(request(browser, &owner, "reef"))
+        .renew_web_push(request(
+            wire::RenewWebPushRequest {
+                subscription: Some(browser),
+            },
+            &token,
+            "reef",
+        ))
         .await
         .unwrap();
     client
         .remove_web_push(request(
             wire::RemoveWebPushRequest { endpoint },
-            &owner,
+            &token,
             "reef",
         ))
         .await

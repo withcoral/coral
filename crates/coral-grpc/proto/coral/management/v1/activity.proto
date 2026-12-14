@@ -10,8 +10,10 @@ service ActivityService {
   rpc GetWebPushKey(GetWebPushKeyRequest) returns (GetWebPushKeyResponse) {
     option idempotency_level = IDEMPOTENT;
   }
-  // Registers or renews this browser for the signed-in User across Workspaces.
+  // Explicitly enables this browser for the signed-in User across Workspaces.
   rpc RegisterWebPush(RegisterWebPushRequest) returns (RegisterWebPushResponse);
+  // Refreshes the caller's existing subscription without creating or transferring one.
+  rpc RenewWebPush(RenewWebPushRequest) returns (RenewWebPushResponse);
   // Removes this browser only if the caller owns it.
   rpc RemoveWebPush(RemoveWebPushRequest) returns (RemoveWebPushResponse);
   // Streams hints that activity changed, with no content.
@@ -97,7 +99,7 @@ message GetWebPushKeyResponse {
 }
 
 // Values from PushSubscription.toJSON(). Never log these fields.
-message RegisterWebPushRequest {
+message WebPushSubscription {
   // The browser's secret HTTPS push service URL.
   string endpoint = 1;
   // The browser's base64url P-256 public key.
@@ -105,8 +107,23 @@ message RegisterWebPushRequest {
   // The base64url authentication secret.
   string auth = 3;
 }
+// An explicit request to enable notifications from a live Reef Web Session.
+message RegisterWebPushRequest {
+  // Browser details supplied when enabling notifications.
+  WebPushSubscription subscription = 1;
+  // Base64url SHA-256 of the requesting Web Session handle, computed by Reef.
+  string web_session_digest = 2;
+}
 // The caller now owns the subscription.
 message RegisterWebPushResponse {}
+
+// A signed-in page load can renew only the caller's existing subscription.
+message RenewWebPushRequest {
+  // The browser's current subscription.
+  WebPushSubscription subscription = 1;
+}
+// Does not reveal whether the browser is registered or who owns it.
+message RenewWebPushResponse {}
 
 // Identifies the caller's browser.
 message RemoveWebPushRequest {

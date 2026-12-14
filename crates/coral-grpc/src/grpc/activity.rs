@@ -330,10 +330,12 @@ impl wire::activity_service_server::ActivityService for GrpcServices {
         request: Request<wire::RegisterWebPushRequest>,
     ) -> Result<Response<wire::RegisterWebPushResponse>, Status> {
         let user = self.management_user(&request).await?;
-        let browser = request.into_inner();
+        let request = request.into_inner();
+        let browser = request.subscription.ok_or_else(status::invalid)?;
         self.web_push
             .register(
                 &user,
+                &request.web_session_digest,
                 &browser.endpoint,
                 &browser.p256dh,
                 &browser.auth,
@@ -342,6 +344,28 @@ impl wire::activity_service_server::ActivityService for GrpcServices {
             .await
             .map_err(|error| web_push_error(&error))?;
         Ok(Response::new(wire::RegisterWebPushResponse {}))
+    }
+
+    async fn renew_web_push(
+        &self,
+        request: Request<wire::RenewWebPushRequest>,
+    ) -> Result<Response<wire::RenewWebPushResponse>, Status> {
+        let user = self.management_user(&request).await?;
+        let browser = request
+            .into_inner()
+            .subscription
+            .ok_or_else(status::invalid)?;
+        self.web_push
+            .renew(
+                &user,
+                &browser.endpoint,
+                &browser.p256dh,
+                &browser.auth,
+                user.now(),
+            )
+            .await
+            .map_err(|error| web_push_error(&error))?;
+        Ok(Response::new(wire::RenewWebPushResponse {}))
     }
 
     async fn remove_web_push(

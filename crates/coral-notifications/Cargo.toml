@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 base64.workspace = true
+coral-auth.workspace = true
 coral-credentials.workspace = true
 coral-db.workspace = true
 coral-outbound.workspace = true
@@ -25,6 +26,7 @@ web-push-native.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+coral-auth = { workspace = true, features = ["test-support"] }
 coral-test-support.workspace = true
 jsonwebtoken.workspace = true
 tempfile.workspace = true

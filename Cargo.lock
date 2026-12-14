@@ -1661,6 +1661,7 @@ name = "coral-notifications"
 version = "1.17.0"
 dependencies = [
  "base64 0.23.1",
+ "coral-auth",
  "coral-credentials",
  "coral-db",
  "coral-outbound",

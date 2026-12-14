@@ -1,9 +1,10 @@
+import { createHash } from 'node:crypto'
 import { Code, ConnectError } from '@connectrpc/connect'
 import type { Route } from './+types/web-push'
+import { requestAuthContext } from '@/auth/server-context'
 import {
   failureReason,
   field,
-  isLocalDeployment,
   management,
   mutationForm,
   privateHeaders,
@@ -13,25 +14,37 @@ function refused(status: number, error: string) {
   return Response.json({ error }, { status, headers: privateHeaders })
 }
 
-/** The first key request may create a signing key, so all three operations use POST. */
+/** The first key request may create a signing key, so all operations use POST. */
 export async function action({ request, context }: Route.ActionArgs) {
-  if (isLocalDeployment(context))
+  const auth = context.get(requestAuthContext)
+  if (auth.mode === 'disabled')
     throw new Response('Not found', { status: 404, headers: privateHeaders })
   const form = await mutationForm(request, context)
   const { activity } = management(context)
   try {
-    switch (field(form, 'intent')) {
+    const intent = field(form, 'intent')
+    switch (intent) {
       case 'key': {
         const { publicKey } = await activity.getWebPushKey({})
         return Response.json({ publicKey }, { headers: privateHeaders })
       }
       case 'register':
-        await activity.registerWebPush({
+      case 'renew': {
+        const subscription = {
           endpoint: field(form, 'endpoint'),
           p256dh: field(form, 'p256dh'),
           auth: field(form, 'auth'),
-        })
+        }
+        if (intent === 'renew') {
+          await activity.renewWebPush({ subscription })
+        } else {
+          await activity.registerWebPush({
+            subscription,
+            webSessionDigest: createHash('sha256').update(auth.session.handle).digest('base64url'),
+          })
+        }
         break
+      }
       case 'remove':
         await activity.removeWebPush({ endpoint: field(form, 'endpoint') })
         break

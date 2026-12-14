@@ -5714,7 +5714,7 @@ pub struct GetWebPushKeyResponse {
 }
 /// Values from PushSubscription.toJSON(). Never log these fields.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
-pub struct RegisterWebPushRequest {
+pub struct WebPushSubscription {
     /// The browser's secret HTTPS push service URL.
     #[prost(string, tag = "1")]
     pub endpoint: ::prost::alloc::string::String,
@@ -5725,9 +5725,29 @@ pub struct RegisterWebPushRequest {
     #[prost(string, tag = "3")]
     pub auth: ::prost::alloc::string::String,
 }
+/// An explicit request to enable notifications from a live Reef Web Session.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct RegisterWebPushRequest {
+    /// Browser details supplied when enabling notifications.
+    #[prost(message, optional, tag = "1")]
+    pub subscription: ::core::option::Option<WebPushSubscription>,
+    /// Base64url SHA-256 of the requesting Web Session handle, computed by Reef.
+    #[prost(string, tag = "2")]
+    pub web_session_digest: ::prost::alloc::string::String,
+}
 /// The caller now owns the subscription.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct RegisterWebPushResponse {}
+/// A signed-in page load can renew only the caller's existing subscription.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct RenewWebPushRequest {
+    /// The browser's current subscription.
+    #[prost(message, optional, tag = "1")]
+    pub subscription: ::core::option::Option<WebPushSubscription>,
+}
+/// Does not reveal whether the browser is registered or who owns it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct RenewWebPushResponse {}
 /// Identifies the caller's browser.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct RemoveWebPushRequest {
@@ -7748,7 +7768,7 @@ pub mod activity_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
-        /// Registers or renews this browser for the signed-in User across Workspaces.
+        /// Explicitly enables this browser for the signed-in User across Workspaces.
         pub async fn register_web_push(
             &mut self,
             request: impl tonic::IntoRequest<super::RegisterWebPushRequest>,
@@ -7774,6 +7794,36 @@ pub mod activity_service_client {
                     GrpcMethod::new(
                         "coral.management.v1.ActivityService",
                         "RegisterWebPush",
+                    ),
+                );
+            self.inner.unary(req, path, codec).await
+        }
+        /// Refreshes the caller's existing subscription without creating or transferring one.
+        pub async fn renew_web_push(
+            &mut self,
+            request: impl tonic::IntoRequest<super::RenewWebPushRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::RenewWebPushResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/coral.management.v1.ActivityService/RenewWebPush",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new(
+                        "coral.management.v1.ActivityService",
+                        "RenewWebPush",
                     ),
                 );
             self.inner.unary(req, path, codec).await
@@ -8350,12 +8400,20 @@ pub(crate) mod activity_service_server {
             tonic::Response<super::GetWebPushKeyResponse>,
             tonic::Status,
         >;
-        /// Registers or renews this browser for the signed-in User across Workspaces.
+        /// Explicitly enables this browser for the signed-in User across Workspaces.
         async fn register_web_push(
             &self,
             request: tonic::Request<super::RegisterWebPushRequest>,
         ) -> std::result::Result<
             tonic::Response<super::RegisterWebPushResponse>,
+            tonic::Status,
+        >;
+        /// Refreshes the caller's existing subscription without creating or transferring one.
+        async fn renew_web_push(
+            &self,
+            request: tonic::Request<super::RenewWebPushRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::RenewWebPushResponse>,
             tonic::Status,
         >;
         /// Removes this browser only if the caller owns it.
@@ -8684,6 +8742,52 @@ pub(crate) mod activity_service_server {
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = RegisterWebPushSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/coral.management.v1.ActivityService/RenewWebPush" => {
+                    #[allow(non_camel_case_types)]
+                    struct RenewWebPushSvc<T: ActivityService>(pub Arc<T>);
+                    impl<
+                        T: ActivityService,
+                    > tonic::server::UnaryService<super::RenewWebPushRequest>
+                    for RenewWebPushSvc<T> {
+                        type Response = super::RenewWebPushResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::RenewWebPushRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as ActivityService>::renew_web_push(&inner, request)
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = RenewWebPushSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(

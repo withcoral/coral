@@ -27,7 +27,7 @@ pub enum Error {
     /// Web Push is off or Reef has no HTTPS public URL.
     #[error("Web Push is unavailable")]
     Disabled,
-    /// No current enabled Organization Membership.
+    /// No current enabled Organization Membership or required live Web Session.
     #[error("permission denied")]
     PermissionDenied,
     /// The URL is malformed or uses an insecure transport.
@@ -144,23 +144,60 @@ impl WebPush {
     pub async fn public_key(&self, user: &AuthenticatedUser) -> Result<String, Error> {
         self.hosts.as_ref().ok_or(Error::Disabled)?;
         let mut tx = self.begin(user).await?;
-        let key = match repository::hold_key(&mut tx, &self.vault).await? {
-            Some(key) => key,
-            None => {
-                let key = SecretKey::generate();
-                repository::store_key(&mut tx, &self.vault, &key).await?;
-                key
-            }
+        let key = if let Some(key) = repository::hold_key(&mut tx, &self.vault).await? {
+            key
+        } else {
+            let key = SecretKey::generate();
+            repository::store_key(&mut tx, &self.vault, &key).await?;
+            key
         };
         tx.commit().await?;
         Ok(URL_SAFE_NO_PAD.encode(key.public_key().as_affine().to_sec1_point(false).as_bytes()))
     }
 
-    /// Register or renew the caller's browser across Workspaces.
+    /// Explicitly enable this browser for the caller across Workspaces.
     /// # Errors
     /// Returns [`Error::RegistrationConflict`] if the caller would not retain the browser.
     /// Refuses unavailable Web Push, invalid endpoints or keys, and inactive Users.
     pub async fn register(
+        &self,
+        user: &AuthenticatedUser,
+        web_session_digest: &str,
+        endpoint: &str,
+        p256dh: &str,
+        auth: &str,
+        now: UnixNanos,
+    ) -> Result<(), Error> {
+        let hosts = self.hosts.as_ref().ok_or(Error::Disabled)?;
+        let browser = Subscription::parse(hosts, endpoint, p256dh, auth)?;
+        let mut tx = self.begin(user).await?;
+        let user = user.user_id();
+        if !coral_auth::user_tokens::hold_web_session_in_transaction(
+            &mut tx,
+            user,
+            web_session_digest,
+            now,
+        )
+        .await?
+        {
+            return Err(Error::PermissionDenied);
+        }
+        // The membership hold serializes registrations for this User.
+        let id = repository::register(&mut tx, &self.vault, user, &browser, now).await?;
+        repository::trim(&mut tx, user, &id, MAX_BROWSERS).await?;
+        if !repository::owns(&mut tx, user, &id).await? {
+            tx.rollback().await?;
+            return Err(Error::RegistrationConflict);
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Refresh an existing browser on page load. A missing or transferred
+    /// subscription stays untouched and reveals nothing about its owner.
+    /// # Errors
+    /// Refuses unavailable Web Push, invalid endpoints or keys, and inactive Users.
+    pub async fn renew(
         &self,
         user: &AuthenticatedUser,
         endpoint: &str,
@@ -171,14 +208,7 @@ impl WebPush {
         let hosts = self.hosts.as_ref().ok_or(Error::Disabled)?;
         let browser = Subscription::parse(hosts, endpoint, p256dh, auth)?;
         let mut tx = self.begin(user).await?;
-        let user = user.user_id();
-        // The membership hold serializes registrations for this User.
-        let id = repository::register(&mut tx, &self.vault, user, &browser, now).await?;
-        repository::trim(&mut tx, user, &id, MAX_BROWSERS).await?;
-        if !repository::owns(&mut tx, user, &id).await? {
-            tx.rollback().await?;
-            return Err(Error::RegistrationConflict);
-        }
+        repository::renew(&mut tx, &self.vault, user.user_id(), &browser, now).await?;
         tx.commit().await?;
         Ok(())
     }

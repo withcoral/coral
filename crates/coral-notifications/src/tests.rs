@@ -1,26 +1,45 @@
 #![allow(clippy::unwrap_used, reason = "test setup and assertions")]
 
 use super::*;
+use coral_auth::user_tokens::{retire_user_grants_in_transaction, test_web_session_digest};
 use coral_test_support::{TestDatabase, provision_user};
 use coral_workspace::OrganizationRole;
+
+struct SignedIn {
+    user: AuthenticatedUser,
+    session: String,
+}
+
+impl SignedIn {
+    async fn new(db: &TestDatabase, id: &str, role: OrganizationRole) -> Self {
+        let user = provision_user(db.database(), id, role).await;
+        let session = test_web_session_digest(&db.database(), user.user_id(), UnixNanos::new(0))
+            .await
+            .unwrap();
+        Self { user, session }
+    }
+
+    async fn register(&self, push: &WebPush, url: &str, now: UnixNanos) -> Result<(), Error> {
+        push.register(&self.user, &self.session, url, P256DH, AUTH, now)
+            .await
+    }
+}
 
 struct Fixture {
     database: TestDatabase,
     dir: tempfile::TempDir,
-    owner: AuthenticatedUser,
-    member: AuthenticatedUser,
+    owner: SignedIn,
+    member: SignedIn,
 }
 
 impl Fixture {
     async fn new() -> Self {
         let database = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
-        let owner = provision_user(database.database(), "user:a", OrganizationRole::Owner).await;
-        let member = provision_user(database.database(), "user:b", OrganizationRole::Member).await;
         Self {
+            owner: SignedIn::new(&database, "user:a", OrganizationRole::Owner).await,
+            member: SignedIn::new(&database, "user:b", OrganizationRole::Member).await,
             database,
             dir: tempfile::tempdir().unwrap(),
-            owner,
-            member,
         }
     }
 
@@ -43,20 +62,24 @@ async fn first_use_across_instances_and_recovery_agree_on_one_public_key() {
     let left = fixture.push();
     let right = fixture.push();
     let (one, two) = tokio::join!(
-        left.public_key(&fixture.owner),
-        right.public_key(&fixture.member)
+        left.public_key(&fixture.owner.user),
+        right.public_key(&fixture.member.user)
     );
     let key = one.unwrap();
     assert_eq!(key, two.unwrap());
     assert_eq!(URL_SAFE_NO_PAD.decode(&key).unwrap().len(), 65);
     assert_eq!(
         key,
-        fixture.push().public_key(&fixture.owner).await.unwrap()
+        fixture
+            .push()
+            .public_key(&fixture.owner.user)
+            .await
+            .unwrap()
     );
 
     let replacement = fixture
         .instance("replacement", Some(PushHosts::default()))
-        .public_key(&fixture.member)
+        .public_key(&fixture.member.user)
         .await
         .unwrap();
     assert_ne!(key, replacement);
@@ -64,7 +87,7 @@ async fn first_use_across_instances_and_recovery_agree_on_one_public_key() {
         replacement,
         fixture
             .instance("replacement", Some(PushHosts::default()))
-            .public_key(&fixture.owner)
+            .public_key(&fixture.owner.user)
             .await
             .unwrap()
     );
@@ -75,28 +98,71 @@ const P256DH: &str =
 const AUTH: &str = "_ordMnz7uTCmrpBTeUV4Bw";
 
 #[tokio::test]
+async fn signed_out_registration_cannot_take_a_browser_from_its_new_owner() {
+    let fixture = Fixture::new().await;
+    let push = fixture.push();
+    let url = "https://fcm.googleapis.com/send/shared";
+    let db = fixture.database.database();
+    let mut tx = db.begin().await.unwrap();
+    retire_user_grants_in_transaction(&mut tx, fixture.owner.user.user_id())
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    fixture
+        .member
+        .register(&push, url, UnixNanos::new(2))
+        .await
+        .unwrap();
+    let before = repository::subscription_snapshot(&db).await.unwrap();
+    assert!(matches!(
+        fixture.owner.register(&push, url, UnixNanos::new(1)).await,
+        Err(Error::PermissionDenied)
+    ));
+    assert_eq!(
+        repository::subscription_snapshot(&db).await.unwrap(),
+        before
+    );
+}
+
+#[tokio::test]
 async fn a_browser_moves_to_its_new_user_and_only_that_user_can_remove_it() {
     let fixture = Fixture::new().await;
     let push = fixture.push();
     let url = "https://fcm.googleapis.com/send/private";
-    push.register(&fixture.owner, url, P256DH, AUTH, UnixNanos::new(2_000_000))
+    fixture
+        .owner
+        .register(&push, url, UnixNanos::new(2_000_000))
         .await
         .unwrap();
     // A second instance handles the transfer with its clock 1 ms behind.
     fixture
-        .push()
-        .register(
-            &fixture.member,
+        .member
+        .register(&fixture.push(), url, UnixNanos::new(1_000_000))
+        .await
+        .unwrap();
+    assert!(!push.remove(&fixture.owner.user, url).await.unwrap());
+    // A delayed page load cannot move the browser back or recreate it after removal.
+    let db = fixture.database.database();
+    for removed in [false, true] {
+        if removed {
+            assert!(push.remove(&fixture.member.user, url).await.unwrap());
+        }
+        let before = repository::subscription_snapshot(&db).await.unwrap();
+        push.renew(
+            &fixture.owner.user,
             url,
             P256DH,
             AUTH,
-            UnixNanos::new(1_000_000),
+            UnixNanos::new(3_000_000),
         )
         .await
         .unwrap();
-    assert!(!push.remove(&fixture.owner, url).await.unwrap());
-    assert!(push.remove(&fixture.member, url).await.unwrap());
-    assert!(!push.remove(&fixture.member, url).await.unwrap());
+        assert_eq!(
+            repository::subscription_snapshot(&db).await.unwrap(),
+            before
+        );
+    }
+    assert!(!push.remove(&fixture.member.user, url).await.unwrap());
 }
 
 #[tokio::test]
@@ -111,32 +177,43 @@ async fn overflow_evicts_the_least_recently_used_browser_and_favors_the_incoming
         let fixture = Fixture::new().await;
         let push = fixture.push();
         for id in 1..=20 {
-            push.register(&fixture.owner, &url(id), P256DH, AUTH, UnixNanos::new(id))
+            fixture
+                .owner
+                .register(&push, &url(id), UnixNanos::new(id))
                 .await
                 .unwrap();
         }
-        push.register(&fixture.owner, &url(1), P256DH, AUTH, UnixNanos::new(21))
-            .await
-            .unwrap();
+        push.renew(
+            &fixture.owner.user,
+            &url(1),
+            P256DH,
+            AUTH,
+            UnixNanos::new(21),
+        )
+        .await
+        .unwrap();
         // A slower request that authenticated earlier must not undo a renewal.
-        push.register(&fixture.owner, &url(1), P256DH, AUTH, UnixNanos::new(1))
-            .await
-            .unwrap();
+        push.renew(
+            &fixture.owner.user,
+            &url(1),
+            P256DH,
+            AUTH,
+            UnixNanos::new(1),
+        )
+        .await
+        .unwrap();
         if previous_owner {
-            push.register(&fixture.member, &url(21), P256DH, AUTH, UnixNanos::new(1))
+            fixture
+                .member
+                .register(&push, &url(21), UnixNanos::new(1))
                 .await
                 .unwrap();
         }
         let db = fixture.database.database();
         let before = repository::subscription_snapshot(&db).await.unwrap();
-        let result = push
-            .register(
-                &fixture.owner,
-                &url(21),
-                P256DH,
-                AUTH,
-                UnixNanos::new(incoming_time),
-            )
+        let result = fixture
+            .owner
+            .register(&push, &url(21), UnixNanos::new(incoming_time))
             .await;
         let Some(evicted) = evicted else {
             assert!(matches!(result, Err(Error::RegistrationConflict)));
@@ -147,11 +224,11 @@ async fn overflow_evicts_the_least_recently_used_browser_and_favors_the_incoming
             continue;
         };
         result.unwrap();
-        assert!(!push.remove(&fixture.member, &url(21)).await.unwrap());
-        assert!(push.remove(&fixture.owner, &url(21)).await.unwrap());
+        assert!(!push.remove(&fixture.member.user, &url(21)).await.unwrap());
+        assert!(push.remove(&fixture.owner.user, &url(21)).await.unwrap());
         for id in 1..=20 {
             assert_eq!(
-                push.remove(&fixture.owner, &url(id)).await.unwrap(),
+                push.remove(&fixture.owner.user, &url(id)).await.unwrap(),
                 id != evicted,
                 "browser {id}, incoming time {incoming_time}"
             );
@@ -168,37 +245,29 @@ async fn refused_registrations_leave_all_subscriptions_unchanged() {
         Some(PushHosts::new(&["push.example.test".into()]).unwrap()),
     );
     let now = UnixNanos::new(1);
-    push.register(&fixture.owner, url, P256DH, AUTH, now)
-        .await
-        .unwrap();
-    let public_key = push.public_key(&fixture.owner).await.unwrap();
+    fixture.owner.register(&push, url, now).await.unwrap();
+    let public_key = push.public_key(&fixture.owner.user).await.unwrap();
     let db = fixture.database.database();
     let before = repository::subscription_snapshot(&db).await.unwrap();
     let off = fixture.instance("original", None);
     let vendors = fixture.push();
     assert!(matches!(
-        off.public_key(&fixture.owner).await,
+        off.public_key(&fixture.owner.user).await,
         Err(Error::Disabled)
     ));
     assert!(matches!(
-        off.register(&fixture.member, url, P256DH, AUTH, now).await,
+        fixture.member.register(&off, url, now).await,
         Err(Error::Disabled)
     ));
     assert!(matches!(
-        vendors
-            .register(&fixture.member, url, P256DH, AUTH, now)
-            .await,
+        fixture.member.register(&vendors, url, now).await,
         Err(Error::HostNotAllowed)
     ));
     assert!(matches!(
-        push.register(
-            &fixture.member,
-            "http://push.example.test/",
-            P256DH,
-            AUTH,
-            now
-        )
-        .await,
+        fixture
+            .member
+            .register(&push, "http://push.example.test/", now)
+            .await,
         Err(Error::Endpoint)
     ));
     let off_curve = URL_SAFE_NO_PAD.encode([4; 65]);
@@ -209,30 +278,41 @@ async fn refused_registrations_leave_all_subscriptions_unchanged() {
         (P256DH, "!"),
     ] {
         assert!(matches!(
-            push.register(&fixture.member, url, key, secret, now).await,
+            push.register(
+                &fixture.member.user,
+                &fixture.member.session,
+                url,
+                key,
+                secret,
+                now
+            )
+            .await,
             Err(Error::BrowserKeys)
         ));
     }
     coral_test_support::set_upstream_disabled(
         &fixture.database.database(),
-        fixture.member.user_id(),
+        fixture.member.user.user_id(),
         true,
     )
     .await;
     assert!(matches!(
-        push.register(&fixture.member, url, P256DH, AUTH, now).await,
+        fixture.member.register(&push, url, now).await,
         Err(Error::PermissionDenied)
     ));
     assert!(matches!(
-        push.public_key(&fixture.member).await,
+        push.public_key(&fixture.member.user).await,
         Err(Error::PermissionDenied)
     ));
-    assert_eq!(public_key, push.public_key(&fixture.owner).await.unwrap());
+    assert_eq!(
+        public_key,
+        push.public_key(&fixture.owner.user).await.unwrap()
+    );
     assert_eq!(
         repository::subscription_snapshot(&db).await.unwrap(),
         before
     );
-    assert!(off.remove(&fixture.owner, url).await.unwrap());
+    assert!(off.remove(&fixture.owner.user, url).await.unwrap());
 }
 
 /// Exercise the transport boundary without sending anything. The native VAPID
