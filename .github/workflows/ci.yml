@@ -354,6 +354,7 @@ jobs:
     uses: ./.github/workflows/reel.yml
     with:
       suite: local-mode
+      self-check: true
 
   # Two Coral Instances on one Postgres database, behind a round-robin proxy.
   reel-multi-instance:

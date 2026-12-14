@@ -3,7 +3,13 @@ import { mkdir, rm } from 'node:fs/promises'
 import { join, relative } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 
-import { chromium, type BrowserContext, type BrowserContextOptions, type Page } from 'playwright'
+import {
+  chromium,
+  type Browser,
+  type BrowserContext,
+  type BrowserContextOptions,
+  type Page,
+} from 'playwright'
 import { inject, type TestContext } from 'vitest'
 
 import { exec, renderSession, slug, snapshotSource, type Result } from './artifacts.ts'
@@ -16,17 +22,23 @@ export interface Session {
   step: (label: string, action: () => Promise<void>) => Promise<void>
 }
 
-/** The recorded page and what owns it: a fresh Chromium context, or a Desktop window. */
+/**
+ * The recorded page and its session resources: an isolated Chromium context on
+ * a worker-shared browser, or a Desktop app window and process tree.
+ */
 export interface SessionSurface {
   context: BrowserContext
   page: Page
-  /** Ends the context, which finalizes a film's video. */
+  /** Ends the context (or quits Desktop), finalizing a film's video. */
   closeContext(): Promise<void>
   /** Saves the finalized video. Only a film records one. */
   saveVideo(path: string): Promise<void>
-  /** Closes whatever launched the context. Safe to call again. */
+  /**
+   * Ensures the session's owned resource is torn down: its Chromium context on
+   * a shared worker browser, or the Desktop process tree. Safe to call again.
+   */
   closeOwner(): Promise<void>
-  /** Whether that owner is gone, so no browser or app outlives the session. */
+  /** Whether the session's owned resource is closed (its Chromium context, or the Desktop process). */
   ownerClosed(): boolean
 }
 
@@ -39,6 +51,50 @@ export type OpenSurface = (recording: {
 }) => Promise<SessionSurface>
 
 const sessionSequences = new WeakMap<TestContext['task'], number>()
+
+export interface ClosingBrowserContext {
+  context: BrowserContext
+  target: Target
+  storageState: BrowserContextOptions['storageState']
+}
+
+const SHARED_BROWSERS_SYMBOL = Symbol.for('coral.reel.sharedBrowsers')
+const CONTEXT_CLOSING_LISTENERS_SYMBOL = Symbol.for('coral.reel.contextClosingListeners')
+const CLEANUP_REGISTERED_SYMBOL = Symbol.for('coral.reel.browserCleanupRegistered')
+
+type SharedBrowserGlobal = typeof globalThis & {
+  [SHARED_BROWSERS_SYMBOL]?: Map<string, Promise<Browser>>
+  [CONTEXT_CLOSING_LISTENERS_SYMBOL]?: Map<
+    string,
+    (closing: ClosingBrowserContext) => Promise<void> | void
+  >
+  [CLEANUP_REGISTERED_SYMBOL]?: boolean
+}
+
+const sharedBrowserGlobal = globalThis as SharedBrowserGlobal
+const sharedBrowsers = (sharedBrowserGlobal[SHARED_BROWSERS_SYMBOL] ??= new Map())
+const contextClosingListeners = (sharedBrowserGlobal[CONTEXT_CLOSING_LISTENERS_SYMBOL] ??=
+  new Map())
+
+/** Registers a hook invoked right before `withBrowserSession` closes its `BrowserContext`. */
+export function onBrowserContextClosing(
+  id: string,
+  listener: (closing: ClosingBrowserContext) => Promise<void> | void,
+) {
+  contextClosingListeners.set(id, listener)
+}
+
+/** Closes every shared worker Chromium browser. Safe to call repeatedly. */
+async function closeSharedBrowsers() {
+  const pending = [...sharedBrowsers.values()]
+  sharedBrowsers.clear()
+  await Promise.allSettled(
+    pending.map(async (launching) => {
+      const browser = await launching.catch(() => undefined)
+      await browser?.close()
+    }),
+  )
+}
 
 /**
  * Makes `goto` and `reload` return only once React has hydrated the page they
@@ -147,6 +203,15 @@ export async function withBrowserSession(
           await surface!.context.tracing.stop({ path: join(dir, 'trace.zip') })
           result.trace = 'trace.zip'
         })
+        for (const listener of contextClosingListeners.values()) {
+          await attempt('Context closing hook', async () => {
+            await listener({
+              context: surface!.context,
+              target: config.target,
+              storageState: options.storageState,
+            })
+          })
+        }
         await attempt('Context close', () => surface!.closeContext())
         if (config.film)
           await attempt('Video', async () => {
@@ -283,44 +348,111 @@ export async function withBrowserSession(
   }
 }
 
+function registerSharedBrowserCleanup() {
+  const vitestWorker = Reflect.get(globalThis, '__vitest_worker__') as
+    | { onCleanup?: (listener: () => unknown) => void }
+    | undefined
+  vitestWorker?.onCleanup?.(closeSharedBrowsers)
+  if (!sharedBrowserGlobal[CLEANUP_REGISTERED_SYMBOL]) {
+    sharedBrowserGlobal[CLEANUP_REGISTERED_SYMBOL] = true
+    process.once('beforeExit', () => {
+      void closeSharedBrowsers()
+    })
+  }
+}
+
+function normalizeSpkiPins(spkiPins?: readonly string[]): string[] {
+  return spkiPins?.length ? [...new Set(spkiPins)].toSorted() : []
+}
+
+async function acquireChromium(film: boolean, spkiPins?: readonly string[]): Promise<Browser> {
+  registerSharedBrowserCleanup()
+  const pins = normalizeSpkiPins(spkiPins)
+  const key = JSON.stringify([film, pins])
+  const existing = sharedBrowsers.get(key)
+  if (existing) {
+    const browser = await existing.catch(() => undefined)
+    if (browser?.isConnected()) return browser
+    if (sharedBrowsers.get(key) === existing) sharedBrowsers.delete(key)
+  }
+  const launching = chromium.launch({
+    headless: true,
+    slowMo: film ? 400 : 0,
+    timeout: 15_000,
+    ...(pins.length ? { args: [`--ignore-certificate-errors-spki-list=${pins.join(',')}`] } : {}),
+  })
+  sharedBrowsers.set(key, launching)
+  try {
+    const browser = await launching
+    browser.once('disconnected', () => {
+      if (sharedBrowsers.get(key) === launching) sharedBrowsers.delete(key)
+    })
+    return browser
+  } catch (error) {
+    if (sharedBrowsers.get(key) === launching) sharedBrowsers.delete(key)
+    throw error
+  }
+}
+
+async function createChromiumContext(
+  options: BrowserContextOptions,
+  film: boolean,
+  spkiPins?: readonly string[],
+) {
+  const browser = await acquireChromium(film, spkiPins)
+  try {
+    return { browser, context: await browser.newContext(options) }
+  } catch (error) {
+    if (browser.isConnected()) throw error
+    const relaunched = await acquireChromium(film, spkiPins)
+    return { browser: relaunched, context: await relaunched.newContext(options) }
+  }
+}
+
 function openChromium(
   storageState: BrowserContextOptions['storageState'],
   spkiPins?: readonly string[],
 ): OpenSurface {
   return async ({ baseURL, videoDir, size, film }) => {
-    const browser = await chromium.launch({
-      headless: true,
-      slowMo: film ? 400 : 0,
-      timeout: 15_000,
-      ...(spkiPins?.length
-        ? { args: [`--ignore-certificate-errors-spki-list=${spkiPins.join(',')}`] }
-        : {}),
-    })
-    try {
-      const context = await browser.newContext({
+    const { browser, context } = await createChromiumContext(
+      {
         baseURL,
         viewport: size,
         colorScheme: 'dark',
         storageState,
         ...(film ? { recordVideo: { dir: videoDir, size } } : {}),
-      })
+      },
+      film,
+      spkiPins,
+    )
+    let contextClosed = false
+    context.once('close', () => {
+      contextClosed = true
+    })
+    const isContextClosed = () =>
+      contextClosed || !browser.isConnected() || !browser.contexts().includes(context)
+    const closeContext = async () => {
+      if (!isContextClosed()) await context.close()
+      contextClosed = true
+    }
+    try {
       const page = await context.newPage()
       const video = page.video()
       return {
         context,
         page,
-        closeContext: () => context.close(),
+        closeContext,
         // saveAs still needs Playwright's connection, even after context.close
-        // finalized the recording. Save before disconnecting the browser.
+        // finalized the recording. Save while the shared browser remains connected.
         async saveVideo(path) {
           if (!video) throw new Error('The context recorded no video')
           await video.saveAs(path)
         },
-        closeOwner: () => browser.close(),
-        ownerClosed: () => !browser.isConnected(),
+        closeOwner: closeContext,
+        ownerClosed: isContextClosed,
       }
     } catch (error) {
-      await browser.close().catch(() => {})
+      await context.close().catch(() => {})
       throw error
     }
   }

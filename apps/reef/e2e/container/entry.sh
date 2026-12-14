@@ -30,6 +30,7 @@ if [[ -f /run/reel-install/ca.pem ]]; then
   export NODE_EXTRA_CA_CERTS=/run/reel-install/ca.pem
 fi
 export E2E_CORAL_BINARY=/opt/reel/coral
+export E2E_PREBUILT_REEF=1
 export E2E_FIXTURE_BIND_HOST=0.0.0.0
 # A cloud cluster reaches the fixtures through a tunnel, under its own name.
 export E2E_FIXTURE_PUBLIC_HOST=${E2E_FIXTURE_PUBLIC_HOST:-sidecar}

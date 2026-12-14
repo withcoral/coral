@@ -14,6 +14,9 @@ on:
       film:
         type: boolean
         default: false
+      self-check:
+        type: boolean
+        default: false
       # Scenarios run one at a time, so a long suite splits across runners.
       shard:
         description: This run's part of the suite, such as 1of4
@@ -66,6 +69,10 @@ on:
         default: sqlite
       film:
         description: Record a slowed-down video of each session for human review
+        type: boolean
+        default: false
+      self-check:
+        description: Run the harness self-check before recording the suite
         type: boolean
         default: false
 
@@ -190,9 +197,9 @@ jobs:
           cache-key: reel
       - name: Record the suite
         env:
-          # The harness checks itself once per suite, in the first shard.
-          # The helm-install suite builds neither Coral nor Reef, which the check needs.
-          REEL_SELF_CHECK: ${{ inputs.suite != 'helm-install' && (!inputs.shard || startsWith(inputs.shard, '1of')) && '1' || '0' }}
+          # ci.yml enables the harness self-check on one Reel job per run.
+          # The helm-install suite drives a cluster and never runs the local self-check.
+          REEL_SELF_CHECK: ${{ inputs.self-check && inputs.suite != 'helm-install' && '1' || '0' }}
           E2E_FILM: ${{ inputs.film && '1' || '0' }}
           REEL_SUITE: ${{ inputs.suite }}
           REEL_DATABASE: ${{ inputs.database }}
