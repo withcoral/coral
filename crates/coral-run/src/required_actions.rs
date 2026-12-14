@@ -252,10 +252,14 @@ fn account_path(workspace: &WorkspaceId, provider: &coral_provider::ProviderId) 
 /// 512 bytes of a 2 KiB message for the fixed text, ID, path and envelope.
 fn notification_label(label: &str, fallback: &str) -> String {
     const LIMIT: usize = 192;
-    // Strip format characters before they can crowd out the name or hide an empty label.
+    // Keep labels on one line and remove invisible formatting before measuring the text.
     let mut text: String = label
         .chars()
-        .filter(|&c| get_general_category(c) != GeneralCategory::Format)
+        .filter_map(|c| match get_general_category(c) {
+            GeneralCategory::Format => None,
+            GeneralCategory::LineSeparator | GeneralCategory::ParagraphSeparator => Some(' '),
+            _ => Some(c),
+        })
         .skip_while(|c| c.is_whitespace())
         .take(LIMIT + 1)
         .collect();

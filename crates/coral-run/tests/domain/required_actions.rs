@@ -840,6 +840,13 @@ async fn notification_labels_keep_visible_text_and_fit_the_payload() {
         );
     }
 
+    let summary = notification("North\u{2028}Sales", "Report\u{2029}Worker").await;
+    assert_eq!(summary.title, "Report Worker needs approval");
+    assert_eq!(
+        summary.body,
+        "Weather: coral.providers.weather.getForecast · North Sales"
+    );
+
     let label = format!("\u{202e}{}", "🪸".repeat(600));
     let name = format!("Worker\u{2066}{}", "\"\\".repeat(1200));
     let summary = notification(&label, &name).await;
