@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use coral_test_support::TEST_COMPILATION_TIMEOUT;
@@ -9,8 +9,8 @@ use tonic::Status;
 use super::*;
 use crate::link::{HeldRun, Runs};
 use crate::testing::{
-    Answer, PullCall, RunCall, ScriptedCoral, ended, loaded, package, start, start_run_executor,
-    started,
+    Answer, LazyTestCompiler, PullCall, RunCall, ScriptedCoral, ended, loaded, package, retired,
+    spawn_run_executor_with_compiler_at, start, started,
 };
 use crate::wire::v1::{
     Awaited, Committed, Complete, CoralFailure, Emit, Fatal, Finish, FinishEnd, InvocationResult,
@@ -54,9 +54,24 @@ async fn parking(
         on_parked: Some(Box::leak(Box::new(on_parked))),
         ..RunLimits::default()
     };
-    let retire = start_run_executor(&coral, 2, limits, None);
+    let (retire, _task) = spawn_run_only_executor(&coral, 2, limits);
     let call = coral.next_call().await;
     (coral, call, retire, parked)
+}
+
+static COMPILER: LazyLock<InProcessCompiler> =
+    LazyLock::new(|| InProcessCompiler::new(coral_v8::IsolateLimits::defaults()).unwrap());
+
+fn spawn_run_only_executor(
+    coral: &ScriptedCoral,
+    max_runs_held: u32,
+    limits: RunLimits,
+) -> (
+    oneshot::Sender<()>,
+    tokio::task::JoinHandle<Result<(), crate::RunError>>,
+) {
+    let compiler = LazyTestCompiler::client_with_limits(limits.isolate);
+    spawn_run_executor_with_compiler_at(coral.address(), max_runs_held, limits, compiler, None)
 }
 
 async fn compiled(source: &str) -> RunPackage {
@@ -65,9 +80,8 @@ async fn compiled(source: &str) -> RunPackage {
 
 /// `source` compiled with each linked Tool, each named by its snapshot.
 async fn compiled_with(source: &str, linked: &[(LinkedToolSource, LinkedSnapshot)]) -> RunPackage {
-    let compiler = InProcessCompiler::new(coral_v8::IsolateLimits::defaults()).unwrap();
     let sources: Vec<_> = linked.iter().map(|(source, _)| source.clone()).collect();
-    let program = compiler
+    let program = COMPILER
         .compile(
             TEST_COMPILATION_TIMEOUT,
             source,
@@ -289,6 +303,7 @@ catch (error) { return error.code; }",
         request::Kind::Perform(_) => "a Perform",
         _ => "another request",
     };
+    let (mut coral, mut call, _retire) = linked(APPLIED_CAP_BYTES).await;
     for (case, package, first, outcome, end) in [
         (
             "an Upstream Outcome",
@@ -312,13 +327,14 @@ catch (error) { return error.code; }",
             caught("policy_denied"),
         ),
     ] {
-        let (mut coral, _call, _retire) = linked(APPLIED_CAP_BYTES).await;
         let mut run = started(&mut coral, package.clone(), None).await;
         let (number, kind) = next_request(&mut run).await;
         assert_eq!((number, kind_of(&kind)), (1, first), "{case}");
         run.send(result(1, 0, outcome)).await;
         // The next request is the Program's end: a rejected body never ran.
         assert_eq!(next_request(&mut run).await, (2, end), "{case}");
+        run.send(ended()).await;
+        assert_eq!(call.rooms.recv().await, Some(2), "{case}");
     }
 }
 
@@ -1098,7 +1114,7 @@ async fn an_isolate_that_misses_its_stop_retires_the_run_executor() {
             stall: Some(stall),
             ..RunLimits::default()
         };
-        let (_retire, task) = crate::testing::spawn_run_executor(&coral, 2, limits, None);
+        let (_retire, task) = spawn_run_only_executor(&coral, 2, limits);
         let mut call = coral.next_call().await;
         let waits = compiled(WAITS).await;
         let mut other = None;
@@ -1136,6 +1152,7 @@ async fn an_isolate_that_misses_its_stop_retires_the_run_executor() {
 /// warm on a Run Executor that holds one Run at a time.
 #[tokio::test]
 async fn a_load_takes_the_warm_isolate_when_more_than_one_run_is_held() {
+    let returns_one = compiled("return 1;").await;
     for (room, keeps_warm) in [(1, false), (2, true)] {
         let mut coral = ScriptedCoral::start([Answer::Welcome(PROTOCOL_LEVEL)]).await;
         let (on_isolate, mut events) = mpsc::unbounded_channel();
@@ -1143,7 +1160,7 @@ async fn a_load_takes_the_warm_isolate_when_more_than_one_run_is_held() {
             on_isolate: Some(Box::leak(Box::new(on_isolate))),
             ..RunLimits::default()
         };
-        let _retire = start_run_executor(&coral, room, limits, None);
+        let (retire, task) = spawn_run_only_executor(&coral, room, limits);
         let _call = coral.next_call().await;
         // Each thread is told as it starts, so one started before the dial
         // is told by now.
@@ -1160,7 +1177,7 @@ async fn a_load_takes_the_warm_isolate_when_more_than_one_run_is_held() {
         let mut runs = Vec::new();
         for run in 1..=room {
             let run_id = format!("run-{run}");
-            runs.push(loaded(&mut coral, &run_id, compiled("return 1;").await).await);
+            runs.push(loaded(&mut coral, &run_id, returns_one.clone()).await);
             // The load starts its replacement's thread, or its own, before
             // it hands the Run over.
             let IsolateEvent::Started(started) = next(&mut events, "a thread starts").await else {
@@ -1178,5 +1195,10 @@ async fn a_load_takes_the_warm_isolate_when_more_than_one_run_is_held() {
                 warm = Some(started);
             }
         }
+        for run in runs {
+            run.send(ended()).await;
+        }
+        drop(retire);
+        retired(task).await;
     }
 }
