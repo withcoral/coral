@@ -2,6 +2,7 @@ import { beforeEach, expect, it, vi } from 'vitest'
 import { authRouteTestArgs } from '@/auth/server-context.test-helper'
 import { fakeManagementTransport } from '@/lib/management.test-support'
 import * as organizationMembers from './organization-members'
+import * as profile from './profile'
 import * as workspaceMembers from './workspace-members'
 
 const coral = vi.hoisted(() => ({ transport: undefined as unknown, calls: 0 }))
@@ -62,6 +63,8 @@ it.each([
     'adding a workspace member',
     () => workspaceMembers.action(local(post(`/workspaces/${workspace}/members`, 'addMember'))),
   ],
+  ['profile', () => profile.loader(local(new Request(`${origin}/profile`)))],
+  ['saving a profile name', () => profile.action(local(post('/profile', 'setProfileName')))],
 ])('a local deployment has no %s', async (_, run) => {
   const refused = await run().then(
     () => null,

@@ -44,6 +44,7 @@ function open(entry: string) {
         id: 'routes/app-shell',
         Component: () => <AppShell {...props} />,
         children: [
+          { path: 'profile', Component: Page },
           { path: 'workspaces/:workspace/tools', ...inWorkspace },
           {
             // The settings layout marks its pages, whatever their path.
@@ -68,6 +69,7 @@ const sidebar = () => within(screen.getByRole('navigation', { name: 'Coral' }))
 // switcher and pages, or a work page showing the settings nav. The route's place
 // under the settings layout decides, not its path.
 test.each([
+  ['/profile', false],
   ['/workspaces/ops/tools', false],
   ['/organization/workspaces', true],
   ['/usage-data', true],

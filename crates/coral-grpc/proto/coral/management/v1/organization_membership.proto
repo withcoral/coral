@@ -61,6 +61,8 @@ message OrganizationMembership {
   optional bool has_sign_in_credential = 8;
   // Whether the User holds a User Identifier from an identity provider.
   optional bool has_user_identifier = 9;
+  // How an Organization Owner invites people in this deployment.
+  InviteMode invite_mode = 10;
 }
 
 // Inspects the authenticated User's own current Membership and profile.
