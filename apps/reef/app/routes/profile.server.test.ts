@@ -11,9 +11,15 @@ import { InviteMode } from '@/generated/coral/management/v1/workspace_pb'
 import { coralRefusal, fakeManagementTransport } from '@/lib/management.test-support'
 import { action, loader } from './profile'
 
-const coral = vi.hoisted(() => ({ transport: undefined as unknown }))
+const coral = vi.hoisted(() => ({
+  transport: undefined as unknown,
+  transportError: null as Error | null,
+}))
 vi.mock('@/lib/coral-request.server', () => ({
-  managementTransportForRequest: () => coral.transport,
+  managementTransportForRequest: () => {
+    if (coral.transportError) throw coral.transportError
+    return coral.transport
+  },
 }))
 
 const { issuer, publicUrl } = requiredAuthConfig
@@ -39,6 +45,7 @@ beforeEach(() => {
   loadError = null
   setNameError = null
   savedNames = []
+  coral.transportError = null
   coral.transport = fakeManagementTransport({
     organizationMemberships: {
       getCurrentOrganizationMembership: () => {
@@ -244,13 +251,37 @@ it.each([
   'returns an inline notice when membership verification fails (%s)',
   async (_, fields, err, status, error) => {
     loadError = err
-    const result = await action(await hostedPostArgs(fields))
-    expect(result).toMatchObject({
-      init: { status },
-      data: { error, credential: null },
-    })
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const result = await action(await hostedPostArgs(fields))
+      expect(result).toMatchObject({
+        init: { status },
+        data: { error, credential: null },
+      })
+      expect(errorLog).not.toHaveBeenCalled()
+    } finally {
+      errorLog.mockRestore()
+    }
   },
 )
+
+// Catches: unexpected Reef defects during action membership checks hiding
+// behind a 503 outage notice without being logged.
+it('logs unexpected non-ConnectError failures during /profile actions', async () => {
+  const defect = new TypeError('unexpected Reef defect')
+  coral.transportError = defect
+  const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {})
+  try {
+    const result = await action(await hostedPostArgs({ intent: 'changePassword' }))
+    expect(result).toMatchObject({
+      init: { status: 503 },
+      data: { error: 'You cannot open the password page right now. Try again.', credential: null },
+    })
+    expect(errorLog).toHaveBeenCalledWith('Unexpected failure in a Reef action:', defect)
+  } finally {
+    errorLog.mockRestore()
+  }
+})
 
 // Catches: CSRF or Origin bypass on /profile mutations.
 it.each([

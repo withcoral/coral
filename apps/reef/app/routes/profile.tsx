@@ -65,22 +65,23 @@ export async function action({ request, context }: Route.ActionArgs) {
     await assertBuiltInSignIn(context)
   } catch (error) {
     if (error instanceof Response) throw error
+    if (intent !== 'setProfileName' && intent !== 'changePassword') managementFailure(error)
+    if (!(error instanceof ConnectError)) {
+      console.error('Unexpected failure in a Reef action:', error)
+    }
     if (intent === 'setProfileName') {
       return actionFailure(error, NAME_SAVE_FAILURE_PREFIX)
     }
-    if (intent === 'changePassword') {
-      if (error instanceof ConnectError && error.code === Code.Unauthenticated) {
-        return data(
-          { error: 'Sign in again to continue.', credential: null },
-          { status: 401, headers: privateHeaders },
-        )
-      }
+    if (error instanceof ConnectError && error.code === Code.Unauthenticated) {
       return data(
-        { error: PASSWORD_PAGE_UNAVAILABLE, credential: null },
-        { status: 503, headers: privateHeaders },
+        { error: 'Sign in again to continue.', credential: null },
+        { status: 401, headers: privateHeaders },
       )
     }
-    managementFailure(error)
+    return data(
+      { error: PASSWORD_PAGE_UNAVAILABLE, credential: null },
+      { status: 503, headers: privateHeaders },
+    )
   }
 
   if (intent === 'setProfileName') {
@@ -122,6 +123,9 @@ export async function action({ request, context }: Route.ActionArgs) {
           { error: 'Wait for the Coral upgrade to finish. Then try again.', credential: null },
           { status: 501, headers: privateHeaders },
         )
+      }
+      if (!(error instanceof ConnectError) && !(error instanceof Response)) {
+        console.error('Unexpected failure in a Reef action:', error)
       }
       return actionFailure(error, NAME_SAVE_FAILURE_PREFIX)
     }
