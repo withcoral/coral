@@ -56,10 +56,10 @@ export const Blocked: Story = {
 }
 
 export const Unavailable: Story = {
-  args: { unavailable: 'This browser does not support notifications.' },
+  args: { unavailable: 'This browser does not support Web Push.' },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
     await expect(canvas.queryByRole('switch')).toBeNull()
-    await expect(canvas.getByText('This browser does not support notifications.')).toBeVisible()
+    await expect(canvas.getByText('This browser does not support Web Push.')).toBeVisible()
   },
 }
