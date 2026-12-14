@@ -2338,7 +2338,7 @@ async fn test_modules() -> (
     (fixture, workspaces, providers, policies)
 }
 
-coral_test_support::provider_setup_fixtures!(coral_provider);
+use coral_provider::ConfiguredProviderFixtures as _;
 
 /// A Workspace with its Built-in, Private and Shared Providers, an Owner, a
 /// Member and an Agent, each with one Private Tool at `people.greet`. The

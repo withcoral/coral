@@ -23,7 +23,9 @@ use tonic::transport::server::TcpIncoming;
 use tonic::{Code, Request, Response, Status, Streaming};
 
 mod counting;
+mod lazy;
 pub use counting::{CompilerCalls, CountingCompiler};
+pub use lazy::LazyTestCompiler;
 
 use crate::pull::dialed_admission;
 use crate::wire::v1::link_service_server::{LinkService, LinkServiceServer};
@@ -213,6 +215,36 @@ pub fn spawn_run_executor_at(
     let task = tokio::spawn(crate::run(config, health, async {
         drop(retired.await);
     }));
+    (retire, task)
+}
+
+/// [`spawn_run_executor_at`] with a caller-supplied [`CompilerClient`], so a
+/// test Run Executor that serves only Run streams starts no warm compiler
+/// isolate unless a compile reaches it.
+#[must_use]
+pub fn spawn_run_executor_with_compiler_at(
+    address: &str,
+    max_runs_held: u32,
+    run_limits: RunLimits,
+    compiler: Arc<dyn crate::CompilerClient>,
+    health: Option<TcpListener>,
+) -> (
+    oneshot::Sender<()>,
+    tokio::task::JoinHandle<Result<(), RunError>>,
+) {
+    let config = RunExecutorConfig {
+        coral_address: address.parse().expect("the Coral address"),
+        ..run_executor_config_for(max_runs_held, run_limits)
+    };
+    let (retire, retired) = oneshot::channel::<()>();
+    let task = tokio::spawn(crate::link::run_with_compiler(
+        config,
+        compiler,
+        health,
+        async {
+            drop(retired.await);
+        },
+    ));
     (retire, task)
 }
 

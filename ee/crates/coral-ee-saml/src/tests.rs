@@ -13,7 +13,7 @@ use coral_sign_in::{
     RequestMethod, SameSite, SettingError, SignInClient, SignInMode, SignInModeFactory as _,
     SignInValue,
 };
-use coral_test_support::ManualClock;
+use coral_test_support::{ManualClock, TickingClock};
 use url::Url;
 
 use super::SamlModeFactory;
@@ -2579,19 +2579,6 @@ fn reads_the_whole_text() {
     }
 }
 
-/// A clock that moves one second later after each reading.
-#[derive(Debug)]
-struct Ticking(std::sync::atomic::AtomicI64);
-
-impl coral_db::Clock for Ticking {
-    fn now(&self) -> UnixNanos {
-        UnixNanos::new(
-            self.0
-                .fetch_add(1_000_000_000, std::sync::atomic::Ordering::SeqCst),
-        )
-    }
-}
-
 /// The dates of the certificate that signed and the validity of the
 /// assertion decide at the one reading of the clock that `check` takes,
 /// which the refusal also names: the certificate holds to its last instant,
@@ -2610,7 +2597,7 @@ async fn reads_the_clock_once() {
         (CONFIRMATION_NOT_ON_OR_AFTER, ends),
     ]);
     let sign_in = SignInValue::new(SIGN_IN.to_owned());
-    let ticking = Ticking(std::sync::atomic::AtomicI64::new(last.get()));
+    let ticking = TickingClock::starting_at(last, Duration::from_secs(1));
     let second_after = ManualClock::starting_at(day_start(2030, 1, 2));
     assert_proven(
         dated

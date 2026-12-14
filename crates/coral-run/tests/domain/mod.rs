@@ -90,4 +90,4 @@ use coral_tools::{
 };
 use support::*;
 
-coral_test_support::provider_setup_fixtures!(coral_provider);
+use coral_provider::ConfiguredProviderFixtures as _;

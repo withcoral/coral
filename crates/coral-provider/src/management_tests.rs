@@ -262,7 +262,7 @@ async fn stale_etag_preconditions_abort_lifecycle_and_configuration_changes() {
         .skip_search();
 }
 
-coral_test_support::provider_setup_fixtures!(crate);
+use crate::ConfiguredProviderFixtures as _;
 
 #[tokio::test]
 #[expect(

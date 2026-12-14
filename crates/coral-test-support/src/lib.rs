@@ -39,6 +39,44 @@ pub const TEST_COMPILATION_TIMEOUT: Duration = Duration::from_secs(30);
 /// runner still passes. A test whose subject is a duration sets its own.
 pub const EVENTUALLY: Duration = Duration::from_secs(60);
 
+/// Polls `ready` every 10 ms until it returns `Some`, or returns `None` once
+/// `limit` passes.
+pub async fn eventually_within<T>(
+    limit: Duration,
+    mut ready: impl AsyncFnMut() -> Option<T>,
+) -> Option<T> {
+    tokio::time::timeout(limit, async {
+        loop {
+            if let Some(value) = ready().await {
+                return value;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .ok()
+}
+
+/// Polls `ready` every 10 ms until it holds, or returns `false` once `limit`
+/// passes.
+pub async fn eventually_holds(limit: Duration, mut ready: impl AsyncFnMut() -> bool) -> bool {
+    eventually_within(limit, async || ready().await.then_some(()))
+        .await
+        .is_some()
+}
+
+/// Polls `ready` every 10 ms until it returns `Some`, failing after
+/// [`EVENTUALLY`].
+///
+/// # Panics
+///
+/// Panics when `ready` does not return `Some` within [`EVENTUALLY`].
+pub async fn eventually<T>(ready: impl AsyncFnMut() -> Option<T>) -> T {
+    eventually_within(EVENTUALLY, ready)
+        .await
+        .expect("condition did not hold within EVENTUALLY")
+}
+
 /// A `config.toml` table that turns semantic search off, for a test server
 /// whose subject is not semantic search. With the default on, a start whose
 /// state root holds no model, as a test's fresh one does, downloads the
@@ -127,8 +165,39 @@ impl coral_db::Clock for ManualClock {
     }
 }
 
-pub use coral_credentials::CredentialValues as FixtureCredentialValues;
-pub use coral_credentials::Secret as FixtureSecret;
+/// A [`coral_db::Clock`] that advances by a fixed step on each reading.
+#[derive(Debug, Clone)]
+pub struct TickingClock {
+    now: Arc<std::sync::atomic::AtomicI64>,
+    step_nanos: i64,
+}
+
+impl TickingClock {
+    /// A clock whose first reading is `start` and each reading after it is
+    /// `step` later.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `step` does not fit in a signed 64-bit nanosecond step.
+    #[must_use]
+    pub fn starting_at(start: coral_db::UnixNanos, step: Duration) -> Self {
+        let step_nanos = i64::try_from(step.as_nanos()).expect("nanosecond step fits in i64");
+        Self {
+            now: Arc::new(std::sync::atomic::AtomicI64::new(start.get())),
+            step_nanos,
+        }
+    }
+}
+
+impl coral_db::Clock for TickingClock {
+    fn now(&self) -> coral_db::UnixNanos {
+        let current = self
+            .now
+            .fetch_add(self.step_nanos, std::sync::atomic::Ordering::SeqCst);
+        coral_db::UnixNanos::new(current)
+    }
+}
+
 pub use coral_db::DatabaseSystem;
 use coral_db::{Database, DatabaseOptions, MigrationPlan};
 use tempfile::TempDir;
@@ -559,6 +628,31 @@ mod tests {
 
         held_by_the_subject.set(coral_db::UnixNanos::new(40));
         assert_eq!(clock.now(), coral_db::UnixNanos::new(40));
+    }
+
+    #[test]
+    fn ticking_clock_advances_by_its_step_on_each_read() {
+        use coral_db::Clock as _;
+
+        let clock =
+            TickingClock::starting_at(coral_db::UnixNanos::new(100), Duration::from_nanos(5));
+        let clone = clock.clone();
+
+        assert_eq!(clock.now(), coral_db::UnixNanos::new(100));
+        assert_eq!(clone.now(), coral_db::UnixNanos::new(105));
+        assert_eq!(clock.now(), coral_db::UnixNanos::new(110));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn eventually_helpers_poll_until_ready_or_limit() {
+        let mut attempts = 0_u8;
+        let resolved = eventually(async || {
+            attempts += 1;
+            (attempts == 2).then_some(42)
+        })
+        .await;
+        assert_eq!(resolved, 42);
+        assert!(!eventually_holds(Duration::from_millis(15), async || false).await);
     }
 
     static MIGRATOR: std::sync::LazyLock<coral_db::MigrationPlan> =

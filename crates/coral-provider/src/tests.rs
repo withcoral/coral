@@ -685,4 +685,4 @@ pub(crate) fn assert_lifecycle_delta(
     assert_eq!(lifecycle_actions(remaining), expected);
 }
 
-coral_test_support::provider_setup_fixtures!(crate);
+use crate::ConfiguredProviderFixtures as _;

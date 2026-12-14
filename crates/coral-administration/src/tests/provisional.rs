@@ -13,24 +13,16 @@ use coral_provider::{
 )]
 async fn provisional_credentials_roll_back_with_authority_and_cannot_be_promoted_after_removal() {
     for remove in [false, true] {
-        let fixture = fixture().await;
-        let database = fixture.database();
-        let workspaces = WorkspaceModule::new(database.clone());
-        let owner = provision_user(database.clone(), "user:owner", OrganizationRole::Owner).await;
-        let member =
-            provision_user(database.clone(), "user:member", OrganizationRole::Member).await;
-        let workspace = workspaces
-            .create(
-                &change(&member),
-                WorkspaceDisplayName::parse("Provisional cleanup").unwrap(),
-            )
-            .await
-            .unwrap();
-        join_as_owner(&workspaces, &owner, workspace.id()).await;
+        let base = TestBase::with_faults().await;
+        let workspaces = &base.workspaces;
+        let owner = base.user("user:owner", OrganizationRole::Owner).await;
+        let member = base.user("user:member", OrganizationRole::Member).await;
+        let workspace = base.create_workspace(&member, "Provisional cleanup").await;
+        join_as_owner(workspaces, &owner, workspace.id()).await;
         let providers = ProviderModule::with_running_catalog(
             coral_outbound::DestinationPolicy::default()
                 .with_loopback(coral_outbound::NetworkAccess::HttpAndHttps),
-            database.clone(),
+            base.database.clone(),
             workspaces.clone(),
         );
         let key = tempfile::tempdir().unwrap();
@@ -68,7 +60,7 @@ async fn provisional_credentials_roll_back_with_authority_and_cannot_be_promoted
             .list_lifecycle_events(&owner, workspace.id())
             .await
             .unwrap();
-        let lifecycle = AccessLifecycleModule::new(database.clone(), workspaces.clone());
+        let lifecycle = base.lifecycle();
         for context in failure_contexts(
             &owner,
             &[EventFault::SetupCanceled, EventFault::MembershipRemoved],
@@ -177,7 +169,8 @@ async fn provisional_credentials_roll_back_with_authority_and_cannot_be_promoted
         } else {
             let publication = published.unwrap().skip_search();
             let provider = publication.published_provider().unwrap().access().id();
-            let evidence = accounts::credential_evidence(&database, workspace.id(), &member).await;
+            let evidence =
+                accounts::credential_evidence(&base.database, workspace.id(), &member).await;
             assert_eq!(
                 accounts
                     .credentials(

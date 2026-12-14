@@ -188,7 +188,7 @@ components:
 
 use crate::tests::*;
 
-coral_test_support::provider_setup_fixtures!(crate);
+use crate::ConfiguredProviderFixtures as _;
 
 mod creation;
 mod evidence;

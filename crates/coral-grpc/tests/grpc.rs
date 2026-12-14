@@ -379,37 +379,40 @@ impl Fixture {
             .with_client_id_metadata_document(
                 "https://reef.example/.well-known/oauth-client".into(),
             );
-        let runs = coral_run::RunModule::new(
-            DestinationPolicy::default().with_loopback(coral_outbound::NetworkAccess::HttpAndHttps),
+        let compiler = coral_run_executor::testing::LazyTestCompiler::client();
+        let runs = coral_run::RunModule::with_compiler_client(
+            coral_run::RunOutbound::new(
+                DestinationPolicy::default()
+                    .with_loopback(coral_outbound::NetworkAccess::HttpAndHttps),
+            ),
             database.clone(),
             workspaces.clone(),
             providers.clone(),
             coral_run::RuntimeLimits::default()
                 .with_compilation_timeout(coral_test_support::TEST_COMPILATION_TIMEOUT),
+            compiler.clone(),
             coral_run::CoralInstanceId::generate(),
         )
         .unwrap()
         .with_accounts(accounts.clone());
         let (runs, serving) = coral_run::testing::serve_on_run_executor(runs).await;
-        let private_tools = coral_tools::PrivateToolModule::new(
+        let private_tools = coral_tools::PrivateToolModule::with_compiler_client(
             database.clone(),
             workspaces.clone(),
-            coral_tools::IsolateLimits::default(),
+            compiler.clone(),
             coral_test_support::TEST_COMPILATION_TIMEOUT,
-        )
-        .unwrap();
+        );
         // Search notification tests drive the workflow at its owner.
         let search_index = coral_search::SearchIndex::inert(database.clone());
         let provider_workflow =
             coral_administration::ProviderWorkflow::new(providers.clone(), search_index.clone());
         let accounts = accounts.with_provider_publisher(Arc::new(provider_workflow.clone()));
-        let shared_tools = coral_tools::SharedToolModule::new(
+        let shared_tools = coral_tools::SharedToolModule::with_compiler_client(
             database.clone(),
             workspaces.clone(),
-            coral_tools::IsolateLimits::default(),
+            compiler,
             coral_test_support::TEST_COMPILATION_TIMEOUT,
-        )
-        .unwrap();
+        );
         let mcp_origin = Arc::new(OnceLock::new());
         let ready = Arc::new(std::sync::atomic::AtomicBool::new(true));
         let readiness = ready.clone();

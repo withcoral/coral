@@ -824,4 +824,4 @@ async fn active_generation_declaration_fields_returns_empty_when_superseded_dele
     );
 }
 
-coral_test_support::provider_setup_fixtures!(crate);
+use crate::ConfiguredProviderFixtures as _;

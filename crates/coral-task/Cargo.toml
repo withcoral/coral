@@ -34,6 +34,7 @@ uuid.workspace = true
 
 [dev-dependencies]
 coral-run = { workspace = true, features = ["test-support"] }
+coral-run-executor = { workspace = true, features = ["test-support"] }
 coral-tools = { workspace = true, features = ["test-fixtures"] }
 coral-workspace = { workspace = true, features = ["test-fixtures"] }
 coral-administration.workspace = true

@@ -2,9 +2,7 @@ use coral_catalog::OpenApiDocument;
 use coral_provider::{CredentialRoute, ProviderModule};
 
 use super::*;
-use configured_provider_fixtures::ConfiguredProviderFixtures as _;
-
-coral_test_support::provider_setup_fixtures!(coral_provider);
+use coral_provider::ConfiguredProviderFixtures as _;
 
 const ACME: &str = r#"{
   "openapi": "3.1.0",

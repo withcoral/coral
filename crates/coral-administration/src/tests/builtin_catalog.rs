@@ -1,10 +1,11 @@
 //! The Built-in Provider install and catalog update at boot: each Workspace in
 //! its own transaction, and Universal Search told after each commit.
+use super::TestBase;
 use crate::{ProviderWorkflow, WorkspaceWorkflow};
 use coral_catalog::{BuiltinCatalog, ToolHints};
 use coral_provider::{Provider, ProviderModule};
 use coral_search::{CallPath, SearchIndex, SearchQuery, SearchRequest, UniversalSearchModule};
-use coral_test_support::{TestDatabase, provision_user};
+use coral_test_support::TestDatabase;
 use coral_workspace::{
     AuthenticatedPrincipal, AuthenticatedUser, OrganizationRole, RequestId, Workspace,
     WorkspaceDisplayName, WorkspaceModule,
@@ -34,14 +35,12 @@ struct Fixture {
 impl Fixture {
     async fn new() -> Self {
         // Search applies Tool access rules, so the schema includes Policy.
-        let db = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
-        let database = db.database();
-        let workspaces = WorkspaceModule::new(database.clone());
-        let index = SearchIndex::new(database.clone(), std::time::Duration::from_mins(5));
-        let owner = provision_user(database, "user:owner", OrganizationRole::Member).await;
+        let base = TestBase::new().await;
+        let index = SearchIndex::new(base.database.clone(), std::time::Duration::from_mins(5));
+        let owner = base.user("user:owner", OrganizationRole::Member).await;
         Self {
-            db,
-            workspaces,
+            db: base.db,
+            workspaces: base.workspaces,
             index,
             owner,
         }

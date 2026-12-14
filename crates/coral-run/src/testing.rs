@@ -76,8 +76,13 @@ pub async fn serve_on_run_executor_within(
     let taking = tokio::spawn(async move {
         let _never = taker.take_runs(streams, None).await;
     });
-    let (retire, executor) =
-        coral_run_executor::testing::spawn_run_executor_at(&address, ROOM, limits, None);
+    let (retire, executor) = coral_run_executor::testing::spawn_run_executor_with_compiler_at(
+        &address,
+        ROOM,
+        limits,
+        coral_run_executor::testing::LazyTestCompiler::client(),
+        None,
+    );
     let executor = tokio::spawn(async move { drop(executor.await) });
     (
         runs,

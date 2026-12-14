@@ -3,7 +3,7 @@
 //! Each test awaits the index's writes, then observes it twice: through the
 //! test-only read of what the index holds (membership and state, never counts
 //! or scores), and through search.
-use super::change;
+use super::{TestBase, change};
 use crate::ProviderWorkflow;
 use coral_provider::{
     CredentialRoute, ManagementRequestId, OpenApiDocument, ProviderDisplayName, ProviderId,
@@ -12,13 +12,12 @@ use coral_provider::{
 };
 use coral_search::test_fixtures::{IndexedGeneration, indexed_generations, indexed_tools};
 use coral_search::{SearchIndex, SearchQuery, SearchRequest, UniversalSearchModule};
-use coral_test_support::{TestDatabase, provision_user};
+use coral_test_support::TestDatabase;
 use coral_workspace::{
-    AuthenticatedPrincipal, AuthenticatedUser, IfMatch, OrganizationRole, WorkspaceDisplayName,
-    WorkspaceId, WorkspaceModule,
+    AuthenticatedPrincipal, AuthenticatedUser, IfMatch, OrganizationRole, WorkspaceId,
 };
 
-use super::configured_provider_fixtures::ConfiguredProviderFixtures as _;
+use coral_provider::ConfiguredProviderFixtures as _;
 
 const FORECAST: &str = r#"{"openapi":"3.0.3","info":{"title":"Weather","version":"1"},"servers":[{"url":"https://weather.example"}],"security":[],"paths":{"/forecast":{"get":{"operationId":"getForecast","summary":"Get forecast","responses":{"200":{"description":"Forecast"}}}}}}"#;
 const CURRENT: &str = r#"{"openapi":"3.0.3","info":{"title":"Weather","version":"2"},"servers":[{"url":"https://weather.example"}],"security":[],"paths":{"/current":{"get":{"operationId":"getCurrentWeather","summary":"Get current weather","responses":{"200":{"description":"Current weather"}}}}}}"#;
@@ -44,30 +43,22 @@ impl Fixture {
     /// index's default when `None`.
     pub(super) async fn with_write_limit(write_limit: Option<std::time::Duration>) -> Self {
         // Search applies Tool access rules, so the schema includes Policy.
-        let db = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
-        let database = db.database();
-        let workspaces = WorkspaceModule::new(database.clone());
-        let owner = provision_user(database.clone(), "user:owner", OrganizationRole::Member).await;
-        let workspace = workspaces
-            .create(
-                &change(&owner),
-                WorkspaceDisplayName::parse("Search").unwrap(),
-            )
-            .await
-            .unwrap();
+        let base = TestBase::new().await;
+        let owner = base.user("user:owner", OrganizationRole::Member).await;
+        let workspace = base.create_workspace(&owner, "Search").await;
         let providers = ProviderModule::with_running_catalog(
             coral_outbound::DestinationPolicy::default(),
-            database.clone(),
-            workspaces.clone(),
+            base.database.clone(),
+            base.workspaces.clone(),
         );
-        let mut index = SearchIndex::new(database.clone(), std::time::Duration::from_mins(5));
+        let mut index = SearchIndex::new(base.database.clone(), std::time::Duration::from_mins(5));
         if let Some(limit) = write_limit {
             index = index.with_write_limit(limit);
         }
         Self {
             workflow: ProviderWorkflow::new(providers.clone(), index.clone()),
-            search: UniversalSearchModule::new(database, workspaces),
-            db,
+            search: UniversalSearchModule::new(base.database, base.workspaces),
+            db: base.db,
             owner,
             workspace: workspace.id().clone(),
             providers,

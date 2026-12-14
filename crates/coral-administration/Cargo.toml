@@ -36,6 +36,7 @@ thiserror.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+coral-run-executor = { workspace = true, features = ["test-support"] }
 coral-workspace = { workspace = true, features = ["test-fixtures"] }
 coral-policy = { workspace = true, features = ["test-fixtures"] }
 coral-provider = { workspace = true, features = ["test-fixtures"] }

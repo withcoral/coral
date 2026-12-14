@@ -1,17 +1,13 @@
-use super::{change, failure_contexts, fixture, repository::EventFault};
-use crate::AccessLifecycleModule;
+use super::{TestBase, change, failure_contexts, repository::EventFault};
 use coral_credentials::{CredentialVault, Secret};
 use coral_provider::account::{AccountModule, SetupOAuthClient};
 use coral_provider::{
     OAuthClientAuthentication, OAuthClientConfiguration, OpenApiDocument, ProviderModule,
     ProviderSetupState,
 };
-use coral_test_support::provision_user;
-use coral_workspace::{
-    IfMatch, OrganizationRole, WorkspaceDisplayName, WorkspaceModule, WorkspaceRole,
-};
+use coral_workspace::{IfMatch, OrganizationRole, WorkspaceRole};
 
-use super::configured_provider_fixtures::ConfiguredProviderFixtures as _;
+use coral_provider::ConfiguredProviderFixtures as _;
 
 #[tokio::test]
 #[expect(
@@ -19,28 +15,13 @@ use super::configured_provider_fixtures::ConfiguredProviderFixtures as _;
     reason = "the public Setup and offboarding journey includes rollback, rejoin, and stale configuration rejection"
 )]
 async fn removal_scrubs_configuration_only_setup_secrets_and_prevents_reuse_after_rejoin() {
-    let db = fixture().await;
-    let database = db.database();
-    let workspaces = WorkspaceModule::new(database.clone());
-    let owner = provision_user(
-        database.clone(),
-        "user:setup-admin",
-        OrganizationRole::Owner,
-    )
-    .await;
-    let member = provision_user(
-        database.clone(),
-        "user:setup-member",
-        OrganizationRole::Member,
-    )
-    .await;
-    let workspace = workspaces
-        .create(
-            &change(&owner),
-            WorkspaceDisplayName::parse("Setup cleanup").unwrap(),
-        )
-        .await
-        .unwrap();
+    let base = TestBase::with_faults().await;
+    let workspaces = &base.workspaces;
+    let owner = base.user("user:setup-admin", OrganizationRole::Owner).await;
+    let member = base
+        .user("user:setup-member", OrganizationRole::Member)
+        .await;
+    let workspace = base.create_workspace(&owner, "Setup cleanup").await;
     workspaces
         .set_membership(
             &change(&owner),
@@ -53,7 +34,7 @@ async fn removal_scrubs_configuration_only_setup_secrets_and_prevents_reuse_afte
     let providers = ProviderModule::with_running_catalog(
         coral_outbound::DestinationPolicy::default()
             .with_loopback(coral_outbound::NetworkAccess::HttpAndHttps),
-        database.clone(),
+        base.database.clone(),
         workspaces.clone(),
     );
     let dir = tempfile::tempdir().unwrap();
@@ -115,7 +96,7 @@ async fn removal_scrubs_configuration_only_setup_secrets_and_prevents_reuse_afte
 
     // No account authorization has started; cleanup must enumerate the Setup,
     // not depend on a row containing provisional account credentials.
-    let lifecycle = AccessLifecycleModule::new(database, workspaces.clone());
+    let lifecycle = base.lifecycle();
     let faults = failure_contexts(
         &owner,
         &[EventFault::SetupCanceled, EventFault::MembershipRemoved],

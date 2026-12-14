@@ -44,8 +44,8 @@
 )]
 use super::{AuthenticatedPrincipal, Fixture, change};
 use coral_db::DatabaseOptions;
+use coral_provider::ConfiguredProviderFixtures as _;
 use coral_run::{RunId, RunObservation, RunState, RunSubmission, RunTimeout};
-use coral_test_support::provider_setup_fixtures;
 use coral_workspace::{Workspace, WorkspaceDisplayName, WorkspaceRole};
 use serde_json::{Value, json};
 use sqlx::Connection as _;
@@ -53,8 +53,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
-
-provider_setup_fixtures!(coral_provider);
 
 #[path = "load/concurrent.rs"]
 mod concurrent;

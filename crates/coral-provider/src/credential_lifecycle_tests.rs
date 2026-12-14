@@ -1536,7 +1536,7 @@ async fn disconnect_and_expired_claim_fence_late_refresh_success_and_rejection()
     }
 }
 
-coral_test_support::provider_setup_fixtures!(crate);
+use crate::ConfiguredProviderFixtures as _;
 
 #[tokio::test]
 #[expect(

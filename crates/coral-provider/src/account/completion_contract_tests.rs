@@ -1,4 +1,5 @@
 //! Completion compares every credential method's accepted authority with the current contract.
+use crate::ConfiguredProviderFixtures as _;
 use crate::account::{AccountScope, AuthorizationState};
 use crate::account_tests::{authorization_request, publish_provider};
 use crate::tests::{change_context, organization_user, test_modules};
@@ -6,7 +7,6 @@ use crate::{CredentialRoute, OpenApiDocument, ProviderRegenerationRequest};
 use coral_credentials::Secret;
 use coral_workspace::{IfMatch, OrganizationRole, WorkspaceDisplayName};
 use serde_json::{Value, json};
-coral_test_support::provider_setup_fixtures!(crate);
 
 #[tokio::test]
 async fn secret_completion_rejects_a_changed_authentication_method() {

@@ -1,6 +1,6 @@
 use crate::*;
-use configured_provider_fixtures::ConfiguredProviderFixtures as _;
 use coral_db::UnixNanos;
+use coral_provider::ConfiguredProviderFixtures as _;
 use coral_test_support::{TestDatabase, provision_user};
 use coral_workspace::{
     AuthenticatedPrincipal, ChangeContext, IfMatch, OrganizationRole, RequestId,
@@ -17,8 +17,6 @@ mod execution_history_tests;
 mod search_index_tests;
 #[path = "typed_surface_tests.rs"]
 mod typed_surface_tests;
-
-coral_test_support::provider_setup_fixtures!(coral_provider);
 
 /// The reconcile interval of the fixture's index: long enough that a
 /// `failed` state a test just wrote is newer than it.
@@ -162,18 +160,18 @@ impl Fixture {
         install_private_provider(&database, &workspaces, &user, workspace.id()).await;
         let actor = AuthenticatedPrincipal::user(user.clone());
         let tasks = TaskModule::new(database.clone(), workspaces.clone()).with_clock(clock.clone());
-        let functions = coral_tools::PrivateToolModule::new(
+        let compiler = coral_run_executor::testing::LazyTestCompiler::client();
+        let functions = coral_tools::PrivateToolModule::with_compiler_client(
             database.clone(),
             workspaces.clone(),
-            coral_tools::IsolateLimits::default(),
+            compiler.clone(),
             coral_test_support::TEST_COMPILATION_TIMEOUT,
         )
-        .unwrap()
         .with_clock(clock.clone());
         let loopback = coral_outbound::DestinationPolicy::default()
             .with_loopback(coral_outbound::NetworkAccess::HttpAndHttps);
-        let runs = coral_run::RunModule::new(
-            loopback,
+        let runs = coral_run::RunModule::with_compiler_client(
+            coral_run::RunOutbound::new(loopback),
             database.clone(),
             workspaces.clone(),
             coral_provider::ProviderModule::with_running_catalog(
@@ -183,6 +181,7 @@ impl Fixture {
             ),
             coral_run::RuntimeLimits::default()
                 .with_compilation_timeout(coral_test_support::TEST_COMPILATION_TIMEOUT),
+            compiler,
             coral_run::CoralInstanceId::generate(),
         )
         .unwrap();

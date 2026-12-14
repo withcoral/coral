@@ -106,7 +106,7 @@ mod tests {
         accounts_for, change_context, organization_user, publish_provider, test_modules,
     };
 
-    coral_test_support::provider_setup_fixtures!(crate);
+    use crate::ConfiguredProviderFixtures as _;
 
     /// Publishes an OpenAPI and an MCP Provider in a new Workspace, and
     /// connects one secret Account to the OpenAPI one. Returns the Account's

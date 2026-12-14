@@ -17,7 +17,7 @@ use wiremock::{
     matchers::{body_string_contains, method, path},
 };
 
-coral_test_support::provider_setup_fixtures!(crate);
+use crate::ConfiguredProviderFixtures as _;
 
 fn token(values: &CredentialValues) -> &str {
     values.get(CredentialValues::TOKEN).unwrap().expose()

@@ -12,7 +12,7 @@ mod vector_retrieval;
 mod vector_storage;
 
 use coral_outbound::DestinationPolicy;
-use coral_test_support::{change, trace};
+use coral_test_support::{change, eventually_holds, trace};
 use std::fmt::Write as _;
 
 use coral_catalog::{OpenApiDocument, ToolHints, ToolKey};
@@ -34,7 +34,6 @@ use coral_workspace::{
     AuthenticatedUser, ChangeContext, IfMatch, OrganizationRole, RequestId, UserId,
     WorkspaceDisplayName, WorkspaceId, WorkspaceModule,
 };
-use wiremock::MockServer;
 
 use crate::hit::CUT_MARKER;
 use crate::signature::SIGNATURE_LINE_MAX_BYTES;
@@ -48,10 +47,11 @@ const ACCOUNT_LABEL_CANARY: &str = "private-account-label-canary";
 const RAW_SCHEMA_CANARY: &str = "private-raw-schema-canary";
 const EXECUTION_BINDING_CANARY: &str = "private-execution-binding-canary";
 const SAVED_SOURCE_CANARY: &str = "private-saved-source-canary";
+const TRACER_UPSTREAM_URL: &str = "https://weather.example.test";
+const RECONCILE_INTERVAL: std::time::Duration = std::time::Duration::from_mins(5);
 
 /// One User's Workspace with the tracer Tool and the tracer Private Tool.
 struct TracerScope {
-    upstream: MockServer,
     user: AuthenticatedUser,
     principal: AuthenticatedPrincipal,
     workspace_id: WorkspaceId,
@@ -64,19 +64,21 @@ impl TracerScope {
     const FUNCTION: &str = "coral.private.internal.formatForecast";
 
     async fn new(fixture: &TestModules) -> Self {
-        let upstream = MockServer::start().await;
+        Self::at(fixture, TRACER_UPSTREAM_URL).await
+    }
+
+    async fn at(fixture: &TestModules, upstream_url: &str) -> Self {
         let user = organization_user(fixture.search.database.clone(), "user:search-tracer").await;
         let principal = AuthenticatedPrincipal::user(user.clone());
         let workspace_id = fixture.create_workspace(&user).await;
         let published = fixture
-            .publish_tracer(&user, &workspace_id, &upstream.uri())
+            .publish_tracer(&user, &workspace_id, upstream_url)
             .await;
         let saved = fixture
             .save_tracer(&principal, &workspace_id, "Format one weather forecast", 40)
             .await;
         fixture.converge().await;
         Self {
-            upstream,
             user,
             principal,
             workspace_id,
@@ -548,7 +550,11 @@ async fn describe_returns_exact_descriptions_and_only_owned_source() {
 #[tokio::test]
 async fn search_and_describe_never_read_private_material_or_dispatch_upstream() {
     let fixture = TestModules::new().await;
-    let scope = TracerScope::new(&fixture).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback listener");
+    let upstream_url = format!("http://{}", listener.local_addr().expect("listener addr"));
+    let scope = TracerScope::at(&fixture, &upstream_url).await;
     for private_term in [
         ACCOUNT_LABEL_CANARY,
         RAW_SCHEMA_CANARY,
@@ -567,12 +573,7 @@ async fn search_and_describe_never_read_private_material_or_dispatch_upstream() 
             .expect("describe tracer");
     }
     assert!(
-        scope
-            .upstream
-            .received_requests()
-            .await
-            .expect("inspect upstream requests")
-            .is_empty(),
+        futures_util::FutureExt::now_or_never(listener.accept()).is_none(),
         "search and describe must never dispatch upstream"
     );
 }
@@ -3612,11 +3613,10 @@ async fn discovery_rechecks_workspace_authority_on_every_page() {
 #[tokio::test]
 async fn exact_provider_readiness_does_not_read_unrelated_providers() {
     let fixture = TestModules::new().await;
-    let upstream = MockServer::start().await;
     let user = organization_user(fixture.search.database.clone(), "user:exact-readiness").await;
     let workspace = fixture.create_workspace(&user).await;
     let wanted = fixture
-        .publish_tracer(&user, &workspace, &upstream.uri())
+        .publish_tracer(&user, &workspace, TRACER_UPSTREAM_URL)
         .await;
     let unrelated = fixture
         .publish_configured(
@@ -3664,11 +3664,10 @@ async fn readiness_inspection_does_not_require_private_tool_persistence() {
         )
         .await
         .expect("drop Functions and the search index");
-    let upstream = MockServer::start().await;
     let user = organization_user(fixture.search.database.clone(), "user:focused-readiness").await;
     let workspace = fixture.create_workspace(&user).await;
     fixture
-        .publish_tracer(&user, &workspace, &upstream.uri())
+        .publish_tracer(&user, &workspace, TRACER_UPSTREAM_URL)
         .await;
 
     let inspections = fixture
@@ -3709,7 +3708,6 @@ async fn readiness_inspection_does_not_require_private_tool_persistence() {
 #[tokio::test]
 async fn readiness_ignores_unreadable_private_tools_for_the_same_caller() {
     let fixture = TestModules::new().await;
-    let upstream = MockServer::start().await;
     let user = organization_user(
         fixture.search.database.clone(),
         "user:readiness-many-functions",
@@ -3718,7 +3716,7 @@ async fn readiness_ignores_unreadable_private_tools_for_the_same_caller() {
     let principal = AuthenticatedPrincipal::user(user.clone());
     let workspace = fixture.create_workspace(&user).await;
     fixture
-        .publish_tracer(&user, &workspace, &upstream.uri())
+        .publish_tracer(&user, &workspace, TRACER_UPSTREAM_URL)
         .await;
     let change =
         PrivateToolChangeContext::new(principal.clone(), coral_db::UnixNanos::new(40), trace('4'));
@@ -3776,11 +3774,10 @@ async fn readiness_ignores_unreadable_private_tools_for_the_same_caller() {
 async fn provider_inspection_reports_policy_and_lifecycle_blockers() {
     use coral_provider::access::ProviderBlocker;
     let fixture = TestModules::new().await;
-    let upstream = MockServer::start().await;
     let user = organization_user(fixture.search.database.clone(), "user:inspect-ready").await;
     let workspace = fixture.create_workspace(&user).await;
     let published = fixture
-        .publish_tracer(&user, &workspace, &upstream.uri())
+        .publish_tracer(&user, &workspace, TRACER_UPSTREAM_URL)
         .await;
     let ready = fixture
         .search
@@ -3885,20 +3882,19 @@ impl TestModules {
             workspaces.clone(),
         );
         let policies = ToolPolicyModule::new(database.clone(), workspaces.clone());
-        let private_tools = PrivateToolModule::new(
+        let compiler = coral_run_executor::testing::LazyTestCompiler::client();
+        let private_tools = PrivateToolModule::with_compiler_client(
             database.clone(),
             workspaces.clone(),
-            coral_tools::IsolateLimits::default(),
+            compiler.clone(),
             coral_test_support::TEST_COMPILATION_TIMEOUT,
-        )
-        .expect("start Private Tool compiler");
-        let shared_tools = SharedToolModule::new(
+        );
+        let shared_tools = SharedToolModule::with_compiler_client(
             database.clone(),
             workspaces.clone(),
-            coral_tools::IsolateLimits::default(),
+            compiler,
             coral_test_support::TEST_COMPILATION_TIMEOUT,
-        )
-        .expect("start the Shared Tool compiler");
+        );
         let index = crate::SearchIndex::new(database.clone(), std::time::Duration::from_mins(5));
         let search = UniversalSearchModule::new(database, workspaces.clone());
         Self {
@@ -4412,6 +4408,79 @@ export default function formatForecast(value: Forecast): string {{
     }
 }
 
+/// Shared single-Workspace harness with one published tracer Provider for
+/// index and Embedder tests.
+struct World {
+    modules: TestModules,
+    user: AuthenticatedUser,
+    workspace: WorkspaceId,
+    tracer: coral_provider::ProviderId,
+    index: crate::SearchIndex,
+}
+
+impl World {
+    async fn publish_tracer() -> Self {
+        Self::publish_with_modules(TestModules::new().await).await
+    }
+
+    async fn publish_with_modules(modules: TestModules) -> Self {
+        let user = organization_user(modules.search.database.clone(), "user:search-world").await;
+        let workspace = modules.create_workspace(&user).await;
+        let tracer = modules
+            .publish_tracer(&user, &workspace, TRACER_UPSTREAM_URL)
+            .await
+            .provider_id;
+        let index = crate::SearchIndex::new(modules.search.database.clone(), RECONCILE_INTERVAL);
+        Self {
+            modules,
+            user,
+            workspace,
+            tracer,
+            index,
+        }
+    }
+
+    async fn publish_tracer_with_vectors() -> Self {
+        let world = Self::publish_tracer().await;
+        world.modules.prepare_vectors().await;
+        world
+    }
+
+    /// Publishes a second Provider, `"ledger"`, from `document`.
+    async fn publish_ledger(&self, document: &str) -> coral_provider::ProviderId {
+        self.modules
+            .publish_openapi(&self.user, &self.workspace, document, "ledger", 50)
+            .await
+    }
+
+    /// When each of the Workspace's Search Entity rows last changed, by
+    /// document id.
+    async fn row_stamps(&self) -> Vec<(String, coral_db::UnixNanos)> {
+        use sea_query::{Alias, Expr, ExprTrait as _, Order, Query};
+        self.modules
+            .search
+            .database
+            .fetch_all(
+                Query::select()
+                    .columns(["doc_id", "indexed_at_unix_nanos"].map(Alias::new))
+                    .from(Alias::new("search_entities"))
+                    .and_where(Expr::col(Alias::new("workspace_id")).eq(self.workspace.to_string()))
+                    .order_by(Alias::new("doc_id"), Order::Asc)
+                    .to_owned(),
+            )
+            .await
+            .expect("read the row stamps")
+    }
+
+    async fn execute(&self, sql: &str) {
+        self.modules
+            .fixture
+            .execute_fixture_sql(sql)
+            .await
+            .expect("execute fixture SQL");
+    }
+}
+
 /// The Call Paths of a page's hits, in rank order.
 fn paths(page: &crate::SearchPage) -> Vec<&str> {
     page.hits()
@@ -4440,26 +4509,13 @@ async fn organization_user(
     coral_test_support::provision_user(database, id, OrganizationRole::Member).await
 }
 
-coral_test_support::provider_setup_fixtures!(coral_provider);
+use coral_provider::ConfiguredProviderFixtures as _;
 
 /// Waits until `ready` holds: the backlog observer samples in the
 /// background.
 async fn wait_for_observation(ready: impl Fn() -> bool) {
     assert!(
-        eventually(std::time::Duration::from_secs(5), async || ready()).await,
+        eventually_holds(std::time::Duration::from_secs(5), async || ready()).await,
         "background backlog observation converges"
     );
-}
-
-/// Checks `ready` every 10 ms until it holds or `limit` passes, and answers
-/// whether it held: what a background write or observation leaves shows a
-/// moment after the call that starts it returns.
-async fn eventually(limit: std::time::Duration, mut ready: impl AsyncFnMut() -> bool) -> bool {
-    tokio::time::timeout(limit, async {
-        while !ready().await {
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .is_ok()
 }
