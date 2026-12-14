@@ -17,6 +17,7 @@ import {
 import { selectionKey } from '@/views/providers/selection'
 import type { ToolCallCounts, ToolView, ProviderView, WorkspaceView } from '@/views/providers/types'
 import { toolPath } from './addresses'
+import { startCatalogRead } from '@/lib/catalog-reads'
 import { ToolsPage } from './tools-page'
 import type {
   PublishReviewResult,
@@ -67,9 +68,13 @@ function renderPage({
   selectedTool = null,
   selectedToolDetail = null,
   toolCalls,
+  toolCallsPending,
+  loader,
   workspace = workspaceView,
 }: {
   action?: Action
+  /** Answers the route's reloads, such as Retry. */
+  loader?: () => Promise<null> | null
   entry?: string
   providers?: ProviderView[]
   recipes?: SourceChoice[]
@@ -78,6 +83,7 @@ function renderPage({
   selectedTool?: ToolView | null
   selectedToolDetail?: ToolDetailView | null
   toolCalls?: ToolCallCounts | null
+  toolCallsPending?: boolean
   workspace?: WorkspaceView
 } = {}) {
   const page = (selected: ToolView | null, owner = providerOf(selected, providers)) => (
@@ -90,15 +96,19 @@ function renderPage({
       selectedToolAgent={selected?.agent?.id ?? null}
       selectedToolDetail={selectedToolDetail}
       toolCalls={toolCalls}
+      toolCallsPending={toolCallsPending}
+      readOrder={readOrder}
       form={{ csrf: 'test-csrf', requestId: 'test-request' }}
     />
   )
+  let readOrder = 0
   // Mirrors the route: the URL names the selection, and the loader hands the
   // page the matching provider and tool.
   let element = page(selectedTool)
   const { router } = renderRoute(() => element, {
     entry,
     action: action ? ({ request }) => action(request) : undefined,
+    loader,
     routes,
   })
   // The route re-renders the page with what the URL now selects.
@@ -111,9 +121,11 @@ function renderPage({
       ),
     )
   }
-  // The route re-renders the page with what a reload returned.
-  const rerenderProviders = async (next: ProviderView[]) => {
+  // The route re-renders the page with what a reload returned, or with the
+  // tools that arrived for the read it names, by where that read started.
+  const rerenderProviders = async (next: ProviderView[], from?: number) => {
     providers = next
+    readOrder = from ?? readOrder
     element = page(null)
     await act(async () => router.navigate('/workspaces/demo/tools#reloaded'))
   }
@@ -336,8 +348,8 @@ test('lists every provider in one table, and keeps an empty one with its setting
 })
 
 // Catches: a tool's calls shown on another tool's row, a bar that leaves a screen
-// reader no count, a removed tool that sets the bars' scale, or a Usage column
-// shown when Coral cannot count calls.
+// reader no count, a removed tool that sets the bars' scale, or zero calls
+// shown while the counts load or when Coral cannot count calls (#3229).
 test.each([
   [
     'a count',
@@ -351,26 +363,39 @@ test.each([
     },
     ['0 calls', '1,234 calls', '0 calls'],
   ],
-  ['no count', null, []],
-])('shows the calls to each tool under the Usage column, given %s', (_, toolCalls, counts) => {
-  renderPage({ toolCalls })
-  const headers = within(table()).getAllByRole('columnheader')
-  const column = headers.findIndex((header) => header.textContent === 'Usage')
-  const cells =
-    column < 0
-      ? []
-      : ['issues.list', 'repos.get', 'getForecast'].map((name) => {
-          const row = within(table()).getByRole('link', { name }).closest('[role="row"]')!
-          return within(row as HTMLElement).getAllByRole('cell')[column]!.textContent
-        })
-  expect(cells).toEqual(counts)
-  // The busiest tool in the catalog fills its bar, whatever a removed tool called.
-  if (column >= 0) {
-    const row = within(table()).getByRole('link', { name: 'repos.get' }).closest('[role="row"]')!
-    const cell = within(row as HTMLElement).getAllByRole('cell')[column]!
-    expect(cell.querySelector('[style]')).toHaveStyle({ width: '100%' })
-  }
-})
+  ['loading counts', 'pending', ['', '', '']],
+  ['no count', null, ['', '', '']],
+] as const)(
+  'shows the calls to each tool under the Usage column, given %s',
+  (_, toolCalls, counts) => {
+    renderPage(
+      toolCalls === 'pending'
+        ? { toolCalls: null, toolCallsPending: true }
+        : { toolCalls, toolCallsPending: false },
+    )
+    const headers = within(table()).getAllByRole('columnheader')
+    const column = headers.findIndex((header) => header.textContent?.startsWith('Usage'))
+    expect(headers[column]!.textContent).toBe(
+      toolCalls === 'pending' ? 'UsageLoading…' : toolCalls ? 'Usage' : 'UsageUnavailable',
+    )
+    const policy = headers.findIndex((header) => header.textContent === 'Policy')
+    const cells = ['issues.list', 'repos.get', 'getForecast'].map((name) => {
+      const row = within(table()).getByRole('link', { name }).closest('[role="row"]')!
+      const rowCells = within(row as HTMLElement).getAllByRole('cell')
+      // The policy control stays under Policy, whatever the Usage cell holds.
+      expect(rowCells[column]!.querySelector('button, select, input')).toBeNull()
+      expect(rowCells[policy]!.querySelector('button, select, input')).not.toBeNull()
+      return rowCells[column]!.textContent
+    })
+    expect(cells).toEqual(counts)
+    // The busiest tool in the catalog fills its bar, whatever a removed tool called.
+    if (toolCalls && toolCalls !== 'pending') {
+      const row = within(table()).getByRole('link', { name: 'repos.get' }).closest('[role="row"]')!
+      const cell = within(row as HTMLElement).getAllByRole('cell')[column]!
+      expect(cell.querySelector('[style]')).toHaveStyle({ width: '100%' })
+    }
+  },
+)
 
 // Catches: a usage sort that ranks tools only within their provider or group,
 // leaves a ranked row without its provider's name, keeps no way back to the
@@ -1772,10 +1797,108 @@ test('a saved policy stays, and its blockers apply, without a catalog reload', a
   expect(screen.getByRole('img', { name: 'No tools ready' })).toBeInTheDocument()
 
   // A reload is Coral's own word, which takes over from the saved change.
-  await rerenderProviders([{ ...solo, tools: [...solo.tools] }])
+  await rerenderProviders(
+    [{ ...solo, blockers: [...solo.blockers], tools: [...solo.tools] }],
+    startCatalogRead(),
+  )
   expect(disabledRadio()).not.toBeChecked()
   expect(screen.queryByRole('img', { name: 'No tools ready' })).not.toBeInTheDocument()
 })
+
+// Catches: another provider's tools arriving wiping a change saved on an
+// arrived one, so its row snaps back to the policy Coral no longer holds.
+test('a saved policy stays when another provider’s tools arrive', async () => {
+  const solo = provider('00000000-0000-4000-8000-000000000003', 'Solo', 'solo', ['only'])
+  const late = provider('00000000-0000-4000-8000-000000000006', 'Late', 'late', ['later'])
+  const { rerenderProviders } = renderPage({
+    providers: [solo, { ...late, tools: [], toolsRead: 'loading' }],
+    action: async (request) => {
+      const target = JSON.parse((await request.formData()).get('selectedTool') as string) as object
+      return {
+        error: null,
+        message: 'Saved.',
+        credential: null,
+        tools: [{ ...target, status: 'updated' }],
+        blockers: {},
+      }
+    },
+  })
+  await choosePolicy('only', 'Block')
+  await settle()
+  expect(disabledRadio()).toBeChecked()
+
+  await rerenderProviders([solo, late])
+  expect(rowNames()).toContain('later')
+  expect(disabledRadio()).toBeChecked()
+})
+
+const soloProvider = () =>
+  provider('00000000-0000-4000-8000-000000000007', 'Solo', 'solo', ['only'])
+const blockAction = (blocked: string) => async (request: Request) => {
+  const target = JSON.parse((await request.formData()).get('selectedTool') as string) as object
+  return {
+    error: null,
+    message: 'Saved.',
+    credential: null,
+    tools: [{ ...target, status: 'updated' as const }],
+    blockers: { [blocked]: ['No tools ready'] },
+  }
+}
+
+// Catches: tools of a read that started before a saved change, which arrive
+// after it, putting back the policy the change replaced (#3229).
+test('a saved policy outlasts the tools of a read that started before it', async () => {
+  const only = soloProvider()
+  const { rerenderProviders } = renderPage({
+    providers: [only],
+    action: blockAction(only.id),
+  })
+  // Retry answers at once with the tools on screen; its own read is still under way.
+  const retry = startCatalogRead()
+  await rerenderProviders([{ ...only }], retry)
+  await choosePolicy('only', 'Block')
+  await settle()
+  expect(disabledRadio()).toBeChecked()
+  expect(screen.getByRole('img', { name: 'No tools ready' })).toBeInTheDocument()
+
+  // The read arrives with the policy from before the change.
+  await rerenderProviders(
+    [{ ...only, blockers: [...only.blockers], tools: only.tools.map((tool) => ({ ...tool })) }],
+    retry,
+  )
+  expect(disabledRadio()).toBeChecked()
+  expect(screen.getByRole('img', { name: 'No tools ready' })).toBeInTheDocument()
+})
+
+// Catches: a saved change that waits out a read that started after it, so the
+// first refresh after it, with a newer policy and blockers, does not show; and
+// one that waits out a Retry that never published, because a newer read
+// replaced it (#3229).
+test.each<[string, boolean]>([
+  ['no read started before it', false],
+  ['a read that never published started before it', true],
+])(
+  'a saved policy and its blockers give way to a read that started after it: %s',
+  async (_, canceled) => {
+    const only = soloProvider()
+    const { rerenderProviders } = renderPage({
+      providers: [only],
+      action: blockAction(only.id),
+    })
+    if (canceled) startCatalogRead()
+    await choosePolicy('only', 'Block')
+    await settle()
+    expect(disabledRadio()).toBeChecked()
+
+    const allowed = only.tools.map((tool) => ({ ...tool, policy: 'enabled' as const }))
+    await rerenderProviders(
+      [{ ...only, blockers: [...only.blockers], tools: allowed }],
+      startCatalogRead(),
+    )
+    expect(within(rowOf('only')).getByRole('radio', { name: 'Allow' })).toBeChecked()
+    expect(screen.queryByRole('img', { name: 'No tools ready' })).not.toBeInTheDocument()
+  },
+)
 
 // Catches: a rejected change undoing the saved one, which no reload would restore.
 test('a rejected policy change falls back to the saved policy, not the loaded one', async () => {
@@ -2114,4 +2237,138 @@ test.each([
   )
   // What was not sent stays selected.
   if (toasts) expect(checkbox('Select agent')).toBeChecked()
+})
+
+const loadingWeather: ProviderView = { ...weather, tools: [], toolsRead: 'loading' }
+
+// Catches: counts, select all or a usage order that leave out a provider whose
+// tools have not arrived, or a filter that hides that provider and so reads as
+// complete (#3229).
+test('waits on the counts, select all and the usage order until every provider’s tools arrive', async () => {
+  const { rerenderProviders, show } = renderPage({
+    providers: [github, loadingWeather],
+    toolCalls: { days: 30, tools: {} },
+  })
+  const heading = within(table()).getByRole('rowgroup', { name: 'Weather' })
+  expect(heading).toHaveTextContent('Loading tools…')
+  expect(heading).not.toHaveTextContent('0 tools')
+  expect(filterChoices()).toEqual(['All (off)', 'Allow (off)', 'Ask (off)', 'Block (off)'])
+  expect(checkbox('Select all matching tools')).toBeDisabled()
+  expect(within(table()).getByRole('button', { name: 'Sort by usage' })).toBeDisabled()
+  expect(screen.getByRole('link', { name: 'All tools' }).textContent).not.toMatch(/\d/)
+
+  await filterTools('issues')
+  expect(rowNames()).toEqual(['issues.list'])
+  expect(providerGroups()).toEqual(['GitHub', 'Weather'])
+
+  // A tab whose provider arrived is complete, whatever another provider does.
+  await filterTools('')
+  await show(null, github.id)
+  expect(checkbox('Select all matching tools')).toBeEnabled()
+  expect(filterChoices()).toEqual(['All 2', 'Allow 0 (off)', 'Ask 2', 'Block 0 (off)'])
+
+  await show(null)
+  await rerenderProviders([github, weather])
+  expect(checkbox('Select all matching tools')).toBeEnabled()
+  expect(within(table()).getByRole('button', { name: 'Sort by usage' })).toBeEnabled()
+  expect(filterChoices()).toEqual(['All 3', 'Allow 0 (off)', 'Ask 3', 'Block 0 (off)'])
+  expect(rowNames()).toContain('getForecast')
+})
+
+// Catches: a policy filter chosen while a provider loads that leaves out that
+// provider's matching tools once they arrive, with nothing to say so (#3229).
+test('a policy filter takes in the matching tools of a provider that arrives later', async () => {
+  const { rerenderProviders, show } = renderPage({ providers: [github, loadingWeather] })
+  await show(null, github.id)
+  await choosePolicyFilter('Ask')
+  await show(null)
+  expect(rowNames()).toEqual(['issues.list', 'repos.get'])
+  await rerenderProviders([github, weather])
+  expect(rowNames()).toEqual(['issues.list', 'repos.get', 'getForecast'])
+  expect(policyChoice('Ask')).toBeChecked()
+})
+
+// Catches: a provider tool the selection loader found that opens no drawer,
+// shows a policy, says it failed while a newer read still loads, or stays open
+// on Escape from the table, while its provider's rows do not list it (#3229).
+test.each([
+  ['still loading', { ...weather, tools: [], toolsRead: 'loading' as const }, 'Loading tools…'],
+  ['reading again', { ...weather, rereading: true as const }, 'Loading tools…'],
+  ['listed without it', weather, 'Could not load the policy of this tool.'],
+])(
+  'opens a found provider tool whose row is not listed, its provider %s',
+  async (_, owner, status) => {
+    const { router } = renderRoute(
+      <ToolsPage
+        workspace={workspaceView}
+        providers={[github, owner]}
+        selectedProvider={weather.id}
+        selectedTool="getAlerts"
+        selectedToolDetail={{
+          kind: 'provider',
+          relativePath: 'getAlerts',
+          summary: 'Active weather alerts.',
+          description: '',
+        }}
+        form={{ csrf: 'test-csrf', requestId: 'test-request' }}
+      />,
+      { entry: `${weather.path}/tools/getAlerts` },
+    )
+    const drawer = await screen.findByRole('dialog', { name: 'getAlerts' })
+    expect(drawer).toHaveTextContent(status)
+    expect(drawer).toHaveTextContent('Active weather alerts.')
+    expect(within(drawer).queryByRole('radio')).toBeNull()
+    // From the table beside the drawer, Escape closes it.
+    within(table()).getByRole('button', { name: 'Collapse all' }).focus()
+    await user.keyboard('{Escape}')
+    expect(router.state.location.pathname).toBe(weather.path)
+  },
+)
+
+/** The Retry of the Weather provider, whose tools did not arrive. */
+const weatherRetry = () =>
+  within(within(table()).getByRole('rowgroup', { name: 'Weather' })).getByRole('button', {
+    name: 'Retry',
+  })
+
+// Catches: a Retry pressed while another tool opens, which restarts that
+// navigation without reading the catalog again.
+test('Retry waits for the page to settle, then reads the catalog again', async () => {
+  let open!: (value: null) => void
+  const opening = new Promise<null>((resolve) => {
+    open = resolve
+  })
+  let hold = false
+  const loader = vi.fn(() => (hold ? opening : null))
+  const { router } = renderPage({
+    providers: [github, { ...weather, tools: [], toolsRead: 'failed' }],
+    loader,
+  })
+  await screen.findByRole('table', { name: 'Tools' })
+  hold = true
+  act(() => void router.navigate(pathOf(github.tools[0]!)))
+  await waitFor(() => expect(weatherRetry()).toBeDisabled())
+  hold = false
+  await act(async () => open(null))
+  await waitFor(() => expect(weatherRetry()).toBeEnabled())
+  const reads = loader.mock.calls.length
+  await user.click(weatherRetry())
+  await waitFor(() => expect(loader.mock.calls.length).toBeGreaterThan(reads))
+})
+
+// Catches: a provider whose read failed showing no tools as if it had none,
+// a collapsed provider that hides it, or a Retry that does not read the
+// catalog again.
+test('a provider whose tools did not arrive says so and reads the catalog again on Retry', async () => {
+  const loader = vi.fn(() => null)
+  renderPage({ providers: [github, { ...weather, tools: [], toolsRead: 'failed' }], loader })
+  const weatherGroup = () => within(table()).getByRole('rowgroup', { name: 'Weather' })
+  await screen.findByRole('table', { name: 'Tools' })
+  expect(weatherGroup()).toHaveTextContent('Could not load these tools.')
+  expect(rowNames()).toEqual(['issues.list', 'repos.get'])
+  await user.click(within(table()).getByRole('button', { name: 'Collapse all' }))
+  expect(weatherGroup()).toHaveTextContent('Could not load these tools.')
+  const reads = loader.mock.calls.length
+  await user.click(within(weatherGroup()).getByRole('button', { name: 'Retry' }))
+  await waitFor(() => expect(loader.mock.calls.length).toBeGreaterThan(reads))
 })

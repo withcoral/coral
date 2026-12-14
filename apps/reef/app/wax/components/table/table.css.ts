@@ -786,8 +786,9 @@ export const sortButton = style({
   gap: 4,
   padding: 0,
   selectors: {
-    '&:hover': { color: theme.content.primary },
+    '&:hover:not(:disabled)': { color: theme.content.primary },
     '&:focus-visible': { outline: `2px solid ${theme.stroke.focused}`, outlineOffset: 2 },
+    '&:disabled': { color: theme.content.disabled, cursor: 'default' },
   },
 })
 // A heading's text clips its overflow for the ellipsis. A short sortable label
