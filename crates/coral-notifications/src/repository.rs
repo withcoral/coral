@@ -118,7 +118,7 @@ fn seal_subscription(
     Ok((id, sealed))
 }
 
-// Keep last use monotonic for one User without discarding fresh browser keys.
+// Re-registering a browser must not move its last use backwards.
 // A transfer starts the new owner's own last-use time.
 fn last_use(user: &UserId, now: UnixNanos) -> sea_query::SimpleExpr {
     use NotificationSubscriptions as S;
@@ -171,43 +171,22 @@ pub(super) async fn register(
 
 pub(super) async fn renew(
     tx: &mut Transaction<'_>,
-    vault: &CredentialVault,
     user: &UserId,
-    subscription: &Subscription<'_>,
+    endpoint: &EndpointUrl<PushEndpoint>,
     now: UnixNanos,
-) -> Result<(), Error> {
+) -> Result<(), coral_db::Error> {
     use NotificationSubscriptions as S;
-    let (id, sealed) = seal_subscription(vault, user, subscription)?;
     tx.execute_change(
         Query::update()
             .table(S::Table)
-            .value(S::SealedSubscription, sealed)
-            .value(S::LastSignedInAt, last_use(user, now))
-            .and_where(Expr::col(S::EndpointDigest).eq(id))
+            .value(S::LastSignedInAt, now)
+            .and_where(Expr::col(S::EndpointDigest).eq(digest(endpoint)))
             .and_where(Expr::col(S::UserId).eq(user.as_str()))
+            .and_where(Expr::col(S::LastSignedInAt).lt(now))
             .to_owned(),
     )
     .await?;
     Ok(())
-}
-
-pub(super) async fn owns(
-    tx: &mut Transaction<'_>,
-    user: &UserId,
-    id: &str,
-) -> Result<bool, coral_db::Error> {
-    use NotificationSubscriptions as S;
-    let row: Option<(String,)> = tx
-        .fetch_optional(
-            Query::select()
-                .column(S::UserId)
-                .from(S::Table)
-                .and_where(Expr::col(S::EndpointDigest).eq(id))
-                .and_where(Expr::col(S::UserId).eq(user.as_str()))
-                .to_owned(),
-        )
-        .await?;
-    Ok(row.is_some())
 }
 
 pub(super) async fn remove(
@@ -228,8 +207,7 @@ pub(super) async fn remove(
         == 1)
 }
 
-// Favor the just-registered endpoint only when last-use times tie.
-pub(super) async fn trim(
+pub(super) async fn trim_others(
     tx: &mut Transaction<'_>,
     user: &UserId,
     current: &str,
@@ -241,11 +219,8 @@ pub(super) async fn trim(
         .column(S::EndpointDigest)
         .from(S::Table)
         .and_where(owned.clone())
+        .and_where(Expr::col(S::EndpointDigest).ne(current))
         .order_by(S::LastSignedInAt, sea_query::Order::Desc)
-        .order_by_expr(
-            Expr::col(S::EndpointDigest).eq(current),
-            sea_query::Order::Desc,
-        )
         .order_by(S::EndpointDigest, sea_query::Order::Desc)
         .limit(1)
         .offset(limit)

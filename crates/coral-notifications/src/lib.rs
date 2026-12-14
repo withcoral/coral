@@ -40,9 +40,6 @@ pub enum Error {
     /// Invalid subscription keys.
     #[error("invalid browser keys")]
     BrowserKeys,
-    /// The caller would not own the browser after registration.
-    #[error("Web Push registration conflict")]
-    RegistrationConflict,
     /// A storage operation failed.
     #[error("Web Push storage failed")]
     Database(#[from] coral_db::Error),
@@ -84,7 +81,7 @@ const MAX_BROWSERS: u64 = 20;
 pub enum SubscriptionChange<'a> {
     /// Enable this browser with the requesting Web Session's digest.
     Register(&'a str),
-    /// Refresh the caller's existing subscription, if any.
+    /// Advance last use without replacing the caller's stored browser keys.
     Renew,
 }
 
@@ -167,7 +164,7 @@ impl WebPush {
     /// Apply a registration or renewal to this browser across Workspaces.
     /// # Errors
     /// Refuses unavailable Web Push, invalid endpoints or keys, and inactive Users.
-    /// Registration requires a live session and must leave the caller owning the browser.
+    /// Registration requires a live session and evicts the oldest other browser at capacity.
     pub async fn update_subscription(
         &self,
         user: &AuthenticatedUser,
@@ -188,14 +185,10 @@ impl WebPush {
                 }
                 // The membership hold serializes registrations for this User.
                 let id = repository::register(&mut tx, &self.vault, user, &browser, now).await?;
-                repository::trim(&mut tx, user, &id, MAX_BROWSERS).await?;
-                if !repository::owns(&mut tx, user, &id).await? {
-                    tx.rollback().await?;
-                    return Err(Error::RegistrationConflict);
-                }
+                repository::trim_others(&mut tx, user, &id, MAX_BROWSERS - 1).await?;
             }
             SubscriptionChange::Renew => {
-                repository::renew(&mut tx, &self.vault, user, &browser, now).await?;
+                repository::renew(&mut tx, user, &browser.endpoint, now).await?;
             }
         }
         tx.commit().await?;

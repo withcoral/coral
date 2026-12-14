@@ -129,43 +129,59 @@ async fn only_a_live_registration_can_move_a_browser_between_users() {
 }
 
 #[tokio::test]
-async fn overflow_evicts_the_least_recently_used_browser_and_favors_the_incoming_one_on_ties() {
+async fn renewal_only_advances_last_use_even_when_it_carries_an_old_secret() {
+    let f = Fixture::new().await;
+    let db = f.database.database();
+    let push = f.push();
+    let url = "https://fcm.googleapis.com/send/renew";
+    f.owner.register(&push, url, 2).await.unwrap();
+    let mut expected = repository::subscription_snapshot(&db).await.unwrap();
+    let old_secret = URL_SAFE_NO_PAD.encode([7; 16]);
+    for at in [1, 3] {
+        push.update_subscription(
+            &f.owner.user,
+            SubscriptionChange::Renew,
+            url,
+            P256DH,
+            &old_secret,
+            UnixNanos::new(at),
+        )
+        .await
+        .unwrap();
+        for (_, _, _, last_use) in &mut expected {
+            *last_use = UnixNanos::new(at.max(2));
+        }
+        assert_eq!(
+            repository::subscription_snapshot(&db).await.unwrap(),
+            expected
+        );
+    }
+}
+
+#[tokio::test]
+async fn overflow_keeps_the_incoming_browser_even_when_its_clock_is_behind() {
     let url = |id| format!("https://fcm.googleapis.com/send/{id}");
-    for (incoming_time, previous_owner, evicted) in [
-        (1, false, None),
-        (1, true, None),
-        (2, true, Some(2)),
-        (22, false, Some(2)),
-    ] {
+    for (incoming_time, previous_owner) in [(1, false), (1, true), (2, true), (22, false)] {
         let f = Fixture::new().await;
         let push = f.push();
         for id in 1..=20 {
             f.owner.register(&push, &url(id), id).await.unwrap();
         }
         f.owner.renew(&push, &url(1), 21).await;
-        // An older renewal must not move last use backwards.
-        f.owner.renew(&push, &url(1), 1).await;
         if previous_owner {
             f.member.register(&push, &url(21), 1).await.unwrap();
         }
-        let db = f.database.database();
-        let before = repository::subscription_snapshot(&db).await.unwrap();
-        let result = f.owner.register(&push, &url(21), incoming_time).await;
-        let Some(evicted) = evicted else {
-            assert!(matches!(result, Err(Error::RegistrationConflict)));
-            assert_eq!(
-                repository::subscription_snapshot(&db).await.unwrap(),
-                before
-            );
-            continue;
-        };
-        result.unwrap();
+        f.owner
+            .register(&push, &url(21), incoming_time)
+            .await
+            .unwrap();
         assert!(!push.remove(&f.member.user, &url(21)).await.unwrap());
         assert!(push.remove(&f.owner.user, &url(21)).await.unwrap());
+        // Renewing browser 1 made browser 2 the oldest existing browser.
         for id in 1..=20 {
             assert_eq!(
                 push.remove(&f.owner.user, &url(id)).await.unwrap(),
-                id != evicted,
+                id != 2,
                 "browser {id}, incoming time {incoming_time}"
             );
         }

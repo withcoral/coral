@@ -323,9 +323,6 @@ fn web_push_error(error: &coral_notifications::Error) -> Status {
             status::safe_status(Code::InvalidArgument, "WEB_PUSH_HOST_NOT_ALLOWED")
         }
         Error::BrowserKeys => status::safe_status(Code::InvalidArgument, "INVALID_WEB_PUSH_KEYS"),
-        Error::RegistrationConflict => {
-            status::safe_status(Code::Aborted, "WEB_PUSH_REGISTRATION_CONFLICT")
-        }
         Error::Unavailable | Error::Database(_) => status::unavailable(),
     }
 }
