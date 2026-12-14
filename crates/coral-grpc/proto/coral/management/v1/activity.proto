@@ -6,6 +6,14 @@ package coral.management.v1;
 // and deciding or cancelling them. Agents cannot call it. Every call checks the
 // caller's current access; resource names in requests grant nothing.
 service ActivityService {
+  // Gets the deployment's public application server key, creating it on first use.
+  rpc GetWebPushKey(GetWebPushKeyRequest) returns (GetWebPushKeyResponse) {
+    option idempotency_level = IDEMPOTENT;
+  }
+  // Registers or renews this browser for the signed-in User across Workspaces.
+  rpc RegisterWebPush(RegisterWebPushRequest) returns (RegisterWebPushResponse);
+  // Removes this browser only if the caller owns it.
+  rpc RemoveWebPush(RemoveWebPushRequest) returns (RemoveWebPushResponse);
   // Streams hints that activity changed, with no content.
   rpc WatchActivity(WatchActivityRequest) returns (stream WatchActivityResponse);
   // Lists top-level activity (Tasks and standalone Runs), newest first.
@@ -79,6 +87,34 @@ service ActivityService {
     option idempotency_level = NO_SIDE_EFFECTS;
   }
 }
+
+// No browser information is needed to get the public key.
+message GetWebPushKeyRequest {}
+// The VAPID key shared by every Coral Instance.
+message GetWebPushKeyResponse {
+  // Base64url uncompressed P-256 public point, without padding.
+  string public_key = 1;
+}
+
+// Values from PushSubscription.toJSON(). Never log these fields.
+message RegisterWebPushRequest {
+  // The browser's secret HTTPS push service URL.
+  string endpoint = 1;
+  // The browser's base64url P-256 public key.
+  string p256dh = 2;
+  // The base64url authentication secret.
+  string auth = 3;
+}
+// The caller now owns the subscription.
+message RegisterWebPushResponse {}
+
+// Identifies the caller's browser.
+message RemoveWebPushRequest {
+  // The secret HTTPS endpoint of the subscription.
+  string endpoint = 1;
+}
+// Does not reveal whether another User owns the endpoint.
+message RemoveWebPushResponse {}
 
 // Watches the calling User's activity. The request has no options.
 message WatchActivityRequest {}

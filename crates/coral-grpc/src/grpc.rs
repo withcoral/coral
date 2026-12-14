@@ -32,6 +32,8 @@ use tonic::{Request, Response, Status};
 /// Application-constructed domain modules, sharing the application's state and identities.
 /// The adapter never opens storage or constructs a replacement domain graph.
 pub struct Dependencies {
+    /// Browser registration across Workspaces.
+    pub web_push: coral_notifications::WebPush,
     /// Organization Membership inspection.
     pub organization: coral_workspace::OrganizationModule,
     /// User directory inspection, Sign-in Credential presence, and User Identifier presence.

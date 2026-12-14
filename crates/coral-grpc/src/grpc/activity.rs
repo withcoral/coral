@@ -292,8 +292,70 @@ fn notification(
     }
 }
 
+fn web_push_error(error: &coral_notifications::Error) -> Status {
+    use coral_notifications::Error;
+    use tonic::Code;
+    match error {
+        Error::Disabled => status::safe_status(Code::FailedPrecondition, "WEB_PUSH_DISABLED"),
+        Error::PermissionDenied => status::permission_denied(),
+        Error::Endpoint => status::safe_status(Code::InvalidArgument, "INVALID_WEB_PUSH_ENDPOINT"),
+        Error::HostNotAllowed => {
+            status::safe_status(Code::InvalidArgument, "WEB_PUSH_HOST_NOT_ALLOWED")
+        }
+        Error::BrowserKeys => status::safe_status(Code::InvalidArgument, "INVALID_WEB_PUSH_KEYS"),
+        Error::RegistrationConflict => {
+            status::safe_status(Code::Aborted, "WEB_PUSH_REGISTRATION_CONFLICT")
+        }
+        Error::Unavailable | Error::Database(_) => status::unavailable(),
+    }
+}
+
 #[tonic::async_trait]
 impl wire::activity_service_server::ActivityService for GrpcServices {
+    async fn get_web_push_key(
+        &self,
+        request: Request<wire::GetWebPushKeyRequest>,
+    ) -> Result<Response<wire::GetWebPushKeyResponse>, Status> {
+        let user = self.management_user(&request).await?;
+        let public_key = self
+            .web_push
+            .public_key(&user)
+            .await
+            .map_err(|error| web_push_error(&error))?;
+        Ok(Response::new(wire::GetWebPushKeyResponse { public_key }))
+    }
+
+    async fn register_web_push(
+        &self,
+        request: Request<wire::RegisterWebPushRequest>,
+    ) -> Result<Response<wire::RegisterWebPushResponse>, Status> {
+        let user = self.management_user(&request).await?;
+        let browser = request.into_inner();
+        self.web_push
+            .register(
+                &user,
+                &browser.endpoint,
+                &browser.p256dh,
+                &browser.auth,
+                user.now(),
+            )
+            .await
+            .map_err(|error| web_push_error(&error))?;
+        Ok(Response::new(wire::RegisterWebPushResponse {}))
+    }
+
+    async fn remove_web_push(
+        &self,
+        request: Request<wire::RemoveWebPushRequest>,
+    ) -> Result<Response<wire::RemoveWebPushResponse>, Status> {
+        let user = self.management_user(&request).await?;
+        self.web_push
+            .remove(&user, &request.into_inner().endpoint)
+            .await
+            .map_err(|error| web_push_error(&error))?;
+        Ok(Response::new(wire::RemoveWebPushResponse {}))
+    }
+
     type WatchActivityStream =
         tokio_stream::wrappers::ReceiverStream<Result<wire::WatchActivityResponse, Status>>;
 

@@ -487,6 +487,7 @@ impl PreparedServerBuilder {
             readiness,
             clock: Arc::clone(&clock),
             policy,
+            push_hosts: deployment_config.push_hosts.clone(),
             outbound_attribution_headers: deployment_config.outbound_attribution_headers(),
             runtime_limits: deployment_config.runtime_limits(),
             sub_agent: deployment_config.has_sub_agent(),

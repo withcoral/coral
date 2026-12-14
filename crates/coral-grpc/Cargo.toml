@@ -19,6 +19,7 @@ coral-catalog.workspace = true
 coral-cloud.workspace = true
 coral-credentials.workspace = true
 coral-db.workspace = true
+coral-notifications.workspace = true
 coral-edition.workspace = true
 coral-tools.workspace = true
 coral-policy.workspace = true

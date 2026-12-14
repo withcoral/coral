@@ -5702,6 +5702,42 @@ pub(crate) mod provider_account_service_server {
         const NAME: &'static str = SERVICE_NAME;
     }
 }
+/// No browser information is needed to get the public key.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GetWebPushKeyRequest {}
+/// The VAPID key shared by every Coral Instance.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GetWebPushKeyResponse {
+    /// Base64url uncompressed P-256 public point, without padding.
+    #[prost(string, tag = "1")]
+    pub public_key: ::prost::alloc::string::String,
+}
+/// Values from PushSubscription.toJSON(). Never log these fields.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct RegisterWebPushRequest {
+    /// The browser's secret HTTPS push service URL.
+    #[prost(string, tag = "1")]
+    pub endpoint: ::prost::alloc::string::String,
+    /// The browser's base64url P-256 public key.
+    #[prost(string, tag = "2")]
+    pub p256dh: ::prost::alloc::string::String,
+    /// The base64url authentication secret.
+    #[prost(string, tag = "3")]
+    pub auth: ::prost::alloc::string::String,
+}
+/// The caller now owns the subscription.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct RegisterWebPushResponse {}
+/// Identifies the caller's browser.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct RemoveWebPushRequest {
+    /// The secret HTTPS endpoint of the subscription.
+    #[prost(string, tag = "1")]
+    pub endpoint: ::prost::alloc::string::String,
+}
+/// Does not reveal whether another User owns the endpoint.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct RemoveWebPushResponse {}
 /// Watches the calling User's activity. The request has no options.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct WatchActivityRequest {}
@@ -7682,6 +7718,96 @@ pub mod activity_service_client {
             self.inner = self.inner.max_encoding_message_size(limit);
             self
         }
+        /// Gets the deployment's public application server key, creating it on first use.
+        pub async fn get_web_push_key(
+            &mut self,
+            request: impl tonic::IntoRequest<super::GetWebPushKeyRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::GetWebPushKeyResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/coral.management.v1.ActivityService/GetWebPushKey",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new(
+                        "coral.management.v1.ActivityService",
+                        "GetWebPushKey",
+                    ),
+                );
+            self.inner.unary(req, path, codec).await
+        }
+        /// Registers or renews this browser for the signed-in User across Workspaces.
+        pub async fn register_web_push(
+            &mut self,
+            request: impl tonic::IntoRequest<super::RegisterWebPushRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::RegisterWebPushResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/coral.management.v1.ActivityService/RegisterWebPush",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new(
+                        "coral.management.v1.ActivityService",
+                        "RegisterWebPush",
+                    ),
+                );
+            self.inner.unary(req, path, codec).await
+        }
+        /// Removes this browser only if the caller owns it.
+        pub async fn remove_web_push(
+            &mut self,
+            request: impl tonic::IntoRequest<super::RemoveWebPushRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::RemoveWebPushResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/coral.management.v1.ActivityService/RemoveWebPush",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new(
+                        "coral.management.v1.ActivityService",
+                        "RemoveWebPush",
+                    ),
+                );
+            self.inner.unary(req, path, codec).await
+        }
         /// Streams hints that activity changed, with no content.
         pub async fn watch_activity(
             &mut self,
@@ -8216,6 +8342,30 @@ pub(crate) mod activity_service_server {
     /// Generated trait containing gRPC methods that should be implemented for use with ActivityServiceServer.
     #[async_trait]
     pub trait ActivityService: std::marker::Send + std::marker::Sync + 'static {
+        /// Gets the deployment's public application server key, creating it on first use.
+        async fn get_web_push_key(
+            &self,
+            request: tonic::Request<super::GetWebPushKeyRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::GetWebPushKeyResponse>,
+            tonic::Status,
+        >;
+        /// Registers or renews this browser for the signed-in User across Workspaces.
+        async fn register_web_push(
+            &self,
+            request: tonic::Request<super::RegisterWebPushRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::RegisterWebPushResponse>,
+            tonic::Status,
+        >;
+        /// Removes this browser only if the caller owns it.
+        async fn remove_web_push(
+            &self,
+            request: tonic::Request<super::RemoveWebPushRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::RemoveWebPushResponse>,
+            tonic::Status,
+        >;
         /// Server streaming response type for the WatchActivity method.
         type WatchActivityStream: tonic::codegen::tokio_stream::Stream<
                 Item = std::result::Result<super::WatchActivityResponse, tonic::Status>,
@@ -8457,6 +8607,144 @@ pub(crate) mod activity_service_server {
         }
         fn call(&mut self, req: http::Request<B>) -> Self::Future {
             match req.uri().path() {
+                "/coral.management.v1.ActivityService/GetWebPushKey" => {
+                    #[allow(non_camel_case_types)]
+                    struct GetWebPushKeySvc<T: ActivityService>(pub Arc<T>);
+                    impl<
+                        T: ActivityService,
+                    > tonic::server::UnaryService<super::GetWebPushKeyRequest>
+                    for GetWebPushKeySvc<T> {
+                        type Response = super::GetWebPushKeyResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::GetWebPushKeyRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as ActivityService>::get_web_push_key(&inner, request)
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = GetWebPushKeySvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/coral.management.v1.ActivityService/RegisterWebPush" => {
+                    #[allow(non_camel_case_types)]
+                    struct RegisterWebPushSvc<T: ActivityService>(pub Arc<T>);
+                    impl<
+                        T: ActivityService,
+                    > tonic::server::UnaryService<super::RegisterWebPushRequest>
+                    for RegisterWebPushSvc<T> {
+                        type Response = super::RegisterWebPushResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::RegisterWebPushRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as ActivityService>::register_web_push(&inner, request)
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = RegisterWebPushSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/coral.management.v1.ActivityService/RemoveWebPush" => {
+                    #[allow(non_camel_case_types)]
+                    struct RemoveWebPushSvc<T: ActivityService>(pub Arc<T>);
+                    impl<
+                        T: ActivityService,
+                    > tonic::server::UnaryService<super::RemoveWebPushRequest>
+                    for RemoveWebPushSvc<T> {
+                        type Response = super::RemoveWebPushResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::RemoveWebPushRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as ActivityService>::remove_web_push(&inner, request)
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = RemoveWebPushSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
                 "/coral.management.v1.ActivityService/WatchActivity" => {
                     #[allow(non_camel_case_types)]
                     struct WatchActivitySvc<T: ActivityService>(pub Arc<T>);

@@ -374,6 +374,11 @@ impl Fixture {
             vault.clone(),
             DestinationPolicy::default(),
         );
+        let web_push = coral_notifications::WebPush::new(
+            database.clone(),
+            vault.clone(),
+            Some(coral_outbound::PushHosts::default()),
+        );
         let accounts = coral_provider::account::AccountModule::new(providers.clone(), vault)
             .with_secret_stores(secret_stores.clone())
             .with_client_id_metadata_document(
@@ -430,6 +435,7 @@ impl Fixture {
         );
         let server = TestServer::start(coral_grpc::routes(
             coral_grpc::Dependencies {
+                web_push,
                 organization: OrganizationModule::new(database.clone()),
                 user_directory,
                 organization_people,
