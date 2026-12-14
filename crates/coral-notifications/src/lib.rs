@@ -11,6 +11,7 @@ mod repository;
 mod tests;
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use coral_auth::user_tokens::hold_web_session_in_transaction;
 use coral_credentials::CredentialVault;
 use coral_db::{Database, Transaction, UnixNanos};
 use coral_outbound::{EndpointUrl, PushEndpoint, PushError, PushHosts};
@@ -78,6 +79,14 @@ pub struct WebPush {
 }
 
 const MAX_BROWSERS: u64 = 20;
+
+/// Only explicit registration from a live Web Session can change ownership.
+pub enum SubscriptionChange<'a> {
+    /// Enable this browser with the requesting Web Session's digest.
+    Register(&'a str),
+    /// Refresh the caller's existing subscription, if any.
+    Renew,
+}
 
 /// A browser subscription after endpoint and key validation.
 #[derive(serde::Serialize)]
@@ -155,14 +164,14 @@ impl WebPush {
         Ok(URL_SAFE_NO_PAD.encode(key.public_key().as_affine().to_sec1_point(false).as_bytes()))
     }
 
-    /// Explicitly enable this browser for the caller across Workspaces.
+    /// Apply a registration or renewal to this browser across Workspaces.
     /// # Errors
-    /// Returns [`Error::RegistrationConflict`] if the caller would not retain the browser.
     /// Refuses unavailable Web Push, invalid endpoints or keys, and inactive Users.
-    pub async fn register(
+    /// Registration requires a live session and must leave the caller owning the browser.
+    pub async fn update_subscription(
         &self,
         user: &AuthenticatedUser,
-        web_session_digest: &str,
+        change: SubscriptionChange<'_>,
         endpoint: &str,
         p256dh: &str,
         auth: &str,
@@ -172,43 +181,23 @@ impl WebPush {
         let browser = Subscription::parse(hosts, endpoint, p256dh, auth)?;
         let mut tx = self.begin(user).await?;
         let user = user.user_id();
-        if !coral_auth::user_tokens::hold_web_session_in_transaction(
-            &mut tx,
-            user,
-            web_session_digest,
-            now,
-        )
-        .await?
-        {
-            return Err(Error::PermissionDenied);
+        match change {
+            SubscriptionChange::Register(session) => {
+                if !hold_web_session_in_transaction(&mut tx, user, session, now).await? {
+                    return Err(Error::PermissionDenied);
+                }
+                // The membership hold serializes registrations for this User.
+                let id = repository::register(&mut tx, &self.vault, user, &browser, now).await?;
+                repository::trim(&mut tx, user, &id, MAX_BROWSERS).await?;
+                if !repository::owns(&mut tx, user, &id).await? {
+                    tx.rollback().await?;
+                    return Err(Error::RegistrationConflict);
+                }
+            }
+            SubscriptionChange::Renew => {
+                repository::renew(&mut tx, &self.vault, user, &browser, now).await?;
+            }
         }
-        // The membership hold serializes registrations for this User.
-        let id = repository::register(&mut tx, &self.vault, user, &browser, now).await?;
-        repository::trim(&mut tx, user, &id, MAX_BROWSERS).await?;
-        if !repository::owns(&mut tx, user, &id).await? {
-            tx.rollback().await?;
-            return Err(Error::RegistrationConflict);
-        }
-        tx.commit().await?;
-        Ok(())
-    }
-
-    /// Refresh an existing browser on page load. A missing or transferred
-    /// subscription stays untouched and reveals nothing about its owner.
-    /// # Errors
-    /// Refuses unavailable Web Push, invalid endpoints or keys, and inactive Users.
-    pub async fn renew(
-        &self,
-        user: &AuthenticatedUser,
-        endpoint: &str,
-        p256dh: &str,
-        auth: &str,
-        now: UnixNanos,
-    ) -> Result<(), Error> {
-        let hosts = self.hosts.as_ref().ok_or(Error::Disabled)?;
-        let browser = Subscription::parse(hosts, endpoint, p256dh, auth)?;
-        let mut tx = self.begin(user).await?;
-        repository::renew(&mut tx, &self.vault, user.user_id(), &browser, now).await?;
         tx.commit().await?;
         Ok(())
     }
