@@ -50,33 +50,40 @@ fn people_error(error: coral_administration::PeopleError) -> Status {
     }
 }
 
-fn membership(
-    (membership, user): (
-        coral_workspace::OrganizationMembership,
-        coral_workspace::UserProfile,
-    ),
-) -> wire::OrganizationMembership {
-    wire::OrganizationMembership {
-        name: member_name(membership.user_id()),
-        profile: Some(profile(user)),
-        role: match membership.role() {
-            OrganizationRole::Owner => wire::OrganizationRole::Owner,
-            OrganizationRole::Member => wire::OrganizationRole::Member,
+impl GrpcServices {
+    fn membership(
+        &self,
+        (membership, user): (
+            coral_workspace::OrganizationMembership,
+            coral_workspace::UserProfile,
+        ),
+    ) -> wire::OrganizationMembership {
+        wire::OrganizationMembership {
+            name: member_name(membership.user_id()),
+            profile: Some(profile(user)),
+            role: match membership.role() {
+                OrganizationRole::Owner => wire::OrganizationRole::Owner,
+                OrganizationRole::Member => wire::OrganizationRole::Member,
+            }
+            .into(),
+            enabled: membership.enabled(),
+            etag: membership.version().to_string(),
+            upstream_disabled: Some(membership.upstream_disabled()),
+            has_sign_in_credential: None,
+            has_user_identifier: None,
+            invite_mode: invite_mode(self.invite_mode).into(),
         }
-        .into(),
-        enabled: membership.enabled(),
-        etag: membership.version().to_string(),
-        upstream_disabled: Some(membership.upstream_disabled()),
-        has_sign_in_credential: None,
-        has_user_identifier: None,
     }
-}
 
-fn listed_membership(listed: coral_auth::ListedOrganizationMember) -> wire::OrganizationMembership {
-    let mut view = membership((listed.membership, listed.profile));
-    view.has_sign_in_credential = Some(listed.has_sign_in_credential);
-    view.has_user_identifier = Some(listed.has_user_identifier);
-    view
+    fn listed_membership(
+        &self,
+        listed: coral_auth::ListedOrganizationMember,
+    ) -> wire::OrganizationMembership {
+        let mut view = self.membership((listed.membership, listed.profile));
+        view.has_sign_in_credential = Some(listed.has_sign_in_credential);
+        view.has_user_identifier = Some(listed.has_user_identifier);
+        view
+    }
 }
 
 fn parse_role(value: i32) -> Result<OrganizationRole, Status> {
@@ -95,12 +102,14 @@ impl wire::organization_membership_service_server::OrganizationMembershipService
         request: Request<wire::GetCurrentOrganizationMembershipRequest>,
     ) -> Result<Response<wire::OrganizationMembership>, Status> {
         let actor = self.management_user(&request).await?;
-        Ok(Response::new(membership(
-            self.organization
-                .inspect_current_membership(&actor)
-                .await
-                .map_err(error)?,
-        )))
+        Ok(Response::new(
+            self.membership(
+                self.organization
+                    .inspect_current_membership(&actor)
+                    .await
+                    .map_err(error)?,
+            ),
+        ))
     }
 
     #[tracing::instrument(skip_all, name = "coral.private.list_organization_memberships")]
@@ -118,7 +127,11 @@ impl wire::organization_membership_service_server::OrganizationMembershipService
             .list_organization_memberships(&actor, &asked)
             .await
             .map_err(auth_error)?;
-        let memberships = page.items.into_iter().map(listed_membership).collect();
+        let memberships = page
+            .items
+            .into_iter()
+            .map(|listed| self.listed_membership(listed))
+            .collect();
         let next_page_token = token.next_page_token(page.next_after.as_ref())?;
         Ok(Response::new(wire::ListOrganizationMembershipsResponse {
             memberships,
@@ -143,7 +156,7 @@ impl wire::organization_membership_service_server::OrganizationMembershipService
             .await
             .map_err(people_error)?;
         Ok(Response::new(wire::InviteOrganizationMemberResponse {
-            membership: Some(listed_membership(invited.member)),
+            membership: Some(self.listed_membership(invited.member)),
             credential_link: invited
                 .credential_link
                 .map(|issued| issued.value.expose().to_owned()),
@@ -207,7 +220,7 @@ impl wire::organization_membership_service_server::OrganizationMembershipService
             )
             .await
             .map_err(error)?;
-        Ok(Response::new(membership(updated)))
+        Ok(Response::new(self.membership(updated)))
     }
 
     #[tracing::instrument(skip_all, name = "coral.private.set_current_user_profile_name")]
@@ -226,7 +239,7 @@ impl wire::organization_membership_service_server::OrganizationMembershipService
             )
             .await
             .map_err(error)?;
-        Ok(Response::new(membership(updated)))
+        Ok(Response::new(self.membership(updated)))
     }
 
     #[tracing::instrument(skip_all, name = "coral.private.set_organization_membership_role")]
@@ -244,7 +257,7 @@ impl wire::organization_membership_service_server::OrganizationMembershipService
             .set_role(&change(actor), &user, &if_match, role)
             .await
             .map_err(error)?;
-        Ok(Response::new(membership(updated)))
+        Ok(Response::new(self.membership(updated)))
     }
 
     #[tracing::instrument(skip_all, name = "coral.private.delete_organization_membership")]

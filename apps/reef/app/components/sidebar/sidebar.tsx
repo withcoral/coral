@@ -38,6 +38,8 @@ interface SidebarProps {
   area?: 'work' | 'settings'
   /** Decides which sections the organization's settings show. */
   organizationOwner?: boolean
+  /** True only when the deployment signs people in with Built-in Sign-in. */
+  builtInSignIn?: boolean
   /** False when the deployment turned secret stores off. */
   secretStoresEnabled?: boolean
   /** True only when Coral runs as a managed Cloud organization (`[cloud]`). */
@@ -212,6 +214,7 @@ function SidebarContents({
   newerRelease,
   auth = { mode: 'disabled' },
   area = 'work',
+  builtInSignIn = false,
   organizationOwner = false,
   secretStoresEnabled = true,
   cloudManaged = false,
@@ -232,6 +235,7 @@ function SidebarContents({
   const name = auth.mode === 'required' ? userName?.trim() : undefined
   const accountLabel = auth.mode === 'disabled' ? 'Local user' : name || 'Account'
   const people = auth.mode === 'required'
+  const showProfile = people && builtInSignIn
   const inSettings = area === 'settings'
   const reader = { organizationOwner, people, secretStoresEnabled, cloudManaged }
   // The section Settings opens: the first one this reader has.
@@ -359,8 +363,13 @@ function SidebarContents({
           <Menu.Content align={isMinimized ? 'end' : 'start'} side={isMinimized ? 'right' : 'top'}>
             <AppearanceMenu />
             <Menu.Separator />
-            {(firstSection || switchOrganizationUrl) && (
+            {(showProfile || firstSection || switchOrganizationUrl) && (
               <>
+                {showProfile && (
+                  <Menu.Item to="/profile" icon="User">
+                    Profile
+                  </Menu.Item>
+                )}
                 {/* Only an organization owner has settings. */}
                 {firstSection && (
                   <Menu.Item to={firstSection.to} icon="Settings">

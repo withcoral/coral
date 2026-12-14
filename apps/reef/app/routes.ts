@@ -26,6 +26,7 @@ export default [
     ),
     layout('routes/app-shell.tsx', [
       index('routes/index.tsx'),
+      route('profile', 'routes/profile.tsx'),
       route('workspaces', 'routes/workspaces.tsx'),
       route('workspaces/:workspace/activity', 'routes/activity.tsx'),
       route('workspaces/:workspace/approvals', 'routes/approvals.tsx'),

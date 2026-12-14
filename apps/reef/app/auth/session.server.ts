@@ -177,6 +177,40 @@ export async function resolveCoralWebSession(
   }
 }
 
+/** Result of asking Coral's authorization server for a password-change URL. */
+export type PasswordChangeUrlResult =
+  | { ok: true; url: string }
+  | { ok: false; reason: 'invalid_grant' | 'not_allowed' | 'unavailable' }
+
+/**
+ * Requests a short-lived password-change URL from Coral's authorization server
+ * for this request's web session. The raw session handle never leaves Reef.
+ */
+export async function requestCoralPasswordChangeUrl(
+  request: Request,
+  config: RequiredAuthConfig,
+): Promise<PasswordChangeUrlResult> {
+  const stored = await readStoredSession(request, config)
+  if (!stored) return { ok: false, reason: 'invalid_grant' }
+  let response: Response
+  try {
+    response = await postSessionForm(`${stored.endpoint}/password-ticket`, {
+      client_id: authClientId(config),
+      session: stored.handle,
+    })
+  } catch {
+    return { ok: false, reason: 'unavailable' }
+  }
+  if (response.status === 404) return { ok: false, reason: 'not_allowed' }
+  if (await isInvalidGrant(response)) return { ok: false, reason: 'invalid_grant' }
+  if (response.status !== 200) return { ok: false, reason: 'unavailable' }
+  const body = (await response.json().catch(() => null)) as PasswordTicketResponse | null
+  if (!body || typeof body.url !== 'string' || !isPasswordChangeUrl(body.url, config.issuer)) {
+    return { ok: false, reason: 'unavailable' }
+  }
+  return { ok: true, url: body.url }
+}
+
 /** Whether a request carries a session cookie at all, valid or not. */
 export async function hasCoralWebSession(
   request: Request,
@@ -316,6 +350,16 @@ interface SessionTokenResponse {
   access_token?: unknown
   expires_in?: unknown
   session_expires_in?: unknown
+}
+
+interface PasswordTicketResponse {
+  url?: unknown
+}
+
+function isPasswordChangeUrl(value: string, issuer: string): boolean {
+  if (!isIssuerEndpoint(value, issuer)) return false
+  const parsed = new URL(value)
+  return parsed.pathname === '/change-password' && Boolean(parsed.searchParams.get('ticket'))
 }
 
 async function postSessionForm(

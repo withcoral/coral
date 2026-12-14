@@ -14184,6 +14184,9 @@ pub struct OrganizationMembership {
     /// Whether the User holds a User Identifier from an identity provider.
     #[prost(bool, optional, tag = "9")]
     pub has_user_identifier: ::core::option::Option<bool>,
+    /// How an Organization Owner invites people in this deployment.
+    #[prost(enumeration = "InviteMode", tag = "10")]
+    pub invite_mode: i32,
 }
 /// Inspects the authenticated User's own current Membership and profile.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]

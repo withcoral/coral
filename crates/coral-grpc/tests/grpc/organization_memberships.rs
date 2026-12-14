@@ -470,10 +470,48 @@ async fn assert_member_workspace_invite_mode(f: &Fixture, member_token: &str, ex
     );
 }
 
+async fn assert_zero_workspace_member_invite_mode(
+    f: &Fixture,
+    membership_name: &str,
+    expected_mode: i32,
+) {
+    let user_id = membership_name
+        .strip_prefix("organizationMemberships/")
+        .unwrap();
+    let user = AuthenticatedUser::organization_member(
+        UserId::parse(user_id).unwrap(),
+        coral_workspace::OrganizationRole::Member,
+    );
+    let token = f.token(&user, "reef");
+    let workspaces = f
+        .workspace_service()
+        .list_workspaces(request(
+            management::ListWorkspacesRequest::default(),
+            &token,
+            "reef",
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(workspaces.workspaces, Vec::new());
+    let own = f
+        .organization_memberships()
+        .get_current_organization_membership(request(
+            management::GetCurrentOrganizationMembershipRequest::default(),
+            &token,
+            "reef",
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(own.invite_mode, expected_mode);
+}
+
 // Catches: `invite_mode`, `can_change_email`, `has_sign_in_credential`, or
 // `has_user_identifier` projecting the wrong wire value in any deployment mode,
-// ordinary enabled Organization Members not seeing `invite_mode` on `Workspace`,
-// or `ListOrganizationMemberships` opening to non-Owners.
+// ordinary or 0-workspace Organization Members not seeing `invite_mode` on
+// `OrganizationMembership` or `Workspace`, or `ListOrganizationMemberships`
+// opening to non-Owners.
 #[tokio::test]
 async fn people_management_capabilities_and_member_flags_project_across_invite_modes() {
     let hash = coral_auth::sign_in_credentials::NewPassword::parse("correct horse battery")
@@ -529,6 +567,8 @@ async fn people_management_capabilities_and_member_flags_project_across_invite_m
             .into_inner();
         assert_eq!(own.has_sign_in_credential, None, "{configured:?}");
         assert_eq!(own.has_user_identifier, None, "{configured:?}");
+        assert_eq!(own.invite_mode, expected_mode, "{configured:?}");
+        assert_zero_workspace_member_invite_mode(&f, &expected_members[2].0, expected_mode).await;
 
         let listed = org
             .list_organization_memberships(request(
@@ -1459,6 +1499,10 @@ async fn set_current_user_profile_name_enforces_modes_and_projects_updated_name(
         local: false,
     });
     assert_eq!(updated.profile, expected_profile);
+    assert_eq!(
+        updated.invite_mode,
+        management::InviteMode::CredentialLink as i32
+    );
     let current = org
         .get_current_organization_membership(request(
             management::GetCurrentOrganizationMembershipRequest::default(),

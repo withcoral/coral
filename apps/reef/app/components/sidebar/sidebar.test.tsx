@@ -189,11 +189,32 @@ test.each<[string, RenderOptions, string[]]>([
     { consoleUrl: 'https://console.withcoral.com', organizationOwner: true },
     ['Appearance', 'Settings', 'Switch organization', 'Sign out'],
   ],
+  [
+    'Built-in Sign-in member',
+    { builtInSignIn: true, organizationOwner: false },
+    ['Appearance', 'Profile', 'Sign out'],
+  ],
+  [
+    'Built-in Sign-in owner',
+    { builtInSignIn: true, organizationOwner: true },
+    ['Appearance', 'Profile', 'Settings', 'Sign out'],
+  ],
+  [
+    'local deployment even if builtInSignIn is true',
+    { auth: { mode: 'disabled' }, builtInSignIn: true, organizationOwner: true },
+    ['Appearance', 'Settings', 'Local user'],
+  ],
 ])('the account menu for %s shows the expected items', async (_, options, expectedItems) => {
   render('/workspaces/ops/approvals', options)
   await userEvent.click(screen.getByRole('button', { name: /^Open account menu/ }))
   await screen.findByRole('menuitem', { name: 'Appearance' })
   expect(screen.getAllByRole('menuitem').map((item) => item.textContent)).toEqual(expectedItems)
+  const profileLink = screen.queryByRole('menuitem', { name: 'Profile' })
+  if (expectedItems.includes('Profile')) {
+    expect(profileLink).toHaveAttribute('href', '/profile')
+  } else {
+    expect(profileLink).toBeNull()
+  }
   const consoleLink = screen.queryByRole('menuitem', { name: 'Switch organization' })
   if (expectedItems.includes('Switch organization')) {
     expect(consoleLink).toHaveAttribute('href', 'https://console.withcoral.com/organizations')
@@ -516,6 +537,7 @@ interface RenderOptions {
   auth?: BrowserAuth
   userName?: string
   organizationOwner?: boolean
+  builtInSignIn?: boolean
   consoleUrl?: string | null
 }
 
@@ -531,6 +553,7 @@ function render(initialEntry: string, options: RenderOptions = {}) {
         auth={options.auth ?? signedIn}
         area={options.area}
         organizationOwner={options.organizationOwner ?? false}
+        builtInSignIn={options.builtInSignIn}
         consoleUrl={options.consoleUrl}
         userName={options.userName}
         initialIsMinimized={options.minimized ?? false}

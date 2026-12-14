@@ -18,7 +18,7 @@ import { editionView } from '@/lib/edition.server'
 import { runtimeConfigContext } from '@/lib/runtime-config.server'
 import { ActionSignalContext, useActionSignal } from '@/lib/use-action-signal'
 import { memberWorkspaces } from '@/lib/workspace-route.server'
-import { WorkspaceState } from '@/generated/coral/management/v1/workspace_pb'
+import { InviteMode, WorkspaceState } from '@/generated/coral/management/v1/workspace_pb'
 import { ShellFormContext } from '@/views/management/forms'
 import { PausedExecutionsBanner } from '@/views/cloud/paused-executions-banner'
 import { ToastContainer } from '@/wax/components/toast'
@@ -52,8 +52,12 @@ export async function loader({ request, context }: Route.LoaderArgs) {
           )
         : false,
     ])
+    const auth = browserAuth(context.get(requestAuthContext))
+    const builtInSignIn =
+      auth.mode === 'required' && membership?.inviteMode === InviteMode.CREDENTIAL_LINK
     return data({
       actionCounts,
+      builtInSignIn,
       edition,
       organizationOwner,
       secretStoresEnabled,
@@ -62,7 +66,7 @@ export async function loader({ request, context }: Route.LoaderArgs) {
         organizationOwner && release?.release
           ? { version: release.release.version, notesUrl: release.release.notesUrl }
           : undefined,
-      auth: browserAuth(context.get(requestAuthContext)),
+      auth,
       userName: profile?.displayName.trim() || profile?.email.trim() || undefined,
       workspaces: workspaces.map(sidebarWorkspaceView),
       form: formContext(context),
@@ -121,6 +125,7 @@ export default function AppShell({ loaderData }: Route.ComponentProps) {
                 actionCounts={actionSignal.counts}
                 auth={loaderData.auth}
                 area={inSettings ? 'settings' : 'work'}
+                builtInSignIn={loaderData.builtInSignIn}
                 organizationOwner={loaderData.organizationOwner}
                 secretStoresEnabled={loaderData.secretStoresEnabled}
                 cloudManaged={Boolean(loaderData.edition?.cloudManaged)}

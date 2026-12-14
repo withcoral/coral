@@ -158,6 +158,15 @@ export const LocalAccountMenu: Story = {
 }
 // A member's menu has no Settings: Coral refuses them the organization's pages.
 export const MemberAccountMenu: Story = { play: openAccountMenu }
+// Built-in Sign-in adds Profile to every signed-in person's account menu.
+export const BuiltInAccountMenu: Story = {
+  args: { builtInSignIn: true, organizationOwner: true },
+  play: openAccountMenu,
+}
+export const BuiltInMemberAccountMenu: Story = {
+  args: { builtInSignIn: true },
+  play: openAccountMenu,
+}
 export const ConsoleAccountMenu: Story = {
   args: { consoleUrl: 'https://console.withcoral.com', organizationOwner: true },
   play: openAccountMenu,
