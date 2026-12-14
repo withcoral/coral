@@ -25,10 +25,10 @@
   not hold state between a client's requests in the Adapter, and do not send a
   client anything outside the response to its own request.
 - The Workspace, Catalog, Provider, Tool policy, authored Tool, Universal
-  Search, Run and Task errors each state the database error behind them
-  (`database_error`, `into_database_error`). The Provider, Tool policy,
-  authored Tool, Universal Search and Run errors also state the Workspace
-  refusal they wrap (`workspace_refusal`; `refusal` on
+  Search, Run, Task and Agent model errors each state the database error
+  behind them (`database_error`, `into_database_error`). The Provider, Tool
+  policy, authored Tool, Universal Search, Run and Task errors also state the
+  Workspace refusal they wrap (`workspace_refusal`; `refusal` on
   `coral_workspace::Error`). Each names every variant. Ask the error for
   these facts; do not match its variants to find them, and give a new error
   that another module wraps the same methods. A caller still matches the

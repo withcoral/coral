@@ -38,7 +38,6 @@ use uuid::Uuid;
 
 use crate::approval_repository::{self, StoredApproval};
 use crate::enforcement::ApprovalFact;
-use crate::engine::{Clock, SystemClock};
 use crate::invocation::AdmittedInvocation;
 use crate::run_repository::PendingEvent;
 use crate::run_stream::run_loop::{ChunkWork, DecisionRequest};
@@ -192,7 +191,7 @@ pub struct ApprovalLifecycleEvent {
 pub struct ApprovalModule {
     database: Arc<Database>,
     workspaces: WorkspaceModule,
-    clock: Arc<dyn Clock>,
+    clock: Arc<dyn coral_db::Clock>,
     /// The wake-up reader a decision on a Run a Run Executor holds wakes.
     wakes: RunWakes,
 }
@@ -208,14 +207,14 @@ impl ApprovalModule {
         Self {
             database,
             workspaces,
-            clock: Arc::new(SystemClock),
+            clock: Arc::new(coral_db::SystemClock),
             wakes,
         }
     }
 
     /// Decides deadlines with `clock`, such as the owning Run Module's clock.
     #[must_use]
-    pub(crate) fn with_clock(self, clock: Arc<dyn Clock>) -> Self {
+    pub(crate) fn with_clock(self, clock: Arc<dyn coral_db::Clock>) -> Self {
         Self { clock, ..self }
     }
 
@@ -255,7 +254,7 @@ impl ApprovalModule {
         if rows.is_empty() {
             return Ok(Vec::new());
         }
-        let mut actionable = Actionable::new(&self.workspaces, &run, self.now()?);
+        let mut actionable = Actionable::new(&self.workspaces, &run, self.now());
         let mut names = ApproverNames::new(&self.workspaces, actor);
         let mut requests = Vec::with_capacity(rows.len());
         for row in rows {
@@ -297,7 +296,7 @@ impl ApprovalModule {
             workspace,
             &run,
             row,
-            self.now()?,
+            self.now(),
         )
         .await?;
         tx.commit().await?;
@@ -341,7 +340,7 @@ impl ApprovalModule {
             let run = self
                 .visible_run(&mut tx, actor, workspace, &row.run_id)
                 .await?;
-            let now = self.now()?;
+            let now = self.now();
             if row.state == ApprovalState::Pending {
                 let authority = self
                     .workspaces
@@ -407,7 +406,7 @@ impl ApprovalModule {
             tx.commit().await?;
             return Ok(());
         }
-        let now = self.now()?.max(run.accepted_at_unix_nanos);
+        let now = self.now().max(run.accepted_at_unix_nanos);
         let mut work = DecideWork::decision(decision.clone(), now);
         let events = work.run(&mut tx, &run, now).await?;
         let chunk = run_repository::Chunk::new(
@@ -475,8 +474,8 @@ impl ApprovalModule {
         .await?
         .ok_or(Error::ApprovalNotFound)
     }
-    fn now(&self) -> Result<i64, Error> {
-        self.clock.now_unix_nanos().map_err(Error::Clock)
+    fn now(&self) -> i64 {
+        self.clock.now().get()
     }
 }
 

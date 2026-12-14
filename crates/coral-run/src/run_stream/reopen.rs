@@ -258,7 +258,7 @@ impl RunModule {
             .collect();
         let mut invocations =
             invocation_repository::for_run_stream(&mut transaction, &run, &numbers).await?;
-        let now = run.commit_mark(self.now()?);
+        let now = run.commit_mark(self.now());
         let mut events = invocation_lifecycle::settle_lost_dispatches(
             &mut transaction,
             &run,

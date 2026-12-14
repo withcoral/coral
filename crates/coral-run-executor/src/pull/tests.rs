@@ -200,6 +200,14 @@ async fn start(timing: Timing) -> Link {
 
 /// [`start`], serving Run streams with `run_streams`.
 async fn start_serving(timing: Timing, run_streams: Option<Arc<dyn RunStreamServer>>) -> Link {
+    start_serving_with_clock(timing, run_streams, Arc::new(coral_db::SystemClock)).await
+}
+
+async fn start_serving_with_clock(
+    timing: Timing,
+    run_streams: Option<Arc<dyn RunStreamServer>>,
+    clock: Arc<dyn coral_db::Clock>,
+) -> Link {
     let database = TestDatabase::new(coral_db::migration_plan()).await.unwrap();
     let credentials =
         Credentials::new([TOKEN, ROTATED].map(|token| Token::new(token.to_owned()).unwrap()));
@@ -210,6 +218,7 @@ async fn start_serving(timing: Timing, run_streams: Option<Arc<dyn RunStreamServ
         credentials: credentials.clone(),
         streams: streams.clone(),
         database: database.database(),
+        clock,
         coral_instance_id: INSTANCE.to_owned(),
         timing,
         run_streams,
@@ -808,27 +817,42 @@ fn a_compile_past_the_link_bound_is_refused_alone() {
 
 #[tokio::test]
 async fn the_lease_is_written_at_welcome_and_renewed_only_while_the_stream_is_open() {
+    let start_at = coral_db::UnixNanos::new(978_307_200_000_000_000);
+    let clock = coral_test_support::ManualClock::starting_at(start_at);
     let renewal = Duration::from_millis(50);
-    let link = start(Timing {
-        renewal,
-        ..Timing::default()
-    })
+    let link = start_serving_with_clock(
+        Timing {
+            renewal,
+            ..Timing::default()
+        },
+        None,
+        Arc::new(clock.clone()),
+    )
     .await;
     let channel = link.connect().await;
     let hello = hello(PROTOCOL_LEVEL, 1);
     let id = hello.run_executor_id.clone();
-    let before = crate::time::unix_now().saturating_add(LEASE);
     let pull = link.welcomed(&channel, hello).await;
 
     let (kind, written) = link.lease(&id).await.unwrap();
     assert_eq!(kind, "dialed");
-    assert!(written >= before, "the lease lasts {LEASE:?} past Welcome");
+    assert_eq!(
+        written,
+        start_at.saturating_add(LEASE),
+        "the lease lasts {LEASE:?} past Welcome on the injected clock"
+    );
+    let advanced = start_at.saturating_add(Duration::from_secs(10));
+    clock.set(advanced);
     let renewed = async {
         while link.lease(&id).await.unwrap().1 <= written {
             sleep(renewal).await;
         }
     };
     timeout(Duration::from_secs(5), renewed).await.unwrap();
+    assert_eq!(
+        link.lease(&id).await.unwrap().1,
+        advanced.saturating_add(LEASE)
+    );
 
     drop(pull);
     let closed = async {
@@ -843,6 +867,7 @@ async fn the_lease_is_written_at_welcome_and_renewed_only_while_the_stream_is_op
     };
     timeout(Duration::from_secs(5), closed).await.unwrap();
     let last = link.lease(&id).await.unwrap();
+    clock.set(advanced.saturating_add(Duration::from_secs(10)));
     sleep(renewal * 4).await;
     assert_eq!(
         link.lease(&id).await,

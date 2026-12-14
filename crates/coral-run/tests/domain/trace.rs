@@ -790,7 +790,7 @@ async fn run_summary_carries_trace_id_for_every_state_while_run_update_stays_dia
         )
         .await
         .unwrap();
-    let now = fixture.clock.now_unix_nanos().unwrap();
+    let now = fixture.clock.now_unix_nanos();
     let batch = crate::history_repository::run_summaries(
         &mut tx,
         &authority,

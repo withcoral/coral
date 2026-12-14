@@ -354,7 +354,6 @@ fn run_error_codes() -> Vec<(coral_run::Error, &'static str)> {
         ),
         (Error::ProgramRuntimeUnavailable("bad".into()), internal),
         (Error::ProgramWorkerStopped, internal),
-        (Error::Clock("bad".into()), internal),
         (Error::IdentifierIssuance("bad".into()), internal),
         (Error::ProgramValueTooLarge, "program_value_too_large"),
         (Error::InvalidProgramValue, internal),
@@ -389,6 +388,10 @@ fn run_error_codes() -> Vec<(coral_run::Error, &'static str)> {
             internal,
         ),
         (Error::Policy(coral_policy::Error::ToolNotFound), internal),
+        (
+            Error::Workspace(coral_workspace::Error::InvalidInput("bad".into())),
+            "invalid_input",
+        ),
         (
             Error::Workspace(coral_workspace::Error::WorkspaceArchived),
             "workspace_archived",
@@ -455,6 +458,10 @@ fn tools_error_codes() -> Vec<(coral_tools::Error, &'static str)> {
         (Error::CompilerUnavailable("bad".into()), internal),
         (Error::CompilerWorkerStopped, internal),
         (Error::Json(json_fault()), internal),
+        (
+            Error::Workspace(coral_workspace::Error::InvalidInput("bad".into())),
+            "invalid_input",
+        ),
         (
             Error::Workspace(coral_workspace::Error::WorkspaceArchived),
             "workspace_archived",
@@ -524,6 +531,11 @@ fn search_error_codes() -> Vec<(coral_search::Error, &'static str, &'static str)
             "tools",
         ),
         (
+            Error::Workspace(coral_workspace::Error::InvalidInput("bad".into())),
+            "invalid_input",
+            "workspace",
+        ),
+        (
             Error::Workspace(coral_workspace::Error::WorkspaceArchived),
             "workspace_archived",
             "workspace",
@@ -545,14 +557,20 @@ fn search_error_codes() -> Vec<(coral_search::Error, &'static str, &'static str)
 // message, when its match arm moves.
 #[test]
 fn each_domain_error_projects_one_code_and_a_message() {
-    let mut cases = Vec::new();
+    let mut cases = vec![(
+        "task Workspace(InvalidInput)".to_owned(),
+        super::task_failure(coral_task::Error::Workspace(
+            coral_workspace::Error::InvalidInput("bad".into()),
+        )),
+        "invalid_input",
+    )];
     for (error, code) in run_error_codes() {
         cases.push((format!("run {error:?}"), super::run_failure(error), code));
     }
     for (error, code) in tools_error_codes() {
         cases.push((
             format!("tools {error:?}"),
-            super::tools_failure(error),
+            super::tools_failure(&error),
             code,
         ));
     }

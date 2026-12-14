@@ -191,7 +191,7 @@ pub(crate) trait InvokingRun: Send + Sync {
     fn canceled(&self) -> bool;
 
     /// The current time on the Run's clock.
-    fn now(&self) -> Result<i64, Error>;
+    fn now(&self) -> i64;
 
     /// Lets a test end the Run once the call prepared its work and before
     /// it checks the Run: addProvider's Setup, or addCustomTool's compile.

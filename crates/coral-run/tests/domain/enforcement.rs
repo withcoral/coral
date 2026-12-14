@@ -1351,7 +1351,7 @@ async fn the_precheck_and_the_enforcement_point_reach_the_same_decision_on_the_s
             admitted,
             credential_evidence: None,
         };
-        let now = fixture.clock.now_unix_nanos().unwrap();
+        let now = fixture.clock.now_unix_nanos();
         let mut snapshot = fixture.database.begin_read_snapshot().await.unwrap();
         let in_snapshot = SharedFacts::load(
             &mut snapshot,
@@ -1522,7 +1522,7 @@ async fn a_batch_verifies_each_retained_provider_access_not_one_per_tool() {
             admitted: admitted.as_ref(),
             credential_evidence: None,
         });
-        let now = fixture.clock.now_unix_nanos().unwrap();
+        let now = fixture.clock.now_unix_nanos();
         let mut held = fixture.database.begin().await.unwrap();
         let shared = SharedFacts::load(
             &mut held,

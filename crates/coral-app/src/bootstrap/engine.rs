@@ -52,9 +52,8 @@ pub(crate) struct EngineParts {
     /// The one readiness of every listener, so shutdown takes them all out
     /// of rotation at once.
     pub(crate) readiness: EngineReadiness,
-    /// The instance's one clock. The modules this Engine gives it to, the
-    /// boot writes and the periodic passes read it. The Run module and the
-    /// Run Executor link keep their own until ADR 0027.
+    /// The instance's one clock. The modules this Engine builds, the Run
+    /// Executor link, the boot writes and the periodic passes read it.
     pub(crate) clock: Arc<dyn coral_db::Clock>,
     pub(crate) policy: coral_outbound::DestinationPolicy,
     /// Whether Provider Tool dispatches send `Coral-Run-Id` and
@@ -251,6 +250,7 @@ impl RunExecutorParts {
     async fn start(
         self,
         database: &Arc<Database>,
+        clock: &Arc<dyn coral_db::Clock>,
         coral_instance_id: String,
         runtime_limits: coral_run::RuntimeLimits,
     ) -> Result<RunExecutors, AppError> {
@@ -260,7 +260,8 @@ impl RunExecutorParts {
             credentials.clone(),
             database.clone(),
             coral_instance_id,
-        );
+        )
+        .with_clock(clock.clone());
         let (exits, exited) = mpsc::unbounded_channel();
         let local = match self.local_children {
             Some(children) => {
@@ -514,7 +515,7 @@ impl Engine {
             exited: exited_children,
             compiler,
         } = run_executors
-            .start(&database, instance.to_string(), runtime_limits)
+            .start(&database, &clock, instance.to_string(), runtime_limits)
             .await?;
         // updateProvider renames through the same workflow as Reef. Every
         // Run runs on this module, whichever surface started it: the take
@@ -531,6 +532,7 @@ impl Engine {
             instance,
         )
         .map_err(|error| AppError::engine_boot(error.to_string()))?
+        .with_clock(clock.clone())
         .with_provider_renamer(Arc::new(provider_workflow.clone()))
         .with_search(search_module.clone())
         .with_accounts(accounts.clone())

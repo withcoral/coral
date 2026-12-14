@@ -381,7 +381,7 @@ impl crate::RunModule {
             .action_history_authority_in_transaction(&mut tx, actor, workspace)
             .await?;
         let requests =
-            crate::required_actions_repository::current_requests(&mut tx, &authority, self.now()?)
+            crate::required_actions_repository::current_requests(&mut tx, &authority, self.now())
                 .await?;
         let counts = RequiredActionCounts::of(&requests);
         tx.commit().await?;
@@ -402,7 +402,7 @@ impl crate::RunModule {
             .workspaces
             .action_history_authority_in_transaction(&mut tx, actor, None)
             .await?;
-        let now = self.now()?;
+        let now = self.now();
         let mut notifications = Vec::new();
         let mut after = None;
         loop {
@@ -439,7 +439,7 @@ impl crate::RunModule {
         if !(1..=100).contains(&limit) {
             return Err(Error::InvalidInput("invalid action page size".into()));
         }
-        let now = self.now()?;
+        let now = self.now();
         let action_count =
             crate::required_actions_repository::count(tx, authority, kind, now).await?;
         let (actions, next) = queue_page(tx, authority, kind, after, limit, now).await?;

@@ -41,7 +41,6 @@ use crate::enforcement::{
     self, ApprovalFact, Checked, Decision, EnforcementScope, EnforcementTarget, InvocationFacts,
     Refusal, RunFacts, SharedFacts,
 };
-use crate::engine::Clock;
 use crate::execution::ExecutionStop;
 use crate::invocation_lifecycle::{FinishOutcome, InvocationState, UnfinishedInvocation};
 use crate::lifecycle::RunRecord;
@@ -292,7 +291,7 @@ pub(crate) struct ToolInvoker {
     stop: Arc<ExecutionStop>,
     mcp_resources: Arc<McpResources>,
     upstream: Arc<dyn UpstreamSender>,
-    clock: Arc<dyn Clock>,
+    clock: Arc<dyn coral_db::Clock>,
     /// The Run's Run Trace, which each Coral Failure names to the Program.
     trace: Option<coral_telemetry::RunTrace>,
     #[cfg(test)]
@@ -321,7 +320,7 @@ impl ToolInvoker {
         approval_wait_nanos: i64,
         run_loop: LoopHandle,
         upstream: Arc<dyn UpstreamSender>,
-        clock: Arc<dyn Clock>,
+        clock: Arc<dyn coral_db::Clock>,
         #[cfg(test)] observer: Arc<dyn InvocationObserver>,
     ) -> Self {
         Self {
@@ -404,7 +403,7 @@ impl ToolInvoker {
             call_path.to_string(),
             arguments_json,
             source_location,
-        )?;
+        );
         let ended = async {
             self.admit(&admitted, &trace, ticket).await?;
             self.invoke_admitted(&admitted, &arguments, policy, builtin, &trace)
@@ -444,7 +443,7 @@ impl ToolInvoker {
             call_path,
             arguments_json,
             source_location,
-        )?;
+        );
         let permitted = async {
             self.admit(&admitted, &trace, ticket).await?;
             let Permit { slot, progress, .. } =
@@ -489,7 +488,7 @@ impl ToolInvoker {
         call_path: String,
         arguments_json: String,
         source_location: Option<crate::SourceLocation>,
-    ) -> Result<(Arc<AdmittedInvocation>, crate::trace::InvocationTrace), InvocationHostError> {
+    ) -> (Arc<AdmittedInvocation>, crate::trace::InvocationTrace) {
         let id = InvocationId::generate();
         let trace = OpenChild::in_parent_span(child, || {
             crate::trace::InvocationTrace::begin(
@@ -507,11 +506,11 @@ impl ToolInvoker {
             arguments_json,
             source_location,
             parent_invocation_id: child.map(OpenChild::parent),
-            admitted_at_unix_nanos: self.now()?.max(self.accepted_at_unix_nanos),
+            admitted_at_unix_nanos: self.now().max(self.accepted_at_unix_nanos),
             request_number: Some(ticket.number()),
             span: trace.span().clone(),
         });
-        Ok((admitted, trace))
+        (admitted, trace)
     }
 
     /// Asks the loop to admit the opened Invocation, and counts it as
@@ -564,7 +563,7 @@ impl ToolInvoker {
         let mut transaction = self.database.begin_read_snapshot().await?;
         // A Private Tool is the caller's own, so its role decides whether an
         // Owner's rule on it applies.
-        let resolved_at = self.now()?.max(self.accepted_at_unix_nanos);
+        let resolved_at = self.now().max(self.accepted_at_unix_nanos);
         let authority = match self
             .workspaces
             .check_dispatch_in_transaction(
@@ -777,7 +776,7 @@ impl ToolInvoker {
         Error,
     > {
         let mut transaction = self.database.begin_read_snapshot().await?;
-        let resolved_at = self.now()?.max(self.accepted_at_unix_nanos);
+        let resolved_at = self.now().max(self.accepted_at_unix_nanos);
         let Some(target) = self
             .providers
             .resolve_invocation_tool_in_transaction(
@@ -1049,14 +1048,13 @@ impl ToolInvoker {
                 .finish_failure(admitted, progress, CoralFailure::ToolUnavailable)
                 .await?);
         };
-        let context = match self.actor.authenticated_user() {
-            Some(user) => Some(coral_workspace::ChangeContext::new(
+        let context = self.actor.authenticated_user().map(|user| {
+            coral_workspace::ChangeContext::new(
                 user.clone(),
-                coral_db::UnixNanos::new(self.now()?),
+                coral_db::UnixNanos::new(self.now()),
                 coral_workspace::TraceId::current_or_new(),
-            )),
-            None => None,
-        };
+            )
+        });
         let host = crate::builtin::BuiltinHost {
             database: &self.database,
             providers: &self.providers,
@@ -1115,7 +1113,7 @@ impl ToolInvoker {
                 &self.workspace_id,
                 admitted.target.provider_access().id(),
                 evidence,
-                coral_db::UnixNanos::new(self.now()?),
+                coral_db::UnixNanos::new(self.now()),
             ) => result.map_err(account_error)?,
         };
         let authorization = match ready {
@@ -1260,7 +1258,7 @@ impl ToolInvoker {
                 &self.workspace_id,
                 admitted.target.provider_access().id(),
                 evidence,
-                coral_db::UnixNanos::new(self.now()?),
+                coral_db::UnixNanos::new(self.now()),
             ) => result.map_err(account_error),
         }
     }
@@ -1336,7 +1334,7 @@ impl ToolInvoker {
                 &admitted.target,
                 &self.principal,
                 progress.connection_request,
-                coral_db::UnixNanos::new(self.now()?),
+                coral_db::UnixNanos::new(self.now()),
             )
             .await
         } else {
@@ -1358,7 +1356,7 @@ impl ToolInvoker {
                         &self.workspace_id,
                         &admitted.id,
                         request,
-                        self.now()?,
+                        self.now(),
                     )
                     .await?;
                 }
@@ -1496,13 +1494,13 @@ impl ToolInvoker {
             tx,
             coral_db::RowLock::Shared,
             &self.enforcement_scope(),
-            self.now()?,
+            self.now(),
             std::slice::from_ref(&target),
         )
         .await?;
         #[cfg(test)]
         self.observer.approval_authority_checked();
-        let now = self.now()?;
+        let now = self.now();
         match shared.checked(&self.run_facts(run), target, now) {
             Ok(checked) => Ok(Some((checked, now))),
             Err(Refusal::RunTerminated) => Ok(None),
@@ -1667,8 +1665,8 @@ impl ToolInvoker {
         self.run_facts(run).is_current(now)
     }
 
-    fn now(&self) -> Result<i64, Error> {
-        self.clock.now_unix_nanos().map_err(Error::Clock)
+    fn now(&self) -> i64 {
+        self.clock.now().get()
     }
 }
 
@@ -2548,7 +2546,7 @@ impl PrecheckBatch {
             let tx = invoker.database.begin_read_snapshot().await?;
             return self.approvals_not_pending(tx, invoker).await;
         }
-        let now = invoker.now()?;
+        let now = invoker.now();
         let mut tx = invoker.database.begin_read_snapshot().await?;
         let mut pending_until = std::collections::HashMap::new();
         for (_, target) in &self.waits {
@@ -2605,7 +2603,7 @@ impl PrecheckBatch {
         let Some(run) = run else {
             return Ok(self.waits.iter().map(|(serial, _)| *serial).collect());
         };
-        let now = invoker.now()?;
+        let now = invoker.now();
         let run_facts = invoker.run_facts(&run);
         Ok(self
             .waits
@@ -2760,7 +2758,7 @@ impl ChunkWork for EnforcementBatch {
             transaction,
             coral_db::RowLock::Shared,
             &invoker.enforcement_scope(),
-            invoker.now()?,
+            invoker.now(),
             &targets,
         )
         .await?;
@@ -2768,7 +2766,7 @@ impl ChunkWork for EnforcementBatch {
         invoker.observer.enforcement_checks_loaded().await;
         // Every awaited read is done: one clock sample decides the batch and
         // dates every dispatch start it records.
-        let now = invoker.now()?.max(run.accepted_at_unix_nanos);
+        let now = invoker.now().max(run.accepted_at_unix_nanos);
         let run_facts = invoker.run_facts(run);
         let decisions: Vec<Decision> = self
             .invocations
@@ -2988,7 +2986,7 @@ impl crate::builtin::InvokingRun for ToolInvoker {
             run_repository::find_exact_in_transaction(&mut tx, &self.workspace_id, &self.run_id)
                 .await?;
         tx.commit().await?;
-        let now = self.now()?;
+        let now = self.now();
         Ok(run.is_some_and(|run| self.run_is_current(&run, now)))
     }
 
@@ -3000,7 +2998,7 @@ impl crate::builtin::InvokingRun for ToolInvoker {
         self.stop.is_canceled()
     }
 
-    fn now(&self) -> Result<i64, Error> {
+    fn now(&self) -> i64 {
         ToolInvoker::now(self)
     }
 

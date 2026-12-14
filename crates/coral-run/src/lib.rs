@@ -201,7 +201,7 @@ use coral_workspace::{
 
 pub use coral_v8::{IsolateLimits, ProgramError, ProgramToolError};
 pub use coral_value::ValueLimits;
-use engine::{Clock, ProgramEngine, SystemClock, V8ProgramEngine};
+use engine::{ProgramEngine, V8ProgramEngine};
 pub use error::{CoralFailure, Error, Rejection};
 use execution::ExecutionPolicy;
 #[cfg(test)]
@@ -264,7 +264,7 @@ pub struct RunModule {
     workspaces: WorkspaceModule,
     engine: Arc<dyn ProgramEngine>,
     upstream: Arc<dyn UpstreamSender>,
-    clock: Arc<dyn Clock>,
+    clock: Arc<dyn coral_db::Clock>,
     execution_policy: ExecutionPolicy,
     value_limits: coral_value::ValueLimits,
     applied_output_cap: AppliedOutputCap,
@@ -351,7 +351,7 @@ impl RunModule {
                 ProductionUpstream::new(outbound.policy())?
                     .with_attribution_headers(outbound.attribution_headers()),
             ),
-            clock: Arc::new(SystemClock),
+            clock: Arc::new(coral_db::SystemClock),
             execution_policy: ExecutionPolicy::production(),
             value_limits: coral_value::ValueLimits::default(),
             applied_output_cap: limits.applied_output_cap(),
@@ -371,6 +371,13 @@ impl RunModule {
         })
     }
 
+    /// Stamps Run acceptance, deadlines, and sweeps with `clock`.
+    #[must_use]
+    pub fn with_clock(mut self, clock: Arc<dyn coral_db::Clock>) -> Self {
+        self.clock = clock;
+        self
+    }
+
     #[cfg(test)]
     pub(crate) fn with_adapters(
         database: Arc<Database>,
@@ -378,7 +385,7 @@ impl RunModule {
         providers: coral_provider::ProviderModule,
         engine: Arc<dyn ProgramEngine>,
         upstream: Arc<dyn UpstreamSender>,
-        clock: Arc<dyn Clock>,
+        clock: Arc<dyn coral_db::Clock>,
         observers: TestObservers,
     ) -> Self {
         let wakes = run_wake::RunWakes::new(database.clone());
@@ -561,8 +568,8 @@ impl RunModule {
         }
     }
 
-    fn now(&self) -> Result<i64, Error> {
-        self.clock.now_unix_nanos().map_err(Error::Clock)
+    fn now(&self) -> i64 {
+        self.clock.now().get()
     }
 
     /// Whether this process still hosts the Run's loop.

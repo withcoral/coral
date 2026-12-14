@@ -134,7 +134,7 @@ impl RunModule {
     /// Joins an upper owner's authorized snapshot for one page's source-free Run
     /// summaries, read in one statement; `runs` is at most one page of 100 Runs.
     /// # Errors
-    /// Returns a persistence or clock failure; each absent or unauthorized Run
+    /// Returns a persistence failure; each absent or unauthorized Run
     /// answers [`Error::RunNotFound`] from [`RunSummaries::of`].
     pub async fn summaries_in_transaction<'a>(
         &self,
@@ -142,6 +142,6 @@ impl RunModule {
         authority: &HistoryAuthority,
         runs: impl IntoIterator<Item = (&'a WorkspaceId, &'a RunId)>,
     ) -> Result<RunSummaries, Error> {
-        crate::history_repository::run_summaries(tx, authority, runs, self.now()?).await
+        crate::history_repository::run_summaries(tx, authority, runs, self.now()).await
     }
 }

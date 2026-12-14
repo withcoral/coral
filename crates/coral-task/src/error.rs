@@ -28,9 +28,6 @@ pub enum Error {
     /// Coral could not issue an unused Task identifier.
     #[error("Task identifier could not be issued: {0}")]
     IdentifierIssuance(String),
-    /// The Workspace is absent or inaccessible to this Principal.
-    #[error("Workspace was not found")]
-    WorkspaceNotFound,
     /// The authenticated Principal cannot perform this action.
     #[error("permission denied: {0}")]
     PermissionDenied(&'static str),
@@ -64,7 +61,6 @@ impl Error {
             | Self::InteractionNotFound
             | Self::SnapshotTooLarge
             | Self::IdentifierIssuance(_)
-            | Self::WorkspaceNotFound
             | Self::PermissionDenied(_)
             | Self::CorruptData(_) => None,
         }
@@ -87,6 +83,30 @@ impl Error {
                 debug_assert!(other.database_error().is_none());
                 Err(other)
             }
+        }
+    }
+
+    /// The Workspace refusal this error wraps, directly or through another
+    /// module's error. A refusal reads the same whichever module wrapped
+    /// it, so a caller reports it without naming that module's variants.
+    #[must_use]
+    pub const fn workspace_refusal(&self) -> Option<coral_workspace::AuthorityRefusal> {
+        match self {
+            Self::Workspace(error) => error.refusal(),
+            Self::Search(error) => error.workspace_refusal(),
+            Self::Tools(error) => error.workspace_refusal(),
+            Self::Run(error) => error.workspace_refusal(),
+            // Name every variant so a new one that wraps a Workspace error
+            // is found here.
+            Self::InvalidInput(_)
+            | Self::TaskNotFound
+            | Self::TaskClosed
+            | Self::InteractionNotFound
+            | Self::SnapshotTooLarge
+            | Self::IdentifierIssuance(_)
+            | Self::PermissionDenied(_)
+            | Self::CorruptData(_)
+            | Self::Database(_) => None,
         }
     }
 }
@@ -155,6 +175,42 @@ mod tests {
         ] {
             assert!(error.database_error().is_none(), "{error:?}");
             error.into_database_error().expect_err("no database error");
+        }
+    }
+
+    // Catches: a Workspace refusal that a caller of Task cannot find because
+    // a Run, Search or authored Tool error holds it.
+    #[test]
+    fn a_task_error_states_the_workspace_refusal_it_wraps() {
+        use coral_workspace::AuthorityRefusal as Refusal;
+        for (error, refusal) in [
+            (
+                Error::Workspace(coral_workspace::Error::WorkspaceNotFound),
+                Some(Refusal::WorkspaceNotFound),
+            ),
+            (
+                Error::Search(coral_search::Error::Workspace(
+                    coral_workspace::Error::WorkspaceArchived,
+                )),
+                Some(Refusal::WorkspaceArchived),
+            ),
+            (
+                Error::Tools(coral_tools::Error::Workspace(
+                    coral_workspace::Error::AgentDisabled,
+                )),
+                Some(Refusal::AgentDisabled),
+            ),
+            (
+                Error::Run(coral_run::Error::Workspace(
+                    coral_workspace::Error::AgentRegistrationExpired,
+                )),
+                Some(Refusal::AgentRegistrationExpired),
+            ),
+            (Error::Workspace(coral_workspace::Error::EtagMismatch), None),
+            (Error::Run(coral_run::Error::RunNotFound), None),
+            (Error::TaskNotFound, None),
+        ] {
+            assert_eq!(error.workspace_refusal(), refusal, "{error:?}");
         }
     }
 }

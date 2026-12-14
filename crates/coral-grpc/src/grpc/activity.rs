@@ -24,9 +24,9 @@ fn approval_state(state: S) -> &'static str {
 /// wraps another module's reports what that error reports alone.
 pub(super) fn error(error: coral_task::Error) -> Status {
     match error {
-        coral_task::Error::TaskNotFound
-        | coral_task::Error::InteractionNotFound
-        | coral_task::Error::WorkspaceNotFound => status::not_found(),
+        coral_task::Error::TaskNotFound | coral_task::Error::InteractionNotFound => {
+            status::not_found()
+        }
         coral_task::Error::PermissionDenied(_) => status::permission_denied(),
         coral_task::Error::InvalidInput(_) => status::invalid(),
         coral_task::Error::Workspace(error) => super::workspaces::error(error),
@@ -840,7 +840,10 @@ mod tests {
         let cases = [
             (coral_task::Error::TaskNotFound, Code::NotFound),
             (coral_task::Error::InteractionNotFound, Code::NotFound),
-            (coral_task::Error::WorkspaceNotFound, Code::NotFound),
+            (
+                coral_task::Error::Workspace(coral_workspace::Error::WorkspaceNotFound),
+                Code::NotFound,
+            ),
             (
                 coral_task::Error::Workspace(coral_workspace::Error::AgentNotFound),
                 Code::NotFound,

@@ -107,8 +107,8 @@ impl RunModule {
     ///
     /// # Errors
     ///
-    /// Returns a clock failure, or a database failure of the election or of
-    /// a read; the next pass tries again.
+    /// Returns a database failure of the election or of a read; the next pass
+    /// tries again.
     pub async fn sweep_runs(&self) -> Result<Option<Swept>, Error> {
         self.sweep(Pass::Periodic, PASS_LIMIT).await
     }
@@ -123,7 +123,8 @@ impl RunModule {
     ///
     /// # Errors
     ///
-    /// As [`Self::sweep_runs`].
+    /// Returns a database failure of the election or of a read; a periodic
+    /// pass tries again.
     pub async fn sweep_runs_at_boot(&self) -> Result<Option<Swept>, Error> {
         self.sweep(Pass::Boot, PASS_LIMIT).await
     }
@@ -136,12 +137,12 @@ impl RunModule {
     ///
     /// # Errors
     ///
-    /// Returns a clock failure or a database failure of a read.
+    /// Returns a database failure of a read.
     pub async fn release_run_executor(&self, run_executor_id: &str) -> Result<Swept, Error> {
         if self.admission.check().is_err() {
             return Ok(Swept::default());
         }
-        let now = self.now()?;
+        let now = self.now();
         match leases::find(&*self.database, run_executor_id).await? {
             Some(lease) => self.release(&lease, now, PASS_LIMIT).await,
             None => Ok(Swept::default()),
@@ -154,7 +155,7 @@ impl RunModule {
         if self.admission.check().is_err() {
             return Ok(None);
         }
-        let now = UnixNanos::new(self.now()?);
+        let now = UnixNanos::new(self.now());
         let sqlite_boot = pass == Pass::Boot && self.database.system() == DatabaseSystem::Sqlite;
         if !run_repository::elect_sweeper(
             &self.database,

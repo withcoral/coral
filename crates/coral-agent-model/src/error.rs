@@ -74,6 +74,51 @@ impl Error {
             Self::Unavailable => "unavailable",
         }
     }
+
+    /// The database error behind this one, if any. A module that wraps this
+    /// error asks here, so it never lists another module's variants.
+    #[must_use]
+    pub const fn database_error(&self) -> Option<&coral_db::Error> {
+        match self {
+            Self::Database(error) => Some(error),
+            // Name every variant so a new one that holds a database error
+            // is found here.
+            Self::PermissionDenied
+            | Self::Invalid(_)
+            | Self::NotSet
+            | Self::AlreadySet
+            | Self::WorkspaceArchived
+            | Self::EtagMismatch
+            | Self::Sealing
+            | Self::NoTester
+            | Self::CorruptData(_)
+            | Self::Unavailable => None,
+        }
+    }
+
+    /// The database error behind this one, by value, or this error back
+    /// when it holds none. [`Self::database_error`] says which it is.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error itself when no database error is behind it.
+    pub fn into_database_error(self) -> Result<coral_db::Error, Self> {
+        match self {
+            Self::Database(error) => Ok(error),
+            // Name every variant so a new one that holds a database error
+            // is found here.
+            Self::PermissionDenied
+            | Self::Invalid(_)
+            | Self::NotSet
+            | Self::AlreadySet
+            | Self::WorkspaceArchived
+            | Self::EtagMismatch
+            | Self::Sealing
+            | Self::NoTester
+            | Self::CorruptData(_)
+            | Self::Unavailable => Err(self),
+        }
+    }
 }
 
 impl From<coral_workspace::Error> for Error {
@@ -120,6 +165,45 @@ impl From<coral_workspace::Error> for Error {
                 | Workspace::Database(_)
                 | Workspace::EventFields(_),
             ) => Self::Unavailable,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Error, InvalidSetting};
+
+    // Catches: a database error behind `coral_agent_model::Error` being hidden
+    // from callers that inspect or unwrap database failures.
+    #[test]
+    fn an_agent_model_error_states_the_database_error_behind_it() {
+        let database = Error::Database(coral_db::Error::WriterBusy);
+        assert!(
+            database
+                .database_error()
+                .is_some_and(coral_db::Error::is_unanswered)
+        );
+        assert!(matches!(
+            database.into_database_error(),
+            Ok(coral_db::Error::WriterBusy)
+        ));
+
+        for error in [
+            Error::PermissionDenied,
+            Error::Invalid(InvalidSetting::Model),
+            Error::NotSet,
+            Error::AlreadySet,
+            Error::WorkspaceArchived,
+            Error::EtagMismatch,
+            Error::Sealing,
+            Error::NoTester,
+            Error::CorruptData("row"),
+            Error::Unavailable,
+        ] {
+            assert!(error.database_error().is_none(), "{error:?}");
+            let label = format!("{error:?}");
+            let back = error.into_database_error().expect_err("no database error");
+            assert_eq!(format!("{back:?}"), label);
         }
     }
 }

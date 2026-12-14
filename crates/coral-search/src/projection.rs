@@ -89,7 +89,7 @@ fn retriever_status(status: &RetrieverStatus) -> Option<SearchRetrieverStatus> {
     let state = match status.state() {
         RetrieverState::Partial => SearchRetrieverState::Partial,
         RetrieverState::Error => SearchRetrieverState::Error,
-        RetrieverState::ResultsFound | RetrieverState::Empty | RetrieverState::Skipped => {
+        RetrieverState::ResultsFound | RetrieverState::Empty => {
             return None;
         }
     };

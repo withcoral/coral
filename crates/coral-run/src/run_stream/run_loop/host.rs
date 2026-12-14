@@ -88,22 +88,8 @@ pub(crate) async fn host(
         }
         #[cfg(test)]
         module.execution_observer.loop_message_dequeued();
-        // A clock that fails is an operational failure like a failed commit:
-        // the loop stops first, then still applies the message it dequeued,
-        // so a Program that ends under a broken clock still reaches its
-        // terminal write (which fails on the same clock and retires the loop).
         effects = Vec::new();
-        let now = match module.now() {
-            Ok(now) => now.max(accepted.accepted_at_unix_nanos),
-            Err(_clock) => {
-                effects = apply(
-                    &mut state,
-                    Message::CommitRejected(CommitRejection::Failed),
-                    accepted.accepted_at_unix_nanos,
-                );
-                accepted.accepted_at_unix_nanos
-            }
-        };
+        let now = module.now().max(accepted.accepted_at_unix_nanos);
         effects.extend(apply(&mut state, message, now));
         // Apply everything that arrived meanwhile, in arrival order; then
         // commit when free.
@@ -860,7 +846,7 @@ async fn commit_once(
         if written.moved_on(&run, claim_id) || carries_covered {
             return Err(CommitFailure::Moved(Box::new(run)));
         }
-        let now = module.now()?.max(run.accepted_at_unix_nanos);
+        let now = module.now().max(run.accepted_at_unix_nanos);
         if let Some(rejection) = refused {
             return Err(CommitFailure::Rejected(rejection));
         }

@@ -24,7 +24,6 @@ use crate::compile_trace::ServedBy;
 use crate::compile_wire::{ProtocolError, Read, Takes};
 use crate::link::{KEEPALIVE, Token};
 use crate::relay::CompileRelay;
-use crate::time;
 use crate::wire::v1::compile::Call;
 use crate::wire::v1::link_service_server::{LinkService, LinkServiceServer};
 use crate::wire::v1::{
@@ -1071,6 +1070,7 @@ pub struct LinkServer {
     pub(crate) credentials: Credentials,
     pub(crate) streams: PullStreams,
     pub(crate) database: Arc<Database>,
+    pub(crate) clock: Arc<dyn coral_db::Clock>,
     /// This Coral Instance's id, which Welcome carries.
     pub(crate) coral_instance_id: String,
     pub(crate) timing: Timing,
@@ -1091,10 +1091,18 @@ impl LinkServer {
             credentials,
             streams: PullStreams::default(),
             database,
+            clock: Arc::new(coral_db::SystemClock),
             coral_instance_id,
             timing: Timing::default(),
             run_streams: None,
         }
+    }
+
+    /// Stamps leases and relayed compiles with `clock`.
+    #[must_use]
+    pub fn with_clock(mut self, clock: Arc<dyn coral_db::Clock>) -> Self {
+        self.clock = clock;
+        self
     }
 
     /// Serves Run streams with `server`.
@@ -1121,6 +1129,7 @@ impl LinkServer {
 
     fn relay(&self) -> CompileRelay {
         CompileRelay::new(self.database.clone(), &self.coral_instance_id)
+            .with_clock(self.clock.clone())
     }
 
     /// Serves the link over plaintext HTTP/2 on `listener` until `shutdown`
@@ -1404,7 +1413,7 @@ impl PullService {
     }
 
     async fn renew(&self, run_executor_id: &str, kind: Kind) -> Result<(), coral_db::Error> {
-        let lease_until = time::unix_now().saturating_add(self.link.timing.lease);
+        let lease_until = self.link.clock.now().saturating_add(self.link.timing.lease);
         lease_repository::renew(&self.link.database, run_executor_id, kind, lease_until).await
     }
 }

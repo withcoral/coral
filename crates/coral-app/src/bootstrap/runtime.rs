@@ -309,6 +309,8 @@ pub struct RunningRuntime {
     mcp_http: RunningMcpHttpServer,
     lifecycle: Option<RunningLifecycleServer>,
     sign_in_mode: Option<coral_sign_in::ModeName>,
+    #[cfg(test)]
+    invite_mode: coral_workspace::InviteMode,
 }
 
 impl RunningRuntime {
@@ -448,7 +450,11 @@ impl RunningRuntime {
                 mcp_http,
                 lifecycle,
                 sign_in_mode: _,
+                #[cfg(test)]
+                invite_mode,
             } = self;
+            #[cfg(test)]
+            let _ = invite_mode;
             grpc.drain_runs().await;
             shutdown_components(grpc, auth_support, Some(mcp_http), lifecycle)
                 .await
@@ -503,6 +509,8 @@ async fn start_inner(builder: PreparedServerBuilder) -> Result<RunningRuntime, R
         .compose(session_auth)
         .await
         .map_err(RuntimeError::StartGrpc)?;
+    #[cfg(test)]
+    let invite_mode = private_listeners.invite_mode;
     let grpc = private_listeners
         .serve(engine)
         .await
@@ -560,6 +568,8 @@ async fn start_inner(builder: PreparedServerBuilder) -> Result<RunningRuntime, R
         mcp_http,
         lifecycle,
         sign_in_mode,
+        #[cfg(test)]
+        invite_mode,
     })
 }
 
