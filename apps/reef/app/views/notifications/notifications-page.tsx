@@ -1,7 +1,10 @@
 import { CatalogToolbar } from '@/components/catalog'
 import { Banner, Button, Card, Typography } from '@/wax/components'
+import { Icon } from '@/wax/components/icon'
 import { Switch } from '@/wax/components/inputs/switch'
 import { PageLayout } from '@/wax/components/page-layout'
+
+import * as styles from './notifications-page.css'
 
 const label = 'Notifications in this browser'
 
@@ -40,6 +43,9 @@ export function NotificationsPage({
             </Banner>
           )}
           {error && <Banner variant="error">{error}</Banner>}
+          {enabled && !blocked && status === 'accepted' && (
+            <Banner variant="success">Test notification accepted by the push service.</Banner>
+          )}
           <Card.Card
             title={label}
             description="Get a notification when a request needs you."
@@ -53,20 +59,43 @@ export function NotificationsPage({
             }
           >
             {enabled && !blocked && (
-              <Button.TextButton
-                type="button"
-                variant="secondary"
-                disabled={busy}
-                busy={status === 'test'}
-                onClick={onTest}
-              >
-                Send a test
-              </Button.TextButton>
+              <div className={styles.test}>
+                <div className={styles.controls}>
+                  <Typography.BodyLargeStrong>Test notification</Typography.BodyLargeStrong>
+                  <Typography.Body variant="tertiary">
+                    Check that notifications reach this browser.
+                  </Typography.Body>
+                  <Button.TextButton
+                    type="button"
+                    size="22"
+                    variant="secondary"
+                    disabled={busy}
+                    busy={status === 'test'}
+                    onClick={onTest}
+                  >
+                    Send a test
+                  </Button.TextButton>
+                </div>
+                <div className={styles.preview}>
+                  <Typography.BodyStrong>Preview</Typography.BodyStrong>
+                  <Card.Container compact>
+                    <div className={styles.message}>
+                      <Icon name="Coral" size="24" color="orange" />
+                      <div className={styles.copy}>
+                        <Typography.BodyStrong variant="primary">
+                          Coral test notification
+                        </Typography.BodyStrong>
+                        <Typography.Body>Notifications are on in this browser.</Typography.Body>
+                      </div>
+                      <Typography.BodySmall variant="tertiary" className={styles.time}>
+                        now
+                      </Typography.BodySmall>
+                    </div>
+                  </Card.Container>
+                </div>
+              </div>
             )}
           </Card.Card>
-          {enabled && !blocked && status === 'accepted' && (
-            <Banner variant="success">Test notification accepted by the push service.</Banner>
-          )}
         </>
       )}
     </PageLayout>
