@@ -7604,22 +7604,17 @@ name = "xtask"
 version = "1.17.0"
 dependencies = [
  "anyhow",
- "assert_cmd",
  "base64 0.23.1",
  "clap",
  "prost",
  "prost-types",
- "reqwest",
  "serde",
  "serde_json",
  "serde_yaml",
  "sha2",
  "tempfile",
- "thiserror",
  "toml",
  "tonic-prost-build",
- "url",
- "urlencoding",
  "uuid",
 ]
 

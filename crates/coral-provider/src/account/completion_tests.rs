@@ -81,10 +81,18 @@ async fn initial_completion_fence(for_agent: bool, shared: bool) {
     } else {
         AccountScope::User
     };
+    let host_client =
+        OAuthClient::from_provider("https://coral.example.test/oauth/callback".into()).unwrap();
     if shared {
         assert!(
             accounts
-                .start_secret(&context, scope, provider.id(), authorization_request())
+                .start_authorization(
+                    &context,
+                    scope,
+                    provider.id(),
+                    host_client.clone(),
+                    authorization_request(),
+                )
                 .await
                 .is_err(),
             "initial shared connection cannot replace published credentials"
@@ -132,7 +140,13 @@ async fn initial_completion_fence(for_agent: bool, shared: bool) {
             .await
             .unwrap(),
         AccountScope::Shared => accounts
-            .start_secret(&context, scope, provider.id(), authorization_request())
+            .start_authorization(
+                &context,
+                scope,
+                provider.id(),
+                host_client.clone(),
+                authorization_request(),
+            )
             .await
             .unwrap(),
     };
@@ -448,7 +462,13 @@ async fn a_published_basic_provider_connects_own_and_shared_accounts() {
         .await
         .unwrap();
     let started = accounts
-        .start_secret(&context, scope, shared.id(), authorization_request())
+        .start_authorization(
+            &context,
+            scope,
+            shared.id(),
+            OAuthClient::from_provider("https://coral.example.test/oauth/callback".into()).unwrap(),
+            authorization_request(),
+        )
         .await
         .unwrap();
     let submitted = accounts

@@ -78,6 +78,7 @@ coral-sign-in = { workspace = true, features = ["test-support"] }
 coral-run = { workspace = true, features = ["test-support"] }
 coral-telemetry = { workspace = true, features = ["test-support"] }
 coral-workspace = { workspace = true, features = ["test-fixtures"] }
+coral-provider = { workspace = true, features = ["test-fixtures"] }
 coral-search = { workspace = true, features = ["test-fixtures"] }
 tonic-health.workspace = true
 coral-test-support.workspace = true

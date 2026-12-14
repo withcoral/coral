@@ -6,14 +6,20 @@ use coral_catalog::{
     McpDiscoverySnapshot, OpenApiDocument, ProviderGenerationId, ProviderSetupInput,
     ProviderSetupInputDigest, ProviderSetupInputKind,
 };
-use coral_db::{Database, QueryExecutor, Transaction, UnixNanos};
+#[cfg(any(test, feature = "test-fixtures"))]
+use coral_db::Database;
+use coral_db::{QueryExecutor, Transaction, UnixNanos};
 use coral_telemetry::TraceId;
-use coral_workspace::{AuthoritySource, UserId};
+#[cfg(any(test, feature = "test-fixtures"))]
+use coral_workspace::AuthoritySource;
+use coral_workspace::UserId;
 
+#[cfg(any(test, feature = "test-fixtures"))]
+use crate::AdministrativeLifecycleEvent;
 use crate::{
-    AdministrativeLifecycleEvent, Error, LifecycleAction, LifecycleActor, LifecycleOutcome,
-    Provider, ProviderDisplayName, ProviderId, ProviderPublicationId, ProviderSetup,
-    ProviderSetupId, ProviderSetupState, ProviderState,
+    Error, LifecycleAction, LifecycleActor, LifecycleOutcome, Provider, ProviderDisplayName,
+    ProviderId, ProviderPublicationId, ProviderSetup, ProviderSetupId, ProviderSetupState,
+    ProviderState,
 };
 
 impl ProviderState {
@@ -419,6 +425,7 @@ impl LifecycleAction {
         }
     }
 
+    #[cfg(any(test, feature = "test-fixtures"))]
     pub(crate) fn from_storage_str(value: &str) -> Result<Self, Error> {
         match value {
             "provider_setup.created" => Ok(Self::SetupCreated),
@@ -454,6 +461,7 @@ impl LifecycleAction {
     }
 }
 
+#[cfg(any(test, feature = "test-fixtures"))]
 #[derive(Debug, FromRow)]
 struct LifecycleEventRow {
     workspace_id: Option<String>,
@@ -467,6 +475,7 @@ struct LifecycleEventRow {
     trace_id: String,
 }
 
+#[cfg(any(test, feature = "test-fixtures"))]
 impl LifecycleEventRow {
     fn decode(self) -> Result<AdministrativeLifecycleEvent, Error> {
         let workspace_id = self
@@ -1427,6 +1436,7 @@ pub(super) async fn insert_scoped_lifecycle_event(
     Ok(())
 }
 
+#[cfg(any(test, feature = "test-fixtures"))]
 pub(super) async fn list_lifecycle_events(
     database: &Database,
     workspace_id: &WorkspaceId,
@@ -1434,6 +1444,7 @@ pub(super) async fn list_lifecycle_events(
     list_scoped_lifecycle_events(database, workspace_id, None).await
 }
 
+#[cfg(any(test, feature = "test-fixtures"))]
 pub(super) async fn list_scoped_lifecycle_events(
     database: &Database,
     workspace_id: &WorkspaceId,

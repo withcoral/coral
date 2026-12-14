@@ -721,8 +721,7 @@ impl Engine {
             coral_task::TaskModule::new(Arc::clone(&self.modules.database), workspaces.clone())
                 .with_clock(Arc::clone(clock));
         let runs = self.modules.runs.clone();
-        let commands =
-            coral_task::TaskCommands::new(tasks.clone(), self.modules.search.clone(), runs.clone());
+        let commands = coral_task::TaskCommands::new(tasks.clone(), runs.clone());
         coral_mcp::McpModules::new(
             workspaces,
             tasks,

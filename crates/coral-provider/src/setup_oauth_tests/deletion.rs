@@ -193,10 +193,6 @@ async fn provider_deletion_discards_exchanging_update_callbacks() {
     Box::pin(deletion_fences_callback(true)).await;
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "one OAuth race checks pending and in-flight callbacks through the same deletion journey"
-)]
 async fn deletion_fences_callback(in_flight: bool) {
     let api = OAuthApi::start().await;
     let h = harness(None).await;
@@ -230,19 +226,9 @@ async fn deletion_fences_callback(in_flight: bool) {
     let completing = if in_flight {
         let accounts = h.accounts.clone().with_exchange_gate(gate.clone());
         let context = context.clone();
-        let owner = owner.clone();
-        let id = update.id().clone();
         let state = state.clone();
-        let task = tokio::spawn(async move {
-            accounts
-                .complete_setup_authorization(
-                    &context,
-                    Some((&owner, &id)),
-                    &state,
-                    Secret::new(CODE.into()).unwrap(),
-                )
-                .await
-        });
+        let task =
+            tokio::spawn(async move { accounts.complete_setup_code(&context, &state, CODE).await });
         tokio::time::timeout(std::time::Duration::from_secs(5), gate.entered.notified())
             .await
             .unwrap();
@@ -276,15 +262,7 @@ async fn deletion_fences_callback(in_flight: bool) {
         after.authentication.authorization.unwrap().state,
         SetupAuthorizationState::Canceled
     );
-    let replay = h
-        .accounts
-        .complete_setup_authorization(
-            &context,
-            Some((owner, update.id())),
-            &state,
-            Secret::new(CODE.into()).unwrap(),
-        )
-        .await;
+    let replay = h.accounts.complete_setup_code(&context, &state, CODE).await;
     if in_flight {
         assert!(!replay.unwrap().authentication.authorized);
     } else {
@@ -380,18 +358,7 @@ async fn provider_deletion_discards_in_flight_update_discovery() {
     let completing = {
         let accounts = h.accounts.clone();
         let context = context.clone();
-        let owner = owner.clone();
-        let id = update.id().clone();
-        tokio::spawn(async move {
-            accounts
-                .complete_setup_authorization(
-                    &context,
-                    Some((&owner, &id)),
-                    &state,
-                    Secret::new(CODE.into()).unwrap(),
-                )
-                .await
-        })
+        tokio::spawn(async move { accounts.complete_setup_code(&context, &state, CODE).await })
     };
     tokio::time::timeout(std::time::Duration::from_secs(5), entered.notified())
         .await

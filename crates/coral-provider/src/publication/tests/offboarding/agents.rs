@@ -166,7 +166,7 @@ async fn agent_removal(shared: bool) {
         }
     );
     h.providers
-        .inspect_tool(
+        .materialized_tool(
             &owner,
             workspace.id(),
             provider.id(),

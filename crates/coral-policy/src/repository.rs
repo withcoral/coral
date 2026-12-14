@@ -5,12 +5,16 @@ use coral_db::{Transaction, UnixNanos};
 use coral_provider::ProviderId;
 use coral_telemetry::TraceId;
 use coral_workspace::{AuthoritySource, UserId, WorkspaceId};
-use sea_query::{Expr, ExprTrait as _, Iden, OnConflict, Order, Query};
+#[cfg(any(test, feature = "test-fixtures"))]
+use sea_query::Order;
+use sea_query::{Expr, ExprTrait as _, Iden, OnConflict, Query};
+#[cfg(any(test, feature = "test-fixtures"))]
 use sqlx::FromRow;
 
+#[cfg(any(test, feature = "test-fixtures"))]
+use crate::AdministrativeLifecycleEvent;
 use crate::{
-    AdministrativeLifecycleEvent, Error, ExactToolRules, LifecycleAction, LifecycleOutcome,
-    ToolAccessState, ToolPolicyTarget,
+    Error, ExactToolRules, LifecycleAction, LifecycleOutcome, ToolAccessState, ToolPolicyTarget,
 };
 
 #[derive(Iden)]
@@ -40,6 +44,7 @@ enum ToolPolicyLifecycleEvents {
     TraceId,
 }
 
+#[cfg(any(test, feature = "test-fixtures"))]
 #[derive(Debug, FromRow)]
 struct LifecycleEventRow {
     workspace_id: String,
@@ -54,6 +59,7 @@ struct LifecycleEventRow {
     trace_id: String,
 }
 
+#[cfg(any(test, feature = "test-fixtures"))]
 impl LifecycleEventRow {
     fn decode(self) -> Result<AdministrativeLifecycleEvent, Error> {
         let workspace_id = WorkspaceId::parse(&self.workspace_id).map_err(|_error| {
@@ -354,6 +360,7 @@ pub(super) async fn insert_lifecycle_event(
     Ok(())
 }
 
+#[cfg(any(test, feature = "test-fixtures"))]
 pub(super) async fn list_lifecycle_events_in_transaction(
     transaction: &mut Transaction<'_>,
     workspace_id: &WorkspaceId,

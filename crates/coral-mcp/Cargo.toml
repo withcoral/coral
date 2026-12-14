@@ -50,8 +50,9 @@ opentelemetry.workspace = true
 opentelemetry_sdk = { workspace = true, features = ["testing"] }
 tracing-subscriber.workspace = true
 reqwest.workspace = true
-coral-policy.workspace = true
+coral-policy = { workspace = true, features = ["test-fixtures"] }
 coral-provider = { workspace = true, features = ["test-fixtures"] }
+coral-tools = { workspace = true, features = ["test-fixtures"] }
 coral-test-support.workspace = true
 coral-cloud.workspace = true
 coral-edition.workspace = true

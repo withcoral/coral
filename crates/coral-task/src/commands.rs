@@ -1,24 +1,27 @@
 //! Attributed command choreography. Tool decisions and writes stay with their owners.
+#[cfg(any(test, feature = "test-fixtures"))]
+use crate::DiscoveryContext;
 use crate::{
-    AttemptEvidence, AttemptKind, AttributedCommand, DiscoveryContext, Error, InteractionId,
-    NewTaskCommand, TaskModule,
+    AttemptEvidence, AttemptKind, AttributedCommand, Error, InteractionId, NewTaskCommand,
+    TaskModule,
 };
 use crate::{interaction_repository, repository};
 use coral_db::Transaction;
 use coral_run::RunModule;
+#[cfg(any(test, feature = "test-fixtures"))]
 use coral_search::{SearchPage, SearchRequest, UniversalSearchModule as SearchModule};
 use coral_telemetry::safe;
 
 /// The longest Call Path `describe` accepts. It lives here, not in `CallPath::parse`,
 /// until the catalog marks a Tool with a longer Call Path unavailable: search
 /// builds Tool Call Paths through the same type.
+#[cfg(any(test, feature = "test-fixtures"))]
 const DESCRIBE_CALL_PATH_MAX_BYTES: usize = 1024;
 
 /// Task-aware commands above independently usable operation domains.
 #[derive(Clone)]
 pub struct TaskCommands {
     tasks: TaskModule,
-    search: SearchModule,
     runs: RunModule,
     #[cfg(test)]
     pub(crate) control: std::sync::Arc<crate::command_tests::Control>,
@@ -26,124 +29,12 @@ pub struct TaskCommands {
 impl TaskCommands {
     /// Composes real domain modules; no callbacks or generic operation registry.
     #[must_use]
-    pub fn new(tasks: TaskModule, search: SearchModule, runs: RunModule) -> Self {
+    pub fn new(tasks: TaskModule, runs: RunModule) -> Self {
         Self {
             tasks,
-            search,
             runs,
             #[cfg(test)]
             control: std::sync::Arc::default(),
-        }
-    }
-
-    /// Retains exactly one requested search page before returning it.
-    ///
-    /// No MCP tool calls this: agents discover with `coral.search`
-    /// inside a Run. It still writes the `search` record that Task history
-    /// keeps from before, so tests of retained history make one as Coral did.
-    /// # Errors
-    /// Begin failure prevents discovery; incomplete persistence never implies success.
-    pub async fn search(
-        &self,
-        call: &AttributedCommand,
-        input: coral_search::SearchInput,
-    ) -> Result<SearchPage, Error> {
-        let id = self.begin(call, AttemptKind::Search).await?;
-        let request = match SearchRequest::try_from(input) {
-            Ok(request) => request,
-            Err(error) => return Err(self.reject(call, &id, error.into()).await),
-        };
-        // The retained record names one Provider, as the MCP `search` tool
-        // took it.
-        let provider = match request.provider().values() {
-            [] => None,
-            [provider] => Some(provider.clone()),
-            _ => {
-                let error = coral_search::Error::InvalidInput(
-                    "a Task search names at most one provider".to_owned(),
-                );
-                return Err(self.reject(call, &id, error.into()).await);
-            }
-        };
-        let page = match self
-            .search
-            .search(&call.actor, &call.workspace_id, &request)
-            .await
-        {
-            Ok(page) => page,
-            Err(error) => return Err(self.reject(call, &id, error.into()).await),
-        };
-        let evidence = AttemptEvidence::Discovery {
-            context: DiscoveryContext::Search {
-                query: request
-                    .search_query()
-                    .map(|query| query.as_str().to_owned()),
-                provider,
-                limit: request.limit().value(),
-                offset: request.offset(),
-            },
-            response: coral_search::projection::search(&page),
-        };
-        let mut transaction = self.tasks.database.begin().await?;
-        self.complete(&mut transaction, call, &id, &evidence)
-            .await?;
-        transaction.commit().await?;
-        Ok(page)
-    }
-
-    /// Retains the exact description, including editable source and
-    /// diagnostics, or the `types` of it that the caller names.
-    ///
-    /// No MCP tool calls this, as for [`Self::search`]: it writes the
-    /// `describe` record Task history keeps from before.
-    /// # Errors
-    /// Concealed probes never begin; incomplete recording prevents success.
-    pub async fn describe(
-        &self,
-        call: &AttributedCommand,
-        path: &str,
-        types: &[String],
-    ) -> Result<coral_search::ExactAuthoringDescription, Error> {
-        let parsed = if path.len() > DESCRIBE_CALL_PATH_MAX_BYTES {
-            Err(coral_search::Error::InvalidInput(format!(
-                "Call Path must be at most {DESCRIBE_CALL_PATH_MAX_BYTES} UTF-8 bytes"
-            )))
-        } else {
-            coral_search::CallPath::parse(path)
-        };
-        let path = match parsed {
-            Ok(path) => path,
-            Err(error) => {
-                let id = self.begin(call, AttemptKind::Describe).await?;
-                return Err(self.reject(call, &id, error.into()).await);
-            }
-        };
-        self.search
-            .check_description_visibility(&call.actor, &call.workspace_id, &path)
-            .await?;
-        let id = self.begin(call, AttemptKind::Describe).await?;
-        let result = async {
-            let description = self
-                .search
-                .describe(&call.actor, &call.workspace_id, &path, types)
-                .await?;
-            let evidence = AttemptEvidence::Discovery {
-                context: DiscoveryContext::Describe {
-                    call_path: path.as_str().to_owned(),
-                    types: types.to_vec(),
-                },
-                response: coral_search::projection::exact_description(&description),
-            };
-            let mut transaction = self.tasks.database.begin().await?;
-            self.complete(&mut transaction, call, &id, &evidence)
-                .await?;
-            transaction.commit().await?;
-            Ok(description)
-        }
-        .await;
-        match result {
-            Ok(value) => Ok(value),
-            Err(error) => Err(self.reject(call, &id, error).await),
         }
     }
 
@@ -415,10 +306,121 @@ pub enum RetainedChange<'a> {
     },
 }
 
-/// Writes the Attempts of [`RetainedChange`] as Coral wrote them, so tests
-/// can read retained history. No surface records these now.
+/// Writes retained discovery and authoring Attempts as Coral wrote them, so
+/// tests can read retained history. No surface records these now.
 #[cfg(any(test, feature = "test-fixtures"))]
 impl TaskCommands {
+    /// Retains exactly one requested search page before returning it.
+    ///
+    /// No MCP tool calls this: agents discover with `coral.search`
+    /// inside a Run. It still writes the `search` record that Task history
+    /// keeps from before, so tests of retained history make one as Coral did.
+    /// # Errors
+    /// Begin failure prevents discovery; incomplete persistence never implies success.
+    pub async fn search(
+        &self,
+        search: &SearchModule,
+        call: &AttributedCommand,
+        input: coral_search::SearchInput,
+    ) -> Result<SearchPage, Error> {
+        let id = self.begin(call, AttemptKind::Search).await?;
+        let request = match SearchRequest::try_from(input) {
+            Ok(request) => request,
+            Err(error) => return Err(self.reject(call, &id, error.into()).await),
+        };
+        // The retained record names one Provider, as the MCP `search` tool
+        // took it.
+        let provider = match request.provider().values() {
+            [] => None,
+            [provider] => Some(provider.clone()),
+            _ => {
+                let error = coral_search::Error::InvalidInput(
+                    "a Task search names at most one provider".to_owned(),
+                );
+                return Err(self.reject(call, &id, error.into()).await);
+            }
+        };
+        let page = match search
+            .search(&call.actor, &call.workspace_id, &request)
+            .await
+        {
+            Ok(page) => page,
+            Err(error) => return Err(self.reject(call, &id, error.into()).await),
+        };
+        let evidence = AttemptEvidence::Discovery {
+            context: DiscoveryContext::Search {
+                query: request
+                    .search_query()
+                    .map(|query| query.as_str().to_owned()),
+                provider,
+                limit: request.limit().value(),
+                offset: request.offset(),
+            },
+            response: coral_search::projection::search(&page),
+        };
+        let mut transaction = self.tasks.database.begin().await?;
+        self.complete(&mut transaction, call, &id, &evidence)
+            .await?;
+        transaction.commit().await?;
+        Ok(page)
+    }
+
+    /// Retains the exact description, including editable source and
+    /// diagnostics, or the `types` of it that the caller names.
+    ///
+    /// No MCP tool calls this, as for [`Self::search`]: it writes the
+    /// `describe` record Task history keeps from before.
+    /// # Errors
+    /// Concealed probes never begin; incomplete recording prevents success.
+    pub async fn describe(
+        &self,
+        search: &SearchModule,
+        call: &AttributedCommand,
+        path: &str,
+        types: &[String],
+    ) -> Result<coral_search::ExactAuthoringDescription, Error> {
+        let parsed = if path.len() > DESCRIBE_CALL_PATH_MAX_BYTES {
+            Err(coral_search::Error::InvalidInput(format!(
+                "Call Path must be at most {DESCRIBE_CALL_PATH_MAX_BYTES} UTF-8 bytes"
+            )))
+        } else {
+            coral_search::CallPath::parse(path)
+        };
+        let path = match parsed {
+            Ok(path) => path,
+            Err(error) => {
+                let id = self.begin(call, AttemptKind::Describe).await?;
+                return Err(self.reject(call, &id, error.into()).await);
+            }
+        };
+        search
+            .check_description_visibility(&call.actor, &call.workspace_id, &path)
+            .await?;
+        let id = self.begin(call, AttemptKind::Describe).await?;
+        let result = async {
+            let description = search
+                .describe(&call.actor, &call.workspace_id, &path, types)
+                .await?;
+            let evidence = AttemptEvidence::Discovery {
+                context: DiscoveryContext::Describe {
+                    call_path: path.as_str().to_owned(),
+                    types: types.to_vec(),
+                },
+                response: coral_search::projection::exact_description(&description),
+            };
+            let mut transaction = self.tasks.database.begin().await?;
+            self.complete(&mut transaction, call, &id, &evidence)
+                .await?;
+            transaction.commit().await?;
+            Ok(description)
+        }
+        .await;
+        match result {
+            Ok(value) => Ok(value),
+            Err(error) => Err(self.reject(call, &id, error).await),
+        }
+    }
+
     /// Makes `change` through `functions` as `call`'s Principal and
     /// completes its Attempt, naming the function, in one transaction. A
     /// failure records the Attempt's rejection. Coral refused a delete of an

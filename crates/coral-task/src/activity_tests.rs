@@ -18,6 +18,7 @@ async fn activity_observation_wakes_for_task_creation_interactions_and_ending() 
     );
     f.commands
         .search(
+            &f.search,
             &f.call(&goal, "Find tools"),
             coral_search::SearchInput::default(),
         )
@@ -61,7 +62,7 @@ async fn context_impact_task_total_includes_unloaded_measurements_and_ignores_no
     let call = f.call(&goal, "Find tools");
     for _ in 0..2 {
         f.commands
-            .search(&call, coral_search::SearchInput::default())
+            .search(&f.search, &call, coral_search::SearchInput::default())
             .await
             .unwrap();
     }
@@ -185,7 +186,7 @@ async fn activity_summary_counts_context_as_the_task_total_does() {
     let goal = f.goal().await;
     let call = f.call(&goal, "Find tools");
     f.commands
-        .search(&call, coral_search::SearchInput::default())
+        .search(&f.search, &call, coral_search::SearchInput::default())
         .await
         .unwrap();
     let run = f
@@ -211,7 +212,7 @@ async fn activity_summary_counts_context_as_the_task_total_does() {
         TaskIntent::parse("Find agent tools").unwrap(),
     );
     f.commands
-        .search(&agent_call, coral_search::SearchInput::default())
+        .search(&f.search, &agent_call, coral_search::SearchInput::default())
         .await
         .unwrap();
 
@@ -271,7 +272,7 @@ async fn child_viewports_seek_bounded_history_and_refresh_around_an_authorized_a
     };
     for _ in 0..8 {
         f.commands
-            .search(&call, coral_search::SearchInput::default())
+            .search(&f.search, &call, coral_search::SearchInput::default())
             .await
             .unwrap();
     }
@@ -296,7 +297,7 @@ async fn child_viewports_seek_bounded_history_and_refresh_around_an_authorized_a
         .id
         .clone();
     f.commands
-        .search(&call, coral_search::SearchInput::default())
+        .search(&f.search, &call, coral_search::SearchInput::default())
         .await
         .unwrap();
     let refreshed = f
@@ -348,6 +349,7 @@ async fn context_impact_is_partial_while_a_run_runs_and_skips_an_unmeasured_chil
     assert_eq!(task_impact(&f, &goal).await, (Some(0), false), "empty goal");
     f.commands
         .search(
+            &f.search,
             &f.call(&goal, "Find tools"),
             coral_search::SearchInput::default(),
         )
@@ -399,6 +401,7 @@ async fn context_impact_is_partial_while_a_run_runs_and_skips_an_unmeasured_chil
         .unwrap();
     f.commands
         .search(
+            &f.search,
             &f.call(&goal, "Invalid search"),
             coral_search::SearchInput {
                 limit: Some(0),
@@ -483,7 +486,7 @@ async fn filled_task(f: &Fixture, workspace: &coral_workspace::WorkspaceId, runs
     // The same leading children, so both windows read the same kind of row.
     for _ in 0..WINDOW {
         f.commands
-            .search(&call, coral_search::SearchInput::default())
+            .search(&f.search, &call, coral_search::SearchInput::default())
             .await
             .unwrap();
     }
@@ -494,7 +497,7 @@ async fn filled_task(f: &Fixture, workspace: &coral_workspace::WorkspaceId, runs
             submitted.push(run.run_id().clone());
         } else {
             f.commands
-                .search(&call, coral_search::SearchInput::default())
+                .search(&f.search, &call, coral_search::SearchInput::default())
                 .await
                 .unwrap();
         }
@@ -1316,7 +1319,11 @@ async fn activity_roots_and_interactions_send_a_constant_number_of_statements_ac
     };
     let search = async |goal: &Task, intent: &str| {
         f.commands
-            .search(&f.call(goal, intent), coral_search::SearchInput::default())
+            .search(
+                &f.search,
+                &f.call(goal, intent),
+                coral_search::SearchInput::default(),
+            )
             .await
             .unwrap();
     };

@@ -925,11 +925,11 @@ async fn dispatches_the_resolved_generation_after_regeneration_at(point: GatePoi
     assert!(matches!(
         fixture
             .providers
-            .inspect_tool(
+            .inspect_tool_summary(
                 &tool.user,
                 &tool.workspace_id,
                 &tool.provider_id,
-                &ToolKey::parse("getForecast").expect("old Tool Key"),
+                "getForecast",
             )
             .await,
         Err(coral_provider::Error::ToolNotFound)

@@ -30,11 +30,10 @@ async fn current_mcp_catalog_can_change_application_and_complete_fresh_discovery
         .unwrap();
     let completed = h
         .accounts
-        .complete_setup_authorization(
+        .complete_setup_code(
             &context,
-            Some((owner, setup.id())),
             &state_of(&started.authorization.unwrap().authorization_url.unwrap()),
-            Secret::new(CODE.into()).unwrap(),
+            CODE,
         )
         .await
         .unwrap();
@@ -130,12 +129,7 @@ async fn current_mcp_catalog_can_change_application_and_complete_fresh_discovery
     );
     let completed = h
         .accounts
-        .complete_setup_authorization(
-            &context,
-            Some((owner, update.id())),
-            &state_of(&navigation),
-            Secret::new(CODE.into()).unwrap(),
-        )
+        .complete_setup_code(&context, &state_of(&navigation), CODE)
         .await
         .unwrap();
     assert!(completed.authentication.authorized);
@@ -213,11 +207,10 @@ async fn authenticated_update_renews_expired_borrowed_material_without_reconnect
         .unwrap();
     let completed = h
         .accounts
-        .complete_setup_authorization(
+        .complete_setup_code(
             &context,
-            Some((owner, setup.id())),
             &state_of(&started.authorization.unwrap().authorization_url.unwrap()),
-            Secret::new(CODE.into()).unwrap(),
+            CODE,
         )
         .await
         .unwrap();

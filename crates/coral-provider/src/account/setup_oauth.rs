@@ -9,7 +9,6 @@ use coral_workspace::WorkspaceId;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use coral_catalog::AuthenticationConfiguration;
 use coral_catalog::{OAuthClientBootstrap, ProviderSetupInputDigest};
-use coral_credentials::Secret;
 use coral_db::{Transaction, UnixNanos};
 use coral_workspace::{AuthoritySource, ChangeContext};
 use sha2::{Digest as _, Sha256};
@@ -17,9 +16,8 @@ use uuid::Uuid;
 
 use super::callback::CallbackResponse;
 use super::setup::{
-    SETUP_AUTHORIZATION_LIFETIME, SetupAuthentication, SetupAuthorizationCompletion,
-    SetupAuthorizationState, SetupOAuthClient, StoredClient, StoredRequirement,
-    callback_state_digest,
+    SETUP_AUTHORIZATION_LIFETIME, SetupAuthentication, SetupAuthorizationState, SetupOAuthClient,
+    StoredClient, StoredRequirement, callback_state_digest,
 };
 use super::setup_repository::{load, locate_by_callback_state, scrub};
 use super::{AccountModule, ProviderAccountId, oauth, repository, setup_repository};
@@ -261,29 +259,12 @@ impl AccountModule {
     /// Completes one exact callback: resolves the Setup from the state, exchanges
     /// the code once, seals the credential, then runs authenticated discovery for
     /// a Setup awaiting it. The accepted exchange survives caller loss.
-    ///
-    /// # Errors
-    /// Rejects an unknown, superseded, or forged state, another actor, a Setup
-    /// that no longer serves the flow, and an `expected` Setup that disagrees
-    /// with the one the state names. A replayed callback returns the committed result.
-    pub async fn complete_setup_authorization(
-        &self,
-        context: &ChangeContext,
-        expected: Option<(&WorkspaceId, &ProviderSetupId)>,
-        state: &str,
-        code: Secret,
-    ) -> Result<SetupAuthorizationCompletion, Error> {
-        self.complete_setup_callback(context, expected, state, CallbackResponse::Code(code))
-            .await
-    }
-
     pub(super) async fn complete_setup_callback(
         &self,
         context: &ChangeContext,
-        expected: Option<(&WorkspaceId, &ProviderSetupId)>,
         state: &str,
         response: CallbackResponse,
-    ) -> Result<SetupAuthorizationCompletion, Error> {
+    ) -> Result<(WorkspaceId, ProviderSetupId), Error> {
         if state.is_empty() || state.len() > 1024 {
             return Err(Error::AccountInput);
         }
@@ -291,28 +272,19 @@ impl AccountModule {
         let located = locate_by_callback_state(&mut tx, state).await?;
         tx.rollback().await?;
         let (owner, id) = located.ok_or(Error::AccountInput)?;
-        if expected.is_some_and(|(expected_owner, expected_id)| {
-            expected_owner != &owner || expected_id != &id
-        }) {
-            return Err(Error::AccountInput);
-        }
         let module = self.clone();
         let context = context.clone();
         let state = state.to_owned();
         let task_owner = owner.clone();
         let task_id = id.clone();
-        let authentication = tokio::spawn(async move {
+        let _authentication = tokio::spawn(async move {
             module
                 .exchange_and_settle(&context, &task_owner, &task_id, &state, response)
                 .await
         })
         .await
         .map_err(|_error| Error::Internal(crate::InternalFault::TaskStopped))??;
-        Ok(SetupAuthorizationCompletion {
-            owner,
-            setup_id: id,
-            authentication,
-        })
+        Ok((owner, id))
     }
 
     /// Retries authenticated discovery with the sealed credential, without new consent.

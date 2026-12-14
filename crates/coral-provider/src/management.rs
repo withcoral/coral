@@ -151,28 +151,6 @@ impl ProviderModule {
         })
     }
 
-    /// Lists exact Workspace Providers under current inspection authority.
-    /// A Provider whose Tools `actor` does not reach is left out.
-    ///
-    /// # Errors
-    /// Returns current Workspace authority or persistence failures.
-    pub async fn inspect_providers(
-        &self,
-        actor: &AuthenticatedUser,
-        workspace: &WorkspaceId,
-    ) -> Result<Vec<Provider>, Error> {
-        let mut tx = self.database.begin_read_snapshot().await?;
-        let evidence = self.management_authority(&mut tx, actor, workspace).await?;
-        let mut result = Vec::new();
-        for stored in crate::listed_providers(&mut tx, workspace, None).await? {
-            if crate::inspects(&mut tx, &evidence, &stored).await? {
-                result.push(stored.provider);
-            }
-        }
-        tx.rollback().await?;
-        Ok(result)
-    }
-
     /// Names the Active Providers an Owner added to each of `workspaces` that
     /// `actor` may inspect, alphabetically ignoring case, for display. Every
     /// Principal reaches such a Provider, so no per-Provider check applies; the
@@ -257,6 +235,41 @@ impl ProviderModule {
             );
         }
         Ok(published)
+    }
+
+    /// Lists every Workspace Provider that `actor` reaches at `now` in a read
+    /// snapshot.
+    ///
+    /// # Errors
+    /// Returns current Workspace authority, persistence, or corrupt-evidence failures.
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub async fn published_providers(
+        &self,
+        actor: &coral_workspace::AuthenticatedPrincipal,
+        workspace: &WorkspaceId,
+        now: coral_db::UnixNanos,
+    ) -> Result<Vec<crate::PublishedProvider>, Error> {
+        let mut tx = self.database.begin_read_snapshot().await?;
+        let published = self
+            .published_providers_in_snapshot(&mut tx, actor, workspace, now)
+            .await;
+        tx.rollback().await?;
+        published
+    }
+
+    /// Returns the Workspace's Built-in Provider id in a read snapshot.
+    ///
+    /// # Errors
+    /// Returns a persistence or corrupt-data failure.
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub async fn builtin_provider(
+        &self,
+        workspace: &WorkspaceId,
+    ) -> Result<Option<ProviderId>, Error> {
+        let mut tx = self.database.begin_read_snapshot().await?;
+        let builtin = crate::builtin_provider_in_transaction(&mut tx, workspace).await;
+        tx.rollback().await?;
+        builtin
     }
 
     /// Whether a Provider in this Workspace already uses `namespace`, so a

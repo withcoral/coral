@@ -97,7 +97,7 @@ impl Lead {
         let (runs, serving) = coral_run::testing::serve_on_run_executor(runs).await;
         let tasks = TaskModule::new(database.clone(), workspaces.clone());
         let search = UniversalSearchModule::new(database.clone(), workspaces.clone());
-        let commands = TaskCommands::new(tasks.clone(), search.clone(), runs.clone());
+        let commands = TaskCommands::new(tasks.clone(), runs.clone());
         let vault_dir = tempfile::tempdir().unwrap();
         let vault = CredentialVault::open(&vault_dir.path().join("key")).unwrap();
         Self {

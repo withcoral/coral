@@ -2,7 +2,6 @@ use coral_db::UnixNanos;
 use coral_outbound::{DestinationPolicy, NetworkAccess};
 use coral_provider::ProviderModule;
 use coral_run::{CoralInstanceId, RuntimeLimits};
-use coral_search::UniversalSearchModule;
 use coral_task::TaskModule;
 use coral_test_support::{TEST_COMPILATION_TIMEOUT, TestDatabase, change, provision_user};
 use coral_workspace::{OrganizationRole, WorkspaceDisplayName, WorkspaceModule};
@@ -47,9 +46,8 @@ impl Harness {
         )
         .unwrap();
         let (runs, serving) = coral_run::testing::serve_on_run_executor(runs).await;
-        let tasks = TaskModule::new(database.clone(), workspaces.clone());
-        let search = UniversalSearchModule::new(database.clone(), workspaces);
-        let commands = TaskCommands::new(tasks.clone(), search, runs.clone());
+        let tasks = TaskModule::new(database.clone(), workspaces);
+        let commands = TaskCommands::new(tasks.clone(), runs.clone());
         let principal = AuthenticatedPrincipal::user(user);
         let mut harness = Self {
             _fixture: fixture,

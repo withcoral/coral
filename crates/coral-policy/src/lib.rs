@@ -20,16 +20,12 @@
 //! - [`ToolPolicyModule::set_access_states_by_call_path`] atomically
 //!   changes 1–100 exact decisions, each named by its complete Call Path,
 //!   for a Program: never a Built-in Tool's.
-//! - [`discovery_decision_in_transaction`] reads one exact current decision
-//!   without a lock or a policy write, as when Run inspects an approval.
 //! - [`exact_tool_rules_in_transaction`] reads every exact rule of one
 //!   Workspace, so discovery decides all its Tools from one read.
 //! - [`invocation_decision_in_transaction`] decides an exact retained Tool
 //!   for the read snapshot that resolves a Tool call, and rechecks it inside
 //!   Run-owned held recheck and Policy Enforcement Point transactions,
 //!   holding the explicit rule shared when asked to.
-//! - [`ToolPolicyModule::list_lifecycle_events`] exposes safe policy-domain
-//!   Administrative Lifecycle Events.
 //! - [`remove_authored_tool_rules_in_transaction`] removes the exact rules
 //!   of removed Private and Shared Tools inside the transaction that removes
 //!   them.
@@ -72,10 +68,13 @@ pub use sub_agent::{
     start_sub_agent_off_in_transaction, sub_agent_is_on_in_transaction,
     turn_sub_agent_off_in_transaction,
 };
+#[cfg(any(test, feature = "test-fixtures"))]
+pub use types::{AdministrativeLifecycleEvent, LifecycleAction, LifecycleOutcome};
 pub use types::{
-    AdministrativeLifecycleEvent, ExactToolRules, LifecycleAction, LifecycleOutcome, ListedTool,
-    PrivateToolOwner, ToolPolicyDecision, ToolPolicyTarget,
+    ExactToolRules, ListedTool, PrivateToolOwner, ToolPolicyDecision, ToolPolicyTarget,
 };
+#[cfg(not(any(test, feature = "test-fixtures")))]
+pub(crate) use types::{LifecycleAction, LifecycleOutcome};
 
 /// Exact Workspace Tool-policy Module.
 #[derive(Clone)]
@@ -625,6 +624,7 @@ impl ToolPolicyModule {
     /// # Errors
     ///
     /// Requires current Workspace Owner authority.
+    #[cfg(any(test, feature = "test-fixtures"))]
     pub async fn list_lifecycle_events(
         &self,
         actor: &AuthenticatedUser,
@@ -1020,27 +1020,6 @@ impl PrivateToolReach {
             }
         }
     }
-}
-
-/// Reads one exact current Tool decision without holding it.
-///
-/// The caller owns a coherent read transaction and supplies the policy facts
-/// from current structurally available Provider authoring material. This
-/// facet does not lock or write policy and does not independently resolve
-/// Provider persistence.
-///
-/// # Errors
-///
-/// Returns a corrupt-data or persistence failure.
-pub async fn discovery_decision_in_transaction(
-    transaction: &mut coral_db::Transaction<'_>,
-    target: &ToolPolicyTarget,
-    current: ToolPolicyFacts,
-) -> Result<ToolPolicyDecision, Error> {
-    let explicit =
-        repository::access_state_in_transaction(transaction, target, coral_db::RowLock::None)
-            .await?;
-    Ok(resolved_decision(target, current, explicit))
 }
 
 /// Reads every exact Tool rule of one Workspace for Universal Search.

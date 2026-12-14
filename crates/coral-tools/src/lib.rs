@@ -96,13 +96,14 @@ pub use types::{
     AUTHORED_TOOL_DECLARATION_MAX_BYTES, AUTHORED_TOOL_DESCRIPTION_MAX_BYTES,
     AUTHORED_TOOL_DIAGNOSTIC_MAX_COUNT, AUTHORED_TOOL_DIAGNOSTIC_MESSAGE_MAX_BYTES,
     AUTHORED_TOOL_PATH_MAX_BYTES, AUTHORED_TOOL_PATH_MAX_SEGMENTS, AUTHORED_TOOL_SOURCE_MAX_BYTES,
-    AdministrativeLifecycleEvent, AuthoredToolDeclaration, AuthoredToolDeclarationField,
-    AuthoredToolDeclarationFieldProjection, AuthoredToolDescription, AuthoredToolDiagnostic,
-    AuthoredToolDiagnosticCategory, AuthoredToolId, AuthoredToolPath, AuthoredToolSource,
-    COMPILATION_TIMEOUT, LifecycleAction, LifecycleOutcome, PRIVATE_TOOL_PAGE_MAX_SIZE,
-    PrivateTool, PrivateToolChangeContext, PrivateToolId, PrivateToolPath, PrivateToolSave,
-    PrivateToolSummary,
+    AuthoredToolDeclaration, AuthoredToolDeclarationField, AuthoredToolDeclarationFieldProjection,
+    AuthoredToolDescription, AuthoredToolDiagnostic, AuthoredToolDiagnosticCategory,
+    AuthoredToolId, AuthoredToolPath, AuthoredToolSource, COMPILATION_TIMEOUT,
+    PRIVATE_TOOL_PAGE_MAX_SIZE, PrivateTool, PrivateToolChangeContext, PrivateToolId,
+    PrivateToolPath, PrivateToolSave, PrivateToolSummary,
 };
+#[cfg(any(test, feature = "test-fixtures"))]
+pub use types::{AdministrativeLifecycleEvent, LifecycleAction, LifecycleOutcome};
 pub use types::{PrivateToolScope, ReadablePrivateTool};
 
 /// The declared default Tool Access State of each of `tools` that names a

@@ -93,6 +93,7 @@ impl AccountModule {
     /// Lists the invoking User's pending connection workflows, including ones with no waiters.
     /// # Errors
     /// Requires current Workspace access; no Owner can list another User's requests.
+    #[cfg(any(test, feature = "test-fixtures"))]
     pub async fn list_connection_requests(
         &self,
         context: &ChangeContext,

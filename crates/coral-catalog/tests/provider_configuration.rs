@@ -151,9 +151,6 @@ async fn fingerprints_retain_confirmed_selection_provenance_and_persisted_config
                 .unwrap(),
             Some(expected_configuration)
         );
-        coral_catalog::verify_generation_in_transaction(&mut transaction, &generation)
-            .await
-            .unwrap();
         transaction.commit().await.unwrap();
     }
 }

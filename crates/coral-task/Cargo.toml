@@ -10,8 +10,9 @@ publish = false
 workspace = true
 
 [features]
-# Writes the `save` and `delete` Attempts Task history keeps from before
-# agents saved from Programs, for other crates' tests of retained history.
+# Writes the `search`, `describe`, `save`, and `delete` Attempts Task history
+# keeps from before agents discovered and saved from Programs, for other crates'
+# tests of retained history.
 test-fixtures = []
 
 [dependencies]

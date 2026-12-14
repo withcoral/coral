@@ -269,12 +269,132 @@ pub(crate) async fn published_providers(
     actor: &coral_workspace::AuthenticatedPrincipal,
     workspace: &coral_workspace::WorkspaceId,
 ) -> Result<Vec<crate::PublishedProvider>, crate::Error> {
-    let mut tx = providers.database.begin_read_snapshot().await?;
-    let published = providers
-        .published_providers_in_snapshot(&mut tx, actor, workspace, UnixNanos::new(20))
-        .await;
-    tx.rollback().await?;
-    published
+    providers
+        .published_providers(actor, workspace, UnixNanos::new(20))
+        .await
+}
+
+pub(crate) fn callback_query(state: &str, code: &str) -> String {
+    url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("state", state)
+        .append_pair("code", code)
+        .finish()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CompletedSetupCallback {
+    pub(crate) owner: crate::WorkspaceId,
+    pub(crate) setup_id: crate::ProviderSetupId,
+    pub(crate) authentication: crate::SetupAuthentication,
+}
+
+impl crate::account::AccountModule {
+    /// Completes an Account OAuth callback through [`Self::complete_callback`],
+    /// then reads the settled [`crate::account::Authorization`].
+    pub(crate) async fn complete_account_code(
+        &self,
+        context: &ChangeContext,
+        state: &str,
+        code: &str,
+    ) -> Result<crate::account::Authorization, crate::Error> {
+        let started = self.started();
+        let crate::account::CallbackCompletion::Account {
+            owner,
+            authorization_id,
+        } = self
+            .complete_callback(context, &callback_query(state, code))
+            .await?
+        else {
+            panic!("expected an Account OAuth callback completion");
+        };
+        let read_context = ChangeContext::new(
+            context.actor().clone(),
+            started.now_from(context.occurred_at()),
+            context.trace_id().clone(),
+        );
+        self.get_authorization(&read_context, &owner, authorization_id)
+            .await
+    }
+
+    /// Completes a Setup OAuth callback through [`Self::complete_callback`],
+    /// then reads the settled [`crate::SetupAuthentication`].
+    pub(crate) async fn complete_setup_code(
+        &self,
+        context: &ChangeContext,
+        state: &str,
+        code: &str,
+    ) -> Result<CompletedSetupCallback, crate::Error> {
+        let started = self.started();
+        let crate::account::CallbackCompletion::Setup { owner, setup_id } = self
+            .complete_callback(context, &callback_query(state, code))
+            .await?
+        else {
+            panic!("expected a Setup OAuth callback completion");
+        };
+        let authentication = self
+            .providers
+            .setup_authentication(
+                context.actor(),
+                &owner,
+                &setup_id,
+                started.now_from(context.occurred_at()),
+            )
+            .await?;
+        Ok(CompletedSetupCallback {
+            owner,
+            setup_id,
+            authentication,
+        })
+    }
+}
+
+impl ProviderModule {
+    /// Lists Workspace Providers through [`crate::access::inspect_provider_readiness_in_transaction`].
+    pub(crate) async fn listed_providers(
+        &self,
+        actor: &AuthenticatedUser,
+        workspace: &crate::WorkspaceId,
+    ) -> Result<Vec<crate::Provider>, crate::Error> {
+        let mut tx = self.database.begin_read_snapshot().await?;
+        let evidence = self.management_authority(&mut tx, actor, workspace).await?;
+        let readiness = crate::access::inspect_provider_readiness_in_transaction(
+            &mut tx, actor, &evidence, None,
+        )
+        .await?;
+        tx.rollback().await?;
+        Ok(readiness.into_iter().map(|entry| entry.provider).collect())
+    }
+
+    /// Inspects a Provider's active Generation Tool through [`Self::inspect_provider`],
+    /// [`crate::workspace_active_generations_in_transaction`], and [`coral_catalog::tool_in_transaction`].
+    pub(crate) async fn materialized_tool(
+        &self,
+        actor: &AuthenticatedUser,
+        workspace_id: &crate::WorkspaceId,
+        provider_id: &crate::ProviderId,
+        tool_key: &coral_catalog::ToolKey,
+    ) -> Result<coral_catalog::MaterializedTool, crate::Error> {
+        self.inspect_provider(actor, workspace_id, provider_id)
+            .await
+            .map_err(|error| match error {
+                crate::Error::ProviderNotFound => crate::Error::ToolNotFound,
+                other => other,
+            })?;
+        let mut tx = self.database.begin_read_snapshot().await?;
+        let generations = crate::workspace_active_generations_in_transaction(
+            &mut tx,
+            workspace_id,
+            Some(provider_id),
+        )
+        .await?;
+        let generation = generations.first().ok_or(crate::Error::ToolNotFound)?;
+        let tool =
+            coral_catalog::tool_in_transaction(&mut tx, generation.generation_id(), tool_key)
+                .await?
+                .ok_or(crate::Error::ToolNotFound)?;
+        tx.rollback().await?;
+        Ok(tool)
+    }
 }
 
 pub(crate) async fn test_modules() -> (TestDatabase, WorkspaceModule, ProviderModule) {

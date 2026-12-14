@@ -155,7 +155,6 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 trybuild = "1"
 tempfile = "3"
 url = "2"
-urlencoding = "2"
 unicode-general-category = "1.1"
 unicode-id-start = "1"
 unicode-normalization = "0.1"

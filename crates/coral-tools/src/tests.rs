@@ -667,15 +667,6 @@ async fn only_designated_owners_inspect_and_delete_agent_private_tools_without_a
             .id(),
         agent_private_tool.id()
     );
-    assert_eq!(
-        fixture
-            .inspection
-            .list_agent(&workspace_owner, &workspace_id, &agent_id)
-            .await
-            .expect("Workspace Owner lists Agent tools")
-            .as_slice(),
-        std::slice::from_ref(&agent_private_tool)
-    );
 
     let owner_private_tool = fixture
         .private_tools
@@ -734,13 +725,6 @@ async fn only_designated_owners_inspect_and_delete_agent_private_tools_without_a
     ));
     assert!(matches!(
         fixture
-            .inspection
-            .list_agent(&member, &workspace_id, &agent_id)
-            .await,
-        Err(Error::PermissionDenied(_))
-    ));
-    assert!(matches!(
-        fixture
             .delete_agent(
                 &private_tool_change(member, 36, 'b'),
                 &workspace_id,
@@ -760,13 +744,6 @@ async fn only_designated_owners_inspect_and_delete_agent_private_tools_without_a
         .await,
     );
     // An Organization Owner without a Membership is denied like any non-Member.
-    assert!(matches!(
-        fixture
-            .inspection
-            .list_agent(&organization_owner, &workspace_id, &agent_id)
-            .await,
-        Err(Error::Workspace(coral_workspace::Error::WorkspaceNotFound))
-    ));
     assert!(matches!(
         fixture
             .inspection
@@ -980,13 +957,17 @@ async fn upgrade_keeps_each_saved_function_as_its_owners_private_tool() {
     assert_eq!(
         fixture
             .inspection
-            .list_agent(&owner, &workspace_id, &agent_id)
+            .get_agent(
+                &owner,
+                &workspace_id,
+                &agent_id,
+                &PrivateToolPath::parse("ops.lookup").expect("path"),
+            )
             .await
-            .expect("the Owner lists the Agent's Private Tools")
-            .iter()
-            .map(|tool| tool.path().as_str())
-            .collect::<Vec<_>>(),
-        ["ops.lookup"]
+            .expect("the Owner inspects the Agent's Private Tool")
+            .path()
+            .as_str(),
+        "ops.lookup"
     );
 }
 
@@ -2271,15 +2252,17 @@ async fn an_agents_authority_is_checked_on_the_modules_clock() {
     assert!(expired(delete("kept").await.map(drop)));
     assert!(expired(get("kept").await.map(drop)));
     assert!(expired(list_shared().await.map(drop)));
-    assert_eq!(
-        fixture
-            .inspection
-            .list_agent(&owner, &workspace_id, agent.principal().id())
-            .await
-            .unwrap(),
-        [kept],
-        "a refusal changes nothing"
-    );
+    let id = agent.principal().id();
+    let inspection = &fixture.inspection;
+    let kept_path = PrivateToolPath::parse("kept").unwrap();
+    let late_path = PrivateToolPath::parse("late").unwrap();
+    let current = inspection.get_agent(&owner, &workspace_id, id, &kept_path);
+    assert_eq!(current.await.unwrap(), kept, "a refusal changes nothing");
+    let absent = inspection.get_agent(&owner, &workspace_id, id, &late_path);
+    assert!(matches!(
+        absent.await,
+        Err(Error::NotFound(AuthoredToolKind::Private))
+    ));
 }
 
 #[tokio::test]

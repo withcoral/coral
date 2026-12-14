@@ -421,11 +421,10 @@ async fn challenge_produces_a_resumable_setup_that_consent_and_discovery_make_re
 
     let completed = harness
         .accounts
-        .complete_setup_authorization(
+        .complete_setup_code(
             &change_context(owner.clone(), 30, '3'),
-            Some((&scope, setup.id())),
             &state_of(&navigation),
-            Secret::new(CODE.into()).unwrap(),
+            CODE,
         )
         .await
         .map(|completion| completion.authentication)
@@ -643,11 +642,10 @@ async fn transient_discovery_failure_after_consent_retries_without_re_consent() 
         .store(true, Ordering::SeqCst);
     let completed = harness
         .accounts
-        .complete_setup_authorization(
+        .complete_setup_code(
             &change_context(owner.clone(), 30, '3'),
-            Some((&scope, setup.id())),
             &state_of(&navigation),
-            Secret::new(CODE.into()).unwrap(),
+            CODE,
         )
         .await
         .map(|completion| completion.authentication)
@@ -753,10 +751,6 @@ async fn transient_discovery_failure_after_consent_retries_without_re_consent() 
 }
 
 #[tokio::test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one race drives two exchanges through the gate in a fixed order"
-)]
 async fn a_superseded_exchange_never_seals_into_the_replacement_flow() {
     let upstream = OAuthMcp::start().await;
     let gate = Arc::new(crate::account::OAuthExchangeGate::default());
@@ -790,16 +784,9 @@ async fn a_superseded_exchange_never_seals_into_the_replacement_flow() {
     let a = {
         let accounts = harness.accounts.clone();
         let owner = owner.clone();
-        let scope = scope.clone();
-        let id = setup.id().clone();
         tokio::spawn(async move {
             accounts
-                .complete_setup_authorization(
-                    &change_context(owner, 30, '3'),
-                    Some((&scope, &id)),
-                    &first_state,
-                    Secret::new(CODE.into()).unwrap(),
-                )
+                .complete_setup_code(&change_context(owner, 30, '3'), &first_state, CODE)
                 .await
                 .map(|completion| completion.authentication)
         })
@@ -821,16 +808,9 @@ async fn a_superseded_exchange_never_seals_into_the_replacement_flow() {
     let b = {
         let accounts = harness.accounts.clone();
         let owner = owner.clone();
-        let scope = scope.clone();
-        let id = setup.id().clone();
         tokio::spawn(async move {
             accounts
-                .complete_setup_authorization(
-                    &change_context(owner, 50, '5'),
-                    Some((&scope, &id)),
-                    &second_state,
-                    Secret::new(CODE.into()).unwrap(),
-                )
+                .complete_setup_code(&change_context(owner, 50, '5'), &second_state, CODE)
                 .await
                 .map(|completion| completion.authentication)
         })
@@ -920,15 +900,12 @@ async fn an_exchange_that_outlasts_the_authorization_deadline_seals_nothing() {
         let exchange = {
             let accounts = harness.accounts.clone();
             let owner = owner.clone();
-            let scope = scope.clone();
-            let id = setup.id().clone();
             tokio::spawn(async move {
                 accounts
-                    .complete_setup_authorization(
+                    .complete_setup_code(
                         &change_context(owner, requested, '3'),
-                        Some((&scope, &id)),
                         &state_parameter,
-                        Secret::new(CODE.into()).unwrap(),
+                        CODE,
                     )
                     .await
                     .map(|completion| completion.authentication)
@@ -982,11 +959,10 @@ async fn concurrent_discoveries_pin_one_snapshot_and_discard_the_loser() {
         .store(true, Ordering::SeqCst);
     harness
         .accounts
-        .complete_setup_authorization(
+        .complete_setup_code(
             &change_context(owner.clone(), 30, '3'),
-            Some((&scope, setup.id())),
             &state_of(&navigation),
-            Secret::new(CODE.into()).unwrap(),
+            CODE,
         )
         .await
         .map(|completion| completion.authentication)
@@ -1081,11 +1057,10 @@ async fn a_scope_challenge_during_discovery_returns_to_authorization_with_the_ne
     upstream.knobs.demand_admin.store(true, Ordering::SeqCst);
     let escalated = harness
         .accounts
-        .complete_setup_authorization(
+        .complete_setup_code(
             &change_context(owner.clone(), 30, '3'),
-            Some((&scope, setup.id())),
             &state_of(&navigation),
-            Secret::new(CODE.into()).unwrap(),
+            CODE,
         )
         .await
         .map(|completion| completion.authentication)
@@ -1242,23 +1217,13 @@ impl FlowFixture {
     async fn complete(
         &self,
         actor: &coral_workspace::AuthenticatedUser,
-        setup: &crate::ProviderSetup,
         state: &str,
         code: &str,
         at: i64,
     ) -> Result<crate::account::SetupAuthentication, Error> {
-        let expected = match self.flow {
-            SetupFlow::Discovery => Some((&self.scope, setup.id())),
-            SetupFlow::Ready => None,
-        };
         self.harness
             .accounts
-            .complete_setup_authorization(
-                &change_context(actor.clone(), at, '3'),
-                expected,
-                state,
-                Secret::new(code.into()).unwrap(),
-            )
+            .complete_setup_code(&change_context(actor.clone(), at, '3'), state, code)
             .await
             .map(|completion| completion.authentication)
     }
@@ -1310,10 +1275,7 @@ async fn cancellation_and_expiry_leave_no_usable_credential() {
         let canceled = fixture.prepare(10).await;
         let state = fixture.begin(owner, &canceled, 11).await.unwrap();
         if flow == SetupFlow::Ready {
-            let sealed = fixture
-                .complete(owner, &canceled, &state, CODE, 12)
-                .await
-                .unwrap();
+            let sealed = fixture.complete(owner, &state, CODE, 12).await.unwrap();
             assert!(sealed.provisional_grant_id.is_some(), "{flow:?}");
         }
         let after = fixture
@@ -1352,7 +1314,7 @@ async fn cancellation_and_expiry_leave_no_usable_credential() {
         assert!(
             matches!(
                 fixture
-                    .complete(owner, &expiring, &state, CODE, 101 + 15 * MINUTE)
+                    .complete(owner, &state, CODE, 101 + 15 * MINUTE)
                     .await,
                 Err(Error::AccountInput)
             ),
@@ -1385,7 +1347,7 @@ async fn cancellation_and_expiry_leave_no_usable_credential() {
                     .await
                     .unwrap();
                 let sealed = fixture
-                    .complete(owner, &expiring, &state, CODE, 103 + 15 * MINUTE)
+                    .complete(owner, &state, CODE, 103 + 15 * MINUTE)
                     .await
                     .unwrap();
                 assert!(sealed.authorized);
@@ -1437,7 +1399,7 @@ async fn cancellation_and_expiry_leave_no_usable_credential() {
             fixture
                 .harness
                 .providers
-                .inspect_providers(owner, &fixture.scope)
+                .listed_providers(owner, &fixture.scope)
                 .await
                 .unwrap()
                 .is_empty(),
@@ -1475,7 +1437,7 @@ async fn callbacks_are_fenced_against_replay_forgery_and_superseded_flows() {
         assert_ne!(superseded, current, "{flow:?}");
         assert!(
             matches!(
-                fixture.complete(owner, &setup, &superseded, CODE, 22).await,
+                fixture.complete(owner, &superseded, CODE, 22).await,
                 Err(Error::AccountInput)
             ),
             "{flow:?}"
@@ -1491,29 +1453,21 @@ async fn callbacks_are_fenced_against_replay_forgery_and_superseded_flows() {
         crate::tests::join_as_owner(&fixture.harness.workspaces, &other, &fixture.scope).await;
         assert!(
             matches!(
-                fixture.complete(&other, &setup, &current, CODE, 23).await,
+                fixture.complete(&other, &current, CODE, 23).await,
                 Err(Error::ProviderSetupNotFound)
             ),
             "{flow:?}"
         );
-        let completed = fixture
-            .complete(owner, &setup, &current, CODE, 30)
-            .await
-            .unwrap();
+        let completed = fixture.complete(owner, &current, CODE, 30).await.unwrap();
         assert!(completed.authorized, "{flow:?}");
         // The same callback again returns the committed result without a second exchange.
-        let replay = fixture
-            .complete(owner, &setup, &current, CODE, 31)
-            .await
-            .unwrap();
+        let replay = fixture.complete(owner, &current, CODE, 31).await.unwrap();
         assert_eq!(replay.authorization, completed.authorization, "{flow:?}");
         assert_eq!(fixture.tokens(), 1, "{flow:?}");
         // A different code for the same state is a forgery, not a replay.
         assert!(
             matches!(
-                fixture
-                    .complete(owner, &setup, &current, "other-code", 32)
-                    .await,
+                fixture.complete(owner, &current, "other-code", 32).await,
                 Err(Error::AccountInput)
             ),
             "{flow:?}"
@@ -1633,11 +1587,10 @@ async fn automatic_bootstrap_prefers_metadata_documents_then_registration_else_n
     // Explicit consent lets an Organization Publication retain the shared account.
     let completed = harness
         .accounts
-        .complete_setup_authorization(
+        .complete_setup_code(
             &change_context(owner.clone(), 40, '3'),
-            Some((&scope, manual.id())),
             &state_of(&manual_navigation),
-            Secret::new(CODE.into()).unwrap(),
+            CODE,
         )
         .await
         .map(|completion| completion.authentication)
@@ -1757,11 +1710,10 @@ async fn non_public_metadata_resolution_registers_a_client_instead_of_using_the_
     assert_eq!(upstream.knobs.registrations.load(Ordering::SeqCst), 1);
     let completed = harness
         .accounts
-        .complete_setup_authorization(
+        .complete_setup_code(
             &change_context(owner.clone(), 30, '4'),
-            Some((&scope, &setup)),
             &state_of(&restarted.authorization_url.unwrap()),
-            Secret::new(CODE.into()).unwrap(),
+            CODE,
         )
         .await
         .unwrap()
@@ -2419,12 +2371,7 @@ async fn registered_sign_in_setup(
     let navigation = started.authorization.unwrap().authorization_url.unwrap();
     harness
         .accounts
-        .complete_setup_authorization(
-            context,
-            Some((workspace, setup.id())),
-            &state_of(&navigation),
-            Secret::new(CODE.into()).unwrap(),
-        )
+        .complete_setup_code(context, &state_of(&navigation), CODE)
         .await
         .unwrap();
     assert_eq!(upstream.knobs.registrations.load(Ordering::SeqCst), 1);
@@ -2813,11 +2760,10 @@ async fn complete_token_response(api: &OAuthApi) -> crate::account::SetupAuthent
         .unwrap();
     let completed = harness
         .accounts
-        .complete_setup_authorization(
+        .complete_setup_code(
             &change_context(owner, 30, '3'),
-            None,
             &state_of(&started.authorization.unwrap().authorization_url.unwrap()),
-            Secret::new(CODE.into()).unwrap(),
+            CODE,
         )
         .await
         .unwrap();
@@ -2871,12 +2817,7 @@ async fn a_rejected_code_exchange_seals_nothing_and_the_setup_restarts() {
         let state = state.to_owned();
         async move {
             accounts
-                .complete_setup_authorization(
-                    &change_context(owner, at, '3'),
-                    None,
-                    &state,
-                    Secret::new(CODE.into()).unwrap(),
-                )
+                .complete_setup_code(&change_context(owner, at, '3'), &state, CODE)
                 .await
         }
     };
@@ -3002,37 +2943,11 @@ async fn a_ready_openapi_oauth_setup_signs_in_with_an_explicit_client_that_publi
         ProviderSetupState::Ready,
         "the Setup stays ready while consent is pending"
     );
-    // A superseded state, a state naming another Setup, and an unknown state all fail.
-    let other = harness
-        .providers
-        .prepare_openapi_fixture(
-            &change_context(owner.clone(), 22, '1'),
-            workspace.id(),
-            api.document("Other"),
-        )
-        .await
-        .unwrap();
+    // A superseded state and an unknown state both fail.
     assert!(matches!(
         harness
             .accounts
-            .complete_setup_authorization(
-                &change_context(owner.clone(), 23, '3'),
-                Some((&scope, other.id())),
-                &state_of(&navigation),
-                Secret::new(CODE.into()).unwrap(),
-            )
-            .await,
-        Err(Error::AccountInput)
-    ));
-    assert!(matches!(
-        harness
-            .accounts
-            .complete_setup_authorization(
-                &change_context(owner.clone(), 24, '3'),
-                None,
-                "not-a-state",
-                Secret::new(CODE.into()).unwrap(),
-            )
+            .complete_setup_code(&change_context(owner.clone(), 24, '3'), "not-a-state", CODE)
             .await,
         Err(Error::AccountInput)
     ));
@@ -3040,11 +2955,10 @@ async fn a_ready_openapi_oauth_setup_signs_in_with_an_explicit_client_that_publi
     // The state alone resolves the Setup; no discovery runs afterwards.
     let completed = harness
         .accounts
-        .complete_setup_authorization(
+        .complete_setup_code(
             &change_context(owner.clone(), 30, '3'),
-            None,
             &state_of(&navigation),
-            Secret::new(CODE.into()).unwrap(),
+            CODE,
         )
         .await
         .unwrap();
@@ -3091,11 +3005,10 @@ async fn a_ready_openapi_oauth_setup_signs_in_with_an_explicit_client_that_publi
     ));
     let replay = harness
         .accounts
-        .complete_setup_authorization(
+        .complete_setup_code(
             &change_context(owner.clone(), 32, '3'),
-            Some((&scope, setup.id())),
             &state_of(&navigation),
-            Secret::new(CODE.into()).unwrap(),
+            CODE,
         )
         .await
         .unwrap();
@@ -3293,11 +3206,10 @@ async fn an_explicit_client_is_used_as_given_and_never_replaced_by_bootstrap() {
     // Completing from the state alone drives discovery and promotes the explicit client.
     let completed = harness
         .accounts
-        .complete_setup_authorization(
+        .complete_setup_code(
             &change_context(owner.clone(), 50, '3'),
-            None,
             &state_of(&authorization.authorization_url.unwrap()),
-            Secret::new(CODE.into()).unwrap(),
+            CODE,
         )
         .await
         .unwrap();
@@ -4115,12 +4027,7 @@ async fn an_application_secret_can_follow_confirmation_and_arrives_with_the_sign
     assert!(!navigation.contains("canary"));
     let completed = harness
         .accounts
-        .complete_setup_authorization(
-            &context,
-            None,
-            &state_of(&navigation),
-            Secret::new(CODE.into()).unwrap(),
-        )
+        .complete_setup_code(&context, &state_of(&navigation), CODE)
         .await
         .unwrap();
     assert!(completed.authentication.authorized);
@@ -4262,12 +4169,7 @@ async fn confidential_application_lifecycle(organization: bool) {
     assert!(!navigation.contains("canary"));
     let completed = harness
         .accounts
-        .complete_setup_authorization(
-            &context,
-            None,
-            &state_of(&navigation),
-            Secret::new(CODE.into()).unwrap(),
-        )
+        .complete_setup_code(&context, &state_of(&navigation), CODE)
         .await
         .unwrap();
     assert!(completed.authentication.authorized);
@@ -4534,12 +4436,10 @@ async fn confidential_application_lifecycle(organization: bool) {
         .unwrap();
     let agent_grant = harness
         .accounts
-        .complete_oauth(
+        .complete_account_code(
             &context,
-            &workspace.id().clone(),
-            pending.id,
             &state_of(pending.authorization_url.as_deref().unwrap()),
-            Secret::new(CODE.into()).unwrap(),
+            CODE,
         )
         .await
         .unwrap();
@@ -4694,12 +4594,7 @@ async fn http_and_mcp_use_the_selected_authentication_for_exchange_and_refresh()
                 assert!(!navigation.contains("secret"));
                 let completed = harness
                     .accounts
-                    .complete_setup_authorization(
-                        &context,
-                        None,
-                        &state_of(&navigation),
-                        Secret::new(CODE.into()).unwrap(),
-                    )
+                    .complete_setup_code(&context, &state_of(&navigation), CODE)
                     .await
                     .unwrap();
                 assert!(completed.authentication.authorized);
@@ -4884,12 +4779,10 @@ async fn rotation_preserves_consent_but_contract_edits_cancel_pending_and_dispat
         }).with_priority(1).mount(&api.server).await;
     let completed = harness
         .accounts
-        .complete_oauth(
+        .complete_account_code(
             &context,
-            &owner,
-            pending.id,
             &state_of(pending.authorization_url.as_deref().unwrap()),
-            Secret::new(CODE.into()).unwrap(),
+            CODE,
         )
         .await
         .unwrap();
@@ -4921,12 +4814,10 @@ async fn rotation_preserves_consent_but_contract_edits_cancel_pending_and_dispat
         .unwrap();
     let other = harness
         .accounts
-        .complete_oauth(
+        .complete_account_code(
             &context,
-            &owner,
-            second.id,
             &state_of(second.authorization_url.as_deref().unwrap()),
-            Secret::new(CODE.into()).unwrap(),
+            CODE,
         )
         .await
         .unwrap();
@@ -4973,17 +4864,10 @@ async fn rotation_preserves_consent_but_contract_edits_cancel_pending_and_dispat
         let gate = Arc::new(OAuthExchangeGate::default());
         let gated = harness.accounts.clone().with_exchange_gate(gate.clone());
         let run_context = member_context.clone();
-        let run_owner = owner.clone();
         let state = state_of(in_flight.authorization_url.as_deref().unwrap());
         let task = tokio::spawn(async move {
             gated
-                .complete_oauth(
-                    &run_context,
-                    &run_owner,
-                    in_flight.id,
-                    &state,
-                    Secret::new(CODE.into()).unwrap(),
-                )
+                .complete_account_code(&run_context, &state, CODE)
                 .await
         });
         tokio::time::timeout(std::time::Duration::from_secs(5), gate.entered.notified())
@@ -5440,12 +5324,10 @@ async fn rejected_application(user: &str) -> RejectedApplication {
         .unwrap();
     harness
         .accounts
-        .complete_oauth(
+        .complete_account_code(
             &context,
-            &owner,
-            authorization.id,
             &state_of(authorization.authorization_url.as_deref().unwrap()),
-            Secret::new(CODE.into()).unwrap(),
+            CODE,
         )
         .await
         .unwrap();
@@ -5863,13 +5745,7 @@ async fn successful_token_survives_application_status_write_failure() {
     let state = state_of(authorization.authorization_url.as_deref().unwrap());
     let result = harness
         .accounts
-        .complete_oauth(
-            &context,
-            &owner,
-            authorization.id,
-            &state,
-            Secret::new(CODE.into()).unwrap(),
-        )
+        .complete_account_code(&context, &state, CODE)
         .await;
     assert_eq!(
         result.unwrap().state,
@@ -5889,13 +5765,7 @@ async fn successful_token_survives_application_status_write_failure() {
     assert_eq!(after.state, crate::account::AuthorizationState::Succeeded);
     let replay = harness
         .accounts
-        .complete_oauth(
-            &context,
-            &owner,
-            authorization.id,
-            &state,
-            Secret::new(CODE.into()).unwrap(),
-        )
+        .complete_account_code(&context, &state, CODE)
         .await
         .unwrap();
     assert_eq!(
@@ -6045,11 +5915,10 @@ async fn blocked_oauth_token_destination_keeps_its_safe_callback_code() {
     let navigation = started.authorization.unwrap().authorization_url.unwrap();
     let completed = h
         .accounts
-        .complete_setup_authorization(
+        .complete_setup_code(
             &change_context(actor, 30, '3'),
-            None,
             &state_of(&navigation),
-            Secret::new(CODE.into()).unwrap(),
+            CODE,
         )
         .await
         .unwrap();

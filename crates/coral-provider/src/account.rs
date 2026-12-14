@@ -168,17 +168,6 @@ impl Authorization {
     }
 }
 
-/// Owner-only credential readiness and the accepted OAuth grant, never token material.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CredentialStatus {
-    /// Whether this OAuth grant supports automatic refresh.
-    pub automatic_refresh: Option<bool>,
-    /// Permanent rejection or incompatibility requires a new authorization.
-    pub requires_authorization: bool,
-    /// The Reported Grant, verbatim, so authorized humans can read what the service granted.
-    pub granted_scope: String,
-}
-
 /// Secret-free retained credential selection for one Invocation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CredentialEvidence {
@@ -286,7 +275,7 @@ impl CredentialMaterial {
 /// Durable host authorization Module, composed with explicit credential storage.
 #[derive(Clone)]
 pub struct AccountModule {
-    providers: ProviderModule,
+    pub(crate) providers: ProviderModule,
     vault: CredentialVault,
     /// The stores this deployment defines. Grants decide which a Workspace may name.
     secret_stores: coral_secret_store::SecretStores,
@@ -408,7 +397,6 @@ impl LoadedAuthorization {
 }
 
 struct LoadedAccount {
-    automatic_refresh: Option<bool>,
     id: ProviderAccountId,
     provider_id: ProviderId,
     workspace_id: WorkspaceId,
@@ -424,7 +412,6 @@ struct LoadedAccount {
     agent_id: Option<coral_workspace::PrincipalId>,
     requires_authorization: bool,
     disconnected: bool,
-    granted_scope: String,
     refresh_attempt_id: Option<String>,
     refresh_deadline: Option<UnixNanos>,
     /// When the sealed OAuth access token expires, beside the material, so a
@@ -532,28 +519,6 @@ impl AccountModule {
     pub(crate) fn with_renewal_gate(mut self, gate: std::sync::Arc<RenewalGate>) -> Self {
         self.renewal_gate = Some(gate);
         self
-    }
-
-    /// Starts a durable authorization for secret entry against the active contract.
-    /// Exact management-request replay recovers the same authorization after response loss.
-    /// # Errors
-    /// Requires current Owner authority and a supported non-OAuth credential contract.
-    pub async fn start_secret(
-        &self,
-        context: &ChangeContext,
-        owner: &WorkspaceId,
-        provider_id: &ProviderId,
-        request_id: crate::ManagementRequestId,
-    ) -> Result<Authorization, Error> {
-        self.start(
-            context,
-            owner,
-            provider_id,
-            request_id,
-            None,
-            &AuthorizationTarget::Shared,
-        )
-        .await
     }
 
     #[expect(
@@ -1227,7 +1192,7 @@ mod access_removal;
 mod agent;
 pub use access_removal::retire_for_access_removal_in_transaction;
 mod deletion;
-pub use deletion::delete_workspace_provider_current_in_transaction;
+pub(crate) use deletion::delete_workspace_provider_current_in_transaction;
 mod caller;
 mod connection;
 mod personal;
@@ -1255,8 +1220,8 @@ pub(crate) mod setup_repository;
 pub(crate) mod update;
 mod update_repository;
 pub use setup::{
-    ProviderSetupInspection, SetupAuthentication, SetupAuthorization, SetupAuthorizationCompletion,
-    SetupAuthorizationState, SetupConnectReadiness, SetupOAuthClient, SetupPublication,
+    ProviderSetupInspection, SetupAuthentication, SetupAuthorization, SetupAuthorizationState,
+    SetupConnectReadiness, SetupOAuthClient, SetupPublication,
 };
 #[cfg(test)]
 mod input;

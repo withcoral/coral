@@ -126,7 +126,12 @@ mod tests {
             "components":{"securitySchemes":{"oauth":{"type":"oauth2","flows":{"authorizationCode":{"authorizationUrl":format!("{}/authorize",upstream.uri()),"tokenUrl":format!("{}/token",upstream.uri()),"scopes":{"read":"Read"}}}}}},
             "paths":{"/files":{"get":{"operationId":"listFiles","responses":{"200":{"description":"Files"}}}}}}).to_string()).unwrap();
         let setup = providers
-            .create_openapi_setup(&context, workspace.id(), document)
+            .prepare_setup(
+                &context,
+                workspace.id(),
+                coral_provider::ProviderSetupSource::OpenApiDocument(document),
+                None,
+            )
             .await
             .unwrap();
         let callback = super::super::start_listener(

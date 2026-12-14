@@ -82,13 +82,16 @@ impl Fixture {
     }
 
     async fn builtin(&self, workspace: &Workspace) -> Provider {
-        self.providers(catalog_b())
-            .inspect_providers(&self.owner, workspace.id())
+        let providers = self.providers(catalog_b());
+        let builtin = providers
+            .builtin_provider(workspace.id())
             .await
             .unwrap()
-            .into_iter()
-            .find(|provider| provider.call_root().as_str() == "coral")
-            .expect("the Workspace has its Built-in Provider")
+            .expect("the Workspace has its Built-in Provider");
+        providers
+            .inspect_provider(&self.owner, workspace.id(), &builtin)
+            .await
+            .unwrap()
     }
 
     /// Whether the Workspace's Built-in Provider serves catalog B's `listThings`.
