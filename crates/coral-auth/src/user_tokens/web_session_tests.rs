@@ -542,30 +542,59 @@ async fn a_web_session_mints_short_lived_tokens() {
 }
 
 impl Fixture {
-    async fn seed_email_and_password(
+    /// A Built-in Member with `email`, Workspace access, and no upstream
+    /// identity (neither `user_identifiers` nor `users.subject`), so
+    /// `sign_in_credentials::check_sign_in` resolves them as in Built-in mode.
+    async fn built_in(email: &str) -> Self {
+        let mut fixture = Self::new().await;
+        let db = fixture.database.database();
+        let owner = coral_test_support::provision_user(
+            db.clone(),
+            "owner-for-built-in",
+            coral_workspace::OrganizationRole::Owner,
+        )
+        .await;
+        let member_id = crate::UserDirectory::new(db.clone())
+            .create_from_email(
+                &coral_test_support::change(owner, 2, '2'),
+                &coral_workspace::RequestId::generate(),
+                email,
+                coral_workspace::EmailAdmission::On,
+            )
+            .await
+            .unwrap()
+            .membership
+            .user_id()
+            .clone();
+        coral_workspace::WorkspaceModule::new(db.clone())
+            .grant_membership_by_email(
+                &coral_test_support::change(fixture.user.clone(), 3, '3'),
+                &coral_workspace::RequestId::generate(),
+                &fixture.workspace,
+                email,
+                coral_workspace::WorkspaceRole::Member,
+            )
+            .await
+            .unwrap();
+        fixture.user = coral_workspace::OrganizationModule::new(db)
+            .resolve_user_authority(&member_id)
+            .await
+            .unwrap();
+        fixture
+    }
+
+    async fn seed_password(
         &self,
-        email: &str,
         password: &str,
         now: coral_db::UnixNanos,
     ) -> crate::sign_in_credentials::PasswordHash {
         let db = self.database.database();
-        let mut tx = db.begin().await.unwrap();
-        coral_workspace::OrganizationModule::hold_profile_updates_in_transaction(&mut tx)
-            .await
-            .unwrap();
-        coral_workspace::OrganizationModule::refresh_profile_in_transaction(
-            &mut tx,
-            self.user.user_id(),
-            coral_workspace::VerifiedUserProfile::new(Some("Ada"), Some(email), None, None),
-            now,
-        )
-        .await
-        .unwrap();
         let hash = crate::sign_in_credentials::NewPassword::parse(password)
             .unwrap()
             .hash()
             .await
             .unwrap();
+        let mut tx = db.begin().await.unwrap();
         crate::sign_in_credentials::set_in_transaction(&mut tx, self.user.user_id(), &hash, now)
             .await
             .unwrap();
@@ -661,12 +690,10 @@ async fn changing_a_password_from_a_web_session_ends_every_other_grant_of_that_u
     use super::{PasswordChangeOutcome, RefreshRequest};
     use crate::sign_in_credentials::{self, PasswordCheck, SignInCheck};
 
-    let fixture = Fixture::new().await;
+    let fixture = Fixture::built_in("ada@example.test").await;
     let db = fixture.database.database();
     let now = coral_db::UnixNanos::new(NOW + 2 * SECOND);
-    fixture
-        .seed_email_and_password("ada@example.test", "old-horse-battery", now)
-        .await;
+    fixture.seed_password("old-horse-battery", now).await;
     for _ in 0..3 {
         assert_eq!(
             sign_in_credentials::check_sign_in(&db, "ada@example.test", "wrong-pass", now)
@@ -757,7 +784,7 @@ async fn password_change_refuses_missing_credential_wrong_client_disabled_member
 {
     use super::PasswordChangeOutcome;
 
-    let fixture = Fixture::new().await;
+    let fixture = Fixture::built_in("ada@example.test").await;
     let now = coral_db::UnixNanos::new(NOW + 2 * SECOND);
     let handle = fixture
         .web_session_at(Duration::from_secs(60), NOW + 500_000_000)
@@ -780,9 +807,7 @@ async fn password_change_refuses_missing_credential_wrong_client_disabled_member
         TokenRefusal::InvalidGrant
     );
 
-    let hash = fixture
-        .seed_email_and_password("ada@example.test", "initial-password", now)
-        .await;
+    let hash = fixture.seed_password("initial-password", now).await;
     let prepared = fixture.prepare_pw(&handle, now).await;
     let expired = prepared.session_expires_at;
     let final_subsecond = coral_db::UnixNanos::new(expired.get() - 400_000_000);
@@ -916,12 +941,10 @@ async fn password_change_shares_failed_attempt_waits_and_validates_new_password_
     use super::PasswordChangeOutcome;
     use crate::sign_in_credentials::{self, PasswordRefusal, SignInCheck};
 
-    let fixture = Fixture::new().await;
+    let fixture = Fixture::built_in("ada@example.test").await;
     let db = fixture.database.database();
     let mut now = coral_db::UnixNanos::new(NOW + 2 * SECOND);
-    fixture
-        .seed_email_and_password("ada@example.test", "right-current-pw", now)
-        .await;
+    fixture.seed_password("right-current-pw", now).await;
     let handle = fixture.web_session_at(HOUR, NOW).await;
     let mcp_refresh = fixture.refreshable().await;
     let prepared = fixture.prepare_pw(&handle, now).await;
