@@ -1366,14 +1366,7 @@ async fn hold_owner_by_email_selects_enabled_or_disabled_sole_owner() {
         ],
     )
     .await;
-    org.set_enabled(
-        &enabled_owner,
-        disabled_owner.actor().user_id(),
-        &IfMatch::any(),
-        false,
-    )
-    .await
-    .unwrap();
+    set_upstream(&database, disabled_owner.actor().user_id(), true, 11).await;
 
     // Matches enabled Owner ignoring surrounding whitespace and ASCII case.
     let mut tx = database.begin().await.unwrap();

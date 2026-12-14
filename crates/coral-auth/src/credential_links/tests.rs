@@ -903,15 +903,8 @@ fn credential_link_issuance_follows_sign_in_and_invite_mode() {
 
 async fn seed_owner_recovery_people(fixture: &Fixture) {
     let db = fixture.database.database();
-    let org = OrganizationModule::new(db.clone());
-    let manually_disabled =
+    let disabled_owner =
         provision_user(db.clone(), "user:disabled-owner", OrganizationRole::Owner).await;
-    let upstream_disabled = provision_user(
-        db.clone(),
-        "user:upstream-disabled-owner",
-        OrganizationRole::Owner,
-    )
-    .await;
     let removed_owner =
         provision_user(db.clone(), "user:removed-owner", OrganizationRole::Owner).await;
     let dup_owner_a = provision_user(db.clone(), "user:dup-owner-a", OrganizationRole::Owner).await;
@@ -924,8 +917,7 @@ async fn seed_owner_recovery_people(fixture: &Fixture) {
     for (user, email) in [
         (fixture.owner.user_id(), "Owner@Example.Test"),
         (fixture.member.user_id(), "member@example.test"),
-        (manually_disabled.user_id(), "disabled@example.test"),
-        (upstream_disabled.user_id(), "suspended@example.test"),
+        (disabled_owner.user_id(), "disabled@example.test"),
         (removed_owner.user_id(), "removed@example.test"),
         (dup_owner_a.user_id(), "dup@example.test"),
         (dup_owner_b.user_id(), "DUP@example.test"),
@@ -939,24 +931,8 @@ async fn seed_owner_recovery_people(fixture: &Fixture) {
         .await
         .unwrap();
     }
-    OrganizationModule::set_upstream_disabled_in_transaction(
-        &mut tx,
-        upstream_disabled.user_id(),
-        true,
-        UnixNanos::new(11),
-        &coral_workspace::TraceId::parse(&"a".repeat(32)).unwrap(),
-    )
-    .await
-    .unwrap();
     tx.commit().await.unwrap();
-    org.set_enabled(
-        &change(fixture.owner.clone(), 2, '2'),
-        manually_disabled.user_id(),
-        &IfMatch::any(),
-        false,
-    )
-    .await
-    .unwrap();
+    coral_test_support::set_upstream_disabled(&db, disabled_owner.user_id(), true).await;
     fixture.remove_member(removed_owner.user_id()).await;
 }
 
@@ -1011,15 +987,10 @@ async fn recover_owner_issues_a_consumable_link_replaces_older_and_refusals_writ
             "{unknown:?}"
         );
     }
-    for disabled in ["disabled@example.test", "suspended@example.test"] {
-        assert!(
-            matches!(
-                super::recover_owner(&db, disabled, fixture.clock.now()).await,
-                Err(super::OwnerRecoveryError::OwnerDisabled)
-            ),
-            "{disabled:?}"
-        );
-    }
+    assert!(matches!(
+        super::recover_owner(&db, "disabled@example.test", fixture.clock.now()).await,
+        Err(super::OwnerRecoveryError::OwnerDisabled)
+    ));
     assert!(matches!(
         super::recover_owner(&db, "dup@example.test", fixture.clock.now()).await,
         Err(super::OwnerRecoveryError::AmbiguousEmail)

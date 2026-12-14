@@ -251,7 +251,7 @@ mod tests {
     use coral_test_support::{ManualClock, TestDatabase, change, provision_user};
     use coral_workspace::{
         AccessRemovalTarget, AuthenticatedUser, IfMatch, OrganizationModule, OrganizationRole,
-        ProfileName, TraceId, VerifiedUserProfile, WorkspaceModule,
+        ProfileName, VerifiedUserProfile, WorkspaceModule,
     };
     use sea_query::{Alias, Order, Query};
     use tempfile::TempDir;
@@ -568,12 +568,6 @@ mod tests {
             OrganizationRole::Owner,
         )
         .await;
-        let suspended_owner = provision_user(
-            Arc::clone(db),
-            "user:suspended-owner",
-            OrganizationRole::Owner,
-        )
-        .await;
         let removed_owner = provision_user(
             Arc::clone(db),
             "user:removed-owner",
@@ -593,7 +587,6 @@ mod tests {
         for (user, email) in [
             (owner.user_id(), "owner@example.test"),
             (disabled_owner.user_id(), "disabled@example.test"),
-            (suspended_owner.user_id(), "suspended@example.test"),
             (removed_owner.user_id(), "removed@example.test"),
             (member.user_id(), "member@example.test"),
             (shared_owner.user_id(), "ambiguous@example.test"),
@@ -601,29 +594,7 @@ mod tests {
         ] {
             seed_email(db, user, email).await;
         }
-        OrganizationModule::new(Arc::clone(db))
-            .set_enabled(
-                &change(owner.clone(), 2, '2'),
-                disabled_owner.user_id(),
-                &IfMatch::any(),
-                false,
-            )
-            .await
-            .unwrap();
-        let mut tx = db.begin().await.unwrap();
-        OrganizationModule::hold_profile_updates_in_transaction(&mut tx)
-            .await
-            .unwrap();
-        OrganizationModule::set_upstream_disabled_in_transaction(
-            &mut tx,
-            suspended_owner.user_id(),
-            true,
-            UnixNanos::new(11),
-            &TraceId::parse(&"b".repeat(32)).unwrap(),
-        )
-        .await
-        .unwrap();
-        tx.commit().await.unwrap();
+        coral_test_support::set_upstream_disabled(db, disabled_owner.user_id(), true).await;
         remove_member(db, &owner, removed_owner.user_id()).await;
     }
 
@@ -762,27 +733,21 @@ mod tests {
             );
         }
 
-        for (case, email) in [
-            ("manually disabled owner", "disabled@example.test"),
-            ("upstream disabled owner", "suspended@example.test"),
-        ] {
-            let err = recover_owner_with_env(
-                email,
-                test_recovery(built_in_dir.path(), Arc::clone(&clock)),
-                &read_env,
-            )
-            .await
-            .expect_err(case);
-            assert!(
-                matches!(err, RecoverOwnerError::OwnerDisabled),
-                "{case}: {err:?}"
-            );
-            assert_eq!(
-                err.to_string(),
-                "That Organization Owner is disabled.",
-                "{case}"
-            );
-        }
+        let disabled_err = recover_owner_with_env(
+            "disabled@example.test",
+            test_recovery(built_in_dir.path(), Arc::clone(&clock)),
+            &read_env,
+        )
+        .await
+        .expect_err("disabled owner");
+        assert!(
+            matches!(disabled_err, RecoverOwnerError::OwnerDisabled),
+            "{disabled_err:?}"
+        );
+        assert_eq!(
+            disabled_err.to_string(),
+            "That Organization Owner is disabled."
+        );
 
         let ambiguous_err = recover_owner_with_env(
             "ambiguous@example.test",
