@@ -11,26 +11,29 @@ import {
 } from '@/lib/web-push'
 import { NotificationsPage } from '@/views/notifications/notifications-page'
 
+type Support = { unavailable: string } | { key: Uint8Array<ArrayBuffer> } | { keyError: string }
+
 export default function SettingsNotifications() {
   const { auth, currentUser } = useRouteLoaderData<typeof loader>('routes/app-shell')!
   const csrf = auth.mode === 'required' ? auth.csrfToken : undefined
-  const [support, setSupport] = useState<string | Uint8Array<ArrayBuffer>>(
-    'Checking notification support…',
-  )
+  const [support, setSupport] = useState<Support>({ unavailable: 'Checking notification support…' })
   const [browser, setBrowser] = useState({ enabled: false, blocked: false })
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
 
-  const checkKey = useEffectEvent(async () => {
-    if (!currentUser || !csrf) return 'Notifications require a signed-in browser.'
+  const checkKey = useEffectEvent(async (): Promise<Support> => {
+    if (!currentUser || !csrf) return { unavailable: 'Notifications require a signed-in browser.' }
     const reason = unavailableReason()
-    if (reason) return reason
+    if (reason) return { unavailable: reason }
     try {
-      return await publicKey(csrf)
+      return { key: await publicKey(csrf) }
     } catch (failure) {
-      return failure instanceof PushRefusal
-        ? failure.message
-        : 'Cannot check notifications. Reload the page.'
+      return {
+        keyError:
+          failure instanceof PushRefusal
+            ? failure.message
+            : 'Cannot check notifications. Reload the page.',
+      }
     }
   })
 
@@ -43,7 +46,7 @@ export default function SettingsNotifications() {
     let active = true
     void checkKey().then((result) => {
       if (!active) return
-      if (typeof result !== 'string') refresh()
+      if (!('unavailable' in result)) refresh()
       setSupport(result)
     })
     window.addEventListener('storage', refresh)
@@ -56,12 +59,12 @@ export default function SettingsNotifications() {
   }, [refresh])
 
   async function choose(next: boolean) {
-    if (!currentUser || !csrf || typeof support === 'string' || busy) return
+    if (!currentUser || !csrf || busy) return
     setBusy(true)
     setError(undefined)
     try {
-      if (next) await enableNotifications(currentUser, csrf, support)
-      else await disableNotifications(csrf)
+      if (!next) await disableNotifications(csrf)
+      else if ('key' in support) await enableNotifications(currentUser, csrf, support.key)
     } catch (failure) {
       setError(
         failure instanceof PushRefusal
@@ -79,7 +82,13 @@ export default function SettingsNotifications() {
       enabled={browser.enabled}
       blocked={browser.blocked}
       busy={busy}
-      unavailable={typeof support === 'string' ? support : undefined}
+      unavailable={
+        'unavailable' in support
+          ? support.unavailable
+          : 'keyError' in support && !browser.enabled
+            ? support.keyError
+            : undefined
+      }
       error={error}
       onChoose={choose}
     />

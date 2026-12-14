@@ -64,8 +64,6 @@ async function fetchKey(csrf: string) {
   )
 }
 
-// A page opening in another tab must finish renewing before opt-out removes
-// the registration. Recheck the switch after acquiring the browser lock.
 function exclusive(work: () => Promise<void>) {
   return navigator.locks ? navigator.locks.request(preference, work) : work()
 }
@@ -116,6 +114,8 @@ export async function enableNotifications(
 }
 
 export async function renewNotifications(user: string, csrf: string) {
+  // Without a cross-tab lock, a late renewal could undo an explicit opt-out.
+  if (!navigator.locks) return
   if (unavailableReason() || !enabledFor(user) || Notification.permission !== 'granted') return
   const key = await publicKey(csrf)
   await exclusive(async () => {

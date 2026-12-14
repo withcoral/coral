@@ -2,6 +2,7 @@
 
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import {
+  disableNotifications,
   signOutNotifications,
   enabledFor,
   enableNotifications,
@@ -24,6 +25,16 @@ const resource = vi.fn(async (_path: string, { body }: RequestInit) => {
 
 beforeEach(() => {
   stubPushBrowser()
+  let queue = Promise.resolve()
+  Object.assign(navigator, {
+    locks: {
+      request(_name: string, ...args: [() => Promise<void>] | [LockOptions, () => Promise<void>]) {
+        const work = args.length === 1 ? args[0] : args[1]
+        queue = queue.then(work, work)
+        return queue
+      },
+    },
+  })
   vi.stubGlobal('fetch', resource)
 })
 afterEach(() => {
@@ -35,9 +46,27 @@ afterEach(() => {
   resource.mockClear()
 })
 
+it('without browser locks, users can opt in and out but a page load cannot renew', async () => {
+  Object.assign(navigator, { locks: undefined })
+  await enableNotifications(user, csrf, key)
+  expect(enabledFor(user)).toBe(true)
+  await renewNotifications(user, csrf)
+  await disableNotifications(csrf)
+  expect(enabledFor(user)).toBe(false)
+  expect(requests).toEqual(['register', 'remove'])
+  expect(unsubscribe).toHaveBeenCalledOnce()
+})
+
+it('a renewal queued behind opt-out does not restore the subscription', async () => {
+  await enableNotifications(user, csrf, key)
+  await Promise.all([disableNotifications(csrf), renewNotifications(user, csrf)])
+  expect(requests).toEqual(['register', 'key', 'remove'])
+  expect(enabledFor(user)).toBe(false)
+})
+
 it('shares the key request when Settings opens during renewal and checks again later', async () => {
   await enableNotifications(user, csrf, key)
-  const [current] = await Promise.all([publicKey(csrf), renewNotifications(user, csrf)])
+  const [, current] = await Promise.all([renewNotifications(user, csrf), publicKey(csrf)])
   expect(current).toEqual(key)
   expect(requests).toEqual(['register', 'key', 'renew'])
   await publicKey(csrf)
