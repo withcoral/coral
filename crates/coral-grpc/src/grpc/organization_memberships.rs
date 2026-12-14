@@ -68,7 +68,7 @@ impl GrpcServices {
             upstream_disabled: Some(membership.upstream_disabled()),
             has_sign_in_credential: None,
             has_user_identifier: None,
-            invite_mode: invite_mode(self.invite_mode).into(),
+            invite_mode: invite_mode(self.context.invite_mode).into(),
         }
     }
 
