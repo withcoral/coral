@@ -218,16 +218,6 @@ impl WebPush {
         Ok(URL_SAFE_NO_PAD.encode(key.public_key().as_affine().to_sec1_point(false).as_bytes()))
     }
 
-    fn subscription<'a>(
-        &self,
-        endpoint: &str,
-        p256dh: &'a str,
-        auth: &'a str,
-    ) -> Result<Subscription<'a>, Error> {
-        let hosts = self.hosts.as_ref().ok_or(Error::Disabled)?;
-        Subscription::parse(hosts, endpoint, p256dh, auth)
-    }
-
     /// Validate the browser and hold the membership that serializes registrations for this User.
     ///
     /// # Errors
@@ -239,32 +229,14 @@ impl WebPush {
         p256dh: &'a str,
         auth: &'a str,
     ) -> Result<Registration<'a>, Error> {
-        let browser = self.subscription(endpoint, p256dh, auth)?;
+        let hosts = self.hosts.as_ref().ok_or(Error::Disabled)?;
+        let browser = Subscription::parse(hosts, endpoint, p256dh, auth)?;
         Ok(Registration {
             transaction: self.begin(user).await?,
             vault: &self.vault,
             user: user.user_id(),
             browser,
         })
-    }
-
-    /// Advance last use only for an existing subscription the caller still owns.
-    ///
-    /// # Errors
-    /// Refuses unavailable Web Push, invalid endpoints or keys, and inactive Users.
-    pub async fn renew(
-        &self,
-        user: &AuthenticatedUser,
-        endpoint: &str,
-        p256dh: &str,
-        auth: &str,
-        now: UnixNanos,
-    ) -> Result<(), Error> {
-        let browser = self.subscription(endpoint, p256dh, auth)?;
-        let mut tx = self.begin(user).await?;
-        repository::renew(&mut tx, user.user_id(), &browser.endpoint, now).await?;
-        tx.commit().await?;
-        Ok(())
     }
 
     /// End one batch of idle subscriptions, even when Web Push is off.

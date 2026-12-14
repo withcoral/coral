@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useState } from 'react'
+import { useCallback, useEffect, useEffectEvent, useState } from 'react'
 import { useRouteLoaderData } from 'react-router'
 import type { loader } from './app-shell'
 import {
@@ -14,12 +14,10 @@ import { NotificationsPage } from '@/views/notifications/notifications-page'
 export default function SettingsNotifications() {
   const { auth, currentUser } = useRouteLoaderData<typeof loader>('routes/app-shell')!
   const csrf = auth.mode === 'required' ? auth.csrfToken : undefined
-  const [unavailable, setUnavailable] = useState<string | undefined>(
+  const [support, setSupport] = useState<string | Uint8Array<ArrayBuffer>>(
     'Checking notification support…',
   )
-  const [key, setKey] = useState<Uint8Array<ArrayBuffer>>()
-  const [enabled, setEnabled] = useState(false)
-  const [blocked, setBlocked] = useState(false)
+  const [browser, setBrowser] = useState({ enabled: false, blocked: false })
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
 
@@ -36,21 +34,17 @@ export default function SettingsNotifications() {
     }
   })
 
+  const refresh = useCallback(() => {
+    if (!currentUser || unavailableReason()) return
+    setBrowser({ enabled: enabledFor(currentUser), blocked: Notification.permission === 'denied' })
+  }, [currentUser])
+
   useEffect(() => {
     let active = true
-    const refresh = () => {
-      if (!currentUser || unavailableReason()) return
-      setEnabled(enabledFor(currentUser))
-      setBlocked(Notification.permission === 'denied')
-    }
     void checkKey().then((result) => {
       if (!active) return
-      if (typeof result === 'string') setUnavailable(result)
-      else {
-        refresh()
-        setKey(result)
-        setUnavailable(undefined)
-      }
+      if (typeof result !== 'string') refresh()
+      setSupport(result)
     })
     window.addEventListener('storage', refresh)
     window.addEventListener('focus', refresh)
@@ -59,16 +53,15 @@ export default function SettingsNotifications() {
       window.removeEventListener('storage', refresh)
       window.removeEventListener('focus', refresh)
     }
-  }, [currentUser])
+  }, [refresh])
 
   async function choose(next: boolean) {
-    if (!currentUser || !csrf || !key || busy) return
+    if (!currentUser || !csrf || typeof support === 'string' || busy) return
     setBusy(true)
     setError(undefined)
     try {
-      if (next) await enableNotifications(currentUser, csrf, key)
+      if (next) await enableNotifications(currentUser, csrf, support)
       else await disableNotifications(csrf)
-      setEnabled(enabledFor(currentUser))
     } catch (failure) {
       setError(
         failure instanceof PushRefusal
@@ -76,17 +69,17 @@ export default function SettingsNotifications() {
           : 'Cannot change notifications. Try again.',
       )
     } finally {
-      setBlocked(Notification.permission === 'denied')
+      refresh()
       setBusy(false)
     }
   }
 
   return (
     <NotificationsPage
-      enabled={enabled}
-      blocked={blocked}
+      enabled={browser.enabled}
+      blocked={browser.blocked}
       busy={busy}
-      unavailable={unavailable}
+      unavailable={typeof support === 'string' ? support : undefined}
       error={error}
       onChoose={choose}
     />

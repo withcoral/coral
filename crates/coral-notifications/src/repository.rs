@@ -178,26 +178,6 @@ pub(super) async fn register(
     Ok((written == 1).then_some(id))
 }
 
-pub(super) async fn renew(
-    tx: &mut Transaction<'_>,
-    user: &UserId,
-    endpoint: &EndpointUrl<PushEndpoint>,
-    now: UnixNanos,
-) -> Result<(), coral_db::Error> {
-    use NotificationSubscriptions as S;
-    tx.execute_change(
-        Query::update()
-            .table(S::Table)
-            .value(S::LastSignedInAt, now)
-            .and_where(Expr::col(S::EndpointDigest).eq(digest(endpoint)))
-            .and_where(Expr::col(S::UserId).eq(user.as_str()))
-            .and_where(Expr::col(S::LastSignedInAt).lt(now))
-            .to_owned(),
-    )
-    .await?;
-    Ok(())
-}
-
 pub(super) async fn remove(
     tx: &mut Transaction<'_>,
     user: &UserId,

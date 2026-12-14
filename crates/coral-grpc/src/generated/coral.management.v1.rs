@@ -5744,8 +5744,7 @@ pub struct RenewWebPushRequest {
     /// The browser's current subscription.
     #[prost(message, optional, tag = "1")]
     pub subscription: ::core::option::Option<WebPushSubscription>,
-    /// Base64url SHA-256 of the requesting Web Session handle. Without it,
-    /// older Reef clients can only refresh an existing registration.
+    /// Base64url SHA-256 of the requesting Web Session handle, computed by Reef.
     #[prost(string, tag = "2")]
     pub web_session_digest: ::prost::alloc::string::String,
 }

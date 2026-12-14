@@ -813,6 +813,18 @@ async fn web_push_is_reef_only_and_keeps_subscription_details_out_of_errors() {
         .await
         .unwrap_err();
     assert_eq!(mismatch.code(), tonic::Code::PermissionDenied);
+    let missing_session = client
+        .renew_web_push(request(
+            wire::RenewWebPushRequest {
+                subscription: Some(browser.clone()),
+                web_session_digest: String::new(),
+            },
+            &token,
+            "reef",
+        ))
+        .await
+        .unwrap_err();
+    assert_eq!(missing_session.code(), tonic::Code::PermissionDenied);
     client
         .renew_web_push(request(
             wire::RenewWebPushRequest {

@@ -46,7 +46,18 @@ async function post(
   return response
 }
 
-export async function publicKey(csrf: string): Promise<Uint8Array<ArrayBuffer>> {
+// Settings and page-load renewal can start together. A later load must see key changes.
+const pendingKeys = new Map<string, Promise<Uint8Array<ArrayBuffer>>>()
+
+export function publicKey(csrf: string) {
+  const pending = pendingKeys.get(csrf)
+  if (pending) return pending
+  const request = fetchKey(csrf).finally(() => pendingKeys.delete(csrf))
+  pendingKeys.set(csrf, request)
+  return request
+}
+
+async function fetchKey(csrf: string) {
   const { publicKey: encoded } = await (await post(csrf, 'key')).json()
   return Uint8Array.from(atob(encoded.replaceAll('-', '+').replaceAll('_', '/')), (c) =>
     c.charCodeAt(0),

@@ -5,6 +5,7 @@ import {
   signOutNotifications,
   enabledFor,
   enableNotifications,
+  publicKey,
   renewNotifications,
 } from './web-push'
 
@@ -48,6 +49,15 @@ afterEach(() => {
   localStorage.clear()
   requests.length = 0
   resource.mockClear()
+})
+
+it('shares the key request when Settings opens during renewal and checks again later', async () => {
+  await enableNotifications(user, csrf, key)
+  const [current] = await Promise.all([publicKey(csrf), renewNotifications(user, csrf)])
+  expect(current).toEqual(key)
+  expect(requests).toEqual(['register', 'key', 'renew'])
+  await publicKey(csrf)
+  expect(requests.at(-1)).toBe('key')
 })
 
 it('sign-out stops later renewal even if the browser refuses to unsubscribe', async () => {

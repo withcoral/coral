@@ -30,9 +30,6 @@ pub async fn update_web_push(
     now: UnixNanos,
 ) -> Result<(), Error> {
     let session_digest = match change {
-        SubscriptionChange::Renew("") => {
-            return push.renew(user, endpoint, p256dh, auth, now).await;
-        }
         SubscriptionChange::Register(session) | SubscriptionChange::Renew(session) => session,
     };
     let mut registration = push

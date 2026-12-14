@@ -390,7 +390,8 @@ async fn only_a_live_session_can_restore_a_missing_browser() {
         .await
         .unwrap();
     for (session, at) in [
-        (&owner, now),
+        ("", now),
+        (owner.as_str(), now),
         (&member, now.saturating_add(Duration::from_hours(1))),
     ] {
         assert!(matches!(
