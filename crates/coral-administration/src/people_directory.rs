@@ -5,12 +5,15 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
+use coral_auth::credential_links::{
+    CredentialLinkError, CredentialLinkIssuance, IssuedCredentialLink,
+};
 use coral_auth::{ListedOrganizationMember, UserDirectory};
-use coral_db::Database;
+use coral_db::{Database, UnixNanos};
 use coral_outbound::{Configured, DestinationPolicy, EndpointUrl, read_bounded_body};
 use coral_workspace::{
-    AuthenticatedUser, ChangeContext, EmailAdmission, IfMatch, OrganizationModule, RequestId,
-    UserId, WorkspaceModule,
+    AuthenticatedUser, ChangeContext, EmailAdmission, IfMatch, InviteMode, OrganizationModule,
+    RequestId, UserId, WorkspaceModule,
 };
 use serde::Serialize;
 use zeroize::Zeroizing;
@@ -163,12 +166,24 @@ impl<'a> DirectoryPayload<'a> {
     }
 }
 
+/// Created Organization Member and any one-time Credential Link issued with the invite.
+#[derive(Debug)]
+pub struct InvitedOrganizationMember {
+    /// Created Organization Membership, safe profile, and directory flags.
+    pub member: ListedOrganizationMember,
+    /// One-time Credential Link when invited in [`InviteMode::CredentialLink`].
+    pub credential_link: Option<IssuedCredentialLink>,
+}
+
 /// Failure of an Organization Member invitation, resend, or removal workflow.
 #[derive(Debug, thiserror::Error)]
 pub enum PeopleError {
     /// Underlying administration, authority, directory, or persistence error.
     #[error(transparent)]
     Administration(#[from] Error),
+    /// Credential Link creation or persistence failure.
+    #[error(transparent)]
+    CredentialLink(#[from] CredentialLinkError),
     /// External directory synchronization is not configured.
     #[error("invitation resend requires an outbound directory")]
     ResendInvitationOff,
@@ -195,6 +210,7 @@ impl PeopleError {
     pub const fn database_error(&self) -> Option<&coral_db::Error> {
         match self {
             Self::Administration(error) => error.database_error(),
+            Self::CredentialLink(error) => error.database_error(),
             Self::ResendInvitationOff
             | Self::NotPendingInvitation
             | Self::DirectoryInvalidInput
@@ -215,6 +231,9 @@ impl PeopleError {
             Self::Administration(error) => {
                 error.into_database_error().map_err(Self::Administration)
             }
+            Self::CredentialLink(error) => {
+                error.into_database_error().map_err(Self::CredentialLink)
+            }
             Self::ResendInvitationOff
             | Self::NotPendingInvitation
             | Self::DirectoryInvalidInput
@@ -229,6 +248,7 @@ impl PeopleError {
     pub const fn workspace_refusal(&self) -> Option<coral_workspace::AuthorityRefusal> {
         match self {
             Self::Administration(error) => error.workspace_refusal(),
+            Self::CredentialLink(error) => error.workspace_refusal(),
             Self::ResendInvitationOff
             | Self::NotPendingInvitation
             | Self::DirectoryInvalidInput
@@ -297,21 +317,26 @@ impl OrganizationPeopleWorkflow {
         self.directory_hook.is_some()
     }
 
-    /// Invites `email` as an Organization Member, synchronizing with
-    /// `[auth.directory]` before committing a local User when configured.
+    /// Invites `email` as an Organization Member under `mode`, synchronizing
+    /// with `[auth.directory]` before committing a local User when configured,
+    /// and issuing a one-time Credential Link in [`InviteMode::CredentialLink`].
     ///
     /// # Errors
     ///
     /// Returns authority, input, duplicate-email, replay, outbound-directory,
-    /// or persistence failures without committing a local User when the hook
-    /// refuses or fails.
+    /// Credential Link, or persistence failures without committing a local User
+    /// when any step refuses or fails.
     pub async fn invite(
         &self,
         context: &ChangeContext,
         request: &RequestId,
         email: &str,
-        admission: EmailAdmission,
-    ) -> Result<ListedOrganizationMember, PeopleError> {
+        mode: InviteMode,
+    ) -> Result<InvitedOrganizationMember, PeopleError> {
+        let admission = match mode {
+            InviteMode::None => EmailAdmission::Off,
+            InviteMode::CredentialLink | InviteMode::IdentityProvider => EmailAdmission::On,
+        };
         if let Some(hook) = &self.directory_hook {
             let trimmed_email = {
                 let mut tx = self.database.begin_read_snapshot().await?;
@@ -332,10 +357,27 @@ impl OrganizationPeopleWorkflow {
             )
             .await?;
         }
-        Ok(self
-            .user_directory
-            .create_from_email(context, request, email, admission)
-            .await?)
+        match mode {
+            InviteMode::CredentialLink => {
+                let (member, issued) =
+                    coral_auth::credential_links::invite(&self.database, context, request, email)
+                        .await?;
+                Ok(InvitedOrganizationMember {
+                    member,
+                    credential_link: Some(issued),
+                })
+            }
+            InviteMode::None | InviteMode::IdentityProvider => {
+                let member = self
+                    .user_directory
+                    .create_from_email(context, request, email, admission)
+                    .await?;
+                Ok(InvitedOrganizationMember {
+                    member,
+                    credential_link: None,
+                })
+            }
+        }
     }
 
     /// Resends an external directory invitation to an unjoined Organization
@@ -375,6 +417,33 @@ impl OrganizationPeopleWorkflow {
             .claim_owner_request(actor, request)
             .await?;
         Ok(())
+    }
+
+    /// Issues a new 7-day Credential Link for `target` under `actor`'s
+    /// Organization Owner authority and `issuance`.
+    ///
+    /// # Errors
+    ///
+    /// Denies non-Owners, refuses when `issuance` or `target`'s identity state
+    /// forbids Credential Links, refuses absent or removed targets and replayed
+    /// `request` values, or returns generation/persistence failures.
+    pub async fn make_credential_link(
+        &self,
+        actor: &AuthenticatedUser,
+        target: &UserId,
+        request: &RequestId,
+        issuance: CredentialLinkIssuance,
+        now: UnixNanos,
+    ) -> Result<IssuedCredentialLink, PeopleError> {
+        Ok(coral_auth::credential_links::issue(
+            &self.database,
+            actor,
+            target,
+            request,
+            issuance,
+            now,
+        )
+        .await?)
     }
 
     /// Removes `user`'s Organization Membership at `if_match`, prechecking

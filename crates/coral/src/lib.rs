@@ -219,6 +219,9 @@ async fn run_runtime(extensions: coral_app::Extensions) -> Result<(), ProcessErr
     if let Some(callback) = server.provider_oauth_callback_url() {
         println!("Coral Provider OAuth callback listening on {callback}");
     }
+    if let Some(claim_line) = first_owner_claim_line(server.first_owner_claim_url().as_deref()) {
+        println!("{claim_line}");
+    }
     println!("Coral Instance {} started", server.coral_instance_id());
     if let Some(line) = sign_in_mode_line(server.sign_in_mode()) {
         println!("{line}");
@@ -473,6 +476,12 @@ fn sign_in_mode_line(mode: Option<&str>) -> Option<String> {
     mode.map(|mode| format!("Coral sign-in mode: {mode}"))
 }
 
+/// The startup line for claiming the first Organization Owner, when
+/// Built-in Sign-in started with no Owner yet.
+fn first_owner_claim_line(claim_url: Option<&str>) -> Option<String> {
+    claim_url.map(|url| format!("No organization owner yet. To claim this Coral, open: {url}"))
+}
+
 /// Warns when `listener`, bound to `address`, is reachable from another
 /// machine.
 fn exposure_warning(
@@ -707,5 +716,18 @@ mod tests {
                 "mode={mode:?}"
             );
         }
+    }
+
+    #[test]
+    fn first_owner_claim_line_prints_only_when_a_claim_url_is_present() {
+        assert_eq!(first_owner_claim_line(None), None);
+        assert_eq!(
+            first_owner_claim_line(Some("https://auth.example.test/claim?value=abc")),
+            Some(
+                "No organization owner yet. To claim this Coral, open: \
+                 https://auth.example.test/claim?value=abc"
+                    .to_owned()
+            )
+        );
     }
 }

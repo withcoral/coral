@@ -367,6 +367,11 @@ impl ResolvedAuthSettings {
         &self.handshake_keys
     }
 
+    /// Whether this deployment uses Built-in Sign-in (`mode = "built-in"`).
+    pub(super) const fn is_built_in(&self) -> bool {
+        matches!(self.sign_in, SignIn::BuiltIn(_))
+    }
+
     /// Who the configured sign-in mode admits on first sign-in.
     pub(crate) fn admission(&self) -> Admission {
         match &self.sign_in {

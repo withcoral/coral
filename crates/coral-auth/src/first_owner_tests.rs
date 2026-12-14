@@ -72,7 +72,7 @@ async fn written_state(fixture: &TestDatabase) -> WrittenState {
         memberships: db
             .fetch_all(sel(
                 "organization_authority_records",
-                &["user_id", "role", "enabled", "removed"],
+                &["user_id", "role", "upstream_disabled", "removed"],
                 "user_id",
             ))
             .await
@@ -118,7 +118,7 @@ fn expected_owner_state(user_id: &str, name: &str, email: &str) -> WrittenState 
             None,
             0,
         )],
-        memberships: vec![(user_id.into(), "owner".into(), 1, 0)],
+        memberships: vec![(user_id.into(), "owner".into(), 0, 0)],
         credentials: vec![(user_id.into(), NOW.get())],
         events: vec![(
             user_id.into(),

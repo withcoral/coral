@@ -21,7 +21,6 @@ fn change(user: &AuthenticatedUser) -> ChangeContext {
 enum StaleCommand {
     Remove,
     Role,
-    Enabled,
 }
 
 #[expect(
@@ -162,16 +161,6 @@ async fn stale_command_preserves_rejoined_membership_and_work(command: StaleComm
             .await
             .map(|_| ())
             .map_err(Error::Workspace),
-        StaleCommand::Enabled => organization
-            .set_enabled(
-                &change(&owner),
-                member.user_id(),
-                &IfMatch::version(original.version()),
-                false,
-            )
-            .await
-            .map(|_| ())
-            .map_err(Error::Workspace),
     };
     assert!(
         matches!(
@@ -234,11 +223,6 @@ async fn old_role_change_cannot_promote_rejoined_membership() {
 }
 
 #[tokio::test]
-async fn old_disablement_cannot_disable_rejoined_membership() {
-    stale_command_preserves_rejoined_membership_and_work(StaleCommand::Enabled).await;
-}
-
-#[tokio::test]
 async fn removed_owner_is_absent_and_cannot_satisfy_last_owner_protection() {
     let db = fixture().await;
     let database = db.database();
@@ -278,24 +262,12 @@ async fn removed_owner_is_absent_and_cannot_satisfy_last_owner_protection() {
     ));
     assert!(matches!(
         organization
-            .set_enabled(&change(&owner), departed.user_id(), &at_version(1), true)
-            .await,
-        Err(coral_workspace::Error::OrganizationMembershipNotFound)
-    ));
-    assert!(matches!(
-        organization
             .set_role(
                 &change(&owner),
                 owner.user_id(),
                 &at_version(1),
                 OrganizationRole::Member
             )
-            .await,
-        Err(coral_workspace::Error::LastOrganizationOwner)
-    ));
-    assert!(matches!(
-        organization
-            .set_enabled(&change(&owner), owner.user_id(), &at_version(1), false)
             .await,
         Err(coral_workspace::Error::LastOrganizationOwner)
     ));

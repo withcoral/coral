@@ -1,28 +1,5 @@
 use super::*;
 
-async fn set_upstream(
-    db: &coral_db::Database,
-    user: &UserId,
-    disabled: bool,
-    at: i64,
-) -> coral_workspace::UpstreamSyncState {
-    let mut tx = db.begin().await.unwrap();
-    OrganizationModule::hold_profile_updates_in_transaction(&mut tx)
-        .await
-        .unwrap();
-    let state = OrganizationModule::set_upstream_disabled_in_transaction(
-        &mut tx,
-        user,
-        disabled,
-        coral_db::UnixNanos::new(at),
-        &TraceId::current_or_new(),
-    )
-    .await
-    .unwrap();
-    tx.commit().await.unwrap();
-    state
-}
-
 /// coral-workspace and coral-administration own who may inspect and remove
 /// members, the last Owner, and rejoin revisions
 /// (`only_current_organization_owners_can_inspect_members_for_removal`,
@@ -30,10 +7,6 @@ async fn set_upstream(
 /// `organization_rejoin_tests.rs`). This checks the membership projection,
 /// the removal RPC, and one denial.
 #[tokio::test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "single gRPC fixture check for membership projection, disablement flags, and removal authority"
-)]
 async fn organization_memberships_project_members_and_removal_needs_an_owner() {
     let f = Fixture::new().await;
     let db = f.database.database();
@@ -53,39 +26,10 @@ async fn organization_memberships_project_members_and_removal_needs_an_owner() {
     assert_eq!(own.role, management::OrganizationRole::Member as i32);
     assert!(own.enabled);
     assert_eq!(own.upstream_disabled, Some(false));
-    assert_eq!(own.manually_disabled, Some(false));
     assert_eq!(own.profile.unwrap().user, "users/member");
 
-    // Project distinct `upstream_disabled` and `manually_disabled` flags through `ListOrganizationMemberships`.
-    let organization = OrganizationModule::new(db.clone());
-    organization
-        .set_enabled(
-            &change(&f.owner),
-            f.member.user_id(),
-            &IfMatch::parse(&own.etag).unwrap(),
-            false,
-        )
-        .await
-        .unwrap();
-    let split_list = client
-        .list_organization_memberships(request(
-            management::ListOrganizationMembershipsRequest::default(),
-            &owner,
-            "reef",
-        ))
-        .await
-        .unwrap()
-        .into_inner();
-    let split = split_list
-        .memberships
-        .iter()
-        .find(|m| m.name == "organizationMemberships/member")
-        .unwrap();
-    assert!(!split.enabled);
-    assert_eq!(split.upstream_disabled, Some(false));
-    assert_eq!(split.manually_disabled, Some(true));
-
-    set_upstream(&db, f.member.user_id(), true, 2).await;
+    // Project `upstream_disabled` through `ListOrganizationMemberships`.
+    coral_test_support::set_upstream_disabled(&db, f.member.user_id(), true).await;
 
     let list = client
         .list_organization_memberships(request(
@@ -103,21 +47,11 @@ async fn organization_memberships_project_members_and_removal_needs_an_owner() {
         .unwrap();
     assert!(!target.enabled);
     assert_eq!(target.upstream_disabled, Some(true));
-    assert_eq!(target.manually_disabled, Some(true));
 
     // Re-enable `member` so `member` can authenticate and receive the non-Owner denial below.
-    let cleared_upstream = set_upstream(&db, f.member.user_id(), false, 3).await;
-    let restored = organization
-        .set_enabled(
-            &change(&f.owner),
-            f.member.user_id(),
-            &IfMatch::version(cleared_upstream.version),
-            true,
-        )
-        .await
-        .unwrap();
+    let restored = coral_test_support::set_upstream_disabled(&db, f.member.user_id(), false).await;
     let target_name = target.name.clone();
-    let target_etag = restored.version().to_string();
+    let target_etag = restored.version.to_string();
     // A present and an absent membership are refused alike.
     for name in [target_name.clone(), "organizationMemberships/absent".into()] {
         let error = client
@@ -228,15 +162,14 @@ async fn removing_an_organization_membership_answers_a_stale_etag_as_a_mismatch(
 #[tokio::test]
 #[expect(
     clippy::too_many_lines,
-    reason = "single table-driven gRPC contract check for role and manual state RPCs"
+    reason = "single table-driven gRPC contract check for role updates and retired manual state RPC"
 )]
 // Catches: unspecified or unknown proto enum values defaulting silently,
 // non-Owner or absent-target status leaks, `LAST_ORGANIZATION_OWNER` or stale
-// etags mapping to the wrong reason, or self-demotion failing to return its
-// updated projection.
-async fn setting_organization_membership_role_and_state_validates_inputs_and_maps_refusals() {
+// etags mapping to the wrong reason, self-demotion failing to return its
+// updated projection, or `SetOrganizationMembershipEnabled` still being served.
+async fn setting_organization_membership_role_validates_inputs_and_maps_refusals() {
     let f = Fixture::new().await;
-    let db = f.database.database();
     let mut client = f.organization_memberships();
     let owner = f.token(&f.owner, "reef");
     let member = f.token(&f.member, "reef");
@@ -339,75 +272,6 @@ async fn setting_organization_membership_role_and_state_validates_inputs_and_map
         );
     }
 
-    for (name, etag, state, expected) in [
-        (
-            "",
-            "1",
-            management::OrganizationMembershipState::Disabled as i32,
-            (tonic::Code::InvalidArgument, "INVALID_ARGUMENT"),
-        ),
-        (
-            "organizationMemberships/member",
-            "",
-            management::OrganizationMembershipState::Disabled as i32,
-            (tonic::Code::InvalidArgument, "INVALID_ARGUMENT"),
-        ),
-        (
-            "organizationMemberships/member",
-            "1",
-            management::OrganizationMembershipState::Unspecified as i32,
-            (tonic::Code::InvalidArgument, "INVALID_ARGUMENT"),
-        ),
-        (
-            "organizationMemberships/member",
-            "1",
-            99,
-            (tonic::Code::InvalidArgument, "INVALID_ARGUMENT"),
-        ),
-        (
-            "organizationMemberships/member",
-            "2",
-            management::OrganizationMembershipState::Disabled as i32,
-            (tonic::Code::Aborted, "ETAG_MISMATCH"),
-        ),
-        (
-            "organizationMemberships/member",
-            earlier_uuid.as_str(),
-            management::OrganizationMembershipState::Disabled as i32,
-            (tonic::Code::Aborted, "ETAG_MISMATCH"),
-        ),
-        (
-            "organizationMemberships/absent",
-            "1",
-            management::OrganizationMembershipState::Disabled as i32,
-            (tonic::Code::NotFound, "NOT_FOUND"),
-        ),
-        (
-            "organizationMemberships/owner",
-            "1",
-            management::OrganizationMembershipState::Disabled as i32,
-            (tonic::Code::FailedPrecondition, "LAST_ORGANIZATION_OWNER"),
-        ),
-    ] {
-        let err = client
-            .set_organization_membership_enabled(request(
-                management::SetOrganizationMembershipEnabledRequest {
-                    name: name.into(),
-                    etag: etag.into(),
-                    state,
-                },
-                &owner,
-                "reef",
-            ))
-            .await
-            .unwrap_err();
-        assert_eq!(
-            (err.code(), error_reason(&err).as_str()),
-            expected,
-            "state({name:?}, {etag:?}, {state})"
-        );
-    }
-
     // Non-Owners receive PERMISSION_DENIED for both present and absent targets.
     for target in [
         "organizationMemberships/member",
@@ -430,24 +294,23 @@ async fn setting_organization_membership_role_and_state_validates_inputs_and_map
             (tonic::Code::PermissionDenied, "PERMISSION_DENIED"),
             "{target}"
         );
-        let state_err = client
-            .set_organization_membership_enabled(request(
-                management::SetOrganizationMembershipEnabledRequest {
-                    name: target.into(),
-                    etag: "1".into(),
-                    state: management::OrganizationMembershipState::Disabled as i32,
-                },
-                &member,
-                "reef",
-            ))
-            .await
-            .unwrap_err();
-        assert_eq!(
-            (state_err.code(), error_reason(&state_err).as_str()),
-            (tonic::Code::PermissionDenied, "PERMISSION_DENIED"),
-            "{target}"
-        );
     }
+
+    // Retired SetOrganizationMembershipEnabled RPC returns UNIMPLEMENTED.
+    let mut raw = tonic::client::Grpc::new(f.channel.clone());
+    raw.ready().await.unwrap();
+    let retired_err = raw
+        .unary::<(), (), _>(
+            request((), &owner, "reef"),
+            tonic::codegen::http::uri::PathAndQuery::from_static(
+                "/coral.management.v1.OrganizationMembershipService/SetOrganizationMembershipEnabled",
+            ),
+            tonic_prost::ProstCodec::default(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(retired_err.code(), tonic::Code::Unimplemented);
+
     let after_refusals = client
         .list_organization_memberships(request(
             management::ListOrganizationMembershipsRequest::default(),
@@ -460,7 +323,7 @@ async fn setting_organization_membership_role_and_state_validates_inputs_and_map
         .memberships;
     assert_eq!(
         after_refusals, before_refusals,
-        "refused role and state requests must leave stored memberships unchanged"
+        "refused role requests must leave stored memberships unchanged"
     );
 
     // Promote `member` to Owner, then have `owner` self-demote to Member.
@@ -500,73 +363,6 @@ async fn setting_organization_membership_role_and_state_validates_inputs_and_map
     );
     assert_eq!(self_demoted.etag, "2");
     assert_eq!(self_demoted.profile.unwrap().user, "users/owner");
-
-    // Promoted `member` toggles `owner`'s manual state, projecting both flags.
-    let disabled = client
-        .set_organization_membership_enabled(request(
-            management::SetOrganizationMembershipEnabledRequest {
-                name: "organizationMemberships/owner".into(),
-                etag: self_demoted.etag,
-                state: management::OrganizationMembershipState::Disabled as i32,
-            },
-            &member,
-            "reef",
-        ))
-        .await
-        .unwrap()
-        .into_inner();
-    assert!(!disabled.enabled);
-    assert_eq!(disabled.manually_disabled, Some(true));
-    assert_eq!(disabled.upstream_disabled, Some(false));
-
-    let restored = client
-        .set_organization_membership_enabled(request(
-            management::SetOrganizationMembershipEnabledRequest {
-                name: "organizationMemberships/owner".into(),
-                etag: disabled.etag,
-                state: management::OrganizationMembershipState::Enabled as i32,
-            },
-            &member,
-            "reef",
-        ))
-        .await
-        .unwrap()
-        .into_inner();
-    assert!(restored.enabled);
-    assert_eq!(restored.manually_disabled, Some(false));
-    assert_eq!(restored.upstream_disabled, Some(false));
-
-    let disabled_again = client
-        .set_organization_membership_enabled(request(
-            management::SetOrganizationMembershipEnabledRequest {
-                name: "organizationMemberships/owner".into(),
-                etag: restored.etag,
-                state: management::OrganizationMembershipState::Disabled as i32,
-            },
-            &member,
-            "reef",
-        ))
-        .await
-        .unwrap()
-        .into_inner();
-    assert!(!disabled_again.enabled);
-    let upstream = set_upstream(&db, f.owner.user_id(), true, 10).await;
-    let manual_cleared = client
-        .set_organization_membership_enabled(request(
-            management::SetOrganizationMembershipEnabledRequest {
-                name: "organizationMemberships/owner".into(),
-                etag: upstream.version.to_string(),
-                state: management::OrganizationMembershipState::Enabled as i32,
-            },
-            &member,
-            "reef",
-        ))
-        .await
-        .unwrap()
-        .into_inner();
-    assert!(!manual_cleared.enabled);
-    assert_eq!(manual_cleared.manually_disabled, Some(false));
-    assert_eq!(manual_cleared.upstream_disabled, Some(true));
 }
 
 async fn provision_oidc_member(
@@ -798,60 +594,78 @@ async fn current_memberships(
 
 // Catches: `InviteOrganizationMember` omitting the trimmed profile or directory
 // flags on the created `OrganizationMembership`, setting `credential_link` in
-// `identity_provider` mode, or diverging from `ListOrganizationMemberships`.
+// `identity_provider` mode, omitting or failing to store a 7-day consumable
+// `credential_link` in `credential_link` mode, or diverging from
+// `ListOrganizationMemberships`.
 #[tokio::test]
-async fn inviting_an_organization_member_in_identity_provider_mode_creates_an_unjoined_member() {
-    let f = Fixture::with_invite_mode(coral_workspace::InviteMode::IdentityProvider).await;
-    let owner = f.token(&f.owner, "reef");
-    let mut org = f.organization_memberships();
+async fn inviting_an_organization_member_projects_membership_and_mode_specific_credential_link() {
+    for mode in [
+        coral_workspace::InviteMode::IdentityProvider,
+        coral_workspace::InviteMode::CredentialLink,
+    ] {
+        let f = Fixture::with_invite_mode(mode).await;
+        let owner = f.token(&f.owner, "reef");
+        let mut org = f.organization_memberships();
 
-    let response = org
-        .invite_organization_member(request(
-            management::InviteOrganizationMemberRequest {
-                email: "  Ada@Example.test ".into(),
-                request_id: uuid::Uuid::new_v4().to_string(),
-            },
-            &owner,
-            "reef",
-        ))
-        .await
-        .unwrap()
-        .into_inner();
-    assert_eq!(response.credential_link, None);
-    let created = response.membership.expect("created membership");
-    let user_id = created
-        .name
-        .strip_prefix("organizationMemberships/")
-        .expect("canonical membership name");
-    assert_ne!(user_id, "");
-    assert_eq!(created.role, management::OrganizationRole::Member as i32);
-    assert!(created.enabled);
-    assert_eq!(created.etag, "1");
-    assert_eq!(created.upstream_disabled, Some(false));
-    assert_eq!(created.manually_disabled, Some(false));
-    assert_eq!(created.has_sign_in_credential, Some(false));
-    assert_eq!(created.has_user_identifier, Some(false));
-    assert_eq!(
-        created.profile,
-        Some(management::UserProfile {
-            user: format!("users/{user_id}"),
-            display_name: String::new(),
-            email: "Ada@Example.test".into(),
-            local: false,
-        })
-    );
-
-    assert!(
-        current_memberships(&mut org, &owner)
+        let response = org
+            .invite_organization_member(request(
+                management::InviteOrganizationMemberRequest {
+                    email: "  Ada@Example.test ".into(),
+                    request_id: uuid::Uuid::new_v4().to_string(),
+                },
+                &owner,
+                "reef",
+            ))
             .await
-            .contains(&created)
-    );
+            .unwrap()
+            .into_inner();
+        let created = response.membership.expect("created membership");
+        let user_id = created
+            .name
+            .strip_prefix("organizationMemberships/")
+            .expect("canonical membership name");
+        assert_ne!(user_id, "", "{mode:?}");
+        assert_eq!(created.role, management::OrganizationRole::Member as i32);
+        assert!(created.enabled);
+        assert_eq!(created.etag, "1");
+        assert_eq!(created.upstream_disabled, Some(false));
+        assert_eq!(created.has_sign_in_credential, Some(false));
+        assert_eq!(created.has_user_identifier, Some(false));
+        assert_eq!(
+            created.profile,
+            Some(management::UserProfile {
+                user: format!("users/{user_id}"),
+                display_name: String::new(),
+                email: "Ada@Example.test".into(),
+                local: false,
+            })
+        );
+        assert!(
+            current_memberships(&mut org, &owner)
+                .await
+                .contains(&created),
+            "{mode:?}"
+        );
+
+        match mode {
+            coral_workspace::InviteMode::IdentityProvider => {
+                assert_eq!(response.credential_link, None);
+            }
+            coral_workspace::InviteMode::CredentialLink => {
+                let link = response
+                    .credential_link
+                    .expect("one-time Credential Link in credential_link mode");
+                assert!(link.starts_with("coral_cl_"), "{link}");
+            }
+            coral_workspace::InviteMode::None => unreachable!(),
+        }
+    }
 }
 
 // Catches: `InviteOrganizationMember` admitting email invitations when
-// `invite_mode` is `none` or `credential_link`, leaking `NOT_ALLOWED_BY_SIGN_IN`
-// to non-Owners before checking Owner authority, or mutating stored memberships
-// on a refused invite.
+// `invite_mode` is `none`, leaking `NOT_ALLOWED_BY_SIGN_IN` to non-Owners
+// before checking Owner authority, or mutating stored memberships on a refused
+// invite.
 #[tokio::test]
 async fn inviting_an_organization_member_enforces_owner_authority_and_invite_mode() {
     for mode in [
@@ -882,7 +696,7 @@ async fn inviting_an_organization_member_enforces_owner_authority_and_invite_mod
             "{mode:?}"
         );
 
-        if mode != coral_workspace::InviteMode::IdentityProvider {
+        if mode == coral_workspace::InviteMode::None {
             let refused = org
                 .invite_organization_member(request(
                     management::InviteOrganizationMemberRequest {
@@ -915,67 +729,78 @@ async fn inviting_an_organization_member_enforces_owner_authority_and_invite_mod
 // refusal.
 #[tokio::test]
 async fn inviting_an_organization_member_maps_validation_replay_and_held_email_refusals() {
-    let f = Fixture::with_invite_mode(coral_workspace::InviteMode::IdentityProvider).await;
-    let owner = f.token(&f.owner, "reef");
-    let mut org = f.organization_memberships();
-    let invite = async |email: &str, request_id: &str| {
-        f.organization_memberships()
-            .invite_organization_member(request(
-                management::InviteOrganizationMemberRequest {
-                    email: email.into(),
-                    request_id: request_id.into(),
-                },
-                &owner,
-                "reef",
-            ))
-            .await
-    };
-
-    let first_request = uuid::Uuid::new_v4().to_string();
-    let invited = invite("Ada@Example.test", &first_request)
-        .await
-        .unwrap()
-        .into_inner()
-        .membership
-        .unwrap();
-    let before = current_memberships(&mut org, &owner).await;
-
-    let fresh_request = uuid::Uuid::new_v4().to_string();
-    for (label, email, request_id, expected) in [
-        (
-            "malformed email",
-            "bea.example.test",
-            fresh_request.as_str(),
-            INVALID,
-        ),
-        (
-            "replayed request_id",
-            "bea@example.test",
-            first_request.as_str(),
-            (tonic::Code::FailedPrecondition, "REQUEST_ALREADY_APPLIED"),
-        ),
+    for mode in [
+        coral_workspace::InviteMode::IdentityProvider,
+        coral_workspace::InviteMode::CredentialLink,
     ] {
-        let err = invite(email, request_id).await.unwrap_err();
+        let f = Fixture::with_invite_mode(mode).await;
+        let owner = f.token(&f.owner, "reef");
+        let mut org = f.organization_memberships();
+        let invite = async |email: &str, request_id: &str| {
+            f.organization_memberships()
+                .invite_organization_member(request(
+                    management::InviteOrganizationMemberRequest {
+                        email: email.into(),
+                        request_id: request_id.into(),
+                    },
+                    &owner,
+                    "reef",
+                ))
+                .await
+        };
+
+        let first_request = uuid::Uuid::new_v4().to_string();
+        let invited = invite("Ada@Example.test", &first_request)
+            .await
+            .unwrap()
+            .into_inner()
+            .membership
+            .unwrap();
+        let before = current_memberships(&mut org, &owner).await;
+
+        let fresh_request = uuid::Uuid::new_v4().to_string();
+        for (label, email, request_id, expected) in [
+            (
+                "malformed email",
+                "bea.example.test",
+                fresh_request.as_str(),
+                INVALID,
+            ),
+            (
+                "replayed request_id",
+                "bea@example.test",
+                first_request.as_str(),
+                (tonic::Code::FailedPrecondition, "REQUEST_ALREADY_APPLIED"),
+            ),
+        ] {
+            let err = invite(email, request_id).await.unwrap_err();
+            assert_eq!(
+                (err.code(), error_reason(&err).as_str()),
+                expected,
+                "{mode:?} {label}"
+            );
+        }
+
+        let held = invite(" ada@EXAMPLE.test ", &uuid::Uuid::new_v4().to_string())
+            .await
+            .unwrap_err();
+        let info = error_info(&held);
         assert_eq!(
-            (err.code(), error_reason(&err).as_str()),
-            expected,
-            "{label}"
+            (held.code(), info.reason.as_str()),
+            (tonic::Code::AlreadyExists, "EMAIL_HELD"),
+            "{mode:?}"
+        );
+        assert_eq!(
+            info.metadata.get("membership").map(String::as_str),
+            Some(invited.name.as_str()),
+            "{mode:?}"
+        );
+        assert_eq!(
+            current_memberships(&mut org, &owner).await,
+            before,
+            "{mode:?}"
         );
     }
-
-    let held = invite(" ada@EXAMPLE.test ", &uuid::Uuid::new_v4().to_string())
-        .await
-        .unwrap_err();
-    let info = error_info(&held);
-    assert_eq!(
-        (held.code(), info.reason.as_str()),
-        (tonic::Code::AlreadyExists, "EMAIL_HELD")
-    );
-    assert_eq!(
-        info.metadata.get("membership").map(String::as_str),
-        Some(invited.name.as_str())
-    );
-    assert_eq!(current_memberships(&mut org, &owner).await, before);
 }
 
 const DIRECTORY_TOKEN: &str = "dir-bearer-token-canary-0123456789";
@@ -1202,4 +1027,474 @@ async fn directory_hook_maps_people_errors_to_grpc_statuses_without_echoing_untr
         (not_pending.code(), error_reason(&not_pending).as_str()),
         (tonic::Code::FailedPrecondition, "FAILED_PRECONDITION")
     );
+}
+
+async fn make_link_call(
+    org: &mut MembershipClient,
+    token: &str,
+    name: &str,
+    request_id: &str,
+) -> Result<String, tonic::Status> {
+    org.make_credential_link(request(
+        management::MakeCredentialLinkRequest {
+            name: name.into(),
+            request_id: request_id.into(),
+        },
+        token,
+        "reef",
+    ))
+    .await
+    .map(|resp| resp.into_inner().credential_link)
+}
+
+async fn change_email_call(
+    org: &mut MembershipClient,
+    token: &str,
+    name: &str,
+    etag: &str,
+    email: &str,
+) -> Result<management::OrganizationMembership, tonic::Status> {
+    org.change_email(request(
+        management::ChangeEmailRequest {
+            name: name.into(),
+            etag: etag.into(),
+            email: email.into(),
+        },
+        token,
+        "reef",
+    ))
+    .await
+    .map(tonic::Response::into_inner)
+}
+
+async fn set_name_call(
+    org: &mut MembershipClient,
+    token: &str,
+    display_name: &str,
+) -> Result<management::OrganizationMembership, tonic::Status> {
+    org.set_current_user_profile_name(request(
+        management::SetCurrentUserProfileNameRequest {
+            display_name: display_name.into(),
+        },
+        token,
+        "reef",
+    ))
+    .await
+    .map(tonic::Response::into_inner)
+}
+
+fn local_reef_request<T>(msg: T) -> tonic::Request<T> {
+    let mut r = tonic::Request::new(msg);
+    r.metadata_mut()
+        .insert("coral-audience", "reef".parse().unwrap());
+    r
+}
+
+async fn local_organization_memberships() -> (Fixture, MembershipClient) {
+    let local = Fixture::with_session_auth(false).await;
+    OrganizationModule::new(local.database.database())
+        .provision_login(&change(&coral_workspace::local_organization_owner()))
+        .await
+        .unwrap();
+    let client = local.organization_memberships();
+    (local, client)
+}
+
+// Catches: `MakeCredentialLink` allowing non-Owners or local mode, mis-mapping
+// `InviteMode::CredentialLink` vs post-IdP-move recovery, failing to map
+// invalid resource/absent-member/replay statuses, mutating memberships on a
+// refusal, or leaking Credential Link values into gRPC spans.
+#[tokio::test]
+async fn make_credential_link_enforces_modes_and_maps_refusals() {
+    const NOT_ALLOWED: (tonic::Code, &str) =
+        (tonic::Code::FailedPrecondition, "NOT_ALLOWED_BY_SIGN_IN");
+    let capture = coral_telemetry::testing::process_spans();
+    let pw_hash = coral_auth::sign_in_credentials::NewPassword::parse("correct horse battery")
+        .unwrap()
+        .hash()
+        .await
+        .unwrap();
+    let fresh = || uuid::Uuid::new_v4().to_string();
+
+    for mode in [
+        coral_workspace::InviteMode::None,
+        coral_workspace::InviteMode::IdentityProvider,
+        coral_workspace::InviteMode::CredentialLink,
+    ] {
+        let f = Fixture::with_invite_mode(mode).await;
+        let [_, (uncredentialed, _), (credentialed, _), (oidc_only, _), _] =
+            &arrange_directory_combinations(&f, &pw_hash).await;
+        let (owner, member) = (f.token(&f.owner, "reef"), f.token(&f.member, "reef"));
+        let mut org = f.organization_memberships();
+        let before = current_memberships(&mut org, &owner).await;
+
+        let denied = make_link_call(&mut org, &member, uncredentialed, &fresh())
+            .await
+            .unwrap_err();
+        assert_eq!((denied.code(), error_reason(&denied).as_str()), DENIED);
+
+        if mode != coral_workspace::InviteMode::CredentialLink {
+            for target in [uncredentialed.as_str(), oidc_only.as_str()] {
+                let err = make_link_call(&mut org, &owner, target, &fresh())
+                    .await
+                    .unwrap_err();
+                assert_eq!((err.code(), error_reason(&err).as_str()), NOT_ALLOWED);
+            }
+            assert_eq!(current_memberships(&mut org, &owner).await, before);
+            let recovery = make_link_call(&mut org, &owner, credentialed, &fresh())
+                .await
+                .unwrap();
+            assert!(recovery.starts_with("coral_cl_"), "{mode:?}");
+            continue;
+        }
+
+        let id = fresh();
+        for (target, req_id, expected) in [
+            ("users/member", id.as_str(), INVALID),
+            ("organizationMemberships/absent", id.as_str(), NOT_FOUND),
+            (oidc_only.as_str(), id.as_str(), NOT_ALLOWED),
+        ] {
+            let err = make_link_call(&mut org, &owner, target, req_id)
+                .await
+                .unwrap_err();
+            assert_eq!((err.code(), error_reason(&err).as_str()), expected);
+        }
+        assert_eq!(current_memberships(&mut org, &owner).await, before);
+
+        let uncred_link = make_link_call(&mut org, &owner, uncredentialed, &id)
+            .await
+            .unwrap();
+        assert!(uncred_link.starts_with("coral_cl_"));
+        let replay = make_link_call(&mut org, &owner, uncredentialed, &id)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            (replay.code(), error_reason(&replay).as_str()),
+            (tonic::Code::FailedPrecondition, "REQUEST_ALREADY_APPLIED")
+        );
+
+        let invited = org
+            .invite_organization_member(request(
+                management::InviteOrganizationMemberRequest {
+                    email: "secret-check@example.test".into(),
+                    request_id: fresh(),
+                },
+                &owner,
+                "reef",
+            ))
+            .await
+            .unwrap()
+            .into_inner();
+        let invite_secret = invited.credential_link.unwrap();
+        let span_dump = format!("{:?}", capture.finished());
+        for secret in [uncred_link.as_str(), invite_secret.as_str(), "coral_cl_"] {
+            assert!(!span_dump.contains(secret), "{secret} leaked in gRPC spans");
+        }
+    }
+
+    let (_local, mut local_org) = local_organization_memberships().await;
+    let local_err = local_org
+        .make_credential_link(local_reef_request(management::MakeCredentialLinkRequest {
+            name: "organizationMemberships/member".into(),
+            request_id: fresh(),
+        }))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (local_err.code(), error_reason(&local_err).as_str()),
+        NOT_ALLOWED
+    );
+}
+
+// Catches: `InviteOrganizationMember` or `MakeCredentialLink` stamping link
+// expiry from `SystemClock` instead of the deployment clock, or a fresh
+// `MakeCredentialLink` leaving the older link usable.
+#[tokio::test]
+async fn invite_and_make_credential_link_stamp_seven_day_links_from_server_clock() {
+    use coral_auth::credential_links::{CREDENTIAL_LINK_LIFETIME, CredentialLinkError, consume};
+    use coral_auth::sign_in_credentials::NewPassword;
+
+    let start = coral_db::UnixNanos::new(1_800_000_000_000_000_000);
+    let clock = coral_test_support::ManualClock::starting_at(start);
+    let f = Fixture::with_invite_mode_and_clock(
+        coral_workspace::InviteMode::CredentialLink,
+        clock.clone(),
+    )
+    .await;
+    let owner = f.token(&f.owner, "reef");
+    let mut org = f.organization_memberships();
+    let db = f.database.database();
+    let name = coral_workspace::ProfileName::parse("Ada Lovelace").unwrap();
+    let pw = NewPassword::parse("correct horse battery").unwrap();
+    let invite_at_current_clock = async |email: &str, token: &str| {
+        let res = f
+            .organization_memberships()
+            .invite_organization_member(request(
+                management::InviteOrganizationMemberRequest {
+                    email: email.into(),
+                    request_id: uuid::Uuid::new_v4().to_string(),
+                },
+                token,
+                "reef",
+            ))
+            .await
+            .unwrap()
+            .into_inner();
+        (res.membership.unwrap().name, res.credential_link.unwrap())
+    };
+
+    let (invite_member, invite_link) =
+        invite_at_current_clock("invite-clock@example.test", &owner).await;
+    let invite_user_id = invite_member
+        .strip_prefix("organizationMemberships/")
+        .unwrap();
+    let invite_expires = start.checked_add(CREDENTIAL_LINK_LIFETIME).unwrap();
+    assert!(matches!(
+        consume(&db, &invite_link, &name, &pw, invite_expires).await,
+        Err(CredentialLinkError::InvalidLink)
+    ));
+    let invite_last_valid = coral_db::UnixNanos::new(invite_expires.get() - 1);
+    assert_eq!(
+        consume(&db, &invite_link, &name, &pw, invite_last_valid)
+            .await
+            .unwrap()
+            .as_str(),
+        invite_user_id
+    );
+
+    let (member_name, first_link) = invite_at_current_clock("reissued@example.test", &owner).await;
+    let user_id = member_name
+        .strip_prefix("organizationMemberships/")
+        .unwrap();
+
+    clock.advance(std::time::Duration::from_hours(24));
+    let owner = f.token(&f.owner, "reef");
+    let reissued_at = coral_db::Clock::now(&clock);
+    let second_link = make_link_call(
+        &mut org,
+        &owner,
+        &member_name,
+        &uuid::Uuid::new_v4().to_string(),
+    )
+    .await
+    .unwrap();
+
+    assert!(matches!(
+        consume(&db, &first_link, &name, &pw, reissued_at).await,
+        Err(CredentialLinkError::InvalidLink)
+    ));
+    let expires_at = reissued_at.checked_add(CREDENTIAL_LINK_LIFETIME).unwrap();
+    assert!(matches!(
+        consume(&db, &second_link, &name, &pw, expires_at).await,
+        Err(CredentialLinkError::InvalidLink)
+    ));
+    let last_valid = coral_db::UnixNanos::new(expires_at.get() - 1);
+    let consumed = consume(&db, &second_link, &name, &pw, last_valid)
+        .await
+        .unwrap();
+    assert_eq!(consumed.as_str(), user_id);
+}
+
+// Catches: `ChangeEmail` allowing non-Owners or non-Built-in Sign-in modes,
+// failing to map resource/etag/held-email/absent-member statuses, or failing to
+// project the updated `etag` and trimmed `email`.
+#[tokio::test]
+async fn change_email_enforces_modes_and_maps_refusals() {
+    const NOT_ALLOWED: (tonic::Code, &str) =
+        (tonic::Code::FailedPrecondition, "NOT_ALLOWED_BY_SIGN_IN");
+
+    for mode in [
+        coral_workspace::InviteMode::None,
+        coral_workspace::InviteMode::IdentityProvider,
+        coral_workspace::InviteMode::CredentialLink,
+    ] {
+        let f = Fixture::with_invite_mode(mode).await;
+        f.sign_in_profiles(&[
+            (&f.owner, "Owner", "owner@example.test", false),
+            (&f.member, "Member", "member@example.test", false),
+        ])
+        .await;
+        let (owner, member) = (f.token(&f.owner, "reef"), f.token(&f.member, "reef"));
+        let mut org = f.organization_memberships();
+        let before = current_memberships(&mut org, &owner).await;
+        let target = "organizationMemberships/member";
+
+        let denied = change_email_call(&mut org, &member, target, "1", "x@example.test")
+            .await
+            .unwrap_err();
+        assert_eq!((denied.code(), error_reason(&denied).as_str()), DENIED);
+
+        if mode != coral_workspace::InviteMode::CredentialLink {
+            let err = change_email_call(&mut org, &owner, target, "1", "x@example.test")
+                .await
+                .unwrap_err();
+            assert_eq!((err.code(), error_reason(&err).as_str()), NOT_ALLOWED);
+            assert_eq!(current_memberships(&mut org, &owner).await, before);
+            continue;
+        }
+
+        for (name, etag, email, expected) in [
+            ("users/member", "1", "new@example.test", INVALID),
+            (target, "1", "not-an-email", INVALID),
+            (
+                target,
+                "2",
+                "new@example.test",
+                (tonic::Code::Aborted, "ETAG_MISMATCH"),
+            ),
+            (
+                "organizationMemberships/absent",
+                "1",
+                "new@example.test",
+                NOT_FOUND,
+            ),
+        ] {
+            let err = change_email_call(&mut org, &owner, name, etag, email)
+                .await
+                .unwrap_err();
+            assert_eq!((err.code(), error_reason(&err).as_str()), expected);
+        }
+        let held = change_email_call(&mut org, &owner, target, "1", " OWNER@example.test ")
+            .await
+            .unwrap_err();
+        let held_info = error_info(&held);
+        assert_eq!(
+            (
+                held.code(),
+                held_info.reason.as_str(),
+                held_info.metadata.get("membership").map(String::as_str)
+            ),
+            (
+                tonic::Code::AlreadyExists,
+                "EMAIL_HELD",
+                Some("organizationMemberships/owner")
+            )
+        );
+        assert_eq!(current_memberships(&mut org, &owner).await, before);
+
+        let updated = change_email_call(&mut org, &owner, target, "1", "  Renamed@Example.test ")
+            .await
+            .unwrap();
+        assert_eq!(
+            (
+                updated.etag.as_str(),
+                updated.profile.unwrap().email.as_str()
+            ),
+            ("2", "Renamed@Example.test")
+        );
+    }
+
+    let (_local, mut local_org) = local_organization_memberships().await;
+    let local_err = local_org
+        .change_email(local_reef_request(management::ChangeEmailRequest {
+            name: "organizationMemberships/member".into(),
+            etag: "1".into(),
+            email: "local@example.test".into(),
+        }))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (local_err.code(), error_reason(&local_err).as_str()),
+        NOT_ALLOWED
+    );
+}
+
+// Catches: `SetCurrentUserProfileName` allowing edits outside Built-in Sign-in
+// or for disabled Members, failing to map invalid names to `INVALID_ARGUMENT`,
+// mutating stored profiles on a refusal, or failing to project the updated
+// profile name across membership and Workspace reads.
+#[tokio::test]
+async fn set_current_user_profile_name_enforces_modes_and_projects_updated_name() {
+    const NOT_ALLOWED: (tonic::Code, &str) =
+        (tonic::Code::FailedPrecondition, "NOT_ALLOWED_BY_SIGN_IN");
+
+    for mode in [
+        coral_workspace::InviteMode::None,
+        coral_workspace::InviteMode::IdentityProvider,
+    ] {
+        let f = Fixture::with_invite_mode(mode).await;
+        f.sign_in_profiles(&[(&f.member, "Old Name", "member@example.test", false)])
+            .await;
+        let (owner, member) = (f.token(&f.owner, "reef"), f.token(&f.member, "reef"));
+        let mut org = f.organization_memberships();
+        let before = current_memberships(&mut org, &owner).await;
+        let err = set_name_call(&mut org, &member, "New Name")
+            .await
+            .unwrap_err();
+        assert_eq!((err.code(), error_reason(&err).as_str()), NOT_ALLOWED);
+        assert_eq!(current_memberships(&mut org, &owner).await, before);
+    }
+
+    let (_local, mut local_org) = local_organization_memberships().await;
+    let local_req = management::SetCurrentUserProfileNameRequest {
+        display_name: "Local".into(),
+    };
+    let local_err = local_org
+        .set_current_user_profile_name(local_reef_request(local_req))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (local_err.code(), error_reason(&local_err).as_str()),
+        NOT_ALLOWED
+    );
+
+    let f = Fixture::with_invite_mode(coral_workspace::InviteMode::CredentialLink).await;
+    f.sign_in_profiles(&[(&f.member, "Old Name", "member@example.test", false)])
+        .await;
+    let (owner, member) = (f.token(&f.owner, "reef"), f.token(&f.member, "reef"));
+    let mut org = f.organization_memberships();
+    let before = current_memberships(&mut org, &owner).await;
+
+    let bad = set_name_call(&mut org, &member, "   ").await.unwrap_err();
+    assert_eq!((bad.code(), error_reason(&bad).as_str()), INVALID);
+    assert_eq!(current_memberships(&mut org, &owner).await, before);
+
+    let updated = set_name_call(&mut org, &member, "  Ada Lovelace  ")
+        .await
+        .unwrap();
+    let expected_profile = Some(management::UserProfile {
+        user: "users/member".into(),
+        display_name: "Ada Lovelace".into(),
+        email: "member@example.test".into(),
+        local: false,
+    });
+    assert_eq!(updated.profile, expected_profile);
+    let current = org
+        .get_current_organization_membership(request(
+            management::GetCurrentOrganizationMembershipRequest::default(),
+            &member,
+            "reef",
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(current.profile, expected_profile);
+    let listed = current_memberships(&mut org, &owner)
+        .await
+        .into_iter()
+        .find(|m| m.name == "organizationMemberships/member")
+        .unwrap();
+    assert_eq!(listed.profile, expected_profile);
+    let ws_req = management::GetWorkspaceRequest {
+        name: format!("workspaces/{}", f.workspace.id()),
+    };
+    let ws = f
+        .workspace_service()
+        .get_workspace(request(ws_req, &member, "reef"))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(ws.current_user_profile, expected_profile);
+
+    coral_test_support::set_upstream_disabled(&f.database.database(), f.member.user_id(), true)
+        .await;
+    let before_disabled = current_memberships(&mut org, &owner).await;
+    let disabled_err = set_name_call(&mut org, &member, "Blocked")
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (disabled_err.code(), error_reason(&disabled_err).as_str()),
+        (tonic::Code::Unauthenticated, "UNAUTHENTICATED")
+    );
+    assert_eq!(current_memberships(&mut org, &owner).await, before_disabled);
 }

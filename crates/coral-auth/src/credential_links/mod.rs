@@ -9,22 +9,22 @@ mod repository;
 mod tests;
 
 use std::fmt;
+use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use coral_db::{Database, Transaction, UnixNanos};
 use coral_workspace::{
-    AuthenticatedUser, AuthorityRefusal, ChangeContext, Denial, OrganizationModule,
-    PreparedAccessRemoval, ProfileName,
+    AuthenticatedUser, AuthorityRefusal, ChangeContext, Denial, EmailAdmission, InviteMode,
+    OrganizationModule, PreparedAccessRemoval, ProfileName, RequestId,
 };
 use ring::rand::{SecureRandom as _, SystemRandom};
 use sha2::{Digest as _, Sha256};
 use zeroize::Zeroizing;
 
-use crate::UserId;
 use crate::sign_in_credentials::{self, NewPassword, SignInCredentialError};
-use crate::user_tokens;
+use crate::{ListedOrganizationMember, UserId, user_tokens};
 
 /// How long a Credential Link remains usable after creation: 7 days, fixed.
 pub const CREDENTIAL_LINK_LIFETIME: Duration = Duration::from_hours(24 * 7);
@@ -80,6 +80,35 @@ pub struct IssuedCredentialLink {
     pub expires_at: UnixNanos,
 }
 
+/// When an Organization Owner may issue a Credential Link in this deployment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CredentialLinkIssuance {
+    /// Built-in Sign-in: any current Organization Member without an upstream
+    /// User Identifier may receive a Credential Link.
+    BuiltIn,
+    /// Identity-provider sign-in: only a current Organization Member who holds
+    /// a Sign-in Credential and no upstream User Identifier may receive a
+    /// Credential Link, so they can reset a forgotten password and join.
+    UnjoinedCredentialHolders,
+    /// Sign-in is off: Credential Links cannot be issued.
+    Off,
+}
+
+impl CredentialLinkIssuance {
+    /// Selects the Credential Link issuance policy for a deployment's sign-in
+    /// mode and [`InviteMode`].
+    #[must_use]
+    pub const fn for_sign_in(signs_in: bool, invite_mode: InviteMode) -> Self {
+        if !signs_in {
+            Self::Off
+        } else if matches!(invite_mode, InviteMode::CredentialLink) {
+            Self::BuiltIn
+        } else {
+            Self::UnjoinedCredentialHolders
+        }
+    }
+}
+
 /// A failure of the Credential Link store. Never holds a link value, verifier,
 /// password, or hash.
 #[derive(Debug, thiserror::Error)]
@@ -88,6 +117,10 @@ pub enum CredentialLinkError {
     /// longer a current Organization Member.
     #[error("the Credential Link is invalid or has expired")]
     InvalidLink,
+    /// The deployment's sign-in settings or the target User's identity state do
+    /// not allow issuing a Credential Link.
+    #[error("sign-in settings do not allow issuing a Credential Link")]
+    NotAllowedBySignIn,
     /// The database failed.
     #[error(transparent)]
     Database(#[from] coral_db::Error),
@@ -116,6 +149,7 @@ impl CredentialLinkError {
             Self::Database(error) => Some(error),
             Self::Organization(error) => error.database_error(),
             Self::InvalidLink
+            | Self::NotAllowedBySignIn
             | Self::Hashing
             | Self::ClockOutOfRange
             | Self::Generation
@@ -134,6 +168,7 @@ impl CredentialLinkError {
             Self::Database(error) => Ok(error),
             Self::Organization(error) => error.into_database_error().map_err(Self::Organization),
             Self::InvalidLink
+            | Self::NotAllowedBySignIn
             | Self::Hashing
             | Self::ClockOutOfRange
             | Self::Generation
@@ -147,6 +182,7 @@ impl CredentialLinkError {
         match self {
             Self::Organization(error) => error.refusal(),
             Self::InvalidLink
+            | Self::NotAllowedBySignIn
             | Self::Database(_)
             | Self::Hashing
             | Self::ClockOutOfRange
@@ -173,15 +209,101 @@ pub async fn create(
     target: &UserId,
     now: UnixNanos,
 ) -> Result<IssuedCredentialLink, CredentialLinkError> {
-    let expires_at = now
-        .checked_add(CREDENTIAL_LINK_LIFETIME)
-        .ok_or(CredentialLinkError::ClockOutOfRange)?;
-    let (value, verifier) = generate_link()?;
+    let (issued, verifier) = prepare(now)?;
     let mut tx = database.begin().await?;
     OrganizationModule::hold_owner_target_in_transaction(&mut tx, actor, target).await?;
-    repository::upsert(&mut tx, target, &verifier, expires_at).await?;
+    repository::upsert(&mut tx, target, &verifier, issued.expires_at).await?;
     tx.commit().await?;
-    Ok(IssuedCredentialLink { value, expires_at })
+    Ok(issued)
+}
+
+/// Issues a new 7-day Credential Link for `target` under `actor`'s Organization
+/// Owner authority and `issuance`, claiming `request` once so a retry cannot
+/// replace the link a second time.
+///
+/// # Errors
+///
+/// Denies non-Owner, disabled, or absent `actor` with `PermissionDenied`,
+/// refuses when `issuance` or `target`'s identity state forbids Credential
+/// Links with [`CredentialLinkError::NotAllowedBySignIn`], refuses an absent or
+/// removed `target` with `OrganizationMembershipNotFound`, refuses a replayed
+/// `request` with `RequestAlreadyApplied`, or returns generation, clock,
+/// corrupt-data, or database errors. Every refusal writes nothing.
+pub async fn issue(
+    database: &Arc<Database>,
+    actor: &AuthenticatedUser,
+    target: &UserId,
+    request: &RequestId,
+    issuance: CredentialLinkIssuance,
+    now: UnixNanos,
+) -> Result<IssuedCredentialLink, CredentialLinkError> {
+    if issuance == CredentialLinkIssuance::Off {
+        OrganizationModule::new(database.clone())
+            .check_owner(actor)
+            .await?;
+        return Err(CredentialLinkError::NotAllowedBySignIn);
+    }
+    let (issued, verifier) = prepare(now)?;
+    let mut tx = database.begin().await?;
+    OrganizationModule::hold_owner_target_in_transaction(&mut tx, actor, target).await?;
+    OrganizationModule::claim_owner_request_in_transaction(&mut tx, actor, request).await?;
+    if crate::UserDirectory::has_upstream_identity_in_transaction(&mut tx, target)
+        .await
+        .map_err(map_directory_error)?
+    {
+        return Err(CredentialLinkError::NotAllowedBySignIn);
+    }
+    if issuance == CredentialLinkIssuance::UnjoinedCredentialHolders
+        && !sign_in_credentials::exists(&mut tx, target).await?
+    {
+        return Err(CredentialLinkError::NotAllowedBySignIn);
+    }
+    repository::upsert(&mut tx, target, &verifier, issued.expires_at).await?;
+    tx.commit().await?;
+    Ok(issued)
+}
+
+/// Creates an enabled Organization Member from `email` and issues their initial
+/// 7-day Credential Link in one transaction.
+///
+/// # Errors
+///
+/// Denies non-Owners, invalid or already-held emails, and replayed `request`
+/// values with [`CredentialLinkError::Organization`], or returns
+/// [`CredentialLinkError::ClockOutOfRange`], [`CredentialLinkError::Generation`],
+/// or [`CredentialLinkError::Database`]. Any failure rolls back the whole
+/// transaction without creating a User or claiming `request`.
+pub async fn invite(
+    database: &Database,
+    context: &ChangeContext,
+    request: &RequestId,
+    email: &str,
+) -> Result<(ListedOrganizationMember, IssuedCredentialLink), CredentialLinkError> {
+    let (issued, verifier) = prepare(context.occurred_at())?;
+    let user = UserId::parse(&uuid::Uuid::new_v4().to_string())?;
+    let mut tx = database.begin().await?;
+    let (membership, profile) = OrganizationModule::create_member_from_email_in_transaction(
+        &mut tx,
+        context,
+        request,
+        &user,
+        email,
+        EmailAdmission::On,
+    )
+    .await?;
+    crate::repository::insert_user_columns(&mut tx, &user, None, None, None, context.occurred_at())
+        .await?;
+    repository::upsert(&mut tx, &user, &verifier, issued.expires_at).await?;
+    tx.commit().await?;
+    Ok((
+        ListedOrganizationMember {
+            membership,
+            profile,
+            has_sign_in_credential: false,
+            has_user_identifier: false,
+        },
+        issued,
+    ))
 }
 
 /// Consumes a live Credential Link once, in one transaction: deletes the link,
@@ -258,6 +380,22 @@ fn map_credential_error(error: SignInCredentialError) -> CredentialLinkError {
         SignInCredentialError::CorruptData => CredentialLinkError::CorruptData,
         SignInCredentialError::Hashing => CredentialLinkError::Hashing,
     }
+}
+
+fn map_directory_error(error: crate::Error) -> CredentialLinkError {
+    match error {
+        crate::Error::Database(error) => CredentialLinkError::Database(error),
+        crate::Error::Organization(error) => CredentialLinkError::Organization(error),
+        crate::Error::CorruptData(_) => CredentialLinkError::CorruptData,
+    }
+}
+
+fn prepare(now: UnixNanos) -> Result<(IssuedCredentialLink, Verifier), CredentialLinkError> {
+    let expires_at = now
+        .checked_add(CREDENTIAL_LINK_LIFETIME)
+        .ok_or(CredentialLinkError::ClockOutOfRange)?;
+    let (value, verifier) = generate_link()?;
+    Ok((IssuedCredentialLink { value, expires_at }, verifier))
 }
 
 fn generate_link() -> Result<(CredentialLinkValue, Verifier), CredentialLinkError> {

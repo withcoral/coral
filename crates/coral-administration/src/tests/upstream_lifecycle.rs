@@ -262,9 +262,8 @@ impl LifecycleFixture {
 }
 
 // Catches: upstream suspension leaving access tokens valid, leaving Reef Web
-// Sessions or Refresh Grants usable after reactivation, deleting retained work
-// (Workspace Memberships, Provider Accounts, Private Tools, history), or
-// reactivation overriding a manual Owner disablement.
+// Sessions or Refresh Grants usable after reactivation, or deleting retained
+// work (Workspace Memberships, Provider Accounts, Private Tools, history).
 #[tokio::test]
 #[expect(
     clippy::too_many_lines,
@@ -469,24 +468,7 @@ async fn suspending_a_joined_user_revokes_sessions_and_grants_rejects_tokens_and
         );
     }
 
-    // While suspended upstream, Owner also manually disables `member` (`both` state).
-    let listed = f.organization.list_memberships(&f.owner).await.unwrap();
-    let (member_row, _) = listed
-        .iter()
-        .find(|(m, _)| m.user_id() == f.member.user_id())
-        .unwrap();
-    let manually_disabled = f
-        .organization
-        .set_enabled(
-            &change(&f.owner),
-            f.member.user_id(),
-            &IfMatch::version(member_row.version()),
-            false,
-        )
-        .await
-        .unwrap();
-
-    // Reactivating upstream clears `upstream_disabled`, keeping manual disablement in force.
+    // Reactivating upstream clears `upstream_disabled`: access returns, work was preserved, old grants stay dead.
     let reactivated = f
         .workflow
         .sync_member(
@@ -510,27 +492,9 @@ async fn suspending_a_joined_user_revokes_sessions_and_grants_rejects_tokens_and
         reactivated,
         MemberSyncOutcome::Updated {
             user_id: f.member.user_id().clone(),
-            enabled: false,
+            enabled: true,
         }
     );
-    assert_eq!(
-        f.authentication
-            .authenticate_user(Some(&reef_jwt), PrivateAudience::Reef.as_str())
-            .await
-            .unwrap_err(),
-        AuthenticationError::Unauthenticated
-    );
-
-    // Owner re-enables `member` in Reef: access returns, work was preserved, old grants stay dead.
-    f.organization
-        .set_enabled(
-            &change(&f.owner),
-            f.member.user_id(),
-            &IfMatch::version(manually_disabled.version().next().unwrap()),
-            true,
-        )
-        .await
-        .unwrap();
     f.authentication
         .authenticate_user(Some(&reef_jwt), PrivateAudience::Reef.as_str())
         .await
@@ -583,8 +547,8 @@ async fn suspending_a_joined_user_revokes_sessions_and_grants_rejects_tokens_and
         .unwrap();
     assert_eq!(
         events_after.len() - events_before,
-        4,
-        "upstream suspend, manual disable, upstream reactivate, and manual enable each record one StateUpdated event"
+        2,
+        "upstream suspend and upstream reactivate each record one StateUpdated event"
     );
 }
 

@@ -1235,6 +1235,87 @@ async fn apply_batches_enforcement_requests_and_a_stop_answers_the_uncommitted_o
             Some(Err(Error::ProgramHostTerminated))
         ));
     }
+
+    // A call the Program made before the move, whose admission reaches the
+    // loop only after it moved the stream and detached, while a chunk is
+    // still in flight: the loop refuses it, and leaves its request
+    // unrecorded, so the Run Executor resends it to the Coral Instance the
+    // stream reopens on. Recorded, the reopen finds the request under the
+    // watermark with no row, and answers `invocation_not_admitted`.
+    {
+        let mut state = started(LIMITS);
+        let (effects, _emitted) = emit(&mut state, 10, 70);
+        deliver(effects);
+        committed_chunk(apply(&mut state, Message::Drained, 71));
+        assert!(apply(&mut state, Message::Drain(DrainStep::Hold), 72).is_empty());
+        let effects = apply(&mut state, Message::Drain(DrainStep::Move), 73);
+        assert!(
+            matches!(effects.as_slice(), [Effect::MoveStream]),
+            "nothing dispatches, so the stream moves: {effects:?}"
+        );
+        assert!(deliver(apply(&mut state, Message::Detached, 74)).is_empty());
+        let (reply, mut admission) = reply();
+        let (work, _settled) = probe_work();
+        let effects = apply(
+            &mut state,
+            Message::Request {
+                number: 1,
+                message: Some(Box::new(Message::Admit { work, reply })),
+            },
+            75,
+        );
+        assert!(deliver(effects).is_empty());
+        assert!(matches!(admission.try_recv(), Ok(Err(_))));
+        let effects = deliver(apply(&mut state, Message::Committed, 76));
+        assert!(
+            !effects.iter().any(|effect| matches!(
+                effect,
+                Effect::Commit { chunk, .. }
+                    if crate::run_stream::run_loop::ChunkBuildView::of(chunk)
+                        .request_number
+                        .is_some()
+            )),
+            "the refused request is not recorded: {effects:?}"
+        );
+    }
+
+    // The same between the move and the detach: request 2, held for
+    // request 1 when the stream moves, is refused at the move; request 1,
+    // which reaches the loop before its detach, is refused too. Neither is
+    // recorded, so the Run Executor resends both.
+    {
+        let mut state = started(LIMITS);
+        let (effects, _emitted) = emit(&mut state, 10, 80);
+        deliver(effects);
+        committed_chunk(apply(&mut state, Message::Drained, 81));
+        let admit = |number: u64| {
+            let (reply, admission) = reply();
+            let (work, _settled) = probe_work();
+            let request = Message::Request {
+                number,
+                message: Some(Box::new(Message::Admit { work, reply })),
+            };
+            (request, admission)
+        };
+        let (request, mut held) = admit(2);
+        assert!(apply(&mut state, request, 82).is_empty(), "held for 1");
+        assert!(apply(&mut state, Message::Drain(DrainStep::Hold), 83).is_empty());
+        let effects = deliver(apply(&mut state, Message::Drain(DrainStep::Move), 84));
+        assert!(
+            matches!(effects.as_slice(), [Effect::MoveStream]),
+            "{effects:?}"
+        );
+        assert!(matches!(held.try_recv(), Ok(Err(_))), "the held one");
+        let (request, mut late) = admit(1);
+        assert!(deliver(apply(&mut state, request, 85)).is_empty());
+        assert!(matches!(late.try_recv(), Ok(Err(_))), "the late one");
+        assert!(deliver(apply(&mut state, Message::Detached, 86)).is_empty());
+        let effects = deliver(apply(&mut state, Message::Committed, 87));
+        assert!(
+            matches!(effects.as_slice(), [Effect::Retire]),
+            "nothing more commits: {effects:?}"
+        );
+    }
 }
 
 /// Catches: the drain's interruption of a local child's Run that records

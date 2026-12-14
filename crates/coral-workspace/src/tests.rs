@@ -237,15 +237,7 @@ async fn organization_owner_lists_workspaces_assigns_owners_archives_and_restore
         )
         .await
         .expect("add Member");
-    crate::OrganizationModule::new(module.database.clone())
-        .set_enabled(
-            &change(organization_owner.clone(), 12, '3'),
-            disabled.user_id(),
-            &at_version(1),
-            false,
-        )
-        .await
-        .expect("disable User");
+    set_upstream_disabled(&module.database, disabled.user_id(), true).await;
     let owners = |listed: &[crate::OrganizationWorkspace]| {
         let mut owners = listed
             .iter()
@@ -602,15 +594,7 @@ async fn the_last_designated_owner_cannot_leave_be_removed_or_be_demoted() {
         .await
         .expect("add a second Owner");
     // A disabled Owner is still an Owner on record, so the other Owner may leave.
-    crate::OrganizationModule::new(module.database.clone())
-        .set_enabled(
-            &change(organization_owner.clone(), 31, '5'),
-            second.user_id(),
-            &at_version(1),
-            false,
-        )
-        .await
-        .expect("disable the second Owner");
+    set_upstream_disabled(&module.database, second.user_id(), true).await;
     assert_eq!(
         module
             .list_owners(&owner, workspace.id())
@@ -670,15 +654,7 @@ async fn the_last_designated_owner_cannot_leave_be_removed_or_be_demoted() {
         )
         .await
         .expect("the Organization Owner assigns an Owner again");
-    crate::OrganizationModule::new(module.database.clone())
-        .set_enabled(
-            &change(organization_owner.clone(), 34, '6'),
-            second.user_id(),
-            &at_version(2),
-            true,
-        )
-        .await
-        .expect("enable the second Owner");
+    set_upstream_disabled(&module.database, second.user_id(), false).await;
 
     // Two Owners leave at once: the guard lets exactly one go.
     let first_context = change(owner.clone(), 40, '7');
@@ -780,21 +756,7 @@ async fn ordinary_workspace_roles_require_current_organization_membership() {
 
     let departed =
         crate::AuthenticatedUser::without_organization_membership(member.user_id().clone());
-    let administrator = organization_user(
-        module.database.clone(),
-        "user:administrator",
-        OrganizationRole::Owner,
-    )
-    .await;
-    crate::OrganizationModule::new(module.database.clone())
-        .set_enabled(
-            &change(administrator, 120, '5'),
-            member.user_id(),
-            &at_version(1),
-            false,
-        )
-        .await
-        .unwrap();
+    set_upstream_disabled(&module.database, member.user_id(), true).await;
     assert!(matches!(
         module
             .check(&departed, workspace.id(), WorkspaceAction::Inspect)
@@ -1501,6 +1463,40 @@ pub(crate) fn at_version(count: i64) -> IfMatch {
     IfMatch::version(coral_db::Version::new(count).expect("a positive version"))
 }
 
+pub(crate) async fn set_upstream_disabled(
+    database: &coral_db::Database,
+    user_id: &UserId,
+    upstream_disabled: bool,
+) -> crate::UpstreamSyncState {
+    set_upstream_disabled_at(database, user_id, upstream_disabled, 1).await
+}
+
+pub(crate) async fn set_upstream_disabled_at(
+    database: &coral_db::Database,
+    user_id: &UserId,
+    upstream_disabled: bool,
+    at: i64,
+) -> crate::UpstreamSyncState {
+    let mut tx = database
+        .begin()
+        .await
+        .expect("begin upstream suspension tx");
+    crate::OrganizationModule::hold_profile_updates_in_transaction(&mut tx)
+        .await
+        .expect("hold Organization administration guard");
+    let state = crate::OrganizationModule::set_upstream_disabled_in_transaction(
+        &mut tx,
+        user_id,
+        upstream_disabled,
+        UnixNanos::new(at),
+        &TraceId::current_or_new(),
+    )
+    .await
+    .expect("set upstream Organization suspension");
+    tx.commit().await.expect("commit upstream suspension tx");
+    state
+}
+
 async fn remove_membership_authority(
     module: &WorkspaceModule,
     context: &ChangeContext,
@@ -1552,15 +1548,15 @@ async fn upgrade_makes_enabled_organization_owners_designated_owners_everywhere(
     let creator = user("creator", OrganizationRole::Member).await;
     let organization_owner = user("organization-owner", OrganizationRole::Owner).await;
     let disabled_owner = user("disabled-owner", OrganizationRole::Owner).await;
-    crate::OrganizationModule::new(module.database.clone())
-        .set_enabled(
-            &change(organization_owner.clone(), 2, '1'),
-            disabled_owner.user_id(),
-            &at_version(1),
-            false,
-        )
+    // Releases before step 0101 recorded manual disablement in `enabled`, which
+    // step 0022 reads once when backfilling Workspace Owners.
+    fixture
+        .execute_fixture_sql(&format!(
+            "UPDATE organization_authority_records SET enabled = 0 WHERE user_id = '{}'",
+            disabled_owner.user_id()
+        ))
         .await
-        .expect("disable an Organization Owner");
+        .expect("record pre-backfill disabled Organization Owner");
     let mut workspaces = Vec::new();
     for name in ["No Membership", "Member", "Left earlier"] {
         workspaces.push(

@@ -657,15 +657,7 @@ async fn membership_removal_clears_an_organization_owners_account() {
 async fn disablement_and_archive_preserve_current_accounts() {
     let f = AccountFixture::new().await;
     let member_account = f.connect(&f.member).await.account_id.unwrap();
-    f.organization
-        .set_enabled(
-            &change(&f.owner),
-            f.member.user_id(),
-            &IfMatch::any(),
-            false,
-        )
-        .await
-        .unwrap();
+    coral_test_support::set_upstream_disabled(&f.db.database(), f.member.user_id(), true).await;
     f.accounts
         .get_account(
             &change(&f.member),
@@ -675,10 +667,7 @@ async fn disablement_and_archive_preserve_current_accounts() {
         )
         .await
         .unwrap_err();
-    f.organization
-        .set_enabled(&change(&f.owner), f.member.user_id(), &IfMatch::any(), true)
-        .await
-        .unwrap();
+    coral_test_support::set_upstream_disabled(&f.db.database(), f.member.user_id(), false).await;
     assert_eq!(
         f.accounts
             .get_account(

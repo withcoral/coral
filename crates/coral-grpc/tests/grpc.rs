@@ -203,6 +203,19 @@ impl Fixture {
         .await
     }
 
+    /// A server with sign-in that reports `invite_mode` and reads `clock`.
+    async fn with_invite_mode_and_clock(
+        invite_mode: coral_workspace::InviteMode,
+        clock: coral_test_support::ManualClock,
+    ) -> Self {
+        Self::from_options(FixtureOptions {
+            clock: Arc::new(clock),
+            invite_mode,
+            ..FixtureOptions::default()
+        })
+        .await
+    }
+
     /// A server with sign-in and an outbound external directory hook.
     async fn with_directory_hook(hook: coral_administration::DirectoryHook) -> Self {
         Self::from_options(FixtureOptions {
@@ -847,10 +860,6 @@ async fn workspace_management_requires_a_membership_even_for_an_organization_own
 /// coral-workspace owns who is listed. This checks the `enabled` projection of
 /// both listings and that a Member reads the Owner directory but not the Members.
 #[tokio::test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one fixture is read through both listings by an Owner and by a Member"
-)]
 async fn membership_listings_project_enabled_and_hide_members_from_members() {
     let f = Fixture::new().await;
     let mut client = f.memberships();
@@ -867,15 +876,8 @@ async fn membership_listings_project_enabled_and_hide_members_from_members() {
         )
         .await
         .unwrap();
-    OrganizationModule::new(f.database.database())
-        .set_enabled(
-            &change(&f.owner),
-            disabled.user_id(),
-            &IfMatch::any(),
-            false,
-        )
-        .await
-        .unwrap();
+    coral_test_support::set_upstream_disabled(&f.database.database(), disabled.user_id(), true)
+        .await;
     let listed = client
         .list_workspace_memberships(request(
             management::ListWorkspaceMembershipsRequest {

@@ -34,6 +34,12 @@ pub enum AuthServerError {
     /// which is crate internal.
     #[error("failed to initialize the OAuth client metadata resolver: {0}")]
     ClientMetadataResolver(String),
+    /// Checking whether the Organization already has an Owner failed.
+    #[error("failed to check whether an Organization Owner exists")]
+    OwnerCheck(#[source] coral_workspace::Error),
+    /// Generating the in-memory first-owner claim value failed.
+    #[error("failed to generate the first-owner claim value")]
+    ClaimValue,
     /// The TCP listener could not bind.
     #[error("failed to bind auth-support listener to {address}")]
     Bind {

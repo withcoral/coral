@@ -104,6 +104,7 @@ impl From<coral_workspace::Error> for Error {
                 | Workspace::EmailHeld(_)
                 | Workspace::EmailAdmissionOff
                 | Workspace::EmailChangesOff
+                | Workspace::ProfileNameChangesOff
                 | Workspace::WorkspaceAlreadyActive
                 | Workspace::WorkspaceAlreadyArchived
                 | Workspace::MembershipNotFound

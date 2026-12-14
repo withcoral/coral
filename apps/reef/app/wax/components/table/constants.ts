@@ -37,6 +37,8 @@ export const GROUP_HEADING_HEIGHT_PROPERTY = '--wax-table-group-heading-height'
 /** Plain group headings, or prominent ones that stand taller and are tinted by level. */
 export type TableGroupHeadings = 'plain' | 'prominent'
 
+export type TableRowHighlight = 'outline' | 'fill'
+
 /** The height of a table's group headings, for a virtualizer's row estimates. */
 export function groupHeadingHeightPx(density: TableDensity, headings: TableGroupHeadings) {
   return GROUP_HEADING_HEIGHT_PX[density] + (headings === 'prominent' ? 8 : 0)

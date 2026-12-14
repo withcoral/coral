@@ -5,10 +5,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use coral_test_support::{TestDatabase, provision_user};
+use coral_test_support::TestDatabase;
 use coral_workspace::{
-    AuthenticatedPrincipal, AuthenticatedUser, IfMatch, OrganizationModule, OrganizationRole,
-    WorkspaceId, WorkspaceModule,
+    AuthenticatedPrincipal, AuthenticatedUser, OrganizationModule, WorkspaceId, WorkspaceModule,
 };
 
 use super::{AccessTarget, IssuedTokens, RefreshRequest, TokenRefusal, UserTokens};
@@ -579,22 +578,12 @@ async fn refresh_rechecks_current_organization_membership() {
     let fixture = Fixture::new().await;
     let now = NOW;
     let token = fixture.refreshable_at(now).await;
-    let owner = provision_user(
-        fixture.database.database(),
-        "0199f7a2-6a6e-7c3d-9a51-2f4e8b7d1c09",
-        OrganizationRole::Owner,
-    )
-    .await;
-    let organization = OrganizationModule::new(fixture.database.database());
+    let db = fixture.database.database();
     let set_enabled = |enabled: bool| {
-        let organization = organization.clone();
-        let change = coral_test_support::change(owner.clone(), 5, '2');
+        let db = db.clone();
         let user = fixture.user.user_id().clone();
         async move {
-            organization
-                .set_enabled(&change, &user, &IfMatch::any(), enabled)
-                .await
-                .unwrap();
+            coral_test_support::set_upstream_disabled(&db, &user, !enabled).await;
         }
     };
     let issued = fixture.refresh(&token, now + SECOND).await.unwrap();

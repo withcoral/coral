@@ -422,15 +422,7 @@ async fn provider_and_catalog_inspection_require_current_workspace_access() {
             .len(),
         1
     );
-    coral_workspace::OrganizationModule::new(db.database())
-        .set_enabled(
-            &change_context(administrator, 11, 'b'),
-            member.user_id(),
-            &IfMatch::any(),
-            false,
-        )
-        .await
-        .unwrap();
+    coral_test_support::set_upstream_disabled(&db.database(), member.user_id(), true).await;
     assert!(matches!(
         providers
             .inspect_provider(&member, workspace.id(), provider.id())

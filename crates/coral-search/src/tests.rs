@@ -3582,15 +3582,12 @@ async fn discovery_rechecks_workspace_authority_on_every_page() {
         '1',
     );
     organization.provision_login(&administrator).await.unwrap();
-    organization
-        .set_enabled(
-            &administrator,
-            member.authenticated_user().unwrap().user_id(),
-            &IfMatch::any(),
-            false,
-        )
-        .await
-        .unwrap();
+    coral_test_support::set_upstream_disabled(
+        &fixture.search.database,
+        member.authenticated_user().unwrap().user_id(),
+        true,
+    )
+    .await;
     // A disabled Member is denied on a later page, and an Organization Owner
     // without a Membership on a first page, like any non-Member.
     let organization_owner = AuthenticatedPrincipal::user(administrator.actor().clone());

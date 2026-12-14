@@ -20,7 +20,7 @@ use crate::{
 };
 
 use coral_catalog::{OpenApiDocument, ProviderConfiguration, ServerSelection};
-use coral_workspace::{IfMatch, OrganizationModule, OrganizationRole, WorkspaceAction};
+use coral_workspace::{IfMatch, OrganizationRole, WorkspaceAction};
 use serde_json::json;
 
 use crate::setup_tests::{harness, workspace_owner};
@@ -2394,12 +2394,7 @@ async fn confirmation_conceals_other_workspaces_and_rechecks_expiry_and_authorit
     )
     .await;
     crate::tests::join_as_owner(&h.workspaces, &administrator, workspace.id()).await;
-    let admin_context = change_context(administrator.clone(), 20, '3');
-    let organization = OrganizationModule::new(h.database.clone());
-    organization
-        .set_enabled(&admin_context, actor.user_id(), &IfMatch::any(), false)
-        .await
-        .unwrap();
+    coral_test_support::set_upstream_disabled(&h.database, actor.user_id(), true).await;
     assert!(matches!(
         h.providers
             .confirm_setup_configuration(&context, &owner, setup.id(), 0, values)

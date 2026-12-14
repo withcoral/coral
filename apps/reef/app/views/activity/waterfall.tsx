@@ -21,7 +21,6 @@ import { FindControls } from '@/wax/components/find-controls'
 import { Icon } from '@/wax/components/icon'
 import { SegmentedControl } from '@/wax/components/segmented-control'
 import { SkeletonText } from '@/wax/components/skeleton'
-import { Tooltip } from '@/wax/components/tooltip'
 import * as Table from '@/wax/components/table'
 import * as Timeline from '@/wax/components/timeline'
 import { filterQuery, type FilterQuery } from '@/wax/utils/filter-query'
@@ -127,7 +126,6 @@ export interface RecordOpener {
 /** What every row shares. It changes only when you change how the waterfall shows. */
 interface RowContext {
   root: string
-  marks: boolean
   open: RecordOpener
   toggle: (name: string) => void
   fit: (record: WaterfallRecord) => void
@@ -288,6 +286,8 @@ const RecordCells = memo(function RecordCells({
   const { open } = context
   const failed = recordFailed(row)
   const found = find && foundLabel(find, row, providers)
+  const icon = recordIcon(row, providers)
+  const omitPlay = row.kind === 'run' || (row.kind === 'tool' && row.tool === 'exec')
   return (
     <>
       <Table.Cell className={styles.nameCell}>
@@ -296,7 +296,7 @@ const RecordCells = memo(function RecordCells({
           depth={record.depth}
           // The table is one Tab stop; its keys reach the records.
           tabbable={false}
-          icon={recordIcon(row, providers)}
+          icon={omitPlay ? undefined : icon}
           expanded={record.expanded}
           onToggle={
             record.expandable && row.name !== context.root
@@ -305,6 +305,9 @@ const RecordCells = memo(function RecordCells({
           }
           marker={row.kind === 'invocation' && row.requiresAction ? 'needs action' : undefined}
         >
+          {omitPlay && icon && (
+            <span className={visuallyHidden} role="img" aria-label={icon.label} />
+          )}
           <Link
             to={open.href(row)}
             data-record-link
@@ -367,7 +370,6 @@ const RecordCells = memo(function RecordCells({
           )}
           {record.marks.map((mark) => {
             const current = mark.row.name === selectedMark || mark.row.name === activeMark
-            if (!context.marks && !current) return null
             return (
               <Timeline.Mark
                 key={mark.row.name}
@@ -579,7 +581,6 @@ export function Waterfall({
   header,
 }: WaterfallProps) {
   const [mode, setMode] = useState<TimeMode>('call')
-  const [marks, setMarks] = useState(true)
   const [ticking, setTicking] = useState(false)
   const now = useNow(ticking)
   // Every record counts for the axis, also the ones a collapsed record hides.
@@ -623,7 +624,6 @@ export function Waterfall({
   const context = useMemo<RowContext>(
     () => ({
       root: store.root,
-      marks,
       open,
       toggle,
       fit: ({ start, end }) =>
@@ -637,7 +637,7 @@ export function Waterfall({
                 : start,
         }),
     }),
-    [marks, open, store.root, toggle],
+    [open, store.root, toggle],
   )
   const revealRow = useRecordReveal({
     controller,
@@ -905,18 +905,6 @@ export function Waterfall({
             value={mode}
             onChange={setMode}
           />
-          <Tooltip content={marks ? 'Hide the marks.' : 'Show the marks.'} side="bottom">
-            <Button.TextButton
-              size="22"
-              variant="secondary"
-              // The icon's shape shows the state too, not the pressed fill alone.
-              icon={marks ? 'Eye' : 'EyeOff'}
-              aria-pressed={marks}
-              onClick={() => setMarks((value) => !value)}
-            >
-              Marks
-            </Button.TextButton>
-          </Tooltip>
           <span className={styles.zoom} role="group" aria-label="Zoom">
             <Button.IconButton
               name="ZoomOut"
@@ -1045,6 +1033,7 @@ export function Waterfall({
           readingPaused={paused}
           revealRecord={revealRow}
           focusable
+          rowHighlight="fill"
           density="compact"
           layout="scroll"
           columns={[

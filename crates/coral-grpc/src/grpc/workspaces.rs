@@ -206,7 +206,7 @@ pub(super) fn error(error: coral_workspace::Error) -> Status {
                 )],
             );
         }
-        E::EmailAdmissionOff | E::EmailChangesOff => {
+        E::EmailAdmissionOff | E::EmailChangesOff | E::ProfileNameChangesOff => {
             (tonic::Code::FailedPrecondition, "NOT_ALLOWED_BY_SIGN_IN")
         }
         E::RequestAlreadyApplied => (tonic::Code::FailedPrecondition, "REQUEST_ALREADY_APPLIED"),
@@ -595,6 +595,21 @@ mod tests {
                 E::AmbiguousEmail,
                 Code::FailedPrecondition,
                 "AMBIGUOUS_EMAIL",
+            ),
+            (
+                E::EmailAdmissionOff,
+                Code::FailedPrecondition,
+                "NOT_ALLOWED_BY_SIGN_IN",
+            ),
+            (
+                E::EmailChangesOff,
+                Code::FailedPrecondition,
+                "NOT_ALLOWED_BY_SIGN_IN",
+            ),
+            (
+                E::ProfileNameChangesOff,
+                Code::FailedPrecondition,
+                "NOT_ALLOWED_BY_SIGN_IN",
             ),
             (
                 E::WorkspaceArchived,

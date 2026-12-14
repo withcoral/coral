@@ -223,30 +223,6 @@ impl Fixture {
             .await
             .unwrap();
     }
-
-    async fn set_upstream(
-        &self,
-        user: &coral_workspace::UserId,
-        disabled: bool,
-        at: i64,
-    ) -> coral_workspace::UpstreamSyncState {
-        let db = self.database.database();
-        let mut tx = db.begin().await.unwrap();
-        OrganizationModule::hold_profile_updates_in_transaction(&mut tx)
-            .await
-            .unwrap();
-        let state = OrganizationModule::set_upstream_disabled_in_transaction(
-            &mut tx,
-            user,
-            disabled,
-            coral_db::UnixNanos::new(at),
-            &coral_workspace::TraceId::parse(&"2".repeat(32)).unwrap(),
-        )
-        .await
-        .unwrap();
-        tx.commit().await.unwrap();
-        state
-    }
 }
 
 /// Losing a Workspace Membership ends that Workspace's grants; losing the
@@ -362,16 +338,18 @@ async fn a_removal_racing_a_refresh_leaves_nothing_refreshable() {
 
 #[expect(
     clippy::too_many_lines,
-    reason = "single table test verifies disablement, grant/session retirement, and upstream_disabled across oidc, saml, and built-in"
+    reason = "single table test verifies upstream suspension, grant/session retirement, and reactivation across oidc, saml, and built-in"
 )]
-// Catches: manual disablement leaving Refresh Grants or Web Sessions alive,
-// re-enablement bypassing `upstream_disabled` or reviving retired grants, or
-// disabling the last enabled Organization Owner mutating state or retiring grants.
+// Catches: upstream suspension leaving Refresh Grants or Web Sessions alive,
+// reactivation reviving retired grants, or refusing removal of the last enabled
+// Organization Owner mutating state or retiring grants.
 #[tokio::test]
-async fn disabling_an_organization_member_retires_grants_and_sessions_across_sign_in_modes() {
+async fn suspending_an_organization_member_retires_grants_and_sessions_across_sign_in_modes() {
+    use crate::{LifecycleTarget, MemberSyncOutcome, SyncMember, UpstreamLifecycleWorkflow};
     use coral_auth::sign_in_credentials::{self, NewPassword, PasswordCheck};
     use coral_auth::{
-        AuthenticationError, PrincipalAuthentication, PrivateAudience, WorkspaceFixedBy,
+        AuthenticationError, PrincipalAuthentication, PrivateAudience, UpstreamIdentity,
+        WorkspaceFixedBy,
     };
     use coral_test_support::ManualClock;
     use coral_workspace::{OrganizationRole, TraceId, VerifiedUserProfile};
@@ -386,12 +364,13 @@ async fn disabling_an_organization_member_retires_grants_and_sessions_across_sig
         clock,
     );
     let directory = UserDirectory::new(db.clone());
+    let upstream = UpstreamLifecycleWorkflow::new(db.clone(), fixture.workspaces.clone());
     let ws_resource = format!(
         "https://mcp.example.test/workspaces/{}/mcp",
         fixture.workspace
     );
 
-    // Refusing disablement of the last enabled Organization Owner leaves their
+    // Refusing removal of the last enabled Organization Owner leaves their
     // grants, Web Session, version, and enabled state untouched.
     let (_, owner_rt) = fixture
         .sign_in_user(fixture.owner.user_id(), AccessTarget::Reef)
@@ -412,11 +391,11 @@ async fn disabling_an_organization_member_retires_grants_and_sessions_across_sig
         .handle;
     let last_owner_refusal = fixture
         .administration
-        .set_organization_member_enabled(
+        .remove_organization_member(
             &change(&fixture.owner),
             fixture.owner.user_id(),
             &IfMatch::version(coral_db::Version::new(1).unwrap()),
-            false,
+            None,
         )
         .await;
     assert!(matches!(
@@ -435,7 +414,7 @@ async fn disabling_an_organization_member_retires_grants_and_sessions_across_sig
     fixture
         .refresh(&fixture.tokens, &owner_rt)
         .await
-        .expect("refused disablement keeps the Owner's Refresh Grant");
+        .expect("refused removal keeps the Owner's Refresh Grant");
     fixture
         .tokens
         .web_session_token(
@@ -444,13 +423,13 @@ async fn disabling_an_organization_member_retires_grants_and_sessions_across_sig
             coral_db::UnixNanos::new(NOW + 3),
         )
         .await
-        .expect("refused disablement keeps the Owner's Web Session");
+        .expect("refused removal keeps the Owner's Web Session");
 
     let password = "correct horse battery";
     let password_hash = NewPassword::parse(password).unwrap().hash().await.unwrap();
 
     for mode in ["oidc", "saml", "built-in"] {
-        let user_id = match mode {
+        let (user_id, target) = match mode {
             "oidc" => match directory
                 .provision_login(
                     VerifiedLogin::oidc(
@@ -469,7 +448,16 @@ async fn disabling_an_organization_member_retires_grants_and_sessions_across_sig
                 .await
                 .unwrap()
             {
-                LoginProvisioning::Provisioned(id) => id,
+                LoginProvisioning::Provisioned(id) => (
+                    id,
+                    LifecycleTarget {
+                        identity: Some(UpstreamIdentity::Oidc {
+                            issuer: "https://idp.example.test",
+                            subject: "oidc-target",
+                        }),
+                        email: None,
+                    },
+                ),
                 other => panic!("expected provisioned OIDC user, got {other:?}"),
             },
             "saml" => match directory
@@ -489,7 +477,13 @@ async fn disabling_an_organization_member_retires_grants_and_sessions_across_sig
                 .await
                 .unwrap()
             {
-                LoginProvisioning::Provisioned(id) => id,
+                LoginProvisioning::Provisioned(id) => (
+                    id,
+                    LifecycleTarget {
+                        identity: Some(UpstreamIdentity::NameId("saml-target@example.test")),
+                        email: None,
+                    },
+                ),
                 other => panic!("expected provisioned SAML user, got {other:?}"),
             },
             "built-in" => {
@@ -539,7 +533,13 @@ async fn disabling_an_organization_member_retires_grants_and_sessions_across_sig
                 .await
                 .unwrap();
                 tx.commit().await.unwrap();
-                id
+                (
+                    id,
+                    LifecycleTarget {
+                        identity: None,
+                        email: Some("builtin@example.test"),
+                    },
+                )
             }
             _ => unreachable!(),
         };
@@ -593,20 +593,26 @@ async fn disabling_an_organization_member_retires_grants_and_sessions_across_sig
             .await
             .expect(mode);
 
-        let (disabled, profile) = fixture
-            .administration
-            .set_organization_member_enabled(
-                &change(&fixture.owner),
-                &user_id,
-                &IfMatch::version(coral_db::Version::new(1).unwrap()),
-                false,
+        let suspended = upstream
+            .sync_member(
+                SyncMember {
+                    target,
+                    upstream_disabled: true,
+                    removed: false,
+                },
+                coral_db::UnixNanos::new(20),
+                TraceId::parse(&"2".repeat(32)).unwrap(),
             )
             .await
             .expect(mode);
-        assert!(!disabled.enabled(), "{mode}");
-        assert!(disabled.manually_disabled(), "{mode}");
-        assert!(!disabled.upstream_disabled(), "{mode}");
-        assert_eq!(&profile.user_id, &user_id, "{mode}");
+        assert_eq!(
+            suspended,
+            MemberSyncOutcome::Updated {
+                user_id: user_id.clone(),
+                enabled: false,
+            },
+            "{mode}"
+        );
 
         // Access tokens, Web Sessions, and Refresh Grants are blocked immediately.
         assert_eq!(
@@ -655,24 +661,32 @@ async fn disabling_an_organization_member_retires_grants_and_sessions_across_sig
                     .await
                     .unwrap(),
                 PasswordCheck::Matches,
-                "manual disablement preserves Sign-in Credentials"
+                "upstream suspension preserves Sign-in Credentials"
             );
         }
 
-        // Direct manual re-enablement (`upstream_disabled = false`) immediately
+        // Upstream reactivation (`upstream_disabled = false`) immediately
         // restores access while keeping retired Refresh Grants and Web Sessions dead.
-        let (re_enabled, _) = fixture
-            .administration
-            .set_organization_member_enabled(
-                &change(&fixture.owner),
-                &user_id,
-                &IfMatch::version(disabled.version()),
-                true,
+        let reactivated = upstream
+            .sync_member(
+                SyncMember {
+                    target,
+                    upstream_disabled: false,
+                    removed: false,
+                },
+                coral_db::UnixNanos::new(21),
+                TraceId::parse(&"3".repeat(32)).unwrap(),
             )
             .await
             .expect(mode);
-        assert!(re_enabled.enabled(), "{mode}");
-        assert!(!re_enabled.manually_disabled(), "{mode}");
+        assert_eq!(
+            reactivated,
+            MemberSyncOutcome::Updated {
+                user_id: user_id.clone(),
+                enabled: true,
+            },
+            "{mode}"
+        );
         authentication
             .authenticate_user(Some(&reef_jwt), PrivateAudience::Reef.as_str())
             .await
@@ -688,7 +702,7 @@ async fn disabling_an_organization_member_retires_grants_and_sessions_across_sig
         assert_eq!(
             fixture.refresh(&fixture.tokens, &reef_rt).await,
             Err(TokenRefusal::InvalidGrant),
-            "{mode}: direct re-enablement never revives a retired grant"
+            "{mode}: reactivation never revives a retired grant"
         );
         assert_eq!(
             fixture
@@ -701,56 +715,7 @@ async fn disabling_an_organization_member_retires_grants_and_sessions_across_sig
                 .await
                 .err(),
             Some(TokenRefusal::InvalidGrant),
-            "{mode}: direct re-enablement never revives a retired Web Session"
+            "{mode}: reactivation never revives a retired Web Session"
         );
-
-        // Disable manually again, suspend upstream, then re-enable manually:
-        // `manually_disabled` clears without clearing `upstream_disabled`, so access stays blocked.
-        let (disabled_again, _) = fixture
-            .administration
-            .set_organization_member_enabled(
-                &change(&fixture.owner),
-                &user_id,
-                &IfMatch::version(re_enabled.version()),
-                false,
-            )
-            .await
-            .expect(mode);
-        let upstream = fixture.set_upstream(&user_id, true, 20).await;
-        assert_eq!(
-            upstream.version,
-            disabled_again.version().next().unwrap(),
-            "{mode}"
-        );
-
-        let (still_upstream_disabled, _) = fixture
-            .administration
-            .set_organization_member_enabled(
-                &change(&fixture.owner),
-                &user_id,
-                &IfMatch::version(upstream.version),
-                true,
-            )
-            .await
-            .expect(mode);
-        assert!(!still_upstream_disabled.manually_disabled(), "{mode}");
-        assert!(still_upstream_disabled.upstream_disabled(), "{mode}");
-        assert!(!still_upstream_disabled.enabled(), "{mode}");
-        assert_eq!(
-            authentication
-                .authenticate_user(Some(&reef_jwt), PrivateAudience::Reef.as_str())
-                .await
-                .unwrap_err(),
-            AuthenticationError::Unauthenticated,
-            "{mode}"
-        );
-
-        // Once upstream suspension is lifted, access returns.
-        fixture.set_upstream(&user_id, false, 21).await;
-
-        authentication
-            .authenticate_user(Some(&reef_jwt), PrivateAudience::Reef.as_str())
-            .await
-            .expect(mode);
     }
 }

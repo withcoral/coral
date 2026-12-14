@@ -32,6 +32,10 @@ pub enum Error {
     /// the identity provider owns it.
     #[error("this deployment does not change emails")]
     EmailChangesOff,
+    /// The deployment does not let a User change their own profile name:
+    /// the identity provider owns it.
+    #[error("this deployment does not let people change their own names")]
+    ProfileNameChangesOff,
     /// The Workspace is absent or concealed from this User.
     #[error("Workspace was not found")]
     WorkspaceNotFound,
@@ -129,6 +133,7 @@ impl Error {
             | Self::EmailHeld(_)
             | Self::EmailAdmissionOff
             | Self::EmailChangesOff
+            | Self::ProfileNameChangesOff
             | Self::WorkspaceAlreadyActive
             | Self::WorkspaceAlreadyArchived
             | Self::MembershipNotFound
@@ -190,6 +195,7 @@ impl Error {
             | Self::EmailHeld(_)
             | Self::EmailAdmissionOff
             | Self::EmailChangesOff
+            | Self::ProfileNameChangesOff
             | Self::WorkspaceNotFound
             | Self::PermissionDenied(_)
             | Self::WorkspaceArchived

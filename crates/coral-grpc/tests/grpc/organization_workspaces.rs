@@ -269,15 +269,8 @@ async fn owner_guards_reach_the_wire_as_distinct_preconditions() {
     let disabled = f
         .organization_user("disabled", OrganizationRole::Member)
         .await;
-    OrganizationModule::new(f.database.database())
-        .set_enabled(
-            &change(&f.owner),
-            disabled.user_id(),
-            &IfMatch::any(),
-            false,
-        )
-        .await
-        .unwrap();
+    coral_test_support::set_upstream_disabled(&f.database.database(), disabled.user_id(), true)
+        .await;
     let sole_owner = f
         .memberships()
         .get_workspace_membership(request(

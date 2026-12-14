@@ -143,6 +143,34 @@ impl OrganizationModule {
         repository::write_name(tx, user, name.as_str()).await
     }
 
+    /// Sets the requesting User's own profile name when `changes` allows it,
+    /// returning their current Membership and updated profile.
+    ///
+    /// # Errors
+    /// Denies absent or disabled Organization Membership with
+    /// [`Error::PermissionDenied`], refuses with [`Error::ProfileNameChangesOff`]
+    /// when `changes` is [`crate::ProfileNameChanges::Off`], and rejects invalid
+    /// names with [`Error::InvalidInput`].
+    pub async fn set_own_profile_name(
+        &self,
+        actor: &AuthenticatedUser,
+        display_name: &str,
+        changes: crate::ProfileNameChanges,
+    ) -> Result<(crate::OrganizationMembership, UserProfile), Error> {
+        if changes == crate::ProfileNameChanges::Off {
+            self.inspect_current_membership(actor).await?;
+            return Err(Error::ProfileNameChangesOff);
+        }
+        let mut tx = self.database.begin().await?;
+        let membership =
+            crate::organization::hold_enabled_membership(&mut tx, actor.user_id()).await?;
+        let name = ProfileName::parse(display_name)?;
+        Self::set_profile_name_in_transaction(&mut tx, actor.user_id(), &name).await?;
+        let profile = read_profile(&mut tx, actor.user_id()).await?;
+        tx.commit().await?;
+        Ok((membership, profile))
+    }
+
     /// Current Organization Members (enabled or disabled, never removed) whose
     /// normalized profile email equals `email`, paired with the stored
     /// `email_verified` state.

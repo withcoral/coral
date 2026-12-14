@@ -111,7 +111,7 @@ mod organization;
 pub use organization::{
     EmailAdmission, EmailChanges, FirstOwnerProfile, InviteMode, OrganizationLifecycleAction,
     OrganizationLifecycleEvent, OrganizationMembership, OrganizationModule, OwnerDesignationChange,
-    UpstreamSyncState,
+    ProfileNameChanges, UpstreamSyncState,
 };
 /// Narrow repository facet for authorized Organization Member directory reads.
 /// Only owning repositories compose SQL with this facet; domain callers receive typed records.

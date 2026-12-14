@@ -19,7 +19,7 @@ import { ReadingPosition } from './reading-position'
 import type { Column } from './columns'
 import { columnStyle } from './columns'
 import { ColumnsProvider } from './columns-context'
-import type { TableDensity, TableGroupHeadings, TableVariant } from './constants'
+import type { TableDensity, TableGroupHeadings, TableRowHighlight, TableVariant } from './constants'
 import {
   CELL_HEIGHT_PX,
   GROUP_DEPTH_PROPERTY,
@@ -73,6 +73,8 @@ interface ContainerAutoLayoutProps extends ContainerBaseProps {
   onPinnedGroupChange?: never
   /** The sideways scroll leaves no room for a vertical one. Needs `layout="fixed"`. */
   bounded?: never
+  /** The open row's edge in forced colors takes a scroll row's padding. Needs `layout="scroll"`. */
+  rowHighlight?: never
 }
 
 interface ContainerFixedBaseProps extends ContainerBaseProps {
@@ -80,6 +82,8 @@ interface ContainerFixedBaseProps extends ContainerBaseProps {
   layout: 'fixed'
   /** The rows scroll inside `Table.Body`, or an ancestor does; the table never does. */
   onPinnedGroupChange?: never
+  /** The open row's edge in forced colors takes a scroll row's padding. Needs `layout="scroll"`. */
+  rowHighlight?: never
 }
 
 type ContainerFixedLayoutProps = ContainerFixedBaseProps &
@@ -112,6 +116,12 @@ interface ContainerScrollLayoutProps extends ContainerBaseProps {
   maxRows?: never
   /** A scroll table always takes the height its flex parent leaves. */
   bounded?: never
+  /**
+   * How the open row (`Table.Row selected`) and the current row (`Table.Row active`) show.
+   * `outline` rings the current row. `fill` tints both rows pale green instead, for a table
+   * that shows them often; the open row's edge bar still sets it apart.
+   */
+  rowHighlight?: TableRowHighlight
   /**
    * Reports the `id` of the top-level `Table.Group` whose heading sits pinned
    * under the head, or null before the first one, whenever it changes.
@@ -169,6 +179,7 @@ export function Container({
   onReadingStartChange,
   revealRecord,
   onVisibleRecordsChange,
+  rowHighlight = 'outline',
   staticRows = false,
   variant = 'plain',
 }: ContainerProps) {
@@ -219,6 +230,7 @@ export function Container({
             groupHeadings === 'prominent' && styles.prominentGroupHeadings,
             staticRows && styles.staticRows,
             focusable && styles.focusableTable,
+            rowHighlight === 'fill' && styles.filledRowHighlight,
             unpinned && styles.unpinnedHeadings,
             className,
           )}

@@ -77,16 +77,12 @@ async fn http_oauth_requests_use_current_user_authority_not_sessions_or_metadata
             .status(),
         401
     );
-    fixture
-        .organization
-        .set_enabled(
-            &fixture.other,
-            fixture.owner.actor().user_id(),
-            &IfMatch::any(),
-            false,
-        )
-        .await
-        .unwrap();
+    coral_test_support::set_upstream_disabled(
+        &fixture.database.database(),
+        fixture.owner.actor().user_id(),
+        true,
+    )
+    .await;
     let denied = fixture
         .request(&fixture.workspace)
         .bearer_auth(&token.access_token)
@@ -218,16 +214,12 @@ async fn http_agent_credentials_fix_workspace_identity_and_recheck_every_lifecyc
         before
     );
     // Disabling the provisioning human does not disable the Workspace's Agent.
-    fixture
-        .organization
-        .set_enabled(
-            &fixture.other,
-            fixture.owner.actor().user_id(),
-            &IfMatch::any(),
-            false,
-        )
-        .await
-        .unwrap();
+    coral_test_support::set_upstream_disabled(
+        &fixture.database.database(),
+        fixture.owner.actor().user_id(),
+        true,
+    )
+    .await;
     assert_eq!(
         fixture
             .request(&fixture.workspace)
@@ -623,8 +615,7 @@ async fn response_message(response: reqwest::Response) -> serde_json::Value {
 struct Fixture {
     /// Serves the Runs on a Run Executor in this process.
     _serving: coral_run::testing::Serving,
-    _database: coral_test_support::TestDatabase,
-    organization: OrganizationModule,
+    database: coral_test_support::TestDatabase,
     workspaces: WorkspaceModule,
     tasks: coral_task::TaskModule,
     owner: ChangeContext,
@@ -722,9 +713,8 @@ impl Fixture {
         .await
         .unwrap();
         Self {
-            _database: fixture,
+            database: fixture,
             _serving: serving,
-            organization,
             workspaces,
             tasks,
             owner,

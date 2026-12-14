@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.17.0](https://github.com/withcoral/coral/compare/v1.16.0...v1.17.0) (2026-12-11)
+
+
+### Features
+
+* **activity:** filter task history by intent ([#3812](https://github.com/withcoral/coral/issues/3812)) ([1ac7d94](https://github.com/withcoral/coral/commit/1ac7d94ed0e2d7f0003c87d8d6aecc1291e60f58))
+* **chart:** support SAML sign-in and local Run Executors ([#3873](https://github.com/withcoral/coral/issues/3873)) ([fc8a468](https://github.com/withcoral/coral/commit/fc8a468ccb23b9a9f6366e4f783c6bc091f3e541))
+* **ui:** add managed-service Billing & Usage, paused banner, and Delete organization ([#3852](https://github.com/withcoral/coral/issues/3852)) ([2608466](https://github.com/withcoral/coral/commit/260846619a07df1c94bb7ad37569d7045bf0434e))
+* **ui:** filter Activity tasks by intent ([#3823](https://github.com/withcoral/coral/issues/3823)) ([1b5454e](https://github.com/withcoral/coral/commit/1b5454ec75e6dd854740cc37cfb8b11ddba630a3))
+
+
+### Bug Fixes
+
+* **ui:** clear macOS window controls in the Waterfall ([#3848](https://github.com/withcoral/coral/issues/3848)) ([27c2f1e](https://github.com/withcoral/coral/commit/27c2f1e0fc6321c90dc7052d4b22d80737da504a))
+* **ui:** remove redundant Activity row icons ([8a8ab3b](https://github.com/withcoral/coral/commit/8a8ab3b6b2f505b741d332e2694a66415db23911))
+
 ## [1.16.0](https://github.com/withcoral/coral/compare/v1.15.5...v1.16.0) (2026-12-10)
 
 

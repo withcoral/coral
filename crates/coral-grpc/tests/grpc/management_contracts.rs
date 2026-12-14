@@ -349,15 +349,8 @@ async fn management_profiles_follow_people_and_retained_creator_visibility() {
         )
         .await
         .unwrap();
-    organization
-        .set_enabled(
-            &change(&f.owner),
-            f.member.user_id(),
-            &IfMatch::any(),
-            false,
-        )
-        .await
-        .unwrap();
+    coral_test_support::set_upstream_disabled(&f.database.database(), f.member.user_id(), true)
+        .await;
     let name = format!("{parent}/agents/{}", issued.agent.principal().id());
     let mut agents = f.agents();
     let retained = agents
@@ -478,15 +471,8 @@ async fn management_email_grant_conceals_disabled_and_absent_users() {
     let profile = added.profile.unwrap();
     assert_eq!(profile.display_name, "Member");
     assert_eq!(profile.email, "Member@Example.test");
-    OrganizationModule::new(f.database.database())
-        .set_enabled(
-            &change(&f.owner),
-            f.member.user_id(),
-            &IfMatch::any(),
-            false,
-        )
-        .await
-        .unwrap();
+    coral_test_support::set_upstream_disabled(&f.database.database(), f.member.user_id(), true)
+        .await;
     let disabled = client
         .create_workspace_membership(request(
             management::CreateWorkspaceMembershipRequest {
@@ -1381,6 +1367,15 @@ async fn a_change_without_its_etag_or_its_request_identity_is_an_invalid_argumen
             ),
             answer!(
                 f.organization_memberships(),
+                change_email,
+                management::ChangeEmailRequest {
+                    name: "organizationMemberships/member".into(),
+                    etag: etag(),
+                    email: "ada@example.test".into(),
+                },
+            ),
+            answer!(
+                f.organization_memberships(),
                 delete_organization_membership,
                 management::DeleteOrganizationMembershipRequest {
                     name: "organizationMemberships/member".into(),
@@ -1540,6 +1535,14 @@ async fn a_change_without_its_etag_or_its_request_identity_is_an_invalid_argumen
                 invite_organization_member,
                 management::InviteOrganizationMemberRequest {
                     email: "ada@example.test".into(),
+                    request_id: id(),
+                },
+            ),
+            answer!(
+                f.organization_memberships(),
+                make_credential_link,
+                management::MakeCredentialLinkRequest {
+                    name: "organizationMemberships/member".into(),
                     request_id: id(),
                 },
             ),

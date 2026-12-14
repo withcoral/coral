@@ -107,7 +107,7 @@ pub(super) async fn insert_user(
     Ok(())
 }
 
-pub(super) async fn insert_user_columns(
+pub(crate) async fn insert_user_columns(
     transaction: &mut Transaction<'_>,
     user_id: &UserId,
     issuer: Option<&str>,

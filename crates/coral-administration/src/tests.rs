@@ -1050,10 +1050,7 @@ async fn a_shared_tool_survives_the_loss_of_its_author() {
                 .await
                 .unwrap(),
             AuthorLoss::UserDisablement => {
-                coral_workspace::OrganizationModule::new(database.clone())
-                    .set_enabled(&change(&owner), author.user_id(), &at_version(1), false)
-                    .await
-                    .unwrap();
+                coral_test_support::set_upstream_disabled(&database, author.user_id(), true).await;
             }
             AuthorLoss::AgentDeletion => lifecycle
                 .delete_agent(

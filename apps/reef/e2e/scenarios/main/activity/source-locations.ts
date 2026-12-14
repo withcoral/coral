@@ -29,6 +29,9 @@ const program = [
   '  await coral.providers.locationFixture.lookup({})',
   '}',
   "console.info('looked up')",
+  // A call between the log and the emission puts their marks on separate call tracks, so
+  // neither mark covers the other's click target.
+  'await coral.providers.locationFixture.lookup({})',
   'coral.emit({ done: true })',
   'await coral.private.locations.notify()',
   "return 'ok'",
@@ -142,14 +145,25 @@ export async function sourceLocations(context: TestContext) {
       document: { case: 'privateTool', value: privateTool },
       ...at(snapshot, line, name),
     })
-    /** Opens `record` and waits until its own stored line shows highlighted in its document. */
-    const highlights = (kind: string, record: Shown) =>
+    /**
+     * Opens `record` and waits until its own stored line shows highlighted in its document.
+     * A log or an emission opens from its mark on the timeline, which always shows.
+     */
+    const highlights = (kind: string, record: Shown, via: 'address' | 'mark' = 'address') =>
       step(`Highlight the ${kind} at its stored line`, async () => {
         const query = new URLSearchParams()
         query.append('expand', task)
         query.append('expand', run)
-        query.set('record', record.name)
+        if (via === 'address') query.set('record', record.name)
         await page.goto(`/workspaces/${workspace}/activity?${query}`)
+        if (via === 'mark') {
+          const opens = new URLSearchParams({ record: record.name }).toString()
+          await page
+            .getByRole('table', { name: 'Activity records', exact: true })
+            .locator(`a[data-timeline-mark][href*="${opens}"]`)
+            .click()
+          await expect.poll(() => new URL(page.url()).searchParams.get('record')).toBe(record.name)
+        }
         await expect
           .poll(async () => {
             const { text: _, ...shown } = await shownSource(page)
@@ -177,20 +191,21 @@ export async function sourceLocations(context: TestContext) {
       outputs = entries.entries.flatMap(({ record }) =>
         record.case === 'event' && record.value.kind.startsWith('program.') ? [record.value] : [],
       )
-      expect(tools).toHaveLength(5)
+      expect(tools).toHaveLength(6)
       expect(outputs).toHaveLength(3)
       expect({
-        tools: tools.slice(0, 4).map((value) => value.sourceLocation),
+        tools: tools.slice(0, 5).map((value) => value.sourceLocation),
         outputs: outputs.slice(0, 2).map((value) => value.sourceLocation),
       }).toMatchObject({
         tools: [
           inProgram(1, 'lookup'),
           inProgram(3, 'lookup'),
           inProgram(3, 'lookup'),
+          inProgram(6, 'lookup'),
           // The private tool call is itself a tool call; the calls its body makes follow it.
-          inProgram(7, 'notify'),
+          inProgram(8, 'notify'),
         ],
-        outputs: [inProgram(5, 'info'), inProgram(6, 'emit')],
+        outputs: [inProgram(5, 'info'), inProgram(7, 'emit')],
       })
       // The exact reads carry the same locations as the entries that list them.
       for (const value of tools) {
@@ -207,8 +222,8 @@ export async function sourceLocations(context: TestContext) {
     // One call site in a loop: both records keep the line they ran.
     await highlights('first loop call', { name: tools[1]!.name, label: PROGRAM, line: 3 })
     await highlights('second loop call', { name: tools[2]!.name, label: PROGRAM, line: 3 })
-    await highlights('log', { name: event(0), label: PROGRAM, line: 5 })
-    await highlights('emission', { name: event(1), label: PROGRAM, line: 6 })
+    await highlights('log', { name: event(0), label: PROGRAM, line: 5 }, 'mark')
+    await highlights('emission', { name: event(1), label: PROGRAM, line: 7 }, 'mark')
 
     await step('Change the Private Tool; the Run keeps the snapshot it accepted', async () => {
       expect(
@@ -228,12 +243,12 @@ export async function sourceLocations(context: TestContext) {
     })
     await step('Read the Private Tool’s stored locations back in its snapshot', async () => {
       expect({
-        tool: tools[4]!.sourceLocation,
+        tool: tools[5]!.sourceLocation,
         log: outputs[2]!.sourceLocation,
       }).toMatchObject({ tool: inSnapshot(2, 'lookup'), log: inSnapshot(3, 'warn') })
     })
     await highlights('Private Tool tool', {
-      name: tools[4]!.name,
+      name: tools[5]!.name,
       label: SNAPSHOT,
       line: 2,
     })
@@ -246,8 +261,8 @@ export async function sourceLocations(context: TestContext) {
       const level = async (name: string) =>
         Number(await table.locator(`[data-record-key="${name}"]`).getAttribute('aria-level'))
       // The call from the tool's body sits one level under the tool's own call.
-      await table.locator(`[data-record-key="${tools[4]!.name}"]`).waitFor({ timeout: 30_000 })
-      expect(await level(tools[4]!.name)).toBe((await level(tools[3]!.name)) + 1)
+      await table.locator(`[data-record-key="${tools[5]!.name}"]`).waitFor({ timeout: 30_000 })
+      expect(await level(tools[5]!.name)).toBe((await level(tools[4]!.name)) + 1)
     })
   })
 }

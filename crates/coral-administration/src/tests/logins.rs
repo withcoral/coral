@@ -297,15 +297,8 @@ impl NoCreationCase {
                     panic!("seed bootstrap user");
                 };
                 if matches!(self, Self::DisabledBootstrapOwner) {
-                    f.organization
-                        .set_enabled(
-                            &coral_test_support::change(inspector.clone(), 2, '1'),
-                            &seeded_id,
-                            &IfMatch::any(),
-                            false,
-                        )
-                        .await
-                        .unwrap();
+                    coral_test_support::set_upstream_disabled(&f.db.database(), &seeded_id, true)
+                        .await;
                 } else if matches!(self, Self::DemotedBootstrapIdentifier) {
                     f.organization
                         .set_role(

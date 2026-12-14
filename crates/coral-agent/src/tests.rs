@@ -20,8 +20,8 @@ use coral_test_support::{
     EVENTUALLY, ManualClock, TEST_COMPILATION_TIMEOUT, TestDatabase, change, provision_user,
 };
 use coral_workspace::{
-    AuthenticatedPrincipal, AuthenticatedUser, IfMatch, OrganizationModule, OrganizationRole,
-    WorkspaceDisplayName, WorkspaceId, WorkspaceModule,
+    AuthenticatedPrincipal, AuthenticatedUser, IfMatch, OrganizationRole, WorkspaceDisplayName,
+    WorkspaceId, WorkspaceModule,
 };
 use rmcp::ErrorData;
 use rmcp::model::{CallToolRequestParams, CallToolResponse};
@@ -845,12 +845,8 @@ async fn a_turn_whose_caller_lost_access_stops_as_canceled() {
     let sub_agent_id = started.await.unwrap();
     arrived.await.unwrap();
 
-    let owner = provision_user(lead.database.clone(), "owner", OrganizationRole::Owner).await;
     let lead_id = actor.authenticated_user().unwrap().user_id();
-    OrganizationModule::new(lead.database.clone())
-        .set_enabled(&change(owner, 3, 'b'), lead_id, &IfMatch::any(), false)
-        .await
-        .unwrap();
+    coral_test_support::set_upstream_disabled(&lead.database, lead_id, true).await;
     release.send(()).unwrap();
 
     let wait = Duration::from_secs(30);

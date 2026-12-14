@@ -2384,12 +2384,6 @@ async fn agent_authoring_rechecks_lifecycle_and_keeps_previous_source_and_events
 async fn list_pages_only_the_callers_own_private_tools_in_one_workspace() {
     let fixture = PrivateToolTestModules::new().await;
     let organization = coral_workspace::OrganizationModule::new(fixture.database.clone());
-    let administrator = organization_user(
-        fixture.database.clone(),
-        "user:list-admin",
-        OrganizationRole::Owner,
-    )
-    .await;
     let (workspace_id, owner) = fixture.user_workspace("user:list-owner").await;
     let owner_user = owner.authenticated_user().expect("owner User").clone();
     let (other_workspace, _) = fixture.user_workspace("user:list-elsewhere").await;
@@ -2600,19 +2594,11 @@ async fn list_pages_only_the_callers_own_private_tools_in_one_workspace() {
         entries
     };
     let before = entries().await;
-    let membership = organization
+    organization
         .provision_login(&change(member_user.clone(), 30, 'd'))
         .await
         .expect("current Organization Membership");
-    organization
-        .set_enabled(
-            &change(administrator, 31, 'e'),
-            member_user.user_id(),
-            &IfMatch::version(membership.version()),
-            false,
-        )
-        .await
-        .expect("disable Member");
+    coral_test_support::set_upstream_disabled(&fixture.database, member_user.user_id(), true).await;
     assert!(matches!(
         list(&member, None, 100).await,
         Err(Error::Workspace(coral_workspace::Error::WorkspaceNotFound))

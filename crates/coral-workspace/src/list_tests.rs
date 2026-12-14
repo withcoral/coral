@@ -4,7 +4,7 @@ use std::fmt::Debug;
 use coral_db::UnixNanos;
 use coral_test_support::TestDatabase;
 
-use super::{at_version, change, organization_user, remove_access, test_module};
+use super::{change, organization_user, remove_access, set_upstream_disabled, test_module};
 use crate::{
     AccessRemovalTarget, AgentDisplayName, AgentState, AuthenticatedUser, IfMatch,
     OrganizationModule, OrganizationRole, PrincipalId, RequestId, UserId, VerifiedUserProfile,
@@ -70,16 +70,7 @@ async fn lists(rows: usize) -> Lists {
     lists.add_workspaces(rows, co_owner.as_ref()).await;
     // A disabled User stays in each list, as disabled.
     for user in &lists.disabled {
-        lists
-            .organization
-            .set_enabled(
-                &change(lists.owner.clone(), 20, 'a'),
-                user,
-                &at_version(1),
-                false,
-            )
-            .await
-            .unwrap();
+        set_upstream_disabled(&lists.module.database, user, true).await;
     }
     lists
 }

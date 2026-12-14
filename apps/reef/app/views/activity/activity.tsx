@@ -214,6 +214,8 @@ function RootMeasures({ row }: { row: ActivityRow }) {
 const RootRow = memo(function RootRow({ row, scope }: { row: ActivityRow; scope: RootScope }) {
   const providers = useContext(ProviderMarksContext)
   const to = scope.href(row)
+  const icon = recordIcon(row, providers)
+  const hideTaskIcon = row.kind === 'task' && !scope.glimpse
   return (
     <Table.Row
       recordKey={row.name}
@@ -230,7 +232,10 @@ const RootRow = memo(function RootRow({ row, scope }: { row: ActivityRow; scope:
         <UtcTime value={row.startedAt} showTitle={false} />
       </Table.Cell>
       <Table.Cell>
-        <Table.Record icon={recordIcon(row, providers)}>
+        <Table.Record icon={hideTaskIcon ? undefined : icon}>
+          {hideTaskIcon && icon && (
+            <span className={visuallyHidden} role="img" aria-label={icon.label} />
+          )}
           <Table.RowLink to={to}>
             <RecordLabel row={row} showTitle={false} />
           </Table.RowLink>
@@ -1348,6 +1353,7 @@ export function Activity({
     !roots.some((row) => row.name === store.rootRow?.name)
       ? store.rootRow
       : null
+  const outsideIcon = outside ? recordIcon(outside, providers) : undefined
   // A record's address differs from this one only in the selection. Without it, the
   // address is the same whichever record is selected, so a step renders no link again.
   const unselected = useMemo(() => {
@@ -1463,7 +1469,7 @@ export function Activity({
               </Table.Cell>
               <Table.Cell>
                 <Table.Record
-                  icon={recordIcon(outside, providers)}
+                  icon={outside.kind === 'task' ? undefined : outsideIcon}
                   metadata={
                     <>
                       <span>Outside this workspace or page:</span>
@@ -1472,6 +1478,9 @@ export function Activity({
                     </>
                   }
                 >
+                  {outside.kind === 'task' && outsideIcon && (
+                    <span className={visuallyHidden} role="img" aria-label={outsideIcon.label} />
+                  )}
                   <Table.RowLink to={scope.href(outside)}>
                     <RecordLabel row={outside} showTitle={false} />
                   </Table.RowLink>
