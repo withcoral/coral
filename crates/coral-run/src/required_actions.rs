@@ -398,8 +398,9 @@ impl crate::RunModule {
         &self,
         actor: &coral_workspace::AuthenticatedPrincipal,
     ) -> Result<Vec<RequiredActionNotification>, Error> {
-        let mut tx = self.database.begin_read_snapshot().await?;
+        let mut tx = self.shared.database.begin_read_snapshot().await?;
         let authority = self
+            .shared
             .workspaces
             .action_history_authority_in_transaction(&mut tx, actor, None)
             .await?;
