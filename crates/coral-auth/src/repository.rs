@@ -224,26 +224,25 @@ pub(crate) fn restrict_without_upstream_identity(
         );
 }
 
-/// Every current Organization Member holding a User Identifier in the store or
-/// a Subject from before the store on `users.subject`, read in one statement.
-pub(super) async fn current_member_identifier_holders(
+/// Every User selected by `restrict` who holds a User Identifier in the store
+/// or a Subject from before the store on `users.subject`, read in one
+/// statement.
+async fn upstream_identity_holders(
     tx: &mut Transaction<'_>,
+    restrict: impl Fn(&mut sea_query::SelectStatement, ColumnRef),
 ) -> Result<HashSet<UserId>, Error> {
     let mut legacy = Query::select();
     legacy
         .column(Users::UserId)
         .from(Users::Table)
         .and_where(Expr::col(Users::Subject).is_not_null());
-    coral_workspace::organization_member_repository::restrict_current_members(
-        &mut legacy,
-        ColumnRef::Column(Users::UserId.into()),
-    );
+    restrict(&mut legacy, ColumnRef::Column(Users::UserId.into()));
 
     let mut identifiers = Query::select();
     identifiers
         .column(UserIdentifiers::UserId)
         .from(UserIdentifiers::Table);
-    coral_workspace::organization_member_repository::restrict_current_members(
+    restrict(
         &mut identifiers,
         ColumnRef::Column(UserIdentifiers::UserId.into()),
     );
@@ -254,6 +253,33 @@ pub(super) async fn current_member_identifier_holders(
         identifiers,
         "authentication directory row has invalid Coral User identity",
     )
+    .await
+}
+
+/// Every current Organization Member holding a User Identifier in the store or
+/// a Subject from before the store on `users.subject`, read in one statement.
+pub(super) async fn current_member_identifier_holders(
+    tx: &mut Transaction<'_>,
+) -> Result<HashSet<UserId>, Error> {
+    upstream_identity_holders(
+        tx,
+        coral_workspace::organization_member_repository::restrict_current_members,
+    )
+    .await
+}
+
+/// Every current Organization Member with `email` holding a User Identifier in
+/// the store or a Subject from before the store on `users.subject`, read in
+/// one statement without expanding candidate IDs into bind parameters.
+pub(crate) async fn current_member_identifier_holders_with_email(
+    tx: &mut Transaction<'_>,
+    email: &str,
+) -> Result<HashSet<UserId>, Error> {
+    upstream_identity_holders(tx, |query, user| {
+        coral_workspace::organization_member_repository::restrict_current_members_with_email(
+            query, user, email,
+        );
+    })
     .await
 }
 

@@ -117,6 +117,7 @@ pub use organization::{
 /// Only owning repositories compose SQL with this facet; domain callers receive typed records.
 pub mod organization_member_repository {
     pub use crate::organization::restrict_current_members;
+    pub use crate::profile_repository::restrict_current_members_with_email;
 }
 #[cfg(test)]
 mod member_email_tests;

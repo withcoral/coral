@@ -203,6 +203,29 @@ pub(super) async fn members_by_email(
         .collect()
 }
 
+/// Restricts an owning repository's selection to current Organization Members
+/// (`removed = 0`) whose normalized profile email equals `email`.
+pub fn restrict_current_members_with_email(
+    query: &mut sea_query::SelectStatement,
+    user: sea_query::ColumnRef,
+    email: &str,
+) {
+    let key = crate::profile::email_key(email);
+    if key.is_empty() || key.len() > crate::profile::MAX_EMAIL_BYTES {
+        query.and_where(Expr::val(0_i64).eq(1_i64));
+        return;
+    }
+    let subquery = Query::select()
+        .column(UserProfiles::UserId)
+        .from(UserProfiles::Table)
+        .and_where(Expr::col(UserProfiles::EmailKey).eq(key))
+        .and_where(
+            Expr::col(UserProfiles::UserId).in_subquery(crate::organization::current_member_ids()),
+        )
+        .to_owned();
+    query.and_where(Expr::col(user).in_subquery(subquery));
+}
+
 /// Inserts the initial profile of the first Organization Owner, whose email no
 /// one verified. `observed_at` is zero so a later upstream sign-in refreshes it.
 pub(super) async fn insert_owner_profile(
