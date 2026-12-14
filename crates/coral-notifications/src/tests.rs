@@ -375,6 +375,8 @@ async fn a_test_requires_current_ownership_and_the_current_deployment_policy() {
     f.owner.register(&push, endpoint, 1).await.unwrap();
     f.member.register(&push, endpoint, 2).await.unwrap();
     let now = UnixNanos::new(3);
+    let db = f.database.database();
+    let before = repository::subscription_snapshot(&db).await.unwrap();
     assert!(matches!(
         push.send_test(&f.owner.user, endpoint, now).await,
         Err(Error::NotRegistered)
@@ -398,5 +400,8 @@ async fn a_test_requires_current_ownership_and_the_current_deployment_policy() {
             .await,
         Err(Error::NotRegistered)
     ));
-    assert!(push.remove(&f.member.user, endpoint).await.unwrap());
+    assert_eq!(
+        repository::subscription_snapshot(&db).await.unwrap(),
+        before
+    );
 }

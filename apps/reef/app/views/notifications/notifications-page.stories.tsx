@@ -37,7 +37,10 @@ export const Accepted: Story = {
   args: { enabled: true, status: 'accepted' },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
-    const result = canvas.getByText('Test notification accepted by the push service.')
+    const result = canvas
+      .getAllByRole('status')
+      .find((status) => status.textContent?.includes('push service'))
+    await expect(result).toHaveTextContent('The push service accepted your test notification.')
     await expect(result).toBeVisible()
     await expect(result).toAppearBefore(canvas.getByRole('switch'))
   },
@@ -47,7 +50,8 @@ export const Failed: Story = {
   args: { enabled: true, error: 'Cannot confirm the test result.' },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
-    const result = canvas.getByText('Cannot confirm the test result.')
+    const result = canvas.getByRole('alert')
+    await expect(result).toHaveTextContent('Cannot confirm the test result.')
     await expect(result).toBeVisible()
     await expect(result).toAppearBefore(canvas.getByRole('switch'))
   },

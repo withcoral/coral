@@ -147,9 +147,7 @@ impl<'a> Registration<'a> {
 }
 
 /// A browser subscription after endpoint and key validation.
-#[derive(serde::Serialize)]
 struct Subscription<'a> {
-    #[serde(serialize_with = "repository::serialize_endpoint")]
     endpoint: EndpointUrl<PushEndpoint>,
     p256dh: &'a str,
     auth: &'a str,
@@ -300,8 +298,7 @@ impl WebPush {
     pub async fn remove(&self, user: &AuthenticatedUser, endpoint: &str) -> Result<bool, Error> {
         let url = PushEndpoint::parse_for_removal(endpoint)?;
         let mut tx = self.begin(user).await?;
-        let id = repository::digest(&url);
-        let removed = repository::remove(&mut tx, user.user_id(), &id, None).await?;
+        let removed = repository::remove(&mut tx, user.user_id(), &url).await?;
         tx.commit().await?;
         Ok(removed)
     }

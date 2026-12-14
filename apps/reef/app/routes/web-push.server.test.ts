@@ -81,13 +81,16 @@ it('a page load only renews and never falls back to registration', async () => {
 })
 
 it('selects a saved subscription for one test and sends no browser keys', async () => {
-  const send = vi.fn(() => ({}))
+  const send = vi.fn((_request: unknown) => ({}))
   coral.transport = fakeManagementTransport({ activity: { sendWebPushTest: send } })
   expect((await post('test', browser)).status).toBe(204)
   expect(send).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({ endpoint: browser.endpoint }),
     expect.anything(),
   )
+  const request = send.mock.calls[0]![0]
+  expect(request).not.toHaveProperty('auth')
+  expect(request).not.toHaveProperty('p256dh')
 })
 
 it.each(['key', 'register', 'renew', 'remove', 'test'])(

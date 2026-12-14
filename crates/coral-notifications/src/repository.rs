@@ -93,14 +93,14 @@ pub(super) async fn subscription_snapshot(
     .await
 }
 
-pub(super) fn serialize_endpoint<S: serde::Serializer>(
-    endpoint: &EndpointUrl<PushEndpoint>,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    serializer.serialize_str(endpoint.as_url().as_str())
+#[derive(serde::Serialize, serde::Deserialize)]
+struct StoredSubscription<'a> {
+    endpoint: &'a str,
+    p256dh: &'a str,
+    auth: &'a str,
 }
 
-pub(super) fn digest(endpoint: &EndpointUrl<PushEndpoint>) -> String {
+fn digest(endpoint: &EndpointUrl<PushEndpoint>) -> String {
     URL_SAFE_NO_PAD.encode(Sha256::digest(endpoint.as_url().as_str().as_bytes()))
 }
 
@@ -114,10 +114,15 @@ fn seal_subscription(
     subscription: &Subscription<'_>,
 ) -> Result<(String, String), Error> {
     let id = digest(&subscription.endpoint);
-    let browser =
-        Zeroizing::new(serde_json::to_string(subscription).map_err(|_failure| Error::Unavailable)?);
+    let stored = StoredSubscription {
+        endpoint: subscription.endpoint.as_url().as_str(),
+        p256dh: subscription.p256dh,
+        auth: subscription.auth,
+    };
+    let json =
+        Zeroizing::new(serde_json::to_string(&stored).map_err(|_failure| Error::Unavailable)?);
     let sealed = vault
-        .seal(&subscription_record(&id, user), &browser)
+        .seal(&subscription_record(&id, user), &json)
         .map_err(|_failure| Error::Unavailable)?;
     Ok((id, sealed))
 }
@@ -185,7 +190,6 @@ pub(super) async fn register(
 pub(super) struct RegisteredBrowser {
     pub keys: super::BrowserKeys,
     pub last_signed_in_at: UnixNanos,
-    pub sealed: String,
 }
 
 pub(super) async fn browser(
@@ -195,12 +199,6 @@ pub(super) async fn browser(
     endpoint: &EndpointUrl<PushEndpoint>,
 ) -> Result<Option<RegisteredBrowser>, Error> {
     use NotificationSubscriptions as S;
-    #[derive(serde::Deserialize)]
-    struct Stored<'a> {
-        endpoint: &'a str,
-        p256dh: &'a str,
-        auth: &'a str,
-    }
     let id = digest(endpoint);
     let row: Option<(String, UnixNanos)> = tx
         .fetch_optional(
@@ -218,7 +216,8 @@ pub(super) async fn browser(
     let json = vault
         .open_sealed(&subscription_record(&id, user), &sealed)
         .map_err(|_failure| Error::Unavailable)?;
-    let stored: Stored<'_> = serde_json::from_str(&json).map_err(|_failure| Error::Unavailable)?;
+    let stored: StoredSubscription<'_> =
+        serde_json::from_str(&json).map_err(|_failure| Error::Unavailable)?;
     if stored.endpoint != endpoint.as_url().as_str() {
         return Err(Error::Unavailable);
     }
@@ -226,7 +225,6 @@ pub(super) async fn browser(
     Ok(Some(RegisteredBrowser {
         keys,
         last_signed_in_at,
-        sealed,
     }))
 }
 
@@ -250,20 +248,20 @@ pub(super) async fn signing_key(
 pub(super) async fn remove(
     tx: &mut Transaction<'_>,
     user: &UserId,
-    id: &str,
-    sent_registration: Option<&RegisteredBrowser>,
+    endpoint: &EndpointUrl<PushEndpoint>,
 ) -> Result<bool, coral_db::Error> {
     use NotificationSubscriptions as S;
-    let mut delete = Query::delete();
-    delete
-        .from_table(S::Table)
-        .and_where(Expr::col(S::UserId).eq(user.as_str()))
-        .and_where(Expr::col(S::EndpointDigest).eq(id));
-    // A late 410 must not end a renewal made while the POST was in flight.
-    if let Some(sent) = sent_registration {
-        delete.and_where(Expr::col(S::SealedSubscription).eq(sent.sealed.as_str()));
-    }
-    Ok(tx.execute_change(delete).await? == 1)
+    // A renewal keeps the same endpoint. A transfer changes its owner.
+    Ok(tx
+        .execute_change(
+            Query::delete()
+                .from_table(S::Table)
+                .and_where(Expr::col(S::UserId).eq(user.as_str()))
+                .and_where(Expr::col(S::EndpointDigest).eq(digest(endpoint)))
+                .to_owned(),
+        )
+        .await?
+        == 1)
 }
 
 pub(super) async fn delete_user_subscriptions(

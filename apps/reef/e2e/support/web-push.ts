@@ -63,7 +63,7 @@ async function pushService(context: TestContext, address: FixtureAddress) {
   const browsers = new Map<string, { receiver: ECDH; auth: Buffer }>()
   const requests: string[] = []
   const messages: unknown[] = []
-  const service = { status: 201, requests, messages }
+  const service = { status: 201 as number | Promise<number>, requests, messages }
   const { origin } = await listen(
     context,
     createServer(async (request, response) => {
@@ -77,8 +77,9 @@ async function pushService(context: TestContext, address: FixtureAddress) {
         )
           return response.writeHead(400).end()
         messages.push(decrypt(await buffer(request), browser.receiver, browser.auth))
-        if (service.status === 307) response.setHeader('Location', '/redirected')
-        response.writeHead(service.status).end('Untrusted service response')
+        const status = await service.status
+        if (status === 307) response.setHeader('Location', '/redirected')
+        response.writeHead(status).end('Untrusted service response')
       } catch {
         response.writeHead(400).end()
       }

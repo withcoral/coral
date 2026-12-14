@@ -59,24 +59,38 @@ export default function SettingsNotifications() {
     }
   }, [refresh])
 
-  async function choose(action: 'enable' | 'disable' | 'test') {
-    if (!currentUser || !csrf || status === 'change' || status === 'test') return
-    setStatus(action === 'test' ? 'test' : 'change')
+  const ready =
+    currentUser && csrf && !('unavailable' in support) && status !== 'change' && status !== 'test'
+
+  async function toggleNotifications(enabled: boolean) {
+    if (!ready) return
+    setStatus('change')
     setError(undefined)
     try {
-      if (action === 'test') await sendTestNotification(currentUser, csrf)
-      else if (action === 'disable') await disableNotifications(csrf)
+      if (!enabled) await disableNotifications(csrf)
       else if ('key' in support) await enableNotifications(currentUser, csrf, support.key)
-      setStatus(action === 'test' ? 'accepted' : undefined)
     } catch (failure) {
-      setStatus(undefined)
       setError(
         failure instanceof PushRefusal
           ? failure.message
-          : action === 'test'
-            ? 'Cannot confirm the test result.'
-            : 'Cannot change notifications. Try again.',
+          : 'Cannot change notifications. Try again.',
       )
+    } finally {
+      setStatus(undefined)
+      refresh()
+    }
+  }
+
+  async function sendTest() {
+    if (!ready) return
+    setStatus('test')
+    setError(undefined)
+    try {
+      await sendTestNotification(currentUser, csrf)
+      setStatus('accepted')
+    } catch (failure) {
+      setStatus(undefined)
+      setError(failure instanceof PushRefusal ? failure.message : 'Cannot confirm the test result.')
     } finally {
       refresh()
     }
@@ -87,7 +101,7 @@ export default function SettingsNotifications() {
       enabled={browser.enabled}
       blocked={browser.blocked}
       status={status}
-      onTest={() => choose('test')}
+      onTest={sendTest}
       unavailable={
         'unavailable' in support
           ? support.unavailable
@@ -96,7 +110,7 @@ export default function SettingsNotifications() {
             : undefined
       }
       error={error}
-      onChoose={(on) => choose(on ? 'enable' : 'disable')}
+      onChoose={toggleNotifications}
     />
   )
 }

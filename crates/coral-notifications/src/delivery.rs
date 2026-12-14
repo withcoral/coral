@@ -148,13 +148,7 @@ impl WebPush {
         );
         if matches!(status, StatusCode::NOT_FOUND | StatusCode::GONE) {
             let mut tx = self.database.begin().await?;
-            let removed = repository::remove(
-                &mut tx,
-                user.user_id(),
-                &repository::digest(&endpoint),
-                Some(&browser),
-            )
-            .await?;
+            let removed = repository::remove(&mut tx, user.user_id(), &endpoint).await?;
             tx.commit().await?;
             // Only tell Reef to unsubscribe if this response ended its registration.
             if removed {
