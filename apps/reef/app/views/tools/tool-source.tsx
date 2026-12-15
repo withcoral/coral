@@ -77,10 +77,16 @@ export function ToolSource({
   return (
     <>
       <Section title="Declaration">
-        <CodeBlock value={source.declaration} format="typescript" framed />
+        <CodeBlock value={source.declaration} format="typescript" pretty framed />
       </Section>
       <Section title="Source">
-        <CodeBlock value={source.source} format="typescript" framed maxLines={SOURCE_LINES} />
+        <CodeBlock
+          value={source.source}
+          format="typescript"
+          pretty
+          framed
+          maxLines={SOURCE_LINES}
+        />
       </Section>
       {source.diagnostics.length > 0 && (
         <Section title="Diagnostics" description={diagnosticsNote}>

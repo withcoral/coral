@@ -308,47 +308,45 @@ it('keeps the split size and the source when the children remount for a new reco
   expect(document.querySelector('[data-line="1"]')!.closest('pre')).toBe(code)
 })
 
-// Catches: a minified one-line program failing to pretty-print by default, losing its
-// highlighted call location when formatted, or copying reformatted code instead of
-// Coral's retained source.
-it('pretty-prints by default with mapped highlights, lets you switch to Raw, and keeps Copy exact', async () => {
-  const minified =
-    'const token="abc";return (await coral.addProvider({namespace:"lightyear",displayName:"Lightyear",source:{kind:"openapi_document",document:"{}"},credentialRoute:"caller",authentication:{method:"bearer"}}))'
-  const callColumn = minified.indexOf('coral.addProvider') + 1
+it('toggles formatting without losing the selected call or changing the copied source', async () => {
+  const source = 'const token="abc";await coral.providers.mail.send({token});'
   const user = userEvent.setup()
   const writeText = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined)
-
   markup({
-    context: context({ source: minified }),
+    context: context({ source }),
     locatable: false,
     selectedRow: {
       ...invocationRow,
-      callPath: 'coral.addProvider',
-      sourceLocation: { document: { kind: 'program' }, line: 1, column: callColumn },
+      sourceLocation: {
+        document: { kind: 'program' },
+        line: 1,
+        column: source.indexOf('send') + 1,
+      },
     },
   })
 
-  // Defaults to Formatted, pretty-printing via Prettier standalone and mapping the highlight.
-  expect(screen.getByRole('radio', { name: 'Formatted' })).toHaveAttribute('aria-checked', 'true')
-  await vi.waitFor(() => {
-    expect(document.querySelector('[data-line="1"]')).toHaveTextContent('const token = "abc";')
-    expect(document.querySelector('[data-line="2"]')).toHaveTextContent(
-      'return await coral.addProvider({',
-    )
-    expect(document.querySelector('[data-line="3"]')).toHaveTextContent('namespace: "lightyear",')
-    expect(document.querySelector('[data-line="2"]')).toHaveAttribute('data-highlighted', 'true')
-    expect(screen.getByRole('status')).toHaveTextContent('Line 2')
-  })
-
-  // Copy still copies Coral's exact retained source, even in Formatted view.
+  const toggle = await screen.findByRole('button', { name: 'Pretty-print source', pressed: true })
+  expect(screen.getByRole('status')).toHaveTextContent('Line 2')
+  expect(document.querySelector('[data-highlighted]')).toHaveTextContent('mail.send')
   await user.click(screen.getByRole('button', { name: 'Copy Accepted source' }))
-  expect(writeText).toHaveBeenCalledWith(minified)
+  expect(writeText).toHaveBeenCalledWith(source)
 
-  // Switching to Raw restores the exact retained single-line view and line 1 highlight.
-  await user.click(screen.getByRole('radio', { name: 'Raw' }))
-  expect(screen.getByRole('radio', { name: 'Raw' })).toHaveAttribute('aria-checked', 'true')
-  expect(document.querySelector('[data-line="1"]')).toHaveTextContent(minified)
-  expect(document.querySelector('[data-line="2"]')).toBeNull()
-  expect(document.querySelector('[data-line="1"]')).toHaveAttribute('data-highlighted', 'true')
+  await user.click(toggle)
+  expect(toggle).toHaveAttribute('aria-pressed', 'false')
   expect(screen.getByRole('status')).toHaveTextContent('Line 1')
+  expect(document.querySelector('[data-highlighted]')).toHaveTextContent(source)
+
+  await user.click(screen.getByRole('button', { name: 'Expand Accepted source' }))
+  const dialog = within(await screen.findByRole('dialog', { name: 'Accepted source' }))
+  const find = dialog.getByRole('searchbox', { name: 'Find in Accepted source' })
+  await user.type(find, 'token=')
+  expect(dialog.getByText('1 of 1')).toBeInTheDocument()
+  await user.click(dialog.getByRole('button', { name: 'Pretty-print source', pressed: false }))
+  expect(dialog.getByText('No matches')).toBeInTheDocument()
+  expect(dialog.getByText('Line 2')).toBeInTheDocument()
+  // The dialog starts with the pane's view but leaves the pane untouched.
+  expect(toggle).toHaveAttribute('aria-pressed', 'false')
+  await user.click(dialog.getByRole('button', { name: 'Close' }))
+  expect(screen.getByRole('status')).toHaveTextContent('Line 1')
+  expect(document.querySelector('[data-highlighted]')).toHaveTextContent(source)
 })

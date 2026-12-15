@@ -671,8 +671,26 @@ export const TreeSharedToolsEmpty: Story = {
 }
 // One shared tool: who published it, its revision, and its source.
 export const TreeSharedToolSelected: Story = {
-  render: () => <ToolsPage {...sharedDrawer} />,
+  render: () => (
+    <ToolsPage
+      {...sharedDrawer}
+      selectedToolDetail={{
+        ...sharedTotals,
+        declaration: 'export default function monthlyTotals(input:{month:string}):Promise<number>;',
+        source: firstTotals.replace('{ month }', '{month}').replace('let total = 0', 'let total=0'),
+      }}
+    />
+  ),
   parameters: { initialEntry: sharedDrawerEntry },
+  play: async () => {
+    const drawer = within(await screen.findByRole('dialog', { name: 'finance.monthlyTotals' }))
+    const declaration = drawer.getByRole('region', { name: 'Declaration' })
+    const source = drawer.getByRole('region', { name: 'Source' })
+    await waitFor(() => {
+      expect(declaration.textContent).toContain('input: { month: string }')
+      expect(source.textContent).toContain('\n  let total = 0;')
+    })
+  },
 }
 // Every revision, newest first. An owner restores any but the current one.
 export const TreeSharedToolRevisions: Story = {

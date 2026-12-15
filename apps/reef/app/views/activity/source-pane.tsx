@@ -3,37 +3,17 @@ import { downloadText } from '@/wax/utils/download'
 import { payloadQuery } from '@/wax/utils/filter-query'
 import * as Button from '@/wax/components/button'
 import { CopyButton } from '@/wax/components/button/copy-button'
-import { useFormattedTypeScript, type FormattedTypeScript } from '@/wax/components/code-block'
+import { sourceLines, useFormattedTypeScript } from '@/wax/components/code-block'
 import { AnnotatedCodeBlock } from '@/wax/components/code-block/annotated-code-block'
 import * as Dialog from '@/wax/components/dialog'
 import { FindControls } from '@/wax/components/find-controls'
 import type { Highlight } from '@/wax/components/highlighted-matches'
 import { Icon } from '@/wax/components/icon'
 import { findMatches, lineUnits } from '@/wax/components/payload-viewer/payload-search'
-import { SegmentedControl } from '@/wax/components/segmented-control'
 import { Typography } from '@/wax/components/typography'
 import { useActivityInspect } from './live'
 import type { SourceDocument, SourceHighlight } from './source-location'
 import * as styles from './source-pane.css'
-
-type ViewMode = 'formatted' | 'raw'
-
-const VIEW_OPTIONS = [
-  { value: 'formatted', label: 'Formatted' },
-  { value: 'raw', label: 'Raw' },
-] as const
-
-function mapHighlight(
-  highlight: SourceHighlight | null,
-  column: number | undefined,
-  formatted: FormattedTypeScript | null,
-): SourceHighlight | null {
-  if (!highlight || !formatted) return highlight
-  const startLine = formatted.mapLine(highlight.startLine, column ?? 1)
-  const endLine =
-    highlight.endLine === highlight.startLine ? startLine : formatted.mapLine(highlight.endLine, 1)
-  return { startLine, endLine }
-}
 
 function LocationLabel({ highlight }: { highlight: SourceHighlight | null }) {
   if (!highlight) return null
@@ -56,11 +36,8 @@ function LocationLabel({ highlight }: { highlight: SourceHighlight | null }) {
  * An explicit "no recorded location" message replaces a guessed one when the
  * selected record has a call but no mapped range.
  *
- * Defaults to Formatted view (lazy-loaded via Prettier standalone in the
- * browser, with the highlighted line mapped onto the formatted output), with
- * Raw available on the view switch. Copy and Download always take the document
- * exactly as Coral retained it. Expand opens it in a tall dialog at the same
- * range, with Find over every line, and live mode holds the record meanwhile.
+ * Show one-line programs formatted by default. The dialog starts in the current view and
+ * keeps its own setting. Copy and Download always use the original source.
  */
 export function SourcePane({
   document,
@@ -76,20 +53,75 @@ export function SourcePane({
   missingLocationMessage?: string
   revealKey: string
 }) {
-  const title = document.label ?? 'Accepted source'
   const inspect = useActivityInspect()
-  const [mode, setMode] = useState<ViewMode>('formatted')
-  const formatted = useFormattedTypeScript(document.code, mode === 'formatted')
-  const activeFormatted = mode === 'formatted' ? formatted : null
-  const displayedCode = activeFormatted ? activeFormatted.code : document.code
-  const displayedHighlight = useMemo(
-    () => mapHighlight(highlight, column, activeFormatted),
-    [highlight, column, activeFormatted],
+  const formatted = useFormattedTypeScript(document.code, highlight?.startLine, column)
+  const source = { document, formatted, highlight, revealKey }
+  const singleLine = useMemo(() => sourceLines(document.code.trim()).length === 1, [document.code])
+  const view = useSourceView(source, singleLine)
+  const missing = missingLocationMessage && (
+    <div className={styles.missing} role="status">
+      <Icon name="MapPinOff" size="14" color="inherit" />
+      <Typography.BodySmall>{missingLocationMessage}</Typography.BodySmall>
+    </div>
   )
-  const viewRevealKey = `${revealKey}:${activeFormatted ? 'formatted' : 'raw'}`
+  return (
+    <div className={styles.root}>
+      <div className={styles.header}>
+        {document.label && (
+          <Typography.BodySmallStrong>{document.label}</Typography.BodySmallStrong>
+        )}
+        <LocationLabel highlight={view.highlight} />
+        {view.actions(
+          <Dialog.Expand label={view.title} onExpandedChange={inspect}>
+            <ExpandedSource source={source} initialPretty={view.pretty} missing={missing} />
+          </Dialog.Expand>,
+        )}
+      </div>
+      {missing}
+      <AnnotatedCodeBlock
+        code={view.code}
+        language="typescript"
+        highlight={view.highlight}
+        followHighlight
+        revealKey={view.revealKey}
+      />
+    </div>
+  )
+}
+
+interface SourceView {
+  document: SourceDocument
+  formatted: ReturnType<typeof useFormattedTypeScript>
+  highlight: SourceHighlight | null
+  revealKey: string
+}
+
+function useSourceView(
+  { document, formatted, highlight, revealKey }: SourceView,
+  initialPretty: boolean,
+) {
+  const title = document.label ?? 'Accepted source'
+  const [pretty, setPretty] = useState(initialPretty)
+  const active = pretty ? formatted : null
+  const code = active?.code ?? document.code
+  const displayedHighlight = active?.line
+    ? { startLine: active.line, endLine: active.line }
+    : highlight
+  const viewRevealKey = `${revealKey}:${active ? 'formatted' : 'raw'}`
 
   const actions = (expand?: React.ReactNode) => (
     <div className={styles.actions} role="group" aria-label="Source actions">
+      {formatted && (
+        <Button.IconButton
+          name="Braces"
+          size="22"
+          variant="bare"
+          ariaLabel="Pretty-print source"
+          aria-pressed={pretty}
+          tooltipText={pretty ? 'Show original source' : 'Pretty-print source'}
+          onClick={() => setPretty((value) => !value)}
+        />
+      )}
       <CopyButton
         size="22"
         variant="bare"
@@ -108,87 +140,21 @@ export function SourcePane({
       {expand}
     </div>
   )
-  const missing = missingLocationMessage && (
-    <div className={styles.missing} role="status">
-      <Icon name="MapPinOff" size="14" color="inherit" />
-      <Typography.BodySmall>{missingLocationMessage}</Typography.BodySmall>
-    </div>
-  )
-  return (
-    <div className={styles.root}>
-      <div className={styles.header}>
-        {document.label && (
-          <Typography.BodySmallStrong>{document.label}</Typography.BodySmallStrong>
-        )}
-        <LocationLabel highlight={displayedHighlight} />
-        <div className={styles.controls}>
-          {document.code.trim().length > 0 && (
-            <SegmentedControl
-              label="View"
-              size="small"
-              options={VIEW_OPTIONS}
-              value={mode}
-              onChange={setMode}
-            />
-          )}
-          {actions(
-            <Dialog.Expand label={title} onExpandedChange={inspect}>
-              <ExpandedSource
-                label={title}
-                rawCode={document.code}
-                initialMode={mode}
-                highlight={highlight}
-                column={column}
-                revealKey={revealKey}
-                actions={actions()}
-                missing={missing}
-              />
-            </Dialog.Expand>,
-          )}
-        </div>
-      </div>
-      {missing}
-      <AnnotatedCodeBlock
-        code={displayedCode}
-        language="typescript"
-        highlight={displayedHighlight}
-        followHighlight
-        revealKey={viewRevealKey}
-      />
-    </div>
-  )
+  return { title, pretty, code, highlight: displayedHighlight, revealKey: viewRevealKey, actions }
 }
 
-/** The source expanded: its language, location, view toggle, Find, actions, then code. */
 function ExpandedSource({
-  label,
-  rawCode,
-  initialMode,
-  highlight,
-  column,
-  revealKey,
-  actions,
+  source,
+  initialPretty,
   missing,
 }: {
-  label: string
-  rawCode: string
-  initialMode: ViewMode
-  highlight: SourceHighlight | null
-  column?: number
-  revealKey: string
-  actions: React.ReactNode
+  source: SourceView
+  initialPretty: boolean
   missing: React.ReactNode
 }) {
-  const [mode, setMode] = useState<ViewMode>(initialMode)
+  const { title, code, highlight, revealKey, actions } = useSourceView(source, initialPretty)
   const [query, setQuery] = useState('')
   const [current, setCurrent] = useState(0)
-  const formatted = useFormattedTypeScript(rawCode, mode === 'formatted')
-  const activeFormatted = mode === 'formatted' ? formatted : null
-  const code = activeFormatted ? activeFormatted.code : rawCode
-  const displayedHighlight = useMemo(
-    () => mapHighlight(highlight, column, activeFormatted),
-    [highlight, column, activeFormatted],
-  )
   const lines = useMemo(() => lineUnits(code), [code])
   const { matches } = useMemo(() => findMatches(lines, payloadQuery(query)), [lines, query])
   // A match past the end, as after the source changes, gives way to the last one.
@@ -210,26 +176,13 @@ function ExpandedSource({
     : matches.length
       ? `${at + 1} of ${matches.length}`
       : 'No matches'
-
   return (
     <>
       <div className={styles.header}>
         <Typography.BodySmall variant="tertiary">TypeScript</Typography.BodySmall>
-        <LocationLabel highlight={displayedHighlight} />
-        {rawCode.trim().length > 0 && (
-          <SegmentedControl
-            label="View"
-            size="small"
-            options={VIEW_OPTIONS}
-            value={mode}
-            onChange={(next) => {
-              setMode(next)
-              setCurrent(0)
-            }}
-          />
-        )}
+        <LocationLabel highlight={highlight} />
         <FindControls
-          label={label}
+          label={title}
           query={query}
           onQueryChange={(next) => {
             setQuery(next)
@@ -241,16 +194,16 @@ function ExpandedSource({
             setCurrent(matches.length ? (at + by + matches.length) % matches.length : 0)
           }
         />
-        <div className={styles.controls}>{actions}</div>
+        {actions()}
       </div>
       {missing}
       <div className={styles.expandedCode}>
         <AnnotatedCodeBlock
           code={code}
           language="typescript"
-          highlight={displayedHighlight}
+          highlight={highlight}
           followHighlight
-          revealKey={`${revealKey}:${activeFormatted ? 'formatted' : 'raw'}`}
+          revealKey={revealKey}
           marks={marks}
         />
       </div>

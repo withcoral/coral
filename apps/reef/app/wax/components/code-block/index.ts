@@ -1,6 +1,5 @@
 export { CodeBlock } from './code-block'
 export { AnnotatedCodeBlock } from './annotated-code-block'
 export type { AnnotatedCodeHighlight } from './annotated-code-block'
-export { formatTypeScript, useFormattedTypeScript } from './format-typescript'
-export type { FormattedTypeScript } from './format-typescript'
+export { useFormattedTypeScript } from './use-formatted-typescript'
 export { sourceLines } from './lines'

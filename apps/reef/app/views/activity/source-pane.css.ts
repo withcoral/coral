@@ -34,18 +34,12 @@ export const missing = style({
   background: theme.content.warningBackground,
   color: theme.content.warning,
 })
-/** Right-aligned header controls (Formatted/Raw toggle and source actions). */
-export const controls = style({
-  display: 'flex',
-  alignItems: 'center',
-  gap: 8,
-  marginInlineStart: 'auto',
-})
 /** The pane's actions, compact, at its header's right. */
 export const actions = style({
   display: 'flex',
   alignItems: 'center',
   gap: 2,
+  marginInlineStart: 'auto',
 })
 /** Expanded, the source fills the dialog under its header and scrolls inside it. */
 export const expandedCode = style({

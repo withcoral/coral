@@ -1,5 +1,5 @@
 /** @vitest-environment happy-dom */
-import { render } from '@testing-library/react'
+import { render, waitFor } from '@testing-library/react'
 import { expect, it } from 'vitest'
 import { CodeBlock } from './code-block'
 import * as styles from './code-block.css'
@@ -39,6 +39,17 @@ it('colours reformatted JSON values and leaves keys and punctuation in the text 
 }`)
   expect(tokens(container, 'constant')).toEqual(['9007199254740993', 'true'])
   expect(tokens(container, 'string')).toEqual(['"</pre>"'])
+})
+
+it('pretty-prints saved TypeScript source on request', async () => {
+  const minified =
+    'export default async function run({owner,repo}:{owner:string;repo:string}){return await coral.providers.github.issues.list({owner,repo,state:"open",perPage:50})}'
+  const { container } = render(<CodeBlock value={minified} format="typescript" pretty />)
+  await waitFor(() =>
+    expect(container.querySelector('pre')!.textContent).toContain(
+      '\n  return await coral.providers.github.issues.list(',
+    ),
+  )
 })
 
 it('renders text as given, with no syntax colour', () => {
