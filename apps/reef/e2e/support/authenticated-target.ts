@@ -143,6 +143,8 @@ bootstrap_owner_subject = ${q(idp.owner.subject)}
     })
     for (const stateDir of stateDirs)
       await writeFile(join(stateDir, 'session.pk8'), privateKey, { mode: 0o600 })
+    // One reserved port, so only the first instance serves the lifecycle API.
+    const lifecycleOf = (index: number) => (index === 0 && lifecycle ? [lifecycle] : [])
     const config = (index: number) => `
 [listeners.grpc]
 bind = '127.0.0.1:0'
@@ -154,13 +156,13 @@ bind = '127.0.0.1:${mcp?.port ?? 0}'
 public_url = ${q(mcpURL)}
 [listeners.web]
 public_url = ${q(webURL)}
-${
-  lifecycle
-    ? `[listeners.lifecycle]
-bind = '127.0.0.1:${lifecycle.port}'
-token_env = 'E2E_LIFECYCLE_TOKEN'`
-    : ''
-}
+${lifecycleOf(index)
+  .map(
+    ({ port }) => `[listeners.lifecycle]
+bind = '127.0.0.1:${port}'
+token_env = 'E2E_LIFECYCLE_TOKEN'`,
+  )
+  .join('')}
 [auth]
 # Loopback web navigation does not confer HTTPS metadata client trust.
 # OAuth resources and trusted clients remain explicit.
@@ -193,11 +195,7 @@ ${providerConfig}`
       /** Each instance's own auth listener origin, which the proxy forwards to. */
       authOrigins: auth.map((reservation) => reservation.url),
       /** The ports instance `index` binds, for `startProcess` to release. */
-      coralPorts: (index: number) => [
-        auth[index],
-        ...(mcp ? [mcp] : []),
-        ...(lifecycle ? [lifecycle] : []),
-      ],
+      coralPorts: (index: number) => [auth[index], ...(mcp ? [mcp] : []), ...lifecycleOf(index)],
       lifecycle: lifecycle && { url: lifecycle.url, token: coralEnv.E2E_LIFECYCLE_TOKEN },
       /** Reef's port, for `startProcess` to release. */
       webPort: web,

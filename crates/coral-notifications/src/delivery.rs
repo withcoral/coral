@@ -1,13 +1,17 @@
-//! One Web Push attempt. No credential or network error reaches the caller or log.
-use super::{BrowserKeys, Error, IDLE_LIMIT, SecretKey, URL_SAFE_NO_PAD, WebPush, repository};
+//! Web Push delivery for approvals and browser tests.
+use super::{BrowserKeys, Error, SecretKey, URL_SAFE_NO_PAD, WebPush, repository};
+use crate::approval_repository as deliveries;
 use base64::Engine as _;
-use coral_db::UnixNanos;
-use coral_outbound::{EndpointUrl, PushEndpoint, PushFailure};
+use coral_db::{Clock, Transaction, UnixNanos};
+use coral_outbound::{EndpointUrl, PushClient, PushEndpoint, PushFailure, PushHosts};
+use coral_run::RequiredActionNotification;
 use coral_telemetry::safe;
-use coral_workspace::{AuthenticatedUser, OrganizationModule};
+use coral_workspace::{AuthenticatedUser, OrganizationModule, UserId};
 use http::{Request, StatusCode, header};
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
+use std::sync::Arc;
 use std::time::Duration;
+use tokio::task::JoinSet;
 use web_push_native::{
     WebPushBuilder,
     p256::{elliptic_curve::sec1::ToSec1Point as _, pkcs8::EncodePrivateKey as _},
@@ -30,19 +34,34 @@ impl Notification<'_> {
         reef: &str,
         now: UnixNanos,
     ) -> Result<Request<Vec<u8>>, Error> {
-        let plaintext = serde_json::to_vec(&serde_json::json!({
-            "web_push": 8030,
-            "notification": {
-                "title": self.title,
-                "body": self.body,
-                "navigate": format!("{reef}{}", self.path),
-                "tag": self.tag,
+        // JSON quoting and the configured origin also count against the byte
+        // budget. Shorten only visible text, never the address or identity.
+        let mut title = self.title.to_owned();
+        let mut body = self.body.to_owned();
+        let plaintext = loop {
+            let bytes = serde_json::to_vec(&serde_json::json!({
+                "web_push": 8030,
+                "notification": {
+                    "title": title, "body": body,
+                    "navigate": format!("{reef}{}", self.path),
+                    "tag": self.tag,
+                }
+            }))
+            .map_err(|_failure| Error::Unavailable)?;
+            if bytes.len() < 2048 {
+                break bytes;
             }
-        }))
-        .map_err(|_failure| Error::Unavailable)?;
-        if plaintext.len() >= 2048 {
-            return Err(Error::Unavailable);
-        }
+            let text = if body.len() >= title.len() {
+                &mut body
+            } else {
+                &mut title
+            };
+            if text.len() <= 12 {
+                return Err(Error::Unavailable);
+            }
+            text.truncate(text.floor_char_boundary(text.len() * 3 / 4));
+            text.push('…');
+        };
         let url = endpoint.as_url();
         let mut post = WebPushBuilder::new(
             url.as_str().parse().map_err(|_failure| Error::Endpoint)?,
@@ -78,7 +97,222 @@ impl Notification<'_> {
     }
 }
 
+/// Approval Web Push for one Coral Instance. A pass waits for its own sends.
+/// If it is cut off, their claims lapse and any Coral Instance retries them.
+#[derive(Clone)]
+pub struct ApprovalDeliveries {
+    push: WebPush,
+    clock: Arc<dyn Clock>,
+}
+
+impl ApprovalDeliveries {
+    /// Maximum wait between delivery passes while idle, so lapsed claims retry.
+    pub const BACKSTOP: Duration = Duration::from_secs(3);
+
+    /// How often cleanup checks every delivery. It only frees storage: a
+    /// delivery that no longer matches the queue already counts for nothing.
+    pub const CLEANUP_INTERVAL: Duration = Duration::from_mins(1);
+
+    /// How long a claim holds a delivery: five seconds to prepare the message,
+    /// then the full timeout of the POST.
+    pub(crate) const LEASE: Duration = PushClient::TIMEOUT.saturating_add(Duration::from_secs(5));
+
+    /// Bootstrap's Web Push module and its one clock.
+    #[must_use]
+    pub fn new(push: WebPush, clock: Arc<dyn Clock>) -> Self {
+        Self { push, clock }
+    }
+
+    /// Observe new requests, then send one batch and wait for all of it. A
+    /// full batch asks bootstrap to run again without waiting for activity.
+    /// # Errors
+    /// Returns a storage or setup failure without inferring any missing requests.
+    pub async fn pass(&self) -> Result<bool, Error> {
+        const DISCOVERY: u64 = 16;
+        const PARALLEL: u64 = 8;
+        if self.push.client.is_none() {
+            return Ok(false);
+        }
+        let now = self.clock.now();
+        let unseen = deliveries::unseen(&self.push.database, now, DISCOVERY).await?;
+        for recipient in &unseen {
+            match self.push.observe_approval(recipient, now).await {
+                Ok(()) | Err(Error::PermissionDenied) => (),
+                Err(error) => return Err(error),
+            }
+        }
+        let due = deliveries::due(&self.push.database, now, PARALLEL).await?;
+        let more = unseen.len() as u64 == DISCOVERY || due.len() as u64 == PARALLEL;
+        if due.is_empty() {
+            return Ok(more);
+        }
+        // One read of the key serves the whole batch.
+        let mut tx = self.push.database.begin_read_snapshot().await?;
+        let key = repository::signing_key(&mut tx, &self.push.vault).await?;
+        tx.commit().await?;
+        let mut sends = JoinSet::new();
+        for item in due {
+            let (push, clock, key) = (self.push.clone(), Arc::clone(&self.clock), key.clone());
+            sends.spawn(async move { push.attempt(item, &key, clock.as_ref()).await });
+        }
+        // Finish every send before reporting the first failure.
+        let mut outcome = Ok(());
+        while let Some(sent) = sends.join_next().await {
+            outcome = outcome.and(
+                sent.map_err(|_join| Error::Unavailable)
+                    .and_then(|sent| sent),
+            );
+        }
+        outcome.map(|()| more)
+    }
+
+    /// Check every delivery, one bounded page per statement, even with Web
+    /// Push off.
+    /// # Errors
+    /// Returns a storage failure. The next run starts again from the first page.
+    pub async fn discard_obsolete(&self) -> Result<(), Error> {
+        let now = self.clock.now();
+        let mut after = None;
+        loop {
+            after = deliveries::discard_obsolete(&self.push.database, now, after).await?;
+            if after.is_none() {
+                return Ok(());
+            }
+        }
+    }
+}
+
+enum Preparation {
+    Obsolete,
+    Blocked,
+    LostClaim,
+    Ready(Box<PreparedApproval>),
+}
+
+struct PreparedApproval {
+    action: RequiredActionNotification,
+    browser: repository::RegisteredBrowser,
+}
+
 impl WebPush {
+    async fn attempt(
+        &self,
+        due: deliveries::Due,
+        key: &SecretKey,
+        clock: &dyn Clock,
+    ) -> Result<(), Error> {
+        let client = self.client.as_ref().ok_or(Error::Disabled)?;
+        let now = clock.now();
+        let until = now.saturating_add(ApprovalDeliveries::LEASE);
+        let Some(claim) = deliveries::claim(&self.database, due, now, until).await? else {
+            return Ok(());
+        };
+        let mut tx = self.database.begin_read_snapshot().await?;
+        let prepared = self.prepare(&mut tx, client.hosts(), &claim, now).await?;
+        tx.commit().await?;
+
+        match prepared {
+            Preparation::Obsolete => return claim.discard(&self.database, clock.now()).await,
+            Preparation::LostClaim => return Ok(()),
+            Preparation::Blocked => {}
+            Preparation::Ready(approval) => {
+                let now = clock.now();
+                if now.saturating_add(PushClient::TIMEOUT) >= until {
+                    return Ok(());
+                }
+                self.send_approval(client, &claim.due.recipient.user, &approval, key, now)
+                    .await?;
+            }
+        }
+        claim.finish(&self.database, clock.now()).await?;
+        Ok(())
+    }
+
+    async fn prepare(
+        &self,
+        tx: &mut Transaction<'_>,
+        hosts: &PushHosts,
+        claim: &deliveries::Claim,
+        now: UnixNanos,
+    ) -> Result<Preparation, Error> {
+        let recipient = &claim.due.recipient;
+        let Some(action) = RequiredActionNotification::agent_approval_in_transaction(
+            tx,
+            &recipient.user,
+            &recipient.workspace,
+            &recipient.approval,
+            now,
+        )
+        .await?
+        else {
+            return Ok(Preparation::Obsolete);
+        };
+        let browser = match repository::browser(
+            tx,
+            &self.vault,
+            &recipient.user,
+            &claim.due.browser,
+            hosts,
+            now,
+        )
+        .await
+        {
+            Ok(Some(browser)) => browser,
+            Ok(None) => return Ok(Preparation::Obsolete),
+            Err(Error::HostNotAllowed) => return Ok(Preparation::Blocked),
+            Err(error) => return Err(error),
+        };
+        if !claim.current(tx, now).await? {
+            return Ok(Preparation::LostClaim);
+        }
+        Ok(Preparation::Ready(Box::new(PreparedApproval {
+            action,
+            browser,
+        })))
+    }
+
+    /// A refused send still completes. A failed removal of a gone browser
+    /// keeps the claim, so the send repeats once it lapses.
+    async fn send_approval(
+        &self,
+        client: &PushClient,
+        user: &UserId,
+        approval: &PreparedApproval,
+        key: &SecretKey,
+        now: UnixNanos,
+    ) -> Result<(), Error> {
+        let action = &approval.action;
+        let ttl = action.deadline.saturating_duration_since(now);
+        if ttl.is_zero() {
+            return Ok(());
+        }
+        let message = Notification {
+            title: &action.title,
+            body: &action.body,
+            path: &action.action_path,
+            tag: &action.id,
+            ttl,
+        };
+        match self
+            .post(client, user, &approval.browser, key, &message, now)
+            .await
+        {
+            Err(error @ Error::Database(_)) => Err(error),
+            Ok(()) | Err(_) => Ok(()),
+        }
+    }
+
+    pub(super) async fn observe_approval(
+        &self,
+        recipient: &deliveries::Recipient,
+        now: UnixNanos,
+    ) -> Result<(), Error> {
+        let mut tx = self.begin(&recipient.user).await?;
+        deliveries::observe(&mut tx, recipient, now).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
     /// Send one test to an existing browser. Success means service acceptance.
     /// # Errors
     /// Refuses disabled Web Push, inactive or unowned browsers and failed delivery.
@@ -88,46 +322,53 @@ impl WebPush {
         endpoint: &str,
         now: UnixNanos,
     ) -> Result<(), Error> {
-        self.send(
-            user,
-            endpoint,
-            now,
-            &Notification {
-                title: "Coral test notification",
-                body: "Notifications are on in this browser.",
-                path: "/settings/notifications",
-                tag: "coral-test",
-                ttl: Duration::from_secs(60),
-            },
-        )
-        .await
-    }
-
-    async fn send(
-        &self,
-        user: &AuthenticatedUser,
-        endpoint: &str,
-        now: UnixNanos,
-        message: &Notification<'_>,
-    ) -> Result<(), Error> {
         let client = self.client.as_ref().ok_or(Error::Disabled)?;
         let endpoint = client.hosts().endpoint(endpoint)?;
         let mut tx = self.database.begin_read_snapshot().await?;
         OrganizationModule::new(self.database.clone())
             .check_inspection_in_transaction(&mut tx, user)
             .await?;
-        let browser = repository::browser(&mut tx, &self.vault, user.user_id(), &endpoint)
-            .await?
-            .filter(|row| row.last_signed_in_at.saturating_add(IDLE_LIMIT) > now)
-            .ok_or(Error::NotRegistered)?;
+        let browser = repository::browser(
+            &mut tx,
+            &self.vault,
+            user.user_id(),
+            &repository::digest(&endpoint),
+            client.hosts(),
+            now,
+        )
+        .await?
+        .ok_or(Error::NotRegistered)?;
         let key = repository::signing_key(&mut tx, &self.vault).await?;
         tx.commit().await?;
 
+        let message = Notification {
+            title: "Coral test notification",
+            body: "Notifications are on in this browser.",
+            path: "/settings/notifications",
+            tag: "coral-test",
+            ttl: Duration::from_secs(60),
+        };
+        self.post(client, user.user_id(), &browser, &key, &message, now)
+            .await
+    }
+
+    /// Success means service acceptance. A 404 or 410 ends this User's
+    /// registration of the browser.
+    async fn post(
+        &self,
+        client: &PushClient,
+        user: &UserId,
+        browser: &repository::RegisteredBrowser,
+        key: &SecretKey,
+        message: &Notification<'_>,
+        now: UnixNanos,
+    ) -> Result<(), Error> {
+        let endpoint = &browser.endpoint;
         let (parts, encrypted) = message
-            .encrypted_post(&endpoint, &browser.keys, &key, &self.reef, now)?
+            .encrypted_post(endpoint, &browser.keys, key, &self.reef, now)?
             .into_parts();
         let status = client
-            .post(&endpoint, parts.headers, encrypted)
+            .post(endpoint, parts.headers, encrypted)
             .await
             .map_err(|failure| {
                 let (reason, error) = match failure {
@@ -148,7 +389,7 @@ impl WebPush {
         );
         if matches!(status, StatusCode::NOT_FOUND | StatusCode::GONE) {
             let mut tx = self.database.begin().await?;
-            let removed = repository::remove(&mut tx, user.user_id(), &endpoint).await?;
+            let removed = repository::remove(&mut tx, user, endpoint).await?;
             tx.commit().await?;
             // Only tell Reef to unsubscribe if this response ended its registration.
             if removed {
@@ -229,13 +470,29 @@ mod tests {
                     "navigate": "https://reef.example.test/settings/notifications" }
             })
         );
-        let long_body = "🌊".repeat(512);
-        assert!(matches!(
-            build(&Notification {
-                body: &long_body,
-                ..message
-            }),
-            Err(Error::Unavailable)
-        ));
+        let long_body = "🌊\"".repeat(512);
+        let oversized = build(&Notification {
+            body: &long_body,
+            ..message
+        })
+        .unwrap();
+        let trimmed =
+            web_push_native::decrypt(oversized.into_body(), &secret, &browser.auth).unwrap();
+        assert!(trimmed.len() < 2048);
+        let value: serde_json::Value = serde_json::from_slice(&trimmed).unwrap();
+        let notification = value.get("notification").unwrap();
+        assert_eq!(
+            notification.get("navigate").unwrap(),
+            "https://reef.example.test/settings/notifications"
+        );
+        assert_eq!(notification.get("tag").unwrap(), "test");
+        assert!(
+            notification
+                .get("body")
+                .unwrap()
+                .as_str()
+                .unwrap()
+                .ends_with('…')
+        );
     }
 }

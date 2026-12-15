@@ -10,6 +10,8 @@ use sea_query::{
     SimpleExpr,
 };
 
+pub use crate::required_actions_repository::{agent_approval_column, agent_approvals};
+
 /// Authorized source-free Run positions for upper-owner grouping in the same snapshot.
 #[must_use]
 pub fn run_positions(authority: &HistoryAuthority) -> SelectStatement {

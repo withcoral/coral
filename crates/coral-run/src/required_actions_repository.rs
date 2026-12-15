@@ -51,7 +51,10 @@ fn candidates(now: i64) -> SelectStatement {
             Alias::new("a"),
             crate::approval_repository::pending_invocation(),
         )
-        .expr_as(col("r", "workspace_id"), Alias::new("workspace"))
+        .expr_as(
+            col("r", "workspace_id"),
+            Alias::new(agent_approval_column::WORKSPACE),
+        )
         .expr_as(col("r", "id"), Alias::new("run"))
         .expr_as(
             coral_workspace::history_repository::invoker_deadline(
@@ -77,7 +80,7 @@ fn candidates(now: i64) -> SelectStatement {
         .expr_as(col("a", "id"), Alias::new(RequiredActionRequest::APPROVAL))
         .expr_as(
             col("a", "deadline_at_unix_nanos"),
-            Alias::new("approval_deadline"),
+            Alias::new(agent_approval_column::DEADLINE),
         )
         .expr_as(
             col("i", "account_connection_request_id"),
@@ -455,4 +458,110 @@ pub(crate) async fn queue(
         })
         .collect::<Result<Vec<_>, Error>>()?;
     Ok((queued, has_more))
+}
+
+/// The columns of [`agent_approvals`] that a caller may name.
+pub mod agent_approval_column {
+    /// The Workspace of the Run.
+    pub const WORKSPACE: &str = "workspace";
+    /// The Approval Request's id.
+    pub const APPROVAL: &str = super::RequiredActionRequest::APPROVAL;
+    /// A Workspace Owner who can decide it.
+    pub const USER: &str = "user_id";
+    /// When the Approval Request expires.
+    pub const DEADLINE: &str = "approval_deadline";
+    /// The Owner's Membership `updated_at`: it differs after a change of role.
+    pub const MEMBERSHIP_UPDATED_AT: &str = "membership_updated_at";
+}
+
+/// Current Agent Approval Requests and their Workspace Owners. This is the
+/// approval branch of the same queue Reef reads. Each Agent approval has
+/// exactly one waiting Invocation, so no shared-connection grouping is needed.
+#[must_use]
+pub fn agent_approvals(now: coral_db::UnixNanos) -> SelectStatement {
+    let mut query = candidates(now.get());
+    query
+        .join_subquery(
+            JoinType::InnerJoin,
+            coral_workspace::history_repository::action_owners(),
+            Alias::new("owner"),
+            col("owner", "workspace_id").eq(col("r", "workspace_id")),
+        )
+        .expr_as(
+            col("owner", "user_id"),
+            Alias::new(agent_approval_column::USER),
+        )
+        .expr_as(
+            col("owner", "updated_at"),
+            Alias::new(agent_approval_column::MEMBERSHIP_UPDATED_AT),
+        )
+        .and_where(col("r", "principal_kind").eq("agent"))
+        .and_where(col("a", "id").is_not_null());
+    query
+}
+
+pub(crate) struct AgentApproval {
+    pub action: ActionEvidence,
+    pub workspace_label: String,
+    pub agent_label: Option<String>,
+    pub provider: coral_provider::ProviderId,
+}
+
+pub(crate) async fn agent_approval(
+    tx: &mut Transaction<'_>,
+    user: &coral_workspace::UserId,
+    workspace: &WorkspaceId,
+    id: &crate::approval::ApprovalId,
+    now: coral_db::UnixNanos,
+) -> Result<Option<AgentApproval>, Error> {
+    #[derive(sqlx::FromRow)]
+    struct Row {
+        call_path: String,
+        provider_id: String,
+        provider_label: Option<String>,
+        agent_label: Option<String>,
+        workspace_label: String,
+        run_deadline: coral_db::UnixNanos,
+        approval_deadline: coral_db::UnixNanos,
+    }
+    // Only this one-row read needs the labels, not the queue scans.
+    let row: Option<Row> = tx
+        .fetch_optional(
+            agent_approvals(now)
+                .expr_as(
+                    coral_workspace::history_repository::workspace_label(column(
+                        "r",
+                        "workspace_id",
+                    )),
+                    Alias::new("workspace_label"),
+                )
+                .expr_as(
+                    coral_workspace::history_repository::agent_label(
+                        column("r", "workspace_id"),
+                        column("r", "principal_id"),
+                    ),
+                    Alias::new("agent_label"),
+                )
+                .and_where(col("owner", "user_id").eq(user.as_str()))
+                .and_where(col("r", "workspace_id").eq(workspace.to_string()))
+                .and_where(col("a", "id").eq(id.to_string()))
+                .to_owned(),
+        )
+        .await?;
+    row.map(|row| {
+        Ok(AgentApproval {
+            action: ActionEvidence {
+                request: RequiredActionRequest::InvocationApproval(id.clone()),
+                first_call_path: row.call_path.clone(),
+                last_call_path: row.call_path,
+                provider_label: row.provider_label,
+                run_deadline: row.run_deadline.get(),
+                request_deadline: row.approval_deadline.get(),
+            },
+            workspace_label: row.workspace_label,
+            agent_label: row.agent_label,
+            provider: coral_provider::ProviderId::parse(&row.provider_id)?,
+        })
+    })
+    .transpose()
 }
