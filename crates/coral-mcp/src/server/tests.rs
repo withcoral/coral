@@ -776,9 +776,7 @@ fn a_failure_after_exec_accepted_its_run_names_the_run_and_the_started_task() {
 )]
 async fn paused_cloud_executions_block_mcp_exec_upfront_while_leaving_tools_list_wait_and_end_task_live()
  {
-    use coral_cloud::{
-        CloudModule, CloudPlan, CloudStateSnapshot, CloudToken, ExecutionsPausedReason,
-    };
+    use coral_cloud::{CloudModule, CloudStateSnapshot, CloudToken, ExecutionsPausedReason};
     use coral_edition::EditionCheck;
     use coral_outbound::{Configured, EndpointUrl};
     use rmcp::model::CallToolRequestParams;
@@ -860,7 +858,7 @@ async fn paused_cloud_executions_block_mcp_exec_upfront_while_leaving_tools_list
     cloud
         .apply_pushed_state(
             CloudStateSnapshot {
-                plan: CloudPlan::Team,
+                edition: coral_edition::Edition::Community,
                 features: Vec::new(),
                 executions_paused_reason: Some(ExecutionsPausedReason::SpendLimitReached),
             },

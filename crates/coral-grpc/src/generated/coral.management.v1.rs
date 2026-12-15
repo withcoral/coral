@@ -12669,11 +12669,14 @@ pub(crate) mod edition_service_server {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct GetCloudBillingRequest {}
 /// Switches the Organization's self-serve Subscription Plan.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct SwitchCloudPlanRequest {
-    /// Target Plan (`CLOUD_PLAN_TEAM` or `CLOUD_PLAN_ENTERPRISE`).
+    /// Legacy target used only by the previous Reef release (ADR 0046).
     #[prost(enumeration = "CloudPlan", tag = "1")]
     pub plan: i32,
+    /// Opaque ID offered in the billing view. Mutually exclusive with plan.
+    #[prost(string, tag = "2")]
+    pub change_id: ::prost::alloc::string::String,
 }
 /// Sets or clears the Organization's optional monthly overage spend limit.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
@@ -12707,9 +12710,9 @@ pub struct DeleteCloudOrganizationRequest {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct DeleteCloudOrganizationResponse {}
 /// Current billing summary and Execution usage of a managed Cloud Organization.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+#[derive(Clone, PartialEq, ::prost::Message)]
 pub struct CloudBilling {
-    /// Current active Plan.
+    /// Legacy Plan for the previous Reef release (ADR 0046).
     #[prost(enumeration = "CloudPlan", tag = "1")]
     pub plan: i32,
     /// Enabled Enterprise Feature ids granted by the Control Plane.
@@ -12745,6 +12748,44 @@ pub struct CloudBilling {
     /// Current Execution pause reason, or `CLOUD_EXECUTIONS_PAUSED_REASON_UNSPECIFIED` when live.
     #[prost(enumeration = "CloudExecutionsPausedReason", tag = "12")]
     pub executions_paused_reason: i32,
+    /// Absent when a previous release serves this request.
+    #[prost(message, optional, tag = "13")]
+    pub display: ::core::option::Option<CloudBillingDisplay>,
+}
+/// Commercial terms as plain text, with the actions available to this Organization.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct CloudBillingDisplay {
+    /// Current Plan and price, or contract label.
+    #[prost(string, tag = "1")]
+    pub plan_label: ::prost::alloc::string::String,
+    /// Pending change and effective date, if any.
+    #[prost(string, tag = "2")]
+    pub scheduled_change: ::prost::alloc::string::String,
+    /// Overage rate, if applicable.
+    #[prost(string, tag = "3")]
+    pub overage_rate: ::prost::alloc::string::String,
+    /// Changes currently offered. Empty for contracts and other read-only states.
+    #[prost(message, repeated, tag = "4")]
+    pub available_changes: ::prost::alloc::vec::Vec<CloudBillingChange>,
+    /// Label for opening the payment portal, empty when unavailable.
+    #[prost(string, tag = "5")]
+    pub portal_label: ::prost::alloc::string::String,
+    /// Whether monthly overage limits can be edited.
+    #[prost(bool, tag = "6")]
+    pub can_set_spend_limit: bool,
+}
+/// One change. The server validates the ID against current terms on submission.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct CloudBillingChange {
+    /// Opaque change ID to send back unchanged.
+    #[prost(string, tag = "1")]
+    pub id: ::prost::alloc::string::String,
+    /// Button and dialog title.
+    #[prost(string, tag = "2")]
+    pub label: ::prost::alloc::string::String,
+    /// Price and consequences to confirm before submitting.
+    #[prost(string, tag = "3")]
+    pub confirmation: ::prost::alloc::string::String,
 }
 /// Current billing-period Execution usage and estimated overage.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
@@ -12752,22 +12793,22 @@ pub struct CloudExecutionUsage {
     /// Executions used in the current billing period.
     #[prost(uint64, tag = "1")]
     pub used: u64,
-    /// Executions pre-paid in the Plan's base fee (`25,000` Team / `100,000` Enterprise).
+    /// Executions pre-paid in the Plan's base fee.
     #[prost(uint64, tag = "2")]
     pub included: u64,
-    /// Estimated overage charges in cents (`$4.00 / 1,000` above `included`).
+    /// Estimated overage charges in cents.
     #[prost(uint64, tag = "3")]
     pub estimated_overage_cents: u64,
 }
-/// Managed Cloud Subscription Plan.
+/// Legacy Plan values retained for one-release compatibility.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
 #[repr(i32)]
 pub enum CloudPlan {
     /// Unknown or unset Plan.
     Unspecified = 0,
-    /// Team Plan (`$99/month`, Community Edition).
+    /// Legacy Team Plan.
     Team = 1,
-    /// Enterprise Plan (`$499/month`, Enterprise Edition).
+    /// Legacy Enterprise Plan.
     Enterprise = 2,
 }
 impl CloudPlan {
@@ -12997,8 +13038,7 @@ pub mod cloud_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
-        /// Switches a self-serve Subscription between Team and Enterprise, or cancels
-        /// a scheduled period-end downgrade.
+        /// Accepts a change offered by the Control Plane.
         pub async fn switch_cloud_plan(
             &mut self,
             request: impl tonic::IntoRequest<super::SwitchCloudPlanRequest>,
@@ -13136,8 +13176,7 @@ pub(crate) mod cloud_service_server {
             &self,
             request: tonic::Request<super::GetCloudBillingRequest>,
         ) -> std::result::Result<tonic::Response<super::CloudBilling>, tonic::Status>;
-        /// Switches a self-serve Subscription between Team and Enterprise, or cancels
-        /// a scheduled period-end downgrade.
+        /// Accepts a change offered by the Control Plane.
         async fn switch_cloud_plan(
             &self,
             request: tonic::Request<super::SwitchCloudPlanRequest>,

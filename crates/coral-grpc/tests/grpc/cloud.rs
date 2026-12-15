@@ -1,5 +1,5 @@
 use super::*;
-use coral_cloud::{CloudPlan, CloudStateSnapshot, CloudToken, ExecutionsPausedReason};
+use coral_cloud::{CloudStateSnapshot, CloudToken, ExecutionsPausedReason};
 use coral_edition::{
     EditionCheck, EditionInspection, EnterpriseFeature, EnterpriseFeatureId, EnterpriseFeatures,
     test_fixtures::SwitchedEdition,
@@ -65,6 +65,13 @@ async fn cloud_service_enforces_owner_access_and_projects_billing_and_pause_stat
                            paused: Option<&str>| {
         json!({
             "plan": plan,
+            "edition": if plan == "team" { "community" } else { "enterprise" },
+            "display": {
+                "planLabel": "Research",
+                "availableChanges": [{"id":"offer_411", "label":"Change to Research Plus", "confirmation":"Starts today."}],
+                "portalLabel": "Manage payments",
+                "canSetSpendLimit": false
+            },
             "features": features,
             "scheduledPlan": null,
             "state": state,
@@ -103,9 +110,9 @@ async fn cloud_service_enforces_owner_access_and_projects_billing_and_pause_stat
     Mock::given(method("POST"))
         .and(path("/internal/v1/cell/billing/plan"))
         .and(header("authorization", expected_auth.as_str()))
-        .and(body_json(json!({ "plan": "enterprise" })))
+        .and(body_json(json!({ "changeId": "offer_411" })))
         .respond_with(ResponseTemplate::new(200).set_body_json(billing_payload(
-            "enterprise",
+            "research-plus",
             vec!["external-secret-stores"],
             "active",
             None,
@@ -237,7 +244,10 @@ async fn cloud_service_enforces_owner_access_and_projects_billing_and_pause_stat
         let invalid = f
             .cloud_service()
             .switch_cloud_plan(request(
-                management::SwitchCloudPlanRequest { plan: bad_plan },
+                management::SwitchCloudPlanRequest {
+                    plan: bad_plan,
+                    ..Default::default()
+                },
                 &owner_token,
                 "reef",
             ))
@@ -258,6 +268,9 @@ async fn cloud_service_enforces_owner_access_and_projects_billing_and_pause_stat
         .unwrap()
         .into_inner();
     assert_eq!(initial.plan, management::CloudPlan::Team as i32);
+    let display = initial.display.unwrap();
+    assert_eq!(display.plan_label, "Research");
+    assert_eq!(display.available_changes.first().unwrap().id, "offer_411");
     assert_eq!(
         initial.state,
         management::CloudSubscriptionState::Trialing as i32
@@ -269,7 +282,8 @@ async fn cloud_service_enforces_owner_access_and_projects_billing_and_pause_stat
         .cloud_service()
         .switch_cloud_plan(request(
             management::SwitchCloudPlanRequest {
-                plan: management::CloudPlan::Enterprise as i32,
+                change_id: "offer_411".to_owned(),
+                ..Default::default()
             },
             &owner_token,
             "reef",
@@ -277,7 +291,7 @@ async fn cloud_service_enforces_owner_access_and_projects_billing_and_pause_stat
         .await
         .unwrap()
         .into_inner();
-    assert_eq!(upgraded.plan, management::CloudPlan::Enterprise as i32);
+    assert_eq!(upgraded.plan, management::CloudPlan::Unspecified as i32);
     assert_eq!(upgraded.monthly_spend_limit_cents, Some(60_000));
 
     let capped = f
@@ -378,7 +392,7 @@ async fn cloud_service_enforces_owner_access_and_projects_billing_and_pause_stat
         .unwrap()
         .apply_pushed_state(
             CloudStateSnapshot {
-                plan: CloudPlan::Enterprise,
+                edition: coral_edition::Edition::Enterprise,
                 features: vec!["external-secret-stores".to_owned()],
                 executions_paused_reason: Some(ExecutionsPausedReason::PaymentRequired),
             },
