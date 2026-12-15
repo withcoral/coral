@@ -157,6 +157,102 @@ describe('the sign-in application', () => {
     )
     expect(screen.getByText(destination)).toBeInTheDocument()
   })
+
+  // Catches: calling Coral's default recipe application "your own OAuth application"
+  // or hiding the GitHub App installation hint at sign-in when the person kept the
+  // recipe's client ID, or showing Coral's install hint after they entered their own.
+  it.each([
+    ["the recipe's default client ID", 'Iv23liJHis6Bs8NO1DAI', 'Signs in with client ID', true],
+    [
+      'a client ID of your own',
+      'Iv23liOwnerGitHubApp1',
+      'Signs in through your own OAuth application, client ID',
+      false,
+    ],
+  ] as const)(
+    'describes %s accurately and shows the recipe hint only while unchanged',
+    (_, clientId, expectedNote, showsHint) => {
+      render(
+        <OAuthApplicationBlock
+          setup={{
+            ...setup,
+            credentialMethod: 'device',
+            configuration: {
+              ...review,
+              application: {
+                mode: 'manual',
+                clientId,
+                authentication: 'none',
+                pkce: 's256',
+                parameters: '',
+              },
+            },
+          }}
+          callbackUrl="https://coral.test/callback"
+          defaultClientId="Iv23liJHis6Bs8NO1DAI"
+          clientConfigHintMarkdown="[Install Coral's GitHub App](https://github.com/apps/coral) on your GitHub account or organization to grant repository access. Or enter your own GitHub App client ID."
+        />,
+      )
+      expect(screen.getByText(expectedNote)).toBeInTheDocument()
+      expect(screen.getByText(clientId)).toBeInTheDocument()
+      const link = screen.queryByRole('link', { name: "Install Coral's GitHub App" })
+      expect(link !== null).toBe(showsHint)
+      if (link) expect(link).toHaveAttribute('href', 'https://github.com/apps/coral')
+    },
+  )
+
+  // Catches: Configuration saying Coral's pre-filled GitHub App client ID comes
+  // "From your application's registration", or losing that guidance once the person
+  // edits Client ID to enter their own registration.
+  it('replaces the registration prompt with the recipe hint until Client ID is edited', async () => {
+    const user = userEvent.setup()
+    render(
+      <OAuthApplicationBlock
+        configuring
+        device
+        setup={{
+          ...setup,
+          credentialMethod: 'device',
+          configuration: {
+            ...review,
+            automaticClientAvailable: false,
+            values: {
+              ...review.values,
+              authentication: 'device',
+              tokenUrl: 'https://github.com/login/oauth/access_token',
+            },
+            application: {
+              mode: 'manual',
+              clientId: 'Iv23liJHis6Bs8NO1DAI',
+              authentication: 'none',
+              pkce: 's256',
+              parameters: '',
+            },
+          },
+        }}
+        callbackUrl="https://coral.test/callback"
+        defaultClientId="Iv23liJHis6Bs8NO1DAI"
+        clientConfigHintMarkdown="[Install Coral's GitHub App](https://github.com/apps/coral) on your GitHub account or organization to grant repository access. Or enter your own GitHub App client ID."
+      />,
+    )
+    const clientInput = screen.getByLabelText('Client ID')
+    expect(screen.getByRole('link', { name: "Install Coral's GitHub App" })).toHaveAttribute(
+      'href',
+      'https://github.com/apps/coral',
+    )
+    expect(
+      screen.queryByText("From your application's registration with github.com."),
+    ).not.toBeInTheDocument()
+    const helpId = clientInput.getAttribute('aria-describedby')!
+    expect(document.getElementById(helpId)?.textContent).toContain("Install Coral's GitHub App")
+
+    await user.clear(clientInput)
+    await user.type(clientInput, 'Iv23liCustomGitHubApp')
+    expect(
+      screen.getByText("From your application's registration with github.com."),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: "Install Coral's GitHub App" })).toBeInTheDocument()
+  })
 })
 
 describe('configuring application dirty state', () => {

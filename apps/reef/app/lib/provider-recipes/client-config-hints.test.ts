@@ -39,3 +39,16 @@ describe('slack_app_create_link', () => {
     expect(sent.settings.is_mcp_enabled).toBe(true)
   })
 })
+
+describe('github_app_install_link', () => {
+  // Catches: adding GitHub with Coral's default client ID without knowing you must
+  // install Coral's GitHub App for repository access, or that you can supply your own.
+  it("links to Coral's GitHub App installation page and mentions using your own client ID", () => {
+    const hint = CLIENT_CONFIG_HINT_GENERATORS.github_app_install_link({
+      callbackUrl: 'https://coral.example.com/provider-setup/oauth/callback',
+    })
+    expect(hint).toContain("[Install Coral's GitHub App](https://github.com/apps/coral)")
+    expect(hint).toContain('your GitHub account or organization')
+    expect(hint).toContain('your own GitHub App client ID')
+  })
+})
