@@ -570,12 +570,6 @@ const twoPending = (): Coral => ({
   },
 })
 const panel = (callPath: string) => screen.findByRole('region', { name: `Review ${callPath}` })
-/** A promise that a test settles itself, to hold a read open. */
-function deferred() {
-  let resolve = () => {}
-  const promise = new Promise<void>((done) => (resolve = done))
-  return { promise, resolve }
-}
 const cardButtons = () => screen.getAllByRole('button', { name: /^(Decline|Approve): / })
 const commentBox = () => screen.getByRole('textbox', { name: 'Comment (optional)' })
 const decisions = (answer: () => object | Promise<object>, forms: FormData[] = []) => ({
@@ -641,16 +635,17 @@ describe('the review panel', () => {
   // Intent: moving to another card and straight back, before the first read loads, ends on the
   // card the reader is on.
   it('returns to the open request when focus comes back before the other read loads', async () => {
-    const hold = deferred()
+    const releases: (() => void)[] = []
+    const hold = new Promise<void>((done) => releases.push(done))
     const coral = twoPending()
-    coral.holds = { [nextAction.action.name]: hold.promise }
+    coral.holds = { [nextAction.action.name]: hold }
     const { router } = await renderLive(coral, signalOf('one'), { entry: addressOf(agentAction) })
     await panel('mail.send')
     screen.getByRole('link', { name: 'Review: Send invoice reminders?' }).focus()
     await userEvent.keyboard('{ArrowDown}')
     await waitFor(() => expect(router.state.navigation.state).toBe('loading'))
     await userEvent.keyboard('{ArrowUp}')
-    hold.resolve()
+    releases[0]()
     await waitFor(() => expect(router.state.navigation.state).toBe('idle'))
     expect(openedRequest(router)).toBe(agentAction.action.name)
     await panel('mail.send')
