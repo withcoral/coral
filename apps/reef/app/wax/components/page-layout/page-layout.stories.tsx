@@ -182,6 +182,30 @@ export const WithPanel: Story = {
   },
 }
 
+/**
+ * Beside a panel, the content is 560px wide: room for a form, or for two cards
+ * side by side. The panel keeps the window's other half.
+ */
+export const WithPanelContentWidth: Story = {
+  render: ({ breadcrumbs }) => (
+    <PageLayout breadcrumbs={breadcrumbs} panel={panel}>
+      <div role="region" aria-label="Plans">
+        <Typography.Body as="p">Two plans, side by side.</Typography.Body>
+      </div>
+    </PageLayout>
+  ),
+  play: async ({ canvasElement }) => {
+    if (!(await resizeViewport(1440, 900))) return
+    const canvas = within(canvasElement)
+    await expect(canvas.getByRole('region', { name: 'Plans' }).getBoundingClientRect().width).toBe(
+      560,
+    )
+    await expect(
+      canvas.getByText(/only comes in light colors/).getBoundingClientRect().left,
+    ).toBeGreaterThanOrEqual(window.innerWidth / 2)
+  },
+}
+
 /** A narrow window puts the panel under the content, the window's full width. */
 export const WithPanelNarrow: Story = {
   ...withPanel(panel),
