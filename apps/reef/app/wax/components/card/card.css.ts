@@ -102,6 +102,9 @@ export const title = style({
   minWidth: 0,
 })
 
+// A title that wraps over several lines, where a single line would cut a request's question.
+export const titleClamp = style({ ...utils.boxClamp(2) })
+
 export const headerPill = styleVariants({
   end: { flexShrink: 0, marginLeft: 'auto' },
   title: { flexShrink: 0 },

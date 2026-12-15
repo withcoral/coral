@@ -124,6 +124,29 @@ export const Reviewing: Story = {
   args: { ...Pending.args, selected: approval.name, review: reading },
 }
 
+// A busy workspace: 200 identical requests, the first one's review open. The cards scroll with
+// the page, and the drawer floats over them.
+const MANY = 200
+const many = Array.from({ length: MANY }, (_, index) => ({
+  action: {
+    ...approval,
+    name: index === 0 ? approval.name : `${workspace}/approvals/many-${index}`,
+    callPath: 'coral.providers.calendar.createEvent',
+    deadline: minutesAfterStoryNow(13),
+  },
+  run: {
+    ...run,
+    name: `${workspace}/runs/many-${index}`,
+    agent: '',
+    actorLabel: 'You',
+    intent: 'Submit 99 additional calendar test events for approval',
+  },
+}))
+
+export const Hundreds: Story = {
+  args: { ...Pending.args, approvals: many, selected: approval.name, review: reading },
+}
+
 export const SettledInReview: Story = {
   args: {
     ...Pending.args,

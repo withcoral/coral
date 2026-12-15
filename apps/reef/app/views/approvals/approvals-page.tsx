@@ -419,7 +419,7 @@ function ApprovalCard({ pending, open }: { pending: PendingAction; open: boolean
   const href = reviewHref(action.name)
   return (
     <Card.Item data-row-item>
-      <Card.Card title={question} selected={open}>
+      <Card.Card title={question} titleLines={3} selected={open}>
         <CallMeta callPath={action.callPath} run={run}>
           <Deadline at={action.deadline} />
         </CallMeta>
