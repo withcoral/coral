@@ -625,13 +625,39 @@ describe('the review panel', () => {
   // Intent: the captain's note: after Tab shows another card's review, Enter on its Review link
   // moves focus into that review.
   it('moves focus into the review when Enter presses the Review link that shows it', async () => {
-    await renderLive(twoPending(), signalOf('one'), { entry: addressOf(agentAction) })
+    const { loader } = await renderLive(twoPending(), signalOf('one'), {
+      entry: addressOf(agentAction),
+    })
     await panel('mail.send')
     screen.getByRole('link', { name: 'Review: Send invoice reminders?' }).focus()
     await userEvent.keyboard('{ArrowDown}')
     await panel('files.delete')
+    const reads = loader.mock.calls.length
     await userEvent.keyboard('{Enter}')
     expect(screen.getByRole('button', { name: 'Close review' })).toHaveFocus()
+    expect(loader).toHaveBeenCalledTimes(reads)
+  })
+
+  // Intent: Enter goes into the review only for the review on show: a modified key keeps the
+  // link's behavior, and a link whose read is still loading is not yet on show.
+  it('leaves Enter alone with a modifier, or while the pressed review is still loading', async () => {
+    const releases: (() => void)[] = []
+    const coral = twoPending()
+    coral.holds = {
+      [nextAction.action.name]: new Promise<void>((release) => releases.push(release)),
+    }
+    const { loader } = await renderLive(coral, signalOf('one'), { entry: addressOf(agentAction) })
+    await panel('mail.send')
+    const other = screen.getByRole('link', { name: 'Review: Delete old files?' })
+    await userEvent.click(other)
+    other.focus()
+    await userEvent.keyboard('{Enter}')
+    expect(screen.getByRole('button', { name: 'Close review' })).not.toHaveFocus()
+    expect(loader.mock.calls.length).toBeGreaterThan(1)
+    releases.forEach((release) => release())
+    await panel('files.delete')
+    await userEvent.keyboard('{Control>}{Enter}{/Control}')
+    expect(screen.getByRole('button', { name: 'Close review' })).not.toHaveFocus()
   })
 
   // Intent: the drawer follows the card the keyboard reaches, also from outside the list.

@@ -5,7 +5,7 @@ import {
   useRef,
   useState,
   type FocusEvent,
-  type MouseEvent,
+  type KeyboardEvent,
   type ReactNode,
 } from 'react'
 import {
@@ -332,11 +332,16 @@ function useShowFocusedReview(selected: string | null) {
     if (request === destination) return
     void navigate(link.getAttribute('href') ?? '', { replace: true, preventScrollReset: true })
   }
-  // Enter on a link whose review is already showing goes into that review, as opening it does.
-  const onClick = (event: MouseEvent<HTMLElement>) => {
-    const link = event.target instanceof Element ? event.target.closest('a[data-row-link]') : null
-    if (!selected || !(link instanceof HTMLAnchorElement)) return
-    if (new URL(link.href).searchParams.get(REVIEW_PARAM) !== destination) return
+  // Enter on a link whose review is already on show goes into that review, as opening it does.
+  // It acts on the key, before the link activates, so no read starts; a click, or a key with a
+  // modifier, keeps the link's own behavior.
+  const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.key !== 'Enter' || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey)
+      return
+    const link = event.target
+    if (!selected || !(link instanceof HTMLAnchorElement) || !link.hasAttribute('data-row-link'))
+      return
+    if (new URL(link.href).searchParams.get(REVIEW_PARAM) !== selected) return
     const close = document.querySelector<HTMLElement>(
       `.${styles.drawer} button[aria-label="Close review"]`,
     )
@@ -344,7 +349,7 @@ function useShowFocusedReview(selected: string | null) {
     event.preventDefault()
     close.focus()
   }
-  return { onFocus, onClick }
+  return { onFocus, onKeyDown }
 }
 
 /** The review of the request the address opens, over the cards. After your decision it moves down the list;
