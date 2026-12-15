@@ -408,6 +408,27 @@ test('stays quiet when a client disconnects, and still reports response body fai
     assert.equal(bodyError.spans.length, 1)
     assert.equal(bodyError.spans[0].status.code, SpanStatusCode.ERROR)
     assert.equal(bodyError.spans[0].attributes['error.type'], '_OTHER')
+
+    // 4. Unrelated handler failure thrown after client disconnect still logs.
+    let unrelatedReached
+    const reachedUnrelated = new Promise((resolve) => (unrelatedReached = resolve))
+    const unrelatedError = await runCase(
+      async (request) => {
+        unrelatedReached()
+        await new Promise((resolve) => request.signal.addEventListener('abort', resolve))
+        throw new TypeError('unexpected handler bug')
+      },
+      async (port) => {
+        const client = httpRequest({ host: '127.0.0.1', port, path: '/workspaces/1' })
+        client.on('error', () => undefined)
+        client.end()
+        await reachedUnrelated
+        client.destroy()
+      },
+    )
+    assert.equal(unrelatedError.errors.length, 1)
+    assert.equal(unrelatedError.errors[0][0], 'Coral web request failed:')
+    assert.ok(unrelatedError.errors[0][1] instanceof TypeError)
   } finally {
     console.error = originalError
   }
@@ -881,9 +902,15 @@ test('production entry does not record a 500 span or error log when a client dis
   const collector = await startCollector()
   const authorization = await startSessionPeer()
   const sessions = new Set()
-  let holdReady
-  const heldCall = new Promise((resolve) => (holdReady = resolve))
-  const heldStreams = []
+  let providerReady
+  let summaryReady
+  let summaryDone
+  let watchDone
+  const providerHeld = new Promise((resolve) => (providerReady = resolve))
+  const summaryHeld = new Promise((resolve) => (summaryReady = resolve))
+  const summaryClosed = new Promise((resolve) => (summaryDone = resolve))
+  const watchClosed = new Promise((resolve) => (watchDone = resolve))
+  let heldProvider
   const peer = createHttp2Server()
   peer.on('session', (session) => {
     sessions.add(session)
@@ -892,12 +919,37 @@ test('production entry does not record a 500 span or error log when a client dis
   peer.on('stream', (stream, headers) => {
     stream.on('error', () => undefined)
     stream.resume()
-    if (headers[':path'].endsWith('/GetWorkspace')) {
-      heldStreams.push(stream)
-      holdReady()
+    const path = headers[':path']
+    if (path.endsWith('/GetWorkspace')) {
+      grpcReply(
+        stream,
+        new BinaryWriter()
+          .tag(1, WireType.LengthDelimited)
+          .string('workspaces/00000000-0000-4000-8000-000000000001')
+          .tag(2, WireType.LengthDelimited)
+          .string('Disconnected workspace')
+          .tag(3, WireType.Varint)
+          .int32(1)
+          .tag(4, WireType.LengthDelimited)
+          .string('etag')
+          .tag(7, WireType.Varint)
+          .int32(1)
+          .finish(),
+      )
       return
     }
-    if (headers[':path'].endsWith('/WatchActivity')) {
+    if (path.endsWith('/ListProviders')) {
+      heldProvider = stream
+      providerReady()
+      return
+    }
+    if (path.endsWith('/SummarizeActivity')) {
+      stream.once('close', summaryDone)
+      summaryReady()
+      return
+    }
+    if (path.endsWith('/WatchActivity')) {
+      stream.once('close', watchDone)
       stream.respond({ ':status': 200, 'content-type': 'application/grpc' })
       // Send one empty gRPC message frame so the SSE route flushes its first event
       // while keeping the stream open until the client disconnects.
@@ -920,9 +972,9 @@ test('production entry does not record a 500 span or error log when a client dis
     const port = await listeningPort(child)
     const cookie = await validSessionCookie(authorization.url)
 
-    // Disconnect while a React Router single-fetch loader is in flight, then
-    // answer the in-flight gRPC call (matching the real production race where
-    // the client drops mid-loader and the RPC completes milliseconds later).
+    // Disconnect while a React Router single-fetch loader is in flight. Waiting
+    // for SummarizeActivity (which takes request.signal) to close on the gRPC
+    // peer proves the server observed the disconnect before ListProviders ends.
     const dataRequest = httpRequest({
       host: '127.0.0.1',
       port,
@@ -931,14 +983,13 @@ test('production entry does not record a 500 span or error log when a client dis
     })
     dataRequest.on('error', () => undefined)
     dataRequest.end()
-    await heldCall
-    const closed = new Promise((resolve) => dataRequest.once('close', resolve))
+    await Promise.all([providerHeld, summaryHeld])
     dataRequest.destroy()
-    await closed
-    await new Promise((resolve) => setTimeout(resolve, 25))
-    if (!heldStreams[0].destroyed) grpcReply(heldStreams[0], new Uint8Array())
+    await summaryClosed
+    if (!heldProvider.destroyed) grpcReply(heldProvider, new Uint8Array())
 
-    // Disconnect while an event stream response is open.
+    // Disconnect while an event stream response is open, and wait until the
+    // server cancels the backing WatchActivity stream.
     await new Promise((resolve) => {
       const streamRequest = httpRequest(
         {
@@ -958,9 +1009,8 @@ test('production entry does not record a 500 span or error log when a client dis
       streamRequest.on('error', () => undefined)
       streamRequest.end()
     })
+    await watchClosed
 
-    // Give the server a turn to finish processing the closed sockets before shutdown.
-    await new Promise((resolve) => setTimeout(resolve, 100))
     await stopChild(child)
 
     assert.equal(await stderr, '')

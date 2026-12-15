@@ -209,12 +209,19 @@ async function sendWebResponse(request, response, webResponse, compress, signal)
   }
 }
 
-function clientDisconnected(error, response, signal) {
-  if (signal?.aborted) return true
-  return (
-    !response.errored &&
-    (error?.code === 'ERR_STREAM_PREMATURE_CLOSE' || error?.code === 'ERR_STREAM_UNABLE_TO_PIPE')
-  )
+const DISCONNECT_ERROR_CODES = new Set([
+  'ECONNRESET',
+  'EPIPE',
+  'ERR_STREAM_PREMATURE_CLOSE',
+  'ERR_STREAM_UNABLE_TO_PIPE',
+])
+
+function isDisconnectError(error, response, signal) {
+  if (response.errored) return false
+  if (DISCONNECT_ERROR_CODES.has(error?.code) && (signal?.aborted || response.destroyed)) {
+    return true
+  }
+  return signal?.aborted === true && (error === signal.reason || error?.name === 'AbortError')
 }
 
 async function handleNodeRequest(request, response, handler, traceRequest, compress) {
@@ -228,7 +235,7 @@ async function handleNodeRequest(request, response, handler, traceRequest, compr
       await sendWebResponse(request, response, webResponse, compress, webRequest.signal)
     })
   } catch (error) {
-    if (clientDisconnected(error, response, bridge?.request.signal)) {
+    if (isDisconnectError(error, response, bridge?.request.signal)) {
       if (!response.destroyed) response.destroy()
       return
     }
