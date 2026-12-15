@@ -10,7 +10,7 @@ export type ContainerProps<T extends ElementType = 'div'> = ComponentPropsWithou
   /** No padding, and content clipped to the corners, for content that runs to the card's edges. */
   flush?: boolean
   interactive?: boolean
-  /** Marks the card whose detail is open elsewhere, with an edge bar and a tint. */
+  /** Marks the card whose detail is open elsewhere, with a green border and tint. */
   selected?: boolean
   ref?: Ref<HTMLElement>
 }

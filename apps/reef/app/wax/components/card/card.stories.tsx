@@ -32,7 +32,7 @@ export const Default: Story = {
   },
 }
 
-// A card whose detail is open elsewhere shows an edge bar and a tint.
+// A card whose detail is open elsewhere shows a green border and tint.
 export const Selected: Story = {
   args: {
     description: 'The request whose review is open in the drawer.',

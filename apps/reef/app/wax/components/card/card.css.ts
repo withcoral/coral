@@ -45,10 +45,12 @@ export const cardButton = style({
   },
 })
 
-// Tint and edge bar, as a selected table row shows: the bar keeps it from resting on colour alone.
+// The whole border and a light tint in Wax green. The border is a shape, so the card reads as
+// open without colour alone, and it keeps the card's corners.
 export const cardSelected = style({
-  background: theme.surface.onMainContent,
-  boxShadow: `inset 3px 0 ${theme.content.primary}, ${theme.elevation.e1}`,
+  background: theme.content.successBackground,
+  borderColor: theme.pill.green.stroke,
+  boxShadow: `0 0 0 1px ${theme.pill.green.stroke}, ${theme.elevation.e1}`,
 })
 
 export const header = style({
