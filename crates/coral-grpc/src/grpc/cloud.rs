@@ -1,8 +1,8 @@
 use super::status::{self, invalid, safe_status};
 use super::{GrpcServices, management as wire};
 use coral_cloud::{
-    CloudBilling, CloudCollectionMethod, CloudError, CloudModule, CloudPlan,
-    CloudSubscriptionState, ExecutionsPausedReason,
+    CloudBilling, CloudCollectionMethod, CloudError, CloudModule, CloudSubscriptionState,
+    ExecutionsPausedReason, PlanChange,
 };
 use tonic::{Code, Request, Response, Status};
 
@@ -20,18 +20,24 @@ pub(super) const fn paused_reason(
     }
 }
 
-const fn plan(plan: CloudPlan) -> wire::CloudPlan {
+// Keep the previous Reef release working through a rolling update (ADR 0046).
+fn legacy_plan(plan: Option<&str>) -> wire::CloudPlan {
     match plan {
-        CloudPlan::Team => wire::CloudPlan::Team,
-        CloudPlan::Enterprise => wire::CloudPlan::Enterprise,
+        Some("team") => wire::CloudPlan::Team,
+        Some("enterprise") => wire::CloudPlan::Enterprise,
+        _ => wire::CloudPlan::Unspecified,
     }
 }
 
-fn parse_plan(raw: i32) -> Result<CloudPlan, Status> {
-    match wire::CloudPlan::try_from(raw) {
-        Ok(wire::CloudPlan::Team) => Ok(CloudPlan::Team),
-        Ok(wire::CloudPlan::Enterprise) => Ok(CloudPlan::Enterprise),
-        Ok(wire::CloudPlan::Unspecified) | Err(_) => Err(invalid()),
+fn plan_change(request: &wire::SwitchCloudPlanRequest) -> Result<PlanChange<'_>, Status> {
+    match (
+        wire::CloudPlan::try_from(request.plan),
+        request.change_id.as_str(),
+    ) {
+        (Ok(wire::CloudPlan::Team), "") => Ok(PlanChange::Plan("team")),
+        (Ok(wire::CloudPlan::Enterprise), "") => Ok(PlanChange::Plan("enterprise")),
+        (Ok(wire::CloudPlan::Unspecified), id) if !id.is_empty() => Ok(PlanChange::ChangeId(id)),
+        _ => Err(invalid()),
     }
 }
 
@@ -57,12 +63,25 @@ const fn collection_method(method: CloudCollectionMethod) -> wire::CloudCollecti
 
 fn billing_wire(summary: CloudBilling) -> wire::CloudBilling {
     wire::CloudBilling {
-        plan: plan(summary.plan).into(),
-        features: summary.features,
-        scheduled_plan: summary
-            .scheduled_plan
-            .map_or(wire::CloudPlan::Unspecified, plan)
-            .into(),
+        plan: legacy_plan(summary.grant.plan.as_deref()).into(),
+        features: summary.grant.features,
+        scheduled_plan: legacy_plan(summary.scheduled_plan.as_deref()).into(),
+        display: summary.display.map(|display| wire::CloudBillingDisplay {
+            plan_label: display.plan_label,
+            scheduled_change: display.scheduled_change.unwrap_or_default(),
+            overage_rate: display.overage_rate.unwrap_or_default(),
+            available_changes: display
+                .available_changes
+                .into_iter()
+                .map(|change| wire::CloudBillingChange {
+                    id: change.id,
+                    label: change.label,
+                    confirmation: change.confirmation,
+                })
+                .collect(),
+            portal_label: display.portal_label.unwrap_or_default(),
+            can_set_spend_limit: display.can_set_spend_limit,
+        }),
         state: subscription_state(summary.state).into(),
         trial_ends_at: summary.trial_ends_at.unwrap_or_default(),
         current_period_start: summary.current_period_start,
@@ -75,7 +94,7 @@ fn billing_wire(summary: CloudBilling) -> wire::CloudBilling {
             estimated_overage_cents: summary.executions.estimated_overage_cents,
         }),
         monthly_spend_limit_cents: summary.monthly_spend_limit_cents,
-        executions_paused_reason: paused_reason(summary.executions_paused_reason).into(),
+        executions_paused_reason: paused_reason(summary.grant.executions_paused_reason).into(),
     }
 }
 
@@ -121,9 +140,9 @@ impl wire::cloud_service_server::CloudService for GrpcServices {
     ) -> Result<Response<wire::CloudBilling>, Status> {
         let actor = self.management_user(&request).await?;
         let cloud = self.require_cloud()?;
-        let target_plan = parse_plan(request.get_ref().plan)?;
+        let change = plan_change(request.get_ref())?;
         let summary = cloud
-            .switch_plan(&actor, target_plan)
+            .switch_plan(&actor, change)
             .await
             .map_err(|failure| error(&failure))?;
         Ok(Response::new(billing_wire(summary)))

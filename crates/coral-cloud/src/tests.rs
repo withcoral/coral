@@ -19,7 +19,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 use zeroize::Zeroizing;
 
 use crate::{
-    CloudBootConfig, CloudCollectionMethod, CloudError, CloudModule, CloudPlan, CloudStateSnapshot,
+    CloudBootConfig, CloudCollectionMethod, CloudError, CloudModule, CloudStateSnapshot,
     CloudSubscriptionState, CloudToken, CloudTokenError, ExecutionsPausedReason,
     MAX_BUCKETS_PER_PUSH,
 };
@@ -125,7 +125,7 @@ async fn cloud_state_persists_unlocks_and_fails_closed_features_survives_cold_bo
     replica_a
         .apply_pushed_state(
             CloudStateSnapshot {
-                plan: CloudPlan::Enterprise,
+                edition: Edition::Enterprise,
                 features: vec!["external-secret-stores".to_owned()],
                 executions_paused_reason: Some(ExecutionsPausedReason::SpendLimitReached),
             },
@@ -180,7 +180,7 @@ async fn cloud_state_persists_unlocks_and_fails_closed_features_survives_cold_bo
     replica_b
         .apply_pushed_state(
             CloudStateSnapshot {
-                plan: CloudPlan::Team,
+                edition: Edition::Community,
                 features: Vec::new(),
                 executions_paused_reason: None,
             },
@@ -209,7 +209,7 @@ async fn cloud_state_persists_unlocks_and_fails_closed_features_survives_cold_bo
         let winning = crate::repository::upsert_polled_state(
             &mut tx,
             &CloudStateSnapshot {
-                plan: CloudPlan::Enterprise,
+                edition: Edition::Enterprise,
                 features: vec!["external-secret-stores".to_owned()],
                 executions_paused_reason: Some(ExecutionsPausedReason::PaymentRequired),
             },
@@ -220,7 +220,7 @@ async fn cloud_state_persists_unlocks_and_fails_closed_features_survives_cold_bo
         .expect("stale polled upsert");
         tx.commit().await.expect("commit");
         assert_eq!(winning.revision, 2);
-        assert_eq!(winning.snapshot.plan, CloudPlan::Team);
+        assert_eq!(winning.snapshot.edition, Edition::Community);
         assert_eq!(winning.snapshot.executions_paused_reason, None);
     }
 }
@@ -242,9 +242,10 @@ async fn execution_buckets_align_to_5m_utc_batch_at_288_advance_idempotently_and
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/internal/v1/cell/usage"))
+        .and(header("x-coral-grant", "1"))
         .and(header("authorization", &format!("Bearer {VALID_TOKEN}")))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "plan": "enterprise",
+            "edition": "enterprise",
             "features": ["external-secret-stores"],
             "executionsPausedReason": null
         })))
@@ -414,7 +415,7 @@ async fn execution_buckets_align_to_5m_utc_batch_at_288_advance_idempotently_and
     cloud
         .apply_pushed_state(
             CloudStateSnapshot {
-                plan: CloudPlan::Enterprise,
+                edition: Edition::Enterprise,
                 features: vec!["external-secret-stores".to_owned()],
                 executions_paused_reason: Some(ExecutionsPausedReason::PaymentRequired),
             },
@@ -556,16 +557,15 @@ async fn owner_gated_billing_plan_spend_limit_portal_and_delete_enforce_authorit
         );
     }
 
-    assert_eq!(CloudPlan::Team.min_spend_limit_cents(), 0);
-    assert_eq!(CloudPlan::Enterprise.min_spend_limit_cents(), 0);
-
     // 1. Non-Owner Member receives exact `CloudError::PermissionDenied` and sends zero HTTP calls.
     assert!(matches!(
         cloud.billing(&member).await,
         Err(CloudError::PermissionDenied)
     ));
     assert!(matches!(
-        cloud.switch_plan(&member, CloudPlan::Enterprise).await,
+        cloud
+            .switch_plan(&member, crate::PlanChange::ChangeId("offer_1"))
+            .await,
         Err(CloudError::PermissionDenied)
     ));
     assert!(matches!(
@@ -618,6 +618,7 @@ async fn owner_gated_billing_plan_spend_limit_portal_and_delete_enforce_authorit
         .await;
     Mock::given(method("POST"))
         .and(path("/internal/v1/cell/billing/plan"))
+        .and(body_json(json!({ "changeId": "offer_1" })))
         .and(header("authorization", &format!("Bearer {VALID_TOKEN}")))
         .respond_with(ResponseTemplate::new(200).set_body_json(billing_payload(
             "enterprise",
@@ -685,7 +686,10 @@ async fn owner_gated_billing_plan_spend_limit_portal_and_delete_enforce_authorit
 
     clock.set(instant(2, 0));
     let initial = cloud.billing(&owner).await.expect("billing");
-    assert_eq!(initial.plan, CloudPlan::Team);
+    assert_eq!(
+        initial.grant.snapshot().unwrap().edition,
+        Edition::Community
+    );
     assert_eq!(initial.state, CloudSubscriptionState::Active);
     assert_eq!(
         initial.collection_method,
@@ -695,10 +699,13 @@ async fn owner_gated_billing_plan_spend_limit_portal_and_delete_enforce_authorit
 
     clock.set(instant(2, 10));
     let switched = cloud
-        .switch_plan(&owner, CloudPlan::Enterprise)
+        .switch_plan(&owner, crate::PlanChange::ChangeId("offer_1"))
         .await
         .expect("switch plan");
-    assert_eq!(switched.plan, CloudPlan::Enterprise);
+    assert_eq!(
+        switched.grant.snapshot().unwrap().edition,
+        Edition::Enterprise
+    );
     assert!(check.is_enabled(secrets));
 
     // `$0` (`Some(0)`) monthly overage limit succeeds and updates `paused_reason` + `cloud_state`.
@@ -740,7 +747,7 @@ async fn owner_gated_billing_plan_spend_limit_portal_and_delete_enforce_authorit
             .expect("load")
             .expect("persisted cloud_state");
         tx.commit().await.expect("commit");
-        assert_eq!(persisted.snapshot.plan, CloudPlan::Enterprise);
+        assert_eq!(persisted.snapshot.edition, Edition::Enterprise);
         assert_eq!(persisted.snapshot.features, vec!["external-secret-stores"]);
         assert_eq!(
             persisted.snapshot.executions_paused_reason,

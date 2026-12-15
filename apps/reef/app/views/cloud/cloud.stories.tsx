@@ -9,8 +9,18 @@ import type { CloudBillingView } from './types'
 const FORM = { csrf: 'storybook-csrf', requestId: '00000000-0000-4000-8000-000000000001' }
 
 const teamTrialFixture: CloudBillingView = {
-  plan: 'team',
-  scheduledPlan: null,
+  planLabel: 'Team ($99/month)',
+  scheduledChange: null,
+  overageRate: '$4.00 per 1,000 runs',
+  portalLabel: 'Manage card & invoices',
+  canSetSpendLimit: true,
+  availableChanges: [
+    {
+      id: 'offer1',
+      label: 'Upgrade to Business ($499/month)',
+      confirmation: 'Your trial end date stays the same.',
+    },
+  ],
   state: 'trialing',
   trialEndsAt: '2026-12-24T12:00:00Z',
   trialDaysLeft: 14,
@@ -70,23 +80,29 @@ export const TeamFreeTrialSelfServe: Story = {
     ).toHaveAttribute('aria-valuenow', '1200')
     await expect(canvas.getByRole('button', { name: 'Manage card & invoices' })).toBeVisible()
 
-    await userEvent.click(
-      canvas.getByRole('button', { name: 'Upgrade to Enterprise ($499/month)' }),
-    )
+    await userEvent.click(canvas.getByRole('button', { name: 'Upgrade to Business ($499/month)' }))
     const dialog = await screen.findByRole('dialog', {
-      name: 'Upgrade to Enterprise ($499/month)',
+      name: 'Upgrade to Business ($499/month)',
     })
     await waitFor(() =>
-      expect(within(dialog).getByRole('button', { name: 'Upgrade to Enterprise' })).toBeVisible(),
+      expect(within(dialog).getByRole('button', { name: 'Confirm change' })).toBeVisible(),
     )
   },
 }
 
-export const EnterpriseActiveWithSpendLimit: Story = {
+export const BusinessActiveWithSpendLimit: Story = {
   args: {
     view: {
       ...teamTrialFixture,
-      plan: 'enterprise',
+      planLabel: 'Business ($499/month)',
+      availableChanges: [
+        {
+          id: 'offer2',
+          label: 'Switch to Team ($99/month)',
+          confirmation:
+            'Switch immediately to Team ($99/month) with 25,000 included monthly executions. Business features turn off immediately.',
+        },
+      ],
       state: 'active',
       trialEndsAt: null,
       trialDaysLeft: null,
@@ -100,7 +116,7 @@ export const EnterpriseActiveWithSpendLimit: Story = {
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
-    await expect(canvas.getByText('Enterprise ($499/month)')).toBeVisible()
+    await expect(canvas.getByText('Business ($499/month)')).toBeVisible()
     await expect(canvas.getByText('Active')).toBeVisible()
     await expect(canvas.getByText('Overage limit: $600 / month')).toBeVisible()
     await expect(canvas.getByText('Estimated overage: $34')).toBeVisible()
@@ -109,12 +125,19 @@ export const EnterpriseActiveWithSpendLimit: Story = {
   },
 }
 
-export const EnterpriseScheduledDowngrade: Story = {
+export const BusinessScheduledDowngrade: Story = {
   args: {
     view: {
       ...teamTrialFixture,
-      plan: 'enterprise',
-      scheduledPlan: 'team',
+      planLabel: 'Business ($499/month)',
+      availableChanges: [
+        {
+          id: 'keep',
+          label: 'Keep Business ($499/month)',
+          confirmation: 'Cancel the scheduled change.',
+        },
+      ],
+      scheduledChange: 'Switches to Team ($99/month) on Jan 10, 2027.',
       state: 'active',
       trialEndsAt: null,
       trialDaysLeft: null,
@@ -133,15 +156,23 @@ export const EnterpriseScheduledDowngrade: Story = {
     await expect(canvas.getByText('Overage limit reached: $0 / month')).toBeVisible()
     await expect(canvas.getByLabelText('Monthly overage limit (USD)')).toHaveValue('0')
     await expect(canvas.getByRole('button', { name: 'Remove overage limit' })).toBeVisible()
-    await expect(canvas.getByRole('button', { name: 'Keep Enterprise ($499/month)' })).toBeVisible()
+    await expect(canvas.getByRole('button', { name: 'Keep Business ($499/month)' })).toBeVisible()
   },
 }
 
-export const EnterpriseTrialImmediateDowngrade: Story = {
+export const BusinessTrialImmediateDowngrade: Story = {
   args: {
     view: {
       ...teamTrialFixture,
-      plan: 'enterprise',
+      planLabel: 'Business ($499/month)',
+      availableChanges: [
+        {
+          id: 'offer2',
+          label: 'Switch to Team ($99/month)',
+          confirmation:
+            'Switch immediately to Team ($99/month) with 25,000 included monthly executions. Business features turn off immediately.',
+        },
+      ],
       executions: {
         used: 2000,
         included: 100000,
@@ -156,7 +187,7 @@ export const EnterpriseTrialImmediateDowngrade: Story = {
     await waitFor(() =>
       expect(
         within(dialog).getByText(
-          'Switch immediately to Team ($99/month) with 25,000 included monthly executions. Enterprise features turn off immediately.',
+          'Switch immediately to Team ($99/month) with 25,000 included monthly executions. Business features turn off immediately.',
         ),
       ).toBeVisible(),
     )
@@ -167,7 +198,11 @@ export const EnterpriseInvoiced: Story = {
   args: {
     view: {
       ...teamTrialFixture,
-      plan: 'enterprise',
+      planLabel: 'Enterprise contract',
+      availableChanges: [],
+      portalLabel: 'View invoices',
+      canSetSpendLimit: false,
+      overageRate: null,
       state: 'active',
       trialEndsAt: null,
       trialDaysLeft: null,
@@ -183,11 +218,11 @@ export const EnterpriseInvoiced: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
     await expect(canvas.getByText('Invoice')).toBeVisible()
+    expect(canvas.queryByRole('button', { name: 'Save overage limit' })).toBeNull()
+    expect(canvas.queryByText(/Extra runs cost/)).toBeNull()
     await expect(canvas.getByRole('button', { name: 'View invoices' })).toBeVisible()
     await expect(canvas.getByRole('link', { name: 'Contact us' })).toBeVisible()
-    expect(
-      canvas.queryByRole('button', { name: /Switch to Team|Upgrade to Enterprise/ }),
-    ).toBeNull()
+    expect(canvas.queryByRole('button', { name: /Switch to Team|Upgrade to Business/ })).toBeNull()
   },
 }
 

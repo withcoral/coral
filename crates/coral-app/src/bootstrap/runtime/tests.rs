@@ -1281,7 +1281,7 @@ async fn lifecycle_cloud_state_push_authenticates_validates_and_updates_live_edi
         .post(&endpoint)
         .bearer_auth(token)
         .json(&serde_json::json!({
-            "plan": "enterprise",
+            "edition": "enterprise",
             "features": ["external-secret-stores"],
             "executionsPausedReason": "payment_required"
         }))

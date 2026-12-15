@@ -5,7 +5,8 @@ use std::time::Duration;
 use coral_db::{Transaction, UnixNanos};
 use sea_query::{Cond, Expr, ExprTrait as _, Iden, OnConflict, Order, Query};
 
-use crate::{CloudError, CloudPlan, CloudStateSnapshot, ExecutionsPausedReason};
+use crate::{CloudError, CloudStateSnapshot, ExecutionsPausedReason};
+use coral_edition::Edition;
 
 pub(crate) const BUCKET_SPAN: Duration = Duration::from_mins(5);
 /// Control Plane rejects buckets older than 35 days (`840` hours; `coral-cloud#618`).
@@ -168,6 +169,15 @@ pub(crate) async fn prune_buckets(
     Ok(())
 }
 
+// Keep the two existing storage spellings while the previous release shares this
+// database. They encode Edition alone, regardless of the Subscription's Plan.
+const fn stored_edition(edition: Edition) -> &'static str {
+    match edition {
+        Edition::Community => "team",
+        Edition::Enterprise => "enterprise",
+    }
+}
+
 pub(crate) struct StoredCloudState {
     pub revision: i64,
     pub snapshot: CloudStateSnapshot,
@@ -190,8 +200,11 @@ impl TryFrom<CloudStateRow> for StoredCloudState {
         if row.revision < 1 {
             return Err(CloudError::CorruptData("invalid cloud_state.revision"));
         }
-        let plan = CloudPlan::parse(&row.plan)
-            .ok_or(CloudError::CorruptData("unrecognized cloud_state.plan"))?;
+        let edition = match row.plan.as_str() {
+            "team" => Edition::Community,
+            "enterprise" => Edition::Enterprise,
+            _ => return Err(CloudError::CorruptData("unrecognized cloud_state.plan")),
+        };
         let features: Vec<String> = serde_json::from_str(&row.features_json)
             .map_err(|_error| CloudError::CorruptData("invalid cloud_state.features_json"))?;
         let executions_paused_reason = match row.executions_paused_reason.as_deref() {
@@ -203,7 +216,7 @@ impl TryFrom<CloudStateRow> for StoredCloudState {
         Ok(Self {
             revision: row.revision,
             snapshot: CloudStateSnapshot {
-                plan,
+                edition,
                 features,
                 executions_paused_reason,
             },
@@ -257,7 +270,7 @@ pub(crate) async fn upsert_authoritative_state(
             .values_panic([
                 Expr::val(1_i64),
                 Expr::val(1_i64),
-                Expr::val(snapshot.plan.as_str()),
+                Expr::val(stored_edition(snapshot.edition)),
                 Expr::val(features_json),
                 Expr::val(paused),
                 Expr::val(synced_at),
@@ -311,7 +324,7 @@ pub(crate) async fn upsert_polled_state(
                     .values_panic([
                         Expr::val(1_i64),
                         Expr::val(1_i64),
-                        Expr::val(snapshot.plan.as_str()),
+                        Expr::val(stored_edition(snapshot.edition)),
                         Expr::val(features_json),
                         Expr::val(paused),
                         Expr::val(synced_at),
@@ -334,7 +347,10 @@ pub(crate) async fn upsert_polled_state(
                             CloudState::Revision,
                             Expr::col((CloudState::Table, CloudState::Revision)).add(1_i64),
                         ),
-                        (CloudState::Plan, Expr::val(snapshot.plan.as_str())),
+                        (
+                            CloudState::Plan,
+                            Expr::val(stored_edition(snapshot.edition)),
+                        ),
                         (CloudState::FeaturesJson, Expr::val(features_json)),
                         (CloudState::ExecutionsPausedReason, Expr::val(paused)),
                         (CloudState::SyncedAt, Expr::val(synced_at)),

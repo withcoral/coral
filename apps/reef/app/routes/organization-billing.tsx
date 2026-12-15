@@ -2,7 +2,6 @@ import { Code, ConnectError } from '@connectrpc/connect'
 import { data, redirect, useNavigation } from 'react-router'
 import type { Route } from './+types/organization-billing'
 import { settingsPath } from '@/components/settings/settings-nav'
-import { CloudPlan } from '@/generated/coral/management/v1/cloud_pb'
 import {
   field,
   formContext,
@@ -43,22 +42,11 @@ export async function action({ request, context }: Route.ActionArgs) {
   const api = management(context).cloud
 
   if (intent === 'switchPlan') {
-    const target = field(form, 'plan', 32)
-    if (target !== 'team' && target !== 'enterprise') {
-      throw new Response('Invalid form', { status: 400 })
-    }
+    const changeId = field(form, 'changeId', 128)
+    if (!/^[!-~]+$/.test(changeId)) throw new Response('Invalid form', { status: 400 })
     try {
-      const updated = await api.switchCloudPlan({
-        plan: target === 'enterprise' ? CloudPlan.ENTERPRISE : CloudPlan.TEAM,
-      })
-      const view = cloudBillingView(updated)
-      const message =
-        target === 'enterprise'
-          ? 'Updated plan to Enterprise.'
-          : view.scheduledPlan === 'team'
-            ? 'Scheduled switch to Team at the end of this billing period.'
-            : 'Updated plan to Team.'
-      return data({ error: null, message })
+      await api.switchCloudPlan({ changeId })
+      return data({ error: null, message: 'Updated subscription.' })
     } catch (error) {
       return cloudActionFailure(error, 'Coral could not change your plan. ')
     }

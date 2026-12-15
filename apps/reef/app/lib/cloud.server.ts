@@ -9,23 +9,21 @@ import { cloudPausedReason } from '@/lib/edition.server'
 import { actionFailure } from '@/lib/management.server'
 import {
   type CloudBillingView,
-  type CloudPlanId,
   type CloudSubscriptionStateId,
+  formatUtcDate,
   trialDaysRemaining,
 } from '@/views/cloud/types'
 
-function planId(plan: CloudPlan): CloudPlanId {
-  return plan === CloudPlan.ENTERPRISE ? 'enterprise' : 'team'
-}
-
-function scheduledPlanId(plan: CloudPlan): CloudPlanId | null {
+// During a rolling upgrade the previous Coral has no display terms. Keep usage
+// and the portal accessible, but never invent an offer or price (ADR 0046).
+function legacyLabel(plan: CloudPlan) {
   switch (plan) {
     case CloudPlan.TEAM:
-      return 'team'
+      return 'Team'
     case CloudPlan.ENTERPRISE:
-      return 'enterprise'
+      return 'Enterprise'
     default:
-      return null
+      return 'Unavailable'
   }
 }
 
@@ -58,9 +56,31 @@ function safeUint64Number(value: bigint, fieldName: string): number {
 
 export function cloudBillingView(billing: CloudBilling, nowMs = Date.now()): CloudBillingView {
   const trialEndsAt = billing.trialEndsAt || null
+  const display = billing.display
+  const portalLabel = display
+    ? display.portalLabel
+    : billing.selfServe
+      ? 'Manage card & invoices'
+      : billing.collectionMethod === CloudCollectionMethod.SEND_INVOICE &&
+          billing.state !== CloudSubscriptionState.EXEMPT
+        ? 'View invoices'
+        : null
   return {
-    plan: planId(billing.plan),
-    scheduledPlan: scheduledPlanId(billing.scheduledPlan),
+    planLabel: display?.planLabel ?? legacyLabel(billing.plan),
+    scheduledChange: display
+      ? display.scheduledChange || null
+      : billing.scheduledPlan === CloudPlan.TEAM || billing.scheduledPlan === CloudPlan.ENTERPRISE
+        ? `Switches to ${legacyLabel(billing.scheduledPlan)} on ${formatUtcDate(billing.currentPeriodEnd)}.`
+        : null,
+    overageRate: display?.overageRate || null,
+    availableChanges:
+      display?.availableChanges.map(({ id, label, confirmation }) => ({
+        id,
+        label,
+        confirmation,
+      })) ?? [],
+    portalLabel: portalLabel || null,
+    canSetSpendLimit: display?.canSetSpendLimit ?? false,
     state: subscriptionStateId(billing.state),
     trialEndsAt,
     trialDaysLeft: trialDaysRemaining(trialEndsAt, nowMs),

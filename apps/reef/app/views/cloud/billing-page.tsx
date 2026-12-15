@@ -11,7 +11,6 @@ import { BillingPortalForm } from './billing-portal-form'
 import * as styles from './cloud.css'
 import {
   type CloudBillingView,
-  type CloudPlanId,
   type CloudSubscriptionStateId,
   formatDollarsInputFromCents,
   formatUsdFromCents,
@@ -50,10 +49,6 @@ function statusMeta(state: CloudSubscriptionStateId, trialDaysLeft: number | nul
     default:
       return { label: 'Unknown', color: 'gray', icon: 'CircleAlert' }
   }
-}
-
-function planLabel(plan: CloudPlanId): string {
-  return plan === 'enterprise' ? 'Enterprise ($499/month)' : 'Team ($99/month)'
 }
 
 export interface BillingPageProps {
@@ -105,11 +100,11 @@ export function BillingPage({ view: v, form, result, pending = false }: BillingP
             <div className={styles.factItem}>
               <Typography.BodySmallStrong as="dt">Plan</Typography.BodySmallStrong>
               <Typography.Body as="dd" className={styles.factValue}>
-                {planLabel(v.plan)}
+                {v.planLabel}
               </Typography.Body>
-              {v.scheduledPlan === 'team' && (
+              {v.scheduledChange && (
                 <Typography.BodySmall as="span" variant="tertiary">
-                  Switches to Team ($99/month) on {periodEndFormatted}.
+                  {v.scheduledChange}
                 </Typography.BodySmall>
               )}
             </div>
@@ -133,62 +128,29 @@ export function BillingPage({ view: v, form, result, pending = false }: BillingP
           </dl>
 
           <div className={styles.actionsRow}>
-            {v.selfServe ? (
-              <>
-                {v.plan === 'team' ? (
-                  <ActionDialog
-                    title="Upgrade to Enterprise ($499/month)"
-                    submit="Upgrade to Enterprise"
-                    form={form}
-                    intent="switchPlan"
-                    primary
-                    disabled={pending}
-                    onSuccess={setNotice}
-                    description="Upgrade immediately to Enterprise ($499/month) with 100,000 included monthly executions and Enterprise features."
-                  >
-                    <input type="hidden" name="plan" value="enterprise" />
-                  </ActionDialog>
-                ) : v.scheduledPlan === 'team' ? (
-                  <Form method="post">
-                    <Fields form={form} intent="switchPlan" />
-                    <input type="hidden" name="plan" value="enterprise" />
-                    <Button.TextButton disabled={pending} type="submit" variant="secondary">
-                      Keep Enterprise ($499/month)
-                    </Button.TextButton>
-                  </Form>
-                ) : (
-                  <ActionDialog
-                    title="Switch to Team ($99/month)"
-                    submit="Switch to Team"
-                    form={form}
-                    intent="switchPlan"
-                    disabled={pending}
-                    onSuccess={setNotice}
-                    description={
-                      v.state === 'trialing'
-                        ? 'Switch immediately to Team ($99/month) with 25,000 included monthly executions. Enterprise features turn off immediately.'
-                        : `Switch to Team ($99/month) on ${periodEndFormatted}. Enterprise features turn off when the current billing period ends.`
-                    }
-                  >
-                    <input type="hidden" name="plan" value="team" />
-                  </ActionDialog>
-                )}
-
-                <BillingPortalForm csrf={form.csrf} disabled={pending}>
-                  Manage card & invoices
-                </BillingPortalForm>
-              </>
-            ) : (
-              <>
-                {v.collectionMethod === 'send_invoice' && v.state !== 'exempt' && (
-                  <BillingPortalForm csrf={form.csrf} disabled={pending}>
-                    View invoices
-                  </BillingPortalForm>
-                )}
-                <Button.ExternalLink href={CONTACT_BILLING_URL} size="large" variant="secondary">
-                  Contact us
-                </Button.ExternalLink>
-              </>
+            {v.availableChanges.map((change) => (
+              <ActionDialog
+                key={change.id}
+                title={change.label}
+                submit="Confirm change"
+                form={form}
+                intent="switchPlan"
+                disabled={pending}
+                onSuccess={setNotice}
+                description={change.confirmation}
+              >
+                <input type="hidden" name="changeId" value={change.id} />
+              </ActionDialog>
+            ))}
+            {v.portalLabel && (
+              <BillingPortalForm csrf={form.csrf} disabled={pending}>
+                {v.portalLabel}
+              </BillingPortalForm>
+            )}
+            {!v.selfServe && (
+              <Button.ExternalLink href={CONTACT_BILLING_URL} size="large" variant="secondary">
+                Contact us
+              </Button.ExternalLink>
             )}
           </div>
         </div>
@@ -196,15 +158,21 @@ export function BillingPage({ view: v, form, result, pending = false }: BillingP
 
       <Card.Card
         id="spend-limit"
-        title="Executions & monthly overage limit"
-        description="Each program run counts as 1 execution. Extra executions cost $4.00 per 1,000 above your plan allowance."
+        title={v.canSetSpendLimit ? 'Executions & monthly overage limit' : 'Executions'}
+        description={
+          v.overageRate
+            ? `Each program run counts as 1 execution. Extra runs cost ${v.overageRate}.`
+            : 'Each program run counts as 1 execution.'
+        }
         headerPill={
           v.monthlySpendLimitCents !== null
             ? {
                 label: `${limitReached ? 'Overage limit reached' : 'Overage limit'}: ${formatUsdFromCents(v.monthlySpendLimitCents)} / month`,
                 color: limitReached ? 'amber' : 'blue',
               }
-            : { label: 'No overage limit', color: 'gray' }
+            : v.canSetSpendLimit
+              ? { label: 'No overage limit', color: 'gray' }
+              : undefined
         }
       >
         <div className={styles.cardBody}>
@@ -226,45 +194,47 @@ export function BillingPage({ view: v, form, result, pending = false }: BillingP
             />
           </div>
 
-          <div className={styles.spendLimitSection}>
-            <Typography.BodySmall as="p" variant="tertiary">
-              Set an optional monthly overage limit ($0 or more). Enter 0 to pause new program runs
-              at your plan allowance.
-            </Typography.BodySmall>
-            <div className={styles.spendLimitFormRow}>
-              <Form className={styles.spendLimitFormRow} method="post">
-                <Fields form={form} intent="setSpendLimit" />
-                <input type="hidden" name="limitMode" value="set" />
-                <div className={styles.spendLimitField}>
-                  <Typography.BodySmallStrong as="label" htmlFor={spendInputId}>
-                    Monthly overage limit (USD)
-                  </Typography.BodySmallStrong>
-                  <Inputs.TextInput
-                    key={currentLimitDollars}
-                    defaultValue={currentLimitDollars}
-                    id={spendInputId}
-                    maxLength={32}
-                    name="dollars"
-                    placeholder="0"
-                    required
-                  />
-                </div>
-                <Button.TextButton disabled={pending} type="submit" variant="primary">
-                  Save overage limit
-                </Button.TextButton>
-              </Form>
-
-              {v.monthlySpendLimitCents !== null && (
-                <Form method="post">
+          {v.canSetSpendLimit && (
+            <div className={styles.spendLimitSection}>
+              <Typography.BodySmall as="p" variant="tertiary">
+                Set an optional monthly overage limit ($0 or more). Enter 0 to pause new program
+                runs at your plan allowance.
+              </Typography.BodySmall>
+              <div className={styles.spendLimitFormRow}>
+                <Form className={styles.spendLimitFormRow} method="post">
                   <Fields form={form} intent="setSpendLimit" />
-                  <input type="hidden" name="limitMode" value="clear" />
-                  <Button.TextButton disabled={pending} type="submit" variant="secondary">
-                    Remove overage limit
+                  <input type="hidden" name="limitMode" value="set" />
+                  <div className={styles.spendLimitField}>
+                    <Typography.BodySmallStrong as="label" htmlFor={spendInputId}>
+                      Monthly overage limit (USD)
+                    </Typography.BodySmallStrong>
+                    <Inputs.TextInput
+                      key={currentLimitDollars}
+                      defaultValue={currentLimitDollars}
+                      id={spendInputId}
+                      maxLength={32}
+                      name="dollars"
+                      placeholder="0"
+                      required
+                    />
+                  </div>
+                  <Button.TextButton disabled={pending} type="submit" variant="primary">
+                    Save overage limit
                   </Button.TextButton>
                 </Form>
-              )}
+
+                {v.monthlySpendLimitCents !== null && (
+                  <Form method="post">
+                    <Fields form={form} intent="setSpendLimit" />
+                    <input type="hidden" name="limitMode" value="clear" />
+                    <Button.TextButton disabled={pending} type="submit" variant="secondary">
+                      Remove overage limit
+                    </Button.TextButton>
+                  </Form>
+                )}
+              </div>
             </div>
-          </div>
+          )}
         </div>
       </Card.Card>
     </PageLayout>
