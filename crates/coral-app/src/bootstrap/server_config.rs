@@ -31,6 +31,7 @@ struct ServerConfigFile {
     listeners: ListenerSettings,
     runtime: RuntimeSettings,
     outbound: OutboundSettings,
+    notifications: NotificationSettings,
     search: SearchSettings,
     credentials: CredentialSettings,
     updates: UpdateSettings,
@@ -43,6 +44,22 @@ struct ServerConfigFile {
     /// The state fence reads this section before anything here is decoded.
     #[serde(rename = "database")]
     _database: IgnoredAny,
+}
+
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct NotificationSettings {
+    web_push: bool,
+    push_hosts: Vec<String>,
+}
+
+impl Default for NotificationSettings {
+    fn default() -> Self {
+        Self {
+            web_push: true,
+            push_hosts: Vec::new(),
+        }
+    }
 }
 
 impl ServerConfigFile {
@@ -193,6 +210,7 @@ impl LoadedServerConfig {
             mut listeners,
             runtime,
             outbound,
+            notifications,
             search,
             credentials,
             updates,
@@ -231,7 +249,19 @@ impl LoadedServerConfig {
             session_auth.is_some(),
             launcher.local_web_url.clone(),
         )?;
+        let hosts =
+            coral_outbound::PushHosts::new(&notifications.push_hosts).map_err(|_invalid| {
+                refused(
+                    "notifications.push_hosts",
+                    "must contain exact host names or IP addresses",
+                )
+            })?;
+        // Auth registers a web client only for an HTTPS public URL.
+        let https = session_auth
+            .as_ref()
+            .is_some_and(|auth| auth.web_public_url.is_some());
         Ok(DeploymentConfig {
+            push_hosts: (notifications.web_push && https).then_some(hosts),
             config_path: self.config_path.clone(),
             grpc_bind: grpc_bind.unwrap_or(listeners.grpc.bind),
             mcp_http,
@@ -277,6 +307,7 @@ pub(crate) struct DeploymentConfig {
     local_run_executors: Option<LocalRunExecutorSettings>,
     runtime_limits: coral_run::RuntimeLimits,
     outbound: OutboundSettings,
+    pub(super) push_hosts: Option<coral_outbound::PushHosts>,
     search_reconcile_interval: std::time::Duration,
     semantic_search_enabled: bool,
     embedder_cores: std::num::NonZeroUsize,
@@ -1936,6 +1967,56 @@ client_id = 'upstream-client'
 client_secret = 'test-secret'
 "
         )
+    }
+
+    #[test]
+    fn web_push_requires_signed_in_https_and_defaults_to_vendors_only() {
+        let web = |url, settings| {
+            authenticated(
+                &format!(
+                    "[listeners.mcp]\npublic_url = 'https://mcp.example.test'\n[listeners.web]\npublic_url = '{url}'\n{settings}"
+                ),
+                "",
+            )
+        };
+        let https = "https://reef.example.test";
+        for raw in [
+            WEB.to_owned(),
+            web("http://127.0.0.1:5173", ""),
+            web(https, "[notifications]\nweb_push = false"),
+        ] {
+            assert!(
+                validated(&raw)
+                    .expect("valid configuration")
+                    .push_hosts
+                    .is_none()
+            );
+        }
+        let custom = "https://push.example.test/123";
+        let defaults = validated(&web(https, ""))
+            .expect("defaults")
+            .push_hosts
+            .expect("on");
+        defaults
+            .endpoint("https://fcm.googleapis.com/123")
+            .expect("default host");
+        assert_eq!(
+            defaults.endpoint(custom),
+            Err(coral_outbound::PushError::Host)
+        );
+        let settings = "[notifications]\npush_hosts = ['push.example.test']";
+        validated(&web(https, settings))
+            .expect("added host")
+            .push_hosts
+            .expect("on")
+            .endpoint(custom)
+            .expect("operator host");
+        assert!(
+            validated(&web(https, "[notifications]\npush_hosts = ['*']"))
+                .expect_err("wildcard")
+                .to_string()
+                .contains("notifications.push_hosts")
+        );
     }
 
     #[test]

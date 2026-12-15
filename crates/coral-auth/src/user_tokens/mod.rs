@@ -46,6 +46,7 @@
 //! [`TokenRefusal::Corrupt`], never as a rejected credential.
 
 mod repository;
+pub use repository::hold_web_session_in_transaction;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -1109,6 +1110,32 @@ impl UserTokens {
             )
             .map_err(|_text| TokenRefusal::Issuance)
     }
+}
+
+/// Start a Reef session for a test that already has a User. Return only its digest.
+/// # Errors
+/// Fails if the grant or session cannot be created.
+#[cfg(feature = "test-support")]
+pub async fn test_web_session_digest(
+    database: &Database,
+    user: &UserId,
+    now: UnixNanos,
+) -> Result<String, TokenRefusal> {
+    let scope = Scope {
+        user_id: user.clone(),
+        client_id: "test".into(),
+        resource: "https://reef.example.test".into(),
+        private_audience: Some(PrivateAudience::Reef),
+        workspace: WorkspaceBinding::None,
+    };
+    let grant_id = uuid::Uuid::new_v4().to_string();
+    let (_, digest) = generate_secret(WEB_SESSION_PREFIX)?;
+    let expires = now.saturating_add(Duration::from_hours(1));
+    let mut tx = database.begin().await.map_err(unavailable)?;
+    repository::insert_grant(&mut tx, &grant_id, &scope, now, expires).await?;
+    repository::insert_session(&mut tx, &digest, &grant_id, expires).await?;
+    tx.commit().await.map_err(unavailable)?;
+    Ok(digest)
 }
 
 /// Ends every Refresh Grant (and cascading Web Session) that `user` holds, in

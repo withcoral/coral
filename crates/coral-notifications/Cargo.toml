@@ -1,0 +1,33 @@
+[package]
+name = "coral-notifications"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+base64.workspace = true
+coral-auth.workspace = true
+coral-credentials.workspace = true
+coral-db.workspace = true
+coral-outbound.workspace = true
+coral-workspace.workspace = true
+sea-query.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+web-push-native.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+coral-auth = { workspace = true, features = ["test-support"] }
+coral-test-support.workspace = true
+jsonwebtoken.workspace = true
+tempfile.workspace = true
+tokio.workspace = true

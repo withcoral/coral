@@ -67,6 +67,23 @@ During a rotation, Coral accepts a token from either variable. For example, `tok
 
 To switch an existing install to `key_env`, set the variable to the base64 encoding of the configuration folder's `credentials.key` file, then delete the file. For example, `base64 < credentials.key` prints the value. Coral does not start while both exist.
 
+### `[notifications]`
+
+Browser registration for Web Push requires sign-in and an HTTPS `listeners.web.public_url`. Web Push is available in the Community Edition.
+
+| Key | Description | Required | Default |
+| --- | --- | --- | --- |
+| `web_push` | Set to `false` to disable Web Push. Coral refuses new registrations and keeps existing subscriptions. | No | `true` |
+| `push_hosts` | Additional exact push service hosts, for example `["push.example.com"]`. Omit schemes, ports, paths and wildcards. | No | `[]` |
+
+At registration, Coral checks that the push endpoint uses HTTPS and its host is allowed. Coral allows `fcm.googleapis.com`, `updates.push.services.mozilla.com`, `*.push.apple.com` and `*.notify.windows.com` by default. Coral does not contact the push service during registration.
+
+At delivery time, built-in push hosts must resolve to public IP addresses. Hosts you add to `push_hosts` follow your [outbound policies](#network-policies).
+
+Allow direct access to the browser's push service. Web Push does not support an outbound proxy.
+
+Coral creates one signing key pair when a browser first requests the public key. All instances must use the same [credentials key](#credentials). If Coral cannot decrypt the private key, it logs a warning and replaces the pair. Browsers need to subscribe again.
+
 ### `[outbound]`
 
 This section controls how Coral calls providers.

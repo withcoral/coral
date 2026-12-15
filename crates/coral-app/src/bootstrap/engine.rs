@@ -65,6 +65,7 @@ pub(crate) struct EngineParts {
     pub(crate) sub_agent: bool,
     /// Reef's origin, where a Run's Built-in Tools link a person.
     pub(crate) human_interface: coral_mcp::HumanInterfaceUrl,
+    pub(crate) push_hosts: Option<coral_outbound::PushHosts>,
     pub(crate) credentials: CredentialParts,
     pub(crate) search: SearchParts,
     pub(crate) run_executors: RunExecutorParts,
@@ -321,6 +322,7 @@ struct Modules {
     releases: Option<coral_release::ReleaseCheck>,
     edition: coral_edition::EditionInspection,
     usage: Option<coral_usage::UsageData>,
+    web_push: coral_notifications::WebPush,
     agent_models: coral_agent_model::AgentModels,
     directory_hook: Option<coral_administration::DirectoryHook>,
     cloud: Option<coral_cloud::CloudModule>,
@@ -467,6 +469,7 @@ impl Engine {
             runtime_limits,
             sub_agent,
             human_interface,
+            push_hosts,
             credentials,
             search,
             run_executors,
@@ -497,6 +500,11 @@ impl Engine {
         } else {
             providers
         };
+        let web_push = coral_notifications::WebPush::new(
+            database.clone(),
+            credentials.vault.clone(),
+            push_hosts,
+        );
         let agent_models = coral_agent_model::AgentModels::new(
             database.clone(),
             credentials.vault.clone(),
@@ -573,6 +581,7 @@ impl Engine {
                 releases,
                 edition,
                 usage: usage.as_ref().map(|usage| usage.data.clone()),
+                web_push,
                 agent_models,
                 directory_hook,
                 cloud,
@@ -659,6 +668,7 @@ impl Engine {
             self.modules.directory_hook.clone(),
         );
         coral_grpc::Dependencies {
+            web_push: self.modules.web_push.clone(),
             organization,
             user_directory,
             organization_people,

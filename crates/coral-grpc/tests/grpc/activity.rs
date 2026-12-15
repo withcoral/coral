@@ -757,3 +757,78 @@ async fn activity_transport_keeps_personal_history_private_and_mcp_unreachable()
         tonic::Code::PermissionDenied
     );
 }
+
+#[tokio::test]
+async fn web_push_is_reef_only_and_keeps_subscription_details_out_of_errors() {
+    let start = super::CLOCK_STARTS[0];
+    let clock = coral_test_support::ManualClock::starting_at(start);
+    let f = Fixture::at(clock.clone()).await;
+    let mut client = f.activity();
+    let token = f.token(&f.member, "reef");
+    let key = wire::GetWebPushKeyRequest {};
+    assert_eq!(
+        client
+            .get_web_push_key(request(key, &f.token(&f.member, "mcp"), "mcp"))
+            .await
+            .unwrap_err()
+            .code(),
+        tonic::Code::PermissionDenied
+    );
+    let public_key = client
+        .get_web_push_key(request(key, &token, "reef"))
+        .await
+        .unwrap()
+        .into_inner()
+        .public_key;
+    assert_eq!(public_key.len(), 87);
+    let endpoint = "https://fcm.googleapis.com/send/secret".to_owned();
+    let db = f.database.database();
+    let session = coral_auth::user_tokens::test_web_session_digest(&db, f.member.user_id(), start)
+        .await
+        .unwrap();
+    let register = |subscription| wire::RegisterWebPushRequest {
+        subscription: Some(subscription),
+        web_session_digest: session.clone(),
+    };
+    let mut browser = wire::WebPushSubscription {
+        endpoint: endpoint.clone(),
+        p256dh: "BLn9b-VR0ca83knDNZ32dCHGyjJp-1riX9ZTN40MqV8K_LpQmLqxC_DoHvqvFXO_nGdAB4W9dogZb_sM-uV4JbY".into(),
+        auth: "bad-secret".into(),
+    };
+    let refused = client
+        .register_web_push(request(register(browser.clone()), &token, "reef"))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code(), tonic::Code::InvalidArgument);
+    assert_eq!(refused.message(), "INVALID_WEB_PUSH_KEYS");
+    browser.auth = "_ordMnz7uTCmrpBTeUV4Bw".into();
+    clock.advance(std::time::Duration::from_millis(1));
+    client
+        .register_web_push(request(register(browser.clone()), &token, "reef"))
+        .await
+        .unwrap();
+    let owner = f.token(&f.owner, "reef");
+    let mismatch = client
+        .register_web_push(request(register(browser.clone()), &owner, "reef"))
+        .await
+        .unwrap_err();
+    assert_eq!(mismatch.code(), tonic::Code::PermissionDenied);
+    client
+        .renew_web_push(request(
+            wire::RenewWebPushRequest {
+                subscription: Some(browser),
+            },
+            &token,
+            "reef",
+        ))
+        .await
+        .unwrap();
+    client
+        .remove_web_push(request(
+            wire::RemoveWebPushRequest { endpoint },
+            &token,
+            "reef",
+        ))
+        .await
+        .unwrap();
+}

@@ -1,0 +1,209 @@
+//! Browser Notification Subscriptions for Reef.
+//!
+//! `web-push-native` 0.6 supplies P-256 and builds an encrypted HTTP request
+//! without sending it. Its optional VAPID helper drops non-default ports from
+//! the audience and derives expiry from the system clock and message TTL.
+//! The signing test uses Coral's `jsonwebtoken` instead so the audience keeps
+//! the full origin ([RFC 8292](https://www.rfc-editor.org/rfc/rfc8292#section-2))
+//! and Coral controls expiry independently of the request deadline.
+mod repository;
+#[cfg(test)]
+mod tests;
+
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use coral_auth::user_tokens::hold_web_session_in_transaction;
+use coral_credentials::CredentialVault;
+use coral_db::{Database, Transaction, UnixNanos};
+use coral_outbound::{EndpointUrl, PushEndpoint, PushError, PushHosts};
+use coral_workspace::{AuthenticatedUser, OrganizationModule};
+use std::sync::Arc;
+use web_push_native::p256::{
+    SecretKey,
+    elliptic_curve::{Generate as _, sec1::ToSec1Point as _},
+};
+
+/// A bounded refusal, without browser or signing material.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// Web Push is off or Reef has no HTTPS public URL.
+    #[error("Web Push is unavailable")]
+    Disabled,
+    /// No current enabled Organization Membership or required live Web Session.
+    #[error("permission denied")]
+    PermissionDenied,
+    /// The URL is malformed or uses an insecure transport.
+    #[error("invalid push endpoint")]
+    Endpoint,
+    /// The operator did not allow this push service.
+    #[error("push host is not allowed")]
+    HostNotAllowed,
+    /// Invalid subscription keys.
+    #[error("invalid browser keys")]
+    BrowserKeys,
+    /// A storage operation failed.
+    #[error("Web Push storage failed")]
+    Database(#[from] coral_db::Error),
+    /// The server cannot issue a key or read the caller's authority.
+    #[error("Web Push setup failed")]
+    Unavailable,
+}
+
+impl From<PushError> for Error {
+    fn from(error: PushError) -> Self {
+        match error {
+            PushError::Endpoint => Self::Endpoint,
+            PushError::Host => Self::HostNotAllowed,
+        }
+    }
+}
+
+impl From<coral_workspace::Error> for Error {
+    fn from(error: coral_workspace::Error) -> Self {
+        match error.into_database_error() {
+            Ok(db) => Self::Database(db),
+            Err(error) if error.denies_access() => Self::PermissionDenied,
+            Err(_) => Self::Unavailable,
+        }
+    }
+}
+
+/// Deployment-wide browser registration. No Workspace or Web Session owns it.
+#[derive(Clone)]
+pub struct WebPush {
+    database: Arc<Database>,
+    vault: CredentialVault,
+    hosts: Option<PushHosts>,
+}
+
+const MAX_BROWSERS: u64 = 20;
+
+/// Only explicit registration from a live Web Session can change ownership.
+pub enum SubscriptionChange<'a> {
+    /// Enable this browser with the requesting Web Session's digest.
+    Register(&'a str),
+    /// Advance last use without replacing the caller's stored browser keys.
+    Renew,
+}
+
+/// A browser subscription after endpoint and key validation.
+#[derive(serde::Serialize)]
+struct Subscription<'a> {
+    #[serde(serialize_with = "repository::serialize_endpoint")]
+    endpoint: EndpointUrl<PushEndpoint>,
+    p256dh: &'a str,
+    auth: &'a str,
+}
+
+impl<'a> Subscription<'a> {
+    fn parse(
+        hosts: &PushHosts,
+        endpoint: &str,
+        p256dh: &'a str,
+        auth: &'a str,
+    ) -> Result<Self, Error> {
+        let endpoint = hosts.endpoint(endpoint)?;
+        if p256dh.len() != 87 || auth.len() != 22 {
+            return Err(Error::BrowserKeys);
+        }
+        let key = URL_SAFE_NO_PAD
+            .decode(p256dh)
+            .map_err(|_invalid| Error::BrowserKeys)?;
+        if key.len() != 65
+            || key.first() != Some(&4)
+            || web_push_native::p256::PublicKey::from_sec1_bytes(&key).is_err()
+            || !URL_SAFE_NO_PAD
+                .decode(auth)
+                .is_ok_and(|bytes| bytes.len() == 16)
+        {
+            return Err(Error::BrowserKeys);
+        }
+        Ok(Self {
+            endpoint,
+            p256dh,
+            auth,
+        })
+    }
+}
+
+impl WebPush {
+    /// Pass no hosts when the deployment cannot offer Web Push.
+    #[must_use]
+    pub fn new(database: Arc<Database>, vault: CredentialVault, hosts: Option<PushHosts>) -> Self {
+        Self {
+            database,
+            vault,
+            hosts,
+        }
+    }
+
+    async fn begin(&self, user: &AuthenticatedUser) -> Result<Transaction<'_>, Error> {
+        let mut tx = self.database.begin().await?;
+        OrganizationModule::new(self.database.clone())
+            .hold_member_in_transaction(&mut tx, user.user_id())
+            .await?;
+        Ok(tx)
+    }
+
+    /// The base64url application server key for `PushManager.subscribe`.
+    /// # Errors
+    /// Refuses disabled deployments, callers without membership and storage failures.
+    pub async fn public_key(&self, user: &AuthenticatedUser) -> Result<String, Error> {
+        self.hosts.as_ref().ok_or(Error::Disabled)?;
+        let mut tx = self.begin(user).await?;
+        let key = if let Some(key) = repository::hold_key(&mut tx, &self.vault).await? {
+            key
+        } else {
+            let key = SecretKey::generate();
+            repository::store_key(&mut tx, &self.vault, &key).await?;
+            key
+        };
+        tx.commit().await?;
+        Ok(URL_SAFE_NO_PAD.encode(key.public_key().as_affine().to_sec1_point(false).as_bytes()))
+    }
+
+    /// Apply a registration or renewal to this browser across Workspaces.
+    /// # Errors
+    /// Refuses unavailable Web Push, invalid endpoints or keys, and inactive Users.
+    /// Registration requires a live session and evicts the oldest other browser at capacity.
+    pub async fn update_subscription(
+        &self,
+        user: &AuthenticatedUser,
+        change: SubscriptionChange<'_>,
+        endpoint: &str,
+        p256dh: &str,
+        auth: &str,
+        now: UnixNanos,
+    ) -> Result<(), Error> {
+        let hosts = self.hosts.as_ref().ok_or(Error::Disabled)?;
+        let browser = Subscription::parse(hosts, endpoint, p256dh, auth)?;
+        let mut tx = self.begin(user).await?;
+        let user = user.user_id();
+        match change {
+            SubscriptionChange::Register(session) => {
+                if !hold_web_session_in_transaction(&mut tx, user, session, now).await? {
+                    return Err(Error::PermissionDenied);
+                }
+                // The membership hold serializes registrations for this User.
+                let id = repository::register(&mut tx, &self.vault, user, &browser, now).await?;
+                repository::trim_others(&mut tx, user, &id, MAX_BROWSERS - 1).await?;
+            }
+            SubscriptionChange::Renew => {
+                repository::renew(&mut tx, user, &browser.endpoint, now).await?;
+            }
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Remove just this User's browser, even after Web Push is switched off.
+    /// # Errors
+    /// Refuses invalid URLs, inactive Users and storage failures.
+    pub async fn remove(&self, user: &AuthenticatedUser, endpoint: &str) -> Result<bool, Error> {
+        let url = PushEndpoint::parse_for_removal(endpoint)?;
+        let mut tx = self.begin(user).await?;
+        let id = repository::digest(&url);
+        let removed = repository::remove(&mut tx, user.user_id(), &id).await?;
+        tx.commit().await?;
+        Ok(removed)
+    }
+}

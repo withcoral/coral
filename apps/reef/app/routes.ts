@@ -12,6 +12,7 @@ export default [
   layout('routes/_protected.tsx', [
     route('activity/observe', 'routes/activity-observe.ts'),
     route('activity/count', 'routes/activity-count.ts'),
+    route('notifications/web-push', 'routes/web-push.ts'),
     route('activity/notifications', 'routes/activity-notifications.ts'),
     route('activity/resolve', 'routes/activity-resolve.ts'),
     route('workspaces/:workspace/approvals/history', 'routes/approvals-history.ts'),

@@ -1,0 +1,150 @@
+import { createHash } from 'node:crypto'
+import { Code } from '@connectrpc/connect'
+import { expect, it, vi } from 'vitest'
+import { csrfTokenForRequest } from '@/auth/csrf.server'
+import { authRouteTestArgs } from '@/auth/server-context.test-helper'
+import { hostedRuntimeConfig, requiredAuthConfig } from '@/auth/test-config'
+import { coralRefusal, fakeManagementTransport } from '@/lib/management.test-support'
+import { action } from './web-push'
+
+const coral = vi.hoisted(() => ({ transport: undefined as unknown }))
+vi.mock('@/lib/coral-request.server', () => ({
+  managementTransportForRequest: () => coral.transport,
+}))
+
+const origin = requiredAuthConfig.publicUrl
+const url = origin + '/notifications/web-push'
+const browser = {
+  endpoint: 'https://fcm.googleapis.com/send/secret',
+  p256dh: 'BLn9b-VR0ca83knDNZ32dCHGyjJp-1riX9ZTN40MqV8K_LpQmLqxC_DoHvqvFXO_nGdAB4W9dogZb_sM-uV4JbY',
+  auth: '_ordMnz7uTCmrpBTeUV4Bw',
+}
+async function post(intent: string, fields: Record<string, string> = {}) {
+  const { token, setCookie } = await csrfTokenForRequest(new Request(url), requiredAuthConfig, {
+    handle: 'coral_ws_test-session',
+  })
+  return action(
+    authRouteTestArgs(
+      new Request(url, {
+        method: 'POST',
+        headers: { origin, cookie: setCookie!.split(';')[0]! },
+        body: new URLSearchParams({ intent, csrf: token, ...fields }),
+      }),
+      {},
+      'token',
+      hostedRuntimeConfig,
+    ),
+  )
+}
+
+it('passes a supplied browser subscription to Coral and returns only the public key or success', async () => {
+  const register = vi.fn(() => ({}))
+  const remove = vi.fn(() => ({}))
+  coral.transport = fakeManagementTransport({
+    activity: {
+      getWebPushKey: () => ({ publicKey: 'server-key' }),
+      registerWebPush: register,
+      removeWebPush: remove,
+    },
+  })
+  expect(await (await post('key')).json()).toEqual({ publicKey: 'server-key' })
+  expect((await post('register', { ...browser, webSessionDigest: 'untrusted' })).status).toBe(204)
+  expect(register).toHaveBeenCalledWith(
+    expect.objectContaining({
+      subscription: expect.objectContaining(browser),
+      webSessionDigest: createHash('sha256').update('coral_ws_test-session').digest('base64url'),
+    }),
+    expect.anything(),
+  )
+  expect((await post('remove', browser)).status).toBe(204)
+  expect(remove).toHaveBeenCalledWith(
+    expect.objectContaining({ endpoint: browser.endpoint }),
+    expect.anything(),
+  )
+})
+
+it('a page load only renews and never falls back to registration', async () => {
+  const register = vi.fn(() => ({}))
+  const renew = vi.fn(() => ({}))
+  coral.transport = fakeManagementTransport({
+    activity: { registerWebPush: register, renewWebPush: renew },
+  })
+  expect((await post('renew', browser)).status).toBe(204)
+  expect(renew).toHaveBeenCalledWith(
+    expect.objectContaining({ subscription: expect.objectContaining(browser) }),
+    expect.anything(),
+  )
+  expect(register).not.toHaveBeenCalled()
+})
+
+it.each(['key', 'register', 'renew', 'remove'])(
+  'handles an older Coral without %s',
+  async (intent) => {
+    coral.transport = fakeManagementTransport({ activity: {} })
+    const response = await post(intent, browser)
+    expect(response.status).toBe(503)
+    expect(await response.json()).toEqual({ error: 'Browser notifications are unavailable.' })
+  },
+)
+
+it.each([
+  {
+    reason: 'WEB_PUSH_DISABLED',
+    code: Code.FailedPrecondition,
+    status: 503,
+    error: 'Browser notifications are unavailable.',
+  },
+  {
+    reason: 'WEB_PUSH_HOST_NOT_ALLOWED',
+    code: Code.InvalidArgument,
+    status: 400,
+    error: 'Your organization does not allow this push service.',
+  },
+  {
+    reason: 'INVALID_WEB_PUSH_ENDPOINT',
+    code: Code.InvalidArgument,
+    status: 400,
+    error: 'The push service needs a valid HTTPS address.',
+  },
+  {
+    reason: 'INVALID_WEB_PUSH_KEYS',
+    code: Code.InvalidArgument,
+    status: 400,
+    error: 'The browser notification keys are invalid.',
+  },
+])(
+  'explains $reason without exposing the endpoint or keys',
+  async ({ reason, code, status, error }) => {
+    coral.transport = fakeManagementTransport({
+      activity: {
+        registerWebPush() {
+          throw coralRefusal(code, reason)
+        },
+      },
+    })
+    const response = await post('register', browser)
+    expect(response.status).toBe(status)
+    expect(await response.json()).toEqual({ error })
+  },
+)
+
+it('rejects an unknown notification intent', async () => {
+  coral.transport = fakeManagementTransport({ activity: {} })
+  const response = await post('unknown', browser)
+  expect(response.status).toBe(400)
+  expect(await response.json()).toEqual({ error: 'Invalid notification request.' })
+})
+
+it('rejects local deployments and hosted requests without a CSRF token', async () => {
+  const req = new Request(url, {
+    method: 'POST',
+    headers: { origin },
+    body: new URLSearchParams({ intent: 'key' }),
+  })
+  await expect(action(authRouteTestArgs(req.clone(), {}, null))).rejects.toMatchObject({
+    status: 404,
+  })
+  await expect(
+    action(authRouteTestArgs(req.clone(), {}, 'token', hostedRuntimeConfig)),
+  ).rejects.toMatchObject({ status: 403 })
+})
