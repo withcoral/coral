@@ -10329,6 +10329,15 @@ pub struct ListAgentsRequest {
     /// Non-authorizing opaque continuation.
     #[prost(string, tag = "3")]
     pub page_token: ::prost::alloc::string::String,
+    /// Sort order; unspecified keeps legacy Agent ID order.
+    #[prost(enumeration = "AgentOrder", tag = "4")]
+    pub order_by: i32,
+    /// Optional readiness filter; unspecified includes all Agents.
+    #[prost(enumeration = "AgentStatusFilter", tag = "5")]
+    pub status: i32,
+    /// Optional case-insensitive substring filter on Agent display name.
+    #[prost(string, tag = "6")]
+    pub query: ::prost::alloc::string::String,
 }
 /// Current Agents, including disabled but excluding deleted Agents.
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -10339,6 +10348,9 @@ pub struct ListAgentsResponse {
     /// Empty at end.
     #[prost(string, tag = "2")]
     pub next_page_token: ::prost::alloc::string::String,
+    /// The order this server applied, or unspecified when legacy ID order ran.
+    #[prost(enumeration = "AgentOrder", tag = "3")]
+    pub applied_order: i32,
 }
 /// Exact Agent lookup.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -10467,6 +10479,88 @@ impl AgentAccessBlocker {
             "AGENT_ACCESS_BLOCKER_AGENT_DISABLED" => Some(Self::AgentDisabled),
             "AGENT_ACCESS_BLOCKER_API_SUSPENDED" => Some(Self::ApiSuspended),
             "AGENT_ACCESS_BLOCKER_EXPIRED" => Some(Self::Expired),
+            _ => None,
+        }
+    }
+}
+/// Sort order for Workspace Agents.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum AgentOrder {
+    /// Unspecified; keeps legacy Agent ID byte order for rolling-upgrade callers.
+    Unspecified = 0,
+    /// Display name A–Z, then Agent ID.
+    NameAsc = 1,
+    /// Display name Z–A, then Agent ID.
+    NameDesc = 2,
+    /// Blocked first, then Ready; ties break by display name ascending.
+    StatusAsc = 3,
+    /// Ready first, then Blocked; ties break by display name ascending.
+    StatusDesc = 4,
+    /// Creator name A–Z (named first, then unnamed by email); ties break by Agent name ascending.
+    CreatorAsc = 5,
+    /// Creator name Z–A (named first, then unnamed by email); ties break by Agent name ascending.
+    CreatorDesc = 6,
+}
+impl AgentOrder {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "AGENT_ORDER_UNSPECIFIED",
+            Self::NameAsc => "AGENT_ORDER_NAME_ASC",
+            Self::NameDesc => "AGENT_ORDER_NAME_DESC",
+            Self::StatusAsc => "AGENT_ORDER_STATUS_ASC",
+            Self::StatusDesc => "AGENT_ORDER_STATUS_DESC",
+            Self::CreatorAsc => "AGENT_ORDER_CREATOR_ASC",
+            Self::CreatorDesc => "AGENT_ORDER_CREATOR_DESC",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "AGENT_ORDER_UNSPECIFIED" => Some(Self::Unspecified),
+            "AGENT_ORDER_NAME_ASC" => Some(Self::NameAsc),
+            "AGENT_ORDER_NAME_DESC" => Some(Self::NameDesc),
+            "AGENT_ORDER_STATUS_ASC" => Some(Self::StatusAsc),
+            "AGENT_ORDER_STATUS_DESC" => Some(Self::StatusDesc),
+            "AGENT_ORDER_CREATOR_ASC" => Some(Self::CreatorAsc),
+            "AGENT_ORDER_CREATOR_DESC" => Some(Self::CreatorDesc),
+            _ => None,
+        }
+    }
+}
+/// Filter on an Agent's live readiness at the request's instant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum AgentStatusFilter {
+    /// No status filter; include both Ready and Blocked Agents.
+    Unspecified = 0,
+    /// Only Agents with no current access blockers.
+    Ready = 1,
+    /// Only Agents with at least one current access blocker.
+    Blocked = 2,
+}
+impl AgentStatusFilter {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "AGENT_STATUS_FILTER_UNSPECIFIED",
+            Self::Ready => "AGENT_STATUS_FILTER_READY",
+            Self::Blocked => "AGENT_STATUS_FILTER_BLOCKED",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "AGENT_STATUS_FILTER_UNSPECIFIED" => Some(Self::Unspecified),
+            "AGENT_STATUS_FILTER_READY" => Some(Self::Ready),
+            "AGENT_STATUS_FILTER_BLOCKED" => Some(Self::Blocked),
             _ => None,
         }
     }
@@ -13294,6 +13388,15 @@ pub struct ListWorkspaceMembershipsRequest {
     /// Non-authorizing opaque continuation.
     #[prost(string, tag = "3")]
     pub page_token: ::prost::alloc::string::String,
+    /// Sort order; unspecified keeps legacy User ID order.
+    #[prost(enumeration = "WorkspaceMembershipOrder", tag = "4")]
+    pub order_by: i32,
+    /// Optional Workspace role filter; unspecified includes all roles.
+    #[prost(enumeration = "WorkspaceRole", tag = "5")]
+    pub role: i32,
+    /// Optional case-insensitive substring filter on display name or email.
+    #[prost(string, tag = "6")]
+    pub query: ::prost::alloc::string::String,
 }
 /// One page of designated Memberships.
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -13304,6 +13407,9 @@ pub struct ListWorkspaceMembershipsResponse {
     /// Empty at end.
     #[prost(string, tag = "2")]
     pub next_page_token: ::prost::alloc::string::String,
+    /// The order this server applied, or unspecified when legacy ID order ran.
+    #[prost(enumeration = "WorkspaceMembershipOrder", tag = "3")]
+    pub applied_order: i32,
 }
 /// Exact Membership inspection.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -13361,6 +13467,12 @@ pub struct ListWorkspaceOwnersRequest {
     /// Non-authorizing opaque continuation.
     #[prost(string, tag = "3")]
     pub page_token: ::prost::alloc::string::String,
+    /// Sort order; unspecified keeps legacy User ID order.
+    #[prost(enumeration = "WorkspaceMembershipOrder", tag = "4")]
+    pub order_by: i32,
+    /// Optional case-insensitive substring filter on display name or email.
+    #[prost(string, tag = "5")]
+    pub query: ::prost::alloc::string::String,
 }
 /// Designated Owners on record.
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -13371,6 +13483,9 @@ pub struct ListWorkspaceOwnersResponse {
     /// Empty at end.
     #[prost(string, tag = "2")]
     pub next_page_token: ::prost::alloc::string::String,
+    /// The order this server applied, or unspecified when legacy ID order ran.
+    #[prost(enumeration = "WorkspaceMembershipOrder", tag = "3")]
+    pub applied_order: i32,
 }
 /// Safe designated Owner attribution.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -13385,6 +13500,63 @@ pub struct WorkspaceOwner {
     /// is still the Owner on record.
     #[prost(bool, tag = "4")]
     pub enabled: bool,
+}
+/// Sort order for Workspace Memberships and Workspace Owners.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum WorkspaceMembershipOrder {
+    /// Unspecified; keeps legacy User ID byte order for rolling-upgrade callers.
+    Unspecified = 0,
+    /// Named Members A–Z first, then unnamed Members A–Z by email.
+    NameAsc = 1,
+    /// Named Members Z–A first, then unnamed Members Z–A by email.
+    NameDesc = 2,
+    /// Email A–Z, empty emails last.
+    EmailAsc = 3,
+    /// Email Z–A, empty emails last.
+    EmailDesc = 4,
+    /// Owners first, then Members; ties break by name ascending.
+    RoleAsc = 5,
+    /// Members first, then Owners; ties break by name ascending.
+    RoleDesc = 6,
+    /// Enabled first, then Disabled; ties break by name ascending.
+    StateAsc = 7,
+    /// Disabled first, then Enabled; ties break by name ascending.
+    StateDesc = 8,
+}
+impl WorkspaceMembershipOrder {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "WORKSPACE_MEMBERSHIP_ORDER_UNSPECIFIED",
+            Self::NameAsc => "WORKSPACE_MEMBERSHIP_ORDER_NAME_ASC",
+            Self::NameDesc => "WORKSPACE_MEMBERSHIP_ORDER_NAME_DESC",
+            Self::EmailAsc => "WORKSPACE_MEMBERSHIP_ORDER_EMAIL_ASC",
+            Self::EmailDesc => "WORKSPACE_MEMBERSHIP_ORDER_EMAIL_DESC",
+            Self::RoleAsc => "WORKSPACE_MEMBERSHIP_ORDER_ROLE_ASC",
+            Self::RoleDesc => "WORKSPACE_MEMBERSHIP_ORDER_ROLE_DESC",
+            Self::StateAsc => "WORKSPACE_MEMBERSHIP_ORDER_STATE_ASC",
+            Self::StateDesc => "WORKSPACE_MEMBERSHIP_ORDER_STATE_DESC",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "WORKSPACE_MEMBERSHIP_ORDER_UNSPECIFIED" => Some(Self::Unspecified),
+            "WORKSPACE_MEMBERSHIP_ORDER_NAME_ASC" => Some(Self::NameAsc),
+            "WORKSPACE_MEMBERSHIP_ORDER_NAME_DESC" => Some(Self::NameDesc),
+            "WORKSPACE_MEMBERSHIP_ORDER_EMAIL_ASC" => Some(Self::EmailAsc),
+            "WORKSPACE_MEMBERSHIP_ORDER_EMAIL_DESC" => Some(Self::EmailDesc),
+            "WORKSPACE_MEMBERSHIP_ORDER_ROLE_ASC" => Some(Self::RoleAsc),
+            "WORKSPACE_MEMBERSHIP_ORDER_ROLE_DESC" => Some(Self::RoleDesc),
+            "WORKSPACE_MEMBERSHIP_ORDER_STATE_ASC" => Some(Self::StateAsc),
+            "WORKSPACE_MEMBERSHIP_ORDER_STATE_DESC" => Some(Self::StateDesc),
+            _ => None,
+        }
+    }
 }
 /// Generated client implementations.
 pub mod workspace_membership_service_client {
@@ -14200,6 +14372,18 @@ pub struct ListOrganizationMembershipsRequest {
     /// Non-authorizing opaque continuation.
     #[prost(string, tag = "2")]
     pub page_token: ::prost::alloc::string::String,
+    /// Sort order; unspecified keeps legacy User ID order.
+    #[prost(enumeration = "OrganizationMembershipOrder", tag = "3")]
+    pub order_by: i32,
+    /// Optional Organization role filter; unspecified includes all roles.
+    #[prost(enumeration = "OrganizationRole", tag = "4")]
+    pub role: i32,
+    /// Optional state filter; unspecified includes all states.
+    #[prost(enumeration = "OrganizationMemberState", tag = "5")]
+    pub state: i32,
+    /// Optional case-insensitive substring filter on display name or email.
+    #[prost(string, tag = "6")]
+    pub query: ::prost::alloc::string::String,
 }
 /// One page of current Organization Memberships.
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -14219,6 +14403,9 @@ pub struct ListOrganizationMembershipsResponse {
     /// Whether an Organization Owner can resend an invitation to an unjoined Member.
     #[prost(bool, tag = "5")]
     pub can_resend_invitation: bool,
+    /// The order this server applied, or unspecified when legacy ID order ran.
+    #[prost(enumeration = "OrganizationMembershipOrder", tag = "6")]
+    pub applied_order: i32,
 }
 /// Invites a person by email to become an enabled Organization Member.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -14343,6 +14530,104 @@ impl OrganizationRole {
             "ORGANIZATION_ROLE_UNSPECIFIED" => Some(Self::Unspecified),
             "ORGANIZATION_ROLE_OWNER" => Some(Self::Owner),
             "ORGANIZATION_ROLE_MEMBER" => Some(Self::Member),
+            _ => None,
+        }
+    }
+}
+/// Sort order for Organization Memberships.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum OrganizationMembershipOrder {
+    /// Unspecified; keeps legacy User ID byte order for rolling-upgrade callers.
+    Unspecified = 0,
+    /// Named Members A–Z first, then unnamed Members A–Z by email.
+    NameAsc = 1,
+    /// Named Members Z–A first, then unnamed Members Z–A by email.
+    NameDesc = 2,
+    /// Email A–Z, empty emails last.
+    EmailAsc = 3,
+    /// Email Z–A, empty emails last.
+    EmailDesc = 4,
+    /// Owners first, then Members; ties break by name ascending.
+    RoleAsc = 5,
+    /// Members first, then Owners; ties break by name ascending.
+    RoleDesc = 6,
+    /// Enabled, Invited, Not joined, Disabled; ties break by name ascending.
+    StateAsc = 7,
+    /// Reverse of STATE_ASC; ties break by name ascending.
+    StateDesc = 8,
+}
+impl OrganizationMembershipOrder {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "ORGANIZATION_MEMBERSHIP_ORDER_UNSPECIFIED",
+            Self::NameAsc => "ORGANIZATION_MEMBERSHIP_ORDER_NAME_ASC",
+            Self::NameDesc => "ORGANIZATION_MEMBERSHIP_ORDER_NAME_DESC",
+            Self::EmailAsc => "ORGANIZATION_MEMBERSHIP_ORDER_EMAIL_ASC",
+            Self::EmailDesc => "ORGANIZATION_MEMBERSHIP_ORDER_EMAIL_DESC",
+            Self::RoleAsc => "ORGANIZATION_MEMBERSHIP_ORDER_ROLE_ASC",
+            Self::RoleDesc => "ORGANIZATION_MEMBERSHIP_ORDER_ROLE_DESC",
+            Self::StateAsc => "ORGANIZATION_MEMBERSHIP_ORDER_STATE_ASC",
+            Self::StateDesc => "ORGANIZATION_MEMBERSHIP_ORDER_STATE_DESC",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "ORGANIZATION_MEMBERSHIP_ORDER_UNSPECIFIED" => Some(Self::Unspecified),
+            "ORGANIZATION_MEMBERSHIP_ORDER_NAME_ASC" => Some(Self::NameAsc),
+            "ORGANIZATION_MEMBERSHIP_ORDER_NAME_DESC" => Some(Self::NameDesc),
+            "ORGANIZATION_MEMBERSHIP_ORDER_EMAIL_ASC" => Some(Self::EmailAsc),
+            "ORGANIZATION_MEMBERSHIP_ORDER_EMAIL_DESC" => Some(Self::EmailDesc),
+            "ORGANIZATION_MEMBERSHIP_ORDER_ROLE_ASC" => Some(Self::RoleAsc),
+            "ORGANIZATION_MEMBERSHIP_ORDER_ROLE_DESC" => Some(Self::RoleDesc),
+            "ORGANIZATION_MEMBERSHIP_ORDER_STATE_ASC" => Some(Self::StateAsc),
+            "ORGANIZATION_MEMBERSHIP_ORDER_STATE_DESC" => Some(Self::StateDesc),
+            _ => None,
+        }
+    }
+}
+/// Effective display state filter for Organization Memberships.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum OrganizationMemberState {
+    /// No state filter; include every current Member.
+    Unspecified = 0,
+    /// Enabled and joined (or no join step required).
+    Enabled = 1,
+    /// Enabled and awaiting first sign-in under an active invite mode.
+    Invited = 2,
+    /// Enabled with no external identifier while invites are off.
+    NotJoined = 3,
+    /// Suspended by an upstream identity directory.
+    Disabled = 4,
+}
+impl OrganizationMemberState {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "ORGANIZATION_MEMBER_STATE_UNSPECIFIED",
+            Self::Enabled => "ORGANIZATION_MEMBER_STATE_ENABLED",
+            Self::Invited => "ORGANIZATION_MEMBER_STATE_INVITED",
+            Self::NotJoined => "ORGANIZATION_MEMBER_STATE_NOT_JOINED",
+            Self::Disabled => "ORGANIZATION_MEMBER_STATE_DISABLED",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "ORGANIZATION_MEMBER_STATE_UNSPECIFIED" => Some(Self::Unspecified),
+            "ORGANIZATION_MEMBER_STATE_ENABLED" => Some(Self::Enabled),
+            "ORGANIZATION_MEMBER_STATE_INVITED" => Some(Self::Invited),
+            "ORGANIZATION_MEMBER_STATE_NOT_JOINED" => Some(Self::NotJoined),
+            "ORGANIZATION_MEMBER_STATE_DISABLED" => Some(Self::Disabled),
             _ => None,
         }
     }
@@ -15427,6 +15712,15 @@ pub struct ListOrganizationWorkspacesRequest {
     /// Non-authorizing opaque continuation.
     #[prost(string, tag = "2")]
     pub page_token: ::prost::alloc::string::String,
+    /// Sort order; unspecified keeps legacy Workspace ID order.
+    #[prost(enumeration = "OrganizationWorkspaceOrder", tag = "3")]
+    pub order_by: i32,
+    /// Optional Workspace state filter; unspecified includes active and archived.
+    #[prost(enumeration = "WorkspaceState", tag = "4")]
+    pub state: i32,
+    /// Optional case-insensitive substring filter on Workspace display name or Owner name/email.
+    #[prost(string, tag = "5")]
+    pub query: ::prost::alloc::string::String,
 }
 /// One page of Workspaces.
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -15437,6 +15731,9 @@ pub struct ListOrganizationWorkspacesResponse {
     /// Empty at end.
     #[prost(string, tag = "2")]
     pub next_page_token: ::prost::alloc::string::String,
+    /// The order this server applied, or unspecified when legacy ID order ran.
+    #[prost(enumeration = "OrganizationWorkspaceOrder", tag = "3")]
+    pub applied_order: i32,
 }
 /// Owner assignment. A current Member is promoted; a current Owner is unchanged.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -15470,6 +15767,47 @@ pub struct RestoreOrganizationWorkspaceRequest {
     /// Required current etag.
     #[prost(string, tag = "2")]
     pub etag: ::prost::alloc::string::String,
+}
+/// Sort order for Organization Workspaces.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum OrganizationWorkspaceOrder {
+    /// Unspecified; keeps legacy Workspace ID byte order for rolling-upgrade callers.
+    Unspecified = 0,
+    /// Display name A–Z, then Workspace ID.
+    NameAsc = 1,
+    /// Display name Z–A, then Workspace ID.
+    NameDesc = 2,
+    /// Active first, then Archived; ties break by display name ascending.
+    StateAsc = 3,
+    /// Archived first, then Active; ties break by display name ascending.
+    StateDesc = 4,
+}
+impl OrganizationWorkspaceOrder {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "ORGANIZATION_WORKSPACE_ORDER_UNSPECIFIED",
+            Self::NameAsc => "ORGANIZATION_WORKSPACE_ORDER_NAME_ASC",
+            Self::NameDesc => "ORGANIZATION_WORKSPACE_ORDER_NAME_DESC",
+            Self::StateAsc => "ORGANIZATION_WORKSPACE_ORDER_STATE_ASC",
+            Self::StateDesc => "ORGANIZATION_WORKSPACE_ORDER_STATE_DESC",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "ORGANIZATION_WORKSPACE_ORDER_UNSPECIFIED" => Some(Self::Unspecified),
+            "ORGANIZATION_WORKSPACE_ORDER_NAME_ASC" => Some(Self::NameAsc),
+            "ORGANIZATION_WORKSPACE_ORDER_NAME_DESC" => Some(Self::NameDesc),
+            "ORGANIZATION_WORKSPACE_ORDER_STATE_ASC" => Some(Self::StateAsc),
+            "ORGANIZATION_WORKSPACE_ORDER_STATE_DESC" => Some(Self::StateDesc),
+            _ => None,
+        }
+    }
 }
 /// Generated client implementations.
 pub mod organization_workspace_service_client {

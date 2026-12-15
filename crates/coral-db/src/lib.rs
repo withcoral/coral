@@ -87,7 +87,10 @@ pub use error::{Error, sqlx_error_is_serialization_conflict, sqlx_error_is_uniqu
 pub use executor::QueryExecutor;
 pub use migration::{MigrationPlan, MigrationProgress, MigrationReport, migration_plan};
 pub use options::DatabaseOptions;
-pub use page::{Page, PageKey, PageRequest, PageSize, text_key_order};
+pub use page::{
+    Page, PageKey, PageRequest, PageSize, ascii_contains, ascii_lowercase_key, keyset_after,
+    text_expr_order, text_key_order,
+};
 pub use query::{col, column};
 pub use time::{Clock, SystemClock, UnixNanos};
 pub use transaction::{RowLock, Transaction, TransactionToken};

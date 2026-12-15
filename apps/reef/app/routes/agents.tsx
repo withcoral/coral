@@ -9,6 +9,8 @@ import {
   mutationForm,
   workspaceName,
 } from '@/lib/management.server'
+import { AgentOrder } from '@/generated/coral/management/v1/agent_pb'
+import { parseAgentsListParams } from '@/lib/management-list.server'
 import { agentView } from '@/lib/management-views.server'
 import { authorizedWorkspace } from '@/lib/workspace-route.server'
 import { AgentsPage } from '@/views/management/agents-page'
@@ -24,14 +26,22 @@ export async function loader({ request, context, params }: Route.LoaderArgs) {
     const { api, workspace: w } = await authorizedWorkspace(context, params.workspace, {
       ownerOnly: true,
     })
+    const listParams = parseAgentsListParams(new URL(request.url))
     const page = await api.agents.listAgents({
       parent: w.name,
-      pageToken: new URL(request.url).searchParams.get('page') ?? '',
+      pageToken: listParams.pageToken,
+      orderBy: listParams.orderBy,
+      status: listParams.status,
+      query: listParams.query,
     })
     return data({
       workspace: w,
       agents: page.agents.map(agentView),
       nextPage: page.nextPageToken,
+      list: {
+        ...listParams.view,
+        serverApplied: page.appliedOrder !== AgentOrder.UNSPECIFIED,
+      },
       form: formContext(context),
     })
   } catch (error) {

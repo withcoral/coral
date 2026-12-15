@@ -256,6 +256,57 @@ async fn upstream_identity_holders(
     .await
 }
 
+/// Reads one sorted, filtered forward page of current Organization Memberships
+/// (up to `query.size + 1` rows) inside an already Owner-authorized snapshot,
+/// composing the workspace member table with `coral-auth`'s joined predicates.
+pub(super) async fn list_organization_memberships_query(
+    tx: &mut Transaction<'_>,
+    invite_mode: coral_workspace::InviteMode,
+    query: &coral_workspace::OrganizationMembershipQuery,
+) -> Result<Vec<coral_workspace::OrganizationMembership>, Error> {
+    let joined_predicate = |member_user_id: Expr| match invite_mode {
+        coral_workspace::InviteMode::CredentialLink => {
+            crate::sign_in_credentials::repository::has_credential_expr(member_user_id)
+        }
+        coral_workspace::InviteMode::IdentityProvider | coral_workspace::InviteMode::None => {
+            has_identifier_expr(member_user_id)
+        }
+    };
+    Ok(
+        coral_workspace::organization_member_repository::current_memberships_query(
+            tx,
+            query,
+            invite_mode,
+            joined_predicate,
+        )
+        .await?,
+    )
+}
+
+/// SQL predicate: whether `member_user_id` holds a User Identifier in the
+/// store or a legacy OIDC Subject on `users.subject`.
+fn has_identifier_expr(member_user_id: Expr) -> Expr {
+    let in_store = Expr::exists(
+        Query::select()
+            .expr(Expr::val(1_i64))
+            .from(UserIdentifiers::Table)
+            .and_where(
+                Expr::col((UserIdentifiers::Table, UserIdentifiers::UserId))
+                    .eq(member_user_id.clone()),
+            )
+            .to_owned(),
+    );
+    let on_users = Expr::exists(
+        Query::select()
+            .expr(Expr::val(1_i64))
+            .from(Users::Table)
+            .and_where(Expr::col((Users::Table, Users::UserId)).eq(member_user_id))
+            .and_where(Expr::col((Users::Table, Users::Subject)).is_not_null())
+            .to_owned(),
+    );
+    in_store.or(on_users)
+}
+
 /// The Users among `users` holding a User Identifier in the store or a Subject
 /// from before the store on `users.subject`, read in one statement.
 pub(super) async fn identifier_holders_among(

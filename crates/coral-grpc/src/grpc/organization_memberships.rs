@@ -2,7 +2,10 @@ use super::status::{self, invalid, safe_status};
 use super::workspaces::{RollingPageToken, auth_error, change, error, invite_mode, profile};
 use super::{GrpcServices, ResourcePath, management as wire};
 use coral_auth::credential_links::CredentialLinkIssuance;
-use coral_workspace::{IfMatch, OrganizationRole, RequestId, UserId};
+use coral_workspace::{
+    IfMatch, MemberCursor, MemberOrder, OrganizationMemberState, OrganizationMembershipQuery,
+    OrganizationRole, RequestId, UserId, parse_list_query,
+};
 use tonic::{Request, Response, Status};
 
 pub(super) fn member_name(user: &UserId) -> String {
@@ -91,6 +94,61 @@ fn parse_role(value: i32) -> Result<OrganizationRole, Status> {
     }
 }
 
+fn parse_order(value: i32) -> Result<(MemberOrder, wire::OrganizationMembershipOrder), Status> {
+    match wire::OrganizationMembershipOrder::try_from(value) {
+        Ok(wire::OrganizationMembershipOrder::Unspecified) => {
+            Ok((MemberOrder::UserId, wire::OrganizationMembershipOrder::Unspecified))
+        }
+        Ok(wire::OrganizationMembershipOrder::NameAsc) => {
+            Ok((MemberOrder::NameAsc, wire::OrganizationMembershipOrder::NameAsc))
+        }
+        Ok(wire::OrganizationMembershipOrder::NameDesc) => {
+            Ok((MemberOrder::NameDesc, wire::OrganizationMembershipOrder::NameDesc))
+        }
+        Ok(wire::OrganizationMembershipOrder::EmailAsc) => {
+            Ok((MemberOrder::EmailAsc, wire::OrganizationMembershipOrder::EmailAsc))
+        }
+        Ok(wire::OrganizationMembershipOrder::EmailDesc) => {
+            Ok((MemberOrder::EmailDesc, wire::OrganizationMembershipOrder::EmailDesc))
+        }
+        Ok(wire::OrganizationMembershipOrder::RoleAsc) => {
+            Ok((MemberOrder::RoleAsc, wire::OrganizationMembershipOrder::RoleAsc))
+        }
+        Ok(wire::OrganizationMembershipOrder::RoleDesc) => {
+            Ok((MemberOrder::RoleDesc, wire::OrganizationMembershipOrder::RoleDesc))
+        }
+        Ok(wire::OrganizationMembershipOrder::StateAsc) => {
+            Ok((MemberOrder::StateAsc, wire::OrganizationMembershipOrder::StateAsc))
+        }
+        Ok(wire::OrganizationMembershipOrder::StateDesc) => {
+            Ok((MemberOrder::StateDesc, wire::OrganizationMembershipOrder::StateDesc))
+        }
+        Err(_) => Err(invalid()),
+    }
+}
+
+fn parse_role_filter(value: i32) -> Result<Option<OrganizationRole>, Status> {
+    match wire::OrganizationRole::try_from(value) {
+        Ok(wire::OrganizationRole::Unspecified) => Ok(None),
+        Ok(wire::OrganizationRole::Owner) => Ok(Some(OrganizationRole::Owner)),
+        Ok(wire::OrganizationRole::Member) => Ok(Some(OrganizationRole::Member)),
+        Err(_) => Err(invalid()),
+    }
+}
+
+fn parse_state_filter(value: i32) -> Result<Option<OrganizationMemberState>, Status> {
+    match wire::OrganizationMemberState::try_from(value) {
+        Ok(wire::OrganizationMemberState::Unspecified) => Ok(None),
+        Ok(wire::OrganizationMemberState::Enabled) => Ok(Some(OrganizationMemberState::Enabled)),
+        Ok(wire::OrganizationMemberState::Invited) => Ok(Some(OrganizationMemberState::Invited)),
+        Ok(wire::OrganizationMemberState::NotJoined) => {
+            Ok(Some(OrganizationMemberState::NotJoined))
+        }
+        Ok(wire::OrganizationMemberState::Disabled) => Ok(Some(OrganizationMemberState::Disabled)),
+        Err(_) => Err(invalid()),
+    }
+}
+
 #[tonic::async_trait]
 impl wire::organization_membership_service_server::OrganizationMembershipService for GrpcServices {
     async fn get_current_organization_membership(
@@ -114,12 +172,31 @@ impl wire::organization_membership_service_server::OrganizationMembershipService
     ) -> Result<Response<wire::ListOrganizationMembershipsResponse>, Status> {
         let actor = self.management_user(&request).await?;
         let input = request.into_inner();
+        let (order, wire_order) = parse_order(input.order_by)?;
+        let role_filter = parse_role_filter(input.role)?;
+        let state_filter = parse_state_filter(input.state)?;
+        let text_query = parse_list_query(&input.query).map_err(error)?;
         let scope = format!("{}:organizationMemberships", actor.user_id());
         let token = RollingPageToken::new(&scope, "organizationMemberships/");
-        let asked = token.page_request::<UserId>(input.page_size, &input.page_token)?;
+        let is_legacy = order == MemberOrder::UserId;
+        let (size, after) = token.sorted_page_request::<UserId, MemberCursor>(
+            is_legacy,
+            input.page_size,
+            &input.page_token,
+            MemberCursor::UserId,
+            |t| MemberCursor::from_organization_cursor(order, t),
+        )?;
+        let query = OrganizationMembershipQuery {
+            order,
+            after,
+            size,
+            role: role_filter,
+            state: state_filter,
+            query: text_query,
+        };
         let page = self
             .user_directory
-            .list_organization_memberships(&actor, &asked)
+            .list_organization_memberships_query(&actor, self.context.invite_mode, &query)
             .await
             .map_err(auth_error)?;
         let memberships = page
@@ -127,13 +204,22 @@ impl wire::organization_membership_service_server::OrganizationMembershipService
             .into_iter()
             .map(|listed| self.listed_membership(listed))
             .collect();
-        let next_page_token = token.next_page_token(page.next_after.as_ref())?;
+        let next_page_token = token.sorted_next_page_token(
+            is_legacy,
+            page.next_after.as_ref(),
+            |cursor| match cursor {
+                MemberCursor::UserId(uid) => Some(uid),
+                _ => None,
+            },
+            MemberCursor::to_cursor,
+        )?;
         Ok(Response::new(wire::ListOrganizationMembershipsResponse {
             memberships,
             next_page_token,
             invite_mode: invite_mode(self.context.invite_mode).into(),
             can_change_email: self.context.invite_mode.can_change_email(),
             can_resend_invitation: self.organization_people.can_resend_invitation(),
+            applied_order: wire_order.into(),
         }))
     }
 

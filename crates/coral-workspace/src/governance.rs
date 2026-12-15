@@ -153,6 +153,42 @@ impl WorkspaceModule {
         })
     }
 
+    /// Lists one sorted, filtered forward page of every Workspace in the
+    /// Organization, with its state and designated Owners.
+    ///
+    /// # Errors
+    ///
+    /// Rejects oversized page requests or mismatched cursors, or requires
+    /// current Organization Owner authority.
+    pub async fn list_organization_workspaces_query(
+        &self,
+        actor: &AuthenticatedUser,
+        query: &crate::OrganizationWorkspaceQuery,
+    ) -> Result<Page<OrganizationWorkspace, crate::OrganizationWorkspaceCursor>, Error> {
+        crate::management::require_page_size(query.size)?;
+        let mut tx = self.database.begin_read_snapshot().await?;
+        require_organization_owner(
+            &crate::organization::current_user(&mut tx, actor.user_id()).await?,
+        )?;
+        let page = crate::repository::workspaces_query(&mut tx, query).await?;
+        let workspace_ids: Vec<&WorkspaceId> = page.items.iter().map(Workspace::id).collect();
+        let mut owners = owners_for_workspaces(&mut tx, &workspace_ids).await?;
+        tx.commit().await?;
+        let items = page
+            .items
+            .into_iter()
+            .map(|workspace| OrganizationWorkspace {
+                metadata: workspace.metadata(),
+                owners: owners.remove(workspace.id()).unwrap_or_default(),
+                workspace,
+            })
+            .collect();
+        Ok(Page {
+            items,
+            next_after: page.next_after,
+        })
+    }
+
     /// Inspects one Workspace as an Organization Owner sees it.
     ///
     /// # Errors

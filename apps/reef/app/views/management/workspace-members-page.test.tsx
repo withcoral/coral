@@ -134,3 +134,34 @@ it('closes the dialog after a role change and leaves the page without a banner',
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   expect(screen.queryByText(message)).toBeNull()
 })
+
+// Catches: owner view merging unfiltered owners onto a server-filtered member page
+// or showing a duplicate Next owners pagination link when server sorting is active.
+it('trusts the server-filtered memberships page for owners without merging owners', () => {
+  renderRoute(
+    <WorkspaceMembersPage
+      workspace={workspace}
+      memberships={[ben]}
+      owners={[owner('ada', 'Ada')]}
+      ownMembership={null}
+      nextMembers="m2"
+      nextOwners="o2"
+      candidates={null}
+      list={{
+        column: 'name',
+        direction: 'ascending',
+        role: 'Member',
+        query: '',
+        serverApplied: true,
+      }}
+      form={{ csrf: 'test-csrf', requestId: 'test-request' }}
+    />,
+    { entry: '/workspaces/demo/members?role=member' },
+  )
+  expect(listed()).toEqual([['Ben', 'Member', 'Enabled', true]])
+  expect(screen.getByRole('link', { name: 'Next members' })).toHaveAttribute(
+    'href',
+    '/workspaces/demo/members?role=member&members=m2',
+  )
+  expect(screen.queryByRole('link', { name: 'Next owners' })).toBeNull()
+})

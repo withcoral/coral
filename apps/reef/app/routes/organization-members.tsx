@@ -13,11 +13,13 @@ import {
 } from '@/lib/management.server'
 import {
   type OrganizationMembership,
+  OrganizationMembershipOrder,
   OrganizationRole,
 } from '@/generated/coral/management/v1/organization_membership_pb'
 import { OrganizationMembersPage } from '@/views/management/organization-members-page'
 import type { InviteModeView, MemberState } from '@/views/management/types'
 import { refusalMetadata } from '@/lib/error-info.server'
+import { parseOrganizationMembersListParams } from '@/lib/management-list.server'
 import { inviteModeView, profileView } from '@/lib/management-views.server'
 import {
   enabledOrganizationPeople,
@@ -33,9 +35,14 @@ export async function loader({ request, context }: Route.LoaderArgs) {
   try {
     const all = management(context)
     const api = all.organizationMemberships
+    const listParams = parseOrganizationMembersListParams(new URL(request.url))
     const [result, current, workspaces, candidates] = await Promise.all([
       api.listOrganizationMemberships({
-        pageToken: new URL(request.url).searchParams.get('page') ?? '',
+        pageToken: listParams.pageToken,
+        orderBy: listParams.orderBy,
+        role: listParams.role,
+        state: listParams.state,
+        query: listParams.query,
       }),
       api.getCurrentOrganizationMembership({}),
       organizationWorkspaces(all),
@@ -64,6 +71,11 @@ export async function loader({ request, context }: Route.LoaderArgs) {
       candidates,
       currentUser: memberProfile(current).user,
       nextPage: result.nextPageToken,
+      list: {
+        ...listParams.view,
+        // Unset when talking to a previous-release Coral Instance during a rolling upgrade (ADR 0046).
+        serverApplied: result.appliedOrder !== OrganizationMembershipOrder.UNSPECIFIED,
+      },
       form: formContext(context),
     })
   } catch (error) {

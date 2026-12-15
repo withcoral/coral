@@ -244,6 +244,81 @@ impl WorkspaceModule {
         })
     }
 
+    /// Reads one sorted, filtered forward page of current Agents and etags in
+    /// one Owner-authorized snapshot, evaluating readiness against `now`.
+    /// # Errors
+    /// Rejects oversized page requests or mismatched cursors, or denies
+    /// non-Owners; archived Workspaces remain inspectable.
+    pub async fn inspect_agents_query(
+        &self,
+        actor: &AuthenticatedUser,
+        workspace: &WorkspaceId,
+        now: UnixNanos,
+        query: &crate::AgentQuery,
+    ) -> Result<Page<AgentInspection, crate::AgentCursor>, Error> {
+        require_page_size(query.size)?;
+        let mut tx = self.database.begin_read_snapshot().await?;
+        let evidence = self
+            .check_owner_inspection_in_transaction(&mut tx, actor, workspace)
+            .await?;
+        let workspace_state = evidence.workspace().state();
+        let mut rows = crate::agent_repository::list_page_query(
+            &mut tx,
+            workspace,
+            workspace_state,
+            now,
+            query,
+        )
+        .await?;
+        let size = usize::try_from(query.size.get()).unwrap_or(usize::MAX);
+        let has_more = rows.len() > size;
+        rows.truncate(size);
+        let agent_ids: Vec<&PrincipalId> = rows
+            .iter()
+            .map(|(agent, _metadata)| agent.principal().id())
+            .collect();
+        let mut registrations =
+            crate::agent_repository::registrations_for_agents(&mut tx, workspace, &agent_ids)
+                .await?
+                .into_iter()
+                .map(|registration| (registration.0.agent_id().clone(), registration))
+                .collect::<HashMap<_, _>>();
+        let creator_ids: Vec<&UserId> = rows
+            .iter()
+            .map(|(agent, _metadata)| agent.created_by())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let creators = crate::profile::read_profiles_for_users(&mut tx, &creator_ids).await?;
+        tx.commit().await?;
+        let items = rows
+            .into_iter()
+            .map(|(agent, agent_metadata)| {
+                let (registration, registration_metadata) = registrations
+                    .remove(agent.principal().id())
+                    .ok_or(Error::AgentNotFound)?;
+                Ok(AgentInspection {
+                    agent_metadata,
+                    registration_metadata,
+                    registration,
+                    workspace_state,
+                    creator_profile: creators.of(agent.created_by()),
+                    agent,
+                })
+            })
+            .collect::<Result<Vec<_>, Error>>()?;
+        let next_after = items.last().filter(|_| has_more).map(|view| {
+            crate::AgentCursor::for_row(
+                query.order,
+                view.agent.principal().id(),
+                view.agent.display_name(),
+                !view.access_blockers(now).is_empty(),
+                &view.creator_profile,
+            )
+        });
+        Ok(Page { items, next_after })
+    }
+
     /// Checks that the User may inspect what only a Workspace Owner sees, in
     /// the caller's read snapshot.
     pub(super) async fn check_owner_inspection_in_transaction(
@@ -330,6 +405,63 @@ impl WorkspaceModule {
         })
     }
 
+    /// Reads one sorted, filtered forward page of designated Memberships and
+    /// current etags in one Owner-authorized snapshot.
+    /// # Errors
+    /// Rejects oversized page requests or mismatched cursors, or denies
+    /// non-Owners and conceals inaccessible Workspaces.
+    pub async fn inspect_memberships_query(
+        &self,
+        actor: &AuthenticatedUser,
+        workspace: &WorkspaceId,
+        query: &crate::WorkspaceMembershipQuery,
+    ) -> Result<
+        Page<
+            (
+                crate::WorkspaceMembership,
+                ResourceMetadata,
+                crate::UserProfile,
+                bool,
+            ),
+            crate::MemberCursor,
+        >,
+        Error,
+    > {
+        require_page_size(query.size)?;
+        let mut tx = self.database.begin_read_snapshot().await?;
+        self.check_owner_inspection_in_transaction(&mut tx, actor, workspace)
+            .await?;
+        let mut rows =
+            crate::repository::list_memberships_query(&mut tx, workspace, query).await?;
+        let size = usize::try_from(query.size.get()).unwrap_or(usize::MAX);
+        let has_more = rows.len() > size;
+        rows.truncate(size);
+        let users: Vec<&UserId> = rows
+            .iter()
+            .map(|(member, _metadata)| member.user_id())
+            .collect();
+        let profiles = crate::profile::read_profiles_for_users(&mut tx, &users).await?;
+        let enabled = crate::organization::enabled_among_users(&mut tx, &users).await?;
+        tx.commit().await?;
+        let items: Vec<_> = rows
+            .into_iter()
+            .map(|(member, meta)| {
+                let profile = profiles.of(member.user_id());
+                let is_enabled = enabled.contains(member.user_id());
+                (member, meta, profile, is_enabled)
+            })
+            .collect();
+        let next_after = items.last().filter(|_| has_more).map(|(member, _, profile, is_enabled)| {
+            crate::MemberCursor::for_workspace_member(
+                query.order,
+                profile,
+                member.role(),
+                *is_enabled,
+            )
+        });
+        Ok(Page { items, next_after })
+    }
+
     /// Inspects an exact Membership; ordinary Members see only themselves.
     /// The flag reports whether the Member's Organization Membership is enabled.
     /// # Errors
@@ -382,6 +514,39 @@ impl WorkspaceModule {
             items,
             next_after: page.next_after,
         })
+    }
+
+    /// Reads one sorted, filtered forward page of the safe designated-Owner
+    /// directory; not a Membership list or private-work grant.
+    /// # Errors
+    /// Rejects oversized page requests or mismatched cursors, or conceals
+    /// inaccessible Workspaces.
+    pub async fn list_owners_query(
+        &self,
+        actor: &AuthenticatedUser,
+        workspace: &WorkspaceId,
+        query: &crate::WorkspaceOwnerQuery,
+    ) -> Result<Page<crate::WorkspaceOwner, crate::MemberCursor>, Error> {
+        require_page_size(query.size)?;
+        let mut tx = self.database.begin_read_snapshot().await?;
+        self.check_in_transaction(&mut tx, actor, workspace, WorkspaceAction::Inspect)
+            .await?;
+        let mut rows =
+            crate::repository::list_owner_memberships_query(&mut tx, workspace, query).await?;
+        let size = usize::try_from(query.size.get()).unwrap_or(usize::MAX);
+        let has_more = rows.len() > size;
+        rows.truncate(size);
+        let items = crate::governance::workspace_owners(&mut tx, &rows).await?;
+        tx.commit().await?;
+        let next_after = items.last().filter(|_| has_more).map(|owner| {
+            crate::MemberCursor::for_workspace_member(
+                query.order,
+                &owner.profile,
+                crate::WorkspaceRole::Owner,
+                owner.enabled,
+            )
+        });
+        Ok(Page { items, next_after })
     }
 
     /// Inspects one Workspace and its concurrency metadata in one authority snapshot.

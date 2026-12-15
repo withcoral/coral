@@ -7,14 +7,22 @@ import { Status } from '@/wax/components/status'
 import { AgentKeyDialog } from './agent-key-dialog'
 import { ActionDialog, ActionNotice, NameInput } from './forms'
 import { ArchivedBanner, ManagementLayout, trail } from './layout'
+import {
+  comparePeopleByName,
+  useDebouncedQuery,
+  useListSearchParams,
+  useTableSort,
+  type AgentListQuery,
+  type AgentSortColumn,
+  type AgentStatusOption,
+  type SortDirection,
+} from './list-controls'
 import { Person } from './person'
 import type { ActionResult, AgentView, FormContext, WorkspaceView } from './types'
 import * as styles from './management.css'
 import { filterQuery } from '@/wax/utils/filter-query'
 
-type StatusFilter = 'all' | 'ready' | 'blocked'
-
-const STATUS_FILTERS: readonly PickerOption<StatusFilter>[] = [
+const STATUS_FILTERS: readonly PickerOption<AgentStatusOption>[] = [
   { value: 'all', label: 'All statuses', icon: 'ListFilter' },
   { value: 'ready', label: 'Ready', icon: 'CircleCheck' },
   // The same shape a blocked row's status shows.
@@ -23,30 +31,99 @@ const STATUS_FILTERS: readonly PickerOption<StatusFilter>[] = [
 
 const FILTER_ID = 'agents-filter'
 
+function sortAgents(
+  rows: readonly AgentView[],
+  column: AgentSortColumn,
+  direction: SortDirection,
+): AgentView[] {
+  const way = direction === 'ascending' ? 1 : -1
+  return rows.toSorted((a, b) => {
+    switch (column) {
+      case 'name':
+        return way * Table.compareText(a.displayName, b.displayName) || a.name.localeCompare(b.name)
+      case 'status': {
+        const aRank = a.accessBlockers.length > 0 ? 0 : 1
+        const bRank = b.accessBlockers.length > 0 ? 0 : 1
+        return (
+          way * (aRank - bRank) ||
+          Table.compareText(a.displayName, b.displayName) ||
+          a.name.localeCompare(b.name)
+        )
+      }
+      case 'creator':
+        return (
+          comparePeopleByName(a.creator, b.creator, direction) ||
+          Table.compareText(a.displayName, b.displayName) ||
+          a.name.localeCompare(b.name)
+        )
+    }
+  })
+}
+
 export interface AgentsPageProps {
   workspace: WorkspaceView
   agents: AgentView[]
   nextPage: string
+  list?: AgentListQuery
   form: FormContext
   pending?: boolean
   result?: ActionResult
 }
 
-export function AgentsPage({ workspace: w, agents, nextPage, form, result }: AgentsPageProps) {
+export function AgentsPage({
+  workspace: w,
+  agents,
+  nextPage,
+  list,
+  form,
+  result,
+}: AgentsPageProps) {
   const active = w.state === 'active'
   const [dialogResult, setDialogResult] = useState<ActionResult>()
   const [createOpen, setCreateOpen] = useState(false)
   const createTrigger = useRef<HTMLButtonElement>(null)
   const notice = dialogResult ?? result
   const agentsPath = `${w.path}/agents`
-  const [input, setInput] = useState('')
-  const [status, setStatus] = useState<StatusFilter>('all')
-  const query = filterQuery(useDeferredValue(input))
-  const shown = agents.filter(
-    (a) =>
-      query.matches(a.displayName) &&
-      (status === 'all' || (status === 'blocked') === a.accessBlockers.length > 0),
+  const [localInput, setLocalInput] = useState('')
+  const [localStatus, setLocalStatus] = useState<AgentStatusOption>('all')
+
+  const { update, pageHref } = useListSearchParams(['page'])
+  const [serverInput, onServerInputChange] = useDebouncedQuery(
+    list?.query ?? '',
+    list ? (next) => update({ q: next.trim() || null }) : null,
   )
+
+  const input = list ? serverInput : localInput
+  const setInput = list ? onServerInputChange : setLocalInput
+  const status = list ? list.status : localStatus
+  const setStatus = (next: AgentStatusOption) => {
+    if (list) update({ status: next === 'all' ? null : next })
+    else setLocalStatus(next)
+  }
+  const {
+    column: sortColumn,
+    direction: sortDirection,
+    control: sort,
+  } = useTableSort<AgentSortColumn>({
+    defaultColumn: 'name',
+    server: list,
+    onUpdate: update,
+  })
+
+  const query = filterQuery(useDeferredValue(input))
+  const serverApplied = list?.serverApplied === true
+  const hasActiveFilter = status !== 'all' || Boolean(query.text)
+  const shown = serverApplied
+    ? agents
+    : sortAgents(
+        agents.filter(
+          (a) =>
+            query.matches(a.displayName) &&
+            (status === 'all' || (status === 'blocked') === a.accessBlockers.length > 0),
+        ),
+        sortColumn,
+        sortDirection,
+      )
   const table = Table.useRowCursor({ filterId: FILTER_ID })
   // The key shows once, in a dialog whose only exit is copying it.
   const [savedKey, setSavedKey] = useState<string | null>(null)
@@ -91,7 +168,7 @@ export function AgentsPage({ workspace: w, agents, nextPage, form, result }: Age
       <CatalogToolbar
         title="Agents"
         // With no agents, the empty state offers the button instead.
-        action={agents.length > 0 ? createButton(toolbarActionLabel) : undefined}
+        action={agents.length > 0 || hasActiveFilter ? createButton(toolbarActionLabel) : undefined}
         filter={{
           id: FILTER_ID,
           label: 'Filter agents',
@@ -116,14 +193,27 @@ export function AgentsPage({ workspace: w, agents, nextPage, form, result }: Age
         // The rows scroll under the heading, so the table never outgrows the page.
         bounded
         columns={[
-          { label: 'Name', width: { fill: 3 } },
-          { label: 'Status', width: { fill: 1.2 } },
-          { label: 'Created by', width: { fill: 1.6 } },
+          { width: { fill: 3 } },
+          { width: { fill: 1.2 } },
+          { width: { fill: 1.6 } },
           { ariaLabel: 'Settings', width: 48 },
         ]}
       >
-        <Table.Head />
-        {agents.length === 0 ? (
+        <Table.Head>
+          <Table.Row>
+            <Table.SortHeading sort={sort} column="name">
+              Name
+            </Table.SortHeading>
+            <Table.SortHeading sort={sort} column="status">
+              Status
+            </Table.SortHeading>
+            <Table.SortHeading sort={sort} column="creator">
+              Created by
+            </Table.SortHeading>
+            <Table.Heading ariaLabel="Settings" />
+          </Table.Row>
+        </Table.Head>
+        {shown.length === 0 && !hasActiveFilter ? (
           <Table.Status>
             <EmptyPage
               fullSize={false}
@@ -165,7 +255,7 @@ export function AgentsPage({ workspace: w, agents, nextPage, form, result }: Age
       </Table.Container>
       {nextPage && (
         <div className={styles.row}>
-          <Button.InternalLink to={`${agentsPath}?page=${encodeURIComponent(nextPage)}`}>
+          <Button.InternalLink to={pageHref('page', nextPage, agentsPath)}>
             Next page
           </Button.InternalLink>
         </div>

@@ -1,9 +1,13 @@
 //! Profile persistence mechanics; callers own authorization, ordering, and commit.
 use super::profile::VerifiedUserProfile;
+use crate::list_query::{MemberCursor, MemberOrder};
 use crate::list_repository::Users;
 use crate::{Error, UserId};
-use coral_db::{Transaction, UnixNanos};
-use sea_query::{Alias, Expr, ExprTrait as _, Iden, OnConflict, Query};
+use coral_db::{DatabaseSystem, Transaction, UnixNanos};
+use sea_query::{
+    Alias, CaseStatement, Expr, ExprTrait as _, Iden, IntoColumnRef, OnConflict, Order, Query,
+    SelectStatement,
+};
 use std::collections::HashMap;
 
 #[derive(Iden)]
@@ -334,4 +338,230 @@ pub(super) async fn write_name(
     )
     .await?;
     Ok(())
+}
+
+/// Left-joins `user_profiles` onto `statement` by matching `user_id_col`.
+pub(super) fn left_join(statement: &mut SelectStatement, user_id_col: impl IntoColumnRef) {
+    statement.left_join(
+        UserProfiles::Table,
+        Expr::col((UserProfiles::Table, UserProfiles::UserId)).equals(user_id_col),
+    );
+}
+
+/// `0` when the joined `user_profiles` row has a non-empty display name, `1`
+/// otherwise, so unnamed rows stay after named rows in both directions.
+pub(super) fn has_no_name_expr() -> Expr {
+    CaseStatement::new()
+        .case(
+            Expr::col((UserProfiles::Table, UserProfiles::Name))
+                .is_null()
+                .or(Expr::col((UserProfiles::Table, UserProfiles::Name)).eq("")),
+            1_i64,
+        )
+        .finally(0_i64)
+        .into()
+}
+
+/// Lowercased display name when named, or lowercased email when unnamed,
+/// collated in byte order on both `SQLite` and Postgres.
+pub(super) fn name_sort_label_expr(system: DatabaseSystem) -> Expr {
+    let email_key = Expr::col((UserProfiles::Table, UserProfiles::EmailKey)).if_null("");
+    let name_col = Expr::col((UserProfiles::Table, UserProfiles::Name)).if_null("");
+    let raw: Expr = CaseStatement::new()
+        .case(
+            Expr::col((UserProfiles::Table, UserProfiles::Name))
+                .is_null()
+                .or(Expr::col((UserProfiles::Table, UserProfiles::Name)).eq("")),
+            email_key,
+        )
+        .finally(name_col)
+        .into();
+    coral_db::ascii_lowercase_key(system, raw)
+}
+
+/// `0` when the joined `user_profiles` row has a non-empty email, `1` otherwise.
+pub(super) fn has_no_email_expr() -> Expr {
+    CaseStatement::new()
+        .case(
+            Expr::col((UserProfiles::Table, UserProfiles::EmailKey))
+                .is_null()
+                .or(Expr::col((UserProfiles::Table, UserProfiles::EmailKey)).eq("")),
+            1_i64,
+        )
+        .finally(0_i64)
+        .into()
+}
+
+/// Lowercased email collated in byte order on both `SQLite` and Postgres.
+pub(super) fn email_sort_expr(system: DatabaseSystem) -> Expr {
+    coral_db::ascii_lowercase_key(
+        system,
+        Expr::col((UserProfiles::Table, UserProfiles::EmailKey)).if_null(""),
+    )
+}
+
+/// Whether the joined `user_profiles` row's name or email contains
+/// `needle_ascii_lower`.
+pub(super) fn matches_query_expr(system: DatabaseSystem, needle_ascii_lower: &str) -> Expr {
+    let name_match = coral_db::ascii_contains(
+        system,
+        Expr::col((UserProfiles::Table, UserProfiles::Name)).if_null(""),
+        needle_ascii_lower,
+    );
+    let email_match = coral_db::ascii_contains(
+        system,
+        Expr::col((UserProfiles::Table, UserProfiles::EmailKey)).if_null(""),
+        needle_ascii_lower,
+    );
+    name_match.or(email_match)
+}
+
+/// Applies Member sorting and keyset cursor continuation to a query that has
+/// already left-joined `user_profiles`.
+pub(super) fn apply_member_order_and_cursor(
+    statement: &mut SelectStatement,
+    system: DatabaseSystem,
+    user_id_col: impl IntoColumnRef,
+    role_rank_expr: Expr,
+    state_rank_expr: Expr,
+    order: MemberOrder,
+    after: Option<&MemberCursor>,
+) -> Result<(), Error> {
+    if let Some(cursor) = after
+        && !cursor.matches_order(order)
+    {
+        return Err(Error::InvalidInput(
+            "list cursor does not match requested order".to_string(),
+        ));
+    }
+    let uid = coral_db::text_key_order(system, user_id_col);
+    match order {
+        MemberOrder::UserId => {
+            if let Some(MemberCursor::UserId(after_id)) = after {
+                statement.and_where(uid.clone().gt(after_id.as_str()));
+            }
+            statement.order_by_expr(uid, Order::Asc);
+        }
+        MemberOrder::NameAsc | MemberOrder::NameDesc => {
+            apply_member_text_order(
+                statement,
+                has_no_name_expr(),
+                name_sort_label_expr(system),
+                uid,
+                direction(order == MemberOrder::NameAsc),
+                after.and_then(|c| match c {
+                    MemberCursor::Name {
+                        has_no_name,
+                        label,
+                        user_id,
+                    } => Some((*has_no_name, label.as_str(), user_id)),
+                    _ => None,
+                }),
+            );
+        }
+        MemberOrder::EmailAsc | MemberOrder::EmailDesc => {
+            apply_member_text_order(
+                statement,
+                has_no_email_expr(),
+                email_sort_expr(system),
+                uid,
+                direction(order == MemberOrder::EmailAsc),
+                after.and_then(|c| match c {
+                    MemberCursor::Email {
+                        has_no_email,
+                        email,
+                        user_id,
+                    } => Some((*has_no_email, email.as_str(), user_id)),
+                    _ => None,
+                }),
+            );
+        }
+        MemberOrder::RoleAsc | MemberOrder::RoleDesc => {
+            apply_member_ranked_order(
+                statement,
+                system,
+                role_rank_expr,
+                uid,
+                direction(order == MemberOrder::RoleAsc),
+                after.and_then(|c| match c {
+                    MemberCursor::Role {
+                        role_rank,
+                        has_no_name,
+                        label,
+                        user_id,
+                    } => Some((*role_rank, *has_no_name, label.as_str(), user_id)),
+                    _ => None,
+                }),
+            );
+        }
+        MemberOrder::StateAsc | MemberOrder::StateDesc => {
+            apply_member_ranked_order(
+                statement,
+                system,
+                state_rank_expr,
+                uid,
+                direction(order == MemberOrder::StateAsc),
+                after.and_then(|c| match c {
+                    MemberCursor::State {
+                        state_rank,
+                        has_no_name,
+                        label,
+                        user_id,
+                    } => Some((*state_rank, *has_no_name, label.as_str(), user_id)),
+                    _ => None,
+                }),
+            );
+        }
+    }
+    Ok(())
+}
+
+const fn direction(asc: bool) -> Order {
+    if asc { Order::Asc } else { Order::Desc }
+}
+
+fn apply_member_text_order(
+    statement: &mut SelectStatement,
+    missing_flag: Expr,
+    text_expr: Expr,
+    uid: Expr,
+    dir: Order,
+    after: Option<(bool, &str, &UserId)>,
+) {
+    if let Some((flag, after_text, after_id)) = after {
+        statement.and_where(coral_db::keyset_after(&[
+            (missing_flag.clone(), i64::from(flag).into(), Order::Asc),
+            (text_expr.clone(), after_text.into(), dir.clone()),
+            (uid.clone(), after_id.as_str().into(), Order::Asc),
+        ]));
+    }
+    statement
+        .order_by_expr(missing_flag, Order::Asc)
+        .order_by_expr(text_expr, dir)
+        .order_by_expr(uid, Order::Asc);
+}
+
+fn apply_member_ranked_order(
+    statement: &mut SelectStatement,
+    system: DatabaseSystem,
+    rank_expr: Expr,
+    uid: Expr,
+    dir: Order,
+    after: Option<(u8, bool, &str, &UserId)>,
+) {
+    let has_no_name = has_no_name_expr();
+    let label = name_sort_label_expr(system);
+    if let Some((rank, flag, after_label, after_id)) = after {
+        statement.and_where(coral_db::keyset_after(&[
+            (rank_expr.clone(), i64::from(rank).into(), dir.clone()),
+            (has_no_name.clone(), i64::from(flag).into(), Order::Asc),
+            (label.clone(), after_label.into(), Order::Asc),
+            (uid.clone(), after_id.as_str().into(), Order::Asc),
+        ]));
+    }
+    statement
+        .order_by_expr(rank_expr, dir)
+        .order_by_expr(has_no_name, Order::Asc)
+        .order_by_expr(label, Order::Asc)
+        .order_by_expr(uid, Order::Asc);
 }

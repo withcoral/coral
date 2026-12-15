@@ -17,9 +17,11 @@ pub use member_email::{
     EmailAdmission, EmailChanges, FirstOwnerProfile, InviteMode, ProfileNameChanges,
 };
 
-pub use repository::restrict_current_members;
+pub use repository::{current_memberships_query, restrict_current_members};
 
-pub(crate) use repository::{current_member_ids, enabled_member_total, removed_member_ids};
+pub(crate) use repository::{
+    current_member_ids, enabled_member_total, removed_member_ids, user_enabled_expr,
+};
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -656,6 +658,45 @@ impl OrganizationModule {
             items,
             next_after: page.next_after,
         })
+    }
+
+    /// Authorizes an Organization Owner directory read inside the caller's read
+    /// snapshot and validates the requested page size before any directory query runs.
+    ///
+    /// # Errors
+    ///
+    /// Rejects oversized page requests, or denies absent, disabled, or non-Owner authority.
+    pub async fn require_owner_directory_page_in_transaction(
+        tx: &mut Transaction<'_>,
+        actor: &AuthenticatedUser,
+        size: coral_db::PageSize,
+    ) -> Result<(), Error> {
+        crate::management::require_page_size(size)?;
+        require_owner(tx, actor).await
+    }
+
+    /// Reads the safe profile evidence for a page of current Organization
+    /// Memberships inside an already Owner-authorized read snapshot.
+    ///
+    /// # Errors
+    ///
+    /// Returns persistence or corrupt-data failures.
+    pub async fn hydrate_memberships_in_transaction(
+        tx: &mut Transaction<'_>,
+        memberships: Vec<OrganizationMembership>,
+    ) -> Result<Vec<(OrganizationMembership, crate::UserProfile)>, Error> {
+        let users: Vec<&UserId> = memberships
+            .iter()
+            .map(OrganizationMembership::user_id)
+            .collect();
+        let profiles = crate::profile::read_profiles_for_users(tx, &users).await?;
+        Ok(memberships
+            .into_iter()
+            .map(|membership| {
+                let profile = profiles.of(membership.user_id());
+                (membership, profile)
+            })
+            .collect())
     }
 
     /// Lists safe Organization administration evidence for a current Owner.

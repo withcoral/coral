@@ -26,7 +26,7 @@
 //! and a set commit one at a time and a removed User keeps no Sign-in
 //! Credential. No password and no hash reaches a `Debug` output or an error.
 
-mod repository;
+pub(crate) mod repository;
 #[cfg(test)]
 mod tests;
 

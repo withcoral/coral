@@ -273,6 +273,16 @@ fn page_size(limit: u32, size: i32, continuation: &str) -> Result<u32, Status> {
     Ok(if size == 0 { 30 } else { size })
 }
 
+/// The size of the page a list request asks for, bounded by [`coral_workspace::MAX_LIST_PAGE_SIZE`].
+fn list_page_size(size: i32, continuation: &str) -> Result<PageSize, Status> {
+    PageSize::new(page_size(
+        coral_workspace::MAX_LIST_PAGE_SIZE,
+        size,
+        continuation,
+    )?)
+    .ok_or_else(invalid)
+}
+
 /// The page a request asks for, of a list that its owner pages by the key `K`
 /// (ADR 0037): at most `size` items after the key that `after` spells, or
 /// from the start when it is empty. The cursor binds nothing, so the owner
@@ -355,6 +365,46 @@ impl<'a> RollingPageToken<'a> {
                 self.scope,
                 &format!("{}{}", self.legacy_prefix, key.to_cursor()),
             ),
+            None => Ok(String::new()),
+        }
+    }
+
+    /// Decodes either a legacy scoped/plain ID cursor (`is_legacy == true`) or
+    /// a sorted composite cursor via `parse_sorted`.
+    pub(super) fn sorted_page_request<Legacy: PageKey, Cursor>(
+        self,
+        is_legacy: bool,
+        size: i32,
+        token: &str,
+        wrap_legacy: impl FnOnce(Legacy) -> Cursor,
+        parse_sorted: impl FnOnce(&str) -> Option<Cursor>,
+    ) -> Result<(PageSize, Option<Cursor>), Status> {
+        if is_legacy {
+            let asked = self.page_request::<Legacy>(size, token)?;
+            Ok((asked.size, asked.after.map(wrap_legacy)))
+        } else {
+            let size = list_page_size(size, token)?;
+            let after = if token.is_empty() {
+                None
+            } else {
+                Some(parse_sorted(token).ok_or_else(invalid)?)
+            };
+            Ok((size, after))
+        }
+    }
+
+    /// Encodes `next_after` as either a legacy scoped token (`is_legacy == true`)
+    /// or a plain-text composite cursor via `to_cursor`.
+    pub(super) fn sorted_next_page_token<Legacy: PageKey, Cursor>(
+        self,
+        is_legacy: bool,
+        next_after: Option<&Cursor>,
+        extract_legacy: impl FnOnce(&Cursor) -> Option<&Legacy>,
+        to_cursor: impl FnOnce(&Cursor) -> String,
+    ) -> Result<String, Status> {
+        match next_after {
+            Some(cursor) if is_legacy => self.next_page_token(extract_legacy(cursor)),
+            Some(cursor) => Ok(to_cursor(cursor)),
             None => Ok(String::new()),
         }
     }

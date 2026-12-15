@@ -690,3 +690,54 @@ it('offers Change email only when allowed, surfaces named-holder refusal, and su
     },
   ])
 })
+
+// Catches: unnamed members interleaving with named members or sort buttons
+// failing to reorder columns and preserve active params on the next-page link.
+it('sorts named members A–Z before unnamed members by email and preserves query on Next members', async () => {
+  const memberships = [
+    member('brad', '', 'Invited', 'Owner'),
+    member('saul', 'Saúl Hernandez', 'Enabled', 'Owner'),
+    member('anna', '', 'Invited', 'Member'),
+    member('alberto', 'Alberto Morabito', 'Enabled', 'Member'),
+  ]
+  renderRoute(
+    <OrganizationMembersPage
+      inviteMode="credential_link"
+      memberships={memberships}
+      candidates={[]}
+      currentUser="users/saul"
+      nextPage="next-token"
+      form={form}
+    />,
+    { entry: '/organization/members?sort=email&dir=desc&role=owner' },
+  )
+
+  expect(listedNames()).toEqual([
+    'Alberto Morabito',
+    'Saúl Hernandez',
+    'anna@example.com',
+    'brad@example.com',
+  ])
+
+  const user = userEvent.setup()
+  await user.click(screen.getByRole('button', { name: 'Sort by name' }))
+  expect(listedNames()).toEqual([
+    'Saúl Hernandez',
+    'Alberto Morabito',
+    'brad@example.com',
+    'anna@example.com',
+  ])
+
+  await user.click(screen.getByRole('button', { name: 'Sort by role' }))
+  expect(listedNames()).toEqual([
+    'Saúl Hernandez',
+    'brad@example.com',
+    'Alberto Morabito',
+    'anna@example.com',
+  ])
+
+  expect(screen.getByRole('link', { name: 'Next members' })).toHaveAttribute(
+    'href',
+    '/organization/members?sort=email&dir=desc&role=owner&page=next-token',
+  )
+})

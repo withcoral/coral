@@ -2,8 +2,9 @@ use super::status::invalid;
 use super::workspaces::{RollingPageToken, change, error, mask, timestamp, workspace_id};
 use super::{GrpcServices, ResourcePath, management as wire};
 use coral_workspace::{
-    Agent, AgentDisplayName, AgentRegistration, AgentState, IfMatch, IssuedAgentCredential,
-    PrincipalId, RequestId, ResourceMetadata, WorkspaceId,
+    Agent, AgentCursor, AgentDisplayName, AgentOrder, AgentQuery, AgentRegistration, AgentState,
+    AgentStatusFilter, IfMatch, IssuedAgentCredential, PrincipalId, RequestId, ResourceMetadata,
+    WorkspaceId, parse_list_query,
 };
 use tonic::{Request, Response, Status};
 
@@ -108,6 +109,36 @@ fn agent_view(view: coral_workspace::AgentInspection, now: coral_db::UnixNanos) 
     result
 }
 
+fn parse_order(value: i32) -> Result<(AgentOrder, wire::AgentOrder), Status> {
+    match wire::AgentOrder::try_from(value) {
+        Ok(wire::AgentOrder::Unspecified) => {
+            Ok((AgentOrder::AgentId, wire::AgentOrder::Unspecified))
+        }
+        Ok(wire::AgentOrder::NameAsc) => Ok((AgentOrder::NameAsc, wire::AgentOrder::NameAsc)),
+        Ok(wire::AgentOrder::NameDesc) => Ok((AgentOrder::NameDesc, wire::AgentOrder::NameDesc)),
+        Ok(wire::AgentOrder::StatusAsc) => Ok((AgentOrder::StatusAsc, wire::AgentOrder::StatusAsc)),
+        Ok(wire::AgentOrder::StatusDesc) => {
+            Ok((AgentOrder::StatusDesc, wire::AgentOrder::StatusDesc))
+        }
+        Ok(wire::AgentOrder::CreatorAsc) => {
+            Ok((AgentOrder::CreatorAsc, wire::AgentOrder::CreatorAsc))
+        }
+        Ok(wire::AgentOrder::CreatorDesc) => {
+            Ok((AgentOrder::CreatorDesc, wire::AgentOrder::CreatorDesc))
+        }
+        Err(_) => Err(invalid()),
+    }
+}
+
+fn parse_status_filter(value: i32) -> Result<Option<AgentStatusFilter>, Status> {
+    match wire::AgentStatusFilter::try_from(value) {
+        Ok(wire::AgentStatusFilter::Unspecified) => Ok(None),
+        Ok(wire::AgentStatusFilter::Ready) => Ok(Some(AgentStatusFilter::Ready)),
+        Ok(wire::AgentStatusFilter::Blocked) => Ok(Some(AgentStatusFilter::Blocked)),
+        Err(_) => Err(invalid()),
+    }
+}
+
 #[tonic::async_trait]
 impl wire::agent_service_server::AgentService for GrpcServices {
     async fn create_agent(
@@ -137,26 +168,52 @@ impl wire::agent_service_server::AgentService for GrpcServices {
         let actor = self.management_user(&request).await?;
         let input = request.into_inner();
         let w = workspace_id(&input.parent)?;
+        let (order, wire_order) = parse_order(input.order_by)?;
+        let status_filter = parse_status_filter(input.status)?;
+        let text_query = parse_list_query(&input.query).map_err(error)?;
         let scope = format!("{}:{w}:agents", actor.user_id());
         let legacy_prefix = format!("workspaces/{w}/agents/");
         let token = RollingPageToken::new(&scope, &legacy_prefix);
-        let asked = token.page_request::<PrincipalId>(input.page_size, &input.page_token)?;
-        let page = self
-            .workspaces
-            .inspect_agents(&actor, &w, &asked)
-            .await
-            .map_err(error)?;
+        let is_legacy = order == AgentOrder::AgentId;
+        let (size, after) = token.sorted_page_request::<PrincipalId, AgentCursor>(
+            is_legacy,
+            input.page_size,
+            &input.page_token,
+            AgentCursor::AgentId,
+            |t| AgentCursor::from_cursor(order, t),
+        )?;
         // The request's time decides every Agent's blockers.
         let now = actor.now();
+        let query = AgentQuery {
+            order,
+            after,
+            size,
+            status: status_filter,
+            query: text_query,
+        };
+        let page = self
+            .workspaces
+            .inspect_agents_query(&actor, &w, now, &query)
+            .await
+            .map_err(error)?;
         let agents = page
             .items
             .into_iter()
             .map(|view| agent_view(view, now))
             .collect();
-        let next_page_token = token.next_page_token(page.next_after.as_ref())?;
+        let next_page_token = token.sorted_next_page_token(
+            is_legacy,
+            page.next_after.as_ref(),
+            |cursor| match cursor {
+                AgentCursor::AgentId(id) => Some(id),
+                _ => None,
+            },
+            AgentCursor::to_cursor,
+        )?;
         Ok(Response::new(wire::ListAgentsResponse {
             agents,
             next_page_token,
+            applied_order: wire_order.into(),
         }))
     }
     async fn get_agent(
