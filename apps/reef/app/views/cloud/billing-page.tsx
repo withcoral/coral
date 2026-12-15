@@ -13,6 +13,7 @@ import {
   type CloudBillingView,
   type CloudPlanId,
   type CloudSubscriptionStateId,
+  formatDollarsInputFromCents,
   formatUsdFromCents,
   formatUtcDate,
 } from './types'
@@ -82,7 +83,7 @@ export function BillingPage({ view: v, form, result, pending = false }: BillingP
 
   const overIncluded = v.executions.used > v.executions.included
   const currentLimitDollars =
-    v.monthlySpendLimitCents !== null ? String(v.monthlySpendLimitCents / 100) : ''
+    v.monthlySpendLimitCents !== null ? formatDollarsInputFromCents(v.monthlySpendLimitCents) : ''
   const limitReached = v.executionsPausedReason === 'spend_limit_reached'
 
   return (
@@ -242,7 +243,7 @@ export function BillingPage({ view: v, form, result, pending = false }: BillingP
                     key={currentLimitDollars}
                     defaultValue={currentLimitDollars}
                     id={spendInputId}
-                    maxLength={16}
+                    maxLength={32}
                     name="dollars"
                     placeholder="0"
                     required

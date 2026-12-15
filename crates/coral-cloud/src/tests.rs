@@ -640,14 +640,15 @@ async fn owner_gated_billing_plan_spend_limit_portal_and_delete_enforce_authorit
         .expect(1)
         .mount(&server)
         .await;
+    let max_safe: u64 = (1 << 53) - 1;
     Mock::given(method("PUT"))
         .and(path("/internal/v1/cell/billing/spend-cap"))
         .and(header("authorization", &format!("Bearer {VALID_TOKEN}")))
-        .and(body_json(json!({ "monthlySpendLimitCents": 25_000_000 })))
+        .and(body_json(json!({ "monthlySpendLimitCents": max_safe })))
         .respond_with(ResponseTemplate::new(200).set_body_json(billing_payload(
             "enterprise",
             vec!["external-secret-stores"],
-            Some(25_000_000),
+            Some(max_safe),
             None,
         )))
         .expect(1)
@@ -747,13 +748,14 @@ async fn owner_gated_billing_plan_spend_limit_portal_and_delete_enforce_authorit
         );
     }
 
-    // Raising the overage limit (`$250,000`) and clearing (`None`) succeed and lift the pause.
+    // Raising the overage limit up to `Number.MAX_SAFE_INTEGER` (`(1 << 53) - 1`)
+    // and clearing (`None`) succeed and lift the pause.
     clock.set(instant(2, 30));
     let raised = cloud
-        .set_spend_limit(&owner, Some(25_000_000))
+        .set_spend_limit(&owner, Some(max_safe))
         .await
-        .expect("raise overage spend limit");
-    assert_eq!(raised.monthly_spend_limit_cents, Some(25_000_000));
+        .expect("raise overage spend limit to safe-integer max");
+    assert_eq!(raised.monthly_spend_limit_cents, Some(max_safe));
     assert_eq!(cloud.paused_reason(), None);
 
     clock.set(instant(2, 40));

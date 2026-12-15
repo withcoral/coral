@@ -168,8 +168,8 @@ it('switches between Team and Enterprise plans and rejects unknown plan values',
 })
 
 it('validates $0+ monthly overage limits without an extra getCloudBilling round-trip, sets cents, and clears the limit', async () => {
-  // Invalid inputs (negative, malformed comma grouping, >2 decimal places, unsafe integer) fail with 400.
-  for (const invalidDollars of ['', '-1', '99,00', '1.999', '999999999999999']) {
+  // Invalid inputs (negative, malformed comma grouping, >2 decimal places, > MAX_SAFE_INTEGER) fail with 400.
+  for (const invalidDollars of ['', '-1', '99,00', '1.999', '90071992547409.92']) {
     const rejected = await post({
       intent: 'setSpendLimit',
       limitMode: 'set',
@@ -182,7 +182,7 @@ it('validates $0+ monthly overage limits without an extra getCloudBilling round-
   }
   expect(setSpendLimit).not.toHaveBeenCalled()
 
-  // Valid $0+ overage limits ($0, $0.00, $25, $1,000, $650.50, $250,000) convert to exact cents.
+  // Valid $0..=MAX_SAFE_INTEGER overage limits convert to exact cents without float rounding.
   const validCases: Array<[string, bigint]> = [
     ['0', 0n],
     ['$0.00', 0n],
@@ -190,6 +190,7 @@ it('validates $0+ monthly overage limits without an extra getCloudBilling round-
     ['1,000', 100000n],
     ['650.50', 65050n],
     ['250,000', 25000000n],
+    ['90071992547409.91', BigInt(Number.MAX_SAFE_INTEGER)],
   ]
   for (const [dollars, expectedCents] of validCases) {
     const saved = await post({
