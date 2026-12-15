@@ -308,10 +308,10 @@ it('keeps the split size and the source when the children remount for a new reco
   expect(document.querySelector('[data-line="1"]')!.closest('pre')).toBe(code)
 })
 
-// Catches: a minified one-line program rendering unreadably on one line, losing its
+// Catches: a minified one-line program failing to pretty-print on demand, losing its
 // highlighted call location when formatted, or copying reformatted code instead of
 // Coral's retained source.
-it('pretty-prints a minified program by default, maps its highlighted line, and lets you switch to Raw', async () => {
+it('starts in Raw view, pretty-prints on demand with mapped highlights, and keeps Copy exact', async () => {
   const minified =
     'const token="abc";return (await coral.addProvider({namespace:"lightyear",displayName:"Lightyear",source:{kind:"openapi_document",document:"{}"}}))'
   const callColumn = minified.indexOf('coral.addProvider') + 1
@@ -328,14 +328,21 @@ it('pretty-prints a minified program by default, maps its highlighted line, and 
     },
   })
 
-  // Defaults to Formatted, splitting statements and object properties cleanly.
-  expect(screen.getByRole('radio', { name: 'Formatted' })).toHaveAttribute('aria-checked', 'true')
+  // Starts in Raw view with Coral's exact retained source and original line 1 highlight.
+  expect(screen.getByRole('radio', { name: 'Raw' })).toHaveAttribute('aria-checked', 'true')
+  expect(document.querySelector('[data-line="1"]')).toHaveTextContent(minified)
+  expect(document.querySelector('[data-line="2"]')).toBeNull()
+  expect(document.querySelector('[data-line="1"]')).toHaveAttribute('data-highlighted', 'true')
+  expect(screen.getByRole('status')).toHaveTextContent('Line 1')
+
+  // Choosing Formatted pretty-prints on demand via Prettier standalone and maps the highlight.
+  await user.click(screen.getByRole('radio', { name: 'Formatted' }))
+  expect(await screen.findByRole('radio', { name: 'Formatted', checked: true })).toBeInTheDocument()
   expect(document.querySelector('[data-line="1"]')).toHaveTextContent('const token = "abc";')
   expect(document.querySelector('[data-line="2"]')).toHaveTextContent(
-    'return (await coral.addProvider({',
+    'return await coral.addProvider({',
   )
   expect(document.querySelector('[data-line="3"]')).toHaveTextContent('namespace: "lightyear",')
-  // The call location from raw line 1 maps onto formatted line 2.
   expect(document.querySelector('[data-line="2"]')).toHaveAttribute('data-highlighted', 'true')
   expect(screen.getByRole('status')).toHaveTextContent('Line 2')
 
@@ -343,17 +350,11 @@ it('pretty-prints a minified program by default, maps its highlighted line, and 
   await user.click(screen.getByRole('button', { name: 'Copy Accepted source' }))
   expect(writeText).toHaveBeenCalledWith(minified)
 
-  // Switching to Raw restores the exact retained single-line view and line 1 highlight.
+  // Switching back to Raw restores the exact retained single-line view and line 1 highlight.
   await user.click(screen.getByRole('radio', { name: 'Raw' }))
   expect(screen.getByRole('radio', { name: 'Raw' })).toHaveAttribute('aria-checked', 'true')
   expect(document.querySelector('[data-line="1"]')).toHaveTextContent(minified)
   expect(document.querySelector('[data-line="2"]')).toBeNull()
   expect(document.querySelector('[data-line="1"]')).toHaveAttribute('data-highlighted', 'true')
   expect(screen.getByRole('status')).toHaveTextContent('Line 1')
-})
-
-// Catches: showing a redundant Formatted/Raw toggle for source that is already formatted.
-it('omits the Formatted/Raw toggle when formatting leaves the source unchanged', () => {
-  markup()
-  expect(screen.queryByRole('radiogroup', { name: 'View' })).not.toBeInTheDocument()
 })
