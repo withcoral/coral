@@ -1464,7 +1464,8 @@ impl UserDirectory {
         actor: &AuthenticatedUser,
         invite_mode: coral_workspace::InviteMode,
         query: &coral_workspace::OrganizationMembershipQuery,
-    ) -> Result<coral_db::Page<ListedOrganizationMember, coral_workspace::MemberCursor>, Error> {
+    ) -> Result<coral_db::Page<ListedOrganizationMember, coral_workspace::MemberCursor>, Error>
+    {
         let mut tx = self.database.begin_read_snapshot().await?;
         OrganizationModule::require_owner_directory_page_in_transaction(&mut tx, actor, query.size)
             .await?;

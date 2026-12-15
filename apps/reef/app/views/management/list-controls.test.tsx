@@ -62,6 +62,9 @@ describe('list-controls', () => {
     expect(
       people.toSorted((a, b) => comparePeopleByEmail(a, b, 'ascending')).map((p) => p.user),
     ).toEqual(['users/3', 'users/1', 'users/2', 'users/4'])
+    expect(
+      people.toSorted((a, b) => comparePeopleByEmail(a, b, 'descending')).map((p) => p.user),
+    ).toEqual(['users/2', 'users/1', 'users/3', 'users/4'])
   })
 
   it('debounces query commits and syncs external committed changes', () => {
@@ -88,6 +91,19 @@ describe('list-controls', () => {
 
     rerender({ committed: 'from-url' })
     expect(result.current[0]).toBe('from-url')
+
+    // Typing starts a debounce, but an external committed change cancels it so
+    // the stale draft never fires afterwards.
+    act(() => {
+      result.current[1]('stale-draft')
+    })
+    expect(result.current[0]).toBe('stale-draft')
+    rerender({ committed: 'navigated' })
+    expect(result.current[0]).toBe('navigated')
+    act(() => {
+      vi.advanceTimersByTime(300)
+    })
+    expect(commit).toHaveBeenCalledTimes(1)
   })
 
   it('toggles local sort state when server state is absent and delegates to onUpdate when present', () => {

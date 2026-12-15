@@ -357,7 +357,10 @@ fn agent_status_rank_expr(
             ))
             .gt(now)),
         );
-    CaseStatement::new().case(ready, 1_i64).finally(0_i64).into()
+    CaseStatement::new()
+        .case(ready, 1_i64)
+        .finally(0_i64)
+        .into()
 }
 
 fn apply_agent_order_and_cursor(
@@ -432,8 +435,14 @@ fn apply_agent_order_and_cursor(
             } else {
                 Order::Desc
             };
-            let has_no_name = crate::profile_repository::has_no_name_expr();
-            let creator_label = crate::profile_repository::name_sort_label_expr(system);
+            let has_no_name = crate::profile_repository::has_no_name_expr((
+                WorkspaceAgents::Table,
+                WorkspaceAgents::CreatedBy,
+            ));
+            let creator_label = crate::profile_repository::name_sort_label_expr(
+                system,
+                (WorkspaceAgents::Table, WorkspaceAgents::CreatedBy),
+            );
             if let Some(AgentCursor::Creator {
                 has_no_name: flag,
                 creator_label: after_creator,

@@ -7,9 +7,7 @@ use sea_query::{CaseStatement, Expr, ExprTrait as _, Iden, IntoColumnRef, OnConf
 use super::{
     InviteMode, OrganizationLifecycleAction, OrganizationLifecycleEvent, OrganizationMembership,
 };
-use crate::list_query::{
-    MemberOrder, OrganizationMemberState, OrganizationMembershipQuery,
-};
+use crate::list_query::{MemberOrder, OrganizationMemberState, OrganizationMembershipQuery};
 use crate::{ChangeContext, Error, OrganizationRole, UserId};
 
 #[derive(Clone, Copy, Iden)]
@@ -344,33 +342,36 @@ pub async fn current_memberships_query(
             .eq(role_str(role)),
         );
     }
-    let state_rank_expr =
-        if query.state.is_some() || matches!(query.order, MemberOrder::StateAsc | MemberOrder::StateDesc) {
-            let joined = joined_predicate(Expr::col(user_col));
-            let unjoined_rank = i64::from(OrganizationMemberState::unjoined_rank(invite_mode));
-            let expr: Expr = CaseStatement::new()
-                .case(
-                    Expr::col((
-                        OrganizationAuthorityRecords::Table,
-                        OrganizationAuthorityRecords::UpstreamDisabled,
-                    ))
-                    .ne(0_i64),
-                    i64::from(OrganizationMemberState::Disabled.rank()),
-                )
-                .case(joined.not(), unjoined_rank)
-                .finally(i64::from(OrganizationMemberState::Enabled.rank()))
-                .into();
-            Some(expr)
-        } else {
-            None
-        };
+    let state_rank_expr = if query.state.is_some()
+        || matches!(query.order, MemberOrder::StateAsc | MemberOrder::StateDesc)
+    {
+        let joined = joined_predicate(Expr::col(user_col));
+        let unjoined_rank = i64::from(OrganizationMemberState::unjoined_rank(invite_mode));
+        let expr: Expr = CaseStatement::new()
+            .case(
+                Expr::col((
+                    OrganizationAuthorityRecords::Table,
+                    OrganizationAuthorityRecords::UpstreamDisabled,
+                ))
+                .ne(0_i64),
+                i64::from(OrganizationMemberState::Disabled.rank()),
+            )
+            .case(joined.not(), unjoined_rank)
+            .finally(i64::from(OrganizationMemberState::Enabled.rank()))
+            .into();
+        Some(expr)
+    } else {
+        None
+    };
     if let Some(state) = query.state
         && let Some(rank_expr) = &state_rank_expr
     {
         statement.and_where(rank_expr.clone().eq(i64::from(state.rank())));
     }
     if let Some(needle) = query.query.as_deref() {
-        statement.and_where(crate::profile_repository::matches_query_expr(system, needle));
+        statement.and_where(crate::profile_repository::matches_query_expr(
+            system, user_col, needle,
+        ));
     }
     let role_rank_expr: Expr = CaseStatement::new()
         .case(

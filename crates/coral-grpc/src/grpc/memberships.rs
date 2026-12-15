@@ -49,33 +49,42 @@ fn parse_role_filter(value: i32) -> Result<Option<WorkspaceRole>, Status> {
 
 fn parse_order(value: i32) -> Result<(MemberOrder, wire::WorkspaceMembershipOrder), Status> {
     match wire::WorkspaceMembershipOrder::try_from(value) {
-        Ok(wire::WorkspaceMembershipOrder::Unspecified) => {
-            Ok((MemberOrder::UserId, wire::WorkspaceMembershipOrder::Unspecified))
-        }
-        Ok(wire::WorkspaceMembershipOrder::NameAsc) => {
-            Ok((MemberOrder::NameAsc, wire::WorkspaceMembershipOrder::NameAsc))
-        }
-        Ok(wire::WorkspaceMembershipOrder::NameDesc) => {
-            Ok((MemberOrder::NameDesc, wire::WorkspaceMembershipOrder::NameDesc))
-        }
-        Ok(wire::WorkspaceMembershipOrder::EmailAsc) => {
-            Ok((MemberOrder::EmailAsc, wire::WorkspaceMembershipOrder::EmailAsc))
-        }
-        Ok(wire::WorkspaceMembershipOrder::EmailDesc) => {
-            Ok((MemberOrder::EmailDesc, wire::WorkspaceMembershipOrder::EmailDesc))
-        }
-        Ok(wire::WorkspaceMembershipOrder::RoleAsc) => {
-            Ok((MemberOrder::RoleAsc, wire::WorkspaceMembershipOrder::RoleAsc))
-        }
-        Ok(wire::WorkspaceMembershipOrder::RoleDesc) => {
-            Ok((MemberOrder::RoleDesc, wire::WorkspaceMembershipOrder::RoleDesc))
-        }
-        Ok(wire::WorkspaceMembershipOrder::StateAsc) => {
-            Ok((MemberOrder::StateAsc, wire::WorkspaceMembershipOrder::StateAsc))
-        }
-        Ok(wire::WorkspaceMembershipOrder::StateDesc) => {
-            Ok((MemberOrder::StateDesc, wire::WorkspaceMembershipOrder::StateDesc))
-        }
+        Ok(wire::WorkspaceMembershipOrder::Unspecified) => Ok((
+            MemberOrder::UserId,
+            wire::WorkspaceMembershipOrder::Unspecified,
+        )),
+        Ok(wire::WorkspaceMembershipOrder::NameAsc) => Ok((
+            MemberOrder::NameAsc,
+            wire::WorkspaceMembershipOrder::NameAsc,
+        )),
+        Ok(wire::WorkspaceMembershipOrder::NameDesc) => Ok((
+            MemberOrder::NameDesc,
+            wire::WorkspaceMembershipOrder::NameDesc,
+        )),
+        Ok(wire::WorkspaceMembershipOrder::EmailAsc) => Ok((
+            MemberOrder::EmailAsc,
+            wire::WorkspaceMembershipOrder::EmailAsc,
+        )),
+        Ok(wire::WorkspaceMembershipOrder::EmailDesc) => Ok((
+            MemberOrder::EmailDesc,
+            wire::WorkspaceMembershipOrder::EmailDesc,
+        )),
+        Ok(wire::WorkspaceMembershipOrder::RoleAsc) => Ok((
+            MemberOrder::RoleAsc,
+            wire::WorkspaceMembershipOrder::RoleAsc,
+        )),
+        Ok(wire::WorkspaceMembershipOrder::RoleDesc) => Ok((
+            MemberOrder::RoleDesc,
+            wire::WorkspaceMembershipOrder::RoleDesc,
+        )),
+        Ok(wire::WorkspaceMembershipOrder::StateAsc) => Ok((
+            MemberOrder::StateAsc,
+            wire::WorkspaceMembershipOrder::StateAsc,
+        )),
+        Ok(wire::WorkspaceMembershipOrder::StateDesc) => Ok((
+            MemberOrder::StateDesc,
+            wire::WorkspaceMembershipOrder::StateDesc,
+        )),
         Err(_) => Err(invalid()),
     }
 }

@@ -18,12 +18,26 @@ import type {
   WorkspaceStateFilter,
 } from '@/views/management/list-controls'
 
+const MAX_LIST_QUERY_BYTES = 1024
+const UTF8_ENCODER = new TextEncoder()
+
 function parseDirection(raw: string | null): SortDirection {
   return raw === 'desc' ? 'descending' : 'ascending'
 }
 
 function parseQuery(raw: string | null): string {
-  return raw ?? ''
+  if (!raw) return ''
+  const cleaned = raw.replaceAll('\0', '')
+  if (UTF8_ENCODER.encode(cleaned).byteLength <= MAX_LIST_QUERY_BYTES) return cleaned
+  let out = ''
+  let bytes = 0
+  for (const ch of cleaned) {
+    const chBytes = UTF8_ENCODER.encode(ch).byteLength
+    if (bytes + chBytes > MAX_LIST_QUERY_BYTES) break
+    out += ch
+    bytes += chBytes
+  }
+  return out
 }
 
 const ORG_MEMBER_ORDERS: Record<

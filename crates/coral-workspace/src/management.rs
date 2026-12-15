@@ -431,8 +431,7 @@ impl WorkspaceModule {
         let mut tx = self.database.begin_read_snapshot().await?;
         self.check_owner_inspection_in_transaction(&mut tx, actor, workspace)
             .await?;
-        let mut rows =
-            crate::repository::list_memberships_query(&mut tx, workspace, query).await?;
+        let mut rows = crate::repository::list_memberships_query(&mut tx, workspace, query).await?;
         let size = usize::try_from(query.size.get()).unwrap_or(usize::MAX);
         let has_more = rows.len() > size;
         rows.truncate(size);
@@ -451,14 +450,18 @@ impl WorkspaceModule {
                 (member, meta, profile, is_enabled)
             })
             .collect();
-        let next_after = items.last().filter(|_| has_more).map(|(member, _, profile, is_enabled)| {
-            crate::MemberCursor::for_workspace_member(
-                query.order,
-                profile,
-                member.role(),
-                *is_enabled,
-            )
-        });
+        let next_after =
+            items
+                .last()
+                .filter(|_| has_more)
+                .map(|(member, _, profile, is_enabled)| {
+                    crate::MemberCursor::for_workspace_member(
+                        query.order,
+                        profile,
+                        member.role(),
+                        *is_enabled,
+                    )
+                });
         Ok(Page { items, next_after })
     }
 

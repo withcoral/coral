@@ -192,15 +192,35 @@ pub(crate) async fn fetch_user_id_set(
         .collect()
 }
 
-fn no_stored_identifier(user: impl sea_query::IntoColumnRef) -> Expr {
+fn has_stored_identifier_expr(member_user_id: Expr) -> Expr {
     Expr::exists(
         Query::select()
             .expr(Expr::val(1_i64))
             .from(UserIdentifiers::Table)
-            .and_where(Expr::col((UserIdentifiers::Table, UserIdentifiers::UserId)).equals(user))
+            .and_where(
+                Expr::col((UserIdentifiers::Table, UserIdentifiers::UserId)).eq(member_user_id),
+            )
             .to_owned(),
     )
-    .not()
+}
+
+/// SQL predicate: whether `member_user_id` holds a User Identifier in the
+/// store or a legacy OIDC Subject on `users.subject`.
+fn has_identifier_expr(member_user_id: Expr) -> Expr {
+    let in_store = has_stored_identifier_expr(member_user_id.clone());
+    let on_users = Expr::exists(
+        Query::select()
+            .expr(Expr::val(1_i64))
+            .from(Users::Table)
+            .and_where(Expr::col((Users::Table, Users::UserId)).eq(member_user_id))
+            .and_where(Expr::col((Users::Table, Users::Subject)).is_not_null())
+            .to_owned(),
+    );
+    in_store.or(on_users)
+}
+
+fn no_stored_identifier(user: impl sea_query::IntoColumnRef) -> Expr {
+    has_stored_identifier_expr(Expr::col(user)).not()
 }
 
 /// Restricts `query` to rows whose `user` holds neither a User Identifier in
@@ -209,19 +229,7 @@ pub(crate) fn restrict_without_upstream_identity(
     query: &mut sea_query::SelectStatement,
     user: ColumnRef,
 ) {
-    query
-        .and_where(no_stored_identifier(user.clone()))
-        .and_where(
-            Expr::exists(
-                Query::select()
-                    .expr(Expr::val(1_i64))
-                    .from(Users::Table)
-                    .and_where(Expr::col((Users::Table, Users::UserId)).equals(user))
-                    .and_where(Expr::col((Users::Table, Users::Subject)).is_not_null())
-                    .to_owned(),
-            )
-            .not(),
-        );
+    query.and_where(has_identifier_expr(Expr::col(user)).not());
 }
 
 /// Every User selected by `restrict` who holds a User Identifier in the store
@@ -281,30 +289,6 @@ pub(super) async fn list_organization_memberships_query(
         )
         .await?,
     )
-}
-
-/// SQL predicate: whether `member_user_id` holds a User Identifier in the
-/// store or a legacy OIDC Subject on `users.subject`.
-fn has_identifier_expr(member_user_id: Expr) -> Expr {
-    let in_store = Expr::exists(
-        Query::select()
-            .expr(Expr::val(1_i64))
-            .from(UserIdentifiers::Table)
-            .and_where(
-                Expr::col((UserIdentifiers::Table, UserIdentifiers::UserId))
-                    .eq(member_user_id.clone()),
-            )
-            .to_owned(),
-    );
-    let on_users = Expr::exists(
-        Query::select()
-            .expr(Expr::val(1_i64))
-            .from(Users::Table)
-            .and_where(Expr::col((Users::Table, Users::UserId)).eq(member_user_id))
-            .and_where(Expr::col((Users::Table, Users::Subject)).is_not_null())
-            .to_owned(),
-    );
-    in_store.or(on_users)
 }
 
 /// The Users among `users` holding a User Identifier in the store or a Subject

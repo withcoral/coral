@@ -136,8 +136,7 @@ pub(crate) fn has_credential_expr(member_user_id: Expr) -> Expr {
             .expr(Expr::val(1_i64))
             .from(SignInCredentials::Table)
             .and_where(
-                Expr::col((SignInCredentials::Table, SignInCredentials::UserId))
-                    .eq(member_user_id),
+                Expr::col((SignInCredentials::Table, SignInCredentials::UserId)).eq(member_user_id),
             )
             .to_owned(),
     )

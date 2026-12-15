@@ -125,4 +125,19 @@ describe('management list URL parameter parsers', () => {
       },
     })
   })
+
+  it('strips NUL bytes and clamps oversized UTF-8 queries to 1024 bytes', () => {
+    const withNul = parseOrganizationMembersListParams(
+      new URL('http://localhost/organization/members?q=al%00berto'),
+    )
+    expect(withNul.query).toBe('alberto')
+    expect(withNul.view.query).toBe('alberto')
+
+    const longMultibyte = 'é'.repeat(600) // 1200 UTF-8 bytes
+    const clamped = parseOrganizationMembersListParams(
+      new URL(`http://localhost/organization/members?q=${encodeURIComponent(longMultibyte)}`),
+    )
+    expect(new TextEncoder().encode(clamped.query).byteLength).toBe(1024)
+    expect(clamped.query).toBe('é'.repeat(512))
+  })
 })

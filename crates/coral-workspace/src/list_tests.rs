@@ -763,7 +763,11 @@ async fn sorted_list_fixture() -> SortedListFixture {
     let brad = organization_user(db.clone(), "u-mm-brad", OrganizationRole::Member).await;
     let anna = organization_user(db.clone(), "u-bb-anna", OrganizationRole::Member).await;
     for (user, name, email) in [
-        (&alberto, Some("Alberto Morabito"), Some("alberto@withcoral.com")),
+        (
+            &alberto,
+            Some("Alberto Morabito"),
+            Some("alberto@withcoral.com"),
+        ),
         (&saul, Some("Saúl Hernandez"), Some("saul@withcoral.com")),
         (&brad, None, Some("brad@withcoral.com")),
         (&anna, None, Some("anna%100_@withcoral.com")),
@@ -793,7 +797,11 @@ async fn sorted_list_fixture() -> SortedListFixture {
         .await
         .unwrap();
     module
-        .archive(&change(alberto.clone(), 13, '4'), ws_gamma.id(), &IfMatch::any())
+        .archive(
+            &change(alberto.clone(), 13, '4'),
+            ws_gamma.id(),
+            &IfMatch::any(),
+        )
         .await
         .unwrap();
 
@@ -855,7 +863,11 @@ async fn walk_workspace_members(
             )
             .await
             .unwrap();
-        out.extend(page.items.into_iter().map(|(m, _, _, _)| m.user_id().clone()));
+        out.extend(
+            page.items
+                .into_iter()
+                .map(|(m, _, _, _)| m.user_id().clone()),
+        );
         match page.next_after {
             Some(cursor) => {
                 let parsed = crate::MemberCursor::from_workspace_cursor(order, &cursor.to_cursor())
@@ -933,7 +945,11 @@ async fn walk_agents(
             )
             .await
             .unwrap();
-        out.extend(page.items.into_iter().map(|v| v.agent.principal().id().clone()));
+        out.extend(
+            page.items
+                .into_iter()
+                .map(|v| v.agent.principal().id().clone()),
+        );
         match page.next_after {
             Some(cursor) => {
                 let parsed = crate::AgentCursor::from_cursor(order, &cursor.to_cursor())
@@ -1021,7 +1037,7 @@ async fn workspace_owners_sort_filter_and_reject_mismatched_cursors() {
     let f = sorted_list_fixture().await;
     let (alberto, saul) = (f.alberto.user_id().clone(), f.saul.user_id().clone());
 
-    let owners_desc = f
+    let owners_p1 = f
         .module
         .list_owners_query(
             &f.brad,
@@ -1029,20 +1045,43 @@ async fn workspace_owners_sort_filter_and_reject_mismatched_cursors() {
             &crate::WorkspaceOwnerQuery {
                 order: crate::MemberOrder::NameDesc,
                 after: None,
-                size: coral_db::PageSize::new(10).unwrap(),
+                size: coral_db::PageSize::new(1).unwrap(),
                 query: None,
             },
         )
         .await
         .unwrap();
     assert_eq!(
-        owners_desc
+        owners_p1
             .items
             .iter()
             .map(|o| o.profile.user_id.clone())
             .collect::<Vec<_>>(),
-        vec![saul.clone(), alberto.clone()]
+        vec![saul.clone()]
     );
+    let owners_p2 = f
+        .module
+        .list_owners_query(
+            &f.brad,
+            f.ws_beta.id(),
+            &crate::WorkspaceOwnerQuery {
+                order: crate::MemberOrder::NameDesc,
+                after: owners_p1.next_after,
+                size: coral_db::PageSize::new(1).unwrap(),
+                query: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        owners_p2
+            .items
+            .iter()
+            .map(|o| o.profile.user_id.clone())
+            .collect::<Vec<_>>(),
+        vec![alberto.clone()]
+    );
+    assert!(owners_p2.next_after.is_none());
     let owners_filtered = f
         .module
         .list_owners_query(
@@ -1122,8 +1161,13 @@ async fn organization_workspaces_sort_filter_page_and_reject_mismatched_cursors(
         vec![f.ws_gamma.id().clone()]
     );
     assert_eq!(
-        walk_org_workspaces(&f, crate::OrganizationWorkspaceOrder::NameAsc, None, Some("brad@"))
-            .await,
+        walk_org_workspaces(
+            &f,
+            crate::OrganizationWorkspaceOrder::NameAsc,
+            None,
+            Some("brad@")
+        )
+        .await,
         vec![f.ws_alpha.id().clone()]
     );
     assert!(matches!(

@@ -687,7 +687,7 @@ async fn memberships_query(
     }
     if let Some(needle) = text_query {
         statement.and_where(crate::profile_repository::matches_query_expr(
-            system, needle,
+            system, user_col, needle,
         ));
     }
     let role_rank_expr: Expr = CaseStatement::new()
@@ -1022,7 +1022,9 @@ fn apply_workspace_text_filter(
         (WorkspaceMemberships::Table, WorkspaceMemberships::UserId),
     );
     owner_sub.and_where(crate::profile_repository::matches_query_expr(
-        system, needle,
+        system,
+        (WorkspaceMemberships::Table, WorkspaceMemberships::UserId),
+        needle,
     ));
     statement.and_where(name_match.or(Expr::exists(owner_sub)));
 }

@@ -143,6 +143,16 @@ export function useDebouncedQuery(
   useEffect(() => {
     commitRef.current = onCommit
   }, [onCommit])
+  const committedRef = useRef(committed)
+  useEffect(() => {
+    if (committedRef.current !== committed) {
+      committedRef.current = committed
+      if (timer.current !== null) {
+        clearTimeout(timer.current)
+        timer.current = null
+      }
+    }
+  }, [committed])
   useEffect(
     () => () => {
       if (timer.current !== null) clearTimeout(timer.current)

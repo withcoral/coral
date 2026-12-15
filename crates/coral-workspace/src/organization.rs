@@ -640,20 +640,7 @@ impl OrganizationModule {
         crate::management::require_page_size(request.size)?;
         require_owner(tx, actor).await?;
         let page = repository::current_memberships_page(tx, request).await?;
-        let users: Vec<&UserId> = page
-            .items
-            .iter()
-            .map(OrganizationMembership::user_id)
-            .collect();
-        let profiles = crate::profile::read_profiles_for_users(tx, &users).await?;
-        let items = page
-            .items
-            .into_iter()
-            .map(|membership| {
-                let profile = profiles.of(membership.user_id());
-                (membership, profile)
-            })
-            .collect();
+        let items = Self::hydrate_memberships_in_transaction(tx, page.items).await?;
         Ok(coral_db::Page {
             items,
             next_after: page.next_after,

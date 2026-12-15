@@ -100,9 +100,9 @@ pub use governance::{OrganizationWorkspace, WorkspaceOwner};
 mod list_query;
 pub use list_query::{
     AgentCursor, AgentOrder, AgentQuery, AgentStatusFilter, MAX_LIST_QUERY_BYTES, MemberCursor,
-    MemberOrder, OrganizationMemberState, OrganizationMembershipQuery,
-    OrganizationWorkspaceCursor, OrganizationWorkspaceOrder, OrganizationWorkspaceQuery,
-    WorkspaceMembershipQuery, WorkspaceOwnerQuery, parse_list_query,
+    MemberOrder, OrganizationMemberState, OrganizationMembershipQuery, OrganizationWorkspaceCursor,
+    OrganizationWorkspaceOrder, OrganizationWorkspaceQuery, WorkspaceMembershipQuery,
+    WorkspaceOwnerQuery, parse_list_query,
 };
 mod list_repository;
 mod management;

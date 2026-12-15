@@ -11,9 +11,6 @@ use crate::{
 /// Maximum UTF-8 byte length of a free-text list filter query.
 pub const MAX_LIST_QUERY_BYTES: usize = 1024;
 
-/// Maximum UTF-8 byte length of a text segment carried inside a composite list cursor.
-const MAX_CURSOR_TEXT_BYTES: usize = 4096;
-
 /// Validates and normalizes a free-text list filter query: trims surrounding
 /// whitespace, rejects NUL bytes and oversized strings, and folds ASCII case.
 ///
@@ -337,7 +334,11 @@ impl MemberCursor {
         Self::from_cursor_with_max_state(order, workspace_member_state_rank(false), text)
     }
 
-    fn from_cursor_with_max_state(order: MemberOrder, max_state_rank: u8, text: &str) -> Option<Self> {
+    fn from_cursor_with_max_state(
+        order: MemberOrder,
+        max_state_rank: u8,
+        text: &str,
+    ) -> Option<Self> {
         match order {
             MemberOrder::UserId => UserId::parse(text).ok().map(Self::UserId),
             MemberOrder::NameAsc | MemberOrder::NameDesc => {
@@ -393,12 +394,18 @@ impl MemberCursor {
         matches!(
             (self, order),
             (Self::UserId(_), MemberOrder::UserId)
-                | (Self::Name { .. }, MemberOrder::NameAsc | MemberOrder::NameDesc)
+                | (
+                    Self::Name { .. },
+                    MemberOrder::NameAsc | MemberOrder::NameDesc
+                )
                 | (
                     Self::Email { .. },
                     MemberOrder::EmailAsc | MemberOrder::EmailDesc
                 )
-                | (Self::Role { .. }, MemberOrder::RoleAsc | MemberOrder::RoleDesc)
+                | (
+                    Self::Role { .. },
+                    MemberOrder::RoleAsc | MemberOrder::RoleDesc
+                )
                 | (
                     Self::State { .. },
                     MemberOrder::StateAsc | MemberOrder::StateDesc
@@ -580,15 +587,16 @@ impl OrganizationWorkspaceCursor {
     pub const fn matches_order(&self, order: OrganizationWorkspaceOrder) -> bool {
         matches!(
             (self, order),
-            (Self::WorkspaceId(_), OrganizationWorkspaceOrder::WorkspaceId)
-                | (
-                    Self::Name { .. },
-                    OrganizationWorkspaceOrder::NameAsc | OrganizationWorkspaceOrder::NameDesc
-                )
-                | (
-                    Self::State { .. },
-                    OrganizationWorkspaceOrder::StateAsc | OrganizationWorkspaceOrder::StateDesc
-                )
+            (
+                Self::WorkspaceId(_),
+                OrganizationWorkspaceOrder::WorkspaceId
+            ) | (
+                Self::Name { .. },
+                OrganizationWorkspaceOrder::NameAsc | OrganizationWorkspaceOrder::NameDesc
+            ) | (
+                Self::State { .. },
+                OrganizationWorkspaceOrder::StateAsc | OrganizationWorkspaceOrder::StateDesc
+            )
         )
     }
 }
@@ -721,12 +729,7 @@ impl AgentCursor {
                 status_rank,
                 name,
                 agent_id,
-            } => format!(
-                "{}/{}/{}",
-                status_rank,
-                encode_len_prefixed(name),
-                agent_id
-            ),
+            } => format!("{}/{}/{}", status_rank, encode_len_prefixed(name), agent_id),
             Self::Creator {
                 has_no_name,
                 creator_label,
@@ -786,7 +789,10 @@ impl AgentCursor {
         matches!(
             (self, order),
             (Self::AgentId(_), AgentOrder::AgentId)
-                | (Self::Name { .. }, AgentOrder::NameAsc | AgentOrder::NameDesc)
+                | (
+                    Self::Name { .. },
+                    AgentOrder::NameAsc | AgentOrder::NameDesc
+                )
                 | (
                     Self::Status { .. },
                     AgentOrder::StatusAsc | AgentOrder::StatusDesc
@@ -843,9 +849,6 @@ fn parse_len_prefixed_slash(input: &str) -> Option<(&str, &str)> {
         return None;
     }
     let len: usize = len_str.parse().ok()?;
-    if len > MAX_CURSOR_TEXT_BYTES {
-        return None;
-    }
     let (text, after_text) = after_colon.split_at_checked(len)?;
     if text.chars().any(char::is_control) {
         return None;
@@ -910,12 +913,8 @@ mod tests {
             assert_eq!(decoded, org_cursor, "{order:?}: {encoded}");
             assert_eq!(decoded.to_cursor(), encoded);
 
-            let ws_cursor = MemberCursor::for_workspace_member(
-                order,
-                &profile,
-                WorkspaceRole::Member,
-                false,
-            );
+            let ws_cursor =
+                MemberCursor::for_workspace_member(order, &profile, WorkspaceRole::Member, false);
             let ws_encoded = ws_cursor.to_cursor();
             let ws_decoded = MemberCursor::from_workspace_cursor(order, &ws_encoded).unwrap();
             assert_eq!(ws_decoded, ws_cursor, "{order:?}: {ws_encoded}");
@@ -958,8 +957,12 @@ mod tests {
             OrganizationWorkspaceOrder::StateAsc,
             OrganizationWorkspaceOrder::StateDesc,
         ] {
-            let cursor =
-                OrganizationWorkspaceCursor::for_row(order, &ws, &ws_name, WorkspaceState::Archived);
+            let cursor = OrganizationWorkspaceCursor::for_row(
+                order,
+                &ws,
+                &ws_name,
+                WorkspaceState::Archived,
+            );
             let encoded = cursor.to_cursor();
             let decoded = OrganizationWorkspaceCursor::from_cursor(order, &encoded).unwrap();
             assert_eq!(decoded, cursor);
@@ -987,5 +990,28 @@ mod tests {
             let decoded = AgentCursor::from_cursor(order, &encoded).unwrap();
             assert_eq!(decoded, cursor);
         }
+
+        // Long valid display names (>4096 bytes) must still round-trip through cursors.
+        let long_ws = WorkspaceDisplayName::parse(&"w".repeat(5000)).unwrap();
+        let ws_cursor = OrganizationWorkspaceCursor::for_row(
+            OrganizationWorkspaceOrder::NameAsc,
+            &ws,
+            &long_ws,
+            WorkspaceState::Active,
+        );
+        assert_eq!(
+            OrganizationWorkspaceCursor::from_cursor(
+                OrganizationWorkspaceOrder::NameAsc,
+                &ws_cursor.to_cursor(),
+            ),
+            Some(ws_cursor)
+        );
+        let long_agent = AgentDisplayName::parse(&"a".repeat(5000)).unwrap();
+        let agent_cursor =
+            AgentCursor::for_row(AgentOrder::NameAsc, &agent, &long_agent, true, &creator);
+        assert_eq!(
+            AgentCursor::from_cursor(AgentOrder::NameAsc, &agent_cursor.to_cursor()),
+            Some(agent_cursor)
+        );
     }
 }
