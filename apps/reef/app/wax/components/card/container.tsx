@@ -10,6 +10,8 @@ export type ContainerProps<T extends ElementType = 'div'> = ComponentPropsWithou
   /** No padding, and content clipped to the corners, for content that runs to the card's edges. */
   flush?: boolean
   interactive?: boolean
+  /** Marks the card whose detail is open elsewhere, with an edge bar and a tint. */
+  selected?: boolean
   ref?: Ref<HTMLElement>
 }
 
@@ -20,18 +22,21 @@ export function Container<T extends ElementType = 'div'>({
   compact = false,
   flush = false,
   interactive = false,
+  selected = false,
   ...props
 }: ContainerProps<T>) {
   const Component = as ?? 'div'
   return (
     <Component
       {...props}
+      data-selected={selected || undefined}
       className={classNames(
         styles.card,
         {
           [styles.cardCompact]: compact,
           [styles.cardFlush]: flush,
           [styles.cardButton]: interactive,
+          [styles.cardSelected]: selected,
         },
         className,
       )}

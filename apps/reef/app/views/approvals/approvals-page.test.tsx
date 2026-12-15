@@ -120,19 +120,19 @@ async function renderLive(coral: Coral, first: ActionSignal, options: RouteOptio
     ErrorBoundary: ApprovalsErrorBoundary,
     wrapper,
   })
-  await screen.findByRole('table', { name: 'Pending approvals' })
+  await screen.findByRole('region', { name: /^Waiting on you/ })
   return { loader, router, signal }
 }
 
 it('asks each request as a question and names its tool, agent and deadline', () => {
   renderPage([agentAction])
-  const row = within(screen.getByRole('table', { name: 'Pending approvals' })).getAllByRole(
-    'row',
-  )[1]
-  expect(within(row).getByRole('link', { name: 'Send invoice reminders?' })).toBeInTheDocument()
-  expect(within(row).getByText('mail.send')).toBeInTheDocument()
-  expect(row).toHaveTextContent('Collections agent')
-  expect(row).toHaveTextContent(`Deadline: ${approval.deadline}`)
+  const [card] = within(screen.getByRole('list', { name: 'Pending approvals' })).getAllByRole(
+    'listitem',
+  )
+  expect(within(card).getByText('Send invoice reminders?')).toBeInTheDocument()
+  expect(within(card).getByText('mail.send')).toBeInTheDocument()
+  expect(card).toHaveTextContent('Collections agent')
+  expect(card).toHaveTextContent(`Deadline: ${approval.deadline}`)
 })
 
 it('shows each call by its provider logo and tool, and the whole call path otherwise', () => {
@@ -147,9 +147,9 @@ it('shows each call by its provider logo and tool, and the whole call path other
       providers={[{ callRoot: 'coral.providers.linear', displayName: 'Linear' }]}
     />,
   )
-  const [, first, second] = within(
-    screen.getByRole('table', { name: 'Pending approvals' }),
-  ).getAllByRole('row')
+  const [first, second] = within(
+    screen.getByRole('list', { name: 'Pending approvals' }),
+  ).getAllByRole('listitem')
   expect(within(first).getByRole('img', { name: 'Linear' })).toBeInTheDocument()
   expect(within(first).getByText('saveComment')).toBeInTheDocument()
   expect(first).not.toHaveTextContent('coral.providers.linear')
@@ -160,12 +160,12 @@ it('shows each call by its provider logo and tool, and the whole call path other
 
 it('counts what waits on you in the heading', () => {
   renderPage([agentAction, ownAction])
-  expect(screen.getByRole('columnheader', { name: 'Waiting on you · 2' })).toBeInTheDocument()
+  expect(screen.getByRole('heading', { name: 'Waiting on you · 2' })).toBeInTheDocument()
 })
 
 it('names no agent on your own run', () => {
   renderPage([ownAction])
-  expect(screen.getByRole('table', { name: 'Pending approvals' })).not.toHaveTextContent('You')
+  expect(screen.getByRole('list', { name: 'Pending approvals' })).not.toHaveTextContent('You')
 })
 
 // Catches: a question that keeps the intent's own end mark, as "invoices.?", or a blank one.
@@ -175,10 +175,10 @@ it.each([
   ['', 'Approve this tool call?'],
 ])('asks the run intent %j as a question, worded like the MCP prompt', (intent, question) => {
   renderPage([{ ...agentAction, run: { ...agentAction.run, intent } }])
-  expect(screen.getByRole('link', { name: question })).toBeInTheDocument()
+  expect(screen.getByRole('link', { name: `Review: ${question}` })).toBeInTheDocument()
 })
 
-it('offers each decision on the row, named for the request it decides', () => {
+it('offers each decision on the card, named for the request it decides', () => {
   renderPage([agentAction])
   for (const decision of ['Approve', 'Decline'])
     expect(
@@ -199,10 +199,11 @@ it('opens each row in the panel here, for your own run and an agent run alike', 
   }
 })
 
-it('reaches the rows with the arrow keys and opens the review with Enter', async () => {
+// Intent: the arrows move through the cards, then the history rows, and Enter opens the review.
+it('reaches the cards with the arrow keys and opens the review with Enter', async () => {
   const { router } = renderPage([agentAction, ownAction])
   await userEvent.keyboard('{ArrowDown}{ArrowDown}')
-  const second = screen.getByRole('link', { name: 'Approve this tool call?' })
+  const second = screen.getByRole('link', { name: 'Review: Approve this tool call?' })
   expect(second).toHaveFocus()
   await userEvent.keyboard('{Enter}')
   expect(openedRequest(router)).toBe(ownAction.action.name)
@@ -252,9 +253,8 @@ describe('history', () => {
         workspacePath={path}
       />,
     )
-    const [pending, history] = screen.getAllByRole('table')
-    expect(pending).toHaveAccessibleName('Pending approvals')
-    expect(history).toHaveAccessibleName('Approval history')
+    expect(screen.getByRole('list', { name: 'Pending approvals' })).toBeInTheDocument()
+    const history = screen.getByRole('table', { name: 'Approval history' })
     // Each row is one line under its UTC day: time, request, tool, who asked, outcome, approver.
     expect(within(history).getByRole('rowgroup', { name: 'Tue 22 Sep 2026' })).toBeInTheDocument()
     const [approved, expired] = historyRows()
@@ -296,7 +296,7 @@ describe('history', () => {
     renderRoute(
       <ApprovalsPage approvals={[]} settled={historyOf(approvedRow)} workspacePath={path} />,
     )
-    const pending = screen.getByRole('table', { name: 'Pending approvals' })
+    const pending = screen.getByRole('region', { name: 'Waiting on you' })
     expect(within(pending).getByText('Nothing to approve.')).toBeInTheDocument()
     expect(
       within(pending).queryByText(/Requests that need your approval appear here/),
@@ -310,7 +310,7 @@ describe('history', () => {
     expect(screen.queryByRole('table', { name: 'Approval history' })).not.toBeInTheDocument()
   })
 
-  it('opens a settled row in the panel, and the arrows reach it after the pending rows', async () => {
+  it('opens a settled row in the panel, and the arrows reach it after the pending cards', async () => {
     const { router } = renderRoute(
       <ApprovalsPage
         approvals={[agentAction]}
@@ -365,7 +365,9 @@ describe('history', () => {
 
   it('keeps the pending rows and says so when the history cannot be read', () => {
     renderRoute(<ApprovalsPage approvals={[agentAction]} settled={null} workspacePath={path} />)
-    expect(screen.getByRole('link', { name: 'Send invoice reminders?' })).toBeInTheDocument()
+    expect(
+      screen.getByRole('link', { name: 'Review: Send invoice reminders?' }),
+    ).toBeInTheDocument()
     expect(screen.getByText('Approval history is unavailable.')).toHaveAttribute('role', 'status')
     expect(screen.queryByRole('table', { name: 'Approval history' })).not.toBeInTheDocument()
   })
@@ -426,16 +428,18 @@ it('refreshes in place when the approval revision changes, and keeps your place'
   const { loader, signal } = await renderLive(coral, signalOf('one'))
   const reads = loader.mock.calls.length
   await userEvent.keyboard('{ArrowDown}')
-  const row = screen.getByRole('link', { name: 'Send invoice reminders?' })
+  const row = screen.getByRole('link', { name: 'Review: Send invoice reminders?' })
   expect(row).toHaveFocus()
 
   coral.read = { approvals: [agentAction, ownAction], revision: 'two' }
   await signal(signalOf('two'))
 
-  expect(await screen.findByRole('link', { name: 'Approve this tool call?' })).toBeInTheDocument()
+  expect(
+    await screen.findByRole('link', { name: 'Review: Approve this tool call?' }),
+  ).toBeInTheDocument()
   expect(loader.mock.calls.length - reads).toBe(1)
   // A remount would replace the row and lose its focus.
-  expect(screen.getByRole('link', { name: 'Send invoice reminders?' })).toBe(row)
+  expect(screen.getByRole('link', { name: 'Review: Send invoice reminders?' })).toBe(row)
   expect(row).toHaveFocus()
 })
 
@@ -467,7 +471,9 @@ it('refreshes once when the stream moved before the page mounted', async () => {
     },
     signalOf('new'),
   )
-  expect(await screen.findByRole('link', { name: 'Approve this tool call?' })).toBeInTheDocument()
+  expect(
+    await screen.findByRole('link', { name: 'Review: Approve this tool call?' }),
+  ).toBeInTheDocument()
 })
 
 it('stops at one extra read when the stream lags behind the page', async () => {
@@ -489,7 +495,9 @@ it('removes a saving row when the decision is recorded', async () => {
   await signal(signalOf('two'))
 
   await waitFor(() => expect(screen.queryByText('Saving your decision…')).not.toBeInTheDocument())
-  expect(screen.queryByRole('link', { name: 'Send invoice reminders?' })).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('link', { name: 'Review: Send invoice reminders?' }),
+  ).not.toBeInTheDocument()
 })
 
 it.each<[string, ActionSignal]>([
@@ -527,7 +535,9 @@ it('returns from a failed refresh once Coral answers, at the same revision', asy
   coral.failure = undefined
   coral.read = { approvals: [ownAction], revision: 'two' }
   await returnToTab()
-  expect(await screen.findByRole('link', { name: 'Approve this tool call?' })).toBeInTheDocument()
+  expect(
+    await screen.findByRole('link', { name: 'Review: Approve this tool call?' }),
+  ).toBeInTheDocument()
 })
 
 it('does not retry a refusal', async () => {
@@ -579,7 +589,7 @@ describe('the review panel', () => {
     const { router } = await renderLive(twoPending(), signalOf('one'))
     expect(screen.queryByRole('region', { name: /^Review / })).not.toBeInTheDocument()
 
-    await userEvent.click(screen.getByRole('link', { name: 'Send invoice reminders?' }))
+    await userEvent.click(screen.getByRole('link', { name: 'Review: Send invoice reminders?' }))
     expect(await panel('mail.send')).toHaveTextContent('"mail.send"')
     const address = router.state.location
 
@@ -625,7 +635,9 @@ describe('the review panel', () => {
         'status',
       ),
     ).toHaveTextContent('This request is unavailable.')
-    expect(screen.getByRole('link', { name: 'Send invoice reminders?' })).toBeInTheDocument()
+    expect(
+      screen.getByRole('link', { name: 'Review: Send invoice reminders?' }),
+    ).toBeInTheDocument()
   })
 
   it('closes back to the list', async () => {
@@ -691,12 +703,39 @@ describe('the review panel', () => {
     await waitFor(() => expect(openedRequest(router)).toBe(expected))
   })
 
-  it('leaves the open request to its review, which keeps your comment', async () => {
+  // Intent: the open card keeps Decline and Approve, and a press on them decides with the
+  // drawer's comment, then the drawer moves on, as its own Approve does.
+  it('decides from the open card with the comment in the drawer, then moves on', async () => {
+    const coral = twoPending()
+    const forms: FormData[] = []
+    const { router } = await renderLive(coral, signalOf('one'), {
+      entry: addressOf(agentAction),
+      ...decisions(() => ({ state: 'approved' }), forms),
+    })
+    await panel('mail.send')
+    await addComment('Looks right')
+    expect(screen.getByRole('link', { name: 'Review: Send invoice reminders?' })).toHaveAttribute(
+      'aria-current',
+      'true',
+    )
+    expect(screen.getByRole('button', { name: 'Decline: Send invoice reminders?' })).toBeEnabled()
+    coral.read = { approvals: [nextAction], revision: 'two' }
+    await userEvent.click(screen.getByRole('button', { name: 'Approve: Send invoice reminders?' }))
+
+    await panel('files.delete')
+    expect(openedRequest(router)).toBe(nextAction.action.name)
+    expect(forms).toHaveLength(1)
+    expect(forms[0].get('name')).toBe(agentAction.action.name)
+    expect(forms[0].get('intent')).toBe('approve')
+    expect(forms[0].get('comment')).toBe('Looks right')
+    expect(screen.queryByRole('dialog', { name: 'Discard your comment?' })).not.toBeInTheDocument()
+  })
+
+  it('keeps the open card from deciding while the comment is too long to send', async () => {
     await renderLive(twoPending(), signalOf('one'), { entry: addressOf(agentAction) })
     await panel('mail.send')
-    expect(
-      screen.queryByRole('button', { name: 'Approve: Send invoice reminders?' }),
-    ).not.toBeInTheDocument()
+    await addComment('x'.repeat(1025))
+    expect(screen.getByRole('button', { name: 'Approve: Send invoice reminders?' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Approve: Delete old files?' })).toBeEnabled()
   })
 
@@ -708,7 +747,8 @@ describe('the review panel', () => {
     })
     const open = await panel('mail.send')
     await userEvent.click(screen.getByRole('button', { name: 'Approve' }))
-    expect(await screen.findByText('Saving your decision…')).toBeInTheDocument()
+    // The open card and the drawer show one decision.
+    expect(await screen.findAllByText('Saving your decision…')).toHaveLength(2)
     expect(open).toBeInTheDocument()
 
     coral.read = { approvals: [nextAction], revision: 'two' }
@@ -728,7 +768,7 @@ describe('the review panel', () => {
     })
     await panel('mail.send')
     await userEvent.click(screen.getByRole('button', { name: 'Approve' }))
-    await screen.findByText('Saving your decision…')
+    await screen.findAllByText('Saving your decision…')
 
     coral.read = { approvals: [nextAction], revision: 'two' }
     coral.reviews![agentAction.action.name] = readingOf(agentAction, {
@@ -827,7 +867,7 @@ describe('the review panel', () => {
     coral.read = { approvals: [agentAction, nextAction, ownAction], revision: 'two' }
     await signal(signalOf('two'))
 
-    await screen.findByRole('link', { name: 'Approve this tool call?' })
+    await screen.findByRole('link', { name: 'Review: Approve this tool call?' })
     expect(commentBox()).toBe(box)
     expect(box).toHaveValue('Half a thought')
     expect(box).toHaveFocus()
@@ -837,7 +877,7 @@ describe('the review panel', () => {
 
   it.each([
     ['closing the panel', () => screen.getByRole('button', { name: 'Close review' })],
-    ['opening another row', () => screen.getByRole('link', { name: 'Delete old files?' })],
+    ['opening another card', () => screen.getByRole('link', { name: 'Review: Delete old files?' })],
   ])('asks before %s drops an unsent comment', async (_, control) => {
     const { router } = await renderLive(twoPending(), signalOf('one'), {
       entry: addressOf(agentAction),

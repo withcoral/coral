@@ -32,6 +32,19 @@ export const Default: Story = {
   },
 }
 
+// A card whose detail is open elsewhere shows an edge bar and a tint.
+export const Selected: Story = {
+  args: {
+    description: 'The request whose review is open in the drawer.',
+    icon: <Icon name="Plug" size="20" />,
+    selected: true,
+    title: 'Selected source',
+  },
+  play: async ({ canvasElement }) => {
+    await expect(canvasElement.querySelector('[data-selected]')).not.toBeNull()
+  },
+}
+
 export const WithIcon: Story = {
   args: {
     description: 'Sync issues, pull requests, and code from your repositories.',

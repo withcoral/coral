@@ -45,6 +45,12 @@ export const cardButton = style({
   },
 })
 
+// Tint and edge bar, as a selected table row shows: the bar keeps it from resting on colour alone.
+export const cardSelected = style({
+  background: theme.surface.onMainContent,
+  boxShadow: `inset 3px 0 ${theme.content.primary}, ${theme.elevation.e1}`,
+})
+
 export const header = style({
   alignItems: 'center',
   display: 'flex',

@@ -54,9 +54,9 @@ test('A request reaches the sidebar on any page, and a decision on the Approvals
       taskIntent: 'Approvals goal',
     })
     const rows = page
-      .getByRole('table', { name: 'Pending approvals', exact: true })
-      .getByRole('row')
-      // Each request's row, which shows the tool after its provider's logo, not its Call Path.
+      .getByRole('list', { name: 'Pending approvals', exact: true })
+      .getByRole('listitem')
+      // Each request's card, which shows the tool after its provider's logo, not its Call Path.
       .filter({ has: page.getByRole('link', { name: /^Review: / }) })
     const history = page
       .getByRole('table', { name: 'Approval history', exact: true })

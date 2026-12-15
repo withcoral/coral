@@ -27,6 +27,8 @@ interface CardBaseProps {
   headerPill?: CardHeaderPill
   icon?: ReactNode
   interactive?: boolean
+  /** Marks the card whose detail is open elsewhere, with an edge bar and a tint, not colour alone. */
+  selected?: boolean
   title: string
 }
 
@@ -60,6 +62,7 @@ export function Card<T extends ElementType = 'div'>(
     icon,
     interactive,
     ref,
+    selected,
     title,
     ...others
   } = props
@@ -123,7 +126,7 @@ export function Card<T extends ElementType = 'div'>(
   }
 
   return (
-    <Container as={Component} interactive={isInteractive} {...componentProps}>
+    <Container as={Component} interactive={isInteractive} selected={selected} {...componentProps}>
       {content}
     </Container>
   )

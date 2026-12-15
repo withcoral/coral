@@ -119,7 +119,7 @@ const reading = {
   }),
 }
 
-// The review beside the list: a pending request, then one that someone else settled.
+// The review in its drawer over the cards: a pending request, then one that someone else settled.
 export const Reviewing: Story = {
   args: { ...Pending.args, selected: approval.name, review: reading },
 }

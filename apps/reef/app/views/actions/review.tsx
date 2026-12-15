@@ -194,6 +194,10 @@ export function useDecisionOutcome(key: string, onOutcome: (outcome: DecisionOut
   return decision
 }
 
+/** What the resolve route refuses: more than 1024 UTF-8 bytes, or a null character. */
+const isInvalidComment = (comment: string) =>
+  new TextEncoder().encode(comment).length > 1024 || comment.includes('\0')
+
 /** One exact call, one draft, one durable decision. */
 export function ApprovalReview({
   detail,
@@ -242,7 +246,7 @@ export function ApprovalReview({
     // A sent decision settles this draft even before the next authorized loader snapshot.
     if (sent) settle(detail.name)
   }, [sent, settle, detail.name])
-  const commentInvalid = new TextEncoder().encode(comment).length > 1024 || comment.includes('\0')
+  const commentInvalid = isInvalidComment(comment)
   const tone = deciding ? 'amber' : (tones[state] ?? 'gray')
   const run = context.run
   const runIntent = context.submission?.intent || run.intent
@@ -397,31 +401,37 @@ const plateIcons: Record<IconPlateTone, IconName> = {
   gray: 'Shield',
 }
 
-/** Approves or declines one exact request from its row without opening its review.
- * After a decision the row keeps its controls, disabled, until the live read removes it. */
+/** Approves or declines one exact request from its card without opening its review. It sends
+ * through the same fetcher as the request's own review, so the two make one decision: a press
+ * on either sends the review's comment, and both show it saving. After a decision the card
+ * keeps its controls, disabled, until the live read removes it. */
 export function QuickDecision({ name, label }: { name: string; label: string }) {
   const csrf = useShellCsrf()
   const connected = useActivityConnected()
-  const fetcher = useFetcher<typeof action>({ key: `quick-decision:${name}` })
+  const fetcher = useFetcher<typeof action>({ key: name })
+  const session = useContext(DraftContext)
+  const comment = session && session.draft.name === name ? session.draft.comment : ''
+  const commentInvalid = isInvalidComment(comment)
   const pending = fetcher.state !== 'idle'
   const submitting = pending ? fetcher.formData?.get('intent') : undefined
   const winning =
     fetcher.data && 'state' in fetcher.data && typeof fetcher.data.state === 'string'
       ? fetcher.data.state
       : undefined
-  // The status shows until the live read removes the row.
+  // The status shows until the live read removes the card.
   const recording = isRecording(fetcher.data)
   const decided = pending || recording || Boolean(winning && settledApproval(winning))
   return (
     <fetcher.Form method="post" action="/activity/resolve" className={styles.controls}>
       <input type="hidden" name="csrf" value={csrf} />
       <input type="hidden" name="name" value={name} />
+      {comment && <input type="hidden" name="comment" value={comment} />}
       <Button.TextButton
         type="submit"
         name="intent"
         value="decline"
         variant="destructive"
-        disabled={decided || !connected}
+        disabled={decided || !connected || commentInvalid}
         ariaLabel={`Decline: ${label}`}
         busy={submitting === 'decline'}
       >
@@ -431,7 +441,7 @@ export function QuickDecision({ name, label }: { name: string; label: string }) 
         type="submit"
         name="intent"
         value="approve"
-        disabled={decided || !connected}
+        disabled={decided || !connected || commentInvalid}
         ariaLabel={`Approve: ${label}`}
         busy={submitting === 'approve'}
       >
