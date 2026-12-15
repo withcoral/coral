@@ -563,6 +563,7 @@ V8 adds 64 MiB to each heap when Coral stops it. The last 512 MiB is for the pro
 - A PodDisruptionBudget lets a node drain take one pod at a time from each component with 2 or more replicas. To turn them off, set `podDisruptionBudget.enabled: false`.
 - Each component spreads its pods across nodes and zones when it can. To change the spread, replace `topologySpreadConstraints` for the component. To turn it off, set it to `[]`.
 - To choose the nodes or RuntimeClass a component runs on, set its `nodeSelector`, `tolerations`, `affinity`, `priorityClassName` or `runtimeClassName`.
+- Coral's images run on amd64 only, so each component's `nodeSelector` holds `kubernetes.io/arch: amd64` by default. A `nodeSelector` you set adds to this key and does not replace it. To drop it, set `kubernetes.io/arch: null`.
 
 ## The Envoy sidecar
 

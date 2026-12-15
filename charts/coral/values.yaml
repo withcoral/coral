@@ -205,8 +205,11 @@ coral:
           app.kubernetes.io/instance: "{{ .Release.Name }}"
           app.kubernetes.io/component: coral
       matchLabelKeys: [pod-template-hash]
-  # Where the pods run, as Kubernetes writes these. Empty by default.
-  nodeSelector: {}
+  # Where the pods run, as Kubernetes writes these. Coral's images are amd64
+  # only until arm64 images ship (#3948), so the pods run on amd64 nodes by
+  # default. Set `kubernetes.io/arch: null` to drop that.
+  nodeSelector:
+    kubernetes.io/arch: amd64
   tolerations: []
   affinity: {}
   priorityClassName: ""
@@ -306,8 +309,11 @@ web:
           app.kubernetes.io/instance: "{{ .Release.Name }}"
           app.kubernetes.io/component: web
       matchLabelKeys: [pod-template-hash]
-  # Where the pods run, as Kubernetes writes these. Empty by default.
-  nodeSelector: {}
+  # Where the pods run, as Kubernetes writes these. Coral's images are amd64
+  # only until arm64 images ship (#3948), so the pods run on amd64 nodes by
+  # default. Set `kubernetes.io/arch: null` to drop that.
+  nodeSelector:
+    kubernetes.io/arch: amd64
   tolerations: []
   affinity: {}
   priorityClassName: ""
@@ -403,8 +409,11 @@ runExecutors:
           app.kubernetes.io/instance: "{{ .Release.Name }}"
           app.kubernetes.io/component: run-executor
       matchLabelKeys: [pod-template-hash]
-  # Where the pods run, as Kubernetes writes these. Empty by default.
-  nodeSelector: {}
+  # Where the pods run, as Kubernetes writes these. Coral's images are amd64
+  # only until arm64 images ship (#3948), so the pods run on amd64 nodes by
+  # default. Set `kubernetes.io/arch: null` to drop that.
+  nodeSelector:
+    kubernetes.io/arch: amd64
   tolerations: []
   affinity: {}
   priorityClassName: ""
