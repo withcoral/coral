@@ -599,13 +599,20 @@ describe('the review panel', () => {
     try {
       await renderLive(twoPending(), signalOf('one'), { entry: addressOf(agentAction) })
       await panel('mail.send')
-      const exposed = (name: string) => screen.getByRole('button', { name })
-      await waitFor(() => expect(exposed('Approve: Delete old files?')).toHaveAttribute('inert'))
-      expect(exposed('Decline: Delete old files?')).toHaveAttribute('inert')
+      await waitFor(() =>
+        expect(screen.getByRole('button', { name: 'Approve: Delete old files?' })).toHaveAttribute(
+          'inert',
+        ),
+      )
+      expect(screen.getByRole('button', { name: 'Decline: Delete old files?' })).toHaveAttribute(
+        'inert',
+      )
       expect(screen.getByRole('link', { name: 'Review: Delete old files?' })).toHaveAttribute(
         'inert',
       )
-      expect(exposed('Approve: Send invoice reminders?')).not.toHaveAttribute('inert')
+      expect(
+        screen.getByRole('button', { name: 'Approve: Send invoice reminders?' }),
+      ).not.toHaveAttribute('inert')
       const late = document.createElement('button')
       late.setAttribute('data-late', '')
       document.querySelector('[data-row-item]')!.append(late)
