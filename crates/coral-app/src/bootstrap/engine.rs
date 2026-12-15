@@ -496,7 +496,10 @@ impl Engine {
             database.clone(),
             credentials.vault.clone(),
             push_hosts,
-        );
+            human_interface.as_str(),
+            policy,
+        )
+        .map_err(|error| AppError::engine_boot(error.to_string()))?;
         let agent_models = coral_agent_model::AgentModels::new(
             database.clone(),
             credentials.vault.clone(),

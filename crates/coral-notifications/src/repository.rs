@@ -93,15 +93,19 @@ pub(super) async fn subscription_snapshot(
     .await
 }
 
-pub(super) fn serialize_endpoint<S: serde::Serializer>(
-    endpoint: &EndpointUrl<PushEndpoint>,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    serializer.serialize_str(endpoint.as_url().as_str())
+#[derive(serde::Serialize, serde::Deserialize)]
+struct StoredSubscription<'a> {
+    endpoint: &'a str,
+    p256dh: &'a str,
+    auth: &'a str,
 }
 
-pub(super) fn digest(endpoint: &EndpointUrl<PushEndpoint>) -> String {
+fn digest(endpoint: &EndpointUrl<PushEndpoint>) -> String {
     URL_SAFE_NO_PAD.encode(Sha256::digest(endpoint.as_url().as_str().as_bytes()))
+}
+
+fn subscription_record(id: &str, user: &UserId) -> String {
+    format!("notification_subscriptions:{id}:{user}")
 }
 
 fn seal_subscription(
@@ -110,10 +114,15 @@ fn seal_subscription(
     subscription: &Subscription<'_>,
 ) -> Result<(String, String), Error> {
     let id = digest(&subscription.endpoint);
-    let browser =
-        Zeroizing::new(serde_json::to_string(subscription).map_err(|_failure| Error::Unavailable)?);
+    let stored = StoredSubscription {
+        endpoint: subscription.endpoint.as_url().as_str(),
+        p256dh: subscription.p256dh,
+        auth: subscription.auth,
+    };
+    let json =
+        Zeroizing::new(serde_json::to_string(&stored).map_err(|_failure| Error::Unavailable)?);
     let sealed = vault
-        .seal(&format!("notification_subscriptions:{id}:{user}"), &browser)
+        .seal(&subscription_record(&id, user), &json)
         .map_err(|_failure| Error::Unavailable)?;
     Ok((id, sealed))
 }
@@ -178,18 +187,77 @@ pub(super) async fn register(
     Ok((written == 1).then_some(id))
 }
 
+pub(super) struct RegisteredBrowser {
+    pub keys: super::BrowserKeys,
+    pub last_signed_in_at: UnixNanos,
+}
+
+pub(super) async fn browser(
+    tx: &mut Transaction<'_>,
+    vault: &CredentialVault,
+    user: &UserId,
+    endpoint: &EndpointUrl<PushEndpoint>,
+) -> Result<Option<RegisteredBrowser>, Error> {
+    use NotificationSubscriptions as S;
+    let id = digest(endpoint);
+    let row: Option<(String, UnixNanos)> = tx
+        .fetch_optional(
+            Query::select()
+                .columns([S::SealedSubscription, S::LastSignedInAt])
+                .from(S::Table)
+                .and_where(Expr::col(S::EndpointDigest).eq(id.as_str()))
+                .and_where(Expr::col(S::UserId).eq(user.as_str()))
+                .to_owned(),
+        )
+        .await?;
+    let Some((sealed, last_signed_in_at)) = row else {
+        return Ok(None);
+    };
+    let json = vault
+        .open_sealed(&subscription_record(&id, user), &sealed)
+        .map_err(|_failure| Error::Unavailable)?;
+    let stored: StoredSubscription<'_> =
+        serde_json::from_str(&json).map_err(|_failure| Error::Unavailable)?;
+    if stored.endpoint != endpoint.as_url().as_str() {
+        return Err(Error::Unavailable);
+    }
+    let keys = super::BrowserKeys::decode(stored.p256dh, stored.auth)?;
+    Ok(Some(RegisteredBrowser {
+        keys,
+        last_signed_in_at,
+    }))
+}
+
+pub(super) async fn signing_key(
+    tx: &mut Transaction<'_>,
+    vault: &CredentialVault,
+) -> Result<SecretKey, Error> {
+    let row: Option<(Option<String>,)> = tx
+        .fetch_optional(
+            Query::select()
+                .column(WebPushKeys::SealedPrivateKey)
+                .from(WebPushKeys::Table)
+                .to_owned(),
+        )
+        .await?;
+    row.and_then(|(value,)| value)
+        .and_then(|sealed| open_key(vault, &sealed))
+        .ok_or(Error::Unavailable)
+}
+
 pub(super) async fn remove(
     tx: &mut Transaction<'_>,
     user: &UserId,
-    id: &str,
+    endpoint: &EndpointUrl<PushEndpoint>,
 ) -> Result<bool, coral_db::Error> {
     use NotificationSubscriptions as S;
+    // A renewal keeps the same endpoint. A transfer changes its owner.
     Ok(tx
         .execute_change(
             Query::delete()
                 .from_table(S::Table)
                 .and_where(Expr::col(S::UserId).eq(user.as_str()))
-                .and_where(Expr::col(S::EndpointDigest).eq(id))
+                .and_where(Expr::col(S::EndpointDigest).eq(digest(endpoint)))
                 .to_owned(),
         )
         .await?

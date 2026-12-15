@@ -11,7 +11,7 @@ export function unavailableReason() {
     !window.Notification ||
     typeof Notification.requestPermission !== 'function'
   )
-    return 'This browser does not support notifications.'
+    return 'This browser does not support Web Push.'
   try {
     localStorage.getItem(preference)
   } catch {
@@ -23,13 +23,20 @@ export function enabledFor(user: string) {
   return localStorage.getItem(preference) === user
 }
 
-export class PushRefusal extends Error {}
+export class PushRefusal extends Error {
+  constructor(
+    message: string,
+    readonly status?: number,
+  ) {
+    super(message)
+  }
+}
 
 // A background renewal must neither navigate on session expiry nor revalidate
 // the open page. Only this private resource action receives the subscription.
 async function post(
   csrf: string,
-  intent: 'key' | 'register' | 'renew' | 'remove',
+  intent: 'key' | 'register' | 'renew' | 'remove' | 'test',
   fields: Record<string, string> = {},
 ) {
   // oxlint-disable-next-line no-restricted-globals -- This resource POST must reject redirects, including sign-in.
@@ -37,11 +44,11 @@ async function post(
     method: 'POST',
     redirect: 'error',
     body: new URLSearchParams({ csrf, intent, ...fields }),
-    signal: AbortSignal.timeout(10000),
+    signal: AbortSignal.timeout(intent === 'test' ? 20_000 : 10_000),
   })
   if (!response.ok) {
     const { error } = await response.json()
-    throw new PushRefusal(error)
+    throw new PushRefusal(error, response.status)
   }
   return response
 }
@@ -68,9 +75,26 @@ function exclusive(work: () => Promise<void>) {
   return navigator.locks ? navigator.locks.request(preference, work) : work()
 }
 
-async function save(csrf: string, key: Uint8Array<ArrayBuffer>, intent: 'register' | 'renew') {
-  await navigator.serviceWorker.register('/sw.js')
-  const { pushManager } = await navigator.serviceWorker.ready
+async function subscribe(pushManager: PushManager, key: Uint8Array<ArrayBuffer>) {
+  try {
+    return await pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key })
+  } catch (error) {
+    // A browser can grant permission and expose PushManager without a working push service.
+    if (
+      error instanceof DOMException &&
+      (error.name === 'AbortError' || error.name === 'NotSupportedError')
+    )
+      throw new PushRefusal('Web Push is unavailable in this browser. Try another browser.')
+    throw error
+  }
+}
+
+async function saveSubscription(
+  pushManager: PushManager,
+  csrf: string,
+  key: Uint8Array<ArrayBuffer>,
+  intent: 'register' | 'renew',
+) {
   let subscription = await pushManager.getSubscription()
   if (subscription) {
     const current = subscription.options.applicationServerKey
@@ -82,15 +106,47 @@ async function save(csrf: string, key: Uint8Array<ArrayBuffer>, intent: 'registe
     }
   }
   if (Notification.permission !== 'granted') return
-  subscription ??= await pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key })
-  const { keys } = subscription.toJSON()
-  if (!keys?.auth || !keys.p256dh) throw new Error('Missing notification keys')
-  await post(csrf, intent, {
-    endpoint: subscription.endpoint,
-    auth: keys.auth,
-    p256dh: keys.p256dh,
-  })
-  return subscription
+  const selected = subscription ?? (await subscribe(pushManager, key))
+  try {
+    const { keys } = selected.toJSON()
+    if (!keys?.auth || !keys.p256dh) throw new Error('Missing notification keys')
+    await post(csrf, intent, {
+      endpoint: selected.endpoint,
+      auth: keys.auth,
+      p256dh: keys.p256dh,
+    })
+    return selected
+  } catch (error) {
+    if (!subscription) await selected.unsubscribe().catch(() => {})
+    throw error
+  }
+}
+
+async function save(
+  user: string,
+  csrf: string,
+  key: Uint8Array<ArrayBuffer>,
+  intent: 'register' | 'renew',
+) {
+  const previous = await navigator.serviceWorker.getRegistration('/')
+  const worker = await navigator.serviceWorker.register('/sw.js')
+  let saved = false
+  try {
+    await navigator.serviceWorker.ready
+    const subscription = await saveSubscription(worker.pushManager, csrf, key, intent)
+    if (!subscription) return
+    if (intent === 'register') {
+      try {
+        localStorage.setItem(preference, user)
+      } catch (error) {
+        await stopDelivery(csrf, subscription)
+        throw error
+      }
+    }
+    saved = true
+  } finally {
+    if (!saved && !previous) await worker.unregister().catch(() => {})
+  }
 }
 
 export async function enableNotifications(
@@ -101,16 +157,7 @@ export async function enableNotifications(
   // Ask directly in the click handler, before waiting for the worker or lock.
   if (Notification.permission === 'default') await Notification.requestPermission()
   if (Notification.permission !== 'granted') return
-  await exclusive(async () => {
-    const subscription = await save(csrf, key, 'register')
-    if (!subscription) return
-    try {
-      localStorage.setItem(preference, user)
-    } catch (error) {
-      await stopDelivery(csrf, subscription)
-      throw error
-    }
-  })
+  await exclusive(() => save(user, csrf, key, 'register'))
 }
 
 export async function renewNotifications(user: string, csrf: string) {
@@ -119,7 +166,8 @@ export async function renewNotifications(user: string, csrf: string) {
   if (unavailableReason() || !enabledFor(user) || Notification.permission !== 'granted') return
   const key = await publicKey(csrf)
   await exclusive(async () => {
-    if (enabledFor(user) && Notification.permission === 'granted') await save(csrf, key, 'renew')
+    if (enabledFor(user) && Notification.permission === 'granted')
+      await save(user, csrf, key, 'renew')
   })
 }
 
@@ -133,6 +181,24 @@ async function stopDelivery(csrf: string, subscription: PushSubscription) {
 async function currentSubscription() {
   const registration = await navigator.serviceWorker?.getRegistration('/')
   return registration?.pushManager.getSubscription()
+}
+
+export async function sendTestNotification(user: string, csrf: string) {
+  const subscription = await currentSubscription()
+  if (!subscription || !enabledFor(user) || Notification.permission !== 'granted')
+    throw new PushRefusal('Check your browser notification settings. Reload the page.')
+  try {
+    await post(csrf, 'test', { endpoint: subscription.endpoint })
+  } catch (error) {
+    if (error instanceof PushRefusal && error.status === 410) {
+      // Leave the switch on. The next page load can request a fresh endpoint.
+      await exclusive(async () => {
+        if (enabledFor(user) && (await currentSubscription())?.endpoint === subscription.endpoint)
+          await subscription.unsubscribe().catch(() => {})
+      })
+    }
+    throw error
+  }
 }
 
 export function disableNotifications(csrf: string) {

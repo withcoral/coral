@@ -123,7 +123,10 @@ impl Fixture {
             self.database.database(),
             coral_credentials::CredentialVault::open(&dir.path().join("vault")).unwrap(),
             Some(coral_outbound::PushHosts::default()),
-        );
+            "https://reef.example.test",
+            coral_outbound::DestinationPolicy::default(),
+        )
+        .unwrap();
         (dir, push)
     }
 

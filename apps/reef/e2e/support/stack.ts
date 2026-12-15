@@ -237,7 +237,7 @@ interface StackOptions {
   /** Configures SAML 2.0 sign-in instead of OIDC on a scenario's own stack. */
   saml?: boolean
   /** The Web Push scenario serves Reef behind HTTPS and drives directory sync. */
-  webPushOrigin?: string
+  webPush?: { origin: string; host: string; enabled: boolean }
 }
 
 const STARTUP_ATTEMPTS = 3
@@ -349,7 +349,7 @@ async function startStackOnce(options: StackOptions, attempt: number) {
         proxy,
         options.sessionLifetimes,
         options.saml ? { tlsFixtures: samlTlsFixtures } : undefined,
-        options.webPushOrigin,
+        options.webPush?.origin,
       )
     } else localWeb = await reservePort()
     // The address provider fixtures use, so `[outbound]` treats the store as it treats them.
@@ -403,6 +403,13 @@ async function startStackOnce(options: StackOptions, attempt: number) {
           // With semantic search on, each instance downloads the model
           // (133 MB) from GitHub and runs the Embedder.
           '[search]\nsemantic_search_enabled = false\n' +
+          (options.webPush
+            ? '[notifications]\nweb_push = ' +
+              options.webPush.enabled +
+              '\npush_hosts = [' +
+              JSON.stringify(options.webPush.host) +
+              ']\n'
+            : '') +
           (options.privateNetworkAccess
             ? `[outbound]\nprivate_networks = "${options.privateNetworkAccess}"\n`
             : '') +

@@ -378,7 +378,10 @@ impl Fixture {
             database.clone(),
             vault.clone(),
             Some(coral_outbound::PushHosts::default()),
-        );
+            "https://reef.example.test",
+            coral_outbound::DestinationPolicy::default(),
+        )
+        .unwrap();
         let accounts = coral_provider::account::AccountModule::new(providers.clone(), vault)
             .with_secret_stores(secret_stores.clone())
             .with_client_id_metadata_document(

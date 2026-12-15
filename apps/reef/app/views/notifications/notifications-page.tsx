@@ -1,7 +1,10 @@
 import { CatalogToolbar } from '@/components/catalog'
-import { Banner, Card, Typography } from '@/wax/components'
+import { Banner, Button, Card, Typography } from '@/wax/components'
+import { Icon } from '@/wax/components/icon'
 import { Switch } from '@/wax/components/inputs/switch'
 import { PageLayout } from '@/wax/components/page-layout'
+
+import * as styles from './notifications-page.css'
 
 const label = 'Notifications in this browser'
 
@@ -9,17 +12,20 @@ export function NotificationsPage({
   enabled,
   blocked,
   unavailable,
-  busy,
+  status,
   error,
   onChoose,
+  onTest,
 }: {
   enabled: boolean
   blocked: boolean
   unavailable?: string
-  busy: boolean
+  status?: 'change' | 'test' | 'accepted'
   error?: string
+  onTest: () => void
   onChoose: (enabled: boolean) => void
 }) {
+  const busy = status === 'change' || status === 'test'
   return (
     <PageLayout
       breadcrumbs={[{ id: 'current', type: 'text', text: 'Notifications' }]}
@@ -37,6 +43,9 @@ export function NotificationsPage({
             </Banner>
           )}
           {error && <Banner variant="error">{error}</Banner>}
+          {enabled && !blocked && status === 'accepted' && (
+            <Banner variant="success">The push service accepted your test notification.</Banner>
+          )}
           <Card.Card
             title={label}
             description="Get a notification when a request needs you."
@@ -48,7 +57,45 @@ export function NotificationsPage({
                 onCheckedChange={onChoose}
               />
             }
-          />
+          >
+            {enabled && !blocked && (
+              <div className={styles.test}>
+                <div className={styles.controls}>
+                  <Typography.BodyLargeStrong>Test notification</Typography.BodyLargeStrong>
+                  <Typography.Body variant="tertiary">
+                    Check that notifications reach this browser.
+                  </Typography.Body>
+                  <Button.TextButton
+                    type="button"
+                    size="22"
+                    variant="secondary"
+                    disabled={busy}
+                    busy={status === 'test'}
+                    onClick={onTest}
+                  >
+                    Send a test
+                  </Button.TextButton>
+                </div>
+                <div className={styles.preview}>
+                  <Typography.BodyStrong>Preview</Typography.BodyStrong>
+                  <Card.Container compact>
+                    <div className={styles.message}>
+                      <Icon name="Coral" size="24" color="orange" />
+                      <div className={styles.copy}>
+                        <Typography.BodyStrong variant="primary">
+                          Coral test notification
+                        </Typography.BodyStrong>
+                        <Typography.Body>Notifications are on in this browser.</Typography.Body>
+                      </div>
+                      <Typography.BodySmall variant="tertiary" className={styles.time}>
+                        now
+                      </Typography.BodySmall>
+                    </div>
+                  </Card.Container>
+                </div>
+              </div>
+            )}
+          </Card.Card>
         </>
       )}
     </PageLayout>

@@ -99,7 +99,7 @@ impl PushEndpoint {
     }
 }
 
-fn vendor(host: &str) -> bool {
+pub(super) fn vendor(host: &str) -> bool {
     matches!(
         host,
         "fcm.googleapis.com" | "updates.push.services.mozilla.com"

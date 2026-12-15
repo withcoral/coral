@@ -80,7 +80,20 @@ it('a page load only renews and never falls back to registration', async () => {
   expect(register).not.toHaveBeenCalled()
 })
 
-it.each(['key', 'register', 'renew', 'remove'])(
+it('selects a saved subscription for one test and sends no browser keys', async () => {
+  const send = vi.fn((_request: unknown) => ({}))
+  coral.transport = fakeManagementTransport({ activity: { sendWebPushTest: send } })
+  expect((await post('test', browser)).status).toBe(204)
+  expect(send).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ endpoint: browser.endpoint }),
+    expect.anything(),
+  )
+  const request = send.mock.calls[0]![0]
+  expect(request).not.toHaveProperty('auth')
+  expect(request).not.toHaveProperty('p256dh')
+})
+
+it.each(['key', 'register', 'renew', 'remove', 'test'])(
   'handles an older Coral without %s',
   async (intent) => {
     coral.transport = fakeManagementTransport({ activity: {} })
@@ -89,6 +102,24 @@ it.each(['key', 'register', 'renew', 'remove'])(
     expect(await response.json()).toEqual({ error: 'Browser notifications are unavailable.' })
   },
 )
+
+it.each([
+  ['WEB_PUSH_GONE', 410, 'This subscription has expired. Reload the page.'],
+  ['WEB_PUSH_NOT_REGISTERED', 409, 'Turn notifications off. Then turn them on again.'],
+  ['WEB_PUSH_REFUSED', 502, 'The push service cannot accept the test notification.'],
+  ['WEB_PUSH_UNCONFIRMED', 502, 'No confirmation from the push service.'],
+] as const)('reports %s without claiming delivery', async (reason, status, error) => {
+  coral.transport = fakeManagementTransport({
+    activity: {
+      sendWebPushTest() {
+        throw coralRefusal(Code.Unavailable, reason)
+      },
+    },
+  })
+  const response = await post('test', browser)
+  expect(response.status).toBe(status)
+  expect(await response.json()).toEqual({ error })
+})
 
 it.each([
   {

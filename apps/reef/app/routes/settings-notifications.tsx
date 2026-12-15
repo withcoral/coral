@@ -7,6 +7,7 @@ import {
   enableNotifications,
   publicKey,
   PushRefusal,
+  sendTestNotification,
   unavailableReason,
 } from '@/lib/web-push'
 import { NotificationsPage } from '@/views/notifications/notifications-page'
@@ -18,7 +19,7 @@ export default function SettingsNotifications() {
   const csrf = auth.mode === 'required' ? auth.csrfToken : undefined
   const [support, setSupport] = useState<Support>({ unavailable: 'Checking notification support…' })
   const [browser, setBrowser] = useState({ enabled: false, blocked: false })
-  const [busy, setBusy] = useState(false)
+  const [status, setStatus] = useState<'change' | 'test' | 'accepted'>()
   const [error, setError] = useState<string>()
 
   const checkKey = useEffectEvent(async (): Promise<Support> => {
@@ -58,12 +59,15 @@ export default function SettingsNotifications() {
     }
   }, [refresh])
 
-  async function choose(next: boolean) {
-    if (!currentUser || !csrf || busy) return
-    setBusy(true)
+  const ready =
+    currentUser && csrf && !('unavailable' in support) && status !== 'change' && status !== 'test'
+
+  async function toggleNotifications(enabled: boolean) {
+    if (!ready) return
+    setStatus('change')
     setError(undefined)
     try {
-      if (!next) await disableNotifications(csrf)
+      if (!enabled) await disableNotifications(csrf)
       else if ('key' in support) await enableNotifications(currentUser, csrf, support.key)
     } catch (failure) {
       setError(
@@ -72,8 +76,23 @@ export default function SettingsNotifications() {
           : 'Cannot change notifications. Try again.',
       )
     } finally {
+      setStatus(undefined)
       refresh()
-      setBusy(false)
+    }
+  }
+
+  async function sendTest() {
+    if (!ready) return
+    setStatus('test')
+    setError(undefined)
+    try {
+      await sendTestNotification(currentUser, csrf)
+      setStatus('accepted')
+    } catch (failure) {
+      setStatus(undefined)
+      setError(failure instanceof PushRefusal ? failure.message : 'Cannot confirm the test result.')
+    } finally {
+      refresh()
     }
   }
 
@@ -81,7 +100,8 @@ export default function SettingsNotifications() {
     <NotificationsPage
       enabled={browser.enabled}
       blocked={browser.blocked}
-      busy={busy}
+      status={status}
+      onTest={sendTest}
       unavailable={
         'unavailable' in support
           ? support.unavailable
@@ -90,7 +110,7 @@ export default function SettingsNotifications() {
             : undefined
       }
       error={error}
-      onChoose={choose}
+      onChoose={toggleNotifications}
     />
   )
 }
