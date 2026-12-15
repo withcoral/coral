@@ -169,6 +169,9 @@ export const Hundreds: Story = {
       },
       call: invocationRow(many[0].run.name, 'many-0', {
         agent: '',
+        provider: `${workspace}/providers/calendar`,
+        tool: 'createEvent',
+        callPath: 'calendar.createEvent',
         sourceLocation: { document: { kind: 'program' }, line: 1, column: 14 },
       }),
     },

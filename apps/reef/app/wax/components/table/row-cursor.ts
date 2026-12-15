@@ -50,22 +50,26 @@ export function useRowCursor({
       if (step === 0 || !table.current || !(target instanceof Element)) return
       // A table kept mounted in a hidden panel leaves the arrows to the visible one.
       if (table.current.closest('[hidden]')) return
-      // An inert row, such as a card under a drawer, cannot take focus.
-      const links = [...table.current.querySelectorAll<HTMLElement>(ROW_LINK)].filter(
-        (link) => !link.closest('[inert]'),
-      )
+      const links = [...table.current.querySelectorAll<HTMLElement>(ROW_LINK)]
+      // An inert link, such as one under a drawer, cannot take focus. Its row still holds the
+      // place of a control that stays reachable, so only the destination skips it.
+      const reachable = (from: number) => {
+        for (let i = from; i >= 0 && i < links.length; i += step)
+          if (!links[i].closest('[inert]')) return links[i]
+        return undefined
+      }
       const filter = filterId ? document.getElementById(filterId) : null
       const row = table.current.contains(target) ? target.closest(ROW) : null
       const at = row ? links.findIndex((link) => row.contains(link)) : -1
       let next: HTMLElement | null | undefined
-      if (at >= 0) next = at + step < 0 ? filter : links[at + step]
-      else if (filter && target === filter) next = step > 0 ? links[0] : undefined
+      if (at >= 0) next = reachable(at + step) ?? (step < 0 ? filter : undefined)
+      else if (filter && target === filter) next = step > 0 ? reachable(0) : undefined
       else if (
         reach === 'page'
           ? !target.closest(ARROW_CONTROLS)
           : target === document.body || target === document.documentElement
       )
-        next = step > 0 ? links[0] : links.at(-1)
+        next = step > 0 ? reachable(0) : reachable(links.length - 1)
       // At either end with nowhere to go, the key keeps its default.
       if (!next) return
       event.preventDefault()

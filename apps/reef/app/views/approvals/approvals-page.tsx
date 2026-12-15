@@ -322,7 +322,10 @@ function useInertUnderDrawer(list: RefObject<HTMLDivElement | null>, selected: s
     const mounted = new MutationObserver(mark)
     mounted.observe(document.body, { childList: true })
     window.addEventListener('resize', mark)
+    // The history table scrolls sideways inside its own frame, moving links under or from the drawer.
+    root.addEventListener('scroll', mark, { capture: true, passive: true })
     return () => {
+      root.removeEventListener('scroll', mark, { capture: true })
       observer.disconnect()
       changed.disconnect()
       mounted.disconnect()

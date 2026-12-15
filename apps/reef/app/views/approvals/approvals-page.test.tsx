@@ -1,5 +1,5 @@
 /** @vitest-environment happy-dom */
-import { act, cleanup, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useLoaderData, type ActionFunctionArgs, type LoaderFunctionArgs } from 'react-router'
 import { describe, expect, it, vi } from 'vitest'
@@ -591,10 +591,12 @@ describe('the review panel', () => {
   it('keeps the controls under the open drawer out of keyboard reach', async () => {
     vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(700)
     vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(1440)
+    let lateRight = 1000
     const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect')
     rect.mockImplementation(function (this: HTMLElement) {
       const under = this.closest('[data-row-item]')?.textContent?.includes('Delete old files?')
-      return { right: under || this.hasAttribute('data-late') ? 1000 : 400 } as DOMRect
+      if (this.hasAttribute('data-late')) return { right: lateRight } as DOMRect
+      return { right: under ? 1000 : 400 } as DOMRect
     })
     try {
       await renderLive(twoPending(), signalOf('one'), { entry: addressOf(agentAction) })
@@ -616,6 +618,13 @@ describe('the review panel', () => {
       const late = document.createElement('button')
       late.setAttribute('data-late', '')
       document.querySelector('[data-row-item]')!.append(late)
+      await waitFor(() => expect(late).toHaveAttribute('inert'))
+      // A sideways scroll moves a control out from under the drawer, and another back under it.
+      lateRight = 400
+      fireEvent.scroll(late)
+      await waitFor(() => expect(late).not.toHaveAttribute('inert'))
+      lateRight = 1000
+      fireEvent.scroll(late)
       await waitFor(() => expect(late).toHaveAttribute('inert'))
     } finally {
       vi.restoreAllMocks()
