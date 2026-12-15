@@ -390,15 +390,7 @@ impl BootedEngine {
         let take_loop = spawn_take_loop(&modules, pull_streams);
         let child_exits = spawn_child_exits(&modules.runs, exited_children);
         let mut passes = Passes::default();
-        start_passes(
-            &mut passes,
-            &modules.runs,
-            &modules.accounts,
-            modules.releases.clone(),
-            usage_reporting,
-            modules.cloud.clone(),
-            &modules.clock,
-        );
+        start_passes(&mut passes, &modules, usage_reporting);
         start_license_recheck(&mut passes, license, &modules.clock);
         let search_reconcile = modules.search_index.spawn_reconcile_task();
         let (search_model, search_model_delivery) = search_model.map(SearchModel::start).unzip();
@@ -835,17 +827,10 @@ async fn install_coral_providers(
 
 /// Schedules the periodic passes. A pass that takes the time reads `clock`,
 /// the instance's one clock, when it runs.
-fn start_passes(
-    passes: &mut Passes,
-    runs: &coral_run::RunModule,
-    accounts: &coral_provider::account::AccountModule,
-    releases: Option<coral_release::ReleaseCheck>,
-    usage: Option<UsageReporting>,
-    cloud: Option<coral_cloud::CloudModule>,
-    clock: &Arc<dyn coral_db::Clock>,
-) {
+fn start_passes(passes: &mut Passes, modules: &Modules, usage: Option<UsageReporting>) {
+    let clock = &modules.clock;
     {
-        let runs = runs.clone();
+        let runs = modules.runs.clone();
         let interval = coral_run::RUN_SWEEP_INTERVAL;
         // The boot pass was the first, so this one waits a cadence.
         let schedule = Schedule::every(interval).first_after(interval);
@@ -855,7 +840,7 @@ fn start_passes(
         });
     }
     {
-        let runs = runs.clone();
+        let runs = modules.runs.clone();
         let clock = Arc::clone(clock);
         let schedule = Schedule::every(coral_run::RUN_QUEUE_INTERVAL);
         passes.start("run_queue", schedule, move || {
@@ -867,7 +852,22 @@ fn start_passes(
             }
         });
     }
-    let accounts = accounts.clone();
+    {
+        let push = modules.web_push.clone();
+        let clock = Arc::clone(clock);
+        let schedule = Schedule::every(std::time::Duration::from_mins(1));
+        passes.start("web_push_expiry", schedule, move || {
+            let push = push.clone();
+            let now = clock.now();
+            async move {
+                push.expire_idle(now)
+                    .await
+                    .map(drop)
+                    .map_err(|error| error.code())
+            }
+        });
+    }
+    let accounts = modules.accounts.clone();
     let schedule = Schedule::every(DEVICE_RECOVERY_INTERVAL);
     let recovery_clock = Arc::clone(clock);
     passes.start("device_authorization_recovery", schedule, move || {
@@ -881,7 +881,7 @@ fn start_passes(
             Ok(())
         }
     });
-    if let Some(releases) = releases {
+    if let Some(releases) = modules.releases.clone() {
         let schedule = Schedule::every(coral_release::CHECK_INTERVAL);
         passes.start("release_check", schedule, move || {
             let releases = releases.clone();
@@ -907,7 +907,7 @@ fn start_passes(
             }
         });
     }
-    if let Some(cloud) = cloud {
+    if let Some(cloud) = modules.cloud.clone() {
         let schedule = Schedule::every(coral_cloud::SYNC_PASS_INTERVAL);
         passes.start("cloud_sync", schedule, move || {
             let cloud = cloud.clone();

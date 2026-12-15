@@ -17,6 +17,7 @@ workspace = true
 async-trait.workspace = true
 coral-agent-model.workspace = true
 coral-auth.workspace = true
+coral-notifications.workspace = true
 coral-credentials.workspace = true
 coral-db.workspace = true
 coral-telemetry.workspace = true
@@ -37,6 +38,7 @@ tracing.workspace = true
 
 [dev-dependencies]
 coral-run-executor = { workspace = true, features = ["test-support"] }
+coral-auth = { workspace = true, features = ["test-support"] }
 coral-workspace = { workspace = true, features = ["test-fixtures"] }
 coral-policy = { workspace = true, features = ["test-fixtures"] }
 coral-provider = { workspace = true, features = ["test-fixtures"] }

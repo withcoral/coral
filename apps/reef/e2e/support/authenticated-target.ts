@@ -47,6 +47,7 @@ export async function prepareAuthenticatedTarget(
   front?: { authURL: string; mcpURL: string },
   session: SessionLifetimes = {},
   saml?: { tlsFixtures?: FixtureAddress },
+  webPushOrigin?: string,
 ) {
   const reservations: PortReservation[] = []
   let provider: { close: () => Promise<void> } | undefined
@@ -71,6 +72,8 @@ export async function prepareAuthenticatedTarget(
     const auth: PortReservation[] = []
     while (auth.length < stateDirs.length) auth.push(await reserve())
     const web = await reserve()
+    const webURL = webPushOrigin ?? web.url
+    const lifecycle = webPushOrigin ? await reserve() : undefined
     const mcp = front ? undefined : await reserve()
     const authURL = front?.authURL ?? auth[0].url
     const mcpURL = front?.mcpURL ?? mcp!.url
@@ -101,7 +104,7 @@ bootstrap_owner_name_id = ${q(samlProvider.owner.nameId)}
 `
       coralEnv = {}
     } else {
-      const idp = await startIdentityProvider(`${authURL}/auth/oidc/callback`, web.url)
+      const idp = await startIdentityProvider(`${authURL}/auth/oidc/callback`, webURL)
       provider = idp
       clientOrigin = idp.origin
       owner = idp.owner
@@ -113,6 +116,7 @@ bootstrap_owner_subject = ${q(idp.owner.subject)}
 `
       coralEnv = { E2E_OIDC_CLIENT_SECRET: idp.clientSecret }
     }
+    if (lifecycle) coralEnv.E2E_LIFECYCLE_TOKEN = randomBytes(32).toString('hex')
     const { privateKey } = generateKeyPairSync('ec', {
       namedCurve: 'prime256v1',
       privateKeyEncoding: { format: 'der', type: 'pkcs8' },
@@ -130,12 +134,19 @@ public_url = ${q(authURL)}
 bind = '127.0.0.1:${mcp?.port ?? 0}'
 public_url = ${q(mcpURL)}
 [listeners.web]
-public_url = ${q(web.url)}
+public_url = ${q(webURL)}
+${
+  lifecycle
+    ? `[listeners.lifecycle]
+bind = '127.0.0.1:${lifecycle.port}'
+token_env = 'E2E_LIFECYCLE_TOKEN'`
+    : ''
+}
 [auth]
 # Loopback web navigation does not confer HTTPS metadata client trust.
 # OAuth resources and trusted clients remain explicit.
-allowed_audiences = [${q(web.url)}, ${q(clientOrigin)}]
-trusted_clients = [${q(`${web.url}/.well-known/oauth-client`)}, ${q(`${clientOrigin}/.well-known/oauth-client`)}]
+allowed_audiences = [${q(webURL)}, ${q(clientOrigin)}]
+trusted_clients = [${q(`${webURL}/.well-known/oauth-client`)}, ${q(`${clientOrigin}/.well-known/oauth-client`)}]
 [auth.session]
 signing_key_file = 'session.pk8'
 access_token_ttl_seconds = ${session.accessTokenTtlSeconds ?? 3600}
@@ -153,7 +164,7 @@ ${providerConfig}`
       webEnv: {
         PORT: String(web.port),
         CORAL_WEB_AUTH_MODE: 'required',
-        CORAL_WEB_PUBLIC_URL: web.url,
+        CORAL_WEB_PUBLIC_URL: webURL,
         CORAL_WEB_AUTH_ISSUER: authURL,
         CORAL_WEB_SESSION_SECRET: randomBytes(32).toString('hex'),
         ...(session.webSessionMaxAgeSeconds !== undefined
@@ -163,7 +174,12 @@ ${providerConfig}`
       /** Each instance's own auth listener origin, which the proxy forwards to. */
       authOrigins: auth.map((reservation) => reservation.url),
       /** The ports instance `index` binds, for `startProcess` to release. */
-      coralPorts: (index: number) => [auth[index], ...(mcp ? [mcp] : [])],
+      coralPorts: (index: number) => [
+        auth[index],
+        ...(mcp ? [mcp] : []),
+        ...(lifecycle ? [lifecycle] : []),
+      ],
+      lifecycle: lifecycle && { url: lifecycle.url, token: coralEnv.E2E_LIFECYCLE_TOKEN },
       /** Reef's port, for `startProcess` to release. */
       webPort: web,
       close,

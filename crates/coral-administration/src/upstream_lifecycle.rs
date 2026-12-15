@@ -258,6 +258,8 @@ impl UpstreamLifecycleWorkflow {
 
         if input.upstream_disabled {
             coral_auth::user_tokens::retire_user_grants_in_transaction(&mut tx, &user_id).await?;
+            coral_notifications::remove_user_subscriptions_in_transaction(&mut tx, &user_id)
+                .await?;
         }
         tx.commit().await?;
 

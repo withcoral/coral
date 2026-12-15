@@ -204,6 +204,16 @@ pub enum SignInCheck {
     Wait(Duration),
 }
 
+/// A successful credential replacement awaiting the caller's remaining writes.
+/// Dropping the transaction rolls back the entire change.
+#[must_use]
+pub struct CredentialChange<'db> {
+    /// The User whose credential was set.
+    pub user_id: UserId,
+    /// Holds the User's Organization Membership through commit.
+    pub transaction: Transaction<'db>,
+}
+
 /// Sets or replaces the Sign-in Credential of `user`, and clears the count of
 /// failed attempts. The User may be disabled, but must hold a current
 /// Organization Membership, which this holds through the caller's commit.

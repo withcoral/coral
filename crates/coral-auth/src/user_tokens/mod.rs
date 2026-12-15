@@ -262,6 +262,15 @@ pub struct PreparedWebSessionPasswordChange {
     pub session_expires_at: UnixNanos,
 }
 
+/// Auth commits failed-attempt accounting itself. Only a successful password
+/// change needs the caller to finish the transaction.
+pub enum PasswordChange<'db> {
+    /// No credential changed.
+    Unchanged(PasswordChangeOutcome),
+    /// The credential and grants have changed in the open transaction.
+    Pending(sign_in_credentials::CredentialChange<'db>),
+}
+
 /// What a password-change attempt for a Web Session decided.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PasswordChangeOutcome {
@@ -777,6 +786,26 @@ impl UserTokens {
             .is_some())
     }
 
+    #[cfg(test)]
+    async fn change_web_session_password(
+        &self,
+        ticket: &WebSessionPasswordTicket,
+        current_password: &str,
+        new_password: &str,
+        now: UnixNanos,
+    ) -> Result<PasswordChangeOutcome, PasswordChangeError> {
+        match self
+            .begin_web_session_password_change(ticket, current_password, new_password, now)
+            .await?
+        {
+            PasswordChange::Unchanged(outcome) => Ok(outcome),
+            PasswordChange::Pending(change) => {
+                change.transaction.commit().await?;
+                Ok(PasswordChangeOutcome::Changed)
+            }
+        }
+    }
+
     /// Checks `current_password` and replaces the User's Sign-in Credential
     /// with `new_password` for the live Web Session `ticket` names, at `now`.
     ///
@@ -784,25 +813,29 @@ impl UserTokens {
     /// 5 failures) as [`sign_in_credentials::check_sign_in`]. On a valid
     /// change, one transaction replaces the Sign-in Credential, clears failed
     /// attempts, and ends every Refresh Grant of the User except the one
-    /// backing `ticket`'s Web Session.
+    /// backing `ticket`'s Web Session. The caller commits that transaction.
     ///
     /// # Errors
     ///
     /// Returns database, hashing, or corrupt-state failures. Every refusal and
     /// error leaves the password and grants unchanged.
-    pub async fn change_web_session_password(
+    pub async fn begin_web_session_password_change(
         &self,
         ticket: &WebSessionPasswordTicket,
         current_password: &str,
         new_password: &str,
         now: UnixNanos,
-    ) -> Result<PasswordChangeOutcome, PasswordChangeError> {
+    ) -> Result<PasswordChange<'_>, PasswordChangeError> {
         let Some((user_id, stored)) = self.read_password_change_candidate(ticket, now).await?
         else {
-            return Ok(PasswordChangeOutcome::SessionInactive);
+            return Ok(PasswordChange::Unchanged(
+                PasswordChangeOutcome::SessionInactive,
+            ));
         };
         if let Some(remaining) = stored.active_wait(now) {
-            return Ok(PasswordChangeOutcome::Wait(remaining));
+            return Ok(PasswordChange::Unchanged(PasswordChangeOutcome::Wait(
+                remaining,
+            )));
         }
         let verified = stored
             .verify(current_password)
@@ -905,36 +938,46 @@ impl UserTokens {
         checked: &sign_in_credentials::StoredCredential,
         update: PreparedPasswordUpdate,
         now: UnixNanos,
-    ) -> Result<PasswordChangeOutcome, PasswordChangeError> {
+    ) -> Result<PasswordChange<'_>, PasswordChangeError> {
         let mut tx = self.database.begin().await?;
         if self.hold_enabled_member(&mut tx, user_id).await? == MemberAuthority::Inactive {
             rollback(tx).await;
-            return Ok(PasswordChangeOutcome::SessionInactive);
+            return Ok(PasswordChange::Unchanged(
+                PasswordChangeOutcome::SessionInactive,
+            ));
         }
         let Some(current) =
             sign_in_credentials::hold_matching_credential_in_transaction(&mut tx, user_id, checked)
                 .await?
         else {
             rollback(tx).await;
-            return Ok(PasswordChangeOutcome::SessionInactive);
+            return Ok(PasswordChange::Unchanged(
+                PasswordChangeOutcome::SessionInactive,
+            ));
         };
         let Some((kept_grant_id, session_expires_at)) =
             repository::hold_live_session_grant(&mut tx, &ticket.session_digest, user_id, now)
                 .await?
         else {
             rollback(tx).await;
-            return Ok(PasswordChangeOutcome::SessionInactive);
+            return Ok(PasswordChange::Unchanged(
+                PasswordChangeOutcome::SessionInactive,
+            ));
         };
         if !session_is_live(session_expires_at, now) {
             rollback(tx).await;
-            return Ok(PasswordChangeOutcome::SessionInactive);
+            return Ok(PasswordChange::Unchanged(
+                PasswordChangeOutcome::SessionInactive,
+            ));
         }
         if let Some(remaining) = current
             .clamp_or_active_wait_in_transaction(&mut tx, user_id, now)
             .await?
         {
             tx.commit().await?;
-            return Ok(PasswordChangeOutcome::Wait(remaining));
+            return Ok(PasswordChange::Unchanged(PasswordChangeOutcome::Wait(
+                remaining,
+            )));
         }
         match update {
             PreparedPasswordUpdate::WrongCurrentPassword => {
@@ -942,19 +985,27 @@ impl UserTokens {
                     .record_failed_attempt_in_transaction(&mut tx, user_id, now)
                     .await?;
                 tx.commit().await?;
-                Ok(PasswordChangeOutcome::WrongCurrentPassword)
+                Ok(PasswordChange::Unchanged(
+                    PasswordChangeOutcome::WrongCurrentPassword,
+                ))
             }
             PreparedPasswordUpdate::InvalidNewPassword(refusal) => {
                 rollback(tx).await;
-                Ok(PasswordChangeOutcome::InvalidNewPassword(refusal))
+                Ok(PasswordChange::Unchanged(
+                    PasswordChangeOutcome::InvalidNewPassword(refusal),
+                ))
             }
             PreparedPasswordUpdate::Replace(new_hash) => {
                 sign_in_credentials::set_in_transaction(&mut tx, user_id, &new_hash, now)
                     .await
                     .map_err(password_change_credential_error)?;
                 repository::delete_user_grants_except(&mut tx, user_id, &kept_grant_id).await?;
-                tx.commit().await?;
-                Ok(PasswordChangeOutcome::Changed)
+                Ok(PasswordChange::Pending(
+                    sign_in_credentials::CredentialChange {
+                        user_id: user_id.clone(),
+                        transaction: tx,
+                    },
+                ))
             }
         }
     }
@@ -1165,7 +1216,7 @@ pub async fn retire_for_access_removal_in_transaction(
 ) -> Result<(), crate::Error> {
     prepared.verify_transaction(tx, context)?;
     if let Some(user) = prepared.departing_organization_member() {
-        repository::delete_user_grants(tx, user).await?;
+        retire_user_grants_in_transaction(tx, user).await?;
         return Ok(());
     }
     for lost in prepared.lost_access() {

@@ -236,6 +236,8 @@ interface StackOptions {
   sessionLifetimes?: SessionLifetimes
   /** Configures SAML 2.0 sign-in instead of OIDC on a scenario's own stack. */
   saml?: boolean
+  /** The Web Push scenario serves Reef behind HTTPS and drives directory sync. */
+  webPushOrigin?: string
 }
 
 const STARTUP_ATTEMPTS = 3
@@ -347,6 +349,7 @@ async function startStackOnce(options: StackOptions, attempt: number) {
         proxy,
         options.sessionLifetimes,
         options.saml ? { tlsFixtures: samlTlsFixtures } : undefined,
+        options.webPushOrigin,
       )
     } else localWeb = await reservePort()
     // The address provider fixtures use, so `[outbound]` treats the store as it treats them.
@@ -510,11 +513,10 @@ bind = '127.0.0.1:0'
     )
     processes.push(reef)
     const port = await reef.match(/Coral web listening on .*:(\d+)/)
-    const baseURL = `http://127.0.0.1:${port}`
-    const expectedWebURL = authentication?.webEnv.CORAL_WEB_PUBLIC_URL ?? localWeb?.url
-    if (baseURL !== expectedWebURL)
-      throw new Error('Reef did not bind its configured handoff origin')
-    await ready(baseURL)
+    const reefURL = `http://127.0.0.1:${port}`
+    if (reefURL !== webPort?.url) throw new Error('Reef did not bind its configured handoff origin')
+    await ready(reefURL)
+    const baseURL = authentication?.webEnv.CORAL_WEB_PUBLIC_URL ?? reefURL
     const target: Target = {
       name: options.probes
         ? 'harness'
@@ -541,6 +543,9 @@ bind = '127.0.0.1:0'
     }
     return {
       target,
+      reefURL,
+      lifecycle: authentication?.lifecycle,
+      sqliteFile: join(stateDirs[0], 'coral.db'),
       saml: authentication?.saml,
       stop,
       pids: processes.map((child) => child.pid),

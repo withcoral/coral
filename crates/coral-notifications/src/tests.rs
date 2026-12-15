@@ -1,33 +1,31 @@
 #![allow(clippy::unwrap_used, reason = "test setup and assertions")]
 
 use super::*;
-use coral_auth::user_tokens::{retire_user_grants_in_transaction, test_web_session_digest};
-use coral_test_support::{TestDatabase, provision_user};
+use coral_db::Clock as _;
+use coral_test_support::{ManualClock, TestDatabase, provision_user};
 use coral_workspace::OrganizationRole;
+use std::time::Duration;
 
 struct SignedIn {
     user: AuthenticatedUser,
-    session: String,
 }
 
 impl SignedIn {
     async fn new(db: &TestDatabase, id: &str, role: OrganizationRole) -> Self {
-        let user = provision_user(db.database(), id, role).await;
-        let session = test_web_session_digest(&db.database(), user.user_id(), UnixNanos::new(0))
-            .await
-            .unwrap();
-        Self { user, session }
+        Self {
+            user: provision_user(db.database(), id, role).await,
+        }
     }
 
     async fn register(&self, push: &WebPush, url: &str, at: i64) -> Result<(), Error> {
-        let change = SubscriptionChange::Register(&self.session);
-        push.update_subscription(&self.user, change, url, P256DH, AUTH, UnixNanos::new(at))
+        push.begin_registration(&self.user, url, P256DH, AUTH)
+            .await?
+            .commit(UnixNanos::new(at))
             .await
     }
 
     async fn renew(&self, push: &WebPush, url: &str, at: i64) {
-        let change = SubscriptionChange::Renew;
-        push.update_subscription(&self.user, change, url, P256DH, AUTH, UnixNanos::new(at))
+        push.renew(&self.user, url, P256DH, AUTH, UnixNanos::new(at))
             .await
             .unwrap();
     }
@@ -92,7 +90,122 @@ const P256DH: &str =
 const AUTH: &str = "_ordMnz7uTCmrpBTeUV4Bw";
 
 #[tokio::test]
-async fn only_a_live_registration_can_move_a_browser_between_users() {
+async fn only_the_idle_browser_expires_at_thirty_days() {
+    let f = Fixture::new().await;
+    let push = f.push();
+    let clock = ManualClock::starting_at(UnixNanos::new(0));
+    let idle = "https://fcm.googleapis.com/send/idle";
+    let active = "https://fcm.googleapis.com/send/active";
+    let now = clock.now();
+    for url in [idle, active] {
+        f.member.register(&push, url, now.get()).await.unwrap();
+    }
+    clock.advance(Duration::from_hours(24));
+    let now = clock.now();
+    f.member.renew(&push, active, now.get()).await;
+    clock.advance(Duration::from_hours(29 * 24) - Duration::from_nanos(1));
+    assert_eq!(push.expire_idle(clock.now()).await.unwrap(), 0);
+    clock.advance(Duration::from_nanos(1));
+    assert_eq!(push.expire_idle(clock.now()).await.unwrap(), 1);
+    assert!(!push.remove(&f.member.user, idle).await.unwrap());
+    clock.advance(Duration::from_hours(24));
+    assert_eq!(push.expire_idle(clock.now()).await.unwrap(), 1);
+    assert!(!push.remove(&f.member.user, active).await.unwrap());
+}
+
+#[tokio::test]
+async fn expiry_cannot_delete_a_concurrent_transfer_to_an_active_browser() {
+    let f = Fixture::new().await;
+    let push = f.push();
+    let clock = ManualClock::starting_at(UnixNanos::new(0));
+    let url = "https://fcm.googleapis.com/send/transferred";
+    f.member
+        .register(&push, url, clock.now().get())
+        .await
+        .unwrap();
+    clock.advance(Duration::from_hours(30 * 24));
+    let now = clock.now();
+    let peer = f.push();
+    let (registered, expired) = tokio::join!(
+        f.owner.register(&peer, url, now.get()),
+        push.expire_idle(now)
+    );
+    registered.unwrap();
+    expired.unwrap();
+    assert!(push.remove(&f.owner.user, url).await.unwrap());
+}
+
+#[tokio::test]
+async fn postgres_rechecks_last_use_when_expiry_waited_for_a_renewal() {
+    coral_test_support::database_only!(Postgres);
+    let f = Fixture::new().await;
+    let push = f.push();
+    let clock = ManualClock::starting_at(UnixNanos::new(0));
+    let url = "https://fcm.googleapis.com/send/renewing";
+    f.member
+        .register(&push, url, clock.now().get())
+        .await
+        .unwrap();
+    clock.advance(Duration::from_hours(30 * 24));
+    let now = clock.now();
+
+    // Leave the renewal uncommitted so the pass sees the old last use.
+    let db = f.database.database();
+    let mut tx = db.begin().await.unwrap();
+    let browser = Subscription::parse(&PushHosts::default(), url, P256DH, AUTH).unwrap();
+    repository::renew(&mut tx, f.member.user.user_id(), &browser.endpoint, now)
+        .await
+        .unwrap();
+    let peer = f.push();
+    let pass = tokio::spawn(async move { peer.expire_idle(now).await });
+    // Wait for the DELETE to reach this row before releasing the lock.
+    tokio::time::timeout(coral_test_support::EVENTUALLY, async {
+        loop {
+            assert!(!pass.is_finished(), "expiry must wait for the renewal");
+            let waiting: Vec<(bool,)> = tx
+                .fetch_all_sql(
+                    "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted \
+                 AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))",
+                    sea_query::Values(Vec::new()),
+                )
+                .await
+                .unwrap();
+            if waiting == [(true,)] {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(pass.await.unwrap().unwrap(), 0);
+    assert!(push.remove(&f.member.user, url).await.unwrap());
+}
+
+#[tokio::test]
+async fn a_pass_leaves_excess_idle_browsers_for_the_next_pass() {
+    let f = Fixture::new().await;
+    let push = f.push();
+    let clock = ManualClock::starting_at(UnixNanos::new(0));
+    let now = clock.now();
+    for group in 0..=EXPIRY_BATCH / MAX_BROWSERS {
+        let user = format!("user:batch-{group}");
+        let member = SignedIn::new(&f.database, &user, OrganizationRole::Member).await;
+        let start = group * MAX_BROWSERS;
+        for id in start..(start + MAX_BROWSERS).min(EXPIRY_BATCH + 1) {
+            let url = format!("https://fcm.googleapis.com/send/{id}");
+            member.register(&push, &url, now.get()).await.unwrap();
+        }
+    }
+    clock.advance(Duration::from_hours(30 * 24));
+    let now = clock.now();
+    assert_eq!(push.expire_idle(now).await.unwrap(), EXPIRY_BATCH);
+    assert_eq!(push.expire_idle(now).await.unwrap(), 1);
+}
+
+#[tokio::test]
+async fn renewal_cannot_reclaim_a_transferred_or_removed_browser() {
     let f = Fixture::new().await;
     let db = f.database.database();
     let push = f.push();
@@ -104,20 +217,6 @@ async fn only_a_live_registration_can_move_a_browser_between_users() {
 
     let transferred = repository::subscription_snapshot(&db).await.unwrap();
     f.owner.renew(&push, url, 3_000_000).await;
-    assert_eq!(
-        repository::subscription_snapshot(&db).await.unwrap(),
-        transferred
-    );
-
-    let mut tx = db.begin().await.unwrap();
-    retire_user_grants_in_transaction(&mut tx, f.owner.user.user_id())
-        .await
-        .unwrap();
-    tx.commit().await.unwrap();
-    assert!(matches!(
-        f.owner.register(&push, url, 2_000_000).await,
-        Err(Error::PermissionDenied)
-    ));
     assert_eq!(
         repository::subscription_snapshot(&db).await.unwrap(),
         transferred
@@ -138,16 +237,9 @@ async fn renewal_only_advances_last_use_even_when_it_carries_an_old_secret() {
     let mut expected = repository::subscription_snapshot(&db).await.unwrap();
     let old_secret = URL_SAFE_NO_PAD.encode([7; 16]);
     for at in [1, 3] {
-        push.update_subscription(
-            &f.owner.user,
-            SubscriptionChange::Renew,
-            url,
-            P256DH,
-            &old_secret,
-            UnixNanos::new(at),
-        )
-        .await
-        .unwrap();
+        push.renew(&f.owner.user, url, P256DH, &old_secret, UnixNanos::new(at))
+            .await
+            .unwrap();
         for (_, _, _, last_use) in &mut expected {
             *last_use = UnixNanos::new(at.max(2));
         }
@@ -229,15 +321,8 @@ async fn refused_registrations_leave_all_subscriptions_unchanged() {
         (P256DH, "!"),
     ] {
         assert!(matches!(
-            push.update_subscription(
-                &f.member.user,
-                SubscriptionChange::Register(&f.member.session),
-                url,
-                key,
-                secret,
-                UnixNanos::new(now)
-            )
-            .await,
+            push.begin_registration(&f.member.user, url, key, secret)
+                .await,
             Err(Error::BrowserKeys)
         ));
     }
