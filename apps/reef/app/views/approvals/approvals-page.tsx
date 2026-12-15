@@ -8,7 +8,13 @@ import {
   type MouseEvent,
   type ReactNode,
 } from 'react'
-import { isRouteErrorResponse, useFetcher, useNavigate, useRouteError } from 'react-router'
+import {
+  isRouteErrorResponse,
+  useFetcher,
+  useNavigate,
+  useNavigation,
+  useRouteError,
+} from 'react-router'
 import { EmptyPage } from '@/components/empty-page'
 import { useFollowRequiredActions } from '@/lib/use-action-signal'
 import { useRevalidateWhileVisible } from '@/lib/use-revalidate-while-visible'
@@ -301,13 +307,12 @@ export function ApprovalsPage({
  * move after a key counts, wherever the key was pressed. */
 function useShowFocusedReview(selected: string | null) {
   const navigate = useNavigate()
+  const navigation = useNavigation()
   const byKeyboard = useRef(false)
-  // The newest request asked for. `selected` lags it while that request's read loads, so a
-  // return to the open one before then must still navigate.
-  const requested = useRef(selected)
-  useEffect(() => {
-    requested.current = selected
-  }, [selected])
+  // Where the page is going: the request whose read is loading, else the one it shows.
+  const destination = navigation.location
+    ? new URLSearchParams(navigation.location.search).get(REVIEW_PARAM)
+    : selected
   useEffect(() => {
     const key = () => (byKeyboard.current = true)
     const pointer = () => (byKeyboard.current = false)
@@ -324,15 +329,14 @@ function useShowFocusedReview(selected: string | null) {
       return
     if (!byKeyboard.current) return
     const request = new URL(link.href).searchParams.get(REVIEW_PARAM)
-    if (request === requested.current) return
-    requested.current = request
+    if (request === destination) return
     void navigate(link.getAttribute('href') ?? '', { replace: true, preventScrollReset: true })
   }
   // Enter on a link whose review is already showing goes into that review, as opening it does.
   const onClick = (event: MouseEvent<HTMLElement>) => {
     const link = event.target instanceof Element ? event.target.closest('a[data-row-link]') : null
     if (!selected || !(link instanceof HTMLAnchorElement)) return
-    if (new URL(link.href).searchParams.get(REVIEW_PARAM) !== requested.current) return
+    if (new URL(link.href).searchParams.get(REVIEW_PARAM) !== destination) return
     const close = document.querySelector<HTMLElement>(
       `.${styles.drawer} button[aria-label="Close review"]`,
     )

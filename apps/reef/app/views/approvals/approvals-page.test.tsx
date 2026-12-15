@@ -644,6 +644,40 @@ describe('the review panel', () => {
     await panel('mail.send')
   })
 
+  // Intent: a click that is still loading counts as where the page is going, so arrowing back to
+  // the open card before it finishes returns there.
+  it('returns to the open request after a click on another card is still loading', async () => {
+    const releases: (() => void)[] = []
+    const coral = twoPending()
+    coral.holds = {
+      [nextAction.action.name]: new Promise<void>((done) => releases.push(done)),
+    }
+    const { router } = await renderLive(coral, signalOf('one'), { entry: addressOf(agentAction) })
+    await panel('mail.send')
+    await userEvent.click(screen.getByRole('link', { name: 'Review: Delete old files?' }))
+    await waitFor(() => expect(router.state.navigation.state).toBe('loading'))
+    await userEvent.keyboard('{ArrowUp}')
+    releases[0]()
+    await waitFor(() => expect(router.state.navigation.state).toBe('idle'))
+    expect(openedRequest(router)).toBe(agentAction.action.name)
+  })
+
+  // Intent: a switch that the discard prompt stopped is not remembered: the next keyboard visit
+  // to that card asks again.
+  it('asks again on the next keyboard visit after Keep editing', async () => {
+    await renderLive(twoPending(), signalOf('one'), { entry: addressOf(agentAction) })
+    await panel('mail.send')
+    await addComment('Half a thought')
+    const first = screen.getByRole('link', { name: 'Review: Send invoice reminders?' })
+    first.focus()
+    await userEvent.keyboard('{ArrowDown}')
+    expect(await screen.findByRole('dialog', { name: 'Discard your comment?' })).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Keep editing' }))
+    first.focus()
+    await userEvent.keyboard('{ArrowDown}')
+    expect(await screen.findByRole('dialog', { name: 'Discard your comment?' })).toBeInTheDocument()
+  })
+
   // Intent: moving to another card and straight back, before the first read loads, ends on the
   // card the reader is on.
   it('returns to the open request when focus comes back before the other read loads', async () => {

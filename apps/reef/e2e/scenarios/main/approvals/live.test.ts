@@ -201,12 +201,6 @@ test('A request reaches the sidebar on any page, and a decision on the Approvals
         await expect.poll(requestInUrl).toBe(next)
         await page.keyboard.press('Shift+Tab')
         await expect.poll(requestInUrl).toBe(opened)
-        // A quick Tab and Shift+Tab, before the other review has loaded, ends on the first card.
-        await page.keyboard.press('Tab')
-        await page.keyboard.press('Shift+Tab')
-        await expect.poll(requestInUrl).toBe(opened)
-        await page.waitForTimeout(500)
-        expect(requestInUrl()).toBe(opened)
         // The arrows run on into history, where a row shows its review too.
         const settledHref = await history.first().getByRole('link').first().getAttribute('href')
         const settledRequest = new URL(settledHref ?? '', page.url()).searchParams.get('request')
