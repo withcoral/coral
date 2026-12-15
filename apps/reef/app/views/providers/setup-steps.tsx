@@ -18,6 +18,7 @@ import { accountLabels } from './account-labels'
 import type {
   AccountChoice,
   FormContext,
+  RecipeOAuthClientView,
   SavedReferenceView,
   SetupView,
   StepperResult,
@@ -206,12 +207,14 @@ export function DiscoveryPrompt({
   pending,
   result,
   callbackUrl,
+  recipeOAuthClient = null,
 }: {
   setup: SetupView
   form: FormContext
   pending: boolean
   result?: StepperResult
   callbackUrl: string
+  recipeOAuthClient?: RecipeOAuthClientView | null
 }) {
   const formId = useId()
   const secretId = useId()
@@ -286,6 +289,8 @@ export function DiscoveryPrompt({
               <OAuthApplicationBlock
                 setup={setup}
                 callbackUrl={callbackUrl}
+                defaultClientId={recipeOAuthClient?.defaultClientId}
+                clientConfigHintMarkdown={recipeOAuthClient?.hintMarkdown}
                 clientSecretInput={
                   <>
                     <Typography.BodySmallStrong as="label" htmlFor={secretId}>
@@ -298,7 +303,12 @@ export function DiscoveryPrompt({
             </Form>
           )}
           {!bearer && !canStart && !inFlight && (
-            <OAuthApplicationBlock setup={setup} callbackUrl={callbackUrl} />
+            <OAuthApplicationBlock
+              setup={setup}
+              callbackUrl={callbackUrl}
+              defaultClientId={recipeOAuthClient?.defaultClientId}
+              clientConfigHintMarkdown={recipeOAuthClient?.hintMarkdown}
+            />
           )}
           {canAsk && !inFlight && (
             <Dialog.Root

@@ -29,7 +29,7 @@ import {
   signInLabel,
   UnknownMethod,
 } from './setup-steps'
-import type { FormContext, SetupView, StepperResult } from './types'
+import type { FormContext, RecipeOAuthClientView, SetupView, StepperResult } from './types'
 import { StepFrame } from './step-frame'
 import * as styles from './providers.css'
 
@@ -58,6 +58,7 @@ export function AccountStep({
   callbackUrl,
   backPath,
   documentationUrl = null,
+  recipeOAuthClient = null,
   secretStores = [],
   disabled = false,
 }: {
@@ -73,6 +74,8 @@ export function AccountStep({
   backPath: string
   /** Where the recipe says to find the credentials to enter. */
   documentationUrl?: string | null
+  /** What the recipe says about its OAuth application at sign-in. */
+  recipeOAuthClient?: RecipeOAuthClientView | null
   /** The stores the shared account can name. */
   secretStores?: OfferedSecretStore[]
   disabled?: boolean
@@ -288,6 +291,8 @@ export function AccountStep({
             <OAuthApplicationBlock
               setup={setup}
               callbackUrl={callbackUrl}
+              defaultClientId={recipeOAuthClient?.defaultClientId}
+              clientConfigHintMarkdown={recipeOAuthClient?.hintMarkdown}
               clientSecretInput={
                 <>
                   <Typography.BodySmallStrong as="label" htmlFor={secretId}>

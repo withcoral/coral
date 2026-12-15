@@ -10,6 +10,7 @@ import { CLIENT_CONFIG_HINT_GENERATORS } from './client-config-hints'
 import {
   recipeConfiguration as configurationFor,
   recipeDocumentationUrl,
+  recipeOAuthClient as oauthClientFor,
 } from './configuration.server'
 import { defaultAnswers, filledRecipe, refilled, withRecipe } from './fill-inputs'
 import { OPENAPI_DOCUMENT_MAX_BYTES } from '../provider-input-limits'
@@ -574,6 +575,10 @@ function recipeConfiguration(recipe: Recipe, setup: SetupView) {
   return configurationFor(recipe, setup, hintContext)
 }
 
+function recipeOAuthClient(recipe: Recipe, setup: SetupView) {
+  return oauthClientFor(recipe, setup, hintContext)
+}
+
 function mcpSetup(automaticClientAvailable: boolean) {
   return setupWith({ authenticationMethods: ['oauth'], automaticClientAvailable }, 'mcp')
 }
@@ -940,12 +945,13 @@ describe('recipeConfiguration', () => {
 
   it('fills the device authorization URL and public application from a device recipe', () => {
     const configuration = recipeConfiguration(
-      recipeFrom(...deviceSignIn),
+      recipeFrom(...deviceSignIn, '      client_config_hint_generator: github_app_install_link'),
       setupWith({ authenticationMethods: ['device'] }),
     )
     expect(configuration).toMatchObject({
       values: { authentication: 'device', authorizationUrl: 'https://login.example.com/device' },
       application: { clientId: 'public-app', authentication: 'none' },
+      clientConfigHintMarkdown: CLIENT_CONFIG_HINT_GENERATORS.github_app_install_link(hintContext),
     })
   })
 
@@ -1286,6 +1292,58 @@ describe('recipeConfiguration', () => {
       expect(recipeDocumentationUrl(tokenRecipe(), 'none')).toBeNull()
       expect(recipeDocumentationUrl(tokenRecipe(), 'oauth')).toBeNull()
       expect(recipeDocumentationUrl(tokenRecipe(), null)).toBeNull()
+    })
+  })
+
+  describe('recipeOAuthClient', () => {
+    const githubHint = CLIENT_CONFIG_HINT_GENERATORS.github_app_install_link(hintContext)
+
+    // Catches: either GitHub recipe missing Coral's GitHub App install hint, or
+    // losing the default client ID and hint once configuration is confirmed.
+    it.each([
+      ['github', 'openapi' as const],
+      ['github_mcp', 'mcp' as const],
+    ])(
+      'carries Coral GitHub App default client ID and install hint for %s across steps',
+      (id, kind) => {
+        const recipe = recipeById(id)!
+        const unconfirmed = setupWith({ authenticationMethods: ['device', 'bearer'] }, kind)
+        expect(recipeConfiguration(recipe, unconfirmed)).toMatchObject({
+          application: { mode: 'manual', clientId: 'Iv23liJHis6Bs8NO1DAI' },
+          clientConfigHintMarkdown: githubHint,
+        })
+        expect(recipeOAuthClient(recipe, unconfirmed)).toEqual({
+          defaultClientId: 'Iv23liJHis6Bs8NO1DAI',
+          hintMarkdown: githubHint,
+        })
+
+        const confirmed: SetupView = {
+          ...setupWith({ confirmed: true, authenticationMethods: ['device', 'bearer'] }, kind),
+          credentialMethod: 'device',
+        }
+        expect(recipeConfiguration(recipe, confirmed)).toBeNull()
+        expect(recipeOAuthClient(recipe, confirmed)).toEqual({
+          defaultClientId: 'Iv23liJHis6Bs8NO1DAI',
+          hintMarkdown: githubHint,
+        })
+
+        const patConfirmed: SetupView = { ...confirmed, credentialMethod: 'bearer' }
+        expect(
+          recipeOAuthClient(
+            { ...recipe, authentication: { ...recipe.authentication!, default: 'pat' } },
+            patConfirmed,
+          ),
+        ).toBeNull()
+      },
+    )
+
+    // Catches: treating a user-entered {{input.client_id}} template (as in Looker)
+    // as a recipe-owned default application, or dropping a hint-only recipe like Slack.
+    it('distinguishes fixed recipe client IDs from input templates and hint-only recipes', () => {
+      expect(recipeOAuthClient(recipeById('looker')!, mcpSetup(false))).toBeNull()
+      expect(recipeOAuthClient(recipeById('slack')!, mcpSetup(false))).toEqual({
+        hintMarkdown: CLIENT_CONFIG_HINT_GENERATORS.slack_app_create_link(hintContext),
+      })
     })
   })
 })

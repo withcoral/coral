@@ -371,6 +371,17 @@ export interface RecipeConfigurationView {
   clientConfigHintMarkdown?: string
 }
 
+/**
+ * What a recipe says about its OAuth application across setup steps: the fixed
+ * client ID it pre-fills and the Markdown hint for that application.
+ */
+export interface RecipeOAuthClientView {
+  /** Fixed client ID the recipe pre-fills; absent when the recipe has no fixed ID. */
+  defaultClientId?: string
+  /** Help for the OAuth application, as Markdown, such as where to install or create it. */
+  hintMarkdown?: string
+}
+
 export interface SetupView {
   configuration?: ConfigurationReviewView
   id: string
@@ -479,6 +490,8 @@ export interface StepperPageProps {
   recipes?: readonly SourceChoice[]
   /** What the chosen recipe fills in on a first configuration. */
   recipeConfiguration?: RecipeConfigurationView | null
+  /** What the chosen recipe says about its OAuth application across configuration and sign-in. */
+  recipeOAuthClient?: RecipeOAuthClientView | null
   /** Where the chosen recipe says to find the credentials to enter. */
   recipeDocumentationUrl?: string | null
   /** The stepper's own URL, without query. */
