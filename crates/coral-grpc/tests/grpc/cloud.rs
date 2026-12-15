@@ -107,6 +107,25 @@ async fn cloud_service_enforces_owner_access_and_projects_billing_and_pause_stat
         .mount(&cp)
         .await;
 
+    // The previous Reef sends only the target enum (ADR 0046).
+    Mock::given(method("POST"))
+        .and(path("/internal/v1/cell/billing/plan"))
+        .and(header("authorization", expected_auth.as_str()))
+        .and(body_json(json!({ "plan": "enterprise" })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(billing_payload(
+            "enterprise",
+            vec!["external-secret-stores"],
+            "active",
+            None,
+            1200,
+            100_000,
+            None,
+            None,
+        )))
+        .expect(1)
+        .mount(&cp)
+        .await;
+
     Mock::given(method("POST"))
         .and(path("/internal/v1/cell/billing/plan"))
         .and(header("authorization", expected_auth.as_str()))
@@ -293,6 +312,38 @@ async fn cloud_service_enforces_owner_access_and_projects_billing_and_pause_stat
         .into_inner();
     assert_eq!(upgraded.plan, management::CloudPlan::Unspecified as i32);
     assert_eq!(upgraded.monthly_spend_limit_cents, Some(60_000));
+
+    let legacy = f
+        .cloud_service()
+        .switch_cloud_plan(request(
+            management::SwitchCloudPlanRequest {
+                plan: management::CloudPlan::Enterprise as i32,
+                ..Default::default()
+            },
+            &owner_token,
+            "reef",
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(legacy.plan, management::CloudPlan::Enterprise as i32);
+
+    let ambiguous = f
+        .cloud_service()
+        .switch_cloud_plan(request(
+            management::SwitchCloudPlanRequest {
+                plan: management::CloudPlan::Enterprise as i32,
+                change_id: "offer_411".to_owned(),
+            },
+            &owner_token,
+            "reef",
+        ))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (ambiguous.code(), error_reason(&ambiguous).as_str()),
+        INVALID
+    );
 
     let capped = f
         .cloud_service()

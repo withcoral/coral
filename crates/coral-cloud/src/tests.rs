@@ -67,6 +67,41 @@ fn boot_config(
     }
 }
 
+// Catches a commercial Plan overriding an explicit grant during a rolling update.
+#[test]
+fn explicit_edition_wins_and_only_known_legacy_grants_can_omit_it() {
+    let grant = |edition: Option<&str>, plan: Option<&str>| {
+        crate::GrantResponse {
+            edition: edition.map(str::to_owned),
+            plan: plan.map(str::to_owned),
+            features: Vec::new(),
+            executions_paused_reason: None,
+        }
+        .snapshot()
+        .map(|snapshot| snapshot.edition)
+    };
+    assert_eq!(
+        grant(Some("community"), Some("enterprise")).unwrap(),
+        Edition::Community
+    );
+    assert_eq!(
+        grant(Some("enterprise"), Some("research")).unwrap(),
+        Edition::Enterprise
+    );
+    assert_eq!(grant(None, Some("team")).unwrap(), Edition::Community);
+    assert_eq!(
+        grant(None, Some("enterprise")).unwrap(),
+        Edition::Enterprise
+    );
+    for result in [
+        grant(None, None),
+        grant(None, Some("research")),
+        grant(Some("unknown"), Some("enterprise")),
+    ] {
+        assert!(matches!(result, Err(CloudError::ControlPlaneUnavailable)));
+    }
+}
+
 // Catches: cold boots while `api.<domain>` is unreachable losing cached
 // Enterprise Features or pause state, live state pushes failing to unlock or
 // fail-close individual `EnterpriseFeatureId`s, Multi-AZ replicas failing to
