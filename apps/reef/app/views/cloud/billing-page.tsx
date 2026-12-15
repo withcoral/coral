@@ -3,7 +3,8 @@ import { Form } from 'react-router'
 import { CatalogToolbar } from '@/components/catalog'
 import { ActionDialog, Fields } from '@/views/management/forms'
 import type { ActionResult, FormContext } from '@/views/management/types'
-import { Banner, Button, Card, Inputs, ProgressBar, Typography } from '@/wax/components'
+import { Banner, Button, Inputs, ProgressBar, Typography } from '@/wax/components'
+import { InfoTip } from '@/wax/components/tooltip'
 import { Icon, type IconName } from '@/wax/components/icon'
 import { PageLayout } from '@/wax/components/page-layout'
 import { Pill, type PillColor } from '@/wax/components/pill'
@@ -52,8 +53,122 @@ function statusMeta(state: CloudSubscriptionStateId, trialDaysLeft: number | nul
   }
 }
 
-function planLabel(plan: CloudPlanId): string {
-  return plan === 'enterprise' ? 'Business ($499/month)' : 'Team ($99/month)'
+interface PlanCopy {
+  name: string
+  price: string
+  runs: string
+  lead: string
+  highlights: string[]
+}
+
+const PLANS: Record<CloudPlanId, PlanCopy> = {
+  team: {
+    name: 'Team',
+    price: '$99',
+    runs: '25,000 runs a month',
+    lead: 'Includes:',
+    highlights: [
+      'Unlimited members, workspaces, agents and tools',
+      'Human approvals',
+      'Roles and groups',
+      'Activity and approval history',
+    ],
+  },
+  enterprise: {
+    name: 'Business',
+    price: '$499',
+    runs: '100,000 runs a month',
+    lead: 'Everything in Team, and:',
+    highlights: ['SAML sign-in', 'External secret stores', 'Priority email support'],
+  },
+}
+
+const ENTERPRISE_HIGHLIGHTS = [
+  'SCIM provisioning',
+  'Audit log stream to your SIEM',
+  'Uptime SLA',
+  'Bring your own cloud',
+]
+
+function Highlights({ lead, items }: { lead: string; items: string[] }) {
+  return (
+    <div className={styles.highlights}>
+      <Typography.BodySmall as="p" variant="tertiary">
+        {lead}
+      </Typography.BodySmall>
+      <ul className={styles.highlightList}>
+        {items.map((item) => (
+          <li className={styles.highlightItem} key={item}>
+            <Icon color="inherit" name="Check" size="14" />
+            <Typography.BodySmall as="span">{item}</Typography.BodySmall>
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
+interface PlanActionProps {
+  id: CloudPlanId
+  view: CloudBillingView
+  form: FormContext
+  pending: boolean
+  periodEnd: string
+  onSuccess: (result: ActionResult) => void
+}
+
+/** The one plan change each column offers, or a note when it offers none. */
+function PlanAction({ id, view: v, form, pending, periodEnd, onSuccess }: PlanActionProps) {
+  if (!v.selfServe) {
+    return null
+  }
+  if (id === 'enterprise' && v.plan === 'team') {
+    return (
+      <ActionDialog
+        title="Upgrade to Business"
+        submit="Upgrade to Business"
+        form={form}
+        intent="switchPlan"
+        primary
+        disabled={pending}
+        onSuccess={onSuccess}
+        description="Upgrade immediately to Business ($499/month) with 100,000 runs a month and Enterprise features."
+      >
+        <input type="hidden" name="plan" value="enterprise" />
+      </ActionDialog>
+    )
+  }
+  if (id === 'enterprise' && v.scheduledPlan === 'team') {
+    return (
+      <Form method="post">
+        <Fields form={form} intent="switchPlan" />
+        <input type="hidden" name="plan" value="enterprise" />
+        <Button.TextButton disabled={pending} type="submit" variant="primary">
+          Keep Business
+        </Button.TextButton>
+      </Form>
+    )
+  }
+  if (id === 'team' && v.plan === 'enterprise' && v.scheduledPlan !== 'team') {
+    return (
+      <ActionDialog
+        title="Switch to Team"
+        submit="Switch to Team"
+        form={form}
+        intent="switchPlan"
+        disabled={pending}
+        onSuccess={onSuccess}
+        description={
+          v.state === 'trialing'
+            ? 'Switch immediately to Team ($99/month) with 25,000 runs a month. Enterprise features turn off immediately.'
+            : `Switch to Team ($99/month) on ${periodEnd}. Enterprise features turn off when the current billing period ends.`
+        }
+      >
+        <input type="hidden" name="plan" value="team" />
+      </ActionDialog>
+    )
+  }
+  return null
 }
 
 export interface BillingPageProps {
@@ -69,6 +184,7 @@ export interface BillingPageProps {
  */
 export function BillingPage({ view: v, form, result, pending = false }: BillingPageProps) {
   const spendInputId = useId()
+  const usageHeadingId = useId()
   const [notice, setNotice] = useState(result)
   const [seenResult, setSeenResult] = useState(result)
   if (result !== seenResult) {
@@ -85,6 +201,8 @@ export function BillingPage({ view: v, form, result, pending = false }: BillingP
   const currentLimitDollars =
     v.monthlySpendLimitCents !== null ? formatDollarsInputFromCents(v.monthlySpendLimitCents) : ''
   const limitReached = v.executionsPausedReason === 'spend_limit_reached'
+  const limitCents = v.monthlySpendLimitCents
+  const overageCents = v.executions.estimatedOverageCents
 
   return (
     <PageLayout
@@ -96,126 +214,119 @@ export function BillingPage({ view: v, form, result, pending = false }: BillingP
       {notice?.error && <Banner variant="error">{notice.error}</Banner>}
       {notice?.message && !notice.error && <Banner variant="success">{notice.message}</Banner>}
 
-      <Card.Card
-        title="Plan & subscription"
-        description={`Current billing period: ${billingWindow}.`}
-      >
-        <div className={styles.cardBody}>
-          <dl className={styles.factsGrid}>
-            <div className={styles.factItem}>
-              <Typography.BodySmallStrong as="dt">Plan</Typography.BodySmallStrong>
-              <Typography.Body as="dd" className={styles.factValue}>
-                {planLabel(v.plan)}
-              </Typography.Body>
-              {v.scheduledPlan === 'team' && (
-                <Typography.BodySmall as="span" variant="tertiary">
-                  Switches to Team ($99/month) on {periodEndFormatted}.
-                </Typography.BodySmall>
-              )}
-            </div>
-
-            <div className={styles.factItem}>
-              <Typography.BodySmallStrong as="dt">Status</Typography.BodySmallStrong>
-              <dd className={styles.factValue}>
-                <Pill as="span" color={status.color}>
-                  <Icon color="inherit" name={status.icon} size="14" />
-                  {status.label}
-                </Pill>
-              </dd>
-            </div>
-
-            <div className={styles.factItem}>
-              <Typography.BodySmallStrong as="dt">Payment</Typography.BodySmallStrong>
-              <Typography.Body as="dd" className={styles.factValue}>
-                {paymentMethod}
-              </Typography.Body>
-            </div>
-          </dl>
-
-          <div className={styles.actionsRow}>
-            {v.selfServe ? (
-              <>
-                {v.plan === 'team' ? (
-                  <ActionDialog
-                    title="Upgrade to Business ($499/month)"
-                    submit="Upgrade to Business"
-                    form={form}
-                    intent="switchPlan"
-                    primary
-                    disabled={pending}
-                    onSuccess={setNotice}
-                    description="Upgrade immediately to Business ($499/month) with 100,000 runs a month and Enterprise features."
-                  >
-                    <input type="hidden" name="plan" value="enterprise" />
-                  </ActionDialog>
-                ) : v.scheduledPlan === 'team' ? (
-                  <Form method="post">
-                    <Fields form={form} intent="switchPlan" />
-                    <input type="hidden" name="plan" value="enterprise" />
-                    <Button.TextButton disabled={pending} type="submit" variant="secondary">
-                      Keep Business ($499/month)
-                    </Button.TextButton>
-                  </Form>
-                ) : (
-                  <ActionDialog
-                    title="Switch to Team ($99/month)"
-                    submit="Switch to Team"
-                    form={form}
-                    intent="switchPlan"
-                    disabled={pending}
-                    onSuccess={setNotice}
-                    description={
-                      v.state === 'trialing'
-                        ? 'Switch immediately to Team ($99/month) with 25,000 runs a month. Enterprise features turn off immediately.'
-                        : `Switch to Team ($99/month) on ${periodEndFormatted}. Enterprise features turn off when the current billing period ends.`
-                    }
-                  >
-                    <input type="hidden" name="plan" value="team" />
-                  </ActionDialog>
-                )}
-
-                <BillingPortalForm csrf={form.csrf} disabled={pending}>
-                  Manage card & invoices
-                </BillingPortalForm>
-              </>
-            ) : (
-              <>
-                {v.collectionMethod === 'send_invoice' && v.state !== 'exempt' && (
-                  <BillingPortalForm csrf={form.csrf} disabled={pending}>
-                    View invoices
-                  </BillingPortalForm>
-                )}
-                <Button.ExternalLink href={CONTACT_BILLING_URL} size="large" variant="secondary">
-                  Contact us
-                </Button.ExternalLink>
-              </>
-            )}
+      <section aria-label="Current plan" className={styles.currentPlan}>
+        <div className={styles.currentPlanSummary}>
+          <div className={styles.planNameRow}>
+            <Typography.HeadingSmall as="h2">{PLANS[v.plan].name}</Typography.HeadingSmall>
+            <Pill as="span" color={status.color}>
+              <Icon color="inherit" name={status.icon} size="14" />
+              {status.label}
+            </Pill>
           </div>
+          <div className={styles.metaRow}>
+            <Typography.BodySmall as="span" variant="tertiary">
+              {PLANS[v.plan].price} / month
+            </Typography.BodySmall>
+            <Typography.BodySmall as="span" variant="tertiary">
+              Payment: {paymentMethod}
+            </Typography.BodySmall>
+            <Typography.BodySmall as="span" variant="tertiary">
+              Current billing period: {billingWindow}
+            </Typography.BodySmall>
+          </div>
+          {v.scheduledPlan === 'team' && (
+            <Typography.BodySmall as="p" variant="secondary">
+              Switches to Team ($99/month) on {periodEndFormatted}.
+            </Typography.BodySmall>
+          )}
         </div>
-      </Card.Card>
+        <div className={styles.currentPlanActions}>
+          {v.selfServe ? (
+            <BillingPortalForm csrf={form.csrf} disabled={pending}>
+              Manage card & invoices
+            </BillingPortalForm>
+          ) : (
+            v.collectionMethod === 'send_invoice' &&
+            v.state !== 'exempt' && (
+              <BillingPortalForm csrf={form.csrf} disabled={pending}>
+                View invoices
+              </BillingPortalForm>
+            )
+          )}
+        </div>
+      </section>
 
-      <Card.Card
-        id="spend-limit"
-        title="Runs & monthly overage limit"
-        description="Extra runs above your plan allowance cost $4.00 per 1,000."
-        headerPill={
-          v.monthlySpendLimitCents !== null
-            ? {
-                label: `${limitReached ? 'Overage limit reached' : 'Overage limit'}: ${formatUsdFromCents(v.monthlySpendLimitCents)} / month`,
-                color: limitReached ? 'amber' : 'blue',
-              }
-            : { label: 'No overage limit', color: 'gray' }
-        }
-      >
-        <div className={styles.cardBody}>
-          <div className={styles.usageSection}>
-            <div className={styles.usageSummaryRow}>
-              <Typography.BodyStrong as="span">
-                {v.executions.used.toLocaleString('en-US')} of{' '}
-                {v.executions.included.toLocaleString('en-US')} included runs used
+      <section aria-label="Plans" className={styles.plans}>
+        {(['team', 'enterprise'] as const).map((id) => {
+          const plan = PLANS[id]
+          const current = v.plan === id
+          return (
+            <div className={styles.planColumn} key={id}>
+              <div className={styles.planHead}>
+                <Typography.BodyLargeStrong as="h3">{plan.name}</Typography.BodyLargeStrong>
+                {current && (
+                  <Pill as="span" color="gray" variant="outline">
+                    Current
+                  </Pill>
+                )}
+              </div>
+              <div className={styles.price}>
+                <Typography.HeadingMedium as="span">{plan.price}</Typography.HeadingMedium>
+                <Typography.Body as="span" variant="tertiary">
+                  {' '}
+                  / month
+                </Typography.Body>
+              </div>
+              <Typography.Body as="p" variant="tertiary">
+                {plan.runs}
+              </Typography.Body>
+              <div className={styles.planAction}>
+                <PlanAction
+                  id={id}
+                  view={v}
+                  form={form}
+                  pending={pending}
+                  periodEnd={periodEndFormatted}
+                  onSuccess={setNotice}
+                />
+              </div>
+              <Highlights lead={plan.lead} items={plan.highlights} />
+            </div>
+          )
+        })}
+        <div className={styles.planColumn}>
+          <div className={styles.planHead}>
+            <Typography.BodyLargeStrong as="h3">Enterprise</Typography.BodyLargeStrong>
+          </div>
+          <div className={styles.price}>
+            <Typography.HeadingMedium as="span">Custom</Typography.HeadingMedium>
+          </div>
+          <Typography.Body as="p" variant="tertiary">
+            Annual contract
+          </Typography.Body>
+          <div className={styles.planAction}>
+            <Button.ExternalLink href={CONTACT_BILLING_URL} size="large" variant="secondary">
+              Contact us
+            </Button.ExternalLink>
+          </div>
+          <Highlights lead="Everything in Business, and:" items={ENTERPRISE_HIGHLIGHTS} />
+        </div>
+      </section>
+
+      <section aria-labelledby={usageHeadingId} className={styles.usage}>
+        <Typography.HeadingXSmall as="h2" id={usageHeadingId}>
+          Usage
+        </Typography.HeadingXSmall>
+        <div className={styles.usagePanel}>
+          <div className={styles.usageRow}>
+            <div className={styles.usageRowHead}>
+              <Typography.BodyStrong as="span" className={styles.usageLabel}>
+                <Icon color="inherit" name="Play" size="16" />
+                Runs
               </Typography.BodyStrong>
               <Typography.BodySmall as="span" variant="tertiary">
-                Estimated overage: {formatUsdFromCents(v.executions.estimatedOverageCents)}
+                {v.executions.used.toLocaleString('en-US')} of{' '}
+                {v.executions.included.toLocaleString('en-US')} included runs used
               </Typography.BodySmall>
             </div>
             <ProgressBar
@@ -224,49 +335,103 @@ export function BillingPage({ view: v, form, result, pending = false }: BillingP
               tone={overIncluded ? 'warning' : 'accent'}
               value={v.executions.used}
             />
+            <div className={styles.usageRowHead}>
+              <Typography.BodySmall as="span" variant="tertiary">
+                Extra runs above your plan allowance cost $4.00 per 1,000.
+              </Typography.BodySmall>
+              <Typography.BodySmall as="span" variant="tertiary">
+                Estimated overage: {formatUsdFromCents(v.executions.estimatedOverageCents)}
+              </Typography.BodySmall>
+            </div>
           </div>
 
-          <div className={styles.spendLimitSection}>
-            <Typography.BodySmall as="p" variant="tertiary">
-              Set an optional monthly overage limit ($0 or more). Enter 0 to pause new program runs
-              at your plan allowance.
-            </Typography.BodySmall>
-            <div className={styles.spendLimitFormRow}>
-              <Form className={styles.spendLimitFormRow} method="post">
-                <Fields form={form} intent="setSpendLimit" />
-                <input type="hidden" name="limitMode" value="set" />
-                <div className={styles.spendLimitField}>
-                  <Typography.BodySmallStrong as="label" htmlFor={spendInputId}>
-                    Monthly overage limit (USD)
+          <div className={styles.usageRow} id="spend-limit">
+            <div className={styles.usageRowHead}>
+              <span className={styles.usageLabel}>
+                <Typography.BodyStrong as="span" className={styles.usageLabel}>
+                  <Icon color="inherit" name="CreditCard" size="16" />
+                  Monthly overage limit
+                </Typography.BodyStrong>
+                <InfoTip ariaLabel="About the overage limit">
+                  {limitCents === 0
+                    ? 'New runs pause at your plan allowance.'
+                    : 'New runs pause when overage reaches the limit.'}
+                </InfoTip>
+              </span>
+              <Typography.BodySmall as="span" variant="tertiary">
+                {limitCents === null
+                  ? 'Overage has no limit. Set a limit to cap your monthly bill.'
+                  : limitCents === 0
+                    ? '$0 limit'
+                    : `${formatUsdFromCents(overageCents)} of ${formatUsdFromCents(limitCents)} overage limit used`}
+              </Typography.BodySmall>
+            </div>
+            <ProgressBar
+              label="Overage limit used"
+              max={limitCents ? limitCents : 1}
+              tone={
+                limitReached || (limitCents !== null && overageCents >= limitCents * 0.8)
+                  ? 'warning'
+                  : 'accent'
+              }
+              value={
+                limitCents === null ? 0 : limitCents === 0 ? (limitReached ? 1 : 0) : overageCents
+              }
+            />
+            <div className={styles.usageRowHead}>
+              {limitReached && (
+                <div className={styles.pausedNote}>
+                  <Icon color="inherit" name="TriangleAlert" size="16" />
+                  <Typography.BodySmallStrong as="span">
+                    New runs are paused. Raise or remove the limit to resume.
                   </Typography.BodySmallStrong>
-                  <Inputs.TextInput
-                    key={currentLimitDollars}
-                    defaultValue={currentLimitDollars}
-                    id={spendInputId}
-                    maxLength={32}
-                    name="dollars"
-                    placeholder="0"
-                    required
-                  />
                 </div>
-                <Button.TextButton disabled={pending} type="submit" variant="primary">
-                  Save overage limit
-                </Button.TextButton>
-              </Form>
-
-              {v.monthlySpendLimitCents !== null && (
-                <Form method="post">
-                  <Fields form={form} intent="setSpendLimit" />
-                  <input type="hidden" name="limitMode" value="clear" />
-                  <Button.TextButton disabled={pending} type="submit" variant="secondary">
-                    Remove overage limit
-                  </Button.TextButton>
-                </Form>
               )}
+              <div className={styles.limitValue}>
+                {limitCents !== null && (
+                  <Form method="post">
+                    <Fields form={form} intent="setSpendLimit" />
+                    <input type="hidden" name="limitMode" value="clear" />
+                    <Button.TextButton
+                      disabled={pending}
+                      size="32"
+                      type="submit"
+                      variant="secondary"
+                    >
+                      Remove limit
+                    </Button.TextButton>
+                  </Form>
+                )}
+                <ActionDialog
+                  title="Set overage limit"
+                  submit="Save"
+                  form={form}
+                  intent="setSpendLimit"
+                  disabled={pending}
+                  triggerSize="32"
+                  onSuccess={setNotice}
+                  description="Set a monthly limit for runs above your plan allowance. Enter 0 to pause new runs at your plan allowance."
+                >
+                  <input type="hidden" name="limitMode" value="set" />
+                  <div className={styles.dialogField}>
+                    <Typography.BodySmallStrong as="label" htmlFor={spendInputId}>
+                      Monthly overage limit (USD)
+                    </Typography.BodySmallStrong>
+                    <Inputs.TextInput
+                      defaultValue={currentLimitDollars}
+                      id={spendInputId}
+                      maxLength={32}
+                      name="dollars"
+                      placeholder="0"
+                      required
+                    />
+                  </div>
+                </ActionDialog>
+              </div>
             </div>
           </div>
         </div>
-      </Card.Card>
+      </section>
     </PageLayout>
   )
 }

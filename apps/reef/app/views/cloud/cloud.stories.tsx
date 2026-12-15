@@ -1,10 +1,11 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
-import { createRoutesStub } from 'react-router'
+import { useRef, useState } from 'react'
+import { createRoutesStub, useActionData, useLoaderData, useNavigation } from 'react-router'
 import { expect, screen, userEvent, waitFor, within } from 'storybook/test'
-import { BillingPage } from './billing-page'
+import { BillingPage, type BillingPageProps } from './billing-page'
 import { OrganizationGeneralPage } from './organization-general-page'
 import { PausedExecutionsBanner } from './paused-executions-banner'
-import type { CloudBillingView } from './types'
+import type { CloudBillingView, CloudPlanId } from './types'
 
 const FORM = { csrf: 'storybook-csrf', requestId: '00000000-0000-4000-8000-000000000001' }
 
@@ -27,21 +28,84 @@ const teamTrialFixture: CloudBillingView = {
   executionsPausedReason: null,
 }
 
+interface StubResult {
+  error: string | null
+  message?: string
+}
+
+/**
+ * Stands in for `routes/organization-billing.tsx`'s action: the same messages
+ * and validation. It changes the view the loader serves, as the real action
+ * changes Coral, so a story's forms and dialogs act as they do in the app.
+ */
+async function stubAction(
+  store: { view: CloudBillingView },
+  request: Request,
+): Promise<StubResult> {
+  const form = await request.formData()
+  const intent = form.get('intent')
+  if (intent === 'setSpendLimit') {
+    if (form.get('limitMode') === 'clear') {
+      store.view = { ...store.view, monthlySpendLimitCents: null, executionsPausedReason: null }
+      return { error: null, message: 'Removed monthly overage limit.' }
+    }
+    const text = String(form.get('dollars') ?? '').trim()
+    const dollars = Number(text)
+    if (text === '' || !Number.isFinite(dollars) || dollars < 0) {
+      return { error: 'Enter a monthly overage limit of $0 or more.' }
+    }
+    const cents = Math.round(dollars * 100)
+    const reached = store.view.executions.estimatedOverageCents >= cents
+    store.view = {
+      ...store.view,
+      monthlySpendLimitCents: cents,
+      executionsPausedReason: reached ? 'spend_limit_reached' : null,
+    }
+    return { error: null, message: 'Saved monthly overage limit.' }
+  }
+  if (intent === 'switchPlan') {
+    const plan = form.get('plan') as CloudPlanId
+    store.view = { ...store.view, plan, scheduledPlan: null }
+    return {
+      error: null,
+      message: plan === 'enterprise' ? 'Updated plan to Business.' : 'Updated plan to Team.',
+    }
+  }
+  return { error: 'Storybook does not open Stripe.' }
+}
+
+/** Renders the page from the stub's loader, as the route does after each action. */
+function LiveBillingPage(args: BillingPageProps) {
+  const view = useLoaderData<CloudBillingView>()
+  const result = useActionData<StubResult>()
+  const navigation = useNavigation()
+  return <BillingPage {...args} view={view} pending={navigation.state !== 'idle'} result={result} />
+}
+
 const meta = {
   title: 'Views/CloudBillingAndLifecycle',
   component: BillingPage,
   decorators: [
-    (Story) => {
-      const Stub = createRoutesStub([
-        {
-          path: '*',
-          Component: Story,
-          action: async () => ({ error: null, message: 'Saved.' }),
-        },
-      ])
-      return <Stub initialEntries={['/organization/billing']} />
+    (Story, { args }) => {
+      const store = useRef({ view: args.view })
+      const [Stub] = useState(() =>
+        createRoutesStub([
+          {
+            path: '*',
+            Component: Story,
+            loader: () => store.current.view,
+            action: ({ request }) => stubAction(store.current, request),
+          },
+        ]),
+      )
+      return (
+        <div style={{ height: '100vh' }}>
+          <Stub initialEntries={['/organization/billing']} />
+        </div>
+      )
     },
   ],
+  render: (args) => <LiveBillingPage {...args} />,
   parameters: { layout: 'fullscreen' },
   args: {
     view: teamTrialFixture,
@@ -55,25 +119,23 @@ type Story = StoryObj<typeof meta>
 export const TeamFreeTrialSelfServe: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
-    await expect(canvas.getByText('Team ($99/month)')).toBeVisible()
+    await expect(canvas.getByRole('heading', { name: 'Team', level: 2 })).toBeVisible()
     await expect(canvas.getByText('Free trial (14 days left)')).toBeVisible()
-    await expect(canvas.getByText('Card')).toBeVisible()
+    await expect(canvas.getByText('Payment: Card')).toBeVisible()
     await expect(canvas.getByText('1,200 of 25,000 included runs used')).toBeVisible()
-    await expect(canvas.getByText('No overage limit')).toBeVisible()
-    await expect(canvas.getByLabelText('Monthly overage limit (USD)')).toHaveAttribute(
-      'placeholder',
-      '0',
-    )
-    await expect(canvas.getByRole('button', { name: 'Save overage limit' })).toBeVisible()
+    await expect(
+      canvas.getByText('Overage has no limit. Set a limit to cap your monthly bill.'),
+    ).toBeVisible()
+    await expect(canvas.getByRole('button', { name: 'Set overage limit' })).toBeVisible()
     await expect(canvas.getByRole('progressbar', { name: 'Included runs used' })).toHaveAttribute(
       'aria-valuenow',
       '1200',
     )
     await expect(canvas.getByRole('button', { name: 'Manage card & invoices' })).toBeVisible()
 
-    await userEvent.click(canvas.getByRole('button', { name: 'Upgrade to Business ($499/month)' }))
+    await userEvent.click(canvas.getByRole('button', { name: 'Upgrade to Business' }))
     const dialog = await screen.findByRole('dialog', {
-      name: 'Upgrade to Business ($499/month)',
+      name: 'Upgrade to Business',
     })
     await waitFor(() =>
       expect(within(dialog).getByRole('button', { name: 'Upgrade to Business' })).toBeVisible(),
@@ -99,12 +161,12 @@ export const EnterpriseActiveWithSpendLimit: Story = {
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
-    await expect(canvas.getByText('Business ($499/month)')).toBeVisible()
+    await expect(canvas.getByRole('heading', { name: 'Business', level: 2 })).toBeVisible()
     await expect(canvas.getByText('Active')).toBeVisible()
-    await expect(canvas.getByText('Overage limit: $600 / month')).toBeVisible()
+    await expect(canvas.getByText('$34 of $600 overage limit used')).toBeVisible()
     await expect(canvas.getByText('Estimated overage: $34')).toBeVisible()
-    await expect(canvas.getByRole('button', { name: 'Remove overage limit' })).toBeVisible()
-    await expect(canvas.getByRole('button', { name: 'Switch to Team ($99/month)' })).toBeVisible()
+    await expect(canvas.getByRole('button', { name: 'Remove limit' })).toBeVisible()
+    await expect(canvas.getByRole('button', { name: 'Switch to Team' })).toBeVisible()
   },
 }
 
@@ -129,10 +191,19 @@ export const EnterpriseScheduledDowngrade: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
     await expect(canvas.getByText('Switches to Team ($99/month) on Jan 10, 2027.')).toBeVisible()
-    await expect(canvas.getByText('Overage limit reached: $0 / month')).toBeVisible()
-    await expect(canvas.getByLabelText('Monthly overage limit (USD)')).toHaveValue('0')
-    await expect(canvas.getByRole('button', { name: 'Remove overage limit' })).toBeVisible()
-    await expect(canvas.getByRole('button', { name: 'Keep Business ($499/month)' })).toBeVisible()
+    await expect(canvas.getByText('$0 limit')).toBeVisible()
+    await expect(
+      canvas.getByText('New runs are paused. Raise or remove the limit to resume.'),
+    ).toBeVisible()
+    await expect(canvas.getByRole('button', { name: 'Remove limit' })).toBeVisible()
+    await expect(canvas.getByRole('button', { name: 'Keep Business' })).toBeVisible()
+
+    await userEvent.click(canvas.getByRole('button', { name: 'Set overage limit' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Set overage limit' })
+    await waitFor(() =>
+      expect(within(dialog).getByLabelText('Monthly overage limit (USD)')).toHaveValue('0'),
+    )
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Save' })).toBeVisible())
   },
 }
 
@@ -150,8 +221,8 @@ export const EnterpriseTrialImmediateDowngrade: Story = {
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
-    await userEvent.click(canvas.getByRole('button', { name: 'Switch to Team ($99/month)' }))
-    const dialog = await screen.findByRole('dialog', { name: 'Switch to Team ($99/month)' })
+    await userEvent.click(canvas.getByRole('button', { name: 'Switch to Team' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Switch to Team' })
     await waitFor(() =>
       expect(
         within(dialog).getByText(
@@ -181,10 +252,50 @@ export const EnterpriseInvoiced: Story = {
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
-    await expect(canvas.getByText('Invoice')).toBeVisible()
+    await expect(canvas.getByText('Payment: Invoice')).toBeVisible()
     await expect(canvas.getByRole('button', { name: 'View invoices' })).toBeVisible()
     await expect(canvas.getByRole('link', { name: 'Contact us' })).toBeVisible()
     expect(canvas.queryByRole('button', { name: /Switch to Team|Upgrade to Business/ })).toBeNull()
+  },
+}
+
+export const BusinessOverageLimitReached: Story = {
+  args: {
+    view: {
+      ...teamTrialFixture,
+      plan: 'enterprise',
+      state: 'active',
+      trialEndsAt: null,
+      trialDaysLeft: null,
+      monthlySpendLimitCents: 10000,
+      executionsPausedReason: 'spend_limit_reached',
+      executions: { used: 125000, included: 100000, estimatedOverageCents: 10000 },
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByText('$100 of $100 overage limit used')).toBeVisible()
+    await expect(canvas.getByRole('progressbar', { name: 'Overage limit used' })).toHaveAttribute(
+      'aria-valuenow',
+      '10000',
+    )
+    await expect(
+      canvas.getByText('New runs are paused. Raise or remove the limit to resume.'),
+    ).toBeVisible()
+  },
+}
+
+export const SetOverageLimit: Story = {
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await userEvent.click(canvas.getByRole('button', { name: 'Set overage limit' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Set overage limit' })
+    const field = within(dialog).getByLabelText('Monthly overage limit (USD)')
+    await userEvent.type(field, '100')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(canvas.getByText('$0 of $100 overage limit used')).toBeVisible())
+    await expect(canvas.getByText('Saved monthly overage limit.')).toBeVisible()
+    await expect(canvas.getByRole('button', { name: 'Remove limit' })).toBeVisible()
   },
 }
 
