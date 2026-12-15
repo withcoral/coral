@@ -154,10 +154,23 @@ export const Hundreds: Story = {
       detail: {
         ...reading.detail,
         name: many[0].action.name,
+        run: many[0].run.name,
+        invocation: `${workspace}/invocations/many-0`,
+        provider: `${workspace}/providers/calendar`,
         callPath: many[0].action.callPath,
         providerLabel: 'Calendar',
+        arguments: '{"title":"Test event 1"}',
+        deadline: many[0].action.deadline,
       },
-      context: { ...reading.context, run: many[0].run },
+      context: {
+        ...reading.context,
+        run: many[0].run,
+        source: 'return await coral.providers.calendar.createEvent({ title: "Test event 1" })',
+      },
+      call: invocationRow(many[0].run.name, 'many-0', {
+        agent: '',
+        sourceLocation: { document: { kind: 'program' }, line: 1, column: 14 },
+      }),
     },
   },
 }

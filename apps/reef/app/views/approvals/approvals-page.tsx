@@ -220,11 +220,10 @@ export function ApprovalsPage({
                           key={pending.action.name}
                           pending={pending}
                           open={pending.action.name === selected}
-                          // The open card agrees with its drawer when a newer read ends the request.
+                          // The open card decides only while its drawer's exact read says it can.
                           unavailable={
                             pending.action.name === selected &&
-                            review?.detail.name === selected &&
-                            review.detail.actionable === false
+                            !(review?.detail.name === selected && review.detail.actionable)
                           }
                         />
                       ))}
@@ -293,10 +292,11 @@ export function ApprovalsPage({
   )
 }
 
-/** The drawer floats over the cards without a backdrop, so a card under it stays pressable by
+/** The drawer floats over the page without a backdrop, so a control under it stays pressable by
  * keyboard unless it is made inert: Tab and the arrows would reach a button you cannot see.
- * A card that the drawer's left edge reaches is inert while the drawer is open. A modal drawer
- * on a narrow screen already makes the page inert, so this finds the same cards covered. */
+ * While the drawer is open, each link and button that its left edge reaches is inert; a card's
+ * exposed Decline and Approve keep working. A modal drawer on a narrow screen already makes
+ * the page inert, so this finds the same controls covered. */
 function useInertUnderDrawer(list: RefObject<HTMLDivElement | null>, selected: string | null) {
   useEffect(() => {
     const root = list.current
@@ -305,22 +305,32 @@ function useInertUnderDrawer(list: RefObject<HTMLDivElement | null>, selected: s
       const drawer = document.querySelector<HTMLElement>(`.${styles.drawer}`)
       // The drawer is anchored to the right, and offsetWidth excludes its opening transform.
       const edge = drawer ? window.innerWidth - drawer.offsetWidth : Infinity
-      for (const card of root.querySelectorAll<HTMLElement>('[data-row-item]'))
-        card.toggleAttribute('inert', card.getBoundingClientRect().right > edge)
+      for (const control of root.querySelectorAll<HTMLElement>('a[href], button')) {
+        const covered = control.getBoundingClientRect().right > edge
+        control.toggleAttribute('inert', covered)
+        control.toggleAttribute('data-covered', covered)
+      }
     }
     mark()
     const observer = new ResizeObserver(mark)
     observer.observe(root)
+    // A live refresh adds or moves cards and history rows without resizing the list.
+    // Toggling inert changes attributes only, so this does not observe itself.
+    const changed = new MutationObserver(mark)
+    changed.observe(root, { childList: true, subtree: true })
     // The drawer mounts in a portal, possibly after this effect, and sets the edge.
     const mounted = new MutationObserver(mark)
     mounted.observe(document.body, { childList: true })
     window.addEventListener('resize', mark)
     return () => {
       observer.disconnect()
+      changed.disconnect()
       mounted.disconnect()
       window.removeEventListener('resize', mark)
-      for (const card of root.querySelectorAll<HTMLElement>('[data-row-item]'))
-        card.removeAttribute('inert')
+      for (const control of root.querySelectorAll<HTMLElement>('[data-covered]')) {
+        control.removeAttribute('inert')
+        control.removeAttribute('data-covered')
+      }
     }
   }, [list, selected])
 }
@@ -479,7 +489,12 @@ function ApprovalCard({
           <Deadline at={action.deadline} />
         </CallMeta>
         <div className={styles.actions}>
-          <QuickDecision name={action.name} label={question} unavailable={unavailable} />
+          <QuickDecision
+            name={action.name}
+            label={question}
+            unavailable={unavailable}
+            open={open}
+          />
           <Button.InternalLink
             variant="secondary"
             to={href}

@@ -585,23 +585,31 @@ async function addComment(text: string) {
 }
 
 describe('the review panel', () => {
-  // Intent: the drawer has no backdrop, so a card under it must not take Tab, the arrows or a
-  // keyboard press while it is covered.
-  it('keeps the cards under the open drawer out of keyboard reach', async () => {
+  // Intent: the drawer has no backdrop, so a control under it must not take Tab, the arrows or a
+  // keyboard press while it is covered; a control the drawer leaves visible keeps working, and a
+  // control that a live refresh adds under it is covered too.
+  it('keeps the controls under the open drawer out of keyboard reach', async () => {
     vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(700)
     vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(1440)
     const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect')
     rect.mockImplementation(function (this: HTMLElement) {
-      const card = this.closest('[data-row-item]') === this && this.hasAttribute('data-row-item')
-      const right = card ? (this.textContent?.includes('Delete old files?') ? 1000 : 400) : 0
-      return { right } as DOMRect
+      const under = this.closest('[data-row-item]')?.textContent?.includes('Delete old files?')
+      return { right: under || this.hasAttribute('data-late') ? 1000 : 400 } as DOMRect
     })
     try {
       await renderLive(twoPending(), signalOf('one'), { entry: addressOf(agentAction) })
       await panel('mail.send')
-      const [open, covered] = document.querySelectorAll('[data-row-item]')
-      await waitFor(() => expect(covered).toHaveAttribute('inert'))
-      expect(open).not.toHaveAttribute('inert')
+      const exposed = (name: string) => screen.getByRole('button', { name })
+      await waitFor(() => expect(exposed('Approve: Delete old files?')).toHaveAttribute('inert'))
+      expect(exposed('Decline: Delete old files?')).toHaveAttribute('inert')
+      expect(screen.getByRole('link', { name: 'Review: Delete old files?' })).toHaveAttribute(
+        'inert',
+      )
+      expect(exposed('Approve: Send invoice reminders?')).not.toHaveAttribute('inert')
+      const late = document.createElement('button')
+      late.setAttribute('data-late', '')
+      document.querySelector('[data-row-item]')!.append(late)
+      await waitFor(() => expect(late).toHaveAttribute('inert'))
     } finally {
       vi.restoreAllMocks()
     }
@@ -673,6 +681,16 @@ describe('the review panel', () => {
     expect(
       screen.getByRole('link', { name: 'Review: Send invoice reminders?' }),
     ).toBeInTheDocument()
+  })
+
+  // Intent: the open card decides only while its drawer's exact read allows it.
+  it('disables the open card when Coral shows no review of its request', async () => {
+    await renderLive({ read: { approvals: [agentAction, nextAction] } }, signalOf('one'), {
+      entry: addressOf(agentAction),
+    })
+    await screen.findByText('This request is unavailable.')
+    expect(screen.getByRole('button', { name: 'Approve: Send invoice reminders?' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Approve: Delete old files?' })).toBeEnabled()
   })
 
   it('closes back to the list', async () => {

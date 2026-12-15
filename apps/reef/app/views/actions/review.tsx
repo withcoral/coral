@@ -409,17 +409,43 @@ export function QuickDecision({
   name,
   label,
   unavailable = false,
+  open = false,
 }: {
   name: string
   label: string
-  /** A newer exact read says this request can no longer be decided, as its open review shows. */
+  /** The open review's exact read does not allow a decision. */
   unavailable?: boolean
+  /** This is the request whose review is open, so its draft comment goes with the decision. */
+  open?: boolean
+}) {
+  return open ? (
+    <OpenQuickDecision name={name} label={label} unavailable={unavailable} />
+  ) : (
+    <Decision name={name} label={label} unavailable={unavailable} comment="" />
+  )
+}
+
+/** Only the open card reads the draft, so a keystroke in the review rerenders no other card. */
+function OpenQuickDecision(props: { name: string; label: string; unavailable: boolean }) {
+  const session = useContext(DraftContext)
+  const comment = session && session.draft.name === props.name ? session.draft.comment : ''
+  return <Decision {...props} comment={comment} />
+}
+
+function Decision({
+  name,
+  label,
+  unavailable,
+  comment,
+}: {
+  name: string
+  label: string
+  unavailable: boolean
+  comment: string
 }) {
   const csrf = useShellCsrf()
   const connected = useActivityConnected()
   const fetcher = useFetcher<typeof action>({ key: name })
-  const session = useContext(DraftContext)
-  const comment = session && session.draft.name === name ? session.draft.comment : ''
   const commentInvalid = isInvalidComment(comment)
   const pending = fetcher.state !== 'idle'
   const submitting = pending ? fetcher.formData?.get('intent') : undefined
