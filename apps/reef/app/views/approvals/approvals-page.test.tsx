@@ -570,6 +570,12 @@ const twoPending = (): Coral => ({
   },
 })
 const panel = (callPath: string) => screen.findByRole('region', { name: `Review ${callPath}` })
+/** A promise that a test settles itself, to hold a read open. */
+function deferred() {
+  let resolve = () => {}
+  const promise = new Promise<void>((done) => (resolve = done))
+  return { promise, resolve }
+}
 const cardButtons = () => screen.getAllByRole('button', { name: /^(Decline|Approve): / })
 const commentBox = () => screen.getByRole('textbox', { name: 'Comment (optional)' })
 const decisions = (answer: () => object | Promise<object>, forms: FormData[] = []) => ({
@@ -635,7 +641,7 @@ describe('the review panel', () => {
   // Intent: moving to another card and straight back, before the first read loads, ends on the
   // card the reader is on.
   it('returns to the open request when focus comes back before the other read loads', async () => {
-    const hold = Promise.withResolvers<void>()
+    const hold = deferred()
     const coral = twoPending()
     coral.holds = { [nextAction.action.name]: hold.promise }
     const { router } = await renderLive(coral, signalOf('one'), { entry: addressOf(agentAction) })
