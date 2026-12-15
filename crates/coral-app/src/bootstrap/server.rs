@@ -267,15 +267,6 @@ impl ServerBuilder {
         self
     }
 
-    /// Enables `mode = "built-in"` in test launches before #3608 opens it in
-    /// every build.
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) fn with_built_in_sign_in(mut self) -> Self {
-        self.launcher.built_in_sign_in = crate::auth::BuiltInAvailability::Enabled;
-        self
-    }
-
     /// Passes the complete persistent state through its one initialization
     /// Module before any caller can read companion configuration or start a
     /// listener.
