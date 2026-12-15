@@ -48,8 +48,8 @@ pub use coral_credentials::{BearerToken as CloudToken, BearerTokenError as Cloud
 /// Minimum character length for a Cell Control Plane bearer token.
 pub const MIN_CLOUD_TOKEN_CHARS: usize = CloudToken::MIN_LEN;
 
-/// Maximum monthly overage spend limit in cents (`$100,000.00`).
-pub const MAX_MONTHLY_SPEND_LIMIT_CENTS: u64 = 10_000_000;
+/// Maximum IEEE-754 exact JSON integer (`Number.MAX_SAFE_INTEGER`, `2^53 - 1`).
+const MAX_JSON_SAFE_INTEGER: u64 = (1 << 53) - 1;
 
 const MAX_CONTROL_PLANE_RESPONSE_BYTES: usize = 64 * 1024;
 
@@ -216,7 +216,7 @@ pub struct CloudBilling {
     pub collection_method: CloudCollectionMethod,
     /// Current billing-period Execution counts and estimated overage.
     pub executions: CloudExecutionUsage,
-    /// Optional monthly overage spend limit in cents (`0..=MAX_MONTHLY_SPEND_LIMIT_CENTS`, `None` when uncapped).
+    /// Optional monthly overage spend limit in cents (`None` when uncapped).
     pub monthly_spend_limit_cents: Option<u64>,
     /// Current pause state, if any.
     pub executions_paused_reason: Option<ExecutionsPausedReason>,
@@ -764,7 +764,7 @@ impl CloudModule {
     ///
     /// # Errors
     ///
-    /// Denies non-Owners and rejects caps outside `0..=MAX_MONTHLY_SPEND_LIMIT_CENTS` (`$0.00` to `$100,000.00`).
+    /// Denies non-Owners and rejects values that exceed JSON safe-integer precision.
     pub async fn set_spend_limit(
         &self,
         actor: &AuthenticatedUser,
@@ -786,10 +786,10 @@ impl CloudModule {
             .unwrap_or(CloudPlan::Team)
             .min_spend_limit_cents();
         if let Some(cents) = monthly_spend_limit_cents
-            && !(min_cents..=MAX_MONTHLY_SPEND_LIMIT_CENTS).contains(&cents)
+            && !(min_cents..=MAX_JSON_SAFE_INTEGER).contains(&cents)
         {
             return Err(CloudError::InvalidInput(
-                "monthly overage limit must be between $0.00 and $100,000.00",
+                "monthly overage limit is out of range",
             ));
         }
         let response = self

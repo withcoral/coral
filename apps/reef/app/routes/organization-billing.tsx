@@ -78,7 +78,7 @@ export async function action({ request, context }: Route.ActionArgs) {
       if (cents === null) {
         return data(
           {
-            error: 'Enter a monthly overage limit from $0 to $100,000.',
+            error: 'Enter a monthly overage limit of $0 or more.',
           },
           { status: 400 },
         )

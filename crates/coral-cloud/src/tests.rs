@@ -21,7 +21,7 @@ use zeroize::Zeroizing;
 use crate::{
     CloudBootConfig, CloudCollectionMethod, CloudError, CloudModule, CloudPlan, CloudStateSnapshot,
     CloudSubscriptionState, CloudToken, CloudTokenError, ExecutionsPausedReason,
-    MAX_BUCKETS_PER_PUSH, MAX_MONTHLY_SPEND_LIMIT_CENTS,
+    MAX_BUCKETS_PER_PUSH,
 };
 
 const VALID_TOKEN: &str = "cell_tok_0123456789abcdef0123456789abcdef";
@@ -469,7 +469,7 @@ async fn execution_buckets_align_to_5m_utc_batch_at_288_advance_idempotently_and
 
 // Catches: non-Owner Members calling Control Plane billing/delete endpoints,
 // Plan/billing responses failing to update `EditionCheck` and `cloud_state`,
-// monthly overage limits above $100,000 (`10_000_000` cents) reaching the Control Plane,
+// monthly overage limits above JSON safe-integer bounds reaching the Control Plane,
 // `$0` (`0` cents) or `None` overage limits failing validation,
 // `POST /delete` failing on an empty 204 response, off-origin `returnUrl` or
 // mismatched confirmation name reaching the Control Plane, or `CloudToken`
@@ -558,7 +558,6 @@ async fn owner_gated_billing_plan_spend_limit_portal_and_delete_enforce_authorit
 
     assert_eq!(CloudPlan::Team.min_spend_limit_cents(), 0);
     assert_eq!(CloudPlan::Enterprise.min_spend_limit_cents(), 0);
-    assert_eq!(MAX_MONTHLY_SPEND_LIMIT_CENTS, 10_000_000);
 
     // 1. Non-Owner Member receives exact `CloudError::PermissionDenied` and sends zero HTTP calls.
     assert!(matches!(
@@ -644,13 +643,11 @@ async fn owner_gated_billing_plan_spend_limit_portal_and_delete_enforce_authorit
     Mock::given(method("PUT"))
         .and(path("/internal/v1/cell/billing/spend-cap"))
         .and(header("authorization", &format!("Bearer {VALID_TOKEN}")))
-        .and(body_json(json!({
-            "monthlySpendLimitCents": MAX_MONTHLY_SPEND_LIMIT_CENTS
-        })))
+        .and(body_json(json!({ "monthlySpendLimitCents": 25_000_000 })))
         .respond_with(ResponseTemplate::new(200).set_body_json(billing_payload(
             "enterprise",
             vec!["external-secret-stores"],
-            Some(MAX_MONTHLY_SPEND_LIMIT_CENTS),
+            Some(25_000_000),
             None,
         )))
         .expect(1)
@@ -715,15 +712,13 @@ async fn owner_gated_billing_plan_spend_limit_portal_and_delete_enforce_authorit
         Some(ExecutionsPausedReason::SpendLimitReached)
     );
 
-    // Limits above `$100,000` (`Some(10_000_001)`) fail locally with `CloudError::InvalidInput`,
-    // send zero HTTP requests, and leave in-memory and persisted `cloud_state` unchanged.
+    // Values above JSON `Number.MAX_SAFE_INTEGER` (`1 << 53`) fail locally with
+    // `CloudError::InvalidInput`, send zero HTTP requests, and leave `cloud_state` unchanged.
     let before_cap = server.received_requests().await.expect("requests").len();
     assert!(matches!(
-        cloud
-            .set_spend_limit(&owner, Some(MAX_MONTHLY_SPEND_LIMIT_CENTS + 1))
-            .await,
+        cloud.set_spend_limit(&owner, Some(1 << 53)).await,
         Err(CloudError::InvalidInput(
-            "monthly overage limit must be between $0.00 and $100,000.00"
+            "monthly overage limit is out of range"
         ))
     ));
     assert_eq!(
@@ -736,7 +731,7 @@ async fn owner_gated_billing_plan_spend_limit_portal_and_delete_enforce_authorit
     );
 
     // Verify `billing` / `switch_plan` / `set_spend_limit` persisted `cloud_state` durably
-    // and that the rejected `Some(10_000_001)` call changed nothing.
+    // and that the rejected call changed nothing.
     {
         let mut tx = database.begin_read_snapshot().await.expect("begin");
         let persisted = crate::repository::load_state(&mut tx)
@@ -752,16 +747,13 @@ async fn owner_gated_billing_plan_spend_limit_portal_and_delete_enforce_authorit
         );
     }
 
-    // `$100,000` (`Some(10_000_000)`) and `None` succeed and lift the pause.
+    // Raising the overage limit (`$250,000`) and clearing (`None`) succeed and lift the pause.
     clock.set(instant(2, 30));
-    let max_capped = cloud
-        .set_spend_limit(&owner, Some(MAX_MONTHLY_SPEND_LIMIT_CENTS))
+    let raised = cloud
+        .set_spend_limit(&owner, Some(25_000_000))
         .await
-        .expect("set $100,000 overage spend limit");
-    assert_eq!(
-        max_capped.monthly_spend_limit_cents,
-        Some(MAX_MONTHLY_SPEND_LIMIT_CENTS)
-    );
+        .expect("raise overage spend limit");
+    assert_eq!(raised.monthly_spend_limit_cents, Some(25_000_000));
     assert_eq!(cloud.paused_reason(), None);
 
     clock.set(instant(2, 40));

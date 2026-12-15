@@ -1,8 +1,5 @@
 use super::*;
-use coral_cloud::{
-    CloudPlan, CloudStateSnapshot, CloudToken, ExecutionsPausedReason,
-    MAX_MONTHLY_SPEND_LIMIT_CENTS,
-};
+use coral_cloud::{CloudPlan, CloudStateSnapshot, CloudToken, ExecutionsPausedReason};
 use coral_edition::{
     EditionCheck, EditionInspection, EnterpriseFeature, EnterpriseFeatureId, EnterpriseFeatures,
     test_fixtures::SwitchedEdition,
@@ -142,9 +139,7 @@ async fn cloud_service_enforces_owner_access_and_projects_billing_and_pause_stat
     Mock::given(method("PUT"))
         .and(path("/internal/v1/cell/billing/spend-cap"))
         .and(header("authorization", expected_auth.as_str()))
-        .and(body_json(json!({
-            "monthlySpendLimitCents": MAX_MONTHLY_SPEND_LIMIT_CENTS
-        })))
+        .and(body_json(json!({ "monthlySpendLimitCents": 25_000_000 })))
         .respond_with(ResponseTemplate::new(200).set_body_json(billing_payload(
             "enterprise",
             vec!["external-secret-stores"],
@@ -152,7 +147,7 @@ async fn cloud_service_enforces_owner_access_and_projects_billing_and_pause_stat
             None,
             100_000,
             100_000,
-            Some(MAX_MONTHLY_SPEND_LIMIT_CENTS),
+            Some(25_000_000),
             None,
         )))
         .expect(1)
@@ -303,14 +298,14 @@ async fn cloud_service_enforces_owner_access_and_projects_billing_and_pause_stat
         management::CloudExecutionsPausedReason::SpendLimitReached as i32
     );
 
-    // Overage limit above $100,000 (`10_000_001` cents) is rejected with INVALID_ARGUMENT
+    // Values above JSON `Number.MAX_SAFE_INTEGER` (`1 << 53`) are rejected with INVALID_ARGUMENT
     // without calling the Control Plane or altering cached pause state.
     let requests_before_invalid = cp.received_requests().await.unwrap().len();
     let over_max = f
         .cloud_service()
         .set_cloud_spend_limit(request(
             management::SetCloudSpendLimitRequest {
-                monthly_spend_limit_cents: Some(MAX_MONTHLY_SPEND_LIMIT_CENTS + 1),
+                monthly_spend_limit_cents: Some(1 << 53),
             },
             &owner_token,
             "reef",
@@ -345,11 +340,11 @@ async fn cloud_service_enforces_owner_access_and_projects_billing_and_pause_stat
         management::CloudExecutionsPausedReason::SpendLimitReached as i32
     );
 
-    let max_capped = f
+    let raised = f
         .cloud_service()
         .set_cloud_spend_limit(request(
             management::SetCloudSpendLimitRequest {
-                monthly_spend_limit_cents: Some(MAX_MONTHLY_SPEND_LIMIT_CENTS),
+                monthly_spend_limit_cents: Some(25_000_000),
             },
             &owner_token,
             "reef",
@@ -357,12 +352,9 @@ async fn cloud_service_enforces_owner_access_and_projects_billing_and_pause_stat
         .await
         .unwrap()
         .into_inner();
+    assert_eq!(raised.monthly_spend_limit_cents, Some(25_000_000));
     assert_eq!(
-        max_capped.monthly_spend_limit_cents,
-        Some(MAX_MONTHLY_SPEND_LIMIT_CENTS)
-    );
-    assert_eq!(
-        max_capped.executions_paused_reason,
+        raised.executions_paused_reason,
         management::CloudExecutionsPausedReason::Unspecified as i32
     );
 

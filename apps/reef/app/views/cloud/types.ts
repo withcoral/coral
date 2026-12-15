@@ -32,11 +32,9 @@ export interface CloudBillingView {
   executionsPausedReason: CloudPausedReason | null
 }
 
-export const MAX_MONTHLY_SPEND_LIMIT_CENTS = 10_000_000
-
 /**
  * Parses an owner-entered USD overage limit (for example `0`, `25`, `1,000`, or `150.50`)
- * into integer cents (`0..=10_000_000`), or returns `null` when malformed or out of range.
+ * into non-negative integer cents, or returns `null` when malformed or out of safe-integer range.
  */
 export function parseSpendLimitCents(raw: string): bigint | null {
   const withoutSymbol = raw.trim().replace(/^\$/, '')
@@ -45,7 +43,7 @@ export function parseSpendLimitCents(raw: string): bigint | null {
   const [wholePart, fractionPart = ''] = cleaned.split('.')
   const whole = Number(wholePart)
   const cents = whole * 100 + Number(fractionPart.padEnd(2, '0'))
-  if (!Number.isSafeInteger(cents) || cents < 0 || cents > MAX_MONTHLY_SPEND_LIMIT_CENTS) {
+  if (!Number.isSafeInteger(cents) || cents < 0) {
     return null
   }
   return BigInt(cents)

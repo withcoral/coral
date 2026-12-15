@@ -167,30 +167,29 @@ it('switches between Team and Enterprise plans and rejects unknown plan values',
   await expect(post({ intent: 'switchPlan', plan: 'pro' })).rejects.toMatchObject({ status: 400 })
 })
 
-it('validates $0 to $100,000 monthly overage limits without an extra getCloudBilling round-trip, sets cents, and clears the limit', async () => {
-  // Invalid inputs (negative, malformed comma grouping, >2 decimal places, above $100,000) fail with 400.
-  for (const invalidDollars of ['', '-1', '99,00', '1.999', '100000.01', '100,001']) {
+it('validates $0+ monthly overage limits without an extra getCloudBilling round-trip, sets cents, and clears the limit', async () => {
+  // Invalid inputs (negative, malformed comma grouping, >2 decimal places, unsafe integer) fail with 400.
+  for (const invalidDollars of ['', '-1', '99,00', '1.999', '999999999999999']) {
     const rejected = await post({
       intent: 'setSpendLimit',
       limitMode: 'set',
       dollars: invalidDollars,
     })
     expect(rejected).toMatchObject({
-      data: { error: 'Enter a monthly overage limit from $0 to $100,000.' },
+      data: { error: 'Enter a monthly overage limit of $0 or more.' },
       init: { status: 400 },
     })
   }
   expect(setSpendLimit).not.toHaveBeenCalled()
 
-  // Valid $0..=$100,000 overage limits ($0, $0.00, $25, $1,000, $650.50, $100,000) convert to exact cents.
+  // Valid $0+ overage limits ($0, $0.00, $25, $1,000, $650.50, $250,000) convert to exact cents.
   const validCases: Array<[string, bigint]> = [
     ['0', 0n],
     ['$0.00', 0n],
     ['25', 2500n],
     ['1,000', 100000n],
     ['650.50', 65050n],
-    ['100,000', 10000000n],
-    ['100000', 10000000n],
+    ['250,000', 25000000n],
   ]
   for (const [dollars, expectedCents] of validCases) {
     const saved = await post({
