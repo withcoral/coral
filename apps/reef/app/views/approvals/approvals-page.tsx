@@ -4,8 +4,8 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type FocusEvent,
   type ReactNode,
-  type RefObject,
 } from 'react'
 import { isRouteErrorResponse, useFetcher, useNavigate, useRouteError } from 'react-router'
 import { EmptyPage } from '@/components/empty-page'
@@ -182,14 +182,32 @@ export function ApprovalsPage({
   const live = useFollowRequiredActions(workspacePath, 'approvals', revision)
   const history = useHistory(settled, workspacePath)
   const headingId = useId()
-  useInertUnderDrawer(list, selected)
+  const navigate = useNavigate()
+  // With a review open, reaching a card or row by keyboard shows its review, so a control under
+  // the drawer never holds focus unseen.
+  const byKeyboard = useRef(false)
+  const showFocused = (event: FocusEvent<HTMLElement>) => {
+    const link = event.target
+    if (!selected || !(link instanceof HTMLAnchorElement) || !link.hasAttribute('data-row-link'))
+      return
+    // A press on Review navigates by itself; only the keyboard moves focus without a press.
+    if (!byKeyboard.current) return
+    if (new URL(link.href).searchParams.get(REVIEW_PARAM) === selected) return
+    void navigate(link.getAttribute('href') ?? '', { replace: true, preventScrollReset: true })
+  }
   return (
     <ActionReviewSession request={review?.detail}>
       <ProviderMarksContext value={providers}>
         <PageLayout variant="split" breadcrumbs={trail([], 'Approvals')}>
           <ActivityConnectedContext value={live}>
             <div className={styles.page}>
-              <div className={styles.list} ref={list}>
+              <div
+                className={styles.list}
+                ref={list}
+                onFocus={showFocused}
+                onKeyDownCapture={() => (byKeyboard.current = true)}
+                onPointerDownCapture={() => (byKeyboard.current = false)}
+              >
                 {!live && (
                   <Typography.BodySmall role="status">
                     Approvals are unavailable.
@@ -220,6 +238,9 @@ export function ApprovalsPage({
                           key={pending.action.name}
                           pending={pending}
                           open={pending.action.name === selected}
+                          // A card's buttons leave the Tab order while a review is open: Review
+                          // is how the keyboard moves between cards.
+                          tabbable={selected === null}
                           // The open card decides only while its drawer's exact read says it can.
                           unavailable={
                             pending.action.name === selected &&
@@ -290,52 +311,6 @@ export function ApprovalsPage({
       </ProviderMarksContext>
     </ActionReviewSession>
   )
-}
-
-/** The drawer floats over the page without a backdrop, so a control under it stays pressable by
- * keyboard unless it is made inert: Tab and the arrows would reach a button you cannot see.
- * While the drawer is open, each link and button that its left edge reaches is inert; a card's
- * exposed Decline and Approve keep working. A modal drawer on a narrow screen already makes
- * the page inert, so this finds the same controls covered. */
-function useInertUnderDrawer(list: RefObject<HTMLDivElement | null>, selected: string | null) {
-  useEffect(() => {
-    const root = list.current
-    if (!selected || !root) return
-    const mark = () => {
-      const drawer = document.querySelector<HTMLElement>(`.${styles.drawer}`)
-      // The drawer is anchored to the right, and offsetWidth excludes its opening transform.
-      const edge = drawer ? window.innerWidth - drawer.offsetWidth : Infinity
-      for (const control of root.querySelectorAll<HTMLElement>('a[href], button')) {
-        const covered = control.getBoundingClientRect().right > edge
-        control.toggleAttribute('inert', covered)
-        control.toggleAttribute('data-covered', covered)
-      }
-    }
-    mark()
-    const observer = new ResizeObserver(mark)
-    observer.observe(root)
-    // A live refresh adds or moves cards and history rows without resizing the list.
-    // Toggling inert changes attributes only, so this does not observe itself.
-    const changed = new MutationObserver(mark)
-    changed.observe(root, { childList: true, subtree: true })
-    // The drawer mounts in a portal, possibly after this effect, and sets the edge.
-    const mounted = new MutationObserver(mark)
-    mounted.observe(document.body, { childList: true })
-    window.addEventListener('resize', mark)
-    // The history table scrolls sideways inside its own frame, moving links under or from the drawer.
-    root.addEventListener('scroll', mark, { capture: true, passive: true })
-    return () => {
-      root.removeEventListener('scroll', mark, { capture: true })
-      observer.disconnect()
-      changed.disconnect()
-      mounted.disconnect()
-      window.removeEventListener('resize', mark)
-      for (const control of root.querySelectorAll<HTMLElement>('[data-covered]')) {
-        control.removeAttribute('inert')
-        control.removeAttribute('data-covered')
-      }
-    }
-  }, [list, selected])
 }
 
 /** The review of the request the address opens, over the cards. After your decision it moves down the list;
@@ -477,10 +452,12 @@ function ApprovalCard({
   pending,
   open,
   unavailable,
+  tabbable,
 }: {
   pending: PendingAction
   open: boolean
   unavailable: boolean
+  tabbable: boolean
 }) {
   const { action, run } = pending
   const question = approvalQuestion(run)
@@ -497,6 +474,7 @@ function ApprovalCard({
             label={question}
             unavailable={unavailable}
             open={open}
+            tabbable={tabbable}
           />
           <Button.InternalLink
             variant="secondary"

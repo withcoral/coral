@@ -410,23 +410,31 @@ export function QuickDecision({
   label,
   unavailable = false,
   open = false,
+  tabbable = true,
 }: {
   name: string
   label: string
   /** The open review's exact read does not allow a decision. */
   unavailable?: boolean
+  /** False takes both buttons out of the Tab order; a press still decides. */
+  tabbable?: boolean
   /** This is the request whose review is open, so its draft comment goes with the decision. */
   open?: boolean
 }) {
   return open ? (
-    <OpenQuickDecision name={name} label={label} unavailable={unavailable} />
+    <OpenQuickDecision name={name} label={label} unavailable={unavailable} tabbable={tabbable} />
   ) : (
-    <Decision name={name} label={label} unavailable={unavailable} comment="" />
+    <Decision name={name} label={label} unavailable={unavailable} tabbable={tabbable} comment="" />
   )
 }
 
 /** Only the open card reads the draft, so a keystroke in the review rerenders no other card. */
-function OpenQuickDecision(props: { name: string; label: string; unavailable: boolean }) {
+function OpenQuickDecision(props: {
+  name: string
+  label: string
+  unavailable: boolean
+  tabbable: boolean
+}) {
   const session = useContext(DraftContext)
   const comment = session && session.draft.name === props.name ? session.draft.comment : ''
   return <Decision {...props} comment={comment} />
@@ -436,11 +444,13 @@ function Decision({
   name,
   label,
   unavailable,
+  tabbable,
   comment,
 }: {
   name: string
   label: string
   unavailable: boolean
+  tabbable: boolean
   comment: string
 }) {
   const csrf = useShellCsrf()
@@ -468,6 +478,7 @@ function Decision({
         variant="destructive"
         disabled={decided || unavailable || !connected || commentInvalid}
         ariaLabel={`Decline: ${label}`}
+        tabIndex={tabbable ? undefined : -1}
         busy={submitting === 'decline'}
       >
         Decline
@@ -478,6 +489,7 @@ function Decision({
         value="approve"
         disabled={decided || unavailable || !connected || commentInvalid}
         ariaLabel={`Approve: ${label}`}
+        tabIndex={tabbable ? undefined : -1}
         busy={submitting === 'approve'}
       >
         Approve

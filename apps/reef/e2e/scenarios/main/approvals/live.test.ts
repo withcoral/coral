@@ -177,7 +177,10 @@ test('A request reaches the sidebar on any page, and a decision on the Approvals
           .click()
         const panel = page.getByRole('region', { name: `Review ${CALL_PATH}`, exact: true })
         await panel.getByText('This call has no arguments.').waitFor()
-        const opened = new URL(page.url()).searchParams.get('request')
+        const requestInUrl = () => new URL(page.url()).searchParams.get('request')
+        // The panel text can be the previous review still leaving: wait for the address.
+        await expect.poll(requestInUrl).not.toBeNull()
+        const opened = requestInUrl()
         // The remaining card's own request is where the drawer must go, not just away from this one.
         const next = new URL(
           (await rows
@@ -188,6 +191,17 @@ test('A request reaches the sidebar on any page, and a decision on the Approvals
         ).searchParams.get('request')
         expect(next).not.toBeNull()
         expect(next).not.toBe(opened)
+        // With the review open, Tab skips both cards' buttons and lands on the next card's Review,
+        // which shows that card's review; Shift+Tab comes back.
+        await rows
+          .first()
+          .getByRole('link', { name: /^Review: / })
+          .focus()
+        await page.keyboard.press('Tab')
+        await expect.poll(requestInUrl).toBe(next)
+        await page.keyboard.press('Shift+Tab')
+        await expect.poll(requestInUrl).toBe(opened)
+        await panel.getByText('This call has no arguments.').waitFor()
         await panel.locator('summary').filter({ hasText: 'Add a comment' }).click()
         await panel.getByRole('textbox', { name: 'Comment (optional)' }).fill('From the card')
         await rows

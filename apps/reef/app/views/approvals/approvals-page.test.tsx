@@ -1,5 +1,5 @@
 /** @vitest-environment happy-dom */
-import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useLoaderData, type ActionFunctionArgs, type LoaderFunctionArgs } from 'react-router'
 import { describe, expect, it, vi } from 'vitest'
@@ -567,6 +567,7 @@ const twoPending = (): Coral => ({
   },
 })
 const panel = (callPath: string) => screen.findByRole('region', { name: `Review ${callPath}` })
+const cardButtons = () => screen.getAllByRole('button', { name: /^(Decline|Approve): / })
 const commentBox = () => screen.getByRole('textbox', { name: 'Comment (optional)' })
 const decisions = (answer: () => object | Promise<object>, forms: FormData[] = []) => ({
   routes: [
@@ -585,50 +586,35 @@ async function addComment(text: string) {
 }
 
 describe('the review panel', () => {
-  // Intent: the drawer has no backdrop, so a control under it must not take Tab, the arrows or a
-  // keyboard press while it is covered; a control the drawer leaves visible keeps working, and a
-  // control that a live refresh adds under it is covered too.
-  it('keeps the controls under the open drawer out of keyboard reach', async () => {
-    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(700)
-    vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(1440)
-    let lateRight = 1000
-    const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect')
-    rect.mockImplementation(function (this: HTMLElement) {
-      const under = this.closest('[data-row-item]')?.textContent?.includes('Delete old files?')
-      if (this.hasAttribute('data-late')) return { right: lateRight } as DOMRect
-      return { right: under ? 1000 : 400 } as DOMRect
+  // Intent: with a review open, Tab skips every card's Decline and Approve (Review moves between
+  // cards), and a press on one still decides. With none open they take Tab as usual.
+  it('keeps Decline and Approve out of the Tab order only while a review is open', async () => {
+    await renderLive(twoPending(), signalOf('one'))
+    expect(cardButtons()).toHaveLength(4)
+    for (const button of cardButtons()) expect(button).not.toHaveAttribute('tabindex', '-1')
+    await userEvent.click(screen.getByRole('link', { name: 'Review: Send invoice reminders?' }))
+    await panel('mail.send')
+    await waitFor(() => {
+      for (const button of cardButtons()) expect(button).toHaveAttribute('tabindex', '-1')
     })
-    try {
-      await renderLive(twoPending(), signalOf('one'), { entry: addressOf(agentAction) })
-      await panel('mail.send')
-      await waitFor(() =>
-        expect(screen.getByRole('button', { name: 'Approve: Delete old files?' })).toHaveAttribute(
-          'inert',
-        ),
-      )
-      expect(screen.getByRole('button', { name: 'Decline: Delete old files?' })).toHaveAttribute(
-        'inert',
-      )
-      expect(screen.getByRole('link', { name: 'Review: Delete old files?' })).toHaveAttribute(
-        'inert',
-      )
-      expect(
-        screen.getByRole('button', { name: 'Approve: Send invoice reminders?' }),
-      ).not.toHaveAttribute('inert')
-      const late = document.createElement('button')
-      late.setAttribute('data-late', '')
-      document.querySelector('[data-row-item]')!.append(late)
-      await waitFor(() => expect(late).toHaveAttribute('inert'))
-      // A sideways scroll moves a control out from under the drawer, and another back under it.
-      lateRight = 400
-      fireEvent.scroll(late)
-      await waitFor(() => expect(late).not.toHaveAttribute('inert'))
-      lateRight = 1000
-      fireEvent.scroll(late)
-      await waitFor(() => expect(late).toHaveAttribute('inert'))
-    } finally {
-      vi.restoreAllMocks()
-    }
+  })
+
+  // Intent: the captain's note on the review: reaching a card by keyboard while a review is open
+  // shows that card's review, so no focus rests on a card the drawer hides.
+  it('shows the review of the card the keyboard reaches', async () => {
+    await renderLive(twoPending(), signalOf('one'), { entry: addressOf(agentAction) })
+    await panel('mail.send')
+    screen.getByRole('link', { name: 'Review: Send invoice reminders?' }).focus()
+    await userEvent.keyboard('{ArrowDown}')
+    await panel('files.delete')
+    expect(screen.getByRole('link', { name: 'Review: Delete old files?' })).toHaveFocus()
+  })
+
+  it('opens no review when a card is focused with none open', async () => {
+    await renderLive(twoPending(), signalOf('one'))
+    screen.getByRole('link', { name: 'Review: Delete old files?' }).focus()
+    await userEvent.tab()
+    expect(screen.queryByRole('region', { name: /^Review / })).toBeNull()
   })
 
   // Intent: the open card agrees with its drawer when a newer read ends the request.
