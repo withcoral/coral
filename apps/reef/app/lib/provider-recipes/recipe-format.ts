@@ -251,7 +251,7 @@ const authorizationParameters = withEntries(
 const clientConfigHintGenerator = z
   .enum(['slack_app_create_link', 'datadog_mcp_redirect_allowlist', 'github_app_install_link'])
   .describe(
-    'A Reef helper that writes help below the client ID field, such as a link that creates or installs the OAuth application.',
+    'A Reef helper that writes help below the client ID field, such as a link that creates an OAuth application or installs a GitHub App.',
   )
 
 export type ClientConfigHintGenerator = z.infer<typeof clientConfigHintGenerator>

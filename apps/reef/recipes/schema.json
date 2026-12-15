@@ -1042,7 +1042,7 @@
         "datadog_mcp_redirect_allowlist",
         "github_app_install_link"
       ],
-      "description": "A Reef helper that writes help below the client ID field, such as a link that creates or installs the OAuth application."
+      "description": "A Reef helper that writes help below the client ID field, such as a link that creates an OAuth application or installs a GitHub App."
     },
     "__schema47": {
       "type": "string",

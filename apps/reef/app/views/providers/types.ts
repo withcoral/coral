@@ -376,7 +376,7 @@ export interface RecipeConfigurationView {
  * client ID it pre-fills and the Markdown hint for that application.
  */
 export interface RecipeOAuthClientView {
-  /** Fixed client ID the recipe pre-fills; absent when the person supplies their own. */
+  /** Fixed client ID the recipe pre-fills; absent when the recipe has no fixed ID. */
   defaultClientId?: string
   /** Help for the OAuth application, as Markdown, such as where to install or create it. */
   hintMarkdown?: string

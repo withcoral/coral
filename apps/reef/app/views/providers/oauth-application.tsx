@@ -184,10 +184,10 @@ export function OAuthApplicationBlock({
                   {automaticAllowed
                     ? 'Leave empty to use automatic client setup.'
                     : usesDefaultClient
-                      ? "Keep this recipe's client ID, or enter your own."
+                      ? "Keep this recipe's client ID. Enter your own client ID to use it instead."
                       : `From your application's registration with ${registrar}.`}
                 </Typography.BodySmall>
-                {clientConfigHintMarkdown && (
+                {!defaultClientId && clientConfigHintMarkdown && (
                   <Markdown color="tertiary">{clientConfigHintMarkdown}</Markdown>
                 )}
               </>

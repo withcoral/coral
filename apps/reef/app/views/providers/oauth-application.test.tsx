@@ -251,7 +251,23 @@ describe('the sign-in application', () => {
     expect(
       screen.getByText("From your application's registration with github.com."),
     ).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: "Install Coral's GitHub App" })).toBeInTheDocument()
+    expect(
+      screen.queryByRole('link', { name: "Install Coral's GitHub App" }),
+    ).not.toBeInTheDocument()
+  })
+
+  it('retains a recipe hint when the recipe has no fixed defaultClientId', async () => {
+    const user = userEvent.setup()
+    render(
+      <OAuthApplicationBlock
+        configuring
+        setup={{ ...setup, configuration: review }}
+        callbackUrl="https://coral.test/callback"
+        clientConfigHintMarkdown="[Create a Slack app](https://api.slack.com/apps?new_app=1), then copy its client ID here."
+      />,
+    )
+    await user.type(screen.getByLabelText('Client ID'), '12345.67890')
+    expect(screen.getByRole('link', { name: 'Create a Slack app' })).toBeInTheDocument()
   })
 })
 
