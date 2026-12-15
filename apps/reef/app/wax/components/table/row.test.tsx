@@ -264,14 +264,14 @@ describe('Table row cursor', () => {
   })
 
   // Intent: a card whose Review is covered but whose Decide button is exposed keeps its place, so
-  // ↓ from that button goes to the next card, not to the first link on the page.
+  // ↓ from that button goes to the next row, not to the first link on the page.
   it('steps on from an exposed button whose own link is inert', async () => {
     const Stub = createRoutesStub([{ path: '/', Component: CardsAboveTable }])
     render(<Stub initialEntries={['/']} />)
-    screen.getByRole('link', { name: 'Review first' }).setAttribute('inert', '')
-    screen.getByRole('button', { name: 'Decide first' }).focus()
+    screen.getByRole('link', { name: 'Review second' }).setAttribute('inert', '')
+    screen.getByRole('button', { name: 'Decide second' }).focus()
     await userEvent.keyboard('{ArrowDown}')
-    expect(screen.getByRole('link', { name: 'Review second' })).toHaveFocus()
+    expect(screen.getByRole('link', { name: 'history' })).toHaveFocus()
   })
 
   // A tab panel kept mounted while hidden must not take the arrows from the visible one.
