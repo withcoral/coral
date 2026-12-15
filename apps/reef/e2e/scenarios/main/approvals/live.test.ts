@@ -241,6 +241,13 @@ test('A request reaches the sidebar on any page, and a decision on the Approvals
         await history.first().getByRole('link').first().click()
         await page.getByText('From the card', { exact: true }).waitFor()
         expect(calls).toBe(before + 1)
+        // Settle the card left waiting: a pending request in this workspace puts a count on the
+        // workspace switcher of every other test the same Owner runs, and renames its button.
+        await rows
+          .first()
+          .getByRole('button', { name: /^Decline: / })
+          .click()
+        await expect.poll(() => rows.count()).toBe(0)
       },
     )
   })
