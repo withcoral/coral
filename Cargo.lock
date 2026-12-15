@@ -1667,6 +1667,7 @@ dependencies = [
  "coral-credentials",
  "coral-db",
  "coral-outbound",
+ "coral-run",
  "coral-telemetry",
  "coral-test-support",
  "coral-workspace",
@@ -1680,6 +1681,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "uuid",
  "web-push-native",
  "zeroize",
 ]

@@ -1,12 +1,13 @@
 import { execFile, type ExecFileException } from 'node:child_process'
 import { createDecipheriv, createECDH, hkdfSync, randomBytes, type ECDH } from 'node:crypto'
-import { buffer } from 'node:stream/consumers'
 import { mkdir } from 'node:fs/promises'
 import { createServer, request as proxyRequest } from 'node:http'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { buffer } from 'node:stream/consumers'
 import { promisify } from 'node:util'
 import { inject, type TestContext } from 'vitest'
+
 import { provisionSiblingDatabase } from '../../../../scripts/postgres.ts'
 import type { FixtureAddress } from './config.ts'
 import { listen } from './provider-fixtures.ts'
@@ -40,9 +41,16 @@ async function registrations(sqliteFile: string, postgresURL?: string) {
   }
 }
 
+interface Delivery {
+  path: string
+  message: { notification: { navigate: string } }
+  ttl: number
+  urgency: string | string[] | undefined
+}
+
 // RFC 8291. Each supplied browser has its own key pair. Only the addressed
 // browser can authenticate the single encrypted record and read the JSON.
-function decrypt(record: Buffer, receiver: ECDH, auth: Buffer) {
+function decrypt(record: Buffer, receiver: ECDH, auth: Buffer): Delivery['message'] {
   const salt = record.subarray(0, 16)
   const sender = record.subarray(21, 21 + record[20])
   const info = Buffer.concat([Buffer.from('WebPush: info\0'), receiver.getPublicKey(), sender])
@@ -62,22 +70,41 @@ function decrypt(record: Buffer, receiver: ECDH, auth: Buffer) {
 async function pushService(context: TestContext, address: FixtureAddress) {
   const browsers = new Map<string, { receiver: ECDH; auth: Buffer }>()
   const requests: string[] = []
-  const messages: unknown[] = []
-  const service = { status: 201 as number | Promise<number>, requests, messages }
+  const deliveries: Delivery[] = []
+  const accepted: string[] = []
+  const service = {
+    get messages() {
+      return deliveries.map((row) => row.message)
+    },
+    status: 201 as number | Promise<number>,
+    requests,
+    deliveries,
+    accepted,
+  }
   const { origin } = await listen(
     context,
     createServer(async (request, response) => {
-      requests.push(request.url!)
+      const path = request.url!
+      requests.push(path)
       try {
-        const browser = browsers.get(request.url!)
+        const browser = browsers.get(path)
         if (
           !browser ||
           request.method !== 'POST' ||
           request.headers['content-encoding'] !== 'aes128gcm'
         )
           return response.writeHead(400).end()
-        messages.push(decrypt(await buffer(request), browser.receiver, browser.auth))
+        const message = decrypt(await buffer(request), browser.receiver, browser.auth)
+        deliveries.push({
+          path,
+          message,
+          ttl: Number(request.headers.ttl),
+          urgency: request.headers.urgency,
+        })
         const status = await service.status
+        if (status >= 200 && status < 300) {
+          response.once('finish', () => accepted.push(path))
+        }
         if (status === 307) response.setHeader('Location', '/redirected')
         response.writeHead(status).end('Untrusted service response')
       } catch {
@@ -149,6 +176,7 @@ export async function webPushStack(context: TestContext, enabled = true) {
     ...bootstrap,
     postgresURL: db.postgresURL,
     authenticated: true,
+    multiInstance: bootstrap.suite === 'multi-instance',
     runDir: logs,
     webPush: { origin: https.origin, host: address.advertisedHost, enabled },
     privateNetworkAccess: 'https',
@@ -160,6 +188,7 @@ export async function webPushStack(context: TestContext, enabled = true) {
   return {
     target,
     service,
+    address,
     registered: () => registrations(sqliteFile, db.postgresURL),
     async sync(subject: string, disabled: boolean) {
       const response = await fetch(`${lifecycle.url}/lifecycle/v1/members/sync`, {

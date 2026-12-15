@@ -6,8 +6,10 @@
 //! Delivery uses Coral's `jsonwebtoken` instead so the audience keeps
 //! the full origin ([RFC 8292](https://www.rfc-editor.org/rfc/rfc8292#section-2))
 //! and Coral controls expiry independently of the request deadline.
+mod approval_repository;
 mod delivery;
 mod repository;
+pub use delivery::ApprovalDeliveries;
 #[cfg(test)]
 mod tests;
 
@@ -82,6 +84,15 @@ impl From<coral_workspace::Error> for Error {
     }
 }
 
+impl From<coral_run::Error> for Error {
+    fn from(error: coral_run::Error) -> Self {
+        match error.into_database_error() {
+            Ok(db) => Self::Database(db),
+            Err(_) => Self::Unavailable,
+        }
+    }
+}
+
 /// Deployment-wide browser registration. No Workspace or Web Session owns it.
 #[derive(Clone)]
 pub struct WebPush {
@@ -138,6 +149,9 @@ impl<'a> Registration<'a> {
         )
         .await?
         {
+            if transfer {
+                approval_repository::transfer(&mut self.transaction, &id, self.user).await?;
+            }
             repository::trim_others(&mut self.transaction, self.user, &id, MAX_BROWSERS - 1)
                 .await?;
         }
@@ -233,10 +247,10 @@ impl WebPush {
         })
     }
 
-    async fn begin(&self, user: &AuthenticatedUser) -> Result<Transaction<'_>, Error> {
+    async fn begin(&self, user: &UserId) -> Result<Transaction<'_>, Error> {
         let mut tx = self.database.begin().await?;
         OrganizationModule::new(self.database.clone())
-            .hold_member_in_transaction(&mut tx, user.user_id())
+            .hold_member_in_transaction(&mut tx, user)
             .await?;
         Ok(tx)
     }
@@ -246,7 +260,7 @@ impl WebPush {
     /// Refuses disabled deployments, callers without membership and storage failures.
     pub async fn public_key(&self, user: &AuthenticatedUser) -> Result<String, Error> {
         self.client.as_ref().ok_or(Error::Disabled)?;
-        let mut tx = self.begin(user).await?;
+        let mut tx = self.begin(user.user_id()).await?;
         let key = if let Some(key) = repository::hold_key(&mut tx, &self.vault).await? {
             key
         } else {
@@ -272,7 +286,7 @@ impl WebPush {
         let hosts = self.client.as_ref().ok_or(Error::Disabled)?.hosts();
         let browser = Subscription::parse(hosts, endpoint, p256dh, auth)?;
         Ok(Registration {
-            transaction: self.begin(user).await?,
+            transaction: self.begin(user.user_id()).await?,
             vault: &self.vault,
             user: user.user_id(),
             browser,
@@ -297,7 +311,7 @@ impl WebPush {
     /// Refuses invalid URLs, inactive Users and storage failures.
     pub async fn remove(&self, user: &AuthenticatedUser, endpoint: &str) -> Result<bool, Error> {
         let url = PushEndpoint::parse_for_removal(endpoint)?;
-        let mut tx = self.begin(user).await?;
+        let mut tx = self.begin(user.user_id()).await?;
         let removed = repository::remove(&mut tx, user.user_id(), &url).await?;
         tx.commit().await?;
         Ok(removed)
