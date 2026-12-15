@@ -10,8 +10,9 @@ import { Brand } from '@/wax/components/brand'
 
 import { PageLayout, TopBar, type PageLayoutProps } from './page-layout'
 
-// Without `panel`: story args flatten the props' union, which allows a panel only
-// on a standard page that scrolls. The panel stories render it themselves.
+// Without `panel` or `besideWidth`: story args flatten the props' union, which
+// allows a panel only on a standard page that scrolls. The panel stories render
+// it themselves.
 const meta = {
   component: PageLayout,
   title: 'Wax/PageLayout',
@@ -36,7 +37,7 @@ const meta = {
     breadcrumbs: [{ id: 'providers', type: 'text', text: 'Providers' }],
     children: <Typography.Body as="p">Add a provider to start.</Typography.Body>,
   },
-} satisfies Meta<Omit<PageLayoutProps, 'panel'>>
+} satisfies Meta<Omit<PageLayoutProps, 'panel' | 'besideWidth'>>
 export default meta
 type Story = StoryObj<typeof meta>
 
@@ -179,6 +180,30 @@ export const WithPanel: Story = {
     )
     await expect(surfaceAt(window.innerWidth - 20, window.innerHeight - 20)).toBe(WHITE)
     await expect(surfaceAt(20, window.innerHeight - 20)).not.toBe(WHITE)
+  },
+}
+
+/**
+ * Content that needs more room than a form, such as two cards side by side,
+ * grows into the empty space at its start. The panel keeps its width.
+ */
+export const WithPanelWide: Story = {
+  render: ({ breadcrumbs }) => (
+    <PageLayout breadcrumbs={breadcrumbs} panel={panel} besideWidth="wide">
+      <div role="region" aria-label="Plans">
+        <Typography.Body as="p">Two plans, side by side.</Typography.Body>
+      </div>
+    </PageLayout>
+  ),
+  play: async ({ canvasElement }) => {
+    if (!(await resizeViewport(1440, 900))) return
+    const canvas = within(canvasElement)
+    const content = canvas.getByRole('region', { name: 'Plans' }).getBoundingClientRect()
+    await expect(content.width).toBe(560)
+    // The panel's half of the window, as beside a form.
+    await expect(
+      canvas.getByText(/only comes in light colors/).getBoundingClientRect().left,
+    ).toBeGreaterThanOrEqual(window.innerWidth / 2)
   },
 }
 

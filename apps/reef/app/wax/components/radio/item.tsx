@@ -1,6 +1,6 @@
 import { Radio as BaseRadio } from '@base-ui/react/radio'
 import classNames from 'classnames'
-import { useId, type ReactNode } from 'react'
+import { useId, useRef, type MouseEvent, type ReactNode } from 'react'
 import { Typography } from '@/wax/components/typography'
 
 import * as styles from './radio.css'
@@ -13,8 +13,18 @@ export type ItemProps<Value> = Omit<React.ComponentPropsWithoutRef<'label'>, 'va
   action?: ReactNode
   /** Fields that belong to this choice, inside the card below its copy. */
   fields?: ReactNode
+  /**
+   * A click anywhere on the card chooses it, not only a click on its label.
+   * For a card whose `action` and `fields` show content and hold no control,
+   * such as a price and a list of features. The action then stays level with
+   * the label, and the label gives way to it.
+   */
+  clickableCard?: boolean
   value: Value
 }
+
+// A click on one of these inside a card does its own thing, so it does not choose the card.
+const OWN_CLICK = 'label, a, button, input, select, textarea, [role="button"], [role="radio"]'
 
 export function Item<Value>({
   children,
@@ -25,15 +35,30 @@ export function Item<Value>({
   description,
   action,
   fields,
+  clickableCard = false,
   ...props
 }: ItemProps<Value>) {
   const id = useId()
-  if (variant === 'card' && (action || fields))
+  const radio = useRef<HTMLSpanElement>(null)
+  if (variant === 'card' && (action || fields)) {
+    const chooseCard = (event: MouseEvent<HTMLDivElement>) => {
+      if (disabled || event.defaultPrevented) return
+      const own = (event.target as Element).closest(OWN_CLICK)
+      if (own && event.currentTarget.contains(own)) return
+      radio.current?.click()
+    }
     return (
-      <div className={classNames(styles.item, styles.card, styles.cardStack, className)}>
+      <div
+        className={classNames(styles.item, styles.card, styles.cardStack, className)}
+        onClick={clickableCard ? chooseCard : undefined}
+      >
         <div className={styles.cardRow}>
-          <label className={styles.cardLabel} {...props}>
+          <label
+            className={classNames(styles.cardLabel, clickableCard && styles.cardLabelGivesWay)}
+            {...props}
+          >
             <BaseRadio.Root
+              ref={radio}
               className={styles.control}
               disabled={disabled}
               value={value}
@@ -56,6 +81,7 @@ export function Item<Value>({
         {fields && <div className={styles.cardAction}>{fields}</div>}
       </div>
     )
+  }
   return (
     <label
       className={classNames(styles.item, variant === 'card' && styles.card, className)}

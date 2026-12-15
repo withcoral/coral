@@ -128,6 +128,8 @@ export const cardLabel = style({
   gap: 12,
   minWidth: 0,
 })
+// The label gives way, so an action that shows content, such as a price, stays on its row.
+export const cardLabelGivesWay = style({ flexBasis: 0 })
 export const cardAside = style({ flex: '0 0 auto', marginInlineStart: 'auto' })
 export const cardAction = style({
   display: 'flex',

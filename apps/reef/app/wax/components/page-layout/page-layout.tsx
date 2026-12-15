@@ -43,7 +43,7 @@ interface PageLayoutBaseProps {
 // Only a standard page that scrolls has room for a panel.
 export type PageLayoutProps = PageLayoutBaseProps &
   (
-    | { panel?: never }
+    | { panel?: never; besideWidth?: never }
     | {
         variant?: 'standard'
         bounded?: false
@@ -55,6 +55,12 @@ export type PageLayoutProps = PageLayoutBaseProps &
          * such as `condition && <Form />`, shows none.
          */
         panel?: ReactNode
+        /**
+         * How wide the content grows beside the panel: a form's width, or
+         * wider, into the empty space at its start, for content such as two
+         * cards side by side. The panel keeps its width.
+         */
+        besideWidth?: 'form' | 'wide'
       }
   )
 
@@ -75,10 +81,18 @@ export function PageLayout({
   bounded = false,
   pinnedTop = false,
   panel,
+  besideWidth = 'form',
 }: PageLayoutProps) {
   const beside = Boolean(panel)
   const frame = (
-    <div className={styles.frame({ variant, bounded, compact, beside })}>
+    <div
+      className={styles.frame({
+        variant,
+        bounded,
+        compact,
+        beside: beside ? besideWidth : false,
+      })}
+    >
       {header && <div className={styles.header}>{header}</div>}
       {variant === 'split' ? <div className={styles.splitBody}>{children}</div> : children}
     </div>

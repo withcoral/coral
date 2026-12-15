@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from '@storybook/react-vite'
 import { useState } from 'react'
 import { expect, waitFor } from 'storybook/test'
 
-import { Button, Radio } from '@/wax/components'
+import { Button, Radio, Typography } from '@/wax/components'
 
 const meta = {
   parameters: {
@@ -124,6 +124,45 @@ export const CardWithAction: Story = {
       </Radio.Group>
     </div>
   ),
+}
+
+/**
+ * A click anywhere on the card chooses it, such as on a plan's price or its
+ * features. The price stays level with the name.
+ */
+export const ClickableCards: Story = {
+  render: () => (
+    <div style={{ width: 560 }}>
+      <Radio.Group layout="grid" aria-label="Plan" defaultValue="small">
+        {[
+          { value: 'small', name: 'Small', price: '$10/month', feature: '5 seats' },
+          { value: 'large', name: 'Large', price: '$50/month', feature: '50 seats' },
+        ].map((plan) => (
+          <Radio.Item
+            key={plan.value}
+            variant="card"
+            value={plan.value}
+            clickableCard
+            action={<Typography.BodyStrong as="span">{plan.price}</Typography.BodyStrong>}
+            fields={<Typography.Body as="span">{plan.feature}</Typography.Body>}
+          >
+            {plan.name}
+          </Radio.Item>
+        ))}
+      </Radio.Group>
+    </div>
+  ),
+  play: async ({ canvas, userEvent }) => {
+    const large = canvas.getByRole('radio', { name: 'Large' })
+    await userEvent.click(canvas.getByText('50 seats'))
+    await expect(large).toBeChecked()
+    await userEvent.click(canvas.getByText('$10/month'))
+    await expect(canvas.getByRole('radio', { name: 'Small' })).toBeChecked()
+    // The price stays on the name's row.
+    const name = canvas.getByText('Large').getBoundingClientRect()
+    const price = canvas.getByText('$50/month').getBoundingClientRect()
+    await expect(Math.abs(price.top - name.top)).toBeLessThan(4)
+  },
 }
 
 const authenticationOptions = [

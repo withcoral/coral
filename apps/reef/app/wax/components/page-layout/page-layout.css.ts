@@ -90,6 +90,23 @@ export const scrollContainer = style({
   minWidth: 0,
 })
 
+// Beside a panel: a form's width, or room for two cards side by side, with the gutters.
+const FORM_WIDTH_PX = 384 + 2 * PANEL_GUTTER_PX
+const WIDE_WIDTH_PX = 560 + 2 * PANEL_GUTTER_PX
+
+function besideFrame(maxWidth: number) {
+  return {
+    justifySelf: 'end',
+    marginInline: 0,
+    maxWidth,
+    paddingInline: PANEL_GUTTER_PX,
+    '@media': {
+      [stacked]: { justifySelf: 'stretch', maxWidth: 'none', paddingInline: 24 },
+      [mobile]: { paddingInline: 16 },
+    },
+  } as const
+}
+
 export const frame = recipe({
   base: {
     display: 'flex',
@@ -117,20 +134,12 @@ export const frame = recipe({
       false: {},
       true: { height: '100%', minHeight: 0 },
     },
-    // Beside a panel, the content ends at the split, as wide as a form. The
-    // page's other gutters stay.
+    // Beside a panel, the content ends at the split, as wide as a form, or
+    // wider into the empty space at its start. The page's other gutters stay.
     beside: {
       false: {},
-      true: {
-        justifySelf: 'end',
-        marginInline: 0,
-        maxWidth: 480,
-        paddingInline: PANEL_GUTTER_PX,
-        '@media': {
-          [stacked]: { justifySelf: 'stretch', maxWidth: 'none', paddingInline: 24 },
-          [mobile]: { paddingInline: 16 },
-        },
-      },
+      form: besideFrame(FORM_WIDTH_PX),
+      wide: besideFrame(WIDE_WIDTH_PX),
     },
     compact: {
       false: {},
