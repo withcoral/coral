@@ -32,23 +32,22 @@ export interface CloudBillingView {
   executionsPausedReason: CloudPausedReason | null
 }
 
-export function minSpendLimitDollars(plan: CloudPlanId): number {
-  return plan === 'enterprise' ? 499 : 99
-}
+export const MAX_MONTHLY_SPEND_LIMIT_CENTS = 10_000_000
 
 /**
- * Parses an owner-entered USD amount (for example `150` or `150.50`) into integer
- * cents, or returns `null` when malformed or below the plan's base fee (`$99` / `$499`).
+ * Parses an owner-entered USD overage limit (for example `0`, `25`, `1,000`, or `150.50`)
+ * into integer cents (`0..=10_000_000`), or returns `null` when malformed or out of range.
  */
-export function parseSpendLimitCents(raw: string, plan: CloudPlanId): bigint | null {
+export function parseSpendLimitCents(raw: string): bigint | null {
   const withoutSymbol = raw.trim().replace(/^\$/, '')
   if (!/^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?$/.test(withoutSymbol)) return null
   const cleaned = withoutSymbol.replaceAll(',', '')
   const [wholePart, fractionPart = ''] = cleaned.split('.')
   const whole = Number(wholePart)
   const cents = whole * 100 + Number(fractionPart.padEnd(2, '0'))
-  const minimumCents = minSpendLimitDollars(plan) * 100
-  if (!Number.isSafeInteger(cents) || cents < minimumCents) return null
+  if (!Number.isSafeInteger(cents) || cents < 0 || cents > MAX_MONTHLY_SPEND_LIMIT_CENTS) {
+    return null
+  }
   return BigInt(cents)
 }
 

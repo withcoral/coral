@@ -240,7 +240,7 @@ export function failureReason(
       409,
       reason === 'payment_required'
         ? `Ask an organization owner to update payment details at ${destination} to resume program executions.`
-        : `Ask an organization owner to increase or remove the monthly spend limit at ${destination} to resume program executions.`,
+        : `Ask an organization owner to increase or remove the monthly overage limit at ${destination} to resume program executions.`,
     ]
   }
   const reasons: Record<string, string> = {

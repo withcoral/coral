@@ -273,6 +273,10 @@ describe('actionFailure', () => {
       'REQUEST_ALREADY_APPLIED',
       'Coral already applied this request. Check the current list before you start another action.',
     ],
+    [
+      'EXECUTIONS_PAUSED',
+      'Ask an organization owner to increase or remove the monthly overage limit at /organization/billing to resume program executions.',
+    ],
   ])('words the known reason %s instead of its code', (reason, message) => {
     const result = actionFailure(
       new ConnectError(reason, Code.FailedPrecondition),
