@@ -19,7 +19,7 @@ import { InfoTip } from '@/wax/components/tooltip'
 
 import { sharedToolPublishPath } from './addresses'
 import { publisherName } from './shared-tool-detail'
-import { Diagnostics, FormattedSourceCode } from './tool-source'
+import { Diagnostics } from './tool-source'
 import type {
   PublishOrigin,
   PublishReviewResult,
@@ -525,7 +525,7 @@ function Code({ review }: { review: PublishReviewView }) {
             unchanged="The source does not change."
           />
         ) : (
-          <FormattedSourceCode source={review.source} maxLines={REVIEW_LINES} />
+          <CodeBlock value={review.source} format="typescript" framed maxLines={REVIEW_LINES} />
         )}
       </Tabs.Panel>
       <Tabs.Panel value="declaration">
