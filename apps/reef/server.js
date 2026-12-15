@@ -103,6 +103,7 @@ async function serveStatic(request, response) {
     throw error
   }
   if (!metadata.isFile()) return false
+  if (response.destroyed || response.writableEnded) return true
 
   const clientPath = relative(CLIENT_ROOT, file)
   response.setHeader(
@@ -127,7 +128,9 @@ function requestUrl(request) {
 
 export function createWebRequest(request, response) {
   const controller = new AbortController()
-  const abort = () => controller.abort()
+  // Destroying `response` after a body-stream error also emits `close`/`aborted`;
+  // keep `signal` unaborted so tracing and logging still report that failure.
+  const abort = () => !response.errored && controller.abort()
   const abortIncompleteRequest = () => !request.complete && abort()
   const abortIncompleteResponse = () => !response.writableEnded && abort()
   request.once('aborted', abort)
@@ -176,7 +179,11 @@ function compresses(request, webResponse) {
   )
 }
 
-async function sendWebResponse(request, response, webResponse, compress) {
+async function sendWebResponse(request, response, webResponse, compress, signal) {
+  if (signal?.aborted || response.destroyed || response.writableEnded) {
+    await webResponse.body?.cancel().catch(() => undefined)
+    return
+  }
   response.statusCode = webResponse.status
   for (const [name, value] of webResponse.headers) {
     if (name !== 'set-cookie') response.setHeader(name, value)
@@ -202,6 +209,21 @@ async function sendWebResponse(request, response, webResponse, compress) {
   }
 }
 
+const DISCONNECT_ERROR_CODES = new Set([
+  'ECONNRESET',
+  'EPIPE',
+  'ERR_STREAM_PREMATURE_CLOSE',
+  'ERR_STREAM_UNABLE_TO_PIPE',
+])
+
+function isDisconnectError(error, response, signal) {
+  if (response.errored) return false
+  if (DISCONNECT_ERROR_CODES.has(error?.code) && (signal?.aborted || response.destroyed)) {
+    return true
+  }
+  return signal?.aborted === true && (error === signal.reason || error?.name === 'AbortError')
+}
+
 async function handleNodeRequest(request, response, handler, traceRequest, compress) {
   let bridge
   try {
@@ -210,9 +232,13 @@ async function handleNodeRequest(request, response, handler, traceRequest, compr
     const webRequest = bridge.request
     await traceRequest(webRequest, async () => {
       const webResponse = await handler(webRequest, new RouterContextProvider())
-      await sendWebResponse(request, response, webResponse, compress)
+      await sendWebResponse(request, response, webResponse, compress, webRequest.signal)
     })
   } catch (error) {
+    if (isDisconnectError(error, response, bridge?.request.signal)) {
+      if (!response.destroyed) response.destroy()
+      return
+    }
     console.error('Coral web request failed:', error)
     if (response.headersSent) response.destroy()
     else response.writeHead(500).end('Internal Server Error')

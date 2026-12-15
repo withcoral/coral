@@ -56,7 +56,7 @@ export function traceDevRequests(traceRequest: RequestTracing['traceRequest']) {
   ): void => {
     const controller = new AbortController()
     response.once('close', () => {
-      if (!response.writableEnded) controller.abort()
+      if (!response.writableEnded && !response.errored) controller.abort()
     })
     // The span reads no body and no header but `traceparent`.
     const { traceparent } = request.headers
