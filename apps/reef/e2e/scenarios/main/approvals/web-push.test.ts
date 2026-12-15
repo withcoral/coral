@@ -88,4 +88,4 @@ test('Only the enabled Owners receive the exact Agent approval while Reef is clo
   })
   expect(service.deliveries.length - beforePromotion).toBe(all.length)
   expect(deliveredLinks('Pat', 0)).toEqual([])
-}, 120_000)
+})

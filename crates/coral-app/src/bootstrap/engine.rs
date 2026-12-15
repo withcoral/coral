@@ -926,23 +926,10 @@ fn start_approval_notifications(passes: &mut Passes, modules: &Modules) {
     let deliveries = ApprovalDeliveries::new(modules.web_push.clone(), Arc::clone(&modules.clock));
     {
         let deliveries = deliveries.clone();
-        let database = Arc::clone(&modules.database);
-        let schedule = Schedule::every(std::time::Duration::from_millis(100));
+        let schedule = Schedule::every(ApprovalDeliveries::INTERVAL);
         passes.start("approval_notifications", schedule, move || {
             let deliveries = deliveries.clone();
-            let database = Arc::clone(&database);
-            async move {
-                let read_at = tokio::time::Instant::now();
-                let mut changes = database.wait_for_changes(read_at + ApprovalDeliveries::BACKSTOP);
-                let more = deliveries
-                    .pass()
-                    .await
-                    .map_err(|_error| "delivery_failed")?;
-                if !more {
-                    changes.pause(read_at).await;
-                }
-                Ok(())
-            }
+            async move { deliveries.pass().await.map_err(|_error| "delivery_failed") }
         });
     }
     let schedule = Schedule::every(ApprovalDeliveries::CLEANUP_INTERVAL);

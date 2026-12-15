@@ -1650,6 +1650,140 @@ async fn required_actions_disclose_owner_work_to_agents_without_granting_approva
     assert_eq!(terminal.required_actions(), []);
 }
 
+/// The one pending approval of `update`.
+fn pending_approval(update: &crate::RunUpdate) -> crate::approval::ApprovalId {
+    let [action] = update.required_actions() else {
+        panic!("one pending approval")
+    };
+    let crate::RequiredActionRequest::InvocationApproval(id) = &action.request else {
+        panic!("the fixture Tool asks for approval")
+    };
+    id.clone()
+}
+
+/// The rows of `agent_approvals`: approval, Owner and Membership stamp.
+async fn agent_approval_recipients(
+    fixture: &TestModules,
+) -> Vec<(String, String, coral_db::UnixNanos)> {
+    use crate::history_repository::{agent_approval_column as column, agent_approvals};
+    use coral_db::col;
+
+    let now = coral_db::UnixNanos::new(fixture.clock.now_unix_nanos());
+    fixture
+        .database
+        .fetch_all(
+            Query::select()
+                .from_subquery(agent_approvals(now), Alias::new("q"))
+                .expr(col("q", column::APPROVAL))
+                .expr(col("q", column::USER))
+                .expr(col("q", column::MEMBERSHIP_UPDATED_AT))
+                .order_by(Alias::new(column::USER), sea_query::Order::Asc)
+                .to_owned(),
+        )
+        .await
+        .unwrap()
+}
+
+/// Web Push reads its recipients here. A Member, or an Owner's own request,
+/// in the result would send an approval to someone who cannot decide it.
+#[tokio::test]
+async fn agent_approvals_name_only_an_agents_request_and_its_current_owners() {
+    let mut fixture = TestModules::new(v8_engine()).await;
+    fixture.serve().await;
+    let tool = fixture
+        .user_tool("user:push-owner", "Agent approval recipients")
+        .await;
+    let scope = &tool.workspace_id;
+    fixture.require_approval(&tool).await;
+    let agent = registered_agent(&fixture.workspaces, &tool.principal, scope).await;
+    let second = fixture
+        .workspace_user(scope, &tool.user, "user:push-second", WorkspaceRole::Owner)
+        .await;
+    let member = fixture
+        .workspace_user(scope, &tool.user, "user:push-member", WorkspaceRole::Member)
+        .await;
+
+    let own = fixture
+        .runs
+        .start(&tool.principal, scope, submission(INVOKE_WEATHER))
+        .await
+        .unwrap();
+    let own = pending_approval(
+        &wait_for_actions(&fixture.runs, &tool.principal, scope, own.run_id(), 1, 1).await,
+    );
+    assert_eq!(
+        agent_approval_recipients(&fixture).await,
+        [],
+        "an Owner's own request is not an Agent's"
+    );
+
+    let asked = fixture
+        .runs
+        .start(&agent, scope, submission(INVOKE_WEATHER))
+        .await
+        .unwrap();
+    let approval = pending_approval(
+        &wait_for_actions(&fixture.runs, &tool.principal, scope, asked.run_id(), 1, 1).await,
+    );
+    let owners = async || {
+        agent_approval_recipients(&fixture)
+            .await
+            .into_iter()
+            .map(|(id, user, stamp)| {
+                assert_eq!(id, approval.to_string());
+                (user, stamp)
+            })
+            .collect::<Vec<_>>()
+    };
+    let users = |rows: &[(String, coral_db::UnixNanos)]| {
+        rows.iter()
+            .map(|(user, _)| user.clone())
+            .collect::<Vec<_>>()
+    };
+    let (first, other) = (tool.user.user_id().as_str(), second.user_id().as_str());
+    let both = owners().await;
+    assert_eq!(users(&both), [first, other], "each Owner once, no Member");
+
+    let now = coral_db::UnixNanos::new(fixture.clock.now_unix_nanos());
+    let mut tx = fixture.database.begin_read_snapshot().await.unwrap();
+    for (user, id, title) in [
+        (&tool.user, &approval, Some("Worker needs approval")),
+        (&second, &approval, Some("Worker needs approval")),
+        (&member, &approval, None),
+        (&tool.user, &own, None),
+    ] {
+        let found = crate::RequiredActionNotification::agent_approval_in_transaction(
+            &mut tx,
+            user.user_id(),
+            scope,
+            id,
+            now,
+        )
+        .await
+        .unwrap();
+        assert_eq!(found.map(|found| found.title).as_deref(), title);
+    }
+    tx.commit().await.unwrap();
+
+    let set_role = async |role, at| {
+        fixture
+            .workspaces
+            .set_membership(&change(tool.user.clone(), at, '6'), scope, &second, role)
+            .await
+            .unwrap();
+    };
+    set_role(WorkspaceRole::Member, 60).await;
+    assert_eq!(users(&owners().await), [first], "a demoted Owner leaves");
+    set_role(WorkspaceRole::Owner, 70).await;
+    let again = owners().await;
+    assert_eq!(users(&again), [first, other]);
+    let ([kept, old], [same, new]) = (both.as_slice(), again.as_slice()) else {
+        panic!("two Owners before and after")
+    };
+    assert_eq!(same, kept, "an unchanged Membership keeps its stamp");
+    assert_ne!(new.1, old.1, "a new Membership is a new recipient");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[expect(
     clippy::too_many_lines,

@@ -20,8 +20,8 @@ enum Delivery {
     ApprovalId,
     UserId,
     EndpointDigest,
-    MembershipUpdatedAt,
-    DueAt,
+    MembershipUpdatedAtUnixNanos,
+    DueAtUnixNanos,
     ClaimId,
 }
 use Delivery as D;
@@ -63,7 +63,10 @@ fn matches_queued_recipient() -> SimpleExpr {
         .eq(Expr::col((D::Table, D::WorkspaceId)))
         .and(col("q", q::APPROVAL).eq(Expr::col((D::Table, D::ApprovalId))))
         .and(col("q", q::USER).eq(Expr::col((D::Table, D::UserId))))
-        .and(col("q", q::MEMBERSHIP_UPDATED_AT).eq(Expr::col((D::Table, D::MembershipUpdatedAt))))
+        .and(
+            col("q", q::MEMBERSHIP_UPDATED_AT)
+                .eq(Expr::col((D::Table, D::MembershipUpdatedAtUnixNanos))),
+        )
 }
 
 /// A delivery for any browser means this User's request was already observed.
@@ -118,7 +121,7 @@ pub(super) async fn observe(
         .expr(Expr::val(1))
         .from(D::Table)
         .and_where(recipient.matches())
-        .and_where(Expr::col(D::MembershipUpdatedAt).eq(recipient.membership))
+        .and_where(Expr::col(D::MembershipUpdatedAtUnixNanos).eq(recipient.membership))
         .to_owned();
     let browsers: Vec<(String,)> = tx
         .fetch_all_locked(
@@ -152,8 +155,8 @@ pub(super) async fn observe(
         D::ApprovalId,
         D::UserId,
         D::EndpointDigest,
-        D::MembershipUpdatedAt,
-        D::DueAt,
+        D::MembershipUpdatedAtUnixNanos,
+        D::DueAtUnixNanos,
     ]);
     for (browser,) in browsers {
         insert.values_panic([
@@ -170,6 +173,9 @@ pub(super) async fn observe(
     Ok(())
 }
 
+/// How many deliveries one cleanup statement checks.
+pub(super) const CLEANUP_PAGE: u32 = 64;
+
 /// Check one bounded page of existing deliveries against the full current
 /// queue. The page cursor only positions the read, never proves absence.
 pub(super) async fn discard_obsolete(
@@ -179,7 +185,7 @@ pub(super) async fn discard_obsolete(
 ) -> Result<Option<String>, Error> {
     let page = PageRequest {
         after,
-        size: PageSize::new(64).ok_or(Error::Unavailable)?,
+        size: PageSize::new(CLEANUP_PAGE).ok_or(Error::Unavailable)?,
     };
     let key = text_key_order(db.system(), D::Id);
     let mut query = Query::select();
@@ -269,12 +275,12 @@ pub(super) async fn due(db: &Database, now: UnixNanos, limit: u64) -> Result<Vec
                     D::WorkspaceId,
                     D::ApprovalId,
                     D::UserId,
-                    D::MembershipUpdatedAt,
+                    D::MembershipUpdatedAtUnixNanos,
                     D::EndpointDigest,
                 ])
                 .from(D::Table)
-                .and_where(Expr::col(D::DueAt).lte(now))
-                .order_by(D::DueAt, Order::Asc)
+                .and_where(Expr::col(D::DueAtUnixNanos).lte(now))
+                .order_by(D::DueAtUnixNanos, Order::Asc)
                 .order_by(D::Id, Order::Asc)
                 .limit(limit)
                 .to_owned(),
@@ -307,11 +313,11 @@ pub(super) async fn claim(
         .execute(
             Query::update()
                 .table(D::Table)
-                .value(D::DueAt, until)
+                .value(D::DueAtUnixNanos, until)
                 .value(D::ClaimId, token.as_str())
                 .and_where(Expr::col(D::Id).eq(due.id.as_str()))
                 .and_where(due.recipient.matches())
-                .and_where(Expr::col(D::DueAt).lte(now))
+                .and_where(Expr::col(D::DueAtUnixNanos).lte(now))
                 .to_owned(),
         )
         .await?;
@@ -325,7 +331,7 @@ impl Claim {
             .matches()
             .and(Expr::col(D::Id).eq(self.due.id.as_str()))
             .and(Expr::col(D::ClaimId).eq(self.token.as_str()))
-            .and(Expr::col(D::DueAt).gt(now))
+            .and(Expr::col(D::DueAtUnixNanos).gt(now))
     }
 
     pub(super) async fn current(
@@ -350,7 +356,7 @@ impl Claim {
             .execute(
                 Query::update()
                     .table(D::Table)
-                    .value(D::DueAt, Option::<UnixNanos>::None)
+                    .value(D::DueAtUnixNanos, Option::<UnixNanos>::None)
                     .value(D::ClaimId, Option::<String>::None)
                     .and_where(self.held(now))
                     .to_owned(),

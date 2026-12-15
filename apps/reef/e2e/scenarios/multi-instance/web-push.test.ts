@@ -38,4 +38,4 @@ test('Two senders deliver once and a stopped sender loses its unaccepted claim',
     .toEqual(['/send/owner', '/send/Sam'])
   expect(service.requests).toEqual(['/send/owner', '/send/Sam', '/send/Sam'])
   expect(service.deliveries[2].message).toEqual(service.deliveries[1].message)
-}, 120_000)
+})
