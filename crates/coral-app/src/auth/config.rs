@@ -130,16 +130,6 @@ impl ResolvedDirectorySettings {
     }
 }
 
-/// Whether `mode = "built-in"` in `[auth.provider]` is available in this
-/// configuration. Until #3608 opens it in every build, only test
-/// configurations enable it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum BuiltInAvailability {
-    #[default]
-    Disabled,
-    Enabled,
-}
-
 impl AuthSettings {
     /// Validates the auth settings bootstrap decoded from `config.toml`: the
     /// `[auth]` table, and the auth and web listeners whose addresses give
@@ -156,7 +146,6 @@ impl AuthSettings {
         listener: &AuthListenerSettings,
         web: Option<&WebSettings>,
         modes: &SignInModes,
-        built_in: BuiltInAvailability,
     ) -> Result<Option<Self>, AuthServerError> {
         let issuer = listener.validate(auth.is_some())?;
         let web_client = web.and_then(WebClient::from_settings);
@@ -173,8 +162,7 @@ impl AuthSettings {
         }
         let issuer =
             issuer.ok_or_else(|| config_error("[auth] requires listeners.auth.public_url"))?;
-        let sign_in =
-            provider_choice(std::mem::take(&mut auth.provider), &issuer, modes, built_in)?;
+        let sign_in = provider_choice(std::mem::take(&mut auth.provider), &issuer, modes)?;
         if let Some(web) = &web_client {
             // Do not count the derived registration as a duplicate of an
             // explicitly listed audience. Explicit duplicates still fail in
@@ -773,14 +761,13 @@ impl<P> SignIn<P> {
 }
 
 /// Reads `mode` from `[auth.provider]` and gives the rest of the table to
-/// that mode, with Coral's URL `coral_url`. No `mode` means `oidc`, which
-/// every build has and no registered mode replaces. A key that the mode does
-/// not read is refused with the mode's name.
+/// that mode, with Coral's URL `coral_url`. No `mode` means `oidc`; `oidc`
+/// and `built-in` are in every build and no registered mode replaces them. A
+/// key that the mode does not read is refused with the mode's name.
 fn provider_choice(
     mut table: toml::Table,
     coral_url: &str,
     modes: &SignInModes,
-    built_in: BuiltInAvailability,
 ) -> Result<SignIn<OidcProviderSettings>, AuthServerError> {
     let mode = match table.remove("mode") {
         None => None,
@@ -807,11 +794,8 @@ fn provider_choice(
         }
     };
     // `built-in` is core's own mode name: no registered factory can claim or
-    // list it, whether the configuration enables Built-in Sign-in or not.
+    // replace it.
     if name == built_in_mode::NAME.as_str() {
-        if built_in != BuiltInAvailability::Enabled {
-            return Err(missing_mode(Some(name), modes));
-        }
         let BuiltInProviderSettings {} = ModeSettings::new(table)
             .decode()
             .map_err(|error| provider_setting_error(name, &error))?;
@@ -862,13 +846,17 @@ fn at_provider(error: &SettingError) -> String {
 fn missing_mode(value: Option<&str>, modes: &SignInModes) -> AuthServerError {
     let oidc = oidc_mode::NAME.as_str();
     let built_in = built_in_mode::NAME.as_str();
-    let mut names: Vec<&str> = modes
-        .names()
-        .filter(|name| *name != oidc && *name != built_in)
+    let mut names: Vec<&str> = [built_in, oidc]
+        .into_iter()
+        .chain(
+            modes
+                .names()
+                .filter(|name| *name != oidc && *name != built_in),
+        )
         .collect();
     names.sort_unstable();
-    let names = std::iter::once(oidc)
-        .chain(names)
+    let names = names
+        .into_iter()
         .map(|name| format!("`{name}`"))
         .collect::<Vec<_>>()
         .join(", ");
@@ -958,7 +946,7 @@ mod tests {
     use super::*;
 
     use crate::auth::test_config::{PROVIDER, SESSION, test_modes};
-    use crate::bootstrap::{auth_settings, auth_settings_with, auth_settings_with_built_in};
+    use crate::bootstrap::{auth_settings, auth_settings_with};
 
     /// Local override of the shared fixture: the trailing slash proves
     /// `validate_issuer` normalizes it away, and the rejection table rewrites
@@ -1718,44 +1706,29 @@ mod tests {
         let prefix = "invalid auth configuration: auth.provider.mode: ";
         for (mode, modes, expected) in [
             (
-                "'built-in'",
-                SignInModes::default(),
-                "this build has no sign-in mode `built-in`. The modes of this build: `oidc`",
-            ),
-            (
-                "'built-in'",
-                test_modes(),
-                "this build has no sign-in mode `built-in`. The modes of this build: `oidc`, `test`",
-            ),
-            (
-                "'built-in'",
-                impostor_modes(),
-                "this build has no sign-in mode `built-in`. The modes of this build: `oidc`",
-            ),
-            (
                 "'nope'",
                 SignInModes::default(),
-                "this build has no sign-in mode `nope`. The modes of this build: `oidc`",
+                "this build has no sign-in mode `nope`. The modes of this build: `built-in`, `oidc`",
             ),
             (
                 "'nope'",
                 test_modes(),
-                "this build has no sign-in mode `nope`. The modes of this build: `oidc`, `test`",
+                "this build has no sign-in mode `nope`. The modes of this build: `built-in`, `oidc`, `test`",
             ),
             (
                 "'nope'",
                 impostor_modes(),
-                "this build has no sign-in mode `nope`. The modes of this build: `oidc`",
+                "this build has no sign-in mode `nope`. The modes of this build: `built-in`, `oidc`",
             ),
             (
                 &format!("'{SECRET}'"),
                 SignInModes::default(),
-                "this build has no such sign-in mode. The modes of this build: `oidc`",
+                "this build has no such sign-in mode. The modes of this build: `built-in`, `oidc`",
             ),
             (
                 "7",
                 SignInModes::default(),
-                "this build has no such sign-in mode. The modes of this build: `oidc`",
+                "this build has no such sign-in mode. The modes of this build: `built-in`, `oidc`",
             ),
         ] {
             let raw = with_mode(mode, "");
@@ -1802,14 +1775,20 @@ mod tests {
         }
     }
 
-    /// Only a test configuration has `built-in`: it accepts no other key in
-    /// `[auth.provider]`, resolves with no provider secret, and names no first
-    /// Owner.
+    /// Every build has `built-in`, and no registered impostor can replace it:
+    /// it accepts no other key in `[auth.provider]`, resolves with no provider
+    /// secret, and names no first Owner.
     #[tokio::test]
-    async fn built_in_mode_is_accepted_in_test_configuration_only_with_no_other_key() {
+    async fn built_in_mode_is_accepted_in_every_build_with_no_other_key() {
         const SECRET: &str = "Sk_Live_0123456789abcdef";
-        let settings = auth_settings_with_built_in(&with_mode("'built-in'", ""))
-            .expect("test configuration has `built-in`")
+        for modes in [SignInModes::default(), test_modes(), impostor_modes()] {
+            assert!(matches!(
+                auth_settings_with(&with_mode("'built-in'", ""), &modes),
+                Ok(Some(_))
+            ));
+        }
+        let settings = auth_settings(&with_mode("'built-in'", ""))
+            .expect("every build has `built-in`")
             .expect("auth settings");
         let dir = signing_key_dir();
         let (resolved, _tokens) = settings
@@ -1830,7 +1809,7 @@ mod tests {
             resolved.invite_mode(),
             coral_workspace::InviteMode::CredentialLink
         );
-        let with_directory = auth_settings_with_built_in(&format!(
+        let with_directory = auth_settings(&format!(
             "{}\n[auth.directory]\nurl = 'https://directory.example.test/v1'\ntoken_env = 'DIRECTORY_TOKEN'\n",
             with_mode("'built-in'", "")
         ))
@@ -1859,7 +1838,7 @@ mod tests {
                 "access_token",
             ),
         ] {
-            let Err(error) = auth_settings_with_built_in(&with_mode("'built-in'", extra)) else {
+            let Err(error) = auth_settings(&with_mode("'built-in'", extra)) else {
                 panic!("{extra}: expected a refusal");
             };
             assert_eq!(
@@ -1917,12 +1896,9 @@ mod tests {
         );
 
         let table = toml::from_str(&format!("mode = 'test'\n{start}")).expect("TOML");
-        let Ok(SignIn::Mode(name, mode)) = provider_choice(
-            table,
-            "http://localhost:9080",
-            &test_modes(),
-            BuiltInAvailability::Disabled,
-        ) else {
+        let Ok(SignIn::Mode(name, mode)) =
+            provider_choice(table, "http://localhost:9080", &test_modes())
+        else {
             panic!("the test mode builds");
         };
         assert_eq!(name.as_str(), "test");
