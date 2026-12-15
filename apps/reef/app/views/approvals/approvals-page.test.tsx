@@ -97,6 +97,8 @@ interface Coral {
   reviews?: Record<string, ApprovalReading>
   /** What the loader throws while Coral refuses or cannot answer. */
   failure?: unknown
+  /** Holds the read of a request until the promise settles, as a slow Coral does. */
+  holds?: Record<string, Promise<void>>
 }
 /** Coral with the one agent request pending at `revision`. */
 const pendingAt = (revision: string): Coral => ({ read: { approvals: [agentAction], revision } })
@@ -108,9 +110,10 @@ function LoadedRoute() {
 /** The route as the app shell mounts it: its rows come from a loader that reads `coral`,
  * under a signal the test moves as the stream would. */
 async function renderLive(coral: Coral, first: ActionSignal, options: RouteOptions = {}) {
-  const loader = vi.fn(({ request }: LoaderFunctionArgs) => {
+  const loader = vi.fn(async ({ request }: LoaderFunctionArgs) => {
     if (coral.failure) throw coral.failure
     const selected = new URL(request.url).searchParams.get('request')
+    if (selected && coral.holds?.[selected]) await coral.holds[selected]
     return { ...coral.read, selected, review: (selected && coral.reviews?.[selected]) || null }
   })
   const { wrapper, signal } = shellSignal(first)
@@ -610,11 +613,41 @@ describe('the review panel', () => {
     expect(screen.getByRole('link', { name: 'Review: Delete old files?' })).toHaveFocus()
   })
 
-  it('opens no review when a card is focused with none open', async () => {
+  it('opens no review when the keyboard reaches a card with none open', async () => {
     await renderLive(twoPending(), signalOf('one'))
-    screen.getByRole('link', { name: 'Review: Delete old files?' }).focus()
-    await userEvent.tab()
+    screen.getByRole('link', { name: 'Review: Send invoice reminders?' }).focus()
+    await userEvent.keyboard('{ArrowDown}')
+    // One stop on: the key reached the next card's Review link, and nothing opened.
+    expect(screen.getByRole('link', { name: 'Review: Delete old files?' })).toHaveFocus()
     expect(screen.queryByRole('region', { name: /^Review / })).toBeNull()
+  })
+
+  // Intent: the drawer follows the card the keyboard reaches, also from outside the list.
+  it('shows the review of the card a Tab from outside the list reaches', async () => {
+    await renderLive(twoPending(), signalOf('one'), { entry: addressOf(nextAction) })
+    await panel('files.delete')
+    ;(document.activeElement as HTMLElement).blur()
+    await userEvent.tab()
+    expect(screen.getByRole('link', { name: 'Review: Send invoice reminders?' })).toHaveFocus()
+    await panel('mail.send')
+  })
+
+  // Intent: moving to another card and straight back, before the first read loads, ends on the
+  // card the reader is on.
+  it('returns to the open request when focus comes back before the other read loads', async () => {
+    const hold = Promise.withResolvers<void>()
+    const coral = twoPending()
+    coral.holds = { [nextAction.action.name]: hold.promise }
+    const { router } = await renderLive(coral, signalOf('one'), { entry: addressOf(agentAction) })
+    await panel('mail.send')
+    screen.getByRole('link', { name: 'Review: Send invoice reminders?' }).focus()
+    await userEvent.keyboard('{ArrowDown}')
+    await waitFor(() => expect(router.state.navigation.state).toBe('loading'))
+    await userEvent.keyboard('{ArrowUp}')
+    hold.resolve()
+    await waitFor(() => expect(router.state.navigation.state).toBe('idle'))
+    expect(openedRequest(router)).toBe(agentAction.action.name)
+    await panel('mail.send')
   })
 
   // Intent: the open card agrees with its drawer when a newer read ends the request.

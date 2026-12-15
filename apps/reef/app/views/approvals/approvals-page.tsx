@@ -182,32 +182,14 @@ export function ApprovalsPage({
   const live = useFollowRequiredActions(workspacePath, 'approvals', revision)
   const history = useHistory(settled, workspacePath)
   const headingId = useId()
-  const navigate = useNavigate()
-  // With a review open, reaching a card or row by keyboard shows its review, so a control under
-  // the drawer never holds focus unseen.
-  const byKeyboard = useRef(false)
-  const showFocused = (event: FocusEvent<HTMLElement>) => {
-    const link = event.target
-    if (!selected || !(link instanceof HTMLAnchorElement) || !link.hasAttribute('data-row-link'))
-      return
-    // A press on Review navigates by itself; only the keyboard moves focus without a press.
-    if (!byKeyboard.current) return
-    if (new URL(link.href).searchParams.get(REVIEW_PARAM) === selected) return
-    void navigate(link.getAttribute('href') ?? '', { replace: true, preventScrollReset: true })
-  }
+  const showFocused = useShowFocusedReview(selected)
   return (
     <ActionReviewSession request={review?.detail}>
       <ProviderMarksContext value={providers}>
         <PageLayout variant="split" breadcrumbs={trail([], 'Approvals')}>
           <ActivityConnectedContext value={live}>
             <div className={styles.page}>
-              <div
-                className={styles.list}
-                ref={list}
-                onFocus={showFocused}
-                onKeyDownCapture={() => (byKeyboard.current = true)}
-                onPointerDownCapture={() => (byKeyboard.current = false)}
-              >
+              <div className={styles.list} ref={list} onFocus={showFocused}>
                 {!live && (
                   <Typography.BodySmall role="status">
                     Approvals are unavailable.
@@ -311,6 +293,40 @@ export function ApprovalsPage({
       </ProviderMarksContext>
     </ActionReviewSession>
   )
+}
+
+/** With a review open, a card or history row that the keyboard reaches shows its review, so a
+ * control under the drawer never holds focus unseen. A press navigates by itself, so only a
+ * move after a key counts, wherever the key was pressed. */
+function useShowFocusedReview(selected: string | null) {
+  const navigate = useNavigate()
+  const byKeyboard = useRef(false)
+  // The newest request asked for. `selected` lags it while that request's read loads, so a
+  // return to the open one before then must still navigate.
+  const requested = useRef(selected)
+  useEffect(() => {
+    requested.current = selected
+  }, [selected])
+  useEffect(() => {
+    const key = () => (byKeyboard.current = true)
+    const pointer = () => (byKeyboard.current = false)
+    window.addEventListener('keydown', key, true)
+    window.addEventListener('pointerdown', pointer, true)
+    return () => {
+      window.removeEventListener('keydown', key, true)
+      window.removeEventListener('pointerdown', pointer, true)
+    }
+  }, [])
+  return (event: FocusEvent<HTMLElement>) => {
+    const link = event.target
+    if (!selected || !(link instanceof HTMLAnchorElement) || !link.hasAttribute('data-row-link'))
+      return
+    if (!byKeyboard.current) return
+    const request = new URL(link.href).searchParams.get(REVIEW_PARAM)
+    if (request === requested.current) return
+    requested.current = request
+    void navigate(link.getAttribute('href') ?? '', { replace: true, preventScrollReset: true })
+  }
 }
 
 /** The review of the request the address opens, over the cards. After your decision it moves down the list;
