@@ -308,12 +308,12 @@ it('keeps the split size and the source when the children remount for a new reco
   expect(document.querySelector('[data-line="1"]')!.closest('pre')).toBe(code)
 })
 
-// Catches: a minified one-line program failing to pretty-print on demand, losing its
+// Catches: a minified one-line program failing to pretty-print by default, losing its
 // highlighted call location when formatted, or copying reformatted code instead of
 // Coral's retained source.
-it('starts in Raw view, pretty-prints on demand with mapped highlights, and keeps Copy exact', async () => {
+it('pretty-prints by default with mapped highlights, lets you switch to Raw, and keeps Copy exact', async () => {
   const minified =
-    'const token="abc";return (await coral.addProvider({namespace:"lightyear",displayName:"Lightyear",source:{kind:"openapi_document",document:"{}"}}))'
+    'const token="abc";return (await coral.addProvider({namespace:"lightyear",displayName:"Lightyear",source:{kind:"openapi_document",document:"{}"},credentialRoute:"caller",authentication:{method:"bearer"}}))'
   const callColumn = minified.indexOf('coral.addProvider') + 1
   const user = userEvent.setup()
   const writeText = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined)
@@ -328,29 +328,23 @@ it('starts in Raw view, pretty-prints on demand with mapped highlights, and keep
     },
   })
 
-  // Starts in Raw view with Coral's exact retained source and original line 1 highlight.
-  expect(screen.getByRole('radio', { name: 'Raw' })).toHaveAttribute('aria-checked', 'true')
-  expect(document.querySelector('[data-line="1"]')).toHaveTextContent(minified)
-  expect(document.querySelector('[data-line="2"]')).toBeNull()
-  expect(document.querySelector('[data-line="1"]')).toHaveAttribute('data-highlighted', 'true')
-  expect(screen.getByRole('status')).toHaveTextContent('Line 1')
-
-  // Choosing Formatted pretty-prints on demand via Prettier standalone and maps the highlight.
-  await user.click(screen.getByRole('radio', { name: 'Formatted' }))
-  expect(await screen.findByRole('radio', { name: 'Formatted', checked: true })).toBeInTheDocument()
-  expect(document.querySelector('[data-line="1"]')).toHaveTextContent('const token = "abc";')
-  expect(document.querySelector('[data-line="2"]')).toHaveTextContent(
-    'return await coral.addProvider({',
-  )
-  expect(document.querySelector('[data-line="3"]')).toHaveTextContent('namespace: "lightyear",')
-  expect(document.querySelector('[data-line="2"]')).toHaveAttribute('data-highlighted', 'true')
-  expect(screen.getByRole('status')).toHaveTextContent('Line 2')
+  // Defaults to Formatted, pretty-printing via Prettier standalone and mapping the highlight.
+  expect(screen.getByRole('radio', { name: 'Formatted' })).toHaveAttribute('aria-checked', 'true')
+  await vi.waitFor(() => {
+    expect(document.querySelector('[data-line="1"]')).toHaveTextContent('const token = "abc";')
+    expect(document.querySelector('[data-line="2"]')).toHaveTextContent(
+      'return await coral.addProvider({',
+    )
+    expect(document.querySelector('[data-line="3"]')).toHaveTextContent('namespace: "lightyear",')
+    expect(document.querySelector('[data-line="2"]')).toHaveAttribute('data-highlighted', 'true')
+    expect(screen.getByRole('status')).toHaveTextContent('Line 2')
+  })
 
   // Copy still copies Coral's exact retained source, even in Formatted view.
   await user.click(screen.getByRole('button', { name: 'Copy Accepted source' }))
   expect(writeText).toHaveBeenCalledWith(minified)
 
-  // Switching back to Raw restores the exact retained single-line view and line 1 highlight.
+  // Switching to Raw restores the exact retained single-line view and line 1 highlight.
   await user.click(screen.getByRole('radio', { name: 'Raw' }))
   expect(screen.getByRole('radio', { name: 'Raw' })).toHaveAttribute('aria-checked', 'true')
   expect(document.querySelector('[data-line="1"]')).toHaveTextContent(minified)

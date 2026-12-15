@@ -1,11 +1,20 @@
+import { useState } from 'react'
 import { Typography } from '@/wax/components'
-import { CodeBlock } from '@/wax/components/code-block'
+import { CodeBlock, useFormattedTypeScript } from '@/wax/components/code-block'
+import { SegmentedControl } from '@/wax/components/segmented-control'
 import { Section } from '@/views/management/layout'
 import type { ToolDiagnosticView, ToolSourceView } from './types'
 import * as styles from './tools.css'
 
 // The drawer caps the source; the rest scrolls in place.
 const SOURCE_LINES = 20
+
+type SourceViewMode = 'formatted' | 'raw'
+
+const SOURCE_VIEW_OPTIONS = [
+  { value: 'formatted', label: 'Formatted' },
+  { value: 'raw', label: 'Raw' },
+] as const
 
 const categories: Record<ToolDiagnosticView['category'], string> = {
   error: 'Error',
@@ -74,13 +83,30 @@ export function ToolSource({
   /** Says which save or publish the diagnostics are from. */
   diagnosticsNote: string
 }) {
+  const [sourceMode, setSourceMode] = useState<SourceViewMode>('formatted')
+  const formatted = useFormattedTypeScript(source.source, sourceMode === 'formatted')
+  const displayedSource = sourceMode === 'formatted' && formatted ? formatted.code : source.source
+
   return (
     <>
       <Section title="Declaration">
         <CodeBlock value={source.declaration} format="typescript" framed />
       </Section>
-      <Section title="Source">
-        <CodeBlock value={source.source} format="typescript" framed maxLines={SOURCE_LINES} />
+      <Section
+        title="Source"
+        actions={
+          source.source.trim().length > 0 && (
+            <SegmentedControl
+              label="Source format"
+              size="small"
+              options={SOURCE_VIEW_OPTIONS}
+              value={sourceMode}
+              onChange={setSourceMode}
+            />
+          )
+        }
+      >
+        <CodeBlock value={displayedSource} format="typescript" framed maxLines={SOURCE_LINES} />
       </Section>
       {source.diagnostics.length > 0 && (
         <Section title="Diagnostics" description={diagnosticsNote}>
@@ -92,5 +118,29 @@ export function ToolSource({
         </Section>
       )}
     </>
+  )
+}
+
+/** Full tool source in a review tab, pretty-printed by default with a Raw switch. */
+export function FormattedSourceCode({ source, maxLines }: { source: string; maxLines?: number }) {
+  const [sourceMode, setSourceMode] = useState<SourceViewMode>('formatted')
+  const formatted = useFormattedTypeScript(source, sourceMode === 'formatted')
+  const displayedSource = sourceMode === 'formatted' && formatted ? formatted.code : source
+
+  return (
+    <div className={styles.stack}>
+      {source.trim().length > 0 && (
+        <span className={styles.codeView}>
+          <SegmentedControl
+            label="Source format"
+            size="small"
+            options={SOURCE_VIEW_OPTIONS}
+            value={sourceMode}
+            onChange={setSourceMode}
+          />
+        </span>
+      )}
+      <CodeBlock value={displayedSource} format="typescript" framed maxLines={maxLines} />
+    </div>
   )
 }

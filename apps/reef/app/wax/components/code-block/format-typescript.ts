@@ -1,3 +1,4 @@
+import { useCallback, useSyncExternalStore } from 'react'
 import type { SyntaxNode } from '@lezer/common'
 import { parser as javascript } from '@lezer/javascript'
 import { LINE_TERMINATOR } from './lines'
@@ -6,6 +7,9 @@ const TS_PARSER = javascript.configure({ dialect: 'ts' })
 
 /** Past this size, skip formatting so an outsized program cannot stall the browser. */
 const MAX_FORMAT_LENGTH = 200_000
+/** Keeps already-clean ~100-column programs from rewrapping while breaking minified calls. */
+const PRINT_WIDTH = 120
+const MAX_CACHE_ENTRIES = 50
 const WRAP_PREFIX = 'async function __coral__() {\n'
 const WRAP_SUFFIX = '\n}\n'
 
@@ -127,7 +131,7 @@ export async function formatTypeScript(source: string): Promise<FormattedTypeScr
   const options = {
     parser: 'typescript' as const,
     plugins,
-    printWidth: 80,
+    printWidth: PRINT_WIDTH,
     tabWidth: 2,
   }
 
@@ -162,6 +166,60 @@ export async function formatTypeScript(source: string): Promise<FormattedTypeScr
     mapLine: (line, column) =>
       mapOriginalPosition(source, origLineStarts, origAnchors, mappedLines, line, column),
   }
+}
+
+const formattedCache = new Map<string, FormattedTypeScript>()
+const inFlight = new Map<string, Set<() => void>>()
+
+function getCachedFormatted(source: string): FormattedTypeScript | null {
+  return formattedCache.get(source) ?? null
+}
+
+function subscribeFormatted(source: string, listener: () => void): () => void {
+  if (formattedCache.has(source)) return () => {}
+  let listeners = inFlight.get(source)
+  if (!listeners) {
+    listeners = new Set()
+    inFlight.set(source, listeners)
+    void formatTypeScript(source).then((result) => {
+      if (formattedCache.size >= MAX_CACHE_ENTRIES) {
+        const oldest = formattedCache.keys().next().value
+        if (oldest !== undefined) formattedCache.delete(oldest)
+      }
+      formattedCache.set(source, result)
+      const waiting = inFlight.get(source)
+      inFlight.delete(source)
+      waiting?.forEach((notify) => notify())
+    })
+  }
+  listeners.add(listener)
+  return () => {
+    listeners.delete(listener)
+  }
+}
+
+const noopSubscribe = () => () => {}
+const nullSnapshot = () => null
+
+/**
+ * Formats TypeScript asynchronously in the browser via Prettier standalone and caches
+ * the result across renders and dialogs. Returns `null` during SSR and until the first
+ * lazy format finishes, so hydration matches the server render with no effect hooks.
+ */
+export function useFormattedTypeScript(
+  source: string,
+  enabled: boolean,
+): FormattedTypeScript | null {
+  const subscribe = useCallback(
+    (onStoreChange: () => void) =>
+      enabled ? subscribeFormatted(source, onStoreChange) : noopSubscribe(),
+    [source, enabled],
+  )
+  const getSnapshot = useCallback(
+    () => (enabled ? getCachedFormatted(source) : null),
+    [source, enabled],
+  )
+  return useSyncExternalStore(subscribe, getSnapshot, nullSnapshot)
 }
 
 function collectAnchors(code: string, lineStarts: number[]): Anchor[] {

@@ -133,14 +133,14 @@ const meta = {
       if (typeof call === 'string') await expect(called).toBe(call)
       else await expect(called).toMatch(call)
       const source = within(opened).getByRole('region', { name: 'Accepted source' })
-      await waitFor(() =>
-        expect(
-          [...source.querySelectorAll<HTMLElement>('[data-highlighted]')].map(
-            (line) => line.dataset.line,
-          ),
-        ).toEqual([`${location.line}`]),
-      )
-      await expect(within(source).getByRole('status')).toHaveTextContent(`Line ${location.line}`)
+      await waitFor(() => {
+        const lines = [...source.querySelectorAll<HTMLElement>('[data-highlighted]')]
+        expect(lines).toHaveLength(1)
+        expect(lines[0]!.textContent).toContain(called)
+        expect(within(source).getByRole('status')).toHaveTextContent(
+          `Line ${lines[0]!.dataset.line}`,
+        )
+      })
     }
     // Beside a Run's source, a decision sits in the record pane's own footer, below the
     // scrolling evidence, so the evidence's fade never covers it. A review's one named

@@ -3,7 +3,7 @@ import { downloadText } from '@/wax/utils/download'
 import { payloadQuery } from '@/wax/utils/filter-query'
 import * as Button from '@/wax/components/button'
 import { CopyButton } from '@/wax/components/button/copy-button'
-import { formatTypeScript, type FormattedTypeScript } from '@/wax/components/code-block'
+import { useFormattedTypeScript, type FormattedTypeScript } from '@/wax/components/code-block'
 import { AnnotatedCodeBlock } from '@/wax/components/code-block/annotated-code-block'
 import * as Dialog from '@/wax/components/dialog'
 import { FindControls } from '@/wax/components/find-controls'
@@ -16,17 +16,12 @@ import { useActivityInspect } from './live'
 import type { SourceDocument, SourceHighlight } from './source-location'
 import * as styles from './source-pane.css'
 
-type ViewMode = 'raw' | 'formatted'
+type ViewMode = 'formatted' | 'raw'
 
 const VIEW_OPTIONS = [
-  { value: 'raw', label: 'Raw' },
   { value: 'formatted', label: 'Formatted' },
+  { value: 'raw', label: 'Raw' },
 ] as const
-
-interface CachedFormat {
-  source: string
-  result: FormattedTypeScript
-}
 
 function mapHighlight(
   highlight: SourceHighlight | null,
@@ -61,12 +56,11 @@ function LocationLabel({ highlight }: { highlight: SourceHighlight | null }) {
  * An explicit "no recorded location" message replaces a guessed one when the
  * selected record has a call but no mapped range.
  *
- * Opens in Raw view showing Coral's exact retained source. Choosing Formatted
- * pretty-prints the document on demand via Prettier standalone and maps the
- * highlighted line onto the formatted view. Copy and Download always take the
- * document exactly as Coral retained it. Expand opens it in a tall dialog at
- * the same range, with Find over every line, and live mode holds the record
- * meanwhile.
+ * Defaults to Formatted view (lazy-loaded via Prettier standalone in the
+ * browser, with the highlighted line mapped onto the formatted output), with
+ * Raw available on the view switch. Copy and Download always take the document
+ * exactly as Coral retained it. Expand opens it in a tall dialog at the same
+ * range, with Find over every line, and live mode holds the record meanwhile.
  */
 export function SourcePane({
   document,
@@ -84,40 +78,15 @@ export function SourcePane({
 }) {
   const title = document.label ?? 'Accepted source'
   const inspect = useActivityInspect()
-  const [mode, setMode] = useState<ViewMode>('raw')
-  const [cached, setCached] = useState<CachedFormat | null>(null)
-  const [formattingSource, setFormattingSource] = useState<string | null>(null)
-
-  const formatting = formattingSource === document.code
-  const activeFormatted =
-    mode === 'formatted' && cached?.source === document.code ? cached.result : null
-  const effectiveMode: ViewMode = activeFormatted ? 'formatted' : 'raw'
+  const [mode, setMode] = useState<ViewMode>('formatted')
+  const formatted = useFormattedTypeScript(document.code, mode === 'formatted')
+  const activeFormatted = mode === 'formatted' ? formatted : null
   const displayedCode = activeFormatted ? activeFormatted.code : document.code
   const displayedHighlight = useMemo(
     () => mapHighlight(highlight, column, activeFormatted),
     [highlight, column, activeFormatted],
   )
-  const viewRevealKey = `${revealKey}:${effectiveMode}`
-
-  const handleModeChange = async (next: ViewMode) => {
-    if (next === 'raw') {
-      setMode('raw')
-      return
-    }
-    if (cached?.source === document.code) {
-      setMode('formatted')
-      return
-    }
-    const target = document.code
-    setFormattingSource(target)
-    try {
-      const result = await formatTypeScript(target)
-      setCached({ source: target, result })
-      setMode('formatted')
-    } finally {
-      setFormattingSource((current) => (current === target ? null : current))
-    }
-  }
+  const viewRevealKey = `${revealKey}:${activeFormatted ? 'formatted' : 'raw'}`
 
   const actions = (expand?: React.ReactNode) => (
     <div className={styles.actions} role="group" aria-label="Source actions">
@@ -158,11 +127,8 @@ export function SourcePane({
               label="View"
               size="small"
               options={VIEW_OPTIONS}
-              value={effectiveMode}
-              disabled={formatting}
-              onChange={(next) => {
-                void handleModeChange(next)
-              }}
+              value={mode}
+              onChange={setMode}
             />
           )}
           {actions(
@@ -170,8 +136,7 @@ export function SourcePane({
               <ExpandedSource
                 label={title}
                 rawCode={document.code}
-                initialCached={cached}
-                initialMode={effectiveMode}
+                initialMode={mode}
                 highlight={highlight}
                 column={column}
                 revealKey={revealKey}
@@ -198,7 +163,6 @@ export function SourcePane({
 function ExpandedSource({
   label,
   rawCode,
-  initialCached,
   initialMode,
   highlight,
   column,
@@ -208,7 +172,6 @@ function ExpandedSource({
 }: {
   label: string
   rawCode: string
-  initialCached: CachedFormat | null
   initialMode: ViewMode
   highlight: SourceHighlight | null
   column?: number
@@ -217,14 +180,10 @@ function ExpandedSource({
   missing: React.ReactNode
 }) {
   const [mode, setMode] = useState<ViewMode>(initialMode)
-  const [cached, setCached] = useState<CachedFormat | null>(initialCached)
-  const [formattingSource, setFormattingSource] = useState<string | null>(null)
   const [query, setQuery] = useState('')
   const [current, setCurrent] = useState(0)
-
-  const formatting = formattingSource === rawCode
-  const activeFormatted = mode === 'formatted' && cached?.source === rawCode ? cached.result : null
-  const effectiveMode: ViewMode = activeFormatted ? 'formatted' : 'raw'
+  const formatted = useFormattedTypeScript(rawCode, mode === 'formatted')
+  const activeFormatted = mode === 'formatted' ? formatted : null
   const code = activeFormatted ? activeFormatted.code : rawCode
   const displayedHighlight = useMemo(
     () => mapHighlight(highlight, column, activeFormatted),
@@ -252,29 +211,6 @@ function ExpandedSource({
       ? `${at + 1} of ${matches.length}`
       : 'No matches'
 
-  const handleModeChange = async (next: ViewMode) => {
-    if (next === 'raw') {
-      setMode('raw')
-      setCurrent(0)
-      return
-    }
-    if (cached?.source === rawCode) {
-      setMode('formatted')
-      setCurrent(0)
-      return
-    }
-    const target = rawCode
-    setFormattingSource(target)
-    try {
-      const result = await formatTypeScript(target)
-      setCached({ source: target, result })
-      setMode('formatted')
-      setCurrent(0)
-    } finally {
-      setFormattingSource((prev) => (prev === target ? null : prev))
-    }
-  }
-
   return (
     <>
       <div className={styles.header}>
@@ -285,10 +221,10 @@ function ExpandedSource({
             label="View"
             size="small"
             options={VIEW_OPTIONS}
-            value={effectiveMode}
-            disabled={formatting}
+            value={mode}
             onChange={(next) => {
-              void handleModeChange(next)
+              setMode(next)
+              setCurrent(0)
             }}
           />
         )}
@@ -314,7 +250,7 @@ function ExpandedSource({
           language="typescript"
           highlight={displayedHighlight}
           followHighlight
-          revealKey={`${revealKey}:${effectiveMode}`}
+          revealKey={`${revealKey}:${activeFormatted ? 'formatted' : 'raw'}`}
           marks={marks}
         />
       </div>
