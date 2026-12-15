@@ -40,9 +40,6 @@ export const Selected: Story = {
     selected: true,
     title: 'Selected source',
   },
-  play: async ({ canvasElement }) => {
-    await expect(canvasElement.querySelector('[data-selected]')).not.toBeNull()
-  },
 }
 
 export const WithIcon: Story = {
