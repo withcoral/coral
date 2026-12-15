@@ -147,7 +147,7 @@ it('projects current plan, trial state, usage, and optional spend limit', async 
   }
 })
 
-it('switches between Team and Enterprise plans and rejects unknown plan values', async () => {
+it('switches between Team and Business plans and rejects unknown plan values', async () => {
   const upgraded = await post({ intent: 'switchPlan', plan: 'enterprise' })
   expect(upgraded).toMatchObject({
     data: { error: null, message: 'Updated plan to Business.' },

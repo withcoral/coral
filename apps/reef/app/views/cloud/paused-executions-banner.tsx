@@ -14,7 +14,7 @@ export interface PausedExecutionsBannerProps {
 }
 
 /**
- * Global banner shown across Reef when managed Cloud program executions are
+ * Global banner shown across Reef when managed Cloud program runs are
  * paused (`payment_required` or `spend_limit_reached`), while keeping Reef open.
  */
 export function PausedExecutionsBanner({
