@@ -53,7 +53,7 @@ function statusMeta(state: CloudSubscriptionStateId, trialDaysLeft: number | nul
 }
 
 function planLabel(plan: CloudPlanId): string {
-  return plan === 'enterprise' ? 'Enterprise ($499/month)' : 'Team ($99/month)'
+  return plan === 'enterprise' ? 'Business ($499/month)' : 'Team ($99/month)'
 }
 
 export interface BillingPageProps {
@@ -137,14 +137,14 @@ export function BillingPage({ view: v, form, result, pending = false }: BillingP
               <>
                 {v.plan === 'team' ? (
                   <ActionDialog
-                    title="Upgrade to Enterprise ($499/month)"
-                    submit="Upgrade to Enterprise"
+                    title="Upgrade to Business ($499/month)"
+                    submit="Upgrade to Business"
                     form={form}
                     intent="switchPlan"
                     primary
                     disabled={pending}
                     onSuccess={setNotice}
-                    description="Upgrade immediately to Enterprise ($499/month) with 100,000 included monthly executions and Enterprise features."
+                    description="Upgrade immediately to Business ($499/month) with 100,000 runs a month and Enterprise features."
                   >
                     <input type="hidden" name="plan" value="enterprise" />
                   </ActionDialog>
@@ -153,7 +153,7 @@ export function BillingPage({ view: v, form, result, pending = false }: BillingP
                     <Fields form={form} intent="switchPlan" />
                     <input type="hidden" name="plan" value="enterprise" />
                     <Button.TextButton disabled={pending} type="submit" variant="secondary">
-                      Keep Enterprise ($499/month)
+                      Keep Business ($499/month)
                     </Button.TextButton>
                   </Form>
                 ) : (
@@ -166,7 +166,7 @@ export function BillingPage({ view: v, form, result, pending = false }: BillingP
                     onSuccess={setNotice}
                     description={
                       v.state === 'trialing'
-                        ? 'Switch immediately to Team ($99/month) with 25,000 included monthly executions. Enterprise features turn off immediately.'
+                        ? 'Switch immediately to Team ($99/month) with 25,000 runs a month. Enterprise features turn off immediately.'
                         : `Switch to Team ($99/month) on ${periodEndFormatted}. Enterprise features turn off when the current billing period ends.`
                     }
                   >
@@ -196,8 +196,8 @@ export function BillingPage({ view: v, form, result, pending = false }: BillingP
 
       <Card.Card
         id="spend-limit"
-        title="Executions & monthly overage limit"
-        description="Each program run counts as 1 execution. Extra executions cost $4.00 per 1,000 above your plan allowance."
+        title="Runs & monthly overage limit"
+        description="Extra runs above your plan allowance cost $4.00 per 1,000."
         headerPill={
           v.monthlySpendLimitCents !== null
             ? {
@@ -212,14 +212,14 @@ export function BillingPage({ view: v, form, result, pending = false }: BillingP
             <div className={styles.usageSummaryRow}>
               <Typography.BodyStrong as="span">
                 {v.executions.used.toLocaleString('en-US')} of{' '}
-                {v.executions.included.toLocaleString('en-US')} included executions used
+                {v.executions.included.toLocaleString('en-US')} included runs used
               </Typography.BodyStrong>
               <Typography.BodySmall as="span" variant="tertiary">
                 Estimated overage: {formatUsdFromCents(v.executions.estimatedOverageCents)}
               </Typography.BodySmall>
             </div>
             <ProgressBar
-              label="Included executions used"
+              label="Included runs used"
               max={v.executions.included}
               tone={overIncluded ? 'warning' : 'accent'}
               value={v.executions.used}

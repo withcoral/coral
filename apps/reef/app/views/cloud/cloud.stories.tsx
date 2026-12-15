@@ -58,26 +58,25 @@ export const TeamFreeTrialSelfServe: Story = {
     await expect(canvas.getByText('Team ($99/month)')).toBeVisible()
     await expect(canvas.getByText('Free trial (14 days left)')).toBeVisible()
     await expect(canvas.getByText('Card')).toBeVisible()
-    await expect(canvas.getByText('1,200 of 25,000 included executions used')).toBeVisible()
+    await expect(canvas.getByText('1,200 of 25,000 included runs used')).toBeVisible()
     await expect(canvas.getByText('No overage limit')).toBeVisible()
     await expect(canvas.getByLabelText('Monthly overage limit (USD)')).toHaveAttribute(
       'placeholder',
       '0',
     )
     await expect(canvas.getByRole('button', { name: 'Save overage limit' })).toBeVisible()
-    await expect(
-      canvas.getByRole('progressbar', { name: 'Included executions used' }),
-    ).toHaveAttribute('aria-valuenow', '1200')
+    await expect(canvas.getByRole('progressbar', { name: 'Included runs used' })).toHaveAttribute(
+      'aria-valuenow',
+      '1200',
+    )
     await expect(canvas.getByRole('button', { name: 'Manage card & invoices' })).toBeVisible()
 
-    await userEvent.click(
-      canvas.getByRole('button', { name: 'Upgrade to Enterprise ($499/month)' }),
-    )
+    await userEvent.click(canvas.getByRole('button', { name: 'Upgrade to Business ($499/month)' }))
     const dialog = await screen.findByRole('dialog', {
-      name: 'Upgrade to Enterprise ($499/month)',
+      name: 'Upgrade to Business ($499/month)',
     })
     await waitFor(() =>
-      expect(within(dialog).getByRole('button', { name: 'Upgrade to Enterprise' })).toBeVisible(),
+      expect(within(dialog).getByRole('button', { name: 'Upgrade to Business' })).toBeVisible(),
     )
   },
 }
@@ -100,7 +99,7 @@ export const EnterpriseActiveWithSpendLimit: Story = {
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
-    await expect(canvas.getByText('Enterprise ($499/month)')).toBeVisible()
+    await expect(canvas.getByText('Business ($499/month)')).toBeVisible()
     await expect(canvas.getByText('Active')).toBeVisible()
     await expect(canvas.getByText('Overage limit: $600 / month')).toBeVisible()
     await expect(canvas.getByText('Estimated overage: $34')).toBeVisible()
@@ -133,7 +132,7 @@ export const EnterpriseScheduledDowngrade: Story = {
     await expect(canvas.getByText('Overage limit reached: $0 / month')).toBeVisible()
     await expect(canvas.getByLabelText('Monthly overage limit (USD)')).toHaveValue('0')
     await expect(canvas.getByRole('button', { name: 'Remove overage limit' })).toBeVisible()
-    await expect(canvas.getByRole('button', { name: 'Keep Enterprise ($499/month)' })).toBeVisible()
+    await expect(canvas.getByRole('button', { name: 'Keep Business ($499/month)' })).toBeVisible()
   },
 }
 
@@ -156,7 +155,7 @@ export const EnterpriseTrialImmediateDowngrade: Story = {
     await waitFor(() =>
       expect(
         within(dialog).getByText(
-          'Switch immediately to Team ($99/month) with 25,000 included monthly executions. Enterprise features turn off immediately.',
+          'Switch immediately to Team ($99/month) with 25,000 runs a month. Enterprise features turn off immediately.',
         ),
       ).toBeVisible(),
     )
@@ -185,9 +184,7 @@ export const EnterpriseInvoiced: Story = {
     await expect(canvas.getByText('Invoice')).toBeVisible()
     await expect(canvas.getByRole('button', { name: 'View invoices' })).toBeVisible()
     await expect(canvas.getByRole('link', { name: 'Contact us' })).toBeVisible()
-    expect(
-      canvas.queryByRole('button', { name: /Switch to Team|Upgrade to Enterprise/ }),
-    ).toBeNull()
+    expect(canvas.queryByRole('button', { name: /Switch to Team|Upgrade to Business/ })).toBeNull()
   },
 }
 
@@ -198,7 +195,7 @@ export const PausedBannerOwnerPaymentRequired: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
     await expect(canvas.getByRole('alert')).toHaveTextContent(
-      'Program executions are paused: payment required',
+      'Program runs are paused: payment required',
     )
     await expect(canvas.getByRole('button', { name: 'Update payment in Stripe' })).toBeVisible()
   },
@@ -211,12 +208,10 @@ export const PausedBannerOwnerSpendLimitReached: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
     await expect(
-      canvas.getByText('Program executions are paused: monthly overage limit reached'),
+      canvas.getByText('Program runs are paused: monthly overage limit reached'),
     ).toBeVisible()
     await expect(
-      canvas.getByText(
-        'Increase or remove your monthly overage limit to resume program executions.',
-      ),
+      canvas.getByText('Increase or remove your monthly overage limit to resume program runs.'),
     ).toBeVisible()
     const link = canvas.getByRole('link', { name: 'Adjust overage limit' })
     await expect(link).toHaveAttribute('href', '/organization/billing#spend-limit')

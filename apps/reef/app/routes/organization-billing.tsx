@@ -54,7 +54,7 @@ export async function action({ request, context }: Route.ActionArgs) {
       const view = cloudBillingView(updated)
       const message =
         target === 'enterprise'
-          ? 'Updated plan to Enterprise.'
+          ? 'Updated plan to Business.'
           : view.scheduledPlan === 'team'
             ? 'Scheduled switch to Team at the end of this billing period.'
             : 'Updated plan to Team.'
