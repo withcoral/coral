@@ -26,14 +26,19 @@ Workspace automatically when its last Owner leaves, which would stop every Agent
 
 ## Identity-provider deprovisioning
 
-Deprovisioning from an identity provider suspends a joined User, ends their Refresh Grants and Web Sessions, and never
+Deprovisioning from an upstream directory suspends a joined User, ends their Refresh Grants and Web Sessions, and never
 removes the Organization Membership, even on a hard delete ([#3619](https://github.com/withcoral/coral/issues/3619)).
-Removal deletes credentials and Private Tools and can need a transfer target, so a person decides it. Only an unjoined
-invitation—a User created from an email who holds no identifier from an identity provider and is not the sole designated
-Owner of a Workspace—is removed when removed upstream.
+Removal deletes credentials and Private Tools and can need a transfer target, so a person decides it. The lifecycle
+listener can remove an unjoined invitation when it is removed upstream. This exception requires a User invited by
+email who holds neither a User Identifier nor a Sign-in Credential and is not the sole designated Owner of a Workspace.
 
-Suspension of a joined Membership comes only from an upstream identity directory; within Coral, an Organization Owner
-ends a person's access by removing the Membership ([#3718](https://github.com/withcoral/coral/issues/3718)), so Reef
-never holds a Coral-local disable switch that competes with the directory's. While Coral denies demoting or removing
-the last enabled Organization Owner, upstream suspension may suspend the last enabled Organization Owner, because the
-directory or operator sits above the deployment and can designate a replacement Organization Owner to recover.
+With [SCIM Provisioning](0049-a-directory-manages-people-through-stable-coral-user-ids.md), a delete from the
+Directory suspends the User and removes nothing, even before first sign-in. While provisioning is configured, an
+Organization Owner can remove a User the Directory manages only after suspension. An Owner therefore cannot use
+removal to overrule an upstream decision to keep the person active.
+
+Suspension comes only from upstream. Reef has no separate disable switch
+([#3718](https://github.com/withcoral/coral/issues/3718)). SCIM Provisioning and the lifecycle listener change the
+same suspension, so the last committed change wins. Coral protects the last enabled Organization Owner from demotion
+and removal, but either source can suspend that Owner. The operator can designate a replacement through the lifecycle
+listener. SCIM Provisioning cannot designate an Owner.
