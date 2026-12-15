@@ -187,22 +187,26 @@ export const WithPanel: Story = {
  * side by side. The panel keeps the window's other half.
  */
 export const WithPanelContentWidth: Story = {
-  render: ({ breadcrumbs }) => (
-    <PageLayout breadcrumbs={breadcrumbs} panel={panel}>
+  ...withPanel(panel),
+  args: {
+    children: (
       <div role="region" aria-label="Plans">
         <Typography.Body as="p">Two plans, side by side.</Typography.Body>
       </div>
-    </PageLayout>
-  ),
+    ),
+  },
+  globals: { backgrounds: { value: 'dark' } },
   play: async ({ canvasElement }) => {
     if (!(await resizeViewport(1440, 900))) return
     const canvas = within(canvasElement)
     await expect(canvas.getByRole('region', { name: 'Plans' }).getBoundingClientRect().width).toBe(
       560,
     )
-    await expect(
-      canvas.getByText(/only comes in light colors/).getBoundingClientRect().left,
-    ).toBeGreaterThanOrEqual(window.innerWidth / 2)
+    // The light panel starts at the window's middle: the page's surface on its left.
+    const middle = window.innerWidth / 2
+    const y = window.innerHeight - 20
+    await expect(surfaceAt(middle + 2, y)).toBe(WHITE)
+    await expect(surfaceAt(middle - 2, y)).not.toBe(WHITE)
   },
 }
 
