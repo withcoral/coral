@@ -197,10 +197,14 @@ test('A request reaches the sidebar on any page, and a decision on the Approvals
         await expect.poll(() => rows.count()).toBe(1)
         await expect.poll(() => calls).toBe(before + 1)
         await expect.poll(() => new URL(page.url()).searchParams.get('request')).toBe(next)
-        await expect(rows.first().getByRole('link', { name: /^Review: / })).toHaveAttribute(
-          'aria-current',
-          'true',
-        )
+        await expect
+          .poll(() =>
+            rows
+              .first()
+              .getByRole('link', { name: /^Review: / })
+              .getAttribute('aria-current'),
+          )
+          .toBe('true')
         await panel.getByText('This call has no arguments.').waitFor()
         await expect.poll(() => history.count()).toBe(settled + 1)
         await page.keyboard.press('Escape')
