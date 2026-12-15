@@ -3,7 +3,7 @@ import { Form } from 'react-router'
 import { CatalogToolbar } from '@/components/catalog'
 import { ActionDialog, Fields } from '@/views/management/forms'
 import type { ActionResult, FormContext } from '@/views/management/types'
-import { Banner, Button, Inputs, ProgressBar, Typography } from '@/wax/components'
+import { Banner, Button, Card, Inputs, ProgressBar, Typography } from '@/wax/components'
 import { InfoTip } from '@/wax/components/tooltip'
 import { Icon, type IconName } from '@/wax/components/icon'
 import { PageLayout } from '@/wax/components/page-layout'
@@ -108,6 +108,48 @@ function Highlights({ lead, items }: { lead: string; items: string[] }) {
   )
 }
 
+interface LimitState {
+  /** The line beside the row's title. */
+  summary: string
+  /** The pause rule, in the info tip. */
+  rule: string
+  bar: { max: number; value: number; valueText: string; warning: boolean }
+}
+
+/** How the overage-limit row shows each kind of limit: none, $0, or an amount. */
+function limitState(limitCents: number | null, overageCents: number, reached: boolean): LimitState {
+  if (limitCents === null) {
+    return {
+      summary: 'Overage has no limit. Set a limit to cap your monthly bill.',
+      rule: 'New runs pause when overage reaches the limit.',
+      bar: { max: 1, value: 0, valueText: 'No limit', warning: false },
+    }
+  }
+  if (limitCents === 0) {
+    return {
+      summary: '$0 limit',
+      rule: 'New runs pause at your plan allowance.',
+      bar: {
+        max: 1,
+        value: reached ? 1 : 0,
+        valueText: reached ? 'Limit reached' : '$0 limit',
+        warning: reached,
+      },
+    }
+  }
+  const used = `${formatUsdFromCents(overageCents)} of ${formatUsdFromCents(limitCents)}`
+  return {
+    summary: `${used} overage limit used`,
+    rule: 'New runs pause when overage reaches the limit.',
+    bar: {
+      max: limitCents,
+      value: overageCents,
+      valueText: used,
+      warning: reached || overageCents >= limitCents * 0.8,
+    },
+  }
+}
+
 interface PlanActionProps {
   id: CloudPlanId
   view: CloudBillingView
@@ -203,6 +245,8 @@ export function BillingPage({ view: v, form, result, pending = false }: BillingP
   const limitReached = v.executionsPausedReason === 'spend_limit_reached'
   const limitCents = v.monthlySpendLimitCents
   const overageCents = v.executions.estimatedOverageCents
+  const limit = limitState(limitCents, overageCents, limitReached)
+  const plansHeadingId = useId()
 
   return (
     <PageLayout
@@ -214,110 +258,127 @@ export function BillingPage({ view: v, form, result, pending = false }: BillingP
       {notice?.error && <Banner variant="error">{notice.error}</Banner>}
       {notice?.message && !notice.error && <Banner variant="success">{notice.message}</Banner>}
 
-      <section aria-label="Current plan" className={styles.currentPlan}>
-        <div className={styles.currentPlanSummary}>
-          <div className={styles.planNameRow}>
-            <Typography.HeadingSmall as="h2">{PLANS[v.plan].name}</Typography.HeadingSmall>
-            <Pill as="span" color={status.color}>
-              <Icon color="inherit" name={status.icon} size="14" />
-              {status.label}
-            </Pill>
+      <Card.Container as="section" aria-label="Current plan">
+        <div className={styles.currentPlan}>
+          <div className={styles.currentPlanSummary}>
+            <div className={styles.planNameRow}>
+              <Typography.HeadingSmall as="h2">{PLANS[v.plan].name}</Typography.HeadingSmall>
+              <Pill as="span" color={status.color}>
+                <Icon color="inherit" name={status.icon} size="14" />
+                {status.label}
+              </Pill>
+            </div>
+            <div className={styles.metaRow}>
+              <Typography.BodySmall as="span" variant="tertiary">
+                {PLANS[v.plan].price} / month
+              </Typography.BodySmall>
+              <Typography.BodySmall as="span" variant="tertiary">
+                Payment: {paymentMethod}
+              </Typography.BodySmall>
+              <Typography.BodySmall as="span" variant="tertiary">
+                Current billing period: {billingWindow}
+              </Typography.BodySmall>
+            </div>
+            {v.scheduledPlan === 'team' && (
+              <Typography.BodySmall as="p" variant="secondary">
+                Switches to Team ($99/month) on {periodEndFormatted}.
+              </Typography.BodySmall>
+            )}
           </div>
-          <div className={styles.metaRow}>
-            <Typography.BodySmall as="span" variant="tertiary">
-              {PLANS[v.plan].price} / month
-            </Typography.BodySmall>
-            <Typography.BodySmall as="span" variant="tertiary">
-              Payment: {paymentMethod}
-            </Typography.BodySmall>
-            <Typography.BodySmall as="span" variant="tertiary">
-              Current billing period: {billingWindow}
-            </Typography.BodySmall>
-          </div>
-          {v.scheduledPlan === 'team' && (
-            <Typography.BodySmall as="p" variant="secondary">
-              Switches to Team ($99/month) on {periodEndFormatted}.
-            </Typography.BodySmall>
-          )}
-        </div>
-        <div className={styles.currentPlanActions}>
-          {v.selfServe ? (
-            <BillingPortalForm csrf={form.csrf} disabled={pending}>
-              Manage card & invoices
-            </BillingPortalForm>
-          ) : (
-            v.collectionMethod === 'send_invoice' &&
-            v.state !== 'exempt' && (
+          <div className={styles.currentPlanActions}>
+            {v.selfServe ? (
               <BillingPortalForm csrf={form.csrf} disabled={pending}>
-                View invoices
+                Manage card & invoices
               </BillingPortalForm>
-            )
-          )}
+            ) : (
+              v.collectionMethod === 'send_invoice' &&
+              v.state !== 'exempt' && (
+                <BillingPortalForm csrf={form.csrf} disabled={pending}>
+                  View invoices
+                </BillingPortalForm>
+              )
+            )}
+            {!v.selfServe && (
+              <Button.ExternalLink href={CONTACT_BILLING_URL} size="large" variant="secondary">
+                Contact us
+              </Button.ExternalLink>
+            )}
+          </div>
         </div>
-      </section>
+      </Card.Container>
 
-      <section aria-label="Plans" className={styles.plans}>
-        {(['team', 'enterprise'] as const).map((id) => {
-          const plan = PLANS[id]
-          const current = v.plan === id
-          return (
-            <div className={styles.planColumn} key={id}>
+      <section aria-labelledby={plansHeadingId} className={styles.section}>
+        <Typography.HeadingXSmall as="h2" id={plansHeadingId}>
+          Plans
+        </Typography.HeadingXSmall>
+        <Card.Container flush>
+          <div className={styles.plans}>
+            {(['team', 'enterprise'] as const).map((id) => {
+              const plan = PLANS[id]
+              const current = v.plan === id
+              return (
+                <div className={styles.planColumn} key={id}>
+                  <div className={styles.planHead}>
+                    <Typography.BodyLargeStrong as="h3">{plan.name}</Typography.BodyLargeStrong>
+                    {current && (
+                      <Pill as="span" color="gray" variant="outline">
+                        Current
+                      </Pill>
+                    )}
+                  </div>
+                  <div className={styles.price}>
+                    <Typography.HeadingMedium as="span">{plan.price}</Typography.HeadingMedium>
+                    <Typography.Body as="span" variant="tertiary">
+                      {' '}
+                      / month
+                    </Typography.Body>
+                  </div>
+                  <Typography.Body as="p" variant="tertiary">
+                    {plan.runs}
+                  </Typography.Body>
+                  <div className={styles.planAction}>
+                    <PlanAction
+                      id={id}
+                      view={v}
+                      form={form}
+                      pending={pending}
+                      periodEnd={periodEndFormatted}
+                      onSuccess={setNotice}
+                    />
+                  </div>
+                  <Highlights lead={plan.lead} items={plan.highlights} />
+                </div>
+              )
+            })}
+            <div className={styles.planColumn}>
               <div className={styles.planHead}>
-                <Typography.BodyLargeStrong as="h3">{plan.name}</Typography.BodyLargeStrong>
-                {current && (
-                  <Pill as="span" color="gray" variant="outline">
-                    Current
-                  </Pill>
-                )}
+                <Typography.BodyLargeStrong as="h3">Enterprise</Typography.BodyLargeStrong>
               </div>
               <div className={styles.price}>
-                <Typography.HeadingMedium as="span">{plan.price}</Typography.HeadingMedium>
-                <Typography.Body as="span" variant="tertiary">
-                  {' '}
-                  / month
-                </Typography.Body>
+                <Typography.HeadingMedium as="span">Custom</Typography.HeadingMedium>
               </div>
               <Typography.Body as="p" variant="tertiary">
-                {plan.runs}
+                Annual contract
               </Typography.Body>
               <div className={styles.planAction}>
-                <PlanAction
-                  id={id}
-                  view={v}
-                  form={form}
-                  pending={pending}
-                  periodEnd={periodEndFormatted}
-                  onSuccess={setNotice}
-                />
+                {/* An organization that is not self-serve has Contact us beside its plan. */}
+                {v.selfServe && (
+                  <Button.ExternalLink href={CONTACT_BILLING_URL} size="large" variant="secondary">
+                    Contact us
+                  </Button.ExternalLink>
+                )}
               </div>
-              <Highlights lead={plan.lead} items={plan.highlights} />
+              <Highlights lead="Everything in Business, and:" items={ENTERPRISE_HIGHLIGHTS} />
             </div>
-          )
-        })}
-        <div className={styles.planColumn}>
-          <div className={styles.planHead}>
-            <Typography.BodyLargeStrong as="h3">Enterprise</Typography.BodyLargeStrong>
           </div>
-          <div className={styles.price}>
-            <Typography.HeadingMedium as="span">Custom</Typography.HeadingMedium>
-          </div>
-          <Typography.Body as="p" variant="tertiary">
-            Annual contract
-          </Typography.Body>
-          <div className={styles.planAction}>
-            <Button.ExternalLink href={CONTACT_BILLING_URL} size="large" variant="secondary">
-              Contact us
-            </Button.ExternalLink>
-          </div>
-          <Highlights lead="Everything in Business, and:" items={ENTERPRISE_HIGHLIGHTS} />
-        </div>
+        </Card.Container>
       </section>
 
-      <section aria-labelledby={usageHeadingId} className={styles.usage}>
+      <section aria-labelledby={usageHeadingId} className={styles.section}>
         <Typography.HeadingXSmall as="h2" id={usageHeadingId}>
           Usage
         </Typography.HeadingXSmall>
-        <div className={styles.usagePanel}>
+        <Card.Container flush>
           <div className={styles.usageRow}>
             <div className={styles.usageRowHead}>
               <Typography.BodyStrong as="span" className={styles.usageLabel}>
@@ -332,6 +393,7 @@ export function BillingPage({ view: v, form, result, pending = false }: BillingP
             <ProgressBar
               label="Included runs used"
               max={v.executions.included}
+              valueText={`${v.executions.used.toLocaleString('en-US')} of ${v.executions.included.toLocaleString('en-US')} runs`}
               tone={overIncluded ? 'warning' : 'accent'}
               value={v.executions.used}
             />
@@ -347,36 +409,23 @@ export function BillingPage({ view: v, form, result, pending = false }: BillingP
 
           <div className={styles.usageRow} id="spend-limit">
             <div className={styles.usageRowHead}>
-              <span className={styles.usageLabel}>
+              <span className={styles.usageLabelGroup}>
                 <Typography.BodyStrong as="span" className={styles.usageLabel}>
                   <Icon color="inherit" name="CreditCard" size="16" />
                   Monthly overage limit
                 </Typography.BodyStrong>
-                <InfoTip ariaLabel="About the overage limit">
-                  {limitCents === 0
-                    ? 'New runs pause at your plan allowance.'
-                    : 'New runs pause when overage reaches the limit.'}
-                </InfoTip>
+                <InfoTip ariaLabel="About the overage limit">{limit.rule}</InfoTip>
               </span>
               <Typography.BodySmall as="span" variant="tertiary">
-                {limitCents === null
-                  ? 'Overage has no limit. Set a limit to cap your monthly bill.'
-                  : limitCents === 0
-                    ? '$0 limit'
-                    : `${formatUsdFromCents(overageCents)} of ${formatUsdFromCents(limitCents)} overage limit used`}
+                {limit.summary}
               </Typography.BodySmall>
             </div>
             <ProgressBar
               label="Overage limit used"
-              max={limitCents ? limitCents : 1}
-              tone={
-                limitReached || (limitCents !== null && overageCents >= limitCents * 0.8)
-                  ? 'warning'
-                  : 'accent'
-              }
-              value={
-                limitCents === null ? 0 : limitCents === 0 ? (limitReached ? 1 : 0) : overageCents
-              }
+              max={limit.bar.max}
+              tone={limit.bar.warning ? 'warning' : 'accent'}
+              value={limit.bar.value}
+              valueText={limit.bar.valueText}
             />
             <div className={styles.usageRowHead}>
               {limitReached && (
@@ -430,7 +479,7 @@ export function BillingPage({ view: v, form, result, pending = false }: BillingP
               </div>
             </div>
           </div>
-        </div>
+        </Card.Container>
       </section>
     </PageLayout>
   )

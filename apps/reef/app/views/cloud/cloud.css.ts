@@ -12,19 +12,11 @@ export const dialogField = style({
   gap: 6,
 })
 
-const panel = {
-  backgroundColor: theme.surface.card,
-  border: `1px solid ${theme.stroke.secondary}`,
-  borderRadius: 16,
-} as const
-
 export const currentPlan = style({
-  ...panel,
   alignItems: 'center',
   display: 'flex',
   flexWrap: 'wrap',
   gap: 16,
-  padding: 20,
 })
 
 export const currentPlanSummary = style({
@@ -57,7 +49,6 @@ export const metaRow = style({
 })
 
 export const plans = style({
-  ...panel,
   display: 'grid',
   gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
   overflow: 'hidden',
@@ -117,17 +108,11 @@ export const highlightItem = style({
   gap: 8,
 })
 
-export const usage = style({
+export const section = style({
   display: 'flex',
   flexDirection: 'column',
   gap: 12,
   paddingTop: 8,
-})
-
-export const usagePanel = style({
-  ...panel,
-  display: 'flex',
-  flexDirection: 'column',
 })
 
 export const usageRow = style({
@@ -174,4 +159,10 @@ export const dialogActions = style({
   gap: 8,
   justifyContent: 'flex-end',
   paddingTop: 8,
+})
+
+export const usageLabelGroup = style({
+  alignItems: 'center',
+  display: 'inline-flex',
+  gap: 6,
 })

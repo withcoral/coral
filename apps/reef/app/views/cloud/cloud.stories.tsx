@@ -65,11 +65,20 @@ async function stubAction(
   }
   if (intent === 'switchPlan') {
     const plan = form.get('plan') as CloudPlanId
-    store.view = { ...store.view, plan, scheduledPlan: null }
-    return {
-      error: null,
-      message: plan === 'enterprise' ? 'Updated plan to Business.' : 'Updated plan to Team.',
+    if (plan === 'enterprise') {
+      store.view = { ...store.view, plan, scheduledPlan: null }
+      return { error: null, message: 'Updated plan to Business.' }
     }
+    // Coral switches a trial at once, and a paid Business plan at the period's end.
+    if (store.view.state !== 'trialing') {
+      store.view = { ...store.view, scheduledPlan: 'team' }
+      return {
+        error: null,
+        message: 'Scheduled switch to Team at the end of this billing period.',
+      }
+    }
+    store.view = { ...store.view, plan, scheduledPlan: null }
+    return { error: null, message: 'Updated plan to Team.' }
   }
   return { error: 'Storybook does not open Stripe.' }
 }
