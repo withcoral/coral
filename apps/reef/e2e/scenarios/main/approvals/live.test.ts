@@ -219,6 +219,11 @@ test('A request reaches the sidebar on any page, and a decision on the Approvals
         await page.keyboard.press('ArrowUp')
         await expect.poll(requestInUrl).toBe(opened)
         await panel.getByText('This call has no arguments.').waitFor()
+        // Enter on the Review link that shows this review goes into the review.
+        await page.keyboard.press('Enter')
+        await expect
+          .poll(() => page.evaluate(() => document.activeElement?.getAttribute('aria-label')))
+          .toBe('Close review')
         await panel.locator('summary').filter({ hasText: 'Add a comment' }).click()
         await panel.getByRole('textbox', { name: 'Comment (optional)' }).fill('From the card')
         await rows

@@ -5,6 +5,7 @@ import {
   useRef,
   useState,
   type FocusEvent,
+  type MouseEvent,
   type ReactNode,
 } from 'react'
 import { isRouteErrorResponse, useFetcher, useNavigate, useRouteError } from 'react-router'
@@ -182,14 +183,14 @@ export function ApprovalsPage({
   const live = useFollowRequiredActions(workspacePath, 'approvals', revision)
   const history = useHistory(settled, workspacePath)
   const headingId = useId()
-  const showFocused = useShowFocusedReview(selected)
+  const reviewFocus = useShowFocusedReview(selected)
   return (
     <ActionReviewSession request={review?.detail}>
       <ProviderMarksContext value={providers}>
         <PageLayout variant="split" breadcrumbs={trail([], 'Approvals')}>
           <ActivityConnectedContext value={live}>
             <div className={styles.page}>
-              <div className={styles.list} ref={list} onFocus={showFocused}>
+              <div className={styles.list} ref={list} {...reviewFocus}>
                 {!live && (
                   <Typography.BodySmall role="status">
                     Approvals are unavailable.
@@ -317,7 +318,7 @@ function useShowFocusedReview(selected: string | null) {
       window.removeEventListener('pointerdown', pointer, true)
     }
   }, [])
-  return (event: FocusEvent<HTMLElement>) => {
+  const onFocus = (event: FocusEvent<HTMLElement>) => {
     const link = event.target
     if (!selected || !(link instanceof HTMLAnchorElement) || !link.hasAttribute('data-row-link'))
       return
@@ -327,6 +328,19 @@ function useShowFocusedReview(selected: string | null) {
     requested.current = request
     void navigate(link.getAttribute('href') ?? '', { replace: true, preventScrollReset: true })
   }
+  // Enter on a link whose review is already showing goes into that review, as opening it does.
+  const onClick = (event: MouseEvent<HTMLElement>) => {
+    const link = event.target instanceof Element ? event.target.closest('a[data-row-link]') : null
+    if (!selected || !(link instanceof HTMLAnchorElement)) return
+    if (new URL(link.href).searchParams.get(REVIEW_PARAM) !== requested.current) return
+    const close = document.querySelector<HTMLElement>(
+      `.${styles.drawer} button[aria-label="Close review"]`,
+    )
+    if (!close) return
+    event.preventDefault()
+    close.focus()
+  }
+  return { onFocus, onClick }
 }
 
 /** The review of the request the address opens, over the cards. After your decision it moves down the list;

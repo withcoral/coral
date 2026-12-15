@@ -622,6 +622,18 @@ describe('the review panel', () => {
     expect(screen.queryByRole('region', { name: /^Review / })).toBeNull()
   })
 
+  // Intent: the captain's note: after Tab shows another card's review, Enter on its Review link
+  // moves focus into that review.
+  it('moves focus into the review when Enter presses the Review link that shows it', async () => {
+    await renderLive(twoPending(), signalOf('one'), { entry: addressOf(agentAction) })
+    await panel('mail.send')
+    screen.getByRole('link', { name: 'Review: Send invoice reminders?' }).focus()
+    await userEvent.keyboard('{ArrowDown}')
+    await panel('files.delete')
+    await userEvent.keyboard('{Enter}')
+    expect(screen.getByRole('button', { name: 'Close review' })).toHaveFocus()
+  })
+
   // Intent: the drawer follows the card the keyboard reaches, also from outside the list.
   it('shows the review of the card a Tab from outside the list reaches', async () => {
     await renderLive(twoPending(), signalOf('one'), { entry: addressOf(nextAction) })
