@@ -210,6 +210,16 @@ pub(crate) async fn recorded_run_executor(
     .expect("read the Run")
 }
 
+/// Every `(kind, value, user_id)` row recorded in `user_identifiers` in the
+/// SQLite state database at `dir`.
+pub(crate) async fn recorded_user_identifiers(dir: &Path) -> Vec<(String, String, String)> {
+    let mut connection = state_database(dir).await;
+    sqlx::query_as("SELECT kind, value, user_id FROM user_identifiers ORDER BY kind, value")
+        .fetch_all(&mut connection)
+        .await
+        .expect("read user_identifiers")
+}
+
 /// The SQLite state database at `dir`.
 async fn state_database(dir: &Path) -> sqlx::SqliteConnection {
     use sqlx::Connection as _;
