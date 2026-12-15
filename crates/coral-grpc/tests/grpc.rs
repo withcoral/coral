@@ -139,6 +139,7 @@ struct CloudFixtureBoot {
 
 struct FixtureOptions {
     enabled: bool,
+    issuer: &'static str,
     releases: Option<coral_release::ReleaseCheck>,
     secret_stores: coral_secret_store::SecretStores,
     clock: Arc<dyn coral_db::Clock>,
@@ -152,6 +153,7 @@ impl Default for FixtureOptions {
     fn default() -> Self {
         Self {
             enabled: true,
+            issuer: "https://auth.example.test",
             releases: None,
             secret_stores: coral_secret_store::SecretStores::default(),
             clock: Arc::new(coral_db::SystemClock),
@@ -268,6 +270,7 @@ impl Fixture {
     async fn from_options(options: FixtureOptions) -> Self {
         let FixtureOptions {
             enabled,
+            issuer: issuer_url,
             releases,
             secret_stores,
             clock,
@@ -296,7 +299,7 @@ impl Fixture {
             None => None,
         };
         let issuer = SessionTokenIssuer::new(
-            Some("https://auth.example.test"),
+            Some(issuer_url),
             coral_test_support::p256_pkcs8(),
             std::time::Duration::from_hours(1),
         )

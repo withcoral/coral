@@ -17,7 +17,8 @@ import { createServer } from 'node:http'
 import { listen, validateFixtureTLS } from './provider-fixtures.ts'
 import { detectFfmpeg } from './ffmpeg.ts'
 import { resultsServer } from './results-server.ts'
-import { startIdentityProvider } from './oidc-fixture.ts'
+import { prepareAuthenticatedTarget } from './authenticated-target.ts'
+import { startFixtureOAuthClient, startIdentityProvider } from './oidc-fixture.ts'
 import {
   buildSignedSamlResponse,
   parseAuthnRequest,
@@ -867,4 +868,137 @@ test('the stub SAML identity provider parses AuthnRequests and serves signed HTT
   assert.ok(tileB64)
   const decodedTile = Buffer.from(tileB64, 'base64').toString('utf8')
   assert.doesNotMatch(decodedTile, /InResponseTo=/)
+})
+
+test('startFixtureOAuthClient serves metadata and callback, enforces Host, and closes cleanly', async (scenario) => {
+  const client = await startFixtureOAuthClient()
+  scenario.after(() => client.close())
+  const metadata = await fetch(`${client.origin}/.well-known/oauth-client`)
+  assert.equal(metadata.status, 200)
+  assert.deepEqual(await metadata.json(), {
+    client_id: `${client.origin}/.well-known/oauth-client`,
+    client_name: 'Reel fixture',
+    redirect_uris: [`${client.origin}/fixture/callback`],
+    grant_types: ['authorization_code'],
+    response_types: ['code'],
+    token_endpoint_auth_method: 'none',
+  })
+  const callback = await fetch(`${client.origin}/fixture/callback`)
+  assert.equal(callback.status, 200)
+  assert.match(await callback.text(), /Fixture authorization received/)
+  assert.equal((await fetch(`${client.origin}/unknown`)).status, 404)
+  const rebound = await new Promise<number | undefined>((resolve, reject) => {
+    get(client.origin, { headers: { Host: 'attacker.example' } }, (response) => {
+      response.resume()
+      resolve(response.statusCode)
+    }).on('error', reject)
+  })
+  assert.equal(rebound, 403)
+  await client.close()
+  await client.close()
+  await assert.rejects(
+    fetch(`${client.origin}/.well-known/oauth-client`, { signal: AbortSignal.timeout(1000) }),
+  )
+})
+
+test('Built-in Sign-in target configures mode = built-in without OIDC or SAML and validates stack options', async (scenario) => {
+  const dir = await mkdtemp(join(tmpdir(), 'reel-built-in-target-'))
+  scenario.after(() => rm(dir, { recursive: true, force: true }))
+
+  for (const [options, expected] of [
+    [{ authenticated: false, builtIn: true }, /Built-in Sign-in requires an authenticated stack/],
+    [{ authenticated: false, saml: true }, /SAML Sign-in requires an authenticated stack/],
+    [
+      { authenticated: true, saml: true, builtIn: true },
+      /SAML and Built-in Sign-in cannot both be configured/,
+    ],
+  ] as const) {
+    await assert.rejects(
+      startStack({ coralBinary: '/nonexistent', childEnv: {}, runDir: dir, ...options }),
+      expected,
+    )
+  }
+
+  const target = await prepareAuthenticatedTarget([dir], undefined, {}, { kind: 'built-in' })
+  scenario.after(() => target.close())
+  const toml = target.config(0)
+  assert.match(toml, /\[auth\.provider\]\nmode = 'built-in'\n/)
+  assert.doesNotMatch(toml, /bootstrap_owner_|issuer =|mode = 'saml'/)
+  assert.deepEqual(target.coralEnv, {})
+  assert.equal(target.saml, undefined)
+  const metadata = await fetch(`${target.authentication.oidcURL}/.well-known/oauth-client`)
+  assert.equal(metadata.status, 200)
+})
+
+test('Built-in Sign-in stack omits license, redacts claim tokens from logs/errors, and verifies sign-in mode', async (context) => {
+  const cases = [
+    {
+      name: 'unclaimed redacts claim secret',
+      stdout: [
+        'No organization owner yet. To claim this Coral, open: http://127.0.0.1:4100/claim?value=secret-claim-token-42',
+        'Coral Instance inst-1 started',
+        'Coral sign-in mode: built-in',
+      ],
+      errorPattern: /stopped for inspection/,
+      forbidInLogs: 'secret-claim-token-42',
+      expectInLogs: '/claim?value=[redacted]',
+    },
+    {
+      name: 'already claimed does not block waiting for a claim line',
+      stdout: ['Coral Instance inst-2 started', 'Coral sign-in mode: built-in'],
+      errorPattern: /stopped for inspection/,
+    },
+    {
+      name: 'wrong sign-in mode fails immediately',
+      stdout: ['Coral Instance inst-3 started', 'Coral sign-in mode: oidc'],
+      errorPattern: /Expected Coral sign-in mode 'built-in', got 'oidc'/,
+    },
+  ]
+  for (const scenarioCase of cases)
+    await context.test(scenarioCase.name, async (scenario) => {
+      const dir = await mkdtemp(join(tmpdir(), 'reel-built-in-stack-'))
+      scenario.after(() => rm(dir, { recursive: true, force: true }))
+      const coralBinary = join(dir, 'coral')
+      await writeFile(
+        coralBinary,
+        `#!${process.execPath}
+const { copyFileSync } = require('node:fs')
+const { join } = require('node:path')
+copyFileSync(join(process.env.CORAL_CONFIG_DIR, 'config.toml'), ${JSON.stringify(join(dir, 'captured-config.toml'))})
+for (const line of ${JSON.stringify(scenarioCase.stdout)}) console.log(line)
+console.error('Error: stopped for inspection')
+process.exit(2)
+`,
+        { mode: 0o755 },
+      )
+      const startedAt = Date.now()
+      const error = await startStack({
+        coralBinary,
+        childEnv: { PATH: process.env.PATH },
+        runDir: dir,
+        authenticated: true,
+        builtIn: true,
+        // Even with fixtures set (as in container runs), Built-in Sign-in must not attach [license].
+        fixtures: loopbackFixtures,
+      }).then(
+        () => assert.fail('stand-in stack should not reach readiness'),
+        (err: Error) => err,
+      )
+      assert.ok(Date.now() - startedAt < 10_000, 'should not block waiting for a missing line')
+      assert.match(error.message, scenarioCase.errorPattern)
+      const capturedConfig = await readFile(join(dir, 'captured-config.toml'), 'utf8')
+      assert.match(capturedConfig, /\[auth\.provider\]\nmode = 'built-in'\n/)
+      assert.doesNotMatch(capturedConfig, /\[license\]/)
+      const coralLog = await readFile(join(dir, 'coral.log'), 'utf8')
+      if (scenarioCase.forbidInLogs) {
+        assert.ok(!coralLog.includes(scenarioCase.forbidInLogs), 'coral.log leaked claim token')
+        assert.ok(
+          !error.message.includes(scenarioCase.forbidInLogs),
+          'error message leaked claim token',
+        )
+      }
+      if (scenarioCase.expectInLogs) {
+        assert.ok(coralLog.includes(scenarioCase.expectInLogs), 'coral.log missing redacted claim')
+      }
+    })
 })

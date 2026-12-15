@@ -696,7 +696,7 @@ async fn inviting_an_organization_member_projects_membership_and_mode_specific_c
                 let link = response
                     .credential_link
                     .expect("one-time Credential Link in credential_link mode");
-                assert!(link.starts_with("coral_cl_"), "{link}");
+                assert_credential_link_url(&link);
             }
             coral_workspace::InviteMode::None => unreachable!(),
         }
@@ -1071,6 +1071,30 @@ async fn directory_hook_maps_people_errors_to_grpc_statuses_without_echoing_untr
     );
 }
 
+/// Asserts that `link` is a canonical Credential Link URL for the test fixture's
+/// auth origin (`https://auth.example.test/credential-link?value=coral_cl_...`)
+/// and returns its raw `value` query parameter.
+fn assert_credential_link_url(link: &str) -> String {
+    let parsed = url::Url::parse(link).expect("Credential Link must be a URL");
+    assert_eq!(
+        parsed.origin().ascii_serialization(),
+        "https://auth.example.test",
+        "{link}"
+    );
+    assert_eq!(
+        parsed.path(),
+        coral_auth::credential_links::CREDENTIAL_LINK_PATH,
+        "{link}"
+    );
+    let pairs: Vec<(String, String)> = parsed.query_pairs().into_owned().collect();
+    let [(key, value)] = pairs.as_slice() else {
+        panic!("expected only value query param: {link}");
+    };
+    assert_eq!(key, "value", "{link}");
+    assert!(value.starts_with("coral_cl_"), "{link}");
+    value.clone()
+}
+
 async fn make_link_call(
     org: &mut MembershipClient,
     token: &str,
@@ -1186,7 +1210,7 @@ async fn make_credential_link_enforces_modes_and_maps_refusals() {
             let recovery = make_link_call(&mut org, &owner, credentialed, &fresh())
                 .await
                 .unwrap();
-            assert!(recovery.starts_with("coral_cl_"), "{mode:?}");
+            assert_credential_link_url(&recovery);
             continue;
         }
 
@@ -1206,7 +1230,7 @@ async fn make_credential_link_enforces_modes_and_maps_refusals() {
         let uncred_link = make_link_call(&mut org, &owner, uncredentialed, &id)
             .await
             .unwrap();
-        assert!(uncred_link.starts_with("coral_cl_"));
+        let uncred_secret = assert_credential_link_url(&uncred_link);
         let replay = make_link_call(&mut org, &owner, uncredentialed, &id)
             .await
             .unwrap_err();
@@ -1227,9 +1251,16 @@ async fn make_credential_link_enforces_modes_and_maps_refusals() {
             .await
             .unwrap()
             .into_inner();
-        let invite_secret = invited.credential_link.unwrap();
+        let invite_link = invited.credential_link.unwrap();
+        let invite_secret = assert_credential_link_url(&invite_link);
         let span_dump = format!("{:?}", capture.finished());
-        for secret in [uncred_link.as_str(), invite_secret.as_str(), "coral_cl_"] {
+        for secret in [
+            uncred_link.as_str(),
+            uncred_secret.as_str(),
+            invite_link.as_str(),
+            invite_secret.as_str(),
+            "coral_cl_",
+        ] {
             assert!(!span_dump.contains(secret), "{secret} leaked in gRPC spans");
         }
     }
@@ -1246,6 +1277,124 @@ async fn make_credential_link_enforces_modes_and_maps_refusals() {
         (local_err.code(), error_reason(&local_err).as_str()),
         NOT_ALLOWED
     );
+}
+
+// Catches: an unparseable or non-HTTP(S) auth issuer returning a bare token or
+// mutating memberships or Credential Links before failing closed with INTERNAL.
+#[tokio::test]
+async fn credential_link_rpcs_fail_closed_when_auth_issuer_is_not_an_http_url() {
+    use coral_auth::credential_links::{CredentialLinkEligibility, inspect, invite};
+
+    let fresh = || uuid::Uuid::new_v4().to_string();
+    for bad_issuer in ["not-a-url", "urn:coral:test"] {
+        let f = Fixture::from_options(FixtureOptions {
+            issuer: bad_issuer,
+            invite_mode: coral_workspace::InviteMode::CredentialLink,
+            ..FixtureOptions::default()
+        })
+        .await;
+        let owner = f.token(&f.owner, "reef");
+        let mut org = f.organization_memberships();
+        let (invited_member, existing_link) = invite(
+            &f.database.database(),
+            &ChangeContext::new(f.owner.clone(), f.clock.now(), TraceId::current_or_new()),
+            &RequestId::parse(&fresh()).unwrap(),
+            "existing-link@example.test",
+        )
+        .await
+        .unwrap();
+        let target_name = format!(
+            "organizationMemberships/{}",
+            invited_member.membership.user_id()
+        );
+        let before = current_memberships(&mut org, &owner).await;
+
+        let invite_err = org
+            .invite_organization_member(request(
+                management::InviteOrganizationMemberRequest {
+                    email: "bad-issuer@example.test".into(),
+                    request_id: fresh(),
+                },
+                &owner,
+                "reef",
+            ))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            (invite_err.code(), error_reason(&invite_err).as_str()),
+            (tonic::Code::Internal, "INTERNAL"),
+            "{bad_issuer}"
+        );
+        let make_err = make_link_call(&mut org, &owner, &target_name, &fresh())
+            .await
+            .unwrap_err();
+        assert_eq!(
+            (make_err.code(), error_reason(&make_err).as_str()),
+            (tonic::Code::Internal, "INTERNAL"),
+            "{bad_issuer}"
+        );
+        assert_eq!(current_memberships(&mut org, &owner).await, before);
+        let still_live = inspect(
+            &f.database.database(),
+            existing_link.value.expose(),
+            CredentialLinkEligibility::AnyMember,
+            f.clock.now(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            still_live.email.as_deref(),
+            Some("existing-link@example.test"),
+            "{bad_issuer}: failed MakeCredentialLink must not replace existing Credential Link"
+        );
+    }
+}
+
+// Catches: `InviteOrganizationMember` mutating storage when `InviteMode::CredentialLink`
+// is configured without a sign-in issuer instead of failing closed with INTERNAL.
+#[tokio::test]
+async fn invite_organization_member_fails_closed_when_auth_issuer_is_absent() {
+    let local = Fixture::from_options(FixtureOptions {
+        enabled: false,
+        invite_mode: coral_workspace::InviteMode::CredentialLink,
+        ..FixtureOptions::default()
+    })
+    .await;
+    OrganizationModule::new(local.database.database())
+        .provision_login(&change(&coral_workspace::local_organization_owner()))
+        .await
+        .unwrap();
+    let mut local_org = local.organization_memberships();
+    let before = local_org
+        .list_organization_memberships(local_reef_request(
+            management::ListOrganizationMembershipsRequest::default(),
+        ))
+        .await
+        .unwrap()
+        .into_inner()
+        .memberships;
+    let err = local_org
+        .invite_organization_member(local_reef_request(
+            management::InviteOrganizationMemberRequest {
+                email: "absent-issuer@example.test".into(),
+                request_id: uuid::Uuid::new_v4().to_string(),
+            },
+        ))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (err.code(), error_reason(&err).as_str()),
+        (tonic::Code::Internal, "INTERNAL")
+    );
+    let after = local_org
+        .list_organization_memberships(local_reef_request(
+            management::ListOrganizationMembershipsRequest::default(),
+        ))
+        .await
+        .unwrap()
+        .into_inner()
+        .memberships;
+    assert_eq!(after, before);
 }
 
 // Catches: `InviteOrganizationMember` or `MakeCredentialLink` stamping link
@@ -1285,8 +1434,9 @@ async fn invite_and_make_credential_link_stamp_seven_day_links_from_server_clock
         (res.membership.unwrap().name, res.credential_link.unwrap())
     };
 
-    let (invite_member, invite_link) =
+    let (invite_member, invite_link_url) =
         invite_at_current_clock("invite-clock@example.test", &owner).await;
+    let invite_link = assert_credential_link_url(&invite_link_url);
     let invite_user_id = invite_member
         .strip_prefix("organizationMemberships/")
         .unwrap();
@@ -1304,7 +1454,9 @@ async fn invite_and_make_credential_link_stamp_seven_day_links_from_server_clock
         invite_user_id
     );
 
-    let (member_name, first_link) = invite_at_current_clock("reissued@example.test", &owner).await;
+    let (member_name, first_link_url) =
+        invite_at_current_clock("reissued@example.test", &owner).await;
+    let first_link = assert_credential_link_url(&first_link_url);
     let user_id = member_name
         .strip_prefix("organizationMemberships/")
         .unwrap();
@@ -1312,7 +1464,7 @@ async fn invite_and_make_credential_link_stamp_seven_day_links_from_server_clock
     clock.advance(std::time::Duration::from_hours(24));
     let owner = f.token(&f.owner, "reef");
     let reissued_at = coral_db::Clock::now(&clock);
-    let second_link = make_link_call(
+    let second_link_url = make_link_call(
         &mut org,
         &owner,
         &member_name,
@@ -1320,6 +1472,7 @@ async fn invite_and_make_credential_link_stamp_seven_day_links_from_server_clock
     )
     .await
     .unwrap();
+    let second_link = assert_credential_link_url(&second_link_url);
 
     assert!(matches!(
         consume(&db, &first_link, &name, &pw, reissued_at).await,

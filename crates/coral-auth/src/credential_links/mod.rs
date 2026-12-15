@@ -21,6 +21,7 @@ use coral_workspace::{
 };
 use ring::rand::{SecureRandom as _, SystemRandom};
 use sha2::{Digest as _, Sha256};
+use url::Url;
 use zeroize::Zeroizing;
 
 use crate::sign_in_credentials::{self, NewPassword, SignInCredentialError};
@@ -29,7 +30,44 @@ use crate::{ListedOrganizationMember, UserDirectory, UserId, user_tokens};
 /// How long a Credential Link remains usable after creation: 7 days, fixed.
 pub const CREDENTIAL_LINK_LIFETIME: Duration = Duration::from_hours(24 * 7);
 
+/// Canonical path on the authorization server for the page behind a Credential Link.
+pub const CREDENTIAL_LINK_PATH: &str = "/credential-link";
+
 const CREDENTIAL_LINK_PREFIX: &str = "coral_cl_";
+
+/// The full URL behind a Credential Link, carrying its secret value once.
+pub struct CredentialLinkUrl(Zeroizing<String>);
+
+impl CredentialLinkUrl {
+    /// Exposes the complete URL string (`<auth_public_url>/credential-link?value=<value>`).
+    #[must_use]
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+
+    /// Consumes this wrapper and returns the complete URL inside a [`Zeroizing`] string.
+    #[must_use]
+    pub fn into_zeroizing(self) -> Zeroizing<String> {
+        self.0
+    }
+}
+
+impl fmt::Debug for CredentialLinkUrl {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("CredentialLinkUrl(<redacted>)")
+    }
+}
+
+/// Builds the full URL behind a Credential Link for an authorization server at
+/// `auth_public_url` (`<auth_public_url>/credential-link?value=<value>`).
+#[must_use]
+pub fn credential_link_url(auth_public_url: &Url, value: &str) -> CredentialLinkUrl {
+    let mut url = auth_public_url.clone();
+    url.set_path(CREDENTIAL_LINK_PATH);
+    url.set_fragment(None);
+    url.query_pairs_mut().clear().append_pair("value", value);
+    CredentialLinkUrl(Zeroizing::new(url.into()))
+}
 
 /// The secret value of a newly created Credential Link, returned once.
 pub struct CredentialLinkValue(Zeroizing<String>);

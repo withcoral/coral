@@ -12,7 +12,6 @@ use std::sync::Arc;
 
 use coral_auth::credential_links::{self, OwnerRecoveryError};
 use coral_db::{Clock, Database, SystemClock, UnixNanos};
-use url::Url;
 use zeroize::Zeroizing;
 
 use super::env::AppEnvironment;
@@ -197,7 +196,8 @@ async fn recover_owner_with_env(
     let issued = credential_links::recover_owner(&database, email, now).await;
     database.close().await;
     let issued = issued.map_err(map_recovery_error)?;
-    let url = credential_link_url(&auth_public_url, &issued.value);
+    let url = credential_links::credential_link_url(&auth_public_url, issued.value.expose())
+        .into_zeroizing();
     Ok(RecoveredOwnerLink {
         url,
         expires_at: issued.expires_at,
@@ -218,18 +218,6 @@ fn map_recovery_error(error: OwnerRecoveryError) -> RecoverOwnerError {
             RecoverOwnerError::Organization(org_error)
         }
     }
-}
-
-/// Builds `<listeners.auth.public_url>/credential-link?value=<value>`.
-fn credential_link_url(
-    auth_public_url: &Url,
-    value: &credential_links::CredentialLinkValue,
-) -> Zeroizing<String> {
-    let mut url = auth_public_url.clone();
-    url.set_path("/credential-link");
-    url.set_query(None);
-    url.query_pairs_mut().append_pair("value", value.expose());
-    Zeroizing::new(url.into())
 }
 
 #[cfg(test)]

@@ -325,7 +325,7 @@ fn auth_router(state: AuthorizationServerHttpState) -> Router {
             post(password_join_page::oauth_join_post),
         )
         .route(
-            credential_link_page::CREDENTIAL_LINK_PATH,
+            coral_auth::credential_links::CREDENTIAL_LINK_PATH,
             get(credential_link_page::get).post(credential_link_page::post),
         );
     let router = if state.first_owner_claim.is_some() {

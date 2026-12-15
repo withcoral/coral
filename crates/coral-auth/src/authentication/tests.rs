@@ -707,3 +707,14 @@ fn change(id: &str) -> ChangeContext {
         TraceId::current_or_new(),
     )
 }
+
+#[tokio::test]
+async fn issuer_is_present_when_signed_in_and_absent_in_local_mode() {
+    let fixture = Fixture::new().await;
+    assert_eq!(
+        fixture.authentication.issuer(),
+        Some("https://auth.example")
+    );
+    let local = PrincipalAuthentication::local(fixture.workspaces, Arc::new(fixture.clock));
+    assert_eq!(local.issuer(), None);
+}

@@ -1319,3 +1319,16 @@ async fn unjoined_credential_holder_eligibility_permits_only_credentialed_users_
         Some("Unjoined Updated")
     );
 }
+
+#[test]
+fn credential_link_url_uses_canonical_path_query_and_redacts_debug() {
+    let base = url::Url::parse("https://auth.example.test/ignored?old=1#frag").unwrap();
+    let secret = "coral_cl_abc+1/2=";
+    let url = super::credential_link_url(&base, secret);
+    let expected = "https://auth.example.test/credential-link?value=coral_cl_abc%2B1%2F2%3D";
+    assert_eq!(url.expose(), expected);
+    let debug = format!("{url:?}");
+    assert!(!debug.contains(secret));
+    assert!(!debug.contains("coral_cl_"));
+    assert_eq!(url.into_zeroizing().as_str(), expected);
+}
