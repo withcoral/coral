@@ -405,7 +405,16 @@ const plateIcons: Record<IconPlateTone, IconName> = {
  * through the same fetcher as the request's own review, so the two make one decision: a press
  * on either sends the review's comment, and both show it saving. After a decision the card
  * keeps its controls, disabled, until the live read removes it. */
-export function QuickDecision({ name, label }: { name: string; label: string }) {
+export function QuickDecision({
+  name,
+  label,
+  unavailable = false,
+}: {
+  name: string
+  label: string
+  /** A newer exact read says this request can no longer be decided, as its open review shows. */
+  unavailable?: boolean
+}) {
   const csrf = useShellCsrf()
   const connected = useActivityConnected()
   const fetcher = useFetcher<typeof action>({ key: name })
@@ -431,7 +440,7 @@ export function QuickDecision({ name, label }: { name: string; label: string }) 
         name="intent"
         value="decline"
         variant="destructive"
-        disabled={decided || !connected || commentInvalid}
+        disabled={decided || unavailable || !connected || commentInvalid}
         ariaLabel={`Decline: ${label}`}
         busy={submitting === 'decline'}
       >
@@ -441,7 +450,7 @@ export function QuickDecision({ name, label }: { name: string; label: string }) 
         type="submit"
         name="intent"
         value="approve"
-        disabled={decided || !connected || commentInvalid}
+        disabled={decided || unavailable || !connected || commentInvalid}
         ariaLabel={`Approve: ${label}`}
         busy={submitting === 'approve'}
       >

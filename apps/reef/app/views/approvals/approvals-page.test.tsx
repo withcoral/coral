@@ -585,6 +585,41 @@ async function addComment(text: string) {
 }
 
 describe('the review panel', () => {
+  // Intent: the drawer has no backdrop, so a card under it must not take Tab, the arrows or a
+  // keyboard press while it is covered.
+  it('keeps the cards under the open drawer out of keyboard reach', async () => {
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(700)
+    vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(1440)
+    const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+    rect.mockImplementation(function (this: HTMLElement) {
+      const card = this.closest('[data-row-item]') === this && this.hasAttribute('data-row-item')
+      const right = card ? (this.textContent?.includes('Delete old files?') ? 1000 : 400) : 0
+      return { right } as DOMRect
+    })
+    try {
+      await renderLive(twoPending(), signalOf('one'), { entry: addressOf(agentAction) })
+      await panel('mail.send')
+      const [open, covered] = document.querySelectorAll('[data-row-item]')
+      await waitFor(() => expect(covered).toHaveAttribute('inert'))
+      expect(open).not.toHaveAttribute('inert')
+    } finally {
+      vi.restoreAllMocks()
+    }
+  })
+
+  // Intent: the open card agrees with its drawer when a newer read ends the request.
+  it('disables the open card when its request can no longer be decided', async () => {
+    const coral = twoPending()
+    coral.reviews![agentAction.action.name] = readingOf(agentAction, {
+      state: 'declined',
+      actionable: false,
+    })
+    await renderLive(coral, signalOf('one'), { entry: addressOf(agentAction) })
+    await panel('mail.send')
+    expect(screen.getByRole('button', { name: 'Approve: Send invoice reminders?' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Approve: Delete old files?' })).toBeEnabled()
+  })
+
   it('opens the exact arguments of a row, and a reload of its address opens them again', async () => {
     const { router } = await renderLive(twoPending(), signalOf('one'))
     expect(screen.queryByRole('region', { name: /^Review / })).not.toBeInTheDocument()
@@ -813,7 +848,9 @@ describe('the review panel', () => {
     coral.read = { approvals: [agentAction], revision: 'two' }
     await userEvent.click(screen.getByRole('button', { name: 'Approve: Delete old files?' }))
     await waitFor(() =>
-      expect(screen.queryByRole('link', { name: 'Delete old files?' })).not.toBeInTheDocument(),
+      expect(
+        screen.queryByRole('link', { name: 'Review: Delete old files?' }),
+      ).not.toBeInTheDocument(),
     )
     expect(openedRequest(router)).toBe(agentAction.action.name)
   })

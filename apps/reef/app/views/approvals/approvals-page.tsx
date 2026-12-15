@@ -1,4 +1,12 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from 'react'
 import { isRouteErrorResponse, useFetcher, useNavigate, useRouteError } from 'react-router'
 import { EmptyPage } from '@/components/empty-page'
 import { useFollowRequiredActions } from '@/lib/use-action-signal'
@@ -174,6 +182,7 @@ export function ApprovalsPage({
   const live = useFollowRequiredActions(workspacePath, 'approvals', revision)
   const history = useHistory(settled, workspacePath)
   const headingId = useId()
+  useInertUnderDrawer(list, selected)
   return (
     <ActionReviewSession request={review?.detail}>
       <ProviderMarksContext value={providers}>
@@ -211,6 +220,12 @@ export function ApprovalsPage({
                           key={pending.action.name}
                           pending={pending}
                           open={pending.action.name === selected}
+                          // The open card agrees with its drawer when a newer read ends the request.
+                          unavailable={
+                            pending.action.name === selected &&
+                            review?.detail.name === selected &&
+                            review.detail.actionable === false
+                          }
                         />
                       ))}
                     </Card.List>
@@ -276,6 +291,38 @@ export function ApprovalsPage({
       </ProviderMarksContext>
     </ActionReviewSession>
   )
+}
+
+/** The drawer floats over the cards without a backdrop, so a card under it stays pressable by
+ * keyboard unless it is made inert: Tab and the arrows would reach a button you cannot see.
+ * A card that the drawer's left edge reaches is inert while the drawer is open. A modal drawer
+ * on a narrow screen already makes the page inert, so this finds the same cards covered. */
+function useInertUnderDrawer(list: RefObject<HTMLDivElement | null>, selected: string | null) {
+  useEffect(() => {
+    const root = list.current
+    if (!selected || !root) return
+    const mark = () => {
+      const drawer = document.querySelector<HTMLElement>(`.${styles.drawer}`)
+      // The drawer is anchored to the right, and offsetWidth excludes its opening transform.
+      const edge = drawer ? window.innerWidth - drawer.offsetWidth : Infinity
+      for (const card of root.querySelectorAll<HTMLElement>('[data-row-item]'))
+        card.toggleAttribute('inert', card.getBoundingClientRect().right > edge)
+    }
+    mark()
+    const observer = new ResizeObserver(mark)
+    observer.observe(root)
+    // The drawer mounts in a portal, possibly after this effect, and sets the edge.
+    const mounted = new MutationObserver(mark)
+    mounted.observe(document.body, { childList: true })
+    window.addEventListener('resize', mark)
+    return () => {
+      observer.disconnect()
+      mounted.disconnect()
+      window.removeEventListener('resize', mark)
+      for (const card of root.querySelectorAll<HTMLElement>('[data-row-item]'))
+        card.removeAttribute('inert')
+    }
+  }, [list, selected])
 }
 
 /** The review of the request the address opens, over the cards. After your decision it moves down the list;
@@ -413,7 +460,15 @@ export function ApprovalsErrorBoundary() {
 
 /** The request as a question, its call and deadline, then its decision and its review. The
  * open card keeps Decline and Approve: they decide the open review's request. */
-function ApprovalCard({ pending, open }: { pending: PendingAction; open: boolean }) {
+function ApprovalCard({
+  pending,
+  open,
+  unavailable,
+}: {
+  pending: PendingAction
+  open: boolean
+  unavailable: boolean
+}) {
   const { action, run } = pending
   const question = approvalQuestion(run)
   const href = reviewHref(action.name)
@@ -424,7 +479,7 @@ function ApprovalCard({ pending, open }: { pending: PendingAction; open: boolean
           <Deadline at={action.deadline} />
         </CallMeta>
         <div className={styles.actions}>
-          <QuickDecision name={action.name} label={question} />
+          <QuickDecision name={action.name} label={question} unavailable={unavailable} />
           <Button.InternalLink
             variant="secondary"
             to={href}

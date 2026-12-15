@@ -130,7 +130,7 @@ const MANY = 200
 const many = Array.from({ length: MANY }, (_, index) => ({
   action: {
     ...approval,
-    name: index === 0 ? approval.name : `${workspace}/approvals/many-${index}`,
+    name: `${workspace}/approvals/many-${index}`,
     callPath: 'coral.providers.calendar.createEvent',
     deadline: minutesAfterStoryNow(13),
   },
@@ -143,8 +143,23 @@ const many = Array.from({ length: MANY }, (_, index) => ({
   },
 }))
 
+// The review is the selected request's own: a calendar call, as the card says.
 export const Hundreds: Story = {
-  args: { ...Pending.args, approvals: many, selected: approval.name, review: reading },
+  args: {
+    ...Pending.args,
+    approvals: many,
+    selected: many[0].action.name,
+    review: {
+      ...reading,
+      detail: {
+        ...reading.detail,
+        name: many[0].action.name,
+        callPath: many[0].action.callPath,
+        providerLabel: 'Calendar',
+      },
+      context: { ...reading.context, run: many[0].run },
+    },
+  },
 }
 
 export const SettledInReview: Story = {

@@ -253,6 +253,16 @@ describe('Table row cursor', () => {
     expect(screen.getByRole('link', { name: 'Review first' })).toHaveFocus()
   })
 
+  // Intent: a card under a drawer is inert, and the arrows must skip it instead of stalling on it.
+  it('skips an inert list item and goes on to the next row', async () => {
+    const Stub = createRoutesStub([{ path: '/', Component: CardsAboveTable }])
+    render(<Stub initialEntries={['/']} />)
+    document.querySelectorAll('[data-row-item]')[1].setAttribute('inert', '')
+    screen.getByRole('button', { name: 'Decide first' }).focus()
+    await userEvent.keyboard('{ArrowDown}')
+    expect(screen.getByRole('link', { name: 'history' })).toHaveFocus()
+  })
+
   // A tab panel kept mounted while hidden must not take the arrows from the visible one.
   it('leaves ↓ to the visible table when another table is hidden', async () => {
     const Stub = createRoutesStub([{ path: '/', Component: HiddenAndVisible }])

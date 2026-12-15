@@ -50,7 +50,10 @@ export function useRowCursor({
       if (step === 0 || !table.current || !(target instanceof Element)) return
       // A table kept mounted in a hidden panel leaves the arrows to the visible one.
       if (table.current.closest('[hidden]')) return
-      const links = [...table.current.querySelectorAll<HTMLElement>(ROW_LINK)]
+      // An inert row, such as a card under a drawer, cannot take focus.
+      const links = [...table.current.querySelectorAll<HTMLElement>(ROW_LINK)].filter(
+        (link) => !link.closest('[inert]'),
+      )
       const filter = filterId ? document.getElementById(filterId) : null
       const row = table.current.contains(target) ? target.closest(ROW) : null
       const at = row ? links.findIndex((link) => row.contains(link)) : -1
