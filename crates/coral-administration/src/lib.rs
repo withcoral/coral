@@ -98,7 +98,7 @@ pub use upstream_lifecycle::{
     DesignateOwner, DesignatedOwner, LifecycleError, LifecycleTarget, MemberSyncOutcome,
     SyncMember, UpstreamLifecycleWorkflow,
 };
-pub use web_push::register_web_push;
+pub use web_push::{SubscriptionChange, update_web_push};
 pub use workspaces::WorkspaceWorkflow;
 
 use coral_db::{Database, Transaction};

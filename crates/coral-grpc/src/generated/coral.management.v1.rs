@@ -5738,12 +5738,15 @@ pub struct RegisterWebPushRequest {
 /// The caller now owns the subscription.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct RegisterWebPushResponse {}
-/// A signed-in page load can renew only the caller's existing subscription.
+/// A signed-in page load never takes another User's subscription.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct RenewWebPushRequest {
     /// The browser's current subscription.
     #[prost(message, optional, tag = "1")]
     pub subscription: ::core::option::Option<WebPushSubscription>,
+    /// Base64url SHA-256 of the requesting Web Session handle, computed by Reef.
+    #[prost(string, tag = "2")]
+    pub web_session_digest: ::prost::alloc::string::String,
 }
 /// Does not reveal whether the browser is registered or who owns it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
@@ -7798,7 +7801,7 @@ pub mod activity_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
-        /// Refreshes the caller's existing subscription without creating or transferring one.
+        /// Renews or restores the caller's subscription without transferring ownership.
         pub async fn renew_web_push(
             &mut self,
             request: impl tonic::IntoRequest<super::RenewWebPushRequest>,
@@ -8408,7 +8411,7 @@ pub(crate) mod activity_service_server {
             tonic::Response<super::RegisterWebPushResponse>,
             tonic::Status,
         >;
-        /// Refreshes the caller's existing subscription without creating or transferring one.
+        /// Renews or restores the caller's subscription without transferring ownership.
         async fn renew_web_push(
             &self,
             request: tonic::Request<super::RenewWebPushRequest>,

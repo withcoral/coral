@@ -69,9 +69,12 @@ it('a page load only renews and never falls back to registration', async () => {
   coral.transport = fakeManagementTransport({
     activity: { registerWebPush: register, renewWebPush: renew },
   })
-  expect((await post('renew', browser)).status).toBe(204)
+  expect((await post('renew', { ...browser, webSessionDigest: 'untrusted' })).status).toBe(204)
   expect(renew).toHaveBeenCalledWith(
-    expect.objectContaining({ subscription: expect.objectContaining(browser) }),
+    expect.objectContaining({
+      subscription: expect.objectContaining(browser),
+      webSessionDigest: createHash('sha256').update('coral_ws_test-session').digest('base64url'),
+    }),
     expect.anything(),
   )
   expect(register).not.toHaveBeenCalled()

@@ -25,7 +25,10 @@ impl SignedIn {
     }
 
     async fn renew(&self, push: &WebPush, url: &str, at: i64) {
-        push.renew(&self.user, url, P256DH, AUTH, UnixNanos::new(at))
+        push.begin_registration(&self.user, url, P256DH, AUTH)
+            .await
+            .unwrap()
+            .renew(UnixNanos::new(at))
             .await
             .unwrap();
     }
@@ -153,9 +156,17 @@ async fn postgres_rechecks_last_use_when_expiry_waited_for_a_renewal() {
     let db = f.database.database();
     let mut tx = db.begin().await.unwrap();
     let browser = Subscription::parse(&PushHosts::default(), url, P256DH, AUTH).unwrap();
-    repository::renew(&mut tx, f.member.user.user_id(), &browser.endpoint, now)
-        .await
-        .unwrap();
+    repository::register(
+        &mut tx,
+        &push.vault,
+        f.member.user.user_id(),
+        &browser,
+        now,
+        false,
+    )
+    .await
+    .unwrap()
+    .unwrap();
     let peer = f.push();
     let pass = tokio::spawn(async move { peer.expire_idle(now).await });
     // Wait for the DELETE to reach this row before releasing the lock.
@@ -205,7 +216,7 @@ async fn a_pass_leaves_excess_idle_browsers_for_the_next_pass() {
 }
 
 #[tokio::test]
-async fn renewal_cannot_reclaim_a_transferred_or_removed_browser() {
+async fn renewal_cannot_reclaim_a_transferred_browser() {
     let f = Fixture::new().await;
     let db = f.database.database();
     let push = f.push();
@@ -223,8 +234,6 @@ async fn renewal_cannot_reclaim_a_transferred_or_removed_browser() {
     );
 
     assert!(push.remove(&f.member.user, url).await.unwrap());
-    f.member.renew(&push, url, 4_000_000).await;
-    assert!(!push.remove(&f.member.user, url).await.unwrap());
 }
 
 #[tokio::test]
@@ -237,7 +246,10 @@ async fn renewal_only_advances_last_use_even_when_it_carries_an_old_secret() {
     let mut expected = repository::subscription_snapshot(&db).await.unwrap();
     let old_secret = URL_SAFE_NO_PAD.encode([7; 16]);
     for at in [1, 3] {
-        push.renew(&f.owner.user, url, P256DH, &old_secret, UnixNanos::new(at))
+        push.begin_registration(&f.owner.user, url, P256DH, &old_secret)
+            .await
+            .unwrap()
+            .renew(UnixNanos::new(at))
             .await
             .unwrap();
         for (_, _, _, last_use) in &mut expected {

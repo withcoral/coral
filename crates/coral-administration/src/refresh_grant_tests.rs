@@ -364,12 +364,70 @@ async fn register_browser(
     url: &str,
     now: UnixNanos,
 ) -> Result<(), coral_notifications::Error> {
-    const P256DH: &str =
-        "BLn9b-VR0ca83knDNZ32dCHGyjJp-1riX9ZTN40MqV8K_LpQmLqxC_DoHvqvFXO_nGdAB4W9dogZb_sM-uV4JbY";
-    crate::register_web_push(
+    update_browser(
         push,
         user,
-        session,
+        crate::SubscriptionChange::Register(session),
+        url,
+        now,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn only_a_live_session_can_restore_a_missing_browser() {
+    use crate::SubscriptionChange::Renew;
+    use coral_auth::user_tokens::test_web_session_digest;
+    let f = Fixture::new().await;
+    let db = f.database.database();
+    let (_dir, push) = f.web_push();
+    let now = UnixNanos::new(NOW);
+    let url = "https://fcm.googleapis.com/send/returning";
+    let owner = test_web_session_digest(&db, f.owner.user_id(), now)
+        .await
+        .unwrap();
+    let member = test_web_session_digest(&db, f.member.user_id(), now)
+        .await
+        .unwrap();
+    for (session, at) in [
+        ("", now),
+        (owner.as_str(), now),
+        (&member, now.saturating_add(Duration::from_hours(1))),
+    ] {
+        assert!(matches!(
+            update_browser(&push, &f.member, Renew(session), url, at).await,
+            Err(coral_notifications::Error::PermissionDenied)
+        ));
+        for user in [&f.member, &f.owner] {
+            assert!(!push.remove(user, url).await.unwrap());
+        }
+    }
+    update_browser(&push, &f.member, Renew(&member), url, now)
+        .await
+        .unwrap();
+    assert!(push.remove(&f.member, url).await.unwrap());
+    register_browser(&push, &f.owner, &owner, url, now)
+        .await
+        .unwrap();
+    update_browser(&push, &f.member, Renew(&member), url, now)
+        .await
+        .unwrap();
+    assert!(push.remove(&f.owner, url).await.unwrap());
+}
+
+async fn update_browser(
+    push: &WebPush,
+    user: &AuthenticatedUser,
+    change: crate::SubscriptionChange<'_>,
+    url: &str,
+    now: UnixNanos,
+) -> Result<(), coral_notifications::Error> {
+    const P256DH: &str =
+        "BLn9b-VR0ca83knDNZ32dCHGyjJp-1riX9ZTN40MqV8K_LpQmLqxC_DoHvqvFXO_nGdAB4W9dogZb_sM-uV4JbY";
+    crate::update_web_push(
+        push,
+        user,
+        change,
         url,
         P256DH,
         "_ordMnz7uTCmrpBTeUV4Bw",
