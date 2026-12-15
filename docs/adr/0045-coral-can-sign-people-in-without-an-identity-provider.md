@@ -35,8 +35,9 @@ Coral has no mail server, and Built-in Sign-in does not add one. Three rules fol
   operator runs one Coral Instance for the claim. The claim never opens again once an Owner exists.
 - **Admission and setting a password are separate.** An Organization Owner can invite a person by email, creating a
   Member with no Sign-in Credential. With [SCIM Provisioning](0049-a-directory-manages-people-through-stable-coral-user-ids.md),
-  the Directory can create the Member instead, and new Owner invitations require explicit permission. In either case
-  the Owner can give the person a **Credential Link** to set a password once. The Directory cannot set a password.
+  the Directory can create the Member instead, and new invitations by an Organization Owner require explicit
+  permission. In either case the Owner can give the person a **Credential Link** to set a password once. The
+  Directory cannot set a password.
 - **A person does not recover by themselves.** A person who lost their password asks an Organization Owner, who makes a
   new Credential Link. When no Organization Owner can sign in, the operator runs a command on the host that prints a
   Credential Link for one Owner. Access to the host and the database is already authority over the deployment.
@@ -132,5 +133,5 @@ cannot establish that anyone has signed in through an identity provider, so it l
 - A new password ends the User's Refresh Grants, so each client that the person connected signs in again. The Web
   Session in which the person changed it stays.
 - A person who uses Reef and an MCP client types the password once for each, and again when each Refresh Grant ends.
-- After a move, join existing local Users before provisioning them. The Directory cannot adopt them by email.
+- After a move, join existing Users before provisioning them. The Directory cannot adopt them by email.
 - An invite always creates a new User. A matching email alone cannot bring back a removed User.

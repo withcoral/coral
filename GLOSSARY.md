@@ -134,14 +134,15 @@ Conflicting emails do not merge Users or transfer access. Workspace Owners can s
 and Agent-creator views. Members can see their own profile and the names and emails of the designated Owners, but not
 the profiles or private work of other Members. Organization Owners can see the designated Owners of every Workspace.
 
-While SCIM Provisioning is configured, the Directory alone sets each managed User's name and email. The primary
-email supplied by the Directory counts as verified. Signing in leaves that profile unchanged.
+While SCIM Provisioning is configured, the Directory alone sets each managed User's name and email. A Directory
+write cannot give a User an email that another User with a current Organization Membership holds, enabled or
+disabled. The primary email supplied by the Directory counts as verified. Signing in leaves that profile unchanged.
 
-With Built-in Sign-in, the email is what a person types to sign in. No two current members, enabled or disabled,
-hold the same one. Coral compares emails without regard to case. The first Organization Owner sets their email at
-the claim. For profiles under local control, an Organization Owner sets the email on invitation and only an Owner
-can change it. Coral does not check that the person holds that address. The User sets their own name while the
-profile is under local control.
+With Built-in Sign-in, the email is what a person types to sign in. No two Users with a current Organization
+Membership, enabled or disabled, hold the same one. Coral compares emails without regard to case. The first
+Organization Owner sets their email at the claim. For profiles under local control, an Organization Owner sets the
+email on invitation and only an Owner can change it. Coral does not check that the person holds that address. The User
+sets their own name while the profile is under local control.
 
 At first sign-in through an Identity Provider, a verified email alone can join only a current invitation with
 neither a User Identifier nor a Sign-in Credential. An OIDC provider states that the email is verified or the
@@ -155,12 +156,12 @@ has at most one. Built-in Sign-in and local mode have none. Coral knows only the
 which is distinct from a Provider.
 _Avoid_: IdP (outside code), SSO provider, broker, tenant
 
-**Directory**: The system that supplies the Organization's people to Coral through **SCIM Provisioning**. In an
-OIDC or SAML deployment the **Identity Provider** is the Directory, while with Built-in Sign-in the Directory
+**Directory**: The system that supplies the Organization's people to Coral through SCIM Provisioning. In an
+OIDC or SAML deployment the Identity Provider is the Directory, while with Built-in Sign-in the Directory
 signs nobody in.
 _Avoid_: Provider, sign-in mode
 
-**SCIM Provisioning**: The **Enterprise Feature** through which one **Directory** creates, changes, suspends and
+**SCIM Provisioning**: The Enterprise Feature through which one Directory creates, changes, suspends and
 reactivates people in Coral using SCIM 2.0. The Directory manages a User who holds either of its User Identifiers.
 _Avoid_: password provisioning, group sync
 
@@ -334,12 +335,12 @@ change.
 When a Directory changes a User, Coral acts and the User is the target. The event names the channel through which
 the change arrived. For SCIM Provisioning it also names the request method. The Directory holds no Organization role.
 
-Organization Owners can inspect Organization Membership events and the events for their own governance actions: Owner
-assignment, archive, restore, and Secret Store grants and revocations. A Workspace Owner can inspect that Workspace's
-Workspace, Membership, Agent, Agent Private Tool, Provider, Credential Route, policy, and shared or Agent Provider
-Account events. A User can inspect events for their own Provider Accounts, Membership, and Private Tools. Every Member
-User can inspect Shared Tool events. Ownership does not expose another User's private work, and Agents cannot browse
-these events.
+Organization Owners can inspect Organization Membership events, events for Directory changes to Users, and the events
+for their own governance actions: Owner assignment, archive, restore, and Secret Store grants and revocations. A
+Workspace Owner can inspect that Workspace's Workspace, Membership, Agent, Agent Private Tool, Provider, Credential
+Route, policy, and shared or Agent Provider Account events. A User can inspect events for their own Provider Accounts,
+Membership, and Private Tools. Every Member User can inspect Shared Tool events. Ownership does not expose another
+User's private work, and Agents cannot browse these events.
 
 Each event belongs to the domain that owns the changed state. It is not reconstructed from telemetry or duplicated as a
 Program Run Event.

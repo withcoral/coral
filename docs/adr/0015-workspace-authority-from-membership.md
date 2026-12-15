@@ -33,9 +33,9 @@ listener can remove an unjoined invitation when it is removed upstream. This exc
 email who holds neither a User Identifier nor a Sign-in Credential and is not the sole designated Owner of a Workspace.
 
 With [SCIM Provisioning](0049-a-directory-manages-people-through-stable-coral-user-ids.md), a delete from the
-Directory suspends the User and removes nothing, even before first sign-in. While provisioning is configured, an
-Organization Owner can remove a User the Directory manages only after suspension. An Owner therefore cannot use
-removal to overrule an upstream decision to keep the person active.
+Directory suspends the User and never removes the Organization Membership, even before first sign-in. While
+provisioning is configured, an Organization Owner can remove a User the Directory manages only after suspension. An
+Owner therefore cannot use removal to overrule an upstream decision to keep the person active.
 
 Suspension comes only from upstream. Reef has no separate disable switch
 ([#3718](https://github.com/withcoral/coral/issues/3718)). SCIM Provisioning and the lifecycle listener change the
