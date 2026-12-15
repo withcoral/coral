@@ -1,7 +1,9 @@
 use super::status::{self, invalid, safe_status};
 use super::workspaces::{RollingPageToken, auth_error, change, error, invite_mode, profile};
 use super::{GrpcServices, ResourcePath, management as wire};
-use coral_auth::credential_links::{CredentialLinkIssuance, credential_link_url};
+use coral_auth::credential_links::{
+    CredentialLinkIssuance, IssuedCredentialLink, credential_link_url,
+};
 use coral_workspace::{
     IfMatch, InviteMode, MemberCursor, MemberOrder, OrganizationMemberState,
     OrganizationMembershipQuery, OrganizationRole, RequestId, UserId, parse_list_query,
@@ -86,7 +88,10 @@ impl GrpcServices {
         view
     }
 
-    fn credential_link_base_url(&self) -> Result<Url, Status> {
+    fn credential_link_base_url(&self, needed: bool) -> Result<Option<Url>, Status> {
+        if !needed {
+            return Ok(None);
+        }
         let issuer = self
             .context
             .authentication
@@ -96,8 +101,18 @@ impl GrpcServices {
         if !matches!(url.scheme(), "http" | "https") || url.host().is_none() {
             return Err(status::internal());
         }
-        Ok(url)
+        Ok(Some(url))
     }
+}
+
+fn format_credential_link(
+    auth_public_url: Option<&Url>,
+    issued: &IssuedCredentialLink,
+) -> Result<String, Status> {
+    let auth_public_url = auth_public_url.ok_or_else(status::internal)?;
+    Ok(credential_link_url(auth_public_url, issued.value.expose())
+        .expose()
+        .to_owned())
 }
 
 fn parse_role(value: i32) -> Result<OrganizationRole, Status> {
@@ -253,9 +268,8 @@ impl wire::organization_membership_service_server::OrganizationMembershipService
         let actor = self.management_user(&request).await?;
         let input = request.into_inner();
         let request_id = RequestId::parse(&input.request_id).map_err(error)?;
-        let auth_public_url = (self.context.invite_mode == InviteMode::CredentialLink)
-            .then(|| self.credential_link_base_url())
-            .transpose()?;
+        let auth_public_url =
+            self.credential_link_base_url(self.context.invite_mode == InviteMode::CredentialLink)?;
         let invited = self
             .organization_people
             .invite(
@@ -268,12 +282,8 @@ impl wire::organization_membership_service_server::OrganizationMembershipService
             .map_err(people_error)?;
         let credential_link = invited
             .credential_link
-            .map(|issued| -> Result<String, Status> {
-                let auth_public_url = auth_public_url.as_ref().ok_or_else(status::internal)?;
-                Ok(credential_link_url(auth_public_url, issued.value.expose())
-                    .expose()
-                    .to_owned())
-            })
+            .as_ref()
+            .map(|issued| format_credential_link(auth_public_url.as_ref(), issued))
             .transpose()?;
         Ok(Response::new(wire::InviteOrganizationMemberResponse {
             membership: Some(self.listed_membership(invited.member)),
@@ -308,19 +318,15 @@ impl wire::organization_membership_service_server::OrganizationMembershipService
             self.context.authentication.signs_in(),
             self.context.invite_mode,
         );
-        let auth_public_url = (issuance != CredentialLinkIssuance::Off)
-            .then(|| self.credential_link_base_url())
-            .transpose()?;
+        let auth_public_url =
+            self.credential_link_base_url(issuance != CredentialLinkIssuance::Off)?;
         let issued = self
             .organization_people
             .make_credential_link(&actor, &user, &request_id, issuance, actor.now())
             .await
             .map_err(people_error)?;
-        let auth_public_url = auth_public_url.ok_or_else(status::internal)?;
         Ok(Response::new(wire::MakeCredentialLinkResponse {
-            credential_link: credential_link_url(&auth_public_url, issued.value.expose())
-                .expose()
-                .to_owned(),
+            credential_link: format_credential_link(auth_public_url.as_ref(), &issued)?,
         }))
     }
 

@@ -13,10 +13,8 @@ use axum::extract::{RawQuery, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::Response;
 use coral_auth::credential_links::{
-    self, CredentialLinkEligibility, CredentialLinkError, InspectedCredentialLink,
-};
-pub use coral_auth::credential_links::{
-    CREDENTIAL_LINK_PATH, CredentialLinkUrl, credential_link_url,
+    self, CREDENTIAL_LINK_PATH, CredentialLinkEligibility, CredentialLinkError,
+    InspectedCredentialLink,
 };
 use coral_auth::sign_in_credentials::{NewPassword, PasswordRefusal};
 use coral_db::UnixNanos;
