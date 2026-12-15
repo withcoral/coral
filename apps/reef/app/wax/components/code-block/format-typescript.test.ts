@@ -23,7 +23,12 @@ it('prints a top-level return without merging unary signs or duplicating an arro
   expect(view?.code).toBe('const x = -(-n);\nreturn items.map((i) => i.id + +x);')
 })
 
-it.each(['', 'const x = {{{', 'return 1;', 'a'.repeat(200_001)])(
+it.each([
+  '',
+  'const x = {{{',
+  'return await coral.providers.github.issues.list({ owner: "withcoral", repo: "coral", state: "open", perPage: 50 });',
+  'a'.repeat(200_001),
+])(
   'keeps the original for empty, invalid, unchanged or oversized source (case %#)',
   async (source) => {
     expect(await formatTypeScript(source)).toBeNull()

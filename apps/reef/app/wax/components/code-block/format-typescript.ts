@@ -19,7 +19,8 @@ export async function formatTypeScript(source: string, line?: number, column = 1
     const { formatted, cursorOffset } = await formatWithCursor(source, {
       parser: 'babel-ts',
       plugins: [babel, estree],
-      printWidth: 100,
+      // Leave room for readable calls around 100 columns without rewrapping them.
+      printWidth: 120,
       cursorOffset: line === undefined ? -1 : offsetAt(source, line, column),
     })
     const code = formatted.trimEnd()
