@@ -45,12 +45,12 @@ export const cardButton = style({
   },
 })
 
-// The whole border and a light tint in Wax green. The border is a shape, so the card reads as
-// open without colour alone, and it keeps the card's corners.
+// The whole border in the selected row's dark mark, on its subtle grey tint. The thicker dark
+// border is a shape, so the card reads as open without colour alone.
 export const cardSelected = style({
-  background: theme.content.successBackground,
-  borderColor: theme.pill.green.stroke,
-  boxShadow: `0 0 0 1px ${theme.pill.green.stroke}, ${theme.elevation.e1}`,
+  background: theme.surface.onMainContent,
+  borderColor: theme.content.primary,
+  boxShadow: `0 0 0 1px ${theme.content.primary}, ${theme.elevation.e1}`,
 })
 
 export const header = style({

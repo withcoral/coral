@@ -27,7 +27,7 @@ interface CardBaseProps {
   headerPill?: CardHeaderPill
   icon?: ReactNode
   interactive?: boolean
-  /** Marks the card whose detail is open elsewhere, with a green border and tint. */
+  /** Marks the card whose detail is open elsewhere, with a dark border and grey tint. */
   selected?: boolean
   title: string
 }
