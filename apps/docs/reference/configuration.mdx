@@ -595,7 +595,6 @@ The Coral UI keeps your users signed in through a web session that Coral holds. 
 `mode` sets how your users sign in. A deployment uses one sign-in mode at a time.
 
 - Without `mode`, or with `mode = "oidc"`, Coral signs users in through an OIDC identity provider. See [Sign in with OIDC](#sign-in-with-oidc).
-- With `mode = "built-in"`, Coral checks email and password credentials itself, with no identity provider. See [Built-in sign-in](#built-in-sign-in).
 - With `mode = "saml"`, Coral signs users in with SAML 2.0. See [Sign in with SAML](#sign-in-with-saml).
 
 Each mode accepts only its own keys. If `[auth.provider]` holds a key that the mode does not know, such as a key of another mode, Coral does not start. The error names the key and the mode. For example, `required_claims` and `[auth.provider.access_token]` apply to OIDC only.
@@ -626,25 +625,6 @@ Register `<listeners.auth.public_url>/auth/oidc/callback` as the redirect URI at
 `auth_params` cannot set `response_type`, `response_mode`, `client_id`, `redirect_uri`, `scope`, `state`, `nonce`, `code_challenge` or `code_challenge_method`. Coral sets these itself.
 
 Each `required_claims` value is a string, a boolean, a number, or an array of those. Write the value as the ID token spells it: `3` does not match `3.0`. Put a date or a time in quotes.
-
-#### Built-in sign-in
-
-With `mode = "built-in"`, your users sign in with an email address and password that Coral checks itself, in the Coral UI and in MCP clients. Built-in sign-in works in both the Community Edition and the Enterprise Edition, in every build of Coral.
-
-```toml
-[auth.provider]
-mode = "built-in"
-```
-
-| Key    | Description                                                                                                           | Required                  | Default |
-| ------ | --------------------------------------------------------------------------------------------------------------------- | ------------------------- | ------- |
-| `mode` | Set it to `"built-in"` to sign users in with passwords that Coral checks itself. Without `mode`, Coral uses `"oidc"`. | Yes, for built-in sign-in | `oidc`  |
-
-- **No extra provider keys.** Built-in sign-in takes no other key in `[auth.provider]`. Extra keys such as `issuer`, `bootstrap_owner_subject`, `admission`, or `[auth.provider.access_token]` stop Coral from starting.
-- **Required listener and session settings.** Configure [`[listeners.auth]`](#listenersauth) `public_url` (`https`, or `http` on a loopback host), [`[listeners.mcp]`](#listenersmcp) `public_url`, [`[listeners.web]`](#listenersweb) `public_url`, and [`[auth.session]`](#authsession), as with every sign-in mode.
-- **First organization owner.** While the organization has no owner, Coral prints a one-time claim link (`<listeners.auth.public_url>/claim?value=...`) to stdout when it starts. The link lives only in the memory of the Coral process that printed it; restarting before anyone claims prints a new link. Run one Coral process while claiming: each process accepts only its own link. Once an owner exists, startup prints no claim link and the claim does not open again.
-- **Owner recovery.** Coral sends no email. Organization owners admit new members and issue password resets with single-use credential links. If no organization owner can sign in, run `coral recover-owner <email>` on the host (with Coral stopped or running) to print a single-use, 7-day credential link for that enabled organization owner.
-- **No way back from an identity provider.** A deployment can move from built-in sign-in to OIDC or SAML later, but it cannot move back. Coral refuses to start with `mode = "built-in"` once any user holds an identifier from an identity provider.
 
 #### Sign in with SAML
 
