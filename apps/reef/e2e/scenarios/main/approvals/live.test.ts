@@ -178,6 +178,16 @@ test('A request reaches the sidebar on any page, and a decision on the Approvals
         const panel = page.getByRole('region', { name: `Review ${CALL_PATH}`, exact: true })
         await panel.getByText('This call has no arguments.').waitFor()
         const opened = new URL(page.url()).searchParams.get('request')
+        // The remaining card's own request is where the drawer must go, not just away from this one.
+        const next = new URL(
+          (await rows
+            .nth(1)
+            .getByRole('link', { name: /^Review: / })
+            .getAttribute('href')) ?? '',
+          page.url(),
+        ).searchParams.get('request')
+        expect(next).not.toBeNull()
+        expect(next).not.toBe(opened)
         await panel.locator('summary').filter({ hasText: 'Add a comment' }).click()
         await panel.getByRole('textbox', { name: 'Comment (optional)' }).fill('From the card')
         await rows
@@ -186,7 +196,11 @@ test('A request reaches the sidebar on any page, and a decision on the Approvals
           .click()
         await expect.poll(() => rows.count()).toBe(1)
         await expect.poll(() => calls).toBe(before + 1)
-        await expect.poll(() => new URL(page.url()).searchParams.get('request')).not.toBe(opened)
+        await expect.poll(() => new URL(page.url()).searchParams.get('request')).toBe(next)
+        await expect(rows.first().getByRole('link', { name: /^Review: / })).toHaveAttribute(
+          'aria-current',
+          'true',
+        )
         await panel.getByText('This call has no arguments.').waitFor()
         await expect.poll(() => history.count()).toBe(settled + 1)
         await page.keyboard.press('Escape')
