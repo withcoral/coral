@@ -13,7 +13,7 @@ import {
 import { cloudActionFailure, cloudBillingView } from '@/lib/cloud.server'
 import { runtimeConfigContext } from '@/lib/runtime-config.server'
 import { BillingPage } from '@/views/cloud/billing-page'
-import { type CloudPlanId, minSpendLimitDollars, parseSpendLimitCents } from '@/views/cloud/types'
+import { parseSpendLimitCents } from '@/views/cloud/types'
 
 export { ManagementErrorBoundary as ErrorBoundary } from '@/views/management/management-error'
 
@@ -72,23 +72,21 @@ export async function action({ request, context }: Route.ActionArgs) {
     try {
       if (mode === 'clear') {
         await api.setCloudSpendLimit({})
-        return data({ error: null, message: 'Removed monthly spend limit.' })
+        return data({ error: null, message: 'Removed monthly overage limit.' })
       }
-      const rawPlan = form.get('plan')
-      const plan: CloudPlanId = rawPlan === 'enterprise' ? 'enterprise' : 'team'
-      const cents = parseSpendLimitCents(field(form, 'dollars', 32), plan)
+      const cents = parseSpendLimitCents(field(form, 'dollars', 32))
       if (cents === null) {
         return data(
           {
-            error: `Enter a monthly spend limit of at least $${minSpendLimitDollars(plan)}.`,
+            error: 'Enter a monthly overage limit of $0 or more.',
           },
           { status: 400 },
         )
       }
       await api.setCloudSpendLimit({ monthlySpendLimitCents: cents })
-      return data({ error: null, message: 'Saved monthly spend limit.' })
+      return data({ error: null, message: 'Saved monthly overage limit.' })
     } catch (error) {
-      return cloudActionFailure(error, 'Coral could not save your monthly spend limit. ')
+      return cloudActionFailure(error, 'Coral could not save your monthly overage limit. ')
     }
   }
 

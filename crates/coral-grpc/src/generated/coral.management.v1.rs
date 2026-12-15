@@ -12675,10 +12675,10 @@ pub struct SwitchCloudPlanRequest {
     #[prost(enumeration = "CloudPlan", tag = "1")]
     pub plan: i32,
 }
-/// Sets or clears the Organization's optional monthly spend cap.
+/// Sets or clears the Organization's optional monthly overage spend limit.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct SetCloudSpendLimitRequest {
-    /// Total monthly spend cap in cents, or unset to remove the cap.
+    /// Monthly overage spend limit in cents (`0` or more), or unset to remove the limit.
     #[prost(uint64, optional, tag = "1")]
     pub monthly_spend_limit_cents: ::core::option::Option<u64>,
 }
@@ -12739,7 +12739,7 @@ pub struct CloudBilling {
     /// Current billing-period Execution counts and estimated overage.
     #[prost(message, optional, tag = "10")]
     pub executions: ::core::option::Option<CloudExecutionUsage>,
-    /// Optional total monthly spend cap in cents; unset when uncapped.
+    /// Optional monthly overage spend limit in cents (`0` or more); unset when uncapped.
     #[prost(uint64, optional, tag = "11")]
     pub monthly_spend_limit_cents: ::core::option::Option<u64>,
     /// Current Execution pause reason, or `CLOUD_EXECUTIONS_PAUSED_REASON_UNSPECIFIED` when live.
@@ -12970,7 +12970,7 @@ pub mod cloud_service_client {
             self
         }
         /// Reads the Organization's current Plan, Subscription state, Execution usage,
-        /// and monthly spend limit, refreshing Coral's cached Cloud state.
+        /// and monthly overage spend limit, refreshing Coral's cached Cloud state.
         pub async fn get_cloud_billing(
             &mut self,
             request: impl tonic::IntoRequest<super::GetCloudBillingRequest>,
@@ -13025,7 +13025,7 @@ pub mod cloud_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
-        /// Sets or clears the Organization's optional monthly spend limit.
+        /// Sets or clears the Organization's optional monthly overage spend limit.
         pub async fn set_cloud_spend_limit(
             &mut self,
             request: impl tonic::IntoRequest<super::SetCloudSpendLimitRequest>,
@@ -13131,7 +13131,7 @@ pub(crate) mod cloud_service_server {
     #[async_trait]
     pub trait CloudService: std::marker::Send + std::marker::Sync + 'static {
         /// Reads the Organization's current Plan, Subscription state, Execution usage,
-        /// and monthly spend limit, refreshing Coral's cached Cloud state.
+        /// and monthly overage spend limit, refreshing Coral's cached Cloud state.
         async fn get_cloud_billing(
             &self,
             request: tonic::Request<super::GetCloudBillingRequest>,
@@ -13142,7 +13142,7 @@ pub(crate) mod cloud_service_server {
             &self,
             request: tonic::Request<super::SwitchCloudPlanRequest>,
         ) -> std::result::Result<tonic::Response<super::CloudBilling>, tonic::Status>;
-        /// Sets or clears the Organization's optional monthly spend limit.
+        /// Sets or clears the Organization's optional monthly overage spend limit.
         async fn set_cloud_spend_limit(
             &self,
             request: tonic::Request<super::SetCloudSpendLimitRequest>,

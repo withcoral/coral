@@ -48,6 +48,9 @@ pub use coral_credentials::{BearerToken as CloudToken, BearerTokenError as Cloud
 /// Minimum character length for a Cell Control Plane bearer token.
 pub const MIN_CLOUD_TOKEN_CHARS: usize = CloudToken::MIN_LEN;
 
+/// Maximum IEEE-754 exact JSON integer (`Number.MAX_SAFE_INTEGER`, `2^53 - 1`).
+const MAX_JSON_SAFE_INTEGER: u64 = (1 << 53) - 1;
+
 const MAX_CONTROL_PLANE_RESPONSE_BYTES: usize = 64 * 1024;
 
 /// Managed-service Organization Plan.
@@ -80,12 +83,11 @@ impl CloudPlan {
         }
     }
 
-    /// Minimum monthly spend limit in cents (`9900` on Team, `49900` on Enterprise).
+    /// Minimum monthly overage spend limit in cents (`0`, pausing new Executions at `included`).
     #[must_use]
     pub const fn min_spend_limit_cents(self) -> u64 {
         match self {
-            Self::Team => 9_900,
-            Self::Enterprise => 49_900,
+            Self::Team | Self::Enterprise => 0,
         }
     }
 
@@ -105,7 +107,7 @@ impl CloudPlan {
 pub enum ExecutionsPausedReason {
     /// Subscription is `unpaid` or `canceled`.
     PaymentRequired,
-    /// Current billing-period spend reached `monthlySpendLimitCents`.
+    /// Current billing-period overage spend reached `monthlySpendLimitCents`.
     SpendLimitReached,
 }
 
@@ -214,7 +216,7 @@ pub struct CloudBilling {
     pub collection_method: CloudCollectionMethod,
     /// Current billing-period Execution counts and estimated overage.
     pub executions: CloudExecutionUsage,
-    /// Optional total monthly spend cap in cents (`None` when uncapped).
+    /// Optional monthly overage spend limit in cents (`None` when uncapped).
     pub monthly_spend_limit_cents: Option<u64>,
     /// Current pause state, if any.
     pub executions_paused_reason: Option<ExecutionsPausedReason>,
@@ -758,11 +760,11 @@ impl CloudModule {
         self.persist_authoritative_billing_response(response).await
     }
 
-    /// Sets or clears the Organization's monthly spend cap via `PUT ${cloud.url}/billing/spend-cap` (Owner-only).
+    /// Sets or clears the Organization's monthly overage spend cap via `PUT ${cloud.url}/billing/spend-cap` (Owner-only).
     ///
     /// # Errors
     ///
-    /// Denies non-Owners and rejects caps below the active Plan's minimum base fee (`$99.00` or `$499.00`).
+    /// Denies non-Owners and rejects values that exceed JSON safe-integer precision.
     pub async fn set_spend_limit(
         &self,
         actor: &AuthenticatedUser,
@@ -775,7 +777,6 @@ impl CloudModule {
         }
 
         self.inner.organization.check_owner(actor).await?;
-        self.refresh_from_database().await?;
         let min_cents = self
             .inner
             .cached
@@ -785,10 +786,10 @@ impl CloudModule {
             .unwrap_or(CloudPlan::Team)
             .min_spend_limit_cents();
         if let Some(cents) = monthly_spend_limit_cents
-            && cents < min_cents
+            && !(min_cents..=MAX_JSON_SAFE_INTEGER).contains(&cents)
         {
             return Err(CloudError::InvalidInput(
-                "monthly spend limit is below the Plan minimum",
+                "monthly overage limit is out of range",
             ));
         }
         let response = self

@@ -121,7 +121,7 @@ async fn cloud_service_enforces_owner_access_and_projects_billing_and_pause_stat
     Mock::given(method("PUT"))
         .and(path("/internal/v1/cell/billing/spend-cap"))
         .and(header("authorization", expected_auth.as_str()))
-        .and(body_json(json!({ "monthlySpendLimitCents": 49_900 })))
+        .and(body_json(json!({ "monthlySpendLimitCents": 0 })))
         .respond_with(ResponseTemplate::new(200).set_body_json(billing_payload(
             "enterprise",
             vec!["external-secret-stores"],
@@ -129,8 +129,44 @@ async fn cloud_service_enforces_owner_access_and_projects_billing_and_pause_stat
             None,
             100_000,
             100_000,
-            Some(49_900),
+            Some(0),
             Some("spend_limit_reached"),
+        )))
+        .expect(1)
+        .mount(&cp)
+        .await;
+
+    Mock::given(method("PUT"))
+        .and(path("/internal/v1/cell/billing/spend-cap"))
+        .and(header("authorization", expected_auth.as_str()))
+        .and(body_json(json!({ "monthlySpendLimitCents": 25_000_000 })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(billing_payload(
+            "enterprise",
+            vec!["external-secret-stores"],
+            "active",
+            None,
+            100_000,
+            100_000,
+            Some(25_000_000),
+            None,
+        )))
+        .expect(1)
+        .mount(&cp)
+        .await;
+
+    Mock::given(method("PUT"))
+        .and(path("/internal/v1/cell/billing/spend-cap"))
+        .and(header("authorization", expected_auth.as_str()))
+        .and(body_json(json!({ "monthlySpendLimitCents": null })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(billing_payload(
+            "enterprise",
+            vec!["external-secret-stores"],
+            "active",
+            None,
+            100_000,
+            100_000,
+            None,
+            None,
         )))
         .expect(1)
         .mount(&cp)
@@ -248,7 +284,7 @@ async fn cloud_service_enforces_owner_access_and_projects_billing_and_pause_stat
         .cloud_service()
         .set_cloud_spend_limit(request(
             management::SetCloudSpendLimitRequest {
-                monthly_spend_limit_cents: Some(49_900),
+                monthly_spend_limit_cents: Some(0),
             },
             &owner_token,
             "reef",
@@ -256,12 +292,33 @@ async fn cloud_service_enforces_owner_access_and_projects_billing_and_pause_stat
         .await
         .unwrap()
         .into_inner();
+    assert_eq!(capped.monthly_spend_limit_cents, Some(0));
     assert_eq!(
         capped.executions_paused_reason,
         management::CloudExecutionsPausedReason::SpendLimitReached as i32
     );
 
-    // Member GetEdition now reflects Enterprise + SpendLimitReached + organization_name = "acme"!
+    // Values above JSON `Number.MAX_SAFE_INTEGER` (`1 << 53`) are rejected with INVALID_ARGUMENT
+    // without calling the Control Plane or altering cached pause state.
+    let requests_before_invalid = cp.received_requests().await.unwrap().len();
+    let over_max = f
+        .cloud_service()
+        .set_cloud_spend_limit(request(
+            management::SetCloudSpendLimitRequest {
+                monthly_spend_limit_cents: Some(1 << 53),
+            },
+            &owner_token,
+            "reef",
+        ))
+        .await
+        .unwrap_err();
+    assert_eq!((over_max.code(), error_reason(&over_max).as_str()), INVALID);
+    assert_eq!(
+        cp.received_requests().await.unwrap().len(),
+        requests_before_invalid
+    );
+
+    // Member GetEdition still reflects Enterprise + SpendLimitReached + organization_name = "acme"!
     let member_edition = f
         .editions()
         .get_edition(request(
@@ -282,6 +339,38 @@ async fn cloud_service_enforces_owner_access_and_projects_billing_and_pause_stat
         member_edition.executions_paused_reason,
         management::CloudExecutionsPausedReason::SpendLimitReached as i32
     );
+
+    let raised = f
+        .cloud_service()
+        .set_cloud_spend_limit(request(
+            management::SetCloudSpendLimitRequest {
+                monthly_spend_limit_cents: Some(25_000_000),
+            },
+            &owner_token,
+            "reef",
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(raised.monthly_spend_limit_cents, Some(25_000_000));
+    assert_eq!(
+        raised.executions_paused_reason,
+        management::CloudExecutionsPausedReason::Unspecified as i32
+    );
+
+    let cleared = f
+        .cloud_service()
+        .set_cloud_spend_limit(request(
+            management::SetCloudSpendLimitRequest {
+                monthly_spend_limit_cents: None,
+            },
+            &owner_token,
+            "reef",
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(cleared.monthly_spend_limit_cents, None);
 
     // Lifecycle push updating pause updates GetEdition immediately.
     f.cloud

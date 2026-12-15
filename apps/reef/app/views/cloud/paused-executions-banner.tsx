@@ -43,7 +43,7 @@ export function PausedExecutionsBanner({
     ) : (
       <Banner
         variant="warning"
-        title="Program executions are paused: monthly spend limit reached"
+        title="Program executions are paused: monthly overage limit reached"
         action={
           organizationOwner ? (
             <Button.InternalLink
@@ -51,14 +51,14 @@ export function PausedExecutionsBanner({
               to={`${settingsPath.organizationBilling}#spend-limit`}
               variant="secondary"
             >
-              Adjust spend limit
+              Adjust overage limit
             </Button.InternalLink>
           ) : undefined
         }
       >
         {organizationOwner
-          ? 'Increase or remove your monthly spend limit to resume program executions.'
-          : 'Ask an organization owner to increase or remove the monthly spend limit.'}
+          ? 'Increase or remove your monthly overage limit to resume program executions.'
+          : 'Ask an organization owner to increase or remove the monthly overage limit.'}
       </Banner>
     )
 

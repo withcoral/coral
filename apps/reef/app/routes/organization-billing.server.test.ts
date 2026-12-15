@@ -167,64 +167,48 @@ it('switches between Team and Enterprise plans and rejects unknown plan values',
   await expect(post({ intent: 'switchPlan', plan: 'pro' })).rejects.toMatchObject({ status: 400 })
 })
 
-it('validates plan minimum spend limits without a second getCloudBilling round-trip, sets cents, and clears the spend limit', async () => {
-  // Team requires >= $99.
-  const tooLowTeam = await post({
-    intent: 'setSpendLimit',
-    limitMode: 'set',
-    plan: 'team',
-    dollars: '98',
-  })
-  expect(tooLowTeam).toMatchObject({
-    data: { error: 'Enter a monthly spend limit of at least $99.' },
-    init: { status: 400 },
-  })
+it('validates $0+ monthly overage limits without an extra getCloudBilling round-trip, sets cents, and clears the limit', async () => {
+  // Invalid inputs (negative, malformed comma grouping, >2 decimal places, > MAX_SAFE_INTEGER) fail with 400.
+  for (const invalidDollars of ['', '-1', '99,00', '1.999', '90071992547409.92']) {
+    const rejected = await post({
+      intent: 'setSpendLimit',
+      limitMode: 'set',
+      dollars: invalidDollars,
+    })
+    expect(rejected).toMatchObject({
+      data: { error: 'Enter a monthly overage limit of $0 or more.' },
+      init: { status: 400 },
+    })
+  }
   expect(setSpendLimit).not.toHaveBeenCalled()
 
-  // Malformed comma grouping (`99,00`) is rejected rather than parsed as $9,900.
-  const malformedComma = await post({
-    intent: 'setSpendLimit',
-    limitMode: 'set',
-    plan: 'team',
-    dollars: '99,00',
-  })
-  expect(malformedComma).toMatchObject({
-    data: { error: 'Enter a monthly spend limit of at least $99.' },
-    init: { status: 400 },
-  })
-  expect(setSpendLimit).not.toHaveBeenCalled()
-
-  // Enterprise requires >= $499.
-  billing.plan = CloudPlan.ENTERPRISE
-  const tooLowEnterprise = await post({
-    intent: 'setSpendLimit',
-    limitMode: 'set',
-    plan: 'enterprise',
-    dollars: '250',
-  })
-  expect(tooLowEnterprise).toMatchObject({
-    data: { error: 'Enter a monthly spend limit of at least $499.' },
-    init: { status: 400 },
-  })
-  expect(setSpendLimit).not.toHaveBeenCalled()
-
-  // Valid Enterprise limit ($650.50 -> 65050n) makes zero extra getCloudBilling calls.
-  const saved = await post({
-    intent: 'setSpendLimit',
-    limitMode: 'set',
-    plan: 'enterprise',
-    dollars: '650.50',
-  })
-  expect(saved).toMatchObject({
-    data: { error: null, message: 'Saved monthly spend limit.' },
-  })
-  expect(setSpendLimit).toHaveBeenCalledExactlyOnceWith(65050n)
+  // Valid $0..=MAX_SAFE_INTEGER overage limits convert to exact cents without float rounding.
+  const validCases: Array<[string, bigint]> = [
+    ['0', 0n],
+    ['$0.00', 0n],
+    ['25', 2500n],
+    ['1,000', 100000n],
+    ['650.50', 65050n],
+    ['250,000', 25000000n],
+    ['90071992547409.91', BigInt(Number.MAX_SAFE_INTEGER)],
+  ]
+  for (const [dollars, expectedCents] of validCases) {
+    const saved = await post({
+      intent: 'setSpendLimit',
+      limitMode: 'set',
+      dollars,
+    })
+    expect(saved).toMatchObject({
+      data: { error: null, message: 'Saved monthly overage limit.' },
+    })
+    expect(setSpendLimit).toHaveBeenLastCalledWith(expectedCents)
+  }
   expect(getBilling).not.toHaveBeenCalled()
 
   // Clear limit -> undefined.
   const cleared = await post({ intent: 'setSpendLimit', limitMode: 'clear' })
   expect(cleared).toMatchObject({
-    data: { error: null, message: 'Removed monthly spend limit.' },
+    data: { error: null, message: 'Removed monthly overage limit.' },
   })
   expect(setSpendLimit).toHaveBeenLastCalledWith(undefined)
 })

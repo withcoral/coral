@@ -13,9 +13,9 @@ import {
   type CloudBillingView,
   type CloudPlanId,
   type CloudSubscriptionStateId,
+  formatDollarsInputFromCents,
   formatUsdFromCents,
   formatUtcDate,
-  minSpendLimitDollars,
 } from './types'
 
 const CONTACT_BILLING_URL = 'mailto:support@withcoral.com'
@@ -82,9 +82,8 @@ export function BillingPage({ view: v, form, result, pending = false }: BillingP
   const billingWindow = `${formatUtcDate(v.currentPeriodStart)} – ${periodEndFormatted}`
 
   const overIncluded = v.executions.used > v.executions.included
-  const minimumDollars = minSpendLimitDollars(v.plan)
   const currentLimitDollars =
-    v.monthlySpendLimitCents !== null ? String(v.monthlySpendLimitCents / 100) : ''
+    v.monthlySpendLimitCents !== null ? formatDollarsInputFromCents(v.monthlySpendLimitCents) : ''
   const limitReached = v.executionsPausedReason === 'spend_limit_reached'
 
   return (
@@ -197,15 +196,15 @@ export function BillingPage({ view: v, form, result, pending = false }: BillingP
 
       <Card.Card
         id="spend-limit"
-        title="Executions & monthly spend limit"
+        title="Executions & monthly overage limit"
         description="Each program run counts as 1 execution. Extra executions cost $4.00 per 1,000 above your plan allowance."
         headerPill={
           v.monthlySpendLimitCents !== null
             ? {
-                label: `${limitReached ? 'Limit reached' : 'Limit'}: ${formatUsdFromCents(v.monthlySpendLimitCents)} / month`,
+                label: `${limitReached ? 'Overage limit reached' : 'Overage limit'}: ${formatUsdFromCents(v.monthlySpendLimitCents)} / month`,
                 color: limitReached ? 'amber' : 'blue',
               }
-            : { label: 'No spend limit', color: 'gray' }
+            : { label: 'No overage limit', color: 'gray' }
         }
       >
         <div className={styles.cardBody}>
@@ -229,30 +228,29 @@ export function BillingPage({ view: v, form, result, pending = false }: BillingP
 
           <div className={styles.spendLimitSection}>
             <Typography.BodySmall as="p" variant="tertiary">
-              Set an optional total monthly spend limit (at least ${minimumDollars} on your current
-              plan). New program executions pause when total monthly spend reaches this limit.
+              Set an optional monthly overage limit ($0 or more). Enter 0 to pause new program runs
+              at your plan allowance.
             </Typography.BodySmall>
             <div className={styles.spendLimitFormRow}>
               <Form className={styles.spendLimitFormRow} method="post">
                 <Fields form={form} intent="setSpendLimit" />
                 <input type="hidden" name="limitMode" value="set" />
-                <input type="hidden" name="plan" value={v.plan} />
                 <div className={styles.spendLimitField}>
                   <Typography.BodySmallStrong as="label" htmlFor={spendInputId}>
-                    Monthly spend limit (USD)
+                    Monthly overage limit (USD)
                   </Typography.BodySmallStrong>
                   <Inputs.TextInput
                     key={currentLimitDollars}
                     defaultValue={currentLimitDollars}
                     id={spendInputId}
-                    maxLength={16}
+                    maxLength={32}
                     name="dollars"
-                    placeholder={String(minimumDollars)}
+                    placeholder="0"
                     required
                   />
                 </div>
                 <Button.TextButton disabled={pending} type="submit" variant="primary">
-                  Save spend limit
+                  Save overage limit
                 </Button.TextButton>
               </Form>
 
@@ -261,7 +259,7 @@ export function BillingPage({ view: v, form, result, pending = false }: BillingP
                   <Fields form={form} intent="setSpendLimit" />
                   <input type="hidden" name="limitMode" value="clear" />
                   <Button.TextButton disabled={pending} type="submit" variant="secondary">
-                    Remove spend limit
+                    Remove overage limit
                   </Button.TextButton>
                 </Form>
               )}

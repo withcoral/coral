@@ -7,7 +7,7 @@ import "coral/management/v1/edition.proto";
 // Registered only when Coral runs with `[cloud]` configured.
 service CloudService {
   // Reads the Organization's current Plan, Subscription state, Execution usage,
-  // and monthly spend limit, refreshing Coral's cached Cloud state.
+  // and monthly overage spend limit, refreshing Coral's cached Cloud state.
   rpc GetCloudBilling(GetCloudBillingRequest) returns (CloudBilling) {
     option idempotency_level = IDEMPOTENT;
   }
@@ -16,7 +16,7 @@ service CloudService {
   // a scheduled period-end downgrade.
   rpc SwitchCloudPlan(SwitchCloudPlanRequest) returns (CloudBilling);
 
-  // Sets or clears the Organization's optional monthly spend limit.
+  // Sets or clears the Organization's optional monthly overage spend limit.
   rpc SetCloudSpendLimit(SetCloudSpendLimitRequest) returns (CloudBilling) {
     option idempotency_level = IDEMPOTENT;
   }
@@ -37,9 +37,9 @@ message SwitchCloudPlanRequest {
   CloudPlan plan = 1;
 }
 
-// Sets or clears the Organization's optional monthly spend cap.
+// Sets or clears the Organization's optional monthly overage spend limit.
 message SetCloudSpendLimitRequest {
-  // Total monthly spend cap in cents, or unset to remove the cap.
+  // Monthly overage spend limit in cents (`0` or more), or unset to remove the limit.
   optional uint64 monthly_spend_limit_cents = 1;
 }
 
@@ -86,7 +86,7 @@ message CloudBilling {
   CloudCollectionMethod collection_method = 9;
   // Current billing-period Execution counts and estimated overage.
   CloudExecutionUsage executions = 10;
-  // Optional total monthly spend cap in cents; unset when uncapped.
+  // Optional monthly overage spend limit in cents (`0` or more); unset when uncapped.
   optional uint64 monthly_spend_limit_cents = 11;
   // Current Execution pause reason, or `CLOUD_EXECUTIONS_PAUSED_REASON_UNSPECIFIED` when live.
   CloudExecutionsPausedReason executions_paused_reason = 12;
