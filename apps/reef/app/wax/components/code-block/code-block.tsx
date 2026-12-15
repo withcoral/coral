@@ -4,13 +4,11 @@ import { CopyButton } from '@/wax/components/button/copy-button'
 import { Container as ScrollArea } from '@/wax/components/scroll-area'
 import { Typography } from '@/wax/components/typography'
 import { formatJson } from './format-json'
-import { useFormattedTypeScript } from './use-formatted-typescript'
 import { highlight, type Language } from './highlight'
 import * as styles from './code-block.css'
 
 /**
  * Exact read-only evidence. JSON formatting preserves the original value tokens.
- * TypeScript stays verbatim unless the caller requests pretty-printing.
  * JSON and TypeScript are syntax highlighted on the text colour, so no token
  * colour doubles as the base. Plain text keeps the code colour.
  * A framed block stands apart on its own surface, in the text colour, and
@@ -24,7 +22,6 @@ import * as styles from './code-block.css'
 export function CodeBlock({
   value,
   format = 'text',
-  pretty = false,
   framed: framedProp = false,
   wrap = false,
   maxLines,
@@ -32,18 +29,15 @@ export function CodeBlock({
 }: {
   value: string
   format?: 'text' | Language
-  /** Pretty-print TypeScript for display. */
-  pretty?: boolean
   framed?: boolean
   wrap?: boolean
   maxLines?: number
   /** What the copy button copies, which may differ from the shown value, and its accessible name. */
   copy?: { text: string; label: string }
 }) {
-  const formatted = useFormattedTypeScript(pretty && format === 'typescript' ? value : '')
   const display = useMemo(() => {
     if (format === 'text') return value
-    const source = format === 'json' ? formatJson(value) : (formatted?.code ?? value)
+    const source = format === 'json' ? formatJson(value) : value
     return highlight(source, format).map(({ text, className }, index) =>
       className ? (
         <span key={index} className={className}>
@@ -53,7 +47,7 @@ export function CodeBlock({
         text
       ),
     )
-  }, [format, formatted, value])
+  }, [format, value])
   const framed = framedProp || Boolean(copy)
   const variant = framed || format !== 'text' ? 'primary' : undefined
   if (maxLines !== undefined || copy) {

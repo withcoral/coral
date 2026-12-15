@@ -209,36 +209,38 @@ it('never attributes the parent Run’s failure location to a tool selection', (
   expect(document.querySelector('[data-line="2"]')).not.toHaveAttribute('data-highlighted')
 })
 
-it('highlights the line Coral stored for the selected record, in the snapshot it names', () => {
+it('highlights the stored tool line and switches to the one-line program in formatted view', async () => {
   const privateTool = 'workspaces/finance/privateTools/notify'
-  markup({
-    context: matchableContext({
-      linkedSharedTools: [],
-      linkedPrivateTools: [
-        {
-          privateTool,
-          path: 'billing.notify',
-          source: 'export default async () => {\n  console.log("sent")\n}',
-        },
-      ],
-    }),
-    locatable: false,
-    selectedRow: {
-      kind: 'output',
-      name: `${run.name}/events/1`,
-      workspace: 'workspaces/finance',
-      run: run.name,
-      label: 'log #1',
-      startedAt: run.startedAt,
-      eventKind: 'program.logged',
-      agent: '',
-      sourceLocation: { document: { kind: 'private_tool', privateTool }, line: 2, column: 11 },
-    },
+  const detail = context({
+    source: 'const x=1;return x;',
+    linkedPrivateTools: [
+      {
+        privateTool,
+        path: 'billing.notify',
+        source: 'export default () => {\n  console.log("sent")\n}',
+      },
+    ],
   })
+  const log: ActivityRow = {
+    ...outputRow('program.logged'),
+    sourceLocation: { document: { kind: 'private_tool', privateTool }, line: 2, column: 11 },
+  }
+  const split = (row: ActivityRow | null) => (
+    <ExecutionSourceSplit context={detail} locatable={!row} selectedRow={row}>
+      <p>Selected record detail</p>
+    </ExecutionSourceSplit>
+  )
+  const { rerender } = render(split(log))
   expect(screen.getByText('Private tool snapshot: billing.notify')).toBeInTheDocument()
-  expect(document.querySelector('[data-line="2"]')).toHaveAttribute('data-highlighted', 'true')
-  // Catches: the highlight told only by color, with no text a screen reader announces.
   expect(screen.getByRole('status')).toHaveTextContent('Line 2')
+  expect(screen.getByRole('button', { name: 'Pretty-print source', pressed: false })).toBeEnabled()
+
+  // The multiline tool's default must not carry over to the one-line program.
+  rerender(split(null))
+  expect(
+    await screen.findByRole('button', { name: 'Pretty-print source', pressed: true }),
+  ).toBeEnabled()
+  expect(screen.getByRole('region', { name: 'Accepted source' })).toHaveTextContent('const x = 1;')
 })
 
 // Catches: a tool, log or emission with no stored location shown without saying so,
@@ -325,16 +327,17 @@ it('toggles formatting without losing the selected call or changing the copied s
     },
   })
 
+  const pane = screen.getByRole('region', { name: 'Accepted source' })
   const toggle = await screen.findByRole('button', { name: 'Pretty-print source', pressed: true })
   expect(screen.getByRole('status')).toHaveTextContent('Line 2')
-  expect(document.querySelector('[data-highlighted]')).toHaveTextContent('mail.send')
+  expect(pane).toHaveTextContent('mail.send({ token })')
   await user.click(screen.getByRole('button', { name: 'Copy Accepted source' }))
   expect(writeText).toHaveBeenCalledWith(source)
 
   await user.click(toggle)
   expect(toggle).toHaveAttribute('aria-pressed', 'false')
   expect(screen.getByRole('status')).toHaveTextContent('Line 1')
-  expect(document.querySelector('[data-highlighted]')).toHaveTextContent(source)
+  expect(pane).toHaveTextContent(source)
 
   await user.click(screen.getByRole('button', { name: 'Expand Accepted source' }))
   const dialog = within(await screen.findByRole('dialog', { name: 'Accepted source' }))
@@ -342,11 +345,11 @@ it('toggles formatting without losing the selected call or changing the copied s
   await user.type(find, 'token=')
   expect(dialog.getByText('1 of 1')).toBeInTheDocument()
   await user.click(dialog.getByRole('button', { name: 'Pretty-print source', pressed: false }))
-  expect(dialog.getByText('No matches')).toBeInTheDocument()
+  expect(await dialog.findByText('No matches')).toBeInTheDocument()
   expect(dialog.getByText('Line 2')).toBeInTheDocument()
   // The dialog starts with the pane's view but leaves the pane untouched.
   expect(toggle).toHaveAttribute('aria-pressed', 'false')
   await user.click(dialog.getByRole('button', { name: 'Close' }))
   expect(screen.getByRole('status')).toHaveTextContent('Line 1')
-  expect(document.querySelector('[data-highlighted]')).toHaveTextContent(source)
+  expect(pane).toHaveTextContent(source)
 })

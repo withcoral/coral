@@ -14,13 +14,9 @@ export interface SourceDocument {
   /** What a download of `code` is named. */
   fileName: string
 }
-export interface SourceHighlight {
-  startLine: number
-  endLine: number
-}
 export interface SourceLocation {
   documentId: string
-  highlight: SourceHighlight
+  line: number
   /** 1-based UTF-16 column in the retained source, used to map locations into formatted code. */
   column: number
 }
@@ -64,14 +60,19 @@ export function sourceDocumentsFor(context: RunDetail): SourceDocument[] {
 const isPositiveInteger = (value: number) => Number.isInteger(value) && value > 0
 
 /**
- * Whether `line` and `column` (1-based; the column in UTF-16 units, at most one past
- * the line's end) name a place in `code`. Lines are counted as JavaScript counts them,
- * as Coral stores them and as the source pane numbers them.
+ * Keep only positions the pane can show. A UTF-16 column may be one past the line's end.
  */
-function shownAt(code: string, line: number, column: number) {
-  if (!isPositiveInteger(line) || !isPositiveInteger(column)) return false
-  const text = sourceLines(code)[line - 1]
-  return text !== undefined && column <= text.length + 1
+function shownAt(
+  context: RunDetail,
+  documentId: string | null,
+  { line, column }: { line: number; column: number },
+): SourceLocation | null {
+  if (!documentId || !isPositiveInteger(line) || !isPositiveInteger(column)) return null
+  const document = sourceDocumentsFor(context).find((candidate) => candidate.id === documentId)
+  if (!document) return null
+  const text = sourceLines(document.code)[line - 1]
+  if (text === undefined || column > text.length + 1) return null
+  return { documentId, line, column }
 }
 
 /**
@@ -87,15 +88,7 @@ export function sourceLocationFor(context: RunDetail): SourceLocation | null {
   if (context.terminal.kind !== 'failed') return null
   const frame = context.terminal.error?.frames[0]
   if (!frame) return null
-  const documentId = documentIdForFrameSource(frame.source, context)
-  if (documentId === null) return null
-  const document = sourceDocumentsFor(context).find((candidate) => candidate.id === documentId)!
-  if (!shownAt(document.code, frame.line, frame.column)) return null
-  return {
-    documentId,
-    highlight: { startLine: frame.line, endLine: frame.line },
-    column: frame.column,
-  }
+  return shownAt(context, documentIdForFrameSource(frame.source, context), frame)
 }
 
 /** A record one call in the author's code made: a tool call, a log or an emission. */
@@ -124,15 +117,7 @@ export function recordedLocationFor(context: RunDetail, row: ActivityRow): Sourc
   if (!location) return null
   const { document: source } = location
   if (row.kind === 'invocation' && row.parent && source.kind === 'program') return null
-  const documentId = documentIdForRecordedSource(source, context)
-  if (documentId === null) return null
-  const document = sourceDocumentsFor(context).find((candidate) => candidate.id === documentId)!
-  if (!shownAt(document.code, location.line, location.column)) return null
-  return {
-    documentId,
-    highlight: { startLine: location.line, endLine: location.line },
-    column: location.column,
-  }
+  return shownAt(context, documentIdForRecordedSource(source, context), location)
 }
 
 /** The document a stored location names, when this Run linked it. */

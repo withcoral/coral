@@ -1,10 +1,11 @@
+import { atom, useAtomValue } from 'jotai'
+import { unwrap } from 'jotai/utils'
 import { useMemo, useState } from 'react'
 import { downloadText } from '@/wax/utils/download'
 import { payloadQuery } from '@/wax/utils/filter-query'
 import * as Button from '@/wax/components/button'
 import { CopyButton } from '@/wax/components/button/copy-button'
-import { sourceLines, useFormattedTypeScript } from '@/wax/components/code-block'
-import { AnnotatedCodeBlock } from '@/wax/components/code-block/annotated-code-block'
+import { AnnotatedCodeBlock, sourceLines } from '@/wax/components/code-block'
 import * as Dialog from '@/wax/components/dialog'
 import { FindControls } from '@/wax/components/find-controls'
 import type { Highlight } from '@/wax/components/highlighted-matches'
@@ -12,20 +13,57 @@ import { Icon } from '@/wax/components/icon'
 import { findMatches, lineUnits } from '@/wax/components/payload-viewer/payload-search'
 import { Typography } from '@/wax/components/typography'
 import { useActivityInspect } from './live'
-import type { SourceDocument, SourceHighlight } from './source-location'
+import type { SourceDocument, SourceLocation } from './source-location'
 import * as styles from './source-pane.css'
 
-function LocationLabel({ highlight }: { highlight: SourceHighlight | null }) {
-  if (!highlight) return null
-  // The highlighted line in words, so it is not told by color alone.
+function LocationLabel({ line }: { line?: number }) {
+  if (!line) return null
   return (
     <span className={styles.location} role="status">
       <Icon name="MapPin" size="14" color="inherit" />
-      {highlight.startLine === highlight.endLine
-        ? `Line ${highlight.startLine}`
-        : `Lines ${highlight.startLine}–${highlight.endLine}`}
+      Line {line}
     </span>
   )
+}
+
+// Both viewers share the result for this selection. Only a formatted view reads it.
+function formattedSource(code: string, line?: number, column?: number) {
+  return unwrap(
+    atom(async () => {
+      if (typeof window === 'undefined') return null
+      const formatter = await import('@/wax/components/code-block/format-typescript').catch(
+        () => null,
+      )
+      return formatter?.formatTypeScript(code, line, column) ?? null
+    }),
+  )
+}
+
+const original = atom(undefined)
+
+interface Source {
+  document: SourceDocument
+  title: string
+  location: SourceLocation | null
+  revealKey: string
+  formatted: ReturnType<typeof formattedSource>
+}
+
+function useSourceView(source: Source, initialPretty: boolean) {
+  const [pretty, setPretty] = useState(initialPretty)
+  const formatted = useAtomValue(pretty ? source.formatted : original)
+  const line = formatted?.line ?? source.location?.line
+  return {
+    pretty,
+    line,
+    block: {
+      code: formatted?.code ?? source.document.code,
+      highlight: line ? { startLine: line, endLine: line } : null,
+      revealKey: `${source.revealKey}:${formatted ? 'formatted' : 'raw'}`,
+    },
+    toggle: formatted === null ? undefined : () => setPretty(!pretty),
+    pending: pretty && formatted === undefined,
+  }
 }
 
 /**
@@ -41,21 +79,22 @@ function LocationLabel({ highlight }: { highlight: SourceHighlight | null }) {
  */
 export function SourcePane({
   document,
-  highlight,
-  column,
+  location,
   missingLocationMessage,
   revealKey,
 }: {
   document: SourceDocument
-  highlight: SourceHighlight | null
-  /** 1-based UTF-16 column of `highlight` in the retained source. */
-  column?: number
+  location: SourceLocation | null
   missingLocationMessage?: string
   revealKey: string
 }) {
   const inspect = useActivityInspect()
-  const formatted = useFormattedTypeScript(document.code, highlight?.startLine, column)
-  const source = { document, formatted, highlight, revealKey }
+  const title = document.label ?? 'Accepted source'
+  const formatted = useMemo(
+    () => formattedSource(document.code, location?.line, location?.column),
+    [document.code, location?.line, location?.column],
+  )
+  const source = { document, title, formatted, location, revealKey }
   const singleLine = useMemo(() => sourceLines(document.code.trim()).length === 1, [document.code])
   const view = useSourceView(source, singleLine)
   const missing = missingLocationMessage && (
@@ -70,56 +109,46 @@ export function SourcePane({
         {document.label && (
           <Typography.BodySmallStrong>{document.label}</Typography.BodySmallStrong>
         )}
-        <LocationLabel highlight={view.highlight} />
-        {view.actions(
-          <Dialog.Expand label={view.title} onExpandedChange={inspect}>
+        <LocationLabel line={view.line} />
+        <SourceActions source={source} view={view}>
+          <Dialog.Expand label={title} onExpandedChange={inspect}>
             <ExpandedSource source={source} initialPretty={view.pretty} missing={missing} />
-          </Dialog.Expand>,
-        )}
+          </Dialog.Expand>
+        </SourceActions>
       </div>
       {missing}
-      <AnnotatedCodeBlock
-        code={view.code}
-        language="typescript"
-        highlight={view.highlight}
-        followHighlight
-        revealKey={view.revealKey}
-      />
+      <AnnotatedCodeBlock {...view.block} language="typescript" followHighlight />
     </div>
   )
 }
 
-interface SourceView {
-  document: SourceDocument
-  formatted: ReturnType<typeof useFormattedTypeScript>
-  highlight: SourceHighlight | null
-  revealKey: string
-}
-
-function useSourceView(
-  { document, formatted, highlight, revealKey }: SourceView,
-  initialPretty: boolean,
-) {
-  const title = document.label ?? 'Accepted source'
-  const [pretty, setPretty] = useState(initialPretty)
-  const active = pretty ? formatted : null
-  const code = active?.code ?? document.code
-  const displayedHighlight = active?.line
-    ? { startLine: active.line, endLine: active.line }
-    : highlight
-  const viewRevealKey = `${revealKey}:${active ? 'formatted' : 'raw'}`
-
-  const actions = (expand?: React.ReactNode) => (
+function SourceActions({
+  source: { document, title },
+  view,
+  children,
+}: {
+  source: Source
+  view: ReturnType<typeof useSourceView>
+  children?: React.ReactNode
+}) {
+  return (
     <div className={styles.actions} role="group" aria-label="Source actions">
-      {formatted && (
+      {view.toggle && (
         <Button.IconButton
           name="Braces"
           size="22"
           variant="bare"
           ariaLabel="Pretty-print source"
-          aria-pressed={pretty}
-          tooltipText={pretty ? 'Show original source' : 'Pretty-print source'}
-          onClick={() => setPretty((value) => !value)}
+          aria-pressed={view.pretty && !view.pending}
+          disabled={view.pending}
+          tooltipText={
+            view.pending
+              ? 'Formatting…'
+              : view.pretty
+                ? 'Show original source'
+                : 'Pretty-print source'
+          }
+          onClick={view.toggle}
         />
       )}
       <CopyButton
@@ -137,10 +166,9 @@ function useSourceView(
         tooltipText="Download"
         onClick={() => downloadText(document.code, document.fileName, 'text/plain')}
       />
-      {expand}
+      {children}
     </div>
   )
-  return { title, pretty, code, highlight: displayedHighlight, revealKey: viewRevealKey, actions }
 }
 
 function ExpandedSource({
@@ -148,11 +176,12 @@ function ExpandedSource({
   initialPretty,
   missing,
 }: {
-  source: SourceView
+  source: Source
   initialPretty: boolean
   missing: React.ReactNode
 }) {
-  const { title, code, highlight, revealKey, actions } = useSourceView(source, initialPretty)
+  const view = useSourceView(source, initialPretty)
+  const { code } = view.block
   const [query, setQuery] = useState('')
   const [current, setCurrent] = useState(0)
   const lines = useMemo(() => lineUnits(code), [code])
@@ -180,9 +209,9 @@ function ExpandedSource({
     <>
       <div className={styles.header}>
         <Typography.BodySmall variant="tertiary">TypeScript</Typography.BodySmall>
-        <LocationLabel highlight={highlight} />
+        <LocationLabel line={view.line} />
         <FindControls
-          label={title}
+          label={source.title}
           query={query}
           onQueryChange={(next) => {
             setQuery(next)
@@ -194,18 +223,11 @@ function ExpandedSource({
             setCurrent(matches.length ? (at + by + matches.length) % matches.length : 0)
           }
         />
-        {actions()}
+        <SourceActions source={source} view={view} />
       </div>
       {missing}
       <div className={styles.expandedCode}>
-        <AnnotatedCodeBlock
-          code={code}
-          language="typescript"
-          highlight={highlight}
-          followHighlight
-          revealKey={revealKey}
-          marks={marks}
-        />
+        <AnnotatedCodeBlock {...view.block} language="typescript" followHighlight marks={marks} />
       </div>
     </>
   )
