@@ -272,7 +272,7 @@ fn render_form_response(
     let body = render_page(
         "Change password",
         "Change your password",
-        "\n        <p>Every other connected client signs in again.</p>",
+        "",
         &notice_html,
         &form,
     )?;
@@ -289,7 +289,7 @@ fn completed_response(state: &AuthorizationServerHttpState) -> Response {
     render_page(
         "Password changed",
         "Your password is changed",
-        "\n        <p>Every other connected client signs in again.</p>",
+        "",
         "",
         &action,
     )
