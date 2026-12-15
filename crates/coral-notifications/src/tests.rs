@@ -519,8 +519,9 @@ async fn cleanup_reaches_every_page_even_with_web_push_disabled() {
     let now = clock.now();
     let url = "https://fcm.googleapis.com/send/owner";
     fixture.owner.register(&push, url, now.get()).await.unwrap();
-    // Simulate observed approvals that have all left the queue.
-    for _ in 0..65 {
+    // Simulate observed approvals that have all left the queue: one more
+    // than a page holds.
+    for _ in 0..=deliveries::CLEANUP_PAGE {
         let recipient = fixture.owner_recipient(&uuid::Uuid::new_v4().to_string());
         push.observe_approval(&recipient, now).await.unwrap();
     }
