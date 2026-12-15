@@ -7,7 +7,7 @@ display_name: Sofya
 description: Web search results and page content from Sofya.
 source:
   mcp:
-    url: https://sofya.co/mcp
+    url: https://mcp.sofya.co/mcp
 authentication:
   default: oauth
   options:
