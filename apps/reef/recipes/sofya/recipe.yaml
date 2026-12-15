@@ -1,0 +1,25 @@
+# yaml-language-server: $schema=../schema.json
+# Official provider documentation: https://sofya.co/docs#mcp
+# Official brand asset: https://sofya.co/static/sofya-icon-transparent.svg
+schema_version: 1
+id: sofya
+display_name: Sofya
+description: Web search results and page content from Sofya.
+source:
+  mcp:
+    url: https://sofya.co/mcp
+authentication:
+  default: oauth
+  options:
+    oauth:
+      method: oauth_discovery
+      label: Sign in with Sofya
+      flow: authorization_code
+      documentation_url: https://sofya.co/docs#mcp
+      # Scopes come from authorization-server metadata.
+    api_key:
+      method: bearer
+      label: API key
+      documentation_url: https://sofya.co/docs#authentication
+icons:
+  light: logo.svg
