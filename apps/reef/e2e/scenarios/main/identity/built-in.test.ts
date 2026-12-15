@@ -285,10 +285,22 @@ test('Built-in Sign-in claims the deployment, signs the Owner in, invites a pers
         await gracePage
           .getByRole('button', { name: `Open account menu for ${invitee.name}`, exact: true })
           .click()
+        await gracePage.getByRole('menuitem', { name: 'Settings', exact: true }).click()
+        await sidebarNav(gracePage)
+          .getByRole('link', { name: 'Back to workspace', exact: true })
+          .waitFor()
+        await sidebarNav(gracePage)
+          .getByRole('group', { name: 'Your account', exact: true })
+          .waitFor()
+        // A regular Member sees personal Settings only, never the Organization group.
         expect(
-          await gracePage.getByRole('menuitem', { name: 'Settings', exact: true }).count(),
+          await sidebarNav(gracePage)
+            .getByRole('group', { name: 'Organization', exact: true })
+            .count(),
         ).toBe(0)
-        await gracePage.keyboard.press('Escape')
+        expect(
+          await sidebarNav(gracePage).getByRole('link', { name: 'Members', exact: true }).count(),
+        ).toBe(0)
       })
     },
     { target, actor: invitee.name, label: 'Accept link and Reef sign-in' },
