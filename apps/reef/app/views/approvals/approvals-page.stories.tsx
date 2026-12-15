@@ -207,6 +207,11 @@ export const Empty: Story = { args: { workspacePath: path, approvals: [] } }
 // Pending requests first, then what already happened, with more to load.
 export const WithHistory: Story = { args: { ...Pending.args, settled: history } }
 
+// The drawer over the cards and the history, whose links the drawer's edge can cover.
+export const ReviewingWithHistory: Story = {
+  args: { ...Reviewing.args, settled: history },
+}
+
 // Nothing waits: the page says so above history.
 export const NothingPending: Story = {
   args: { ...Pending.args, approvals: [], settled: { ...history, next: '' } },

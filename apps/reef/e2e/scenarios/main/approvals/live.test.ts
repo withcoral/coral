@@ -160,5 +160,40 @@ test('A request reaches the sidebar on any page, and a decision on the Approvals
       await expect.poll(() => history.count()).toBe(settled + 2)
       await history.first().getByText('Declined', { exact: true }).waitFor()
     })
+
+    // The card and the drawer make one decision: the card's press sends the drawer's draft once,
+    // Coral records it, and the drawer moves to the next request.
+    await step(
+      'An exposed card decides with the drawer comment, and the drawer advances',
+      async () => {
+        const before = calls
+        const settled = await history.count()
+        await agent.exec(CALL)
+        await runner.exec(CALL)
+        await expect.poll(() => rows.count()).toBe(2)
+        await rows
+          .first()
+          .getByRole('link', { name: /^Review: / })
+          .click()
+        const panel = page.getByRole('region', { name: `Review ${CALL_PATH}`, exact: true })
+        await panel.getByText('This call has no arguments.').waitFor()
+        const opened = new URL(page.url()).searchParams.get('request')
+        await panel.locator('summary').filter({ hasText: 'Add a comment' }).click()
+        await panel.getByRole('textbox', { name: 'Comment (optional)' }).fill('From the card')
+        await rows
+          .first()
+          .getByRole('button', { name: /^Approve: / })
+          .click()
+        await expect.poll(() => rows.count()).toBe(1)
+        await expect.poll(() => calls).toBe(before + 1)
+        await expect.poll(() => new URL(page.url()).searchParams.get('request')).not.toBe(opened)
+        await panel.getByText('This call has no arguments.').waitFor()
+        await expect.poll(() => history.count()).toBe(settled + 1)
+        await page.keyboard.press('Escape')
+        await history.first().getByRole('link').first().click()
+        await page.getByText('From the card', { exact: true }).waitFor()
+        expect(calls).toBe(before + 1)
+      },
+    )
   })
 })
