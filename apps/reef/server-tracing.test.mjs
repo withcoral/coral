@@ -424,6 +424,35 @@ test('fails the span when the response breaks off, not when the caller left', as
   assert.equal(left.attributes['http.response.status_code'], undefined)
 })
 
+// Catches: React Router answering an aborted request with a synthetic 500, or a
+// loader failing on abort, being recorded as a server error in traces.
+test('does not fail the request or route span when React Router answers an aborted request with 500', async () => {
+  const caller = new AbortController()
+  const spans = await traced(request('/workspaces/42', { signal: caller.signal }), async () => {
+    await runRouteFunction(
+      'loader',
+      'routes/workspace',
+      { status: 'error', error: new Error('aborted') },
+      () => caller.abort(),
+    )
+    await finishHandler({
+      meta: { pattern: 'workspaces/:workspace' },
+      status: 'success',
+      statusCode: 500,
+    })
+  })
+
+  const routeSpan = spanNamed(spans, 'loader routes/workspace')
+  const root = spanNamed(spans, 'GET /workspaces/:workspace')
+  assert.equal(routeSpan.status.code, SpanStatusCode.UNSET)
+  assert.equal(routeSpan.attributes['error.type'], undefined)
+  assert.equal(root.name, 'GET /workspaces/:workspace')
+  assert.equal(root.attributes['http.route'], '/workspaces/:workspace')
+  assert.equal(root.attributes['http.response.status_code'], undefined)
+  assert.equal(root.attributes['error.type'], undefined)
+  assert.equal(root.status.code, SpanStatusCode.UNSET)
+})
+
 test('keeps the span open until the response ends', async () => {
   let open
   const spanExporter = collectingExporter()
