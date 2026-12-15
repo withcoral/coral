@@ -307,3 +307,53 @@ it('keeps the split size and the source when the children remount for a new reco
   expect(screen.getByRole('separator', { name: /resize/i })).toHaveAttribute('aria-valuenow', '54')
   expect(document.querySelector('[data-line="1"]')!.closest('pre')).toBe(code)
 })
+
+// Catches: a minified one-line program rendering unreadably on one line, losing its
+// highlighted call location when formatted, or copying reformatted code instead of
+// Coral's retained source.
+it('pretty-prints a minified program by default, maps its highlighted line, and lets you switch to Raw', async () => {
+  const minified =
+    'const token="abc";return (await coral.addProvider({namespace:"lightyear",displayName:"Lightyear",source:{kind:"openapi_document",document:"{}"}}))'
+  const callColumn = minified.indexOf('coral.addProvider') + 1
+  const user = userEvent.setup()
+  const writeText = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined)
+
+  markup({
+    context: context({ source: minified }),
+    locatable: false,
+    selectedRow: {
+      ...invocationRow,
+      callPath: 'coral.addProvider',
+      sourceLocation: { document: { kind: 'program' }, line: 1, column: callColumn },
+    },
+  })
+
+  // Defaults to Formatted, splitting statements and object properties cleanly.
+  expect(screen.getByRole('radio', { name: 'Formatted' })).toHaveAttribute('aria-checked', 'true')
+  expect(document.querySelector('[data-line="1"]')).toHaveTextContent('const token = "abc";')
+  expect(document.querySelector('[data-line="2"]')).toHaveTextContent(
+    'return (await coral.addProvider({',
+  )
+  expect(document.querySelector('[data-line="3"]')).toHaveTextContent('namespace: "lightyear",')
+  // The call location from raw line 1 maps onto formatted line 2.
+  expect(document.querySelector('[data-line="2"]')).toHaveAttribute('data-highlighted', 'true')
+  expect(screen.getByRole('status')).toHaveTextContent('Line 2')
+
+  // Copy still copies Coral's exact retained source, even in Formatted view.
+  await user.click(screen.getByRole('button', { name: 'Copy Accepted source' }))
+  expect(writeText).toHaveBeenCalledWith(minified)
+
+  // Switching to Raw restores the exact retained single-line view and line 1 highlight.
+  await user.click(screen.getByRole('radio', { name: 'Raw' }))
+  expect(screen.getByRole('radio', { name: 'Raw' })).toHaveAttribute('aria-checked', 'true')
+  expect(document.querySelector('[data-line="1"]')).toHaveTextContent(minified)
+  expect(document.querySelector('[data-line="2"]')).toBeNull()
+  expect(document.querySelector('[data-line="1"]')).toHaveAttribute('data-highlighted', 'true')
+  expect(screen.getByRole('status')).toHaveTextContent('Line 1')
+})
+
+// Catches: showing a redundant Formatted/Raw toggle for source that is already formatted.
+it('omits the Formatted/Raw toggle when formatting leaves the source unchanged', () => {
+  markup()
+  expect(screen.queryByRole('radiogroup', { name: 'View' })).not.toBeInTheDocument()
+})

@@ -21,6 +21,8 @@ export interface SourceHighlight {
 export interface SourceLocation {
   documentId: string
   highlight: SourceHighlight
+  /** 1-based UTF-16 column in the retained source, used to map locations into formatted code. */
+  column: number
 }
 
 export const ACCEPTED_PROGRAM_DOCUMENT_ID = 'accepted-program'
@@ -89,7 +91,11 @@ export function sourceLocationFor(context: RunDetail): SourceLocation | null {
   if (documentId === null) return null
   const document = sourceDocumentsFor(context).find((candidate) => candidate.id === documentId)!
   if (!shownAt(document.code, frame.line, frame.column)) return null
-  return { documentId, highlight: { startLine: frame.line, endLine: frame.line } }
+  return {
+    documentId,
+    highlight: { startLine: frame.line, endLine: frame.line },
+    column: frame.column,
+  }
 }
 
 /** A record one call in the author's code made: a tool call, a log or an emission. */
@@ -122,7 +128,11 @@ export function recordedLocationFor(context: RunDetail, row: ActivityRow): Sourc
   if (documentId === null) return null
   const document = sourceDocumentsFor(context).find((candidate) => candidate.id === documentId)!
   if (!shownAt(document.code, location.line, location.column)) return null
-  return { documentId, highlight: { startLine: location.line, endLine: location.line } }
+  return {
+    documentId,
+    highlight: { startLine: location.line, endLine: location.line },
+    column: location.column,
+  }
 }
 
 /** The document a stored location names, when this Run linked it. */

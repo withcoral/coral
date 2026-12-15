@@ -161,6 +161,7 @@ export function ExecutionSourceSplit({
           <SourcePane
             document={document}
             highlight={location?.highlight ?? null}
+            column={location?.column}
             missingLocationMessage={missingLocationMessage}
             // Each record has its own location, so selecting another one reveals it again.
             revealKey={`${context.run.name}:${selectedRow?.name ?? ''}`}
