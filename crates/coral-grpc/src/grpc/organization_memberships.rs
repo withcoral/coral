@@ -1,12 +1,13 @@
 use super::status::{self, invalid, safe_status};
 use super::workspaces::{RollingPageToken, auth_error, change, error, invite_mode, profile};
 use super::{GrpcServices, ResourcePath, management as wire};
-use coral_auth::credential_links::CredentialLinkIssuance;
+use coral_auth::credential_links::{CredentialLinkIssuance, credential_link_url};
 use coral_workspace::{
-    IfMatch, MemberCursor, MemberOrder, OrganizationMemberState, OrganizationMembershipQuery,
-    OrganizationRole, RequestId, UserId, parse_list_query,
+    IfMatch, InviteMode, MemberCursor, MemberOrder, OrganizationMemberState,
+    OrganizationMembershipQuery, OrganizationRole, RequestId, UserId, parse_list_query,
 };
 use tonic::{Request, Response, Status};
+use url::Url;
 
 pub(super) fn member_name(user: &UserId) -> String {
     format!("organizationMemberships/{user}")
@@ -83,6 +84,19 @@ impl GrpcServices {
         view.has_sign_in_credential = Some(listed.has_sign_in_credential);
         view.has_user_identifier = Some(listed.has_user_identifier);
         view
+    }
+
+    fn credential_link_base_url(&self) -> Result<Url, Status> {
+        let issuer = self
+            .context
+            .authentication
+            .issuer()
+            .ok_or_else(status::internal)?;
+        let url = Url::parse(issuer).map_err(|_error| status::internal())?;
+        if !matches!(url.scheme(), "http" | "https") || url.host().is_none() {
+            return Err(status::internal());
+        }
+        Ok(url)
     }
 }
 
@@ -239,6 +253,9 @@ impl wire::organization_membership_service_server::OrganizationMembershipService
         let actor = self.management_user(&request).await?;
         let input = request.into_inner();
         let request_id = RequestId::parse(&input.request_id).map_err(error)?;
+        let auth_public_url = (self.context.invite_mode == InviteMode::CredentialLink)
+            .then(|| self.credential_link_base_url())
+            .transpose()?;
         let invited = self
             .organization_people
             .invite(
@@ -249,11 +266,18 @@ impl wire::organization_membership_service_server::OrganizationMembershipService
             )
             .await
             .map_err(people_error)?;
+        let credential_link = invited
+            .credential_link
+            .map(|issued| -> Result<String, Status> {
+                let auth_public_url = auth_public_url.as_ref().ok_or_else(status::internal)?;
+                Ok(credential_link_url(auth_public_url, issued.value.expose())
+                    .expose()
+                    .to_owned())
+            })
+            .transpose()?;
         Ok(Response::new(wire::InviteOrganizationMemberResponse {
             membership: Some(self.listed_membership(invited.member)),
-            credential_link: invited
-                .credential_link
-                .map(|issued| issued.value.expose().to_owned()),
+            credential_link,
         }))
     }
 
@@ -284,13 +308,19 @@ impl wire::organization_membership_service_server::OrganizationMembershipService
             self.context.authentication.signs_in(),
             self.context.invite_mode,
         );
+        let auth_public_url = (issuance != CredentialLinkIssuance::Off)
+            .then(|| self.credential_link_base_url())
+            .transpose()?;
         let issued = self
             .organization_people
             .make_credential_link(&actor, &user, &request_id, issuance, actor.now())
             .await
             .map_err(people_error)?;
+        let auth_public_url = auth_public_url.ok_or_else(status::internal)?;
         Ok(Response::new(wire::MakeCredentialLinkResponse {
-            credential_link: issued.value.expose().to_owned(),
+            credential_link: credential_link_url(&auth_public_url, issued.value.expose())
+                .expose()
+                .to_owned(),
         }))
     }
 

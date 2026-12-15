@@ -95,6 +95,15 @@ impl PrincipalAuthentication {
         matches!(self.mode, Mode::SignedIn(_))
     }
 
+    /// The authorization server's public issuer URL, or `None` for [`Self::local`].
+    #[must_use]
+    pub fn issuer(&self) -> Option<&str> {
+        match &self.mode {
+            Mode::SignedIn(sign_in) => Some(sign_in.sessions.issuer()),
+            Mode::Local => None,
+        }
+    }
+
     /// Authenticates one request without provisioning a User or granting
     /// resource access, and returns the Workspace it acts in and the instant
     /// the call read.

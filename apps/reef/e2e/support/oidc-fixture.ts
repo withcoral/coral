@@ -21,7 +21,7 @@ export interface SyntheticUser {
 
 export interface AuthenticationTarget {
   issuerURL: string
-  /** OIDC provider origin, or loopback OAuth client-metadata origin in SAML mode. */
+  /** OIDC provider origin, or loopback OAuth client-metadata origin in SAML and Built-in modes. */
   oidcURL: string
   owner: SyntheticUser
 }
@@ -321,4 +321,44 @@ export function serveFixtureOAuthClient(
     return true
   }
   return false
+}
+
+/**
+ * Starts a loopback HTTP listener serving the trusted fixture OAuth client
+ * metadata (`/.well-known/oauth-client`) and callback (`/fixture/callback`)
+ * for sign-in modes that have no OIDC fixture server to share a listener with
+ * (SAML and Built-in Sign-in).
+ */
+export async function startFixtureOAuthClient(): Promise<{
+  origin: string
+  close: () => Promise<void>
+}> {
+  let origin = ''
+  let expectedHost = ''
+  const server = createServer((request, response) => {
+    if (request.headers.host !== expectedHost) {
+      response.writeHead(403).end()
+      return
+    }
+    response.setHeader('Cache-Control', 'no-store')
+    const url = new URL(request.url ?? '/', origin)
+    if (serveFixtureOAuthClient(request, response, url, origin)) return
+    response.writeHead(404).end()
+  })
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', resolve)
+  })
+  const port = (server.address() as { port: number }).port
+  expectedHost = `127.0.0.1:${port}`
+  origin = `http://${expectedHost}`
+  let closing: Promise<void> | undefined
+  const close = () => {
+    closing ??= new Promise<void>((resolve, reject) => {
+      server.closeAllConnections()
+      server.close((error) => (error ? reject(error) : resolve()))
+    })
+    return closing
+  }
+  return { origin, close }
 }
