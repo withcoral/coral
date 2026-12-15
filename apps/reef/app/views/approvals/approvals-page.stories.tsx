@@ -1,6 +1,8 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import { createRoutesStub } from 'react-router'
+import { expect, waitFor } from 'storybook/test'
 import { ActionSignalContext } from '@/lib/use-action-signal'
+import { press, resizeViewport } from '@/wax/storybook/browser'
 import {
   approval,
   approvalContext,
@@ -210,6 +212,85 @@ export const WithHistory: Story = { args: { ...Pending.args, settled: history } 
 // The drawer over the cards and the history, whose links the drawer's edge can cover.
 export const ReviewingWithHistory: Story = {
   args: { ...Reviewing.args, settled: history },
+}
+
+// A history wider than the page: an Agent's long name widens the table, so it scrolls sideways
+// under the drawer's edge. At 950 px the edge sits between the first card's Approve and its
+// Review, and between the history link at its start and the same link scrolled left.
+const wideHistory = {
+  ...history,
+  approvals: history.approvals.map((entry, index) =>
+    index === 0
+      ? {
+          ...entry,
+          run: {
+            ...entry.run,
+            actorLabel: 'Quarterly accounts payable reconciliation and invoice reminder agent',
+          },
+        }
+      : entry,
+  ),
+}
+
+// In a real browser: the arrows start from a visible Approve whose own Review is covered, and
+// reach a history link only while sideways scrolling keeps it clear of the drawer.
+export const ReviewingOverWideHistory: Story = {
+  args: { ...Reviewing.args, settled: wideHistory },
+  parameters: { chromatic: { disableSnapshot: true } },
+  play: async ({ canvasElement }) => {
+    if (!(await resizeViewport(950, 900))) return
+    const drawer = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[role="dialog"]')
+      expect(found).not.toBeNull()
+      return found!
+    })
+    const edge = () => drawer.getBoundingClientRect().left
+    const approve = canvasElement.querySelector<HTMLElement>(
+      '[aria-label^="Approve: Send invoice reminders"]',
+    )!
+    const review = canvasElement.querySelector<HTMLElement>(
+      '[aria-label^="Review: Send invoice reminders"]',
+    )!
+    const link = canvasElement.querySelector<HTMLElement>(
+      '[aria-label="Approval history"] a[data-row-link]',
+    )!
+    for (const control of [approve, review, link]) expect(control).not.toBeNull()
+    // The drawer slides in: measure its edge once it rests.
+    await Promise.all(document.getAnimations().map((animation) => animation.finished))
+    await waitFor(() => expect(review.hasAttribute('inert')).toBe(true))
+    expect(review.getBoundingClientRect().right).toBeGreaterThan(edge())
+    expect(approve.getBoundingClientRect().right).toBeLessThan(edge())
+    expect(approve.hasAttribute('inert')).toBe(false)
+
+    let scroller: HTMLElement | null = link
+    while (scroller && scroller.scrollWidth <= scroller.clientWidth)
+      scroller = scroller.parentElement
+    expect(scroller).not.toBeNull()
+
+    // Scrolled to its start the link lies under the drawer: no arrow reaches it.
+    expect(link.hasAttribute('inert')).toBe(true)
+    approve.focus()
+    await press('{ArrowDown}')
+    expect(document.activeElement).toBe(approve)
+
+    // Scrolled left past the edge the same link is clear: the arrow steps over the covered
+    // Review links to it.
+    scroller!.scrollLeft = link.getBoundingClientRect().right - edge() + 24
+    await waitFor(() => expect(link.hasAttribute('inert')).toBe(false))
+    expect(link.getBoundingClientRect().right).toBeLessThanOrEqual(edge())
+    approve.focus()
+    await press('{ArrowDown}')
+    expect(document.activeElement).toBe(link)
+
+    // Scrolled back under the drawer, the link gives up focus and Tab never lands on a covered control.
+    scroller!.scrollLeft = 0
+    await waitFor(() => expect(link.hasAttribute('inert')).toBe(true))
+    expect(document.activeElement).not.toBe(link)
+    for (let step = 0; step < 6; step++) {
+      await press('{Tab}')
+      expect(document.activeElement?.closest('[inert]') ?? null).toBeNull()
+    }
+  },
 }
 
 // Nothing waits: the page says so above history.
