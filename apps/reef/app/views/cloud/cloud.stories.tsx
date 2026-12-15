@@ -100,7 +100,7 @@ export const BusinessActiveWithSpendLimit: Story = {
           id: 'offer2',
           label: 'Switch to Team ($99/month)',
           confirmation:
-            'Switch immediately to Team ($99/month) with 25,000 included monthly executions. Business features turn off immediately.',
+            'Switch to Team ($99/month) on Jan 10, 2027. The plan includes 25,000 runs a month.',
         },
       ],
       state: 'active',
@@ -121,7 +121,9 @@ export const BusinessActiveWithSpendLimit: Story = {
     await expect(canvas.getByText('Overage limit: $600 / month')).toBeVisible()
     await expect(canvas.getByText('Estimated overage: $34')).toBeVisible()
     await expect(canvas.getByRole('button', { name: 'Remove overage limit' })).toBeVisible()
-    await expect(canvas.getByRole('button', { name: 'Switch to Team ($99/month)' })).toBeVisible()
+    await userEvent.click(canvas.getByRole('button', { name: 'Switch to Team ($99/month)' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Switch to Team ($99/month)' })
+    await waitFor(() => expect(within(dialog).getByText(/on Jan 10, 2027/)).toBeVisible())
   },
 }
 
