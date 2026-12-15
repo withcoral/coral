@@ -16,6 +16,8 @@ import {
   workspaceName,
   requestIdFor,
 } from '@/lib/management.server'
+import { WorkspaceMembershipOrder } from '@/generated/coral/management/v1/membership_pb'
+import { parseWorkspaceMembersListParams } from '@/lib/management-list.server'
 import { membershipView, ownerView } from '@/lib/management-views.server'
 import { enabledOrganizationPeople } from '@/lib/organization.server'
 import { authorizedWorkspace } from '@/lib/workspace-route.server'
@@ -32,15 +34,23 @@ export async function loader({ request, context, params }: Route.LoaderArgs) {
   try {
     const { api, workspace: w, inviteMode } = await authorizedWorkspace(context, params.workspace)
     const owner = w.effectiveRole === 'owner'
-    const query = new URL(request.url).searchParams
+    const listParams = parseWorkspaceMembersListParams(new URL(request.url))
     const [members, owners, own, people] = await Promise.all([
       owner
         ? api.memberships.listWorkspaceMemberships({
             parent: w.name,
-            pageToken: query.get('members') ?? '',
+            pageToken: listParams.membersToken,
+            orderBy: listParams.orderBy,
+            role: listParams.role,
+            query: listParams.query,
           })
         : null,
-      api.memberships.listWorkspaceOwners({ parent: w.name, pageToken: query.get('owners') ?? '' }),
+      api.memberships.listWorkspaceOwners({
+        parent: w.name,
+        pageToken: listParams.ownersToken,
+        orderBy: listParams.orderBy,
+        query: listParams.query,
+      }),
       owner
         ? null
         : api.memberships.getWorkspaceMembership({
@@ -48,6 +58,7 @@ export async function loader({ request, context, params }: Route.LoaderArgs) {
           }),
       owner ? candidatesFor(api, w.name) : null,
     ])
+    const appliedOrder = owner ? members?.appliedOrder : owners.appliedOrder
     return data({
       workspace: w,
       inviteMode,
@@ -57,6 +68,11 @@ export async function loader({ request, context, params }: Route.LoaderArgs) {
       nextMembers: members?.nextPageToken ?? '',
       nextOwners: owners.nextPageToken,
       candidates: people,
+      list: {
+        ...listParams.view,
+        serverApplied:
+          appliedOrder !== undefined && appliedOrder !== WorkspaceMembershipOrder.UNSPECIFIED,
+      },
       form: formContext(context),
     })
   } catch (error) {

@@ -68,12 +68,56 @@ message OrganizationMembership {
 // Inspects the authenticated User's own current Membership and profile.
 message GetCurrentOrganizationMembershipRequest {}
 
+// Sort order for Organization Memberships.
+enum OrganizationMembershipOrder {
+  // Unspecified; keeps legacy User ID byte order for rolling-upgrade callers.
+  ORGANIZATION_MEMBERSHIP_ORDER_UNSPECIFIED = 0;
+  // Named Members A–Z first, then unnamed Members A–Z by email.
+  ORGANIZATION_MEMBERSHIP_ORDER_NAME_ASC = 1;
+  // Named Members Z–A first, then unnamed Members Z–A by email.
+  ORGANIZATION_MEMBERSHIP_ORDER_NAME_DESC = 2;
+  // Email A–Z, empty emails last.
+  ORGANIZATION_MEMBERSHIP_ORDER_EMAIL_ASC = 3;
+  // Email Z–A, empty emails last.
+  ORGANIZATION_MEMBERSHIP_ORDER_EMAIL_DESC = 4;
+  // Owners first, then Members; ties break by name ascending.
+  ORGANIZATION_MEMBERSHIP_ORDER_ROLE_ASC = 5;
+  // Members first, then Owners; ties break by name ascending.
+  ORGANIZATION_MEMBERSHIP_ORDER_ROLE_DESC = 6;
+  // Enabled, Invited, Not joined, Disabled; ties break by name ascending.
+  ORGANIZATION_MEMBERSHIP_ORDER_STATE_ASC = 7;
+  // Reverse of STATE_ASC; ties break by name ascending.
+  ORGANIZATION_MEMBERSHIP_ORDER_STATE_DESC = 8;
+}
+
+// Effective display state filter for Organization Memberships.
+enum OrganizationMemberState {
+  // No state filter; include every current Member.
+  ORGANIZATION_MEMBER_STATE_UNSPECIFIED = 0;
+  // Enabled and joined (or no join step required).
+  ORGANIZATION_MEMBER_STATE_ENABLED = 1;
+  // Enabled and awaiting first sign-in under an active invite mode.
+  ORGANIZATION_MEMBER_STATE_INVITED = 2;
+  // Enabled with no external identifier while invites are off.
+  ORGANIZATION_MEMBER_STATE_NOT_JOINED = 3;
+  // Suspended by an upstream identity directory.
+  ORGANIZATION_MEMBER_STATE_DISABLED = 4;
+}
+
 // Owner-only page request.
 message ListOrganizationMembershipsRequest {
   // Zero defaults to 30; maximum 100.
   int32 page_size = 1;
   // Non-authorizing opaque continuation.
   string page_token = 2;
+  // Sort order; unspecified keeps legacy User ID order.
+  OrganizationMembershipOrder order_by = 3;
+  // Optional Organization role filter; unspecified includes all roles.
+  OrganizationRole role = 4;
+  // Optional state filter; unspecified includes all states.
+  OrganizationMemberState state = 5;
+  // Optional case-insensitive substring filter on display name or email.
+  string query = 6;
 }
 
 // One page of current Organization Memberships.
@@ -88,6 +132,8 @@ message ListOrganizationMembershipsResponse {
   bool can_change_email = 4;
   // Whether an Organization Owner can resend an invitation to an unjoined Member.
   bool can_resend_invitation = 5;
+  // The order this server applied, or unspecified when legacy ID order ran.
+  OrganizationMembershipOrder applied_order = 6;
 }
 
 // Invites a person by email to become an enabled Organization Member.

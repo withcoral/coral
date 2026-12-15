@@ -1,6 +1,7 @@
 import { Code, ConnectError } from '@connectrpc/connect'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { authRouteTestArgs } from '@/auth/server-context.test-helper'
+import { OrganizationWorkspaceOrder } from '@/generated/coral/management/v1/organization_workspace_pb'
 import { WorkspaceState } from '@/generated/coral/management/v1/workspace_pb'
 import { fakeManagementTransport } from '@/lib/management.test-support'
 import { action, loader } from './organization-workspaces'
@@ -24,12 +25,21 @@ let refuse: ConnectError | null
 let refuseOwner: { owner: string; error: ConnectError } | null
 /** Every owner the action asked Coral to assign, refused or not. */
 let tried: string[]
+let lastListRequest: {
+  pageToken: string
+  orderBy: OrganizationWorkspaceOrder
+  state: WorkspaceState
+  query: string
+} | null
+let appliedOrder: OrganizationWorkspaceOrder
 
 beforeEach(() => {
   calls = []
   refuse = null
   refuseOwner = null
   tried = []
+  lastListRequest = null
+  appliedOrder = OrganizationWorkspaceOrder.NAME_ASC
   const mutation = (method: string) => (request: object) => {
     if (refuse) throw refuse
     // Only the fields the form set, without the message's own metadata.
@@ -42,8 +52,9 @@ beforeEach(() => {
       getCurrentOrganizationMembership: () => member('ada'),
     },
     organizationWorkspaces: {
-      listOrganizationWorkspaces: ({ pageToken }) => {
+      listOrganizationWorkspaces: ({ pageToken, orderBy, state, query }) => {
         if (refuse) throw refuse
+        lastListRequest = { pageToken, orderBy, state, query }
         return {
           workspaces: [
             {
@@ -61,6 +72,7 @@ beforeEach(() => {
             },
           ],
           nextPageToken: pageToken ? '' : 'p2',
+          appliedOrder,
         }
       },
       assignWorkspaceOwner: (request) => {
@@ -253,4 +265,26 @@ it.each([
 ])('refuses %s', async (_, fields) => {
   expect((await thrown(submit(fields)))?.status).toBe(400)
   expect(calls).toEqual([])
+})
+
+it('forwards sort, state, query, and pageToken to Coral and reports serverApplied', async () => {
+  appliedOrder = OrganizationWorkspaceOrder.STATE_DESC
+  const result = await load('?sort=state&dir=desc&state=archived&q=cy&page=p2')
+  expect(lastListRequest).toEqual({
+    pageToken: 'p2',
+    orderBy: OrganizationWorkspaceOrder.STATE_DESC,
+    state: WorkspaceState.ARCHIVED,
+    query: 'cy',
+  })
+  expect(result.data.list).toEqual({
+    column: 'state',
+    direction: 'descending',
+    state: 'archived',
+    query: 'cy',
+    serverApplied: true,
+  })
+
+  appliedOrder = OrganizationWorkspaceOrder.UNSPECIFIED
+  const legacy = await load()
+  expect(legacy.data.list.serverApplied).toBe(false)
 })

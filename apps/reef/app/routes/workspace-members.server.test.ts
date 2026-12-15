@@ -1,6 +1,7 @@
 import { ConnectError, Code } from '@connectrpc/connect'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { authRouteTestArgs } from '@/auth/server-context.test-helper'
+import { WorkspaceMembershipOrder } from '@/generated/coral/management/v1/membership_pb'
 import {
   InviteMode,
   WorkspaceRole,
@@ -26,11 +27,20 @@ let added: { email: string; requestId: string }[]
 let refuse: Set<string>
 let inviteMode: InviteMode
 let listOrganization: () => { memberships: ReturnType<typeof person>[] }
+let lastMembersRequest: {
+  pageToken: string
+  orderBy: WorkspaceMembershipOrder
+  role: WorkspaceRole
+  query: string
+} | null
+let appliedMembersOrder: WorkspaceMembershipOrder
 
 beforeEach(() => {
   added = []
   refuse = new Set()
   inviteMode = InviteMode.UNSPECIFIED
+  lastMembersRequest = null
+  appliedMembersOrder = WorkspaceMembershipOrder.NAME_ASC
   listOrganization = () => ({
     memberships: [
       person('ada', 'ada@example.com'),
@@ -51,7 +61,10 @@ beforeEach(() => {
     },
     memberships: {
       // Ada is on the first page of members and Ben on the second.
-      listWorkspaceMemberships: ({ pageToken }) => {
+      listWorkspaceMemberships: ({ pageToken, orderBy, role, query }) => {
+        if (!lastMembersRequest) {
+          lastMembersRequest = { pageToken, orderBy, role, query }
+        }
         const id = pageToken ? 'ben' : 'ada'
         return {
           memberships: [
@@ -62,6 +75,7 @@ beforeEach(() => {
             },
           ],
           nextPageToken: pageToken ? '' : 'page-2',
+          appliedOrder: appliedMembersOrder,
         }
       },
       listWorkspaceOwners: () => ({
@@ -219,4 +233,31 @@ it.each([
   const result = await add(...emails)
   expect(result).toMatchObject({ data: expected })
   expect(added.map((a) => a.email)).toEqual(emails.filter((e) => !refuse.has(e)))
+})
+
+it('forwards sort, role, and query params to Coral and reports serverApplied', async () => {
+  appliedMembersOrder = WorkspaceMembershipOrder.ROLE_DESC
+  const result = await loader(
+    authRouteTestArgs(new Request(`${url}?sort=role&dir=desc&role=member&q=ben&members=page-2`), {
+      workspace,
+    }),
+  )
+  expect(lastMembersRequest).toEqual({
+    pageToken: 'page-2',
+    orderBy: WorkspaceMembershipOrder.ROLE_DESC,
+    role: WorkspaceRole.MEMBER,
+    query: 'ben',
+  })
+  expect(result.data.list).toEqual({
+    column: 'role',
+    direction: 'descending',
+    role: 'Member',
+    query: 'ben',
+    serverApplied: true,
+  })
+
+  lastMembersRequest = null
+  appliedMembersOrder = WorkspaceMembershipOrder.UNSPECIFIED
+  const legacy = await load()
+  expect(legacy.data.list.serverApplied).toBe(false)
 })

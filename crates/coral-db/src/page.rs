@@ -9,7 +9,7 @@
 
 use std::num::NonZeroU32;
 
-use sea_query::{Expr, IntoColumnRef};
+use sea_query::{Expr, ExprTrait as _, IntoColumnRef, Order, Value};
 
 use crate::DatabaseSystem;
 
@@ -99,19 +99,81 @@ pub trait PageKey: Sized {
 /// predicate, so the two agree.
 #[must_use]
 pub fn text_key_order(system: DatabaseSystem, column: impl IntoColumnRef) -> Expr {
+    text_expr_order(system, Expr::col(column))
+}
+
+/// `expr` as a page's query orders and compares a text expression in byte order
+/// on both `SQLite` (`BINARY`) and Postgres (`C`).
+#[must_use]
+pub fn text_expr_order(system: DatabaseSystem, expr: Expr) -> Expr {
     // sea-query marks the expression's place as each database does.
     let collated = match system {
         DatabaseSystem::Sqlite => "? COLLATE BINARY",
         DatabaseSystem::Postgres => "$1 COLLATE \"C\"",
     };
-    Expr::cust_with_expr(collated, Expr::col(column))
+    Expr::cust_with_expr(collated, expr)
+}
+
+/// `expr` lowercased in ASCII and collated in byte order on both databases,
+/// matching Rust's `str::to_ascii_lowercase()`.
+///
+/// On `SQLite`, `LOWER` folds ASCII only; on Postgres, `LOWER` uses its
+/// argument's collation, so collating the argument as `"C"` gives the same
+/// ASCII-only fold across every Postgres database locale.
+#[must_use]
+pub fn ascii_lowercase_key(system: DatabaseSystem, expr: Expr) -> Expr {
+    let sql = match system {
+        DatabaseSystem::Sqlite => "LOWER(?) COLLATE BINARY",
+        DatabaseSystem::Postgres => "LOWER(($1) COLLATE \"C\") COLLATE \"C\"",
+    };
+    Expr::cust_with_expr(sql, expr)
+}
+
+/// Whether `haystack` contains `needle_ascii_lower` (already ASCII-lowercased
+/// by the caller) without `LIKE` wildcard interpretation, using the same
+/// ASCII-only case fold on both `SQLite` and Postgres.
+#[must_use]
+pub fn ascii_contains(system: DatabaseSystem, haystack: Expr, needle_ascii_lower: &str) -> Expr {
+    let sql = match system {
+        DatabaseSystem::Sqlite => "INSTR(LOWER(?), ?) > 0",
+        DatabaseSystem::Postgres => "STRPOS(LOWER(($1) COLLATE \"C\"), $2) > 0",
+    };
+    Expr::cust_with_exprs(sql, [haystack, Expr::val(needle_ascii_lower)])
+}
+
+/// Builds the strict keyset continuation predicate after a composite key whose
+/// non-null terms are ordered by `terms` (supporting mixed `Asc` / `Desc`
+/// directions identically on `SQLite` and Postgres).
+///
+/// Every expression in `terms` must evaluate to a non-null value so three-valued
+/// `NULL` comparisons cannot drop rows.
+#[must_use]
+pub fn keyset_after(terms: &[(Expr, Value, Order)]) -> Expr {
+    fn step(terms: &[(Expr, Value, Order)]) -> Expr {
+        match terms {
+            [] => Expr::val(false),
+            [(expr, value, order)] => strict_compare(expr, value, order),
+            [(expr, value, order), rest @ ..] => {
+                let strict = strict_compare(expr, value, order);
+                let equal = expr.clone().eq(value.clone());
+                strict.or(equal.and(step(rest)))
+            }
+        }
+    }
+
+    fn strict_compare(expr: &Expr, value: &Value, order: &Order) -> Expr {
+        match order {
+            Order::Desc => expr.clone().lt(value.clone()),
+            _ => expr.clone().gt(value.clone()),
+        }
+    }
+
+    step(terms)
 }
 
 #[cfg(test)]
 mod tests {
-    use sea_query::{
-        Alias, ExprTrait as _, Order, PostgresQueryBuilder, Query, SqliteQueryBuilder,
-    };
+    use sea_query::{Alias, Order, PostgresQueryBuilder, Query, SqliteQueryBuilder};
 
     use super::*;
 
@@ -162,6 +224,46 @@ mod tests {
         assert_eq!(
             statement(DatabaseSystem::Sqlite).to_string(SqliteQueryBuilder),
             r#"SELECT "path" FROM "tools" WHERE ("tools"."path" COLLATE BINARY) > 'a' ORDER BY "tools"."path" COLLATE BINARY ASC"#
+        );
+    }
+
+    #[test]
+    fn ascii_lowercase_and_contains_match_expected_sql_on_both_databases() {
+        let select_lower = |system| {
+            let key = ascii_lowercase_key(system, Expr::col(Alias::new("name")));
+            let filter = ascii_contains(system, Expr::col(Alias::new("name")), "saúl");
+            Query::select()
+                .column(Alias::new("name"))
+                .from(Alias::new("users"))
+                .and_where(filter)
+                .order_by_expr(key, Order::Asc)
+                .to_owned()
+        };
+        assert_eq!(
+            select_lower(DatabaseSystem::Postgres).to_string(PostgresQueryBuilder),
+            r#"SELECT "name" FROM "users" WHERE STRPOS(LOWER(("name") COLLATE "C"), 'saúl') > 0 ORDER BY LOWER(("name") COLLATE "C") COLLATE "C" ASC"#
+        );
+        assert_eq!(
+            select_lower(DatabaseSystem::Sqlite).to_string(SqliteQueryBuilder),
+            r#"SELECT "name" FROM "users" WHERE INSTR(LOWER("name"), 'saúl') > 0 ORDER BY LOWER("name") COLLATE BINARY ASC"#
+        );
+    }
+
+    #[test]
+    fn keyset_after_handles_mixed_directions() {
+        let pred = keyset_after(&[
+            (Expr::col(Alias::new("rank")), 0_i64.into(), Order::Asc),
+            (Expr::col(Alias::new("label")), "ludo".into(), Order::Desc),
+            (Expr::col(Alias::new("id")), "u-1".into(), Order::Asc),
+        ]);
+        let sql = Query::select()
+            .column(Alias::new("id"))
+            .from(Alias::new("t"))
+            .and_where(pred)
+            .to_string(PostgresQueryBuilder);
+        assert_eq!(
+            sql,
+            r#"SELECT "id" FROM "t" WHERE "rank" > 0 OR ("rank" = 0 AND ("label" < 'ludo' OR ("label" = 'ludo' AND "id" > 'u-1')))"#
         );
     }
 }

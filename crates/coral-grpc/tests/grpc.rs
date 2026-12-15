@@ -1134,6 +1134,7 @@ async fn an_agent_is_blocked_as_expired_once_the_servers_clock_reaches_its_regis
                         parent: parent.clone(),
                         page_size: 0,
                         page_token: String::new(),
+                        ..Default::default()
                     },
                     &token,
                     "reef",

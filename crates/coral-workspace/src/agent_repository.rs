@@ -1,11 +1,12 @@
 use coral_db::{QueryExecutor, Transaction, UnixNanos, Version};
-use sea_query::{Expr, ExprTrait as _, Iden, Query};
+use sea_query::{CaseStatement, Expr, ExprTrait as _, Iden, Order, Query};
 use sqlx::FromRow;
 
+use crate::list_query::{AgentCursor, AgentOrder, AgentQuery, AgentStatusFilter};
 use crate::management_repository::{changed_at_version, row_metadata};
 use crate::{
     Agent, AgentDisplayName, AgentRegistration, AgentRegistrationId, AgentState, Error, Principal,
-    PrincipalId, PrincipalKind, ResourceMetadata, UserId, WorkspaceId,
+    PrincipalId, PrincipalKind, ResourceMetadata, UserId, WorkspaceId, WorkspaceState,
 };
 
 #[derive(Iden)]
@@ -246,6 +247,227 @@ pub(super) async fn list_page(
         request.size,
         |(agent, _metadata)| agent.principal().id().clone(),
     ))
+}
+
+/// One sorted, filtered page of the Agents of one Workspace that are not
+/// deleted, returning up to `query.size + 1` rows.
+pub(super) async fn list_page_query(
+    tx: &mut Transaction<'_>,
+    workspace_id: &WorkspaceId,
+    workspace_state: WorkspaceState,
+    now: UnixNanos,
+    query: &AgentQuery,
+) -> Result<Vec<(Agent, ResourceMetadata)>, Error> {
+    if let Some(cursor) = &query.after
+        && !cursor.matches_order(query.order)
+    {
+        return Err(Error::InvalidInput(
+            "list cursor does not match requested order".to_string(),
+        ));
+    }
+    let system = tx.system();
+    let mut statement = Query::select();
+    statement
+        .columns([
+            (WorkspaceAgents::Table, WorkspaceAgents::Id),
+            (WorkspaceAgents::Table, WorkspaceAgents::WorkspaceId),
+            (WorkspaceAgents::Table, WorkspaceAgents::DisplayName),
+            (WorkspaceAgents::Table, WorkspaceAgents::CreatedBy),
+            (WorkspaceAgents::Table, WorkspaceAgents::State),
+            (WorkspaceAgents::Table, WorkspaceAgents::Version),
+            (WorkspaceAgents::Table, WorkspaceAgents::CreatedAtUnixNanos),
+            (WorkspaceAgents::Table, WorkspaceAgents::UpdatedAtUnixNanos),
+        ])
+        .from(WorkspaceAgents::Table)
+        .and_where(
+            Expr::col((WorkspaceAgents::Table, WorkspaceAgents::WorkspaceId))
+                .eq(workspace_id.to_string()),
+        )
+        .and_where(Expr::col((WorkspaceAgents::Table, WorkspaceAgents::Deleted)).eq(0_i64));
+
+    let needs_status = query.status.is_some()
+        || matches!(query.order, AgentOrder::StatusAsc | AgentOrder::StatusDesc);
+    if needs_status && workspace_state == WorkspaceState::Active {
+        statement.inner_join(
+            AgentRegistrations::Table,
+            Expr::col((AgentRegistrations::Table, AgentRegistrations::WorkspaceId))
+                .equals((WorkspaceAgents::Table, WorkspaceAgents::WorkspaceId))
+                .and(
+                    Expr::col((AgentRegistrations::Table, AgentRegistrations::AgentId))
+                        .equals((WorkspaceAgents::Table, WorkspaceAgents::Id)),
+                ),
+        );
+    }
+    if matches!(
+        query.order,
+        AgentOrder::CreatorAsc | AgentOrder::CreatorDesc
+    ) {
+        crate::profile_repository::left_join(
+            &mut statement,
+            (WorkspaceAgents::Table, WorkspaceAgents::CreatedBy),
+        );
+    }
+    let status_rank_expr = agent_status_rank_expr(needs_status, workspace_state, now);
+    if let Some(status) = query.status {
+        let wanted = match status {
+            AgentStatusFilter::Blocked => 0_i64,
+            AgentStatusFilter::Ready => 1_i64,
+        };
+        statement.and_where(status_rank_expr.clone().eq(wanted));
+    }
+    if let Some(needle) = query.query.as_deref() {
+        statement.and_where(coral_db::ascii_contains(
+            system,
+            Expr::col((WorkspaceAgents::Table, WorkspaceAgents::DisplayName)),
+            needle,
+        ));
+    }
+    apply_agent_order_and_cursor(
+        &mut statement,
+        system,
+        status_rank_expr,
+        query.order,
+        query.after.as_ref(),
+    );
+    statement.limit(query.size.lookahead_limit());
+    let rows: Vec<AgentRow> = tx.fetch_all(statement).await?;
+    rows.into_iter().map(AgentRow::decode).collect()
+}
+
+fn agent_status_rank_expr(
+    needs_status: bool,
+    workspace_state: WorkspaceState,
+    now: UnixNanos,
+) -> Expr {
+    if !needs_status || workspace_state == WorkspaceState::Archived {
+        return Expr::val(0_i64);
+    }
+    let ready = Expr::col((WorkspaceAgents::Table, WorkspaceAgents::State))
+        .eq(AgentState::Enabled.as_storage_str())
+        .and(Expr::col((AgentRegistrations::Table, AgentRegistrations::Enabled)).eq(1_i64))
+        .and(
+            Expr::col((
+                AgentRegistrations::Table,
+                AgentRegistrations::ExpiresAtUnixNanos,
+            ))
+            .is_null()
+            .or(Expr::col((
+                AgentRegistrations::Table,
+                AgentRegistrations::ExpiresAtUnixNanos,
+            ))
+            .gt(now)),
+        );
+    CaseStatement::new()
+        .case(ready, 1_i64)
+        .finally(0_i64)
+        .into()
+}
+
+fn apply_agent_order_and_cursor(
+    statement: &mut sea_query::SelectStatement,
+    system: coral_db::DatabaseSystem,
+    status_rank_expr: Expr,
+    order: AgentOrder,
+    after: Option<&AgentCursor>,
+) {
+    let id_col = coral_db::text_key_order(system, (WorkspaceAgents::Table, WorkspaceAgents::Id));
+    let name_expr = coral_db::ascii_lowercase_key(
+        system,
+        Expr::col((WorkspaceAgents::Table, WorkspaceAgents::DisplayName)),
+    );
+    match order {
+        AgentOrder::AgentId => {
+            if let Some(AgentCursor::AgentId(after_id)) = after {
+                statement.and_where(id_col.clone().gt(after_id.as_str()));
+            }
+            statement.order_by_expr(id_col, Order::Asc);
+        }
+        AgentOrder::NameAsc | AgentOrder::NameDesc => {
+            let dir = if order == AgentOrder::NameAsc {
+                Order::Asc
+            } else {
+                Order::Desc
+            };
+            if let Some(AgentCursor::Name {
+                name: after_name,
+                agent_id: after_id,
+            }) = after
+            {
+                statement.and_where(coral_db::keyset_after(&[
+                    (name_expr.clone(), after_name.as_str().into(), dir.clone()),
+                    (id_col.clone(), after_id.as_str().into(), Order::Asc),
+                ]));
+            }
+            statement
+                .order_by_expr(name_expr, dir)
+                .order_by_expr(id_col, Order::Asc);
+        }
+        AgentOrder::StatusAsc | AgentOrder::StatusDesc => {
+            let dir = if order == AgentOrder::StatusAsc {
+                Order::Asc
+            } else {
+                Order::Desc
+            };
+            if let Some(AgentCursor::Status {
+                status_rank,
+                name: after_name,
+                agent_id: after_id,
+            }) = after
+            {
+                statement.and_where(coral_db::keyset_after(&[
+                    (
+                        status_rank_expr.clone(),
+                        i64::from(*status_rank).into(),
+                        dir.clone(),
+                    ),
+                    (name_expr.clone(), after_name.as_str().into(), Order::Asc),
+                    (id_col.clone(), after_id.as_str().into(), Order::Asc),
+                ]));
+            }
+            statement
+                .order_by_expr(status_rank_expr, dir)
+                .order_by_expr(name_expr, Order::Asc)
+                .order_by_expr(id_col, Order::Asc);
+        }
+        AgentOrder::CreatorAsc | AgentOrder::CreatorDesc => {
+            let dir = if order == AgentOrder::CreatorAsc {
+                Order::Asc
+            } else {
+                Order::Desc
+            };
+            let has_no_name = crate::profile_repository::has_no_name_expr((
+                WorkspaceAgents::Table,
+                WorkspaceAgents::CreatedBy,
+            ));
+            let creator_label = crate::profile_repository::name_sort_label_expr(
+                system,
+                (WorkspaceAgents::Table, WorkspaceAgents::CreatedBy),
+            );
+            if let Some(AgentCursor::Creator {
+                has_no_name: flag,
+                creator_label: after_creator,
+                name: after_name,
+                agent_id: after_id,
+            }) = after
+            {
+                statement.and_where(coral_db::keyset_after(&[
+                    (has_no_name.clone(), i64::from(*flag).into(), Order::Asc),
+                    (
+                        creator_label.clone(),
+                        after_creator.as_str().into(),
+                        dir.clone(),
+                    ),
+                    (name_expr.clone(), after_name.as_str().into(), Order::Asc),
+                    (id_col.clone(), after_id.as_str().into(), Order::Asc),
+                ]));
+            }
+            statement
+                .order_by_expr(has_no_name, Order::Asc)
+                .order_by_expr(creator_label, dir)
+                .order_by_expr(name_expr, Order::Asc)
+                .order_by_expr(id_col, Order::Asc);
+        }
+    }
 }
 
 pub(super) async fn find(

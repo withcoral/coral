@@ -2,8 +2,9 @@ use super::status::invalid;
 use super::workspaces::{RollingPageToken, change, error, mask, role, timestamp, workspace_id};
 use super::{GrpcServices, ResourcePath, management as wire};
 use coral_workspace::{
-    AuthenticatedUser, IfMatch, RequestId, ResourceMetadata, UserId, WorkspaceMembership,
-    WorkspaceRole,
+    AuthenticatedUser, IfMatch, MemberCursor, MemberOrder, RequestId, ResourceMetadata, UserId,
+    WorkspaceMembership, WorkspaceMembershipQuery, WorkspaceOwnerQuery, WorkspaceRole,
+    parse_list_query,
 };
 use tonic::{Request, Response, Status};
 
@@ -34,6 +35,57 @@ fn parse_role(value: i32) -> Result<WorkspaceRole, Status> {
         Ok(wire::WorkspaceRole::Owner) => Ok(WorkspaceRole::Owner),
         Ok(wire::WorkspaceRole::Member) => Ok(WorkspaceRole::Member),
         _ => Err(invalid()),
+    }
+}
+
+fn parse_role_filter(value: i32) -> Result<Option<WorkspaceRole>, Status> {
+    match wire::WorkspaceRole::try_from(value) {
+        Ok(wire::WorkspaceRole::Unspecified) => Ok(None),
+        Ok(wire::WorkspaceRole::Owner) => Ok(Some(WorkspaceRole::Owner)),
+        Ok(wire::WorkspaceRole::Member) => Ok(Some(WorkspaceRole::Member)),
+        Err(_) => Err(invalid()),
+    }
+}
+
+fn parse_order(value: i32) -> Result<(MemberOrder, wire::WorkspaceMembershipOrder), Status> {
+    match wire::WorkspaceMembershipOrder::try_from(value) {
+        Ok(wire::WorkspaceMembershipOrder::Unspecified) => Ok((
+            MemberOrder::UserId,
+            wire::WorkspaceMembershipOrder::Unspecified,
+        )),
+        Ok(wire::WorkspaceMembershipOrder::NameAsc) => Ok((
+            MemberOrder::NameAsc,
+            wire::WorkspaceMembershipOrder::NameAsc,
+        )),
+        Ok(wire::WorkspaceMembershipOrder::NameDesc) => Ok((
+            MemberOrder::NameDesc,
+            wire::WorkspaceMembershipOrder::NameDesc,
+        )),
+        Ok(wire::WorkspaceMembershipOrder::EmailAsc) => Ok((
+            MemberOrder::EmailAsc,
+            wire::WorkspaceMembershipOrder::EmailAsc,
+        )),
+        Ok(wire::WorkspaceMembershipOrder::EmailDesc) => Ok((
+            MemberOrder::EmailDesc,
+            wire::WorkspaceMembershipOrder::EmailDesc,
+        )),
+        Ok(wire::WorkspaceMembershipOrder::RoleAsc) => Ok((
+            MemberOrder::RoleAsc,
+            wire::WorkspaceMembershipOrder::RoleAsc,
+        )),
+        Ok(wire::WorkspaceMembershipOrder::RoleDesc) => Ok((
+            MemberOrder::RoleDesc,
+            wire::WorkspaceMembershipOrder::RoleDesc,
+        )),
+        Ok(wire::WorkspaceMembershipOrder::StateAsc) => Ok((
+            MemberOrder::StateAsc,
+            wire::WorkspaceMembershipOrder::StateAsc,
+        )),
+        Ok(wire::WorkspaceMembershipOrder::StateDesc) => Ok((
+            MemberOrder::StateDesc,
+            wire::WorkspaceMembershipOrder::StateDesc,
+        )),
+        Err(_) => Err(invalid()),
     }
 }
 
@@ -69,13 +121,30 @@ impl wire::workspace_membership_service_server::WorkspaceMembershipService for G
         let actor = self.management_user(&request).await?;
         let input = request.into_inner();
         let w = workspace_id(&input.parent)?;
+        let (order, wire_order) = parse_order(input.order_by)?;
+        let role_filter = parse_role_filter(input.role)?;
+        let text_query = parse_list_query(&input.query).map_err(error)?;
         let scope = format!("{}:{w}:memberships", actor.user_id());
         let legacy_prefix = format!("workspaces/{w}/memberships/");
         let token = RollingPageToken::new(&scope, &legacy_prefix);
-        let asked = token.page_request::<UserId>(input.page_size, &input.page_token)?;
+        let is_legacy = order == MemberOrder::UserId;
+        let (size, after) = token.sorted_page_request::<UserId, MemberCursor>(
+            is_legacy,
+            input.page_size,
+            &input.page_token,
+            MemberCursor::UserId,
+            |t| MemberCursor::from_workspace_cursor(order, t),
+        )?;
+        let query = WorkspaceMembershipQuery {
+            order,
+            after,
+            size,
+            role: role_filter,
+            query: text_query,
+        };
         let page = self
             .workspaces
-            .inspect_memberships(&actor, &w, &asked)
+            .inspect_memberships_query(&actor, &w, &query)
             .await
             .map_err(error)?;
         let memberships = page
@@ -87,10 +156,19 @@ impl wire::workspace_membership_service_server::WorkspaceMembershipService for G
                 view
             })
             .collect();
-        let next_page_token = token.next_page_token(page.next_after.as_ref())?;
+        let next_page_token = token.sorted_next_page_token(
+            is_legacy,
+            page.next_after.as_ref(),
+            |cursor| match cursor {
+                MemberCursor::UserId(uid) => Some(uid),
+                _ => None,
+            },
+            MemberCursor::to_cursor,
+        )?;
         Ok(Response::new(wire::ListWorkspaceMembershipsResponse {
             memberships,
             next_page_token,
+            applied_order: wire_order.into(),
         }))
     }
     async fn get_workspace_membership(
@@ -177,12 +255,27 @@ impl wire::workspace_membership_service_server::WorkspaceMembershipService for G
         let actor = self.management_user(&request).await?;
         let input = request.into_inner();
         let w = workspace_id(&input.parent)?;
+        let (order, wire_order) = parse_order(input.order_by)?;
+        let text_query = parse_list_query(&input.query).map_err(error)?;
         let scope = format!("{}:{w}:owners", actor.user_id());
         let token = RollingPageToken::new(&scope, "users/");
-        let asked = token.page_request::<UserId>(input.page_size, &input.page_token)?;
+        let is_legacy = order == MemberOrder::UserId;
+        let (size, after) = token.sorted_page_request::<UserId, MemberCursor>(
+            is_legacy,
+            input.page_size,
+            &input.page_token,
+            MemberCursor::UserId,
+            |t| MemberCursor::from_workspace_cursor(order, t),
+        )?;
+        let query = WorkspaceOwnerQuery {
+            order,
+            after,
+            size,
+            query: text_query,
+        };
         let page = self
             .workspaces
-            .list_owners(&actor, &w, &asked)
+            .list_owners_query(&actor, &w, &query)
             .await
             .map_err(error)?;
         let owners = page
@@ -190,10 +283,19 @@ impl wire::workspace_membership_service_server::WorkspaceMembershipService for G
             .into_iter()
             .map(super::workspaces::owner)
             .collect();
-        let next_page_token = token.next_page_token(page.next_after.as_ref())?;
+        let next_page_token = token.sorted_next_page_token(
+            is_legacy,
+            page.next_after.as_ref(),
+            |cursor| match cursor {
+                MemberCursor::UserId(uid) => Some(uid),
+                _ => None,
+            },
+            MemberCursor::to_cursor,
+        )?;
         Ok(Response::new(wire::ListWorkspaceOwnersResponse {
             owners,
             next_page_token,
+            applied_order: wire_order.into(),
         }))
     }
 }

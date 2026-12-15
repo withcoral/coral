@@ -1450,6 +1450,69 @@ impl UserDirectory {
         })
     }
 
+    /// Reads one sorted, filtered forward page of current Organization
+    /// Memberships with safe profile evidence and credential/identifier flags
+    /// in one Owner-authorized read snapshot.
+    ///
+    /// # Errors
+    ///
+    /// Rejects oversized page requests or mismatched cursors, denies absent,
+    /// disabled, or non-Owner authority, or returns a persistence or
+    /// corrupt-data failure.
+    pub async fn list_organization_memberships_query(
+        &self,
+        actor: &AuthenticatedUser,
+        invite_mode: coral_workspace::InviteMode,
+        query: &coral_workspace::OrganizationMembershipQuery,
+    ) -> Result<coral_db::Page<ListedOrganizationMember, coral_workspace::MemberCursor>, Error>
+    {
+        let mut tx = self.database.begin_read_snapshot().await?;
+        OrganizationModule::require_owner_directory_page_in_transaction(&mut tx, actor, query.size)
+            .await?;
+        let mut memberships =
+            repository::list_organization_memberships_query(&mut tx, invite_mode, query).await?;
+        let size = usize::try_from(query.size.get()).unwrap_or(usize::MAX);
+        let has_more = memberships.len() > size;
+        memberships.truncate(size);
+        let rows =
+            OrganizationModule::hydrate_memberships_in_transaction(&mut tx, memberships).await?;
+        let users: Vec<&UserId> = rows
+            .iter()
+            .map(|(membership, _profile)| membership.user_id())
+            .collect();
+        let credentials = sign_in_credentials::holders_among(&mut tx, &users).await?;
+        let identifiers = repository::identifier_holders_among(&mut tx, &users).await?;
+        tx.commit().await?;
+        let items: Vec<ListedOrganizationMember> = rows
+            .into_iter()
+            .map(|(membership, profile)| {
+                let has_sign_in_credential = credentials.contains(membership.user_id());
+                let has_user_identifier = identifiers.contains(membership.user_id());
+                ListedOrganizationMember {
+                    membership,
+                    profile,
+                    has_sign_in_credential,
+                    has_user_identifier,
+                }
+            })
+            .collect();
+        let next_after = items.last().filter(|_| has_more).map(|item| {
+            let state = coral_workspace::OrganizationMemberState::classify(
+                !item.membership.enabled(),
+                invite_mode,
+                item.has_sign_in_credential,
+                item.has_user_identifier,
+            );
+            coral_workspace::MemberCursor::for_organization_member(
+                query.order,
+                &item.profile,
+                item.membership.role(),
+                state,
+            )
+        });
+        Ok(coral_db::Page { items, next_after })
+    }
+
     /// Creates the first User as an Organization Owner with their email,
     /// display name, and Sign-in Credential in one transaction, when the
     /// Organization has no current Owner.

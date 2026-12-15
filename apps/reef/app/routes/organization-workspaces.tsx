@@ -11,6 +11,8 @@ import {
   mutationForm,
   requestIdFor,
 } from '@/lib/management.server'
+import { OrganizationWorkspaceOrder } from '@/generated/coral/management/v1/organization_workspace_pb'
+import { parseOrganizationWorkspacesListParams } from '@/lib/management-list.server'
 import { enabledOrganizationPeople, organizationWorkspaceView } from '@/lib/organization.server'
 import { OrganizationWorkspacesPage } from '@/views/management/organization-workspaces-page'
 
@@ -20,9 +22,13 @@ export { ManagementErrorBoundary as ErrorBoundary } from '@/views/management/man
 export async function loader({ request, context }: Route.LoaderArgs) {
   try {
     const api = management(context)
+    const listParams = parseOrganizationWorkspacesListParams(new URL(request.url))
     const [result, current, candidates] = await Promise.all([
       api.organizationWorkspaces.listOrganizationWorkspaces({
-        pageToken: new URL(request.url).searchParams.get('page') ?? '',
+        pageToken: listParams.pageToken,
+        orderBy: listParams.orderBy,
+        state: listParams.state,
+        query: listParams.query,
       }),
       api.organizationMemberships.getCurrentOrganizationMembership({}),
       enabledOrganizationPeople(api),
@@ -32,6 +38,10 @@ export async function loader({ request, context }: Route.LoaderArgs) {
       candidates,
       currentUser: current.profile?.user ?? '',
       nextPage: result.nextPageToken,
+      list: {
+        ...listParams.view,
+        serverApplied: result.appliedOrder !== OrganizationWorkspaceOrder.UNSPECIFIED,
+      },
       form: formContext(context),
     })
   } catch (error) {

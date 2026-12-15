@@ -2,7 +2,7 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { ReactNode } from 'react'
-import { useLoaderData, type ActionFunction } from 'react-router'
+import { useLoaderData, useLocation, type ActionFunction } from 'react-router'
 import { afterEach, expect, it } from 'vitest'
 import { renderRoute } from '@/test-support/route'
 import { dismissAllToasts, ToastContainer } from '@/wax/components/toast'
@@ -689,4 +689,97 @@ it('offers Change email only when allowed, surfaces named-holder refusal, and su
       csrf: 'test-csrf',
     },
   ])
+})
+
+// Catches: local fallback sorting interleaving unnamed members with named members
+// or failing to reorder columns when `list` is omitted.
+it('sorts named members A–Z before unnamed members in local-fallback mode', async () => {
+  const memberships = [
+    member('brad', '', 'Invited', 'Owner'),
+    member('saul', 'Saúl Hernandez', 'Enabled', 'Owner'),
+    member('anna', '', 'Invited', 'Member'),
+    member('alberto', 'Alberto Morabito', 'Enabled', 'Member'),
+  ]
+  renderRoute(
+    <OrganizationMembersPage
+      inviteMode="credential_link"
+      memberships={memberships}
+      candidates={[]}
+      currentUser="users/saul"
+      nextPage="next-token"
+      form={form}
+    />,
+    { entry: '/organization/members' },
+  )
+
+  expect(listedNames()).toEqual([
+    'Alberto Morabito',
+    'Saúl Hernandez',
+    'anna@example.com',
+    'brad@example.com',
+  ])
+
+  const user = userEvent.setup()
+  await user.click(screen.getByRole('button', { name: 'Sort by name' }))
+  expect(listedNames()).toEqual([
+    'Saúl Hernandez',
+    'Alberto Morabito',
+    'brad@example.com',
+    'anna@example.com',
+  ])
+
+  await user.click(screen.getByRole('button', { name: 'Sort by role' }))
+  expect(listedNames()).toEqual([
+    'Saúl Hernandez',
+    'brad@example.com',
+    'Alberto Morabito',
+    'anna@example.com',
+  ])
+})
+
+function LocationSearch() {
+  return <output data-testid="location-search">{useLocation().search}</output>
+}
+
+// Catches: server-backed list mode re-sorting rows locally instead of preserving
+// server order, losing active params on Next members, or failing to update URL
+// search params (and clear `page`) when a sort heading is clicked.
+it('preserves server order, keeps params on Next members, and updates URL on sort clicks', async () => {
+  const memberships = [
+    member('saul', 'Saúl Hernandez', 'Enabled', 'Owner'),
+    member('alberto', 'Alberto Morabito', 'Enabled', 'Member'),
+  ]
+  renderRoute(
+    <>
+      <LocationSearch />
+      <OrganizationMembersPage
+        inviteMode="credential_link"
+        memberships={memberships}
+        candidates={[]}
+        currentUser="users/saul"
+        nextPage="next-token"
+        list={{
+          column: 'email',
+          direction: 'descending',
+          role: 'Owner',
+          state: 'all',
+          query: '',
+          serverApplied: true,
+        }}
+        form={form}
+      />
+    </>,
+    { entry: '/organization/members?sort=email&dir=desc&role=owner&page=p1' },
+  )
+
+  // Server order is preserved verbatim (Saúl first, even though Alberto sorts first A–Z).
+  expect(listedNames()).toEqual(['Saúl Hernandez', 'Alberto Morabito'])
+  expect(screen.getByRole('link', { name: 'Next members' })).toHaveAttribute(
+    'href',
+    '/organization/members?sort=email&dir=desc&role=owner&page=next-token',
+  )
+
+  const user = userEvent.setup()
+  await user.click(screen.getByRole('button', { name: 'Sort by role' }))
+  expect(screen.getByTestId('location-search')).toHaveTextContent('?sort=role&role=owner')
 })
