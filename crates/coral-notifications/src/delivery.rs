@@ -274,7 +274,7 @@ impl ApprovalDeliveries {
 }
 
 /// A POST that the push service did not accept.
-struct Rejection {
+pub(super) struct Rejection {
     error: Error,
     /// Whether a later POST of the same notification may be accepted.
     retry: bool,
@@ -288,7 +288,7 @@ impl Rejection {
     /// failing on 429, 408 and 5xx. The Windows push service is also busy on
     /// 406, its answer to too many notifications. Any other status refuses
     /// this request for good.
-    fn reason(status: StatusCode, windows: bool) -> WebPushFailure {
+    pub(super) fn reason(status: StatusCode, windows: bool) -> WebPushFailure {
         let busy = status.is_server_error()
             || matches!(
                 status,
@@ -303,7 +303,7 @@ impl Rejection {
     }
 
     /// Only a busy service may accept a later POST.
-    fn refused(reason: WebPushFailure, retry_after: Option<Duration>) -> Self {
+    pub(super) fn refused(reason: WebPushFailure, retry_after: Option<Duration>) -> Self {
         Self {
             error: Error::Refused,
             retry: reason == WebPushFailure::Busy,
@@ -371,32 +371,57 @@ impl WebPush {
         let prepared = self.prepare(&mut tx, client.hosts(), &claim, now).await?;
         tx.commit().await?;
 
-        match prepared {
+        let sent = match prepared {
             Preparation::Obsolete => return claim.discard(&self.database, clock.now()).await,
             Preparation::LostClaim => return Ok(()),
             // Skip the send and keep the subscription: the operator may allow
             // the host again.
-            Preparation::Blocked => metric::web_push_failed(WebPushFailure::Blocked),
+            Preparation::Blocked => {
+                metric::web_push_failed(WebPushFailure::Blocked);
+                Err(Error::HostNotAllowed.into())
+            }
             Preparation::Ready(approval) => {
                 let now = clock.now();
                 if now.saturating_add(PushClient::TIMEOUT) >= until {
                     return Ok(());
                 }
-                let retry = self
-                    .send_approval(client, &claim, &approval, key, now)
-                    .await?;
-                if let Some(wait) = retry {
-                    // A result that arrives after the claim lapsed changes
-                    // nothing: the holder of the next claim decides.
-                    let now = clock.now();
-                    claim
-                        .retry(&self.database, now, now.saturating_add(wait))
-                        .await?;
-                    return Ok(());
-                }
+                self.send_approval(client, &claim, &approval, key, now)
+                    .await
             }
-        }
-        claim.finish(&self.database, clock.now()).await?;
+        };
+        self.settle(&claim, sent, clock).await
+    }
+
+    /// Record what a send ended with. A service that may accept a later POST
+    /// gets the delivery again after its wait. Any other answer completes the
+    /// delivery. A failed write keeps the claim, so the send repeats once it
+    /// lapses, as does a failed removal of a gone browser.
+    ///
+    /// A result that arrives after the claim lapsed changes nothing: the
+    /// holder of the next claim decides.
+    pub(super) async fn settle(
+        &self,
+        claim: &deliveries::Claim,
+        sent: Result<(), Rejection>,
+        clock: &dyn Clock,
+    ) -> Result<(), Error> {
+        let wait = match sent {
+            Ok(()) => None,
+            Err(Rejection {
+                error: error @ Error::Database(_),
+                ..
+            }) => return Err(error),
+            Err(rejection) => rejection.wait(claim.due.attempts),
+        };
+        let now = clock.now();
+        match wait {
+            Some(wait) => {
+                claim
+                    .retry(&self.database, now, now.saturating_add(wait))
+                    .await?
+            }
+            None => claim.finish(&self.database, now).await?,
+        };
         Ok(())
     }
 
@@ -443,10 +468,7 @@ impl WebPush {
         })))
     }
 
-    /// Returns the wait before the next send. None completes the delivery:
-    /// the service accepted it, or no later send can succeed.
-    /// A failed removal of a gone browser keeps the claim, so the send
-    /// repeats once it lapses.
+    /// A request whose deadline passed is sent to no one.
     async fn send_approval(
         &self,
         client: &PushClient,
@@ -454,12 +476,12 @@ impl WebPush {
         approval: &PreparedApproval,
         key: &SecretKey,
         now: UnixNanos,
-    ) -> Result<Option<Duration>, Error> {
+    ) -> Result<(), Rejection> {
         let user = &claim.due.recipient.user;
         let action = &approval.action;
         let ttl = action.deadline.saturating_duration_since(now);
         if ttl.is_zero() {
-            return Ok(None);
+            return Ok(());
         }
         let message = Notification {
             title: &action.title,
@@ -468,17 +490,8 @@ impl WebPush {
             tag: &action.id,
             ttl,
         };
-        match self
-            .post(client, user, &approval.browser, key, &message, now)
+        self.post(client, user, &approval.browser, key, &message, now)
             .await
-        {
-            Ok(()) => Ok(None),
-            Err(Rejection {
-                error: error @ Error::Database(_),
-                ..
-            }) => Err(error),
-            Err(rejection) => Ok(rejection.wait(claim.due.attempts)),
-        }
     }
 
     /// Record the first observation. The first send is due at `due`.

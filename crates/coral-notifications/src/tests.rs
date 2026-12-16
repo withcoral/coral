@@ -2,9 +2,11 @@
 
 use super::*;
 use crate::approval_repository as deliveries;
+use crate::delivery::Rejection;
 use coral_db::Clock as _;
 use coral_test_support::{ManualClock, TestDatabase, provision_user};
 use coral_workspace::OrganizationRole;
+use http::StatusCode;
 use std::time::Duration;
 
 struct SignedIn {
@@ -489,13 +491,14 @@ async fn only_the_live_claim_can_complete_an_observed_delivery() {
 /// holds up other deliveries leaves a healthy browser unnotified. A late
 /// result that counted would undo the newer claim's.
 ///
-/// The waits are this test's own. `Rejection::wait` decides the real ones,
-/// and its test is beside it.
+/// Each send ends with a push service's answer, so the waits and the count
+/// of failed attempts are the ones a real answer leaves. The whole table of
+/// answers and waits is tested beside `Rejection::wait`.
 #[tokio::test]
 async fn a_failed_attempt_waits_alone_and_a_late_result_changes_nothing() {
     const LEASE: Duration = ApprovalDeliveries::LEASE;
-    const SHORT_WAIT: Duration = Duration::from_secs(10);
-    const LONG_WAIT: Duration = Duration::from_secs(20);
+    const FIRST_WAIT: Duration = Duration::from_secs(10);
+    const ASKED_WAIT: Duration = Duration::from_mins(2);
 
     let f = Fixture::new().await;
     let push = f.push();
@@ -536,12 +539,17 @@ async fn a_failed_attempt_waits_alone_and_a_late_result_changes_nothing() {
             .unwrap()
     };
     let next = async |at| deliveries::next_due(db, at).await.unwrap();
+    let answered = |status, asked| Err(Rejection::refused(Rejection::reason(status, false), asked));
+    let busy = |asked| answered(StatusCode::SERVICE_UNAVAILABLE, asked);
+    let settle = async |claim: &deliveries::Claim, sent| {
+        push.settle(claim, sent, clock.as_ref()).await.unwrap();
+    };
 
     // The healthy browser's send ends while the slow one's is still out.
     let waiting = claim(slow, start).await;
-    assert!(claim(healthy, start).await.finish(db, start).await.unwrap());
-    let retry_at = start.saturating_add(SHORT_WAIT);
-    assert!(waiting.retry(db, start, retry_at).await.unwrap());
+    settle(&claim(healthy, start).await, Ok(())).await;
+    settle(&waiting, busy(None)).await;
+    let retry_at = start.saturating_add(FIRST_WAIT);
     assert_eq!(due(start).await, []);
     assert_eq!(next(start).await, Some(retry_at), "the pass wakes for it");
 
@@ -555,11 +563,12 @@ async fn a_failed_attempt_waits_alone_and_a_late_result_changes_nothing() {
     ];
     both.sort();
     assert_eq!(due(start).await, both);
-    for browser in [slow, healthy] {
-        assert!(claim(browser, start).await.finish(db, start).await.unwrap());
-    }
+    // An answer that refuses for good completes the delivery, as acceptance does.
+    let refused = answered(StatusCode::BAD_REQUEST, Some(ASKED_WAIT));
+    settle(&claim(slow, start).await, refused).await;
+    settle(&claim(healthy, start).await, Ok(())).await;
 
-    clock.advance(SHORT_WAIT.checked_sub(Duration::from_nanos(1)).unwrap());
+    clock.advance(FIRST_WAIT.checked_sub(Duration::from_nanos(1)).unwrap());
     assert_eq!(due(clock.now()).await, []);
     clock.advance(Duration::from_nanos(1));
     let failed_once = [(digest(slow), first.request.id(), 1)];
@@ -571,14 +580,17 @@ async fn a_failed_attempt_waits_alone_and_a_late_result_changes_nothing() {
     clock.advance(LEASE);
     let now = clock.now();
     let holder = claim(slow, now).await;
-    assert!(!late.retry(db, now, now).await.unwrap());
-    assert!(!late.finish(db, now).await.unwrap());
-    assert_eq!(due(now).await, [], "the late result freed nothing");
-    assert_eq!(next(now).await, Some(now.saturating_add(LEASE)));
-    let retry_at = now.saturating_add(LONG_WAIT);
-    assert!(holder.retry(db, now, retry_at).await.unwrap());
-    assert_eq!(next(now).await, Some(retry_at));
-    clock.advance(LONG_WAIT);
+    for sent in [busy(None), Ok(())] {
+        settle(&late, sent).await;
+        assert_eq!(due(now).await, [], "the late result freed nothing");
+        assert_eq!(next(now).await, Some(now.saturating_add(LEASE)));
+    }
+    // The service asks for more than the twenty seconds of a second wait.
+    settle(&holder, busy(Some(ASKED_WAIT))).await;
+    assert_eq!(next(now).await, Some(now.saturating_add(ASKED_WAIT)));
+    clock.advance(ASKED_WAIT.checked_sub(Duration::from_nanos(1)).unwrap());
+    assert_eq!(due(clock.now()).await, []);
+    clock.advance(Duration::from_nanos(1));
     assert_eq!(
         due(clock.now()).await,
         [(digest(slow), first.request.id(), 2)],
