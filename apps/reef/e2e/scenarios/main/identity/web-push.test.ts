@@ -217,6 +217,7 @@ test('A member manages Web Push separately in two browsers', async (context) => 
               body: 'Notifications are on in this browser.',
               tag: 'coral-test',
               navigate: target.baseURL + '/settings/notifications',
+              icon: target.baseURL + '/notification-icon.png',
             }
             expect(service.messages).toEqual([{ web_push: 8030, notification }])
             await deliverPush(page, service.messages[0])

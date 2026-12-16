@@ -34,14 +34,17 @@ impl RequiredActionRequest {
     pub(crate) const CONNECTION: &str = "connection";
 
     /// Stable kind label shared by cursors and repository rows.
-    pub(crate) const fn kind(&self) -> &'static str {
+    #[must_use]
+    pub const fn kind(&self) -> &'static str {
         match self {
             Self::InvocationApproval(_) => Self::APPROVAL,
             Self::AccountConnection(_) => Self::CONNECTION,
         }
     }
 
-    pub(crate) fn id(&self) -> String {
+    /// The request's id alone, without its kind.
+    #[must_use]
+    pub fn id(&self) -> String {
         match self {
             Self::InvocationApproval(id) => id.to_string(),
             Self::AccountConnection(id) => id.to_string(),
@@ -49,7 +52,8 @@ impl RequiredActionRequest {
     }
 
     /// Inverse of [`Self::kind`] and [`Self::id`]. `None` for an unknown kind or identity.
-    pub(crate) fn from_parts(kind: &str, id: &str) -> Option<Self> {
+    #[must_use]
+    pub fn from_parts(kind: &str, id: &str) -> Option<Self> {
         match kind {
             Self::APPROVAL => approval::ApprovalId::parse(id)
                 .ok()
@@ -69,6 +73,18 @@ impl RequiredActionRequest {
             .split_once('/')
             .and_then(|(kind, id)| Self::from_parts(kind, id))
             .ok_or_else(|| Error::InvalidInput("invalid required action request".into()))
+    }
+
+    /// How long a notification of this request waits from first observation.
+    /// The invoking User has that long to answer through the assistant's
+    /// link before a notification interrupts them. An Agent's Approval
+    /// Request waits for no one.
+    #[must_use]
+    pub const fn notification_delay(&self, principal: PrincipalKind) -> Duration {
+        match (self, principal) {
+            (Self::InvocationApproval(_), PrincipalKind::Agent) => Duration::ZERO,
+            _ => Duration::from_secs(10),
+        }
     }
 }
 
@@ -286,22 +302,21 @@ fn notification(
     action: &ActionSummary,
     source: NotificationSource<'_>,
 ) -> RequiredActionNotification {
-    const OWN_DELAY: Duration = Duration::from_secs(10);
     let provider_label = notification_label(
         action.provider_label.as_deref().unwrap_or_default(),
         "Unavailable provider",
     );
     let workspace = notification_label(source.workspace_label, "Unavailable workspace");
-    let (title, body, action_path, delay) = match &action.request {
+    let (title, body, action_path) = match &action.request {
         RequiredActionRequest::InvocationApproval(id) => {
-            let (title, delay) = match source.principal {
-                PrincipalKind::User => ("Approve a tool call".to_owned(), OWN_DELAY),
+            let title = match source.principal {
+                PrincipalKind::User => "Approve a tool call".to_owned(),
                 PrincipalKind::Agent => {
                     let agent = notification_label(
                         source.agent_label.unwrap_or_default(),
                         "Unavailable agent",
                     );
-                    (format!("{agent} needs approval"), Duration::ZERO)
+                    format!("{agent} needs approval")
                 }
             };
             (
@@ -311,14 +326,12 @@ fn notification(
                     notification_label(&action.call_path, "Unavailable tool")
                 ),
                 approval_path(source.workspace_id, id),
-                delay,
             )
         }
         RequiredActionRequest::AccountConnection(_) => (
             format!("Connect your {provider_label} account"),
             workspace,
             account_path(source.workspace_id, source.provider),
-            OWN_DELAY,
         ),
     };
     RequiredActionNotification {
@@ -327,24 +340,25 @@ fn notification(
         body,
         action_path,
         deadline: coral_db::UnixNanos::new(action.deadline_at_unix_nanos),
-        delay,
+        delay: action.request.notification_delay(source.principal),
     }
 }
 
 impl RequiredActionNotification {
-    /// Recheck an Agent approval for one recipient in the caller's send snapshot.
-    /// Only the queue's safe labels and path leave this module.
+    /// Recheck one request for one recipient in the caller's send snapshot:
+    /// the User's own request, or an Agent's Approval Request in a Workspace
+    /// the User owns. Only the queue's safe labels and path leave this module.
     /// # Errors
     /// A failed read is not evidence that the request left the queue.
-    pub async fn agent_approval_in_transaction(
+    pub async fn current_in_transaction(
         tx: &mut Transaction<'_>,
         user: &coral_workspace::UserId,
         workspace: &WorkspaceId,
-        id: &approval::ApprovalId,
+        request: &RequiredActionRequest,
         now: coral_db::UnixNanos,
     ) -> Result<Option<Self>, Error> {
         let Some(row) =
-            crate::required_actions_repository::agent_approval(tx, user, workspace, id, now)
+            crate::required_actions_repository::notified_request(tx, user, workspace, request, now)
                 .await?
         else {
             return Ok(None);
@@ -354,7 +368,7 @@ impl RequiredActionNotification {
             NotificationSource {
                 workspace_id: workspace,
                 workspace_label: &row.workspace_label,
-                principal: PrincipalKind::Agent,
+                principal: row.principal,
                 agent_label: row.agent_label.as_deref(),
                 provider: &row.provider,
             },

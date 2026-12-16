@@ -1,26 +1,28 @@
-//! Active Web Push deliveries. These private worker writes must not wake the
-//! activity signal which schedules discovery.
+//! Active Web Push deliveries, of Approval Requests and of Account Connection
+//! Requests. These private worker writes must not wake the activity signal
+//! which schedules discovery.
 use crate::Error;
 use crate::repository::{NotificationSubscriptions as Browser, active};
 use coral_db::{
     Database, Page, PageRequest, PageSize, RowLock, Transaction, UnixNanos, col, text_key_order,
 };
-use coral_run::approval::ApprovalId;
-use coral_run::history_repository::agent_approval_column as q;
-use coral_workspace::{UserId, WorkspaceId};
+use coral_run::RequiredActionRequest;
+use coral_run::history_repository::{notification_recipient_column as q, notification_recipients};
+use coral_workspace::{PrincipalKind, UserId, WorkspaceId};
 use sea_query::{Alias, Expr, ExprTrait as _, Iden, Order, Query, SimpleExpr};
 use uuid::Uuid;
 
 #[derive(Iden)]
-#[iden = "approval_deliveries"]
+#[iden = "notification_deliveries"]
 enum Delivery {
     Table,
     Id,
     WorkspaceId,
-    ApprovalId,
+    RequestKind,
+    RequestId,
     UserId,
     EndpointDigest,
-    MembershipUpdatedAtUnixNanos,
+    RecipientStamp,
     DueAtUnixNanos,
     ClaimId,
 }
@@ -28,31 +30,42 @@ use Delivery as D;
 
 pub(super) struct Recipient {
     pub workspace: WorkspaceId,
-    pub approval: ApprovalId,
+    pub request: RequiredActionRequest,
     pub user: UserId,
-    /// The Owner's Membership `updated_at` when the queue was read. A
-    /// delivery counts as observed only for the Membership it was written for.
-    pub membership: UnixNanos,
+    /// An Owner's Membership `updated_at` when the queue was read, or zero
+    /// for the User's own request. A delivery counts as observed only for
+    /// the stamp it was written for.
+    pub stamp: UnixNanos,
 }
 
 impl Recipient {
     fn decode(
-        (workspace, approval, user, membership): (String, String, String, UnixNanos),
+        (workspace, kind, request, user, stamp): (String, String, String, String, UnixNanos),
     ) -> Result<Self, Error> {
         Ok(Self {
             workspace: WorkspaceId::parse(&workspace)?,
-            approval: ApprovalId::parse(&approval).map_err(|_invalid| Error::Unavailable)?,
+            request: RequiredActionRequest::from_parts(&kind, &request)
+                .ok_or(Error::Unavailable)?,
             user: UserId::parse(&user)?,
-            membership,
+            stamp,
         })
     }
 
     fn matches(&self) -> SimpleExpr {
         Expr::col(D::WorkspaceId)
             .eq(self.workspace.to_string())
-            .and(Expr::col(D::ApprovalId).eq(self.approval.to_string()))
+            .and(Expr::col(D::RequestKind).eq(self.request.kind()))
+            .and(Expr::col(D::RequestId).eq(self.request.id()))
             .and(Expr::col(D::UserId).eq(self.user.as_str()))
     }
+}
+
+/// A request that no delivery records yet for this recipient.
+pub(super) struct Unseen {
+    pub recipient: Recipient,
+    /// The kind of Principal that invoked, which decides how long the
+    /// request is held before the first send.
+    pub principal: PrincipalKind,
 }
 
 // Discovery and cleanup must agree on which delivery belongs to a queue entry.
@@ -61,12 +74,10 @@ impl Recipient {
 fn matches_queued_recipient() -> SimpleExpr {
     col("q", q::WORKSPACE)
         .eq(Expr::col((D::Table, D::WorkspaceId)))
-        .and(col("q", q::APPROVAL).eq(Expr::col((D::Table, D::ApprovalId))))
+        .and(col("q", q::KIND).eq(Expr::col((D::Table, D::RequestKind))))
+        .and(col("q", q::REQUEST).eq(Expr::col((D::Table, D::RequestId))))
         .and(col("q", q::USER).eq(Expr::col((D::Table, D::UserId))))
-        .and(
-            col("q", q::MEMBERSHIP_UPDATED_AT)
-                .eq(Expr::col((D::Table, D::MembershipUpdatedAtUnixNanos))),
-        )
+        .and(col("q", q::STAMP).eq(Expr::col((D::Table, D::RecipientStamp))))
 }
 
 /// A delivery for any browser means this User's request was already observed.
@@ -75,7 +86,7 @@ pub(super) async fn unseen(
     db: &Database,
     now: UnixNanos,
     limit: u64,
-) -> Result<Vec<Recipient>, Error> {
+) -> Result<Vec<Unseen>, Error> {
     let subscribed = Query::select()
         .expr(Expr::val(1))
         .from(Browser::Table)
@@ -87,41 +98,50 @@ pub(super) async fn unseen(
         .from(D::Table)
         .and_where(matches_queued_recipient())
         .to_owned();
-    let rows = db
+    let rows: Vec<(String, String, String, String, UnixNanos, String)> = db
         .fetch_all(
             Query::select()
-                .from_subquery(
-                    coral_run::history_repository::agent_approvals(now),
-                    Alias::new("q"),
-                )
+                .from_subquery(notification_recipients(now), Alias::new("q"))
                 .expr(col("q", q::WORKSPACE))
-                .expr(col("q", q::APPROVAL))
+                .expr(col("q", q::KIND))
+                .expr(col("q", q::REQUEST))
                 .expr(col("q", q::USER))
-                .expr(col("q", q::MEMBERSHIP_UPDATED_AT))
+                .expr(col("q", q::STAMP))
+                .expr(col("q", q::PRINCIPAL))
                 .and_where(Expr::exists(subscribed))
                 .and_where(Expr::exists(observed).not())
                 .order_by(Alias::new(q::DEADLINE), Order::Asc)
-                .order_by(Alias::new(q::APPROVAL), Order::Asc)
+                .order_by(Alias::new(q::REQUEST), Order::Asc)
                 .order_by(Alias::new(q::USER), Order::Asc)
                 .limit(limit)
                 .to_owned(),
         )
         .await?;
-    rows.into_iter().map(Recipient::decode).collect()
+    rows.into_iter()
+        .map(|(workspace, kind, request, user, stamp, principal)| {
+            Ok(Unseen {
+                recipient: Recipient::decode((workspace, kind, request, user, stamp))?,
+                principal: PrincipalKind::from_storage_str(&principal)?,
+            })
+        })
+        .collect()
 }
 
 /// The caller holds this User's membership, serializing first observations
 /// with registration. Hold the browsers against deletion and transfer too.
+/// Each browser active at `now` gets one delivery, due at `due`: a browser
+/// enabled later gets none.
 pub(super) async fn observe(
     tx: &mut Transaction<'_>,
     recipient: &Recipient,
     now: UnixNanos,
+    due: UnixNanos,
 ) -> Result<(), Error> {
     let already_observed = Query::select()
         .expr(Expr::val(1))
         .from(D::Table)
         .and_where(recipient.matches())
-        .and_where(Expr::col(D::MembershipUpdatedAtUnixNanos).eq(recipient.membership))
+        .and_where(Expr::col(D::RecipientStamp).eq(recipient.stamp))
         .to_owned();
     let browsers: Vec<(String,)> = tx
         .fetch_all_locked(
@@ -152,25 +172,68 @@ pub(super) async fn observe(
     insert.into_table(D::Table).columns([
         D::Id,
         D::WorkspaceId,
-        D::ApprovalId,
+        D::RequestKind,
+        D::RequestId,
         D::UserId,
         D::EndpointDigest,
-        D::MembershipUpdatedAtUnixNanos,
+        D::RecipientStamp,
         D::DueAtUnixNanos,
     ]);
     for (browser,) in browsers {
         insert.values_panic([
             Uuid::new_v4().to_string().into(),
             recipient.workspace.to_string().into(),
-            recipient.approval.to_string().into(),
+            recipient.request.kind().into(),
+            recipient.request.id().into(),
             recipient.user.as_str().into(),
             browser.into(),
-            recipient.membership.into(),
-            now.into(),
+            recipient.stamp.into(),
+            due.into(),
         ]);
     }
     tx.execute(insert).await?;
     Ok(())
+}
+
+fn queued_recipient(now: UnixNanos) -> sea_query::SelectStatement {
+    Query::select()
+        .expr(Expr::val(1))
+        .from_subquery(notification_recipients(now), Alias::new("q"))
+        .and_where(matches_queued_recipient())
+        .to_owned()
+}
+
+/// Drop at most `limit` deliveries whose request has left the queue, held or
+/// sent, and return how many. A connection request keeps its id when it
+/// returns: a delivery left behind would pass for an observation of the
+/// returned request, which then sends on the old hold or not at all.
+pub(super) async fn discard_departed(
+    db: &Database,
+    now: UnixNanos,
+    limit: u64,
+) -> Result<u64, Error> {
+    let departed: Vec<(String,)> = db
+        .fetch_all(
+            Query::select()
+                .column(D::Id)
+                .from(D::Table)
+                .and_where(Expr::exists(queued_recipient(now)).not())
+                .limit(limit)
+                .to_owned(),
+        )
+        .await?;
+    if departed.is_empty() {
+        return Ok(0);
+    }
+    // By id alone: a request that returned since the read was still seen gone.
+    Ok(db
+        .execute(
+            Query::delete()
+                .from_table(D::Table)
+                .and_where(Expr::col(D::Id).is_in(departed.into_iter().map(|(id,)| id)))
+                .to_owned(),
+        )
+        .await?)
 }
 
 /// How many deliveries one cleanup statement checks.
@@ -202,14 +265,7 @@ pub(super) async fn discard_obsolete(
     if page.items.is_empty() {
         return Ok(None);
     }
-    let current = Query::select()
-        .expr(Expr::val(1))
-        .from_subquery(
-            coral_run::history_repository::agent_approvals(now),
-            Alias::new("q"),
-        )
-        .and_where(matches_queued_recipient())
-        .to_owned();
+    let current = queued_recipient(now);
     let owned = Query::select()
         .expr(Expr::val(1))
         .from(Browser::Table)
@@ -273,9 +329,10 @@ pub(super) async fn due(db: &Database, now: UnixNanos, limit: u64) -> Result<Vec
                 .columns([
                     D::Id,
                     D::WorkspaceId,
-                    D::ApprovalId,
+                    D::RequestKind,
+                    D::RequestId,
                     D::UserId,
-                    D::MembershipUpdatedAtUnixNanos,
+                    D::RecipientStamp,
                     D::EndpointDigest,
                 ])
                 .from(D::Table)
@@ -287,14 +344,28 @@ pub(super) async fn due(db: &Database, now: UnixNanos, limit: u64) -> Result<Vec
         )
         .await?;
     rows.into_iter()
-        .map(|(id, workspace, approval, user, membership, browser)| {
+        .map(|(id, workspace, kind, request, user, stamp, browser)| {
             Ok(Due {
                 id,
-                recipient: Recipient::decode((workspace, approval, user, membership))?,
+                recipient: Recipient::decode((workspace, kind, request, user, stamp))?,
                 browser,
             })
         })
         .collect()
+}
+
+/// When the earliest hold ends or the earliest claim lapses after `now`.
+pub(super) async fn next_due(db: &Database, now: UnixNanos) -> Result<Option<UnixNanos>, Error> {
+    let row: Option<(Option<UnixNanos>,)> = db
+        .fetch_optional(
+            Query::select()
+                .expr(Expr::col(D::DueAtUnixNanos).min())
+                .from(D::Table)
+                .and_where(Expr::col(D::DueAtUnixNanos).gt(now))
+                .to_owned(),
+        )
+        .await?;
+    Ok(row.and_then(|(due,)| due))
 }
 
 pub(super) struct Claim {

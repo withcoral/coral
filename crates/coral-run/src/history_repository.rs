@@ -10,7 +10,9 @@ use sea_query::{
     SimpleExpr,
 };
 
-pub use crate::required_actions_repository::{agent_approval_column, agent_approvals};
+pub use crate::required_actions_repository::{
+    notification_recipient_column, notification_recipients,
+};
 
 /// Authorized source-free Run positions for upper-owner grouping in the same snapshot.
 #[must_use]

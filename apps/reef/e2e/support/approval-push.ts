@@ -3,7 +3,7 @@ import type { Page } from 'playwright'
 import { expect, type TestContext } from 'vitest'
 
 import type { WorkspaceRole } from '../generated/coral/management/v1/workspace_pb.ts'
-import { loginActor, newUser, type Actor } from './actors.ts'
+import { loginActor, mcpToken, newUser, type Actor } from './actors.ts'
 import { withBrowserSession } from './browser-session.ts'
 import { managementClients } from './management.ts'
 import { listen, openApiDocument } from './provider-fixtures.ts'
@@ -103,22 +103,53 @@ export async function approvalPush(context: TestContext) {
     })
   }
 
-  async function ask(count = 1): Promise<string> {
+  /** Starts a Run and returns its name. Without a credential the Owner invokes it. */
+  let sentAt = 0
+  async function start(program: string, accessToken?: string): Promise<string> {
     let run = ''
     await browser(owner, async (page) => {
       const runner = programRunner(page, target, workspace, {
-        accessToken: agent.credential,
+        // This scenario's own stack issues the Owner's token, not the suite's.
+        accessToken: accessToken ?? (await mcpToken(page, workspace, target)),
         taskIntent: 'Private intent',
         waitMs: 1,
       })
-      const started = await runner.exec(
-        `return await Promise.allSettled(Array.from({length:${count}}, () => coral.providers.ledger.charge({marker:"private argument"})));`,
-      )
+      sentAt = Date.now()
+      const started = await runner.exec(program)
       expect(started.isError).not.toBe(true)
       run = `${name}/runs/${started.structuredContent.run_id}`
     })
     return run
   }
 
-  return { owner, api, target, service, name, workspace, browser, member, changeRole, enable, ask }
+  function charge(count: number): string {
+    return `return await Promise.allSettled(Array.from({length:${count}}, () => coral.providers.ledger.charge({marker:"private argument"})));`
+  }
+
+  /** The Agent asks for `count` approvals in one Run. */
+  function ask(count = 1): Promise<string> {
+    return start(charge(count), agent.credential)
+  }
+
+  /** The Owner's own Run, which asks for one approval unless given another program. */
+  function askOwn(program = charge(1)): Promise<string> {
+    return start(program)
+  }
+
+  return {
+    owner,
+    api,
+    target,
+    service,
+    name,
+    workspace,
+    browser,
+    member,
+    changeRole,
+    enable,
+    ask,
+    askOwn,
+    /** When the last Run's program was sent: no request of that Run is older. */
+    sentAt: () => sentAt,
+  }
 }

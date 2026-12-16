@@ -17,7 +17,8 @@ self.addEventListener('push', (event) => {
   const navigate = reefDestination(notification?.navigate)
   if (!navigate || !notification.title) return
   const { title, body, tag } = notification
-  event.waitUntil(self.registration.showNotification(title, { body, tag, data: { navigate } }))
+  const icon = reefDestination(notification.icon)
+  event.waitUntil(self.registration.showNotification(title, { body, tag, icon, data: { navigate } }))
 })
 
 self.addEventListener('notificationclick', (event) => {
