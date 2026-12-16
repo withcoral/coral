@@ -71,8 +71,7 @@ async function pushService(context: TestContext, address: FixtureAddress) {
   const browsers = new Map<string, { receiver: ECDH; auth: Buffer }>()
   const requests: string[] = []
   const deliveries: Delivery[] = []
-  const accepted: string[] = []
-  const abandoned: string[] = []
+  const ended: { path: string; accepted: boolean }[] = []
   const service = {
     get messages() {
       return deliveries.map((row) => row.message)
@@ -82,9 +81,15 @@ async function pushService(context: TestContext, address: FixtureAddress) {
     statuses: new Map<string, number | Promise<number>>(),
     requests,
     deliveries,
-    accepted,
-    /** The paths of the POSTs that the sender gave up on before their answer. */
-    abandoned,
+    /** The paths of the POSTs that the service accepted, in the order of their answers. */
+    get accepted() {
+      return ended.filter((post) => post.accepted).map((post) => post.path)
+    },
+    /**
+     * In one order, each POST that the service accepted and each that the sender gave up on
+     * before its answer.
+     */
+    ended,
   }
   const { origin } = await listen(
     context,
@@ -92,7 +97,7 @@ async function pushService(context: TestContext, address: FixtureAddress) {
       const path = request.url!
       requests.push(path)
       response.once('close', () => {
-        if (!response.writableFinished) abandoned.push(path)
+        if (!response.writableFinished) ended.push({ path, accepted: false })
       })
       try {
         const browser = browsers.get(path)
@@ -111,7 +116,7 @@ async function pushService(context: TestContext, address: FixtureAddress) {
         })
         const status = await (service.statuses.get(path) ?? service.status)
         if (status >= 200 && status < 300) {
-          response.once('finish', () => accepted.push(path))
+          response.once('finish', () => ended.push({ path, accepted: true }))
         }
         if (status === 307) response.setHeader('Location', '/redirected')
         response.writeHead(status).end('Untrusted service response')

@@ -122,17 +122,26 @@ test('A failing push service delays only its own browser, and a gone browser rec
   // Alex's push service takes each POST and does not answer.
   let recover!: (status: number) => void
   service.statuses.set('/send/Alex', new Promise((resolve) => (recover = resolve)))
-  let toOwner = growth(() => accepted('owner'))
   const toAlex = growth(() => sent('Alex'))
-  await ask()
-  await expect.poll(toOwner, { timeout: 10_000 }).toBe(1)
+  /** Whether the Owner's push of a new request arrived before Coral gave up on a POST to Alex. */
+  async function ownerIsNotHeldUp(): Promise<boolean> {
+    const before = service.ended.length
+    const toOwner = growth(() => accepted('owner'))
+    await ask()
+    await expect.poll(toOwner, { timeout: 30_000 }).toBe(1)
+    const since = service.ended.slice(before)
+    const arrived = since.findIndex((post) => post.path === '/send/owner' && post.accepted)
+    return !since.slice(0, arrived).some((post) => post.path === '/send/Alex' && !post.accepted)
+  }
+  let asked = 1
+  await ownerIsNotHeldUp()
   await expect.poll(toAlex, { timeout: 10_000 }).toBe(1)
-  // The next request does not wait for that POST: the Owner's push arrives while Coral
-  // still holds Alex's POST open. No timeout here decides it, only the order.
-  toOwner = growth(() => accepted('owner'))
-  await ask()
-  await expect.poll(toOwner, { timeout: 30_000 }).toBe(1)
-  expect(count(service.abandoned, 'Alex')).toBe(0)
+  // The next request does not wait for that POST. A pass that waited for its sends would
+  // start the Owner's push only after it gave up on Alex's POST, every time. Coral gives up
+  // on a POST after ten seconds, so a slow run can see one end first by chance: ask again.
+  let notHeldUp = false
+  for (; !notHeldUp && asked < 4; asked++) notHeldUp = await ownerIsNotHeldUp()
+  expect(notHeldUp).toBe(true)
   expect(toSam()).toBe(1)
 
   // The service answers new POSTs again. Each POST that got no answer times out, and its
@@ -140,7 +149,7 @@ test('A failing push service delays only its own browser, and a gone browser rec
   const recovered = growth(() => accepted('Alex'))
   service.statuses.delete('/send/Alex')
   context.onTestFinished(() => recover(503))
-  await expect.poll(recovered, { timeout: 60_000 }).toBe(2)
+  await expect.poll(recovered, { timeout: 60_000 }).toBe(asked)
   const tags = (device: string) =>
     new Set(
       service.deliveries
