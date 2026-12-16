@@ -106,7 +106,7 @@ pub struct ApprovalDeliveries {
 }
 
 impl ApprovalDeliveries {
-    /// How soon a pass that sent a full batch, or failed, runs again.
+    /// How soon a pass that sent a full batch runs again.
     pub const INTERVAL: Duration = Duration::from_millis(100);
 
     /// Maximum wait of an idle pass, so lapsed claims retry.
@@ -128,6 +128,7 @@ impl ApprovalDeliveries {
 
     /// Send one batch, then wait for a committed change or the backstop. A
     /// full batch returns at once, so the next pass follows at the interval.
+    /// A failure returns after the backstop.
     /// # Errors
     /// Returns a storage or setup failure without inferring any missing requests.
     pub async fn pass(&self) -> Result<(), Error> {
@@ -137,10 +138,17 @@ impl ApprovalDeliveries {
             .push
             .database
             .wait_for_changes(read_at + Self::BACKSTOP);
-        if !self.batch().await? {
-            changes.pause(read_at).await;
+        match self.batch().await {
+            Ok(true) => Ok(()),
+            Ok(false) => {
+                changes.pause(read_at).await;
+                Ok(())
+            }
+            Err(error) => {
+                tokio::time::sleep(Self::BACKSTOP).await;
+                Err(error)
+            }
         }
-        Ok(())
     }
 
     /// Observe new requests, then send one batch and wait for all of it.
