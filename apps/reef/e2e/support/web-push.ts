@@ -43,7 +43,7 @@ async function registrations(sqliteFile: string, postgresURL?: string) {
 
 interface Delivery {
   path: string
-  message: { notification: { navigate: string } }
+  message: { notification: { navigate: string; tag: string } }
   ttl: number
   urgency: string | string[] | undefined
 }
@@ -77,6 +77,8 @@ async function pushService(context: TestContext, address: FixtureAddress) {
       return deliveries.map((row) => row.message)
     },
     status: 201 as number | Promise<number>,
+    /** The answer to one browser's path, in place of `status`. */
+    statuses: new Map<string, number | Promise<number>>(),
     requests,
     deliveries,
     accepted,
@@ -101,7 +103,7 @@ async function pushService(context: TestContext, address: FixtureAddress) {
           ttl: Number(request.headers.ttl),
           urgency: request.headers.urgency,
         })
-        const status = await service.status
+        const status = await (service.statuses.get(path) ?? service.status)
         if (status >= 200 && status < 300) {
           response.once('finish', () => accepted.push(path))
         }

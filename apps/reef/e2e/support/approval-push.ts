@@ -16,7 +16,7 @@ function charge(count: number): string {
 }
 
 export async function approvalPush(context: TestContext) {
-  const { target, service, address } = await webPushStack(context)
+  const { target, service, address, registered } = await webPushStack(context)
   const owner = await loginActor(context, target.authentication.owner, target)
   const api = managementClients(owner.accessToken, target)
   const { name } = await api.workspaces.createWorkspace({
@@ -142,6 +142,7 @@ export async function approvalPush(context: TestContext) {
     api,
     target,
     service,
+    registered,
     name,
     workspace,
     browser,

@@ -3,14 +3,16 @@ use super::{BrowserKeys, Error, SecretKey, URL_SAFE_NO_PAD, WebPush, repository}
 use crate::approval_repository as deliveries;
 use base64::Engine as _;
 use coral_db::{Clock, Transaction, UnixNanos};
-use coral_outbound::{EndpointUrl, PushClient, PushEndpoint, PushFailure, PushHosts};
+use coral_outbound::{EndpointUrl, PushAnswer, PushClient, PushEndpoint, PushFailure, PushHosts};
 use coral_run::RequiredActionNotification;
+use coral_telemetry::metric::{self, WebPushFailure};
 use coral_telemetry::safe;
 use coral_workspace::{AuthenticatedUser, OrganizationModule, UserId};
 use http::{Request, StatusCode, header};
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::Mutex;
 use tokio::task::JoinSet;
 use web_push_native::{
     WebPushBuilder,
@@ -99,17 +101,24 @@ impl Notification<'_> {
 }
 
 /// Web Push of Approval Requests and Account Connection Requests for one
-/// Coral Instance. A pass waits for its own sends. If it is cut off, their
-/// claims lapse and any Coral Instance retries them.
+/// Coral Instance. A pass starts its sends and does not wait for them, so a
+/// slow push service holds up only its own browser. If a send is cut off,
+/// its claim lapses and any Coral Instance retries it.
 #[derive(Clone)]
 pub struct ApprovalDeliveries {
     push: WebPush,
     clock: Arc<dyn Clock>,
+    /// The sends in flight, at most [`Self::PARALLEL`]. Only the pass, of
+    /// which one runs at a time, takes the lock.
+    sends: Arc<Mutex<JoinSet<Result<(), Error>>>>,
 }
 
 impl ApprovalDeliveries {
     /// How soon a pass that sent a full batch, or failed, runs again.
     pub const INTERVAL: Duration = Duration::from_millis(100);
+
+    /// How many sends run at once.
+    const PARALLEL: u64 = 8;
 
     /// Maximum wait of an idle pass, so lapsed claims retry.
     const BACKSTOP: Duration = Duration::from_secs(3);
@@ -126,12 +135,17 @@ impl ApprovalDeliveries {
     /// Bootstrap's Web Push module and its one clock.
     #[must_use]
     pub fn new(push: WebPush, clock: Arc<dyn Clock>) -> Self {
-        Self { push, clock }
+        Self {
+            push,
+            clock,
+            sends: Arc::default(),
+        }
     }
 
-    /// Send one batch, then wait for a committed change, the end of the next
-    /// hold or claim, or the backstop. A full batch returns at once, so the
-    /// next pass follows at the interval.
+    /// Start one batch, then wait for a committed change, the end of a send,
+    /// of the next hold, of the next wait before a retry or of the next
+    /// claim, or the backstop. A full batch returns at once, so the next
+    /// pass follows at the interval.
     /// # Errors
     /// Returns a storage or setup failure without inferring any missing requests.
     pub async fn pass(&self) -> Result<(), Error> {
@@ -146,32 +160,60 @@ impl ApprovalDeliveries {
         if self.batch(now).await? {
             return Ok(());
         }
-        // A hold ends with no commit to announce it. With Web Push off,
-        // nothing is held.
+        // A hold or a wait before a retry ends with no commit to announce it.
+        // With Web Push off, nothing is held.
         let next = match self.push.client {
             Some(_) => deliveries::next_due(&self.push.database, now).await?,
             None => None,
         };
         let wake = next.map_or(Self::BACKSTOP, |due| due.saturating_duration_since(now));
-        let _changed = tokio::time::timeout_at(read_at + wake, changes.pause(read_at)).await;
-        Ok(())
+        tokio::select! {
+            _changed = tokio::time::timeout_at(read_at + wake, changes.pause(read_at)) => Ok(()),
+            // Its place is free, and the next pass reads when its retry is due.
+            sent = self.next_ended() => sent,
+        }
     }
 
-    /// Drop deliveries of requests that left, observe new requests, then send
-    /// one batch and wait for all of it.
-    /// Returns whether a full batch left more to do.
+    /// The result of the next send to end. Never returns with no send in flight.
+    async fn next_ended(&self) -> Result<(), Error> {
+        match self.sends.lock().await.join_next().await {
+            Some(sent) => sent.map_err(|_join| Error::Unavailable)?,
+            None => std::future::pending().await,
+        }
+    }
+
+    /// Collect the sends that ended, and return how many more may start.
+    async fn collect(&self) -> (Result<(), Error>, u64) {
+        let mut sends = self.sends.lock().await;
+        let mut outcome = Ok(());
+        while let Some(sent) = sends.try_join_next() {
+            outcome = outcome.and(
+                sent.map_err(|_join| Error::Unavailable)
+                    .and_then(|sent| sent),
+            );
+        }
+        let free = Self::PARALLEL.saturating_sub(sends.len() as u64);
+        (outcome, free)
+    }
+
+    /// Drop deliveries of requests that left, observe new requests, then
+    /// start the sends that are due, as far as places are free.
+    /// Returns whether more is left to do at once. Reports the first failure
+    /// of the sends that ended since the last batch.
     pub(super) async fn batch(&self, now: UnixNanos) -> Result<bool, Error> {
         const DISCOVERY: u64 = 16;
-        const PARALLEL: u64 = 8;
         const DEPARTED: u64 = 64;
         if self.push.client.is_none() {
             return Ok(false);
         }
+        let (outcome, free) = self.collect().await;
         // Before discovery, so a request that left and returned is seen as new.
         let departed =
             deliveries::discard_departed(&self.push.database, now, DEPARTED).await? == DEPARTED;
-        let mut due = deliveries::due(&self.push.database, now, PARALLEL).await?;
-        let mut more = departed || due.len() as u64 == PARALLEL;
+        // With every place taken, the pass waits for a send to end.
+        let full = |due: &[deliveries::Due]| free > 0 && due.len() as u64 == free;
+        let mut due = deliveries::due(&self.push.database, now, free).await?;
+        let mut more = departed || full(&due);
         // A full batch is already waiting: observe nothing new, so that
         // unsent deliveries stay below one batch and one discovery.
         if !more {
@@ -188,30 +230,23 @@ impl ApprovalDeliveries {
             }
             // A held request is not due in the pass that first sees it.
             if unheld {
-                due = deliveries::due(&self.push.database, now, PARALLEL).await?;
+                due = deliveries::due(&self.push.database, now, free).await?;
             }
-            more = unseen.len() as u64 == DISCOVERY || due.len() as u64 == PARALLEL;
+            more = unseen.len() as u64 == DISCOVERY || full(&due);
         }
         if due.is_empty() {
-            return Ok(more);
+            return outcome.map(|()| more);
         }
         // One read of the key serves the whole batch.
         let mut tx = self.push.database.begin_read_snapshot().await?;
         let key = repository::signing_key(&mut tx, &self.push.vault).await?;
         tx.commit().await?;
-        let mut sends = JoinSet::new();
+        let mut sends = self.sends.lock().await;
         for item in due {
             let (push, clock, key) = (self.push.clone(), Arc::clone(&self.clock), key.clone());
             sends.spawn(async move { push.attempt(item, &key, clock.as_ref()).await });
         }
-        // Finish every send before reporting the first failure.
-        let mut outcome = Ok(());
-        while let Some(sent) = sends.join_next().await {
-            outcome = outcome.and(
-                sent.map_err(|_join| Error::Unavailable)
-                    .and_then(|sent| sent),
-            );
-        }
+        drop(sends);
         outcome.map(|()| more)
     }
 
@@ -236,20 +271,45 @@ struct Rejection {
     error: Error,
     /// Whether a later POST of the same notification may be accepted.
     retry: bool,
+    /// How long the service asked the sender to wait.
+    retry_after: Option<Duration>,
 }
 
 impl Rejection {
-    /// The service is busy or failing on 429, 408 and 5xx. Any other status
-    /// refuses this request for good.
-    fn refused(status: StatusCode) -> Self {
+    /// The service is busy or failing on 429, 408 and 5xx. The Windows push
+    /// service is also busy on 406, its answer to too many notifications.
+    /// Any other status refuses this request for good.
+    fn refused(answer: PushAnswer, windows: bool) -> Self {
+        let status = answer.status;
         Self {
             error: Error::Refused,
             retry: status.is_server_error()
                 || matches!(
                     status,
                     StatusCode::TOO_MANY_REQUESTS | StatusCode::REQUEST_TIMEOUT
-                ),
+                )
+                || (windows && status == StatusCode::NOT_ACCEPTABLE),
+            retry_after: answer.retry_after,
         }
+    }
+
+    /// The wait before the attempt after this one, when `failed` earlier
+    /// attempts were not accepted either. None stops the delivery.
+    ///
+    /// Waits start at ten seconds, double and stay at five minutes. A wait
+    /// that the service asks for counts up to one hour, and never shortens
+    /// Coral's own.
+    fn wait(&self, failed: u32) -> Option<Duration> {
+        const FIRST: Duration = Duration::from_secs(10);
+        const LONGEST: Duration = Duration::from_mins(5);
+        const LONGEST_ASKED: Duration = Duration::from_hours(1);
+        let own = FIRST
+            .saturating_mul(2_u32.saturating_pow(failed))
+            .min(LONGEST);
+        self.retry.then(|| {
+            self.retry_after
+                .map_or(own, |asked| asked.min(LONGEST_ASKED).max(own))
+        })
     }
 }
 
@@ -258,9 +318,18 @@ impl From<Error> for Rejection {
     fn from(error: Error) -> Self {
         Self {
             retry: matches!(error, Error::Unconfirmed),
+            retry_after: None,
             error,
         }
     }
+}
+
+/// How one send of a claimed delivery ended.
+enum Sent {
+    /// The service accepted it, or no later send can succeed.
+    Complete,
+    /// The service may accept a later send, after this wait.
+    Retry(Duration),
 }
 
 enum Preparation {
@@ -295,17 +364,24 @@ impl WebPush {
         match prepared {
             Preparation::Obsolete => return claim.discard(&self.database, clock.now()).await,
             Preparation::LostClaim => return Ok(()),
-            Preparation::Blocked => {}
+            // Skip the send and keep the subscription: the operator may allow
+            // the host again.
+            Preparation::Blocked => metric::web_push_failed(WebPushFailure::Blocked),
             Preparation::Ready(approval) => {
                 let now = clock.now();
                 if now.saturating_add(PushClient::TIMEOUT) >= until {
                     return Ok(());
                 }
-                let user = &claim.due.recipient.user;
-                if !self
-                    .send_approval(client, user, &approval, key, now)
-                    .await?
-                {
+                let sent = self
+                    .send_approval(client, &claim, &approval, key, now)
+                    .await?;
+                if let Sent::Retry(wait) = sent {
+                    // A result that arrives after the claim lapsed changes
+                    // nothing: the holder of the next claim decides.
+                    let now = clock.now();
+                    claim
+                        .retry(&self.database, now, now.saturating_add(wait))
+                        .await?;
                     return Ok(());
                 }
             }
@@ -357,22 +433,21 @@ impl WebPush {
         })))
     }
 
-    /// Whether the delivery is complete: the service accepted it, or no
-    /// later send can succeed. A send the service may accept later, and a
-    /// failed removal of a gone browser, keep the claim, so the send repeats
-    /// once it lapses.
+    /// A failed removal of a gone browser keeps the claim, so the send
+    /// repeats once it lapses.
     async fn send_approval(
         &self,
         client: &PushClient,
-        user: &UserId,
+        claim: &deliveries::Claim,
         approval: &PreparedApproval,
         key: &SecretKey,
         now: UnixNanos,
-    ) -> Result<bool, Error> {
+    ) -> Result<Sent, Error> {
+        let user = &claim.due.recipient.user;
         let action = &approval.action;
         let ttl = action.deadline.saturating_duration_since(now);
         if ttl.is_zero() {
-            return Ok(true);
+            return Ok(Sent::Complete);
         }
         let message = Notification {
             title: &action.title,
@@ -385,12 +460,14 @@ impl WebPush {
             .post(client, user, &approval.browser, key, &message, now)
             .await
         {
-            Ok(()) => Ok(true),
+            Ok(()) => Ok(Sent::Complete),
             Err(Rejection {
                 error: error @ Error::Database(_),
                 ..
             }) => Err(error),
-            Err(rejection) => Ok(!rejection.retry),
+            Err(rejection) => Ok(rejection
+                .wait(claim.due.attempts)
+                .map_or(Sent::Complete, Sent::Retry)),
         }
     }
 
@@ -462,33 +539,45 @@ impl WebPush {
         let (parts, encrypted) = message
             .encrypted_post(endpoint, &browser.keys, key, &self.reef, now)?
             .into_parts();
-        let status = client
+        let answer = client
             .post(endpoint, parts.headers, encrypted)
             .await
             .map_err(|failure| {
                 let (reason, error) = match failure {
-                    PushFailure::Blocked => ("blocked", Error::HostNotAllowed),
-                    PushFailure::Timeout => ("timeout", Error::Unconfirmed),
-                    PushFailure::Network => ("network", Error::Unconfirmed),
+                    PushFailure::Blocked => (WebPushFailure::Blocked, Error::HostNotAllowed),
+                    PushFailure::Timeout => (WebPushFailure::Timeout, Error::Unconfirmed),
+                    PushFailure::Network => (WebPushFailure::Network, Error::Unconfirmed),
                 };
-                tracing::warn!(error.type = safe::kind(reason), "Web Push failed");
+                metric::web_push_failed(reason);
+                tracing::warn!(error.type = safe::kind(reason.as_str()), "Web Push failed");
                 error
             })?;
+        let status = answer.status;
         if status.is_success() {
             return Ok(());
         }
+        let windows = endpoint
+            .as_url()
+            .host_str()
+            .is_some_and(|host| host.ends_with(".notify.windows.com"));
+        let rejection = Rejection::refused(answer, windows);
+        let gone = matches!(status, StatusCode::NOT_FOUND | StatusCode::GONE);
+        let reason = match (gone, rejection.retry) {
+            (true, _) => WebPushFailure::Gone,
+            (false, true) => WebPushFailure::Busy,
+            (false, false) => WebPushFailure::Refused,
+        };
+        metric::web_push_failed(reason);
         tracing::warn!(
             http.response.status_code = safe::number(status.as_u16()),
-            error.type = "refused",
+            error.type = safe::kind(reason.as_str()),
             "Web Push failed"
         );
         // Only tell Reef to unsubscribe if this response ended its registration.
-        if matches!(status, StatusCode::NOT_FOUND | StatusCode::GONE)
-            && self.remove_gone(user, endpoint).await?
-        {
+        if gone && self.remove_gone(user, endpoint).await? {
             return Err(Error::Gone.into());
         }
-        Err(Rejection::refused(status))
+        Err(rejection)
     }
 
     async fn remove_gone(
@@ -511,22 +600,34 @@ mod tests {
     use web_push_native::p256::elliptic_curve::Generate as _;
 
     /// A send marked complete after a busy answer never reaches the browser.
+    /// One repeated after a final answer never stops.
     #[test]
     fn only_a_busy_or_unconfirmed_service_is_asked_again() {
-        for (status, retry) in [
-            (StatusCode::TOO_MANY_REQUESTS, true),
-            (StatusCode::REQUEST_TIMEOUT, true),
-            (StatusCode::SERVICE_UNAVAILABLE, true),
-            (StatusCode::INTERNAL_SERVER_ERROR, true),
-            (StatusCode::BAD_REQUEST, false),
-            (StatusCode::FORBIDDEN, false),
-            (StatusCode::PAYLOAD_TOO_LARGE, false),
-            (StatusCode::GONE, false),
-            (StatusCode::TEMPORARY_REDIRECT, false),
+        let refused = |status, windows| {
+            let answer = PushAnswer {
+                status,
+                retry_after: None,
+            };
+            Rejection::refused(answer, windows)
+        };
+        for (status, windows, retry) in [
+            (StatusCode::TOO_MANY_REQUESTS, false, true),
+            (StatusCode::REQUEST_TIMEOUT, false, true),
+            (StatusCode::SERVICE_UNAVAILABLE, false, true),
+            (StatusCode::INTERNAL_SERVER_ERROR, false, true),
+            (StatusCode::NOT_ACCEPTABLE, true, true),
+            (StatusCode::NOT_ACCEPTABLE, false, false),
+            (StatusCode::BAD_REQUEST, true, false),
+            (StatusCode::BAD_REQUEST, false, false),
+            (StatusCode::FORBIDDEN, false, false),
+            (StatusCode::PAYLOAD_TOO_LARGE, false, false),
+            (StatusCode::GONE, false, false),
+            (StatusCode::TEMPORARY_REDIRECT, false, false),
         ] {
-            let rejection = Rejection::refused(status);
+            let rejection = refused(status, windows);
             assert!(matches!(rejection.error, Error::Refused));
-            assert_eq!(rejection.retry, retry, "{status}");
+            assert_eq!(rejection.retry, retry, "{status} {windows}");
+            assert_eq!(rejection.wait(0).is_some(), retry, "{status} {windows}");
         }
         for (error, retry) in [
             (Error::Unconfirmed, true),
@@ -534,7 +635,52 @@ mod tests {
             (Error::Gone, false),
             (Error::Unavailable, false),
         ] {
-            assert_eq!(Rejection::from(error).retry, retry);
+            let rejection = Rejection::from(error);
+            assert_eq!(rejection.retry, retry);
+            assert_eq!(rejection.wait(0).is_some(), retry);
+        }
+    }
+
+    /// A wait that stays short hammers a failing service. One that grows
+    /// past its limit leaves a browser unnotified after the service is back.
+    #[test]
+    fn waits_double_from_ten_seconds_to_five_minutes_and_obey_the_service_up_to_an_hour() {
+        let busy = |asked: Option<u64>| {
+            let answer = PushAnswer {
+                status: StatusCode::TOO_MANY_REQUESTS,
+                retry_after: asked.map(Duration::from_secs),
+            };
+            Rejection::refused(answer, false)
+        };
+        for (failed, wait) in [
+            (0, 10),
+            (1, 20),
+            (2, 40),
+            (3, 80),
+            (4, 160),
+            (5, 300),
+            (6, 300),
+            (u32::MAX, 300),
+        ] {
+            assert_eq!(
+                busy(None).wait(failed),
+                Some(Duration::from_secs(wait)),
+                "{failed}"
+            );
+        }
+        for (failed, asked, wait) in [
+            (0, 120, 120),
+            (0, 3600, 3600),
+            (0, 86_400, 3600),
+            (0, 0, 10),
+            (3, 30, 80),
+            (9, 600, 600),
+        ] {
+            assert_eq!(
+                busy(Some(asked)).wait(failed),
+                Some(Duration::from_secs(wait)),
+                "{failed} {asked}"
+            );
         }
     }
 

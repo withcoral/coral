@@ -79,6 +79,7 @@ flate2 = "1"
 futures-util = "0.3"
 http = "1"
 http-body = "1"
+httpdate = "1"
 hyper-util = "0.1"
 indexmap = "2"
 jsonschema = { version = "0.64.0", default-features = false }

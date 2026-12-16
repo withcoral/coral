@@ -25,6 +25,7 @@ enum Delivery {
     RecipientStamp,
     DueAtUnixNanos,
     ClaimId,
+    Attempts,
 }
 use Delivery as D;
 
@@ -320,9 +321,21 @@ pub(super) struct Due {
     id: String,
     pub recipient: Recipient,
     pub browser: String,
+    /// How many attempts the push service did not accept.
+    pub attempts: u32,
 }
 
 pub(super) async fn due(db: &Database, now: UnixNanos, limit: u64) -> Result<Vec<Due>, Error> {
+    type Row = (
+        String,
+        String,
+        String,
+        String,
+        String,
+        UnixNanos,
+        String,
+        i64,
+    );
     let rows = db
         .fetch_all(
             Query::select()
@@ -334,6 +347,7 @@ pub(super) async fn due(db: &Database, now: UnixNanos, limit: u64) -> Result<Vec
                     D::UserId,
                     D::RecipientStamp,
                     D::EndpointDigest,
+                    D::Attempts,
                 ])
                 .from(D::Table)
                 .and_where(Expr::col(D::DueAtUnixNanos).lte(now))
@@ -344,17 +358,21 @@ pub(super) async fn due(db: &Database, now: UnixNanos, limit: u64) -> Result<Vec
         )
         .await?;
     rows.into_iter()
-        .map(|(id, workspace, kind, request, user, stamp, browser)| {
-            Ok(Due {
-                id,
-                recipient: Recipient::decode((workspace, kind, request, user, stamp))?,
-                browser,
-            })
-        })
+        .map(
+            |(id, workspace, kind, request, user, stamp, browser, attempts): Row| {
+                Ok(Due {
+                    id,
+                    recipient: Recipient::decode((workspace, kind, request, user, stamp))?,
+                    browser,
+                    attempts: u32::try_from(attempts).unwrap_or(u32::MAX),
+                })
+            },
+        )
         .collect()
 }
 
-/// When the earliest hold ends or the earliest claim lapses after `now`.
+/// When the earliest hold or wait ends, or the earliest claim lapses, after
+/// `now`.
 pub(super) async fn next_due(db: &Database, now: UnixNanos) -> Result<Option<UnixNanos>, Error> {
     let row: Option<(Option<UnixNanos>,)> = db
         .fetch_optional(
@@ -429,6 +447,29 @@ impl Claim {
                     .table(D::Table)
                     .value(D::DueAtUnixNanos, Option::<UnixNanos>::None)
                     .value(D::ClaimId, Option::<String>::None)
+                    .and_where(self.held(now))
+                    .to_owned(),
+            )
+            .await?;
+        Ok(changed == 1)
+    }
+
+    /// Release the claim after an attempt that the push service did not
+    /// accept. The next attempt is due at `due`. Returns false, and changes
+    /// nothing, once the claim is lost.
+    pub(super) async fn retry(
+        &self,
+        db: &Database,
+        now: UnixNanos,
+        due: UnixNanos,
+    ) -> Result<bool, Error> {
+        let changed = db
+            .execute(
+                Query::update()
+                    .table(D::Table)
+                    .value(D::DueAtUnixNanos, due)
+                    .value(D::ClaimId, Option::<String>::None)
+                    .value(D::Attempts, Expr::col(D::Attempts).add(1))
                     .and_where(self.held(now))
                     .to_owned(),
             )

@@ -90,3 +90,47 @@ test('Only the enabled Owners receive the exact Agent approval while Reef is clo
   expect(service.deliveries.length - beforePromotion).toBe(all.length)
   expect(deliveredLinks('Pat', 0)).toEqual([])
 })
+
+test('A failing push service delays only its own browser, and a gone browser receives nothing more', async (context) => {
+  const { member, service, ask, registered } = await approvalPush(context)
+  await member('Alex', WorkspaceRole.OWNER)
+  await member('Sam', WorkspaceRole.OWNER)
+  const count = (paths: string[], device: string) =>
+    paths.filter((path) => path === '/send/' + device).length
+  const accepted = (device: string) => count(service.accepted, device)
+  const sent = (device: string) => count(service.requests, device)
+
+  // Sam's subscription has ended at the push service.
+  service.statuses.set('/send/Sam', 410)
+  const browsers = await registered()
+  await ask()
+  await expect.poll(() => accepted('owner') + accepted('Alex'), { timeout: 10_000 }).toBe(2)
+  await expect.poll(registered, { timeout: 10_000 }).toBe(browsers - 1)
+  expect(sent('Sam')).toBe(1)
+
+  // Alex's push service takes each POST and does not answer.
+  let recover!: (status: number) => void
+  service.statuses.set('/send/Alex', new Promise((resolve) => (recover = resolve)))
+  await ask()
+  await expect.poll(() => accepted('owner'), { timeout: 10_000 }).toBe(2)
+  await expect.poll(() => sent('Alex'), { timeout: 10_000 }).toBe(2)
+  // A POST waits ten seconds for its answer. The next request does not wait for it.
+  await ask()
+  await expect.poll(() => accepted('owner'), { timeout: 8_000 }).toBe(3)
+  expect(sent('Sam')).toBe(1)
+
+  // The service answers new POSTs again. Each POST that got no answer times out, and its
+  // notification arrives on a retry, with no new activity.
+  service.statuses.delete('/send/Alex')
+  context.onTestFinished(() => recover(503))
+  await expect.poll(() => accepted('Alex'), { timeout: 60_000 }).toBe(3)
+  const tags = (device: string) =>
+    new Set(
+      service.deliveries
+        .filter((row) => row.path === '/send/' + device)
+        .map((row) => row.message.notification.tag),
+    )
+  // A retry keeps the notification's id, so the browser replaces, not repeats.
+  expect(tags('Alex')).toEqual(tags('owner'))
+  expect(sent('Sam')).toBe(1)
+})

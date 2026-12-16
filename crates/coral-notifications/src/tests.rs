@@ -485,6 +485,111 @@ async fn only_the_live_claim_can_complete_an_observed_delivery() {
     );
 }
 
+/// A retry that ignores its wait hammers a failing service, and one that
+/// holds up other deliveries leaves a healthy browser unnotified. A late
+/// result that counted would undo the newer claim's.
+#[tokio::test]
+async fn a_failed_attempt_waits_alone_and_a_late_result_changes_nothing() {
+    const LEASE: Duration = ApprovalDeliveries::LEASE;
+    const FIRST_WAIT: Duration = Duration::from_secs(10);
+    const SECOND_WAIT: Duration = Duration::from_secs(20);
+
+    let f = Fixture::new().await;
+    let push = f.push();
+    let clock = Arc::new(ManualClock::starting_at(UnixNanos::new(1)));
+    let start = clock.now();
+    let digest = |url: &str| repository::digest(&PushHosts::default().endpoint(url).unwrap());
+    let slow = "https://fcm.googleapis.com/send/slow";
+    let healthy = "https://fcm.googleapis.com/send/healthy";
+    for url in [slow, healthy] {
+        f.owner.register(&push, url, start.get()).await.unwrap();
+    }
+    let first = f.owner_recipient("22222222-2222-4222-8222-222222222222");
+    push.observe_approval(&first, start, start).await.unwrap();
+    let db = &push.database;
+    // The deliveries due at `at`, as (browser, request, failed attempts).
+    let due = async |at| {
+        let mut due: Vec<_> = deliveries::due(db, at, 8)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|due| {
+                (
+                    due.browser.clone(),
+                    due.recipient.request.id(),
+                    due.attempts,
+                )
+            })
+            .collect();
+        due.sort();
+        due
+    };
+    let claim = async |browser: &str, at: UnixNanos| {
+        let due = deliveries::due(db, at, 8).await.unwrap();
+        let due = due.into_iter().find(|due| due.browser == digest(browser));
+        deliveries::claim(db, due.unwrap(), at, at.saturating_add(LEASE))
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    let next = async |at| deliveries::next_due(db, at).await.unwrap();
+
+    // The healthy browser's send ends while the slow one's is still out.
+    let waiting = claim(slow, start).await;
+    assert!(claim(healthy, start).await.finish(db, start).await.unwrap());
+    let retry_at = start.saturating_add(FIRST_WAIT);
+    assert!(waiting.retry(db, start, retry_at).await.unwrap());
+    assert_eq!(due(start).await, []);
+    assert_eq!(next(start).await, Some(retry_at), "the pass wakes for it");
+
+    // A request seen during the wait is due at once, on both browsers.
+    let second = f.owner_recipient("33333333-3333-4333-8333-333333333333");
+    push.observe_approval(&second, start, start).await.unwrap();
+    let fresh = second.request.id();
+    let mut both = [
+        (digest(slow), fresh.clone(), 0),
+        (digest(healthy), fresh.clone(), 0),
+    ];
+    both.sort();
+    assert_eq!(due(start).await, both);
+    for browser in [slow, healthy] {
+        assert!(claim(browser, start).await.finish(db, start).await.unwrap());
+    }
+
+    clock.advance(FIRST_WAIT.checked_sub(Duration::from_nanos(1)).unwrap());
+    assert_eq!(due(clock.now()).await, []);
+    clock.advance(Duration::from_nanos(1));
+    let failed_once = [(digest(slow), first.request.id(), 1)];
+    assert_eq!(due(clock.now()).await, failed_once);
+
+    // The second attempt answers only after its claim lapsed and another
+    // sender took the delivery.
+    let late = claim(slow, clock.now()).await;
+    clock.advance(LEASE);
+    let now = clock.now();
+    let holder = claim(slow, now).await;
+    assert!(!late.retry(db, now, now).await.unwrap());
+    assert!(!late.finish(db, now).await.unwrap());
+    assert_eq!(due(now).await, [], "the late result freed nothing");
+    assert_eq!(next(now).await, Some(now.saturating_add(LEASE)));
+    let retry_at = now.saturating_add(SECOND_WAIT);
+    assert!(holder.retry(db, now, retry_at).await.unwrap());
+    assert_eq!(next(now).await, Some(retry_at));
+    clock.advance(SECOND_WAIT);
+    assert_eq!(
+        due(clock.now()).await,
+        [(digest(slow), first.request.id(), 2)],
+        "the late result counted as no attempt"
+    );
+
+    // No Run waits on these requests, as after a decision, an expiry or a
+    // lost role: the delivery that waits to retry leaves with its request.
+    let passes = ApprovalDeliveries::new(push.clone(), clock.clone());
+    assert!(!passes.batch(clock.now()).await.unwrap());
+    assert_eq!(due(clock.now()).await, []);
+    assert_eq!(next(clock.now()).await, None);
+}
+
 #[tokio::test]
 async fn an_owner_whose_membership_changed_is_notified_again() {
     let f = Fixture::new().await;
