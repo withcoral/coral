@@ -1409,6 +1409,7 @@ impl ToolInvoker {
                         &self.workspace_id,
                         &admitted.id,
                         evidence,
+                        progress.connection_request.is_some(),
                     )
                     .await?;
                 }

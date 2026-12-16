@@ -139,6 +139,14 @@ has the reasons; `ee/AGENTS.md` has the rules for work inside `ee/`.
   put-back, rings `run_repository::QUEUE` with `Transaction::ring_on_commit`.
   The take loop follows only that signal, so a Run whose write rings nothing
   can wait up to the loop's backstop.
+- A `coral-run` write that can add a request to `notification_recipients`
+  or remove one rings `history_repository::NOTIFICATION_QUEUE` the same way:
+  a new Approval Request or one that leaves `pending`, and a `pending`
+  Invocation that starts to wait for a connection, stops, or ends. The Web
+  Push delivery pass reads the queue only on that signal, at a due time and
+  at its backstop. A write of another crate that changes the queue (a
+  connection request's end, a Membership, a rule) rings nothing and waits
+  for the backstop.
 - Open read-only work with `Database::begin_read_snapshot` and non-holding
   checks. `Database::begin` takes SQLite's write lock at `BEGIN`, so it waits
   behind every other writer.

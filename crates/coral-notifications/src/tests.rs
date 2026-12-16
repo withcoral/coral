@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::approval_repository as deliveries;
-use crate::delivery::Rejection;
+use crate::delivery::{Departed, Rejection};
 use coral_db::Clock as _;
 use coral_test_support::{ManualClock, TestDatabase, provision_user};
 use coral_workspace::OrganizationRole;
@@ -600,7 +600,7 @@ async fn a_failed_attempt_waits_alone_and_a_late_result_changes_nothing() {
     // No Run waits on these requests, as after a decision, an expiry or a
     // lost role: the delivery that waits to retry leaves with its request.
     let passes = ApprovalDeliveries::new(push.clone(), clock.clone());
-    assert!(!passes.batch(clock.now()).await.unwrap());
+    assert!(!passes.batch(clock.now(), Departed::Discard).await.unwrap());
     assert_eq!(due(clock.now()).await, []);
     assert_eq!(next(clock.now()).await, None);
 }
@@ -759,7 +759,7 @@ async fn a_request_that_left_is_dropped_at_once_and_starts_anew_when_it_returns(
     observe(seen).await;
     assert_eq!(next(seen).await, Some(seen.saturating_add(HOLD)));
     clock.advance(Duration::from_secs(1));
-    assert!(!passes.batch(clock.now()).await.unwrap());
+    assert!(!passes.batch(clock.now(), Departed::Discard).await.unwrap());
     assert_eq!(next(seen).await, None, "the held delivery left with it");
 
     // It returns before the first hold would have ended.
@@ -788,11 +788,69 @@ async fn a_request_that_left_is_dropped_at_once_and_starts_anew_when_it_returns(
     assert!(claim.finish(&push.database, now).await.unwrap());
     observe(now).await;
     assert_eq!(next(now).await, None, "a sent request is not sent again");
-    assert!(!passes.batch(now).await.unwrap());
+    assert!(!passes.batch(now, Departed::Discard).await.unwrap());
     observe(now).await;
     assert_eq!(
         next(now).await,
         Some(now.saturating_add(HOLD)),
         "the request that returned after its send notifies again"
+    );
+}
+
+/// Catches: a pass that any committed change wakes, which reads the whole
+/// queue for nothing, and a pass that does not hear the queue signal and
+/// waits out its backstop.
+#[tokio::test]
+async fn a_pass_reads_again_for_a_ring_of_the_queue_signal_and_for_no_other_commit() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    // A backstop that does not come during the test.
+    const LONG: Duration = Duration::from_secs(3600);
+    let f = Fixture::new().await;
+    let push = f.push();
+    let clock = Arc::new(ManualClock::starting_at(UnixNanos::new(1)));
+    let phone = "https://fcm.googleapis.com/send/phone";
+    f.member.register(&push, phone, 1).await.unwrap();
+    let passes = ApprovalDeliveries::new(push.clone(), clock);
+    // Passes follow one another, as bootstrap runs them, until a ring ends
+    // the one that waits. The first pass subscribes before `commits`
+    // unrelated commits and the ring: `join!` polls it first.
+    let passes_until_a_ring = async |commits: i64| {
+        let rang = AtomicBool::new(false);
+        let run = async {
+            while !rang.load(Ordering::SeqCst) {
+                passes.batch_then_wait(LONG).await.unwrap();
+            }
+        };
+        let write = async {
+            for commit in 0..commits {
+                f.member.renew(&push, phone, 20 + commit).await;
+            }
+            rang.store(true, Ordering::SeqCst);
+            let mut tx = push.database.begin().await.unwrap();
+            tx.ring_on_commit(coral_run::history_repository::NOTIFICATION_QUEUE);
+            tx.commit().await.unwrap();
+        };
+        tokio::time::timeout(
+            coral_test_support::EVENTUALLY,
+            Box::pin(async { tokio::join!(run, write) }),
+        )
+        .await
+        .expect("the ring ends the pass that waits");
+    };
+
+    let sent = || f.database.statements_sent();
+    let start = sent();
+    Box::pin(passes_until_a_ring(0)).await;
+    let quiet = sent() - start;
+    let start = sent();
+    f.member.renew(&push, phone, 10).await;
+    let renewal = sent() - start;
+    let start = sent();
+    Box::pin(passes_until_a_ring(2)).await;
+    let busy = sent() - start;
+    assert_eq!(
+        busy.checked_sub(quiet),
+        Some(renewal * 2),
+        "a commit that rings nothing starts no read of the queue"
     );
 }

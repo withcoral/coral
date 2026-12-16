@@ -1,13 +1,16 @@
 //! Active Web Push deliveries, of Approval Requests and of Account Connection
-//! Requests. These private worker writes must not wake the activity signal
-//! which schedules discovery.
+//! Requests. These private worker writes wake nobody: they mark no change
+//! and ring no signal. Discovery follows `coral_run`'s notification queue
+//! signal.
 use crate::Error;
 use crate::repository::{NotificationSubscriptions as Browser, active};
 use coral_db::{
     Database, Page, PageRequest, PageSize, RowLock, Transaction, UnixNanos, col, text_key_order,
 };
 use coral_run::RequiredActionRequest;
-use coral_run::history_repository::{notification_recipient_column as q, notification_recipients};
+use coral_run::history_repository::{
+    notification_recipient_column as q, notification_recipient_waits, notification_recipients,
+};
 use coral_workspace::{PrincipalKind, UserId, WorkspaceId};
 use sea_query::{Alias, Expr, ExprTrait as _, Iden, Order, Query, SimpleExpr};
 use uuid::Uuid;
@@ -196,10 +199,13 @@ pub(super) async fn observe(
     Ok(())
 }
 
+/// Whether the delivery's recipient is queued. It reads the ungrouped waits,
+/// so the database can look the delivery's request up instead of building
+/// the whole queue for each check.
 fn queued_recipient(now: UnixNanos) -> sea_query::SelectStatement {
     Query::select()
         .expr(Expr::val(1))
-        .from_subquery(notification_recipients(now), Alias::new("q"))
+        .from_subquery(notification_recipient_waits(now), Alias::new("q"))
         .and_where(matches_queued_recipient())
         .to_owned()
 }

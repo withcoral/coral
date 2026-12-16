@@ -5,6 +5,7 @@ use base64::Engine as _;
 use coral_db::{Clock, Transaction, UnixNanos};
 use coral_outbound::{EndpointUrl, PushClient, PushEndpoint, PushFailure, PushHosts};
 use coral_run::RequiredActionNotification;
+use coral_run::history_repository::NOTIFICATION_QUEUE;
 use coral_telemetry::metric::{self, WebPushFailure};
 use coral_telemetry::safe;
 use coral_workspace::{AuthenticatedUser, OrganizationModule, UserId};
@@ -100,6 +101,23 @@ impl Notification<'_> {
     }
 }
 
+/// Whether a batch drops the deliveries of requests that left the queue.
+#[derive(Clone, Copy)]
+pub(super) enum Departed {
+    Discard,
+    Keep,
+}
+
+/// Waits for a ring of `queue` or for `until`. An outage of the signal reads
+/// as a ring: the pass that follows finds no subscription and waits its
+/// backstop.
+async fn rung_or(queue: &mut Option<coral_db::ChangeSubscription>, until: tokio::time::Instant) {
+    match queue {
+        Some(queue) => drop(tokio::time::timeout_at(until, queue.changed()).await),
+        None => tokio::time::sleep_until(until).await,
+    }
+}
+
 /// Web Push of Approval Requests and Account Connection Requests for one
 /// Coral Instance. A pass starts its sends and does not wait for them, so a
 /// slow push service holds up only its own browser. If a send is cut off,
@@ -144,43 +162,61 @@ impl ApprovalDeliveries {
         }
     }
 
-    /// Start one batch, then wait for a committed change, the end of a send,
-    /// of the next hold, of the next wait before a retry or of the next
-    /// claim, or the backstop. A full batch returns at once, so the next
-    /// pass follows at the interval. A failure returns after the backstop.
+    /// Start one batch, then wait for a ring of the queue signal
+    /// ([`NOTIFICATION_QUEUE`]) or the backstop. Until then, the end of a
+    /// send, of the next hold, of the next wait before a retry or of the
+    /// next claim starts another batch, which keeps the deliveries of
+    /// requests that left: only a ring or the backstop tells of those. A
+    /// full batch returns at once, so the next pass follows at the interval.
+    /// A failure returns after the backstop.
     /// # Errors
     /// Returns a storage or setup failure without inferring any missing requests.
     pub async fn pass(&self) -> Result<(), Error> {
-        let outcome = self.batch_then_wait().await;
+        let outcome = self.batch_then_wait(Self::BACKSTOP).await;
         if outcome.is_err() {
             tokio::time::sleep(Self::BACKSTOP).await;
         }
         outcome
     }
 
-    async fn batch_then_wait(&self) -> Result<(), Error> {
-        // Start the wait before the read, so a commit during it ends the pause.
-        let read_at = tokio::time::Instant::now();
-        let mut changes = self
-            .push
-            .database
-            .wait_for_changes(read_at + Self::BACKSTOP);
-        // One reading decides what is due now and what is due next.
-        let now = self.clock.now();
-        if self.batch(now).await? {
-            return Ok(());
-        }
-        // A hold or a wait before a retry ends with no commit to announce it.
-        // With Web Push off, nothing is held.
-        let next = match self.push.client {
-            Some(_) => deliveries::next_due(&self.push.database, now).await?,
-            None => None,
-        };
-        let wake = next.map_or(Self::BACKSTOP, |due| due.saturating_duration_since(now));
-        tokio::select! {
-            _changed = tokio::time::timeout_at(read_at + wake, changes.pause(read_at)) => Ok(()),
-            // Its place is free, and the next pass reads when its retry is due.
-            sent = self.next_send_outcome() => sent,
+    /// One pass with `backstop` as its longest wait.
+    pub(super) async fn batch_then_wait(&self, backstop: Duration) -> Result<(), Error> {
+        // Subscribe before the read, so a ring during it ends the wait. With
+        // no subscription, the backstop alone ends it.
+        let mut read_at = tokio::time::Instant::now();
+        let backstop = read_at + backstop;
+        let mut queue = self.push.database.subscribe_signal(NOTIFICATION_QUEUE).ok();
+        let mut departed = Departed::Discard;
+        loop {
+            // One reading decides what is due now and what is due next.
+            let now = self.clock.now();
+            if self.batch(now, departed).await? {
+                return Ok(());
+            }
+            // A hold or a wait before a retry ends with no commit to announce
+            // it. With Web Push off, nothing is held.
+            let next = match self.push.client {
+                Some(_) => deliveries::next_due(&self.push.database, now).await?,
+                None => None,
+            };
+            let due = next.map_or(backstop, |due| {
+                backstop.min(read_at + due.saturating_duration_since(now))
+            });
+            tokio::select! {
+                () = rung_or(&mut queue, backstop) => {
+                    // A busy queue costs no pass per ring.
+                    let gap = read_at + coral_db::ChangeWait::MIN_REREAD_GAP;
+                    tokio::time::sleep_until(backstop.min(gap)).await;
+                    return Ok(());
+                }
+                () = tokio::time::sleep_until(due), if due < backstop => {}
+                // Its place is free, and the next batch reads when its retry
+                // is due.
+                sent = self.next_send_outcome() => sent?,
+            }
+            // Neither a due time nor the end of a send removed a request.
+            departed = Departed::Keep;
+            read_at = tokio::time::Instant::now();
         }
     }
 
@@ -208,11 +244,12 @@ impl ApprovalDeliveries {
         (outcome, free)
     }
 
-    /// Drop deliveries of requests that left, observe new requests, then
-    /// start the sends that are due, as far as places are free.
+    /// Drop deliveries of requests that left, unless `departed` keeps them,
+    /// observe new requests, then start the sends that are due, as far as
+    /// places are free.
     /// Returns whether more is left to do at once. Reports the first failure
     /// of the sends that ended since the last batch.
-    pub(super) async fn batch(&self, now: UnixNanos) -> Result<bool, Error> {
+    pub(super) async fn batch(&self, now: UnixNanos, departed: Departed) -> Result<bool, Error> {
         const DISCOVERY: u64 = 16;
         const DEPARTED: u64 = 64;
         if self.push.client.is_none() {
@@ -220,8 +257,8 @@ impl ApprovalDeliveries {
         }
         let (outcome, free) = self.collect_ended_sends().await;
         // Before discovery, so a request that left and returned is seen as new.
-        let departed =
-            deliveries::discard_departed(&self.push.database, now, DEPARTED).await? == DEPARTED;
+        let more_departed = matches!(departed, Departed::Discard)
+            && deliveries::discard_departed(&self.push.database, now, DEPARTED).await? == DEPARTED;
         // A read that fills every free place may have left more behind.
         // With no place free, the pass waits for a send to end instead.
         let fills_free_places = |due: &[deliveries::Due]| free > 0 && due.len() as u64 == free;
@@ -230,7 +267,7 @@ impl ApprovalDeliveries {
         } else {
             deliveries::due(&self.push.database, now, free).await?
         };
-        let mut more = departed || fills_free_places(&due);
+        let mut more = more_departed || fills_free_places(&due);
         // A full batch is already waiting: observe nothing new, so that
         // unsent deliveries stay below one batch and one discovery.
         if !more {
