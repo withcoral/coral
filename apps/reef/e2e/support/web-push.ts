@@ -72,6 +72,7 @@ async function pushService(context: TestContext, address: FixtureAddress) {
   const requests: string[] = []
   const deliveries: Delivery[] = []
   const accepted: string[] = []
+  const abandoned: string[] = []
   const service = {
     get messages() {
       return deliveries.map((row) => row.message)
@@ -82,12 +83,17 @@ async function pushService(context: TestContext, address: FixtureAddress) {
     requests,
     deliveries,
     accepted,
+    /** The paths of the POSTs that the sender gave up on before their answer. */
+    abandoned,
   }
   const { origin } = await listen(
     context,
     createServer(async (request, response) => {
       const path = request.url!
       requests.push(path)
+      response.once('close', () => {
+        if (!response.writableFinished) abandoned.push(path)
+      })
       try {
         const browser = browsers.get(path)
         if (

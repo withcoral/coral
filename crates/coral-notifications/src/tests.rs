@@ -488,11 +488,14 @@ async fn only_the_live_claim_can_complete_an_observed_delivery() {
 /// A retry that ignores its wait hammers a failing service, and one that
 /// holds up other deliveries leaves a healthy browser unnotified. A late
 /// result that counted would undo the newer claim's.
+///
+/// The waits are this test's own. `Rejection::wait` decides the real ones,
+/// and its test is beside it.
 #[tokio::test]
 async fn a_failed_attempt_waits_alone_and_a_late_result_changes_nothing() {
     const LEASE: Duration = ApprovalDeliveries::LEASE;
-    const FIRST_WAIT: Duration = Duration::from_secs(10);
-    const SECOND_WAIT: Duration = Duration::from_secs(20);
+    const SHORT_WAIT: Duration = Duration::from_secs(10);
+    const LONG_WAIT: Duration = Duration::from_secs(20);
 
     let f = Fixture::new().await;
     let push = f.push();
@@ -537,7 +540,7 @@ async fn a_failed_attempt_waits_alone_and_a_late_result_changes_nothing() {
     // The healthy browser's send ends while the slow one's is still out.
     let waiting = claim(slow, start).await;
     assert!(claim(healthy, start).await.finish(db, start).await.unwrap());
-    let retry_at = start.saturating_add(FIRST_WAIT);
+    let retry_at = start.saturating_add(SHORT_WAIT);
     assert!(waiting.retry(db, start, retry_at).await.unwrap());
     assert_eq!(due(start).await, []);
     assert_eq!(next(start).await, Some(retry_at), "the pass wakes for it");
@@ -556,7 +559,7 @@ async fn a_failed_attempt_waits_alone_and_a_late_result_changes_nothing() {
         assert!(claim(browser, start).await.finish(db, start).await.unwrap());
     }
 
-    clock.advance(FIRST_WAIT.checked_sub(Duration::from_nanos(1)).unwrap());
+    clock.advance(SHORT_WAIT.checked_sub(Duration::from_nanos(1)).unwrap());
     assert_eq!(due(clock.now()).await, []);
     clock.advance(Duration::from_nanos(1));
     let failed_once = [(digest(slow), first.request.id(), 1)];
@@ -572,10 +575,10 @@ async fn a_failed_attempt_waits_alone_and_a_late_result_changes_nothing() {
     assert!(!late.finish(db, now).await.unwrap());
     assert_eq!(due(now).await, [], "the late result freed nothing");
     assert_eq!(next(now).await, Some(now.saturating_add(LEASE)));
-    let retry_at = now.saturating_add(SECOND_WAIT);
+    let retry_at = now.saturating_add(LONG_WAIT);
     assert!(holder.retry(db, now, retry_at).await.unwrap());
     assert_eq!(next(now).await, Some(retry_at));
-    clock.advance(SECOND_WAIT);
+    clock.advance(LONG_WAIT);
     assert_eq!(
         due(clock.now()).await,
         [(digest(slow), first.request.id(), 2)],
