@@ -10,6 +10,11 @@ import { listen, openApiDocument } from './provider-fixtures.ts'
 import { addProviderFromFile, programRunner, setToolPolicy } from './providers.ts'
 import { webPushStack } from './web-push.ts'
 
+/** A program that asks for `count` approvals. */
+function charge(count: number): string {
+  return `return await Promise.allSettled(Array.from({length:${count}}, () => coral.providers.ledger.charge({marker:"private argument"})));`
+}
+
 export async function approvalPush(context: TestContext) {
   const { target, service, address } = await webPushStack(context)
   const owner = await loginActor(context, target.authentication.owner, target)
@@ -120,10 +125,6 @@ export async function approvalPush(context: TestContext) {
       run = `${name}/runs/${started.structuredContent.run_id}`
     })
     return run
-  }
-
-  function charge(count: number): string {
-    return `return await Promise.allSettled(Array.from({length:${count}}, () => coral.providers.ledger.charge({marker:"private argument"})));`
   }
 
   /** The Agent asks for `count` approvals in one Run. */
