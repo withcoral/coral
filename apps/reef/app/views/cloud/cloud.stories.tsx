@@ -4,7 +4,11 @@ import { createRoutesStub, useActionData, useLoaderData, useNavigation } from 'r
 import { expect, screen, userEvent, waitFor, within } from 'storybook/test'
 import { BillingPage, type BillingPageProps } from './billing-page'
 import { OrganizationGeneralPage } from './organization-general-page'
+import { Sidebar } from '@/components/sidebar/sidebar'
+import { AppFrame } from '@/wax/components/app-frame'
+import { PageLayout } from '@/wax/components/page-layout'
 import { ToastContainer } from '@/wax/components/toast'
+import { Typography } from '@/wax/components/typography'
 import { PausedExecutionsBanner } from './paused-executions-banner'
 import type { CloudBillingView, CloudPlanId } from './types'
 
@@ -355,6 +359,106 @@ export const PausedBannerMemberReadOnly: Story = {
     expect(canvas.queryByRole('button', { name: 'Update payment in Stripe' })).toBeNull()
     expect(canvas.queryByRole('link', { name: 'Adjust overage limit' })).toBeNull()
   },
+}
+
+const SIDEBAR_WORKSPACE = {
+  path: '/workspaces/demo',
+  displayName: 'Operations team',
+  effectiveRole: 'owner' as const,
+  mcpEndpoint: 'https://coral.example.com/mcp',
+  etag: 'etag',
+  state: 'active' as const,
+}
+
+/** The paused banner where the app shell puts it: above the page, beside the sidebar. */
+function InApp({
+  reason,
+  owner,
+  area,
+  children,
+}: {
+  reason: 'payment_required' | 'spend_limit_reached'
+  owner: boolean
+  area: 'work' | 'settings'
+  children: React.ReactNode
+}) {
+  return (
+    <AppFrame
+      navigation={
+        <Sidebar
+          area={area}
+          auth={{ mode: 'required', csrfToken: 'storybook' }}
+          cloudManaged
+          form={FORM}
+          initialIsMinimized={false}
+          organizationOwner={owner}
+          userName="Alex Morgan"
+          workspace={SIDEBAR_WORKSPACE}
+          workspaces={[SIDEBAR_WORKSPACE]}
+        />
+      }
+    >
+      <PausedExecutionsBanner form={FORM} organizationOwner={owner} reason={reason} />
+      {children}
+    </AppFrame>
+  )
+}
+
+const limitReachedView: CloudBillingView = {
+  ...teamTrialFixture,
+  plan: 'enterprise',
+  state: 'active',
+  trialEndsAt: null,
+  trialDaysLeft: null,
+  monthlySpendLimitCents: 10000,
+  executionsPausedReason: 'spend_limit_reached',
+  executions: { used: 125000, included: 100000, estimatedOverageCents: 10000 },
+}
+
+export const InAppLimitReachedOnBilling: Story = {
+  args: { view: limitReachedView },
+  render: (args) => (
+    <InApp area="settings" owner reason="spend_limit_reached">
+      <LiveBillingPage {...args} />
+    </InApp>
+  ),
+  play: async ({ canvasElement }) => {
+    // The banner takes its own height, so the page below it ends where the frame ends
+    // and its own scroller reaches the bottom, rather than being cut off.
+    const frame = canvasElement.querySelector('main')?.firstElementChild
+    const page = frame?.lastElementChild
+    await expect(page).toBeTruthy()
+    await expect(page!.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+      frame!.getBoundingClientRect().bottom + 1,
+    )
+  },
+}
+
+export const InAppPaymentRequiredOnBilling: Story = {
+  args: {
+    view: {
+      ...teamTrialFixture,
+      state: 'past_due',
+      trialEndsAt: null,
+      trialDaysLeft: null,
+      executionsPausedReason: 'payment_required',
+    },
+  },
+  render: (args) => (
+    <InApp area="settings" owner reason="payment_required">
+      <LiveBillingPage {...args} />
+    </InApp>
+  ),
+}
+
+export const InAppLimitReachedOnWorkspacePage: Story = {
+  render: () => (
+    <InApp area="work" owner={false} reason="spend_limit_reached">
+      <PageLayout breadcrumbs={[{ id: 'overview', type: 'text', text: 'Overview' }]}>
+        <Typography.Body>Workspace overview</Typography.Body>
+      </PageLayout>
+    </InApp>
+  ),
 }
 
 export const DeleteOrganizationConfirmationGate: Story = {

@@ -2,6 +2,7 @@ import { style } from '@/wax/css'
 import { theme } from '@/wax/theme/theme.css'
 
 export const shellBanner = style({
+  flexShrink: 0,
   paddingBlockStart: 12,
   paddingInline: 24,
 })
