@@ -558,6 +558,17 @@ export const TreePrivateToolOneLineSelected: Story = {
       name: 'Pretty-print source',
     })
     await waitFor(() => expect(button).toHaveAttribute('aria-pressed', 'true'))
+    // The button sits on the "Source" heading's row, at the right edge of the code.
+    const heading = screen.getByRole('heading', { name: 'Source' })
+    const middle = (element: Element) => {
+      const box = element.getBoundingClientRect()
+      return box.top + box.height / 2
+    }
+    await expect(Math.abs(middle(button) - middle(heading))).toBeLessThan(2)
+    const code = heading.closest('section')!.querySelector('pre')!
+    await expect(
+      Math.abs(button.getBoundingClientRect().right - code.getBoundingClientRect().right),
+    ).toBeLessThan(2)
   },
 }
 // An agent's private tool, which only an owner opens.
