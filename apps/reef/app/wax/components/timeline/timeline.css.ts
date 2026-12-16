@@ -171,11 +171,20 @@ export const waitBar = style({
   backgroundColor: 'transparent',
   selectors: { '&[data-timeline-bar="wait"]': { minWidth: 0 } },
 })
-/** Hatch the wait only when there is room to read it. */
+/** The share of the wait that the view has passed, and the share it has not yet reached. */
+const hiddenBefore = `max(0, (${viewFrom} - ${itemFrom}) / ${itemLength})`
+const hiddenAfter = `max(0, 1 - (${viewFrom} + ${viewSpan} - ${itemFrom}) / ${itemLength})`
+/**
+ * Hatch the wait only when there is room to read it. The hatch covers only the shown part of the
+ * wait: a gradient painted on a box millions of pixels wide, with its origin far off screen,
+ * loses its stripes.
+ */
 export const waitFill = style({
   display: 'none',
   position: 'absolute',
-  inset: 0,
+  insetBlock: 0,
+  left: `calc(${hiddenBefore} * 100%)`,
+  right: `calc(${hiddenAfter} * 100%)`,
   boxSizing: 'border-box',
   borderRadius: 'inherit',
   backgroundImage: `repeating-linear-gradient(135deg, ${theme.content.secondary} 0 2px, transparent 2px 5px)`,

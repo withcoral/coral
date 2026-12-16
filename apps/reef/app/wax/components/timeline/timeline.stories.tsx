@@ -149,6 +149,29 @@ export const WaitingWidth: Story = {
     })
   },
 }
+/** The hatch keeps the same stripes at every zoom: its box never outgrows the track. */
+export const WaitingHatchAtDeepZoom: Story = {
+  args: {
+    spans: [{ label: 'Tool call', from: 500, to: 9_800, wait: 9_800 }],
+    end: 10_000,
+    folded: false,
+  },
+  play: async ({ canvasElement }) => {
+    if (!(await resizeViewport(800, 600))) return
+    const canvas = within(canvasElement)
+    const group = canvas.getByRole('group', { name: 'Tool call' })
+    const fill = group.querySelector('[data-timeline-wait-fill]')!
+    const track = group.querySelector('[data-timeline-track]')!
+    for (let i = 0; i < 20; i++) {
+      await userEvent.click(canvas.getByRole('button', { name: 'Zoom in' }))
+    }
+    await waitFor(() => {
+      expect(fill.getBoundingClientRect().width).toBeLessThanOrEqual(
+        track.getBoundingClientRect().width,
+      )
+    })
+  },
+}
 /** Where a bar starts and ends, as shares of its track's width. */
 function barShares(group: HTMLElement) {
   const track = group.querySelector('[data-timeline-track]')!.getBoundingClientRect()
