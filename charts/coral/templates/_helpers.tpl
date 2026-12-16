@@ -11,6 +11,19 @@ name may not have, so the render fails on one.
 {{- .Release.Name -}}
 {{- end -}}
 
+{{/*
+The ServiceAccount the coral pods run as: coral.serviceAccount.name, or the
+release name. With coral.serviceAccount.create false, the install made it.
+*/}}
+{{- define "coral.serviceAccountName" -}}
+{{- $fullname := include "coral.fullname" . -}}
+{{- $name := .Values.coral.serviceAccount.name | default $fullname -}}
+{{- if has $name (list (printf "%s-web" $fullname) (printf "%s-run-executor" $fullname)) -}}
+{{- fail (printf "coral.serviceAccount.name (%s) names another component's ServiceAccount" $name) -}}
+{{- end -}}
+{{- $name -}}
+{{- end -}}
+
 {{- define "coral.labels" -}}
 helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" }}
 app.kubernetes.io/name: coral

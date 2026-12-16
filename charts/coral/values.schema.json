@@ -500,11 +500,38 @@
           "type": "object",
           "additionalProperties": false,
           "required": [
+            "create",
+            "name",
             "annotations"
           ],
           "properties": {
+            "create": {
+              "type": "boolean"
+            },
+            "name": {
+              "type": "string",
+              "maxLength": 253,
+              "pattern": "^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$"
+            },
             "annotations": {
               "$ref": "#/definitions/annotations"
+            }
+          },
+          "if": {
+            "properties": {
+              "create": {
+                "const": false
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "name": {
+                "minLength": 1
+              },
+              "annotations": {
+                "maxProperties": 0
+              }
             }
           }
         },
