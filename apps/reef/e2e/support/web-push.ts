@@ -43,7 +43,7 @@ async function registrations(sqliteFile: string, postgresURL?: string) {
 
 interface Delivery {
   path: string
-  message: { notification: { navigate: string } }
+  message: { notification: { navigate: string; tag: string } }
   ttl: number
   urgency: string | string[] | undefined
 }
