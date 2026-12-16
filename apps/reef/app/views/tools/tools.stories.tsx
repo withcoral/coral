@@ -825,6 +825,53 @@ export const PublishNextRevision: Story = {
     await dialog.findByRole('group', { name: 'Declaration changes' })
   },
 }
+// A later publish on a narrow screen, with a long line: the exact Changes scroll sideways,
+// and the formatted Changes wrap inside their text column.
+const longNote = (text: string) =>
+  `const note="${text.repeat(30)}";export default async function remind(){return note}`
+export const PublishNextRevisionNarrow: Story = {
+  ...PublishNextRevision,
+  globals: { viewport: { value: 'mobile1', isRotated: false } },
+  parameters: {
+    initialEntry: '/workspaces/demo/tools/private/finance.monthlyTotals',
+    review: {
+      refusal: null,
+      review: {
+        ...firstReview.review!,
+        source: longNote('new reminder text '),
+        previous: {
+          revision: 3,
+          description: sharedTotals.description,
+          source: longNote('old reminder text '),
+          declaration: sharedTotals.declaration,
+          publisher: sharedTotals.publisher,
+          publishedAt: sharedTotals.publishedAt,
+        },
+        defaultPolicy: 'approval_required',
+      },
+    } satisfies PublishReviewResult,
+  },
+  play: async () => {
+    const dialog = await openPublish()
+    await publishIn(dialog)
+    // The scrolling box around the diff: it overflows sideways only when its lines do not wrap.
+    const overflows = (diff: HTMLElement) => {
+      let box: HTMLElement | null = diff.parentElement
+      while (box && !['auto', 'scroll'].includes(getComputedStyle(box).overflowX))
+        box = box.parentElement
+      return diff.scrollWidth > (box ?? diff).clientWidth
+    }
+    await expect(overflows(await dialog.findByRole('group', { name: 'Source changes' }))).toBe(true)
+    await userEvent.click(await dialog.findByRole('button', { name: 'Show formatted view' }))
+    await waitFor(async () => {
+      await expect(dialog.getByRole('button', { name: 'Show formatted view' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      )
+      await expect(overflows(dialog.getByRole('group', { name: 'Source changes' }))).toBe(false)
+    })
+  },
+}
 // Coral refuses the review of a path, and the owner enters another.
 export const PublishPathRefused: Story = {
   ...TreePrivateToolSelected,
