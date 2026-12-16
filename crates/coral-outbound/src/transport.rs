@@ -155,6 +155,9 @@ pub struct PushClient {
 }
 
 impl PushClient {
+    /// The deadline of one push POST.
+    pub const TIMEOUT: Duration = Duration::from_secs(10);
+
     /// Builds separate clients so an operator allowance never relaxes vendor DNS checks.
     /// # Errors
     /// Returns a client initialization error.
@@ -168,12 +171,7 @@ impl PushClient {
         resolver: Arc<dyn Resolve>,
     ) -> Result<Self, reqwest::Error> {
         let client = |policy, resolver| {
-            Client::with_resolver(
-                policy,
-                Duration::from_secs(10),
-                resolver,
-                IdleConnections::Close,
-            )
+            Client::with_resolver(policy, Self::TIMEOUT, resolver, IdleConnections::Close)
         };
         Ok(Self {
             hosts,

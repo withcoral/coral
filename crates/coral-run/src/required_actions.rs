@@ -273,24 +273,32 @@ fn notification_label(label: &str, fallback: &str) -> String {
     text
 }
 
+#[derive(Clone, Copy)]
+struct NotificationSource<'a> {
+    workspace_id: &'a WorkspaceId,
+    workspace_label: &'a str,
+    principal: PrincipalKind,
+    agent_label: Option<&'a str>,
+    provider: &'a coral_provider::ProviderId,
+}
+
 fn notification(
     action: &ActionSummary,
-    run: &crate::RunSummary,
-    provider: &coral_provider::ProviderId,
+    source: NotificationSource<'_>,
 ) -> RequiredActionNotification {
     const OWN_DELAY: Duration = Duration::from_secs(10);
     let provider_label = notification_label(
         action.provider_label.as_deref().unwrap_or_default(),
         "Unavailable provider",
     );
-    let workspace = notification_label(&run.workspace_label, "Unavailable workspace");
+    let workspace = notification_label(source.workspace_label, "Unavailable workspace");
     let (title, body, action_path, delay) = match &action.request {
         RequiredActionRequest::InvocationApproval(id) => {
-            let (title, delay) = match run.principal.kind() {
+            let (title, delay) = match source.principal {
                 PrincipalKind::User => ("Approve a tool call".to_owned(), OWN_DELAY),
                 PrincipalKind::Agent => {
                     let agent = notification_label(
-                        run.agent_label.as_deref().unwrap_or_default(),
+                        source.agent_label.unwrap_or_default(),
                         "Unavailable agent",
                     );
                     (format!("{agent} needs approval"), Duration::ZERO)
@@ -302,24 +310,55 @@ fn notification(
                     "{provider_label}: {} · {workspace}",
                     notification_label(&action.call_path, "Unavailable tool")
                 ),
-                approval_path(&run.workspace, id),
+                approval_path(source.workspace_id, id),
                 delay,
             )
         }
         RequiredActionRequest::AccountConnection(_) => (
             format!("Connect your {provider_label} account"),
             workspace,
-            account_path(&run.workspace, provider),
+            account_path(source.workspace_id, source.provider),
             OWN_DELAY,
         ),
     };
     RequiredActionNotification {
-        id: format!("{}/{}", run.workspace, action.request),
+        id: format!("{}/{}", source.workspace_id, action.request),
         title,
         body,
         action_path,
         deadline: coral_db::UnixNanos::new(action.deadline_at_unix_nanos),
         delay,
+    }
+}
+
+impl RequiredActionNotification {
+    /// Recheck an Agent approval for one recipient in the caller's send snapshot.
+    /// Only the queue's safe labels and path leave this module.
+    /// # Errors
+    /// A failed read is not evidence that the request left the queue.
+    pub async fn agent_approval_in_transaction(
+        tx: &mut Transaction<'_>,
+        user: &coral_workspace::UserId,
+        workspace: &WorkspaceId,
+        id: &approval::ApprovalId,
+        now: coral_db::UnixNanos,
+    ) -> Result<Option<Self>, Error> {
+        let Some(row) =
+            crate::required_actions_repository::agent_approval(tx, user, workspace, id, now)
+                .await?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(notification(
+            &summary(row.action),
+            NotificationSource {
+                workspace_id: workspace,
+                workspace_label: &row.workspace_label,
+                principal: PrincipalKind::Agent,
+                agent_label: row.agent_label.as_deref(),
+                provider: &row.provider,
+            },
+        )))
     }
 }
 
@@ -485,7 +524,16 @@ async fn queue_page(
             let run = runs.of(&row.workspace, &row.run)?;
             let action = summary(row.action);
             Ok(QueuedAction {
-                notification: notification(&action, &run, &row.provider),
+                notification: notification(
+                    &action,
+                    NotificationSource {
+                        workspace_id: &run.workspace,
+                        workspace_label: &run.workspace_label,
+                        principal: run.principal.kind(),
+                        agent_label: run.agent_label.as_deref(),
+                        provider: &row.provider,
+                    },
+                ),
                 run,
                 action,
             })

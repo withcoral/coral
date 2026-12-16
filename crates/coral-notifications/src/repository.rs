@@ -1,10 +1,10 @@
 //! Web Push persistence. Lock the singleton through any key repair.
-use super::{CredentialVault, Error, SecretKey, Subscription, URL_SAFE_NO_PAD};
+use super::{CredentialVault, Error, IDLE_LIMIT, SecretKey, Subscription, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use coral_db::{RowLock, Transaction, UnixNanos};
 use coral_outbound::{EndpointUrl, PushEndpoint};
 use coral_workspace::UserId;
-use sea_query::{Expr, ExprTrait as _, Iden, OnConflict, Query};
+use sea_query::{Expr, ExprTrait as _, Iden, OnConflict, Query, SimpleExpr};
 use sha2::{Digest as _, Sha256};
 use zeroize::Zeroizing;
 
@@ -65,7 +65,7 @@ pub(super) async fn store_key(
 }
 
 #[derive(Iden)]
-enum NotificationSubscriptions {
+pub(super) enum NotificationSubscriptions {
     Table,
     EndpointDigest,
     UserId,
@@ -100,7 +100,7 @@ struct StoredSubscription<'a> {
     auth: &'a str,
 }
 
-fn digest(endpoint: &EndpointUrl<PushEndpoint>) -> String {
+pub(super) fn digest(endpoint: &EndpointUrl<PushEndpoint>) -> String {
     URL_SAFE_NO_PAD.encode(Sha256::digest(endpoint.as_url().as_str().as_bytes()))
 }
 
@@ -187,45 +187,54 @@ pub(super) async fn register(
     Ok((written == 1).then_some(id))
 }
 
-pub(super) struct RegisteredBrowser {
-    pub keys: super::BrowserKeys,
-    pub last_signed_in_at: UnixNanos,
+/// A browser used within `IDLE_LIMIT`. `expire_idle` ends the rest.
+pub(super) fn active(now: UnixNanos) -> SimpleExpr {
+    use NotificationSubscriptions as S;
+    Expr::col(S::LastSignedInAt).gt(now
+        .checked_sub(IDLE_LIMIT)
+        .unwrap_or(UnixNanos::new(i64::MIN)))
 }
 
+pub(super) struct RegisteredBrowser {
+    pub endpoint: EndpointUrl<PushEndpoint>,
+    pub keys: super::BrowserKeys,
+}
+
+/// This User's active browser.
 pub(super) async fn browser(
     tx: &mut Transaction<'_>,
     vault: &CredentialVault,
     user: &UserId,
-    endpoint: &EndpointUrl<PushEndpoint>,
+    id: &str,
+    hosts: &coral_outbound::PushHosts,
+    now: UnixNanos,
 ) -> Result<Option<RegisteredBrowser>, Error> {
     use NotificationSubscriptions as S;
-    let id = digest(endpoint);
-    let row: Option<(String, UnixNanos)> = tx
+    let row: Option<(String,)> = tx
         .fetch_optional(
             Query::select()
-                .columns([S::SealedSubscription, S::LastSignedInAt])
+                .column(S::SealedSubscription)
                 .from(S::Table)
-                .and_where(Expr::col(S::EndpointDigest).eq(id.as_str()))
+                .and_where(Expr::col(S::EndpointDigest).eq(id))
                 .and_where(Expr::col(S::UserId).eq(user.as_str()))
+                .and_where(active(now))
                 .to_owned(),
         )
         .await?;
-    let Some((sealed, last_signed_in_at)) = row else {
+    let Some((sealed,)) = row else {
         return Ok(None);
     };
     let json = vault
-        .open_sealed(&subscription_record(&id, user), &sealed)
+        .open_sealed(&subscription_record(id, user), &sealed)
         .map_err(|_failure| Error::Unavailable)?;
     let stored: StoredSubscription<'_> =
         serde_json::from_str(&json).map_err(|_failure| Error::Unavailable)?;
-    if stored.endpoint != endpoint.as_url().as_str() {
+    let endpoint = hosts.endpoint(stored.endpoint)?;
+    if digest(&endpoint) != id {
         return Err(Error::Unavailable);
     }
     let keys = super::BrowserKeys::decode(stored.p256dh, stored.auth)?;
-    Ok(Some(RegisteredBrowser {
-        keys,
-        last_signed_in_at,
-    }))
+    Ok(Some(RegisteredBrowser { endpoint, keys }))
 }
 
 pub(super) async fn signing_key(

@@ -1,13 +1,17 @@
-//! One Web Push attempt. No credential or network error reaches the caller or log.
-use super::{BrowserKeys, Error, IDLE_LIMIT, SecretKey, URL_SAFE_NO_PAD, WebPush, repository};
+//! Web Push delivery for approvals and browser tests.
+use super::{BrowserKeys, Error, SecretKey, URL_SAFE_NO_PAD, WebPush, repository};
+use crate::approval_repository as deliveries;
 use base64::Engine as _;
-use coral_db::UnixNanos;
-use coral_outbound::{EndpointUrl, PushEndpoint, PushFailure};
+use coral_db::{Clock, Transaction, UnixNanos};
+use coral_outbound::{EndpointUrl, PushClient, PushEndpoint, PushFailure, PushHosts};
+use coral_run::RequiredActionNotification;
 use coral_telemetry::safe;
-use coral_workspace::{AuthenticatedUser, OrganizationModule};
+use coral_workspace::{AuthenticatedUser, OrganizationModule, UserId};
 use http::{Request, StatusCode, header};
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
+use std::sync::Arc;
 use std::time::Duration;
+use tokio::task::JoinSet;
 use web_push_native::{
     WebPushBuilder,
     p256::{elliptic_curve::sec1::ToSec1Point as _, pkcs8::EncodePrivateKey as _},
@@ -30,19 +34,34 @@ impl Notification<'_> {
         reef: &str,
         now: UnixNanos,
     ) -> Result<Request<Vec<u8>>, Error> {
-        let plaintext = serde_json::to_vec(&serde_json::json!({
-            "web_push": 8030,
-            "notification": {
-                "title": self.title,
-                "body": self.body,
-                "navigate": format!("{reef}{}", self.path),
-                "tag": self.tag,
+        // JSON quoting and the configured origin also count against the byte
+        // budget. Shorten only visible text, never the address or identity.
+        let mut title = self.title.to_owned();
+        let mut body = self.body.to_owned();
+        let plaintext = loop {
+            let bytes = serde_json::to_vec(&serde_json::json!({
+                "web_push": 8030,
+                "notification": {
+                    "title": title, "body": body,
+                    "navigate": format!("{reef}{}", self.path),
+                    "tag": self.tag,
+                }
+            }))
+            .map_err(|_failure| Error::Unavailable)?;
+            if bytes.len() < 2048 {
+                break bytes;
             }
-        }))
-        .map_err(|_failure| Error::Unavailable)?;
-        if plaintext.len() >= 2048 {
-            return Err(Error::Unavailable);
-        }
+            let text = if body.len() >= title.len() {
+                &mut body
+            } else {
+                &mut title
+            };
+            if text.len() <= 12 {
+                return Err(Error::Unavailable);
+            }
+            text.truncate(text.floor_char_boundary(text.len() * 3 / 4));
+            text.push('…');
+        };
         let url = endpoint.as_url();
         let mut post = WebPushBuilder::new(
             url.as_str().parse().map_err(|_failure| Error::Endpoint)?,
@@ -78,7 +97,299 @@ impl Notification<'_> {
     }
 }
 
+/// Approval Web Push for one Coral Instance. A pass waits for its own sends.
+/// If it is cut off, their claims lapse and any Coral Instance retries them.
+#[derive(Clone)]
+pub struct ApprovalDeliveries {
+    push: WebPush,
+    clock: Arc<dyn Clock>,
+}
+
+impl ApprovalDeliveries {
+    /// How soon a pass that sent a full batch runs again.
+    pub const INTERVAL: Duration = Duration::from_millis(100);
+
+    /// Maximum wait of an idle pass, so lapsed claims retry.
+    const BACKSTOP: Duration = Duration::from_secs(3);
+
+    /// How often cleanup checks every delivery. It only frees storage: a
+    /// delivery that no longer matches the queue already counts for nothing.
+    pub const CLEANUP_INTERVAL: Duration = Duration::from_mins(1);
+
+    /// How long a claim holds a delivery: five seconds to prepare the message,
+    /// then the full timeout of the POST.
+    pub(crate) const LEASE: Duration = PushClient::TIMEOUT.saturating_add(Duration::from_secs(5));
+
+    /// Bootstrap's Web Push module and its one clock.
+    #[must_use]
+    pub fn new(push: WebPush, clock: Arc<dyn Clock>) -> Self {
+        Self { push, clock }
+    }
+
+    /// Send one batch, then wait for a committed change or the backstop. A
+    /// full batch returns at once, so the next pass follows at the interval.
+    /// A failure returns after the backstop.
+    /// # Errors
+    /// Returns a storage or setup failure without inferring any missing requests.
+    pub async fn pass(&self) -> Result<(), Error> {
+        // Start the wait before the read, so a commit during it ends the pause.
+        let read_at = tokio::time::Instant::now();
+        let mut changes = self
+            .push
+            .database
+            .wait_for_changes(read_at + Self::BACKSTOP);
+        match self.batch().await {
+            Ok(true) => Ok(()),
+            Ok(false) => {
+                changes.pause(read_at).await;
+                Ok(())
+            }
+            Err(error) => {
+                tokio::time::sleep(Self::BACKSTOP).await;
+                Err(error)
+            }
+        }
+    }
+
+    /// Observe new requests, then send one batch and wait for all of it.
+    /// Returns whether a full batch left more to do.
+    async fn batch(&self) -> Result<bool, Error> {
+        const DISCOVERY: u64 = 16;
+        const PARALLEL: u64 = 8;
+        if self.push.client.is_none() {
+            return Ok(false);
+        }
+        let now = self.clock.now();
+        let mut due = deliveries::due(&self.push.database, now, PARALLEL).await?;
+        let mut more = due.len() as u64 == PARALLEL;
+        // A full batch is already waiting: observe nothing new, so that
+        // unsent deliveries stay below one batch and one discovery.
+        if !more {
+            let unseen = deliveries::unseen(&self.push.database, now, DISCOVERY).await?;
+            for recipient in &unseen {
+                match self.push.observe_approval(recipient, now).await {
+                    Ok(()) | Err(Error::PermissionDenied) => (),
+                    Err(error) => return Err(error),
+                }
+            }
+            if !unseen.is_empty() {
+                due = deliveries::due(&self.push.database, now, PARALLEL).await?;
+            }
+            more = unseen.len() as u64 == DISCOVERY || due.len() as u64 == PARALLEL;
+        }
+        if due.is_empty() {
+            return Ok(more);
+        }
+        // One read of the key serves the whole batch.
+        let mut tx = self.push.database.begin_read_snapshot().await?;
+        let key = repository::signing_key(&mut tx, &self.push.vault).await?;
+        tx.commit().await?;
+        let mut sends = JoinSet::new();
+        for item in due {
+            let (push, clock, key) = (self.push.clone(), Arc::clone(&self.clock), key.clone());
+            sends.spawn(async move { push.attempt(item, &key, clock.as_ref()).await });
+        }
+        // Finish every send before reporting the first failure.
+        let mut outcome = Ok(());
+        while let Some(sent) = sends.join_next().await {
+            outcome = outcome.and(
+                sent.map_err(|_join| Error::Unavailable)
+                    .and_then(|sent| sent),
+            );
+        }
+        outcome.map(|()| more)
+    }
+
+    /// Check every delivery, one bounded page per statement, even with Web
+    /// Push off.
+    /// # Errors
+    /// Returns a storage failure. The next run starts again from the first page.
+    pub async fn discard_obsolete(&self) -> Result<(), Error> {
+        let now = self.clock.now();
+        let mut after = None;
+        loop {
+            after = deliveries::discard_obsolete(&self.push.database, now, after).await?;
+            if after.is_none() {
+                return Ok(());
+            }
+        }
+    }
+}
+
+/// A POST that the push service did not accept.
+struct Rejection {
+    error: Error,
+    /// Whether a later POST of the same notification may be accepted.
+    retry: bool,
+}
+
+impl Rejection {
+    /// The service is busy or failing on 429, 408 and 5xx. Any other status
+    /// refuses this request for good.
+    fn refused(status: StatusCode) -> Self {
+        Self {
+            error: Error::Refused,
+            retry: status.is_server_error()
+                || matches!(
+                    status,
+                    StatusCode::TOO_MANY_REQUESTS | StatusCode::REQUEST_TIMEOUT
+                ),
+        }
+    }
+}
+
+impl From<Error> for Rejection {
+    /// The service may not have seen an unconfirmed request at all.
+    fn from(error: Error) -> Self {
+        Self {
+            retry: matches!(error, Error::Unconfirmed),
+            error,
+        }
+    }
+}
+
+enum Preparation {
+    Obsolete,
+    Blocked,
+    LostClaim,
+    Ready(Box<PreparedApproval>),
+}
+
+struct PreparedApproval {
+    action: RequiredActionNotification,
+    browser: repository::RegisteredBrowser,
+}
+
 impl WebPush {
+    async fn attempt(
+        &self,
+        due: deliveries::Due,
+        key: &SecretKey,
+        clock: &dyn Clock,
+    ) -> Result<(), Error> {
+        let client = self.client.as_ref().ok_or(Error::Disabled)?;
+        let now = clock.now();
+        let until = now.saturating_add(ApprovalDeliveries::LEASE);
+        let Some(claim) = deliveries::claim(&self.database, due, now, until).await? else {
+            return Ok(());
+        };
+        let mut tx = self.database.begin_read_snapshot().await?;
+        let prepared = self.prepare(&mut tx, client.hosts(), &claim, now).await?;
+        tx.commit().await?;
+
+        match prepared {
+            Preparation::Obsolete => return claim.discard(&self.database, clock.now()).await,
+            Preparation::LostClaim => return Ok(()),
+            Preparation::Blocked => {}
+            Preparation::Ready(approval) => {
+                let now = clock.now();
+                if now.saturating_add(PushClient::TIMEOUT) >= until {
+                    return Ok(());
+                }
+                let user = &claim.due.recipient.user;
+                if !self
+                    .send_approval(client, user, &approval, key, now)
+                    .await?
+                {
+                    return Ok(());
+                }
+            }
+        }
+        claim.finish(&self.database, clock.now()).await?;
+        Ok(())
+    }
+
+    async fn prepare(
+        &self,
+        tx: &mut Transaction<'_>,
+        hosts: &PushHosts,
+        claim: &deliveries::Claim,
+        now: UnixNanos,
+    ) -> Result<Preparation, Error> {
+        let recipient = &claim.due.recipient;
+        let Some(action) = RequiredActionNotification::agent_approval_in_transaction(
+            tx,
+            &recipient.user,
+            &recipient.workspace,
+            &recipient.approval,
+            now,
+        )
+        .await?
+        else {
+            return Ok(Preparation::Obsolete);
+        };
+        let browser = match repository::browser(
+            tx,
+            &self.vault,
+            &recipient.user,
+            &claim.due.browser,
+            hosts,
+            now,
+        )
+        .await
+        {
+            Ok(Some(browser)) => browser,
+            Ok(None) => return Ok(Preparation::Obsolete),
+            Err(Error::HostNotAllowed) => return Ok(Preparation::Blocked),
+            Err(error) => return Err(error),
+        };
+        if !claim.current(tx, now).await? {
+            return Ok(Preparation::LostClaim);
+        }
+        Ok(Preparation::Ready(Box::new(PreparedApproval {
+            action,
+            browser,
+        })))
+    }
+
+    /// Whether the delivery is complete: the service accepted it, or no
+    /// later send can succeed. A send the service may accept later, and a
+    /// failed removal of a gone browser, keep the claim, so the send repeats
+    /// once it lapses.
+    async fn send_approval(
+        &self,
+        client: &PushClient,
+        user: &UserId,
+        approval: &PreparedApproval,
+        key: &SecretKey,
+        now: UnixNanos,
+    ) -> Result<bool, Error> {
+        let action = &approval.action;
+        let ttl = action.deadline.saturating_duration_since(now);
+        if ttl.is_zero() {
+            return Ok(true);
+        }
+        let message = Notification {
+            title: &action.title,
+            body: &action.body,
+            path: &action.action_path,
+            tag: &action.id,
+            ttl,
+        };
+        match self
+            .post(client, user, &approval.browser, key, &message, now)
+            .await
+        {
+            Ok(()) => Ok(true),
+            Err(Rejection {
+                error: error @ Error::Database(_),
+                ..
+            }) => Err(error),
+            Err(rejection) => Ok(!rejection.retry),
+        }
+    }
+
+    pub(super) async fn observe_approval(
+        &self,
+        recipient: &deliveries::Recipient,
+        now: UnixNanos,
+    ) -> Result<(), Error> {
+        let mut tx = self.begin(&recipient.user).await?;
+        deliveries::observe(&mut tx, recipient, now).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
     /// Send one test to an existing browser. Success means service acceptance.
     /// # Errors
     /// Refuses disabled Web Push, inactive or unowned browsers and failed delivery.
@@ -88,46 +399,54 @@ impl WebPush {
         endpoint: &str,
         now: UnixNanos,
     ) -> Result<(), Error> {
-        self.send(
-            user,
-            endpoint,
-            now,
-            &Notification {
-                title: "Coral test notification",
-                body: "Notifications are on in this browser.",
-                path: "/settings/notifications",
-                tag: "coral-test",
-                ttl: Duration::from_secs(60),
-            },
-        )
-        .await
-    }
-
-    async fn send(
-        &self,
-        user: &AuthenticatedUser,
-        endpoint: &str,
-        now: UnixNanos,
-        message: &Notification<'_>,
-    ) -> Result<(), Error> {
         let client = self.client.as_ref().ok_or(Error::Disabled)?;
         let endpoint = client.hosts().endpoint(endpoint)?;
         let mut tx = self.database.begin_read_snapshot().await?;
         OrganizationModule::new(self.database.clone())
             .check_inspection_in_transaction(&mut tx, user)
             .await?;
-        let browser = repository::browser(&mut tx, &self.vault, user.user_id(), &endpoint)
-            .await?
-            .filter(|row| row.last_signed_in_at.saturating_add(IDLE_LIMIT) > now)
-            .ok_or(Error::NotRegistered)?;
+        let browser = repository::browser(
+            &mut tx,
+            &self.vault,
+            user.user_id(),
+            &repository::digest(&endpoint),
+            client.hosts(),
+            now,
+        )
+        .await?
+        .ok_or(Error::NotRegistered)?;
         let key = repository::signing_key(&mut tx, &self.vault).await?;
         tx.commit().await?;
 
+        let message = Notification {
+            title: "Coral test notification",
+            body: "Notifications are on in this browser.",
+            path: "/settings/notifications",
+            tag: "coral-test",
+            ttl: Duration::from_secs(60),
+        };
+        self.post(client, user.user_id(), &browser, &key, &message, now)
+            .await
+            .map_err(|rejection| rejection.error)
+    }
+
+    /// Success means service acceptance. A 404 or 410 ends this User's
+    /// registration of the browser.
+    async fn post(
+        &self,
+        client: &PushClient,
+        user: &UserId,
+        browser: &repository::RegisteredBrowser,
+        key: &SecretKey,
+        message: &Notification<'_>,
+        now: UnixNanos,
+    ) -> Result<(), Rejection> {
+        let endpoint = &browser.endpoint;
         let (parts, encrypted) = message
-            .encrypted_post(&endpoint, &browser.keys, &key, &self.reef, now)?
+            .encrypted_post(endpoint, &browser.keys, key, &self.reef, now)?
             .into_parts();
         let status = client
-            .post(&endpoint, parts.headers, encrypted)
+            .post(endpoint, parts.headers, encrypted)
             .await
             .map_err(|failure| {
                 let (reason, error) = match failure {
@@ -146,16 +465,24 @@ impl WebPush {
             error.type = "refused",
             "Web Push failed"
         );
-        if matches!(status, StatusCode::NOT_FOUND | StatusCode::GONE) {
-            let mut tx = self.database.begin().await?;
-            let removed = repository::remove(&mut tx, user.user_id(), &endpoint).await?;
-            tx.commit().await?;
-            // Only tell Reef to unsubscribe if this response ended its registration.
-            if removed {
-                return Err(Error::Gone);
-            }
+        // Only tell Reef to unsubscribe if this response ended its registration.
+        if matches!(status, StatusCode::NOT_FOUND | StatusCode::GONE)
+            && self.remove_gone(user, endpoint).await?
+        {
+            return Err(Error::Gone.into());
         }
-        Err(Error::Refused)
+        Err(Rejection::refused(status))
+    }
+
+    async fn remove_gone(
+        &self,
+        user: &UserId,
+        endpoint: &EndpointUrl<PushEndpoint>,
+    ) -> Result<bool, Error> {
+        let mut tx = self.database.begin().await?;
+        let removed = repository::remove(&mut tx, user, endpoint).await?;
+        tx.commit().await?;
+        Ok(removed)
     }
 }
 
@@ -165,6 +492,34 @@ mod tests {
     use coral_outbound::PushHosts;
     use jsonwebtoken::{DecodingKey, Validation};
     use web_push_native::p256::elliptic_curve::Generate as _;
+
+    /// A send marked complete after a busy answer never reaches the browser.
+    #[test]
+    fn only_a_busy_or_unconfirmed_service_is_asked_again() {
+        for (status, retry) in [
+            (StatusCode::TOO_MANY_REQUESTS, true),
+            (StatusCode::REQUEST_TIMEOUT, true),
+            (StatusCode::SERVICE_UNAVAILABLE, true),
+            (StatusCode::INTERNAL_SERVER_ERROR, true),
+            (StatusCode::BAD_REQUEST, false),
+            (StatusCode::FORBIDDEN, false),
+            (StatusCode::PAYLOAD_TOO_LARGE, false),
+            (StatusCode::GONE, false),
+            (StatusCode::TEMPORARY_REDIRECT, false),
+        ] {
+            let rejection = Rejection::refused(status);
+            assert!(matches!(rejection.error, Error::Refused));
+            assert_eq!(rejection.retry, retry, "{status}");
+        }
+        for (error, retry) in [
+            (Error::Unconfirmed, true),
+            (Error::HostNotAllowed, false),
+            (Error::Gone, false),
+            (Error::Unavailable, false),
+        ] {
+            assert_eq!(Rejection::from(error).retry, retry);
+        }
+    }
 
     #[test]
     fn encrypted_notification_keeps_the_service_origin_and_signs_independently_of_ttl() {
@@ -229,13 +584,29 @@ mod tests {
                     "navigate": "https://reef.example.test/settings/notifications" }
             })
         );
-        let long_body = "🌊".repeat(512);
-        assert!(matches!(
-            build(&Notification {
-                body: &long_body,
-                ..message
-            }),
-            Err(Error::Unavailable)
-        ));
+        let long_body = "🌊\"".repeat(512);
+        let oversized = build(&Notification {
+            body: &long_body,
+            ..message
+        })
+        .unwrap();
+        let trimmed =
+            web_push_native::decrypt(oversized.into_body(), &secret, &browser.auth).unwrap();
+        assert!(trimmed.len() < 2048);
+        let value: serde_json::Value = serde_json::from_slice(&trimmed).unwrap();
+        let notification = value.get("notification").unwrap();
+        assert_eq!(
+            notification.get("navigate").unwrap(),
+            "https://reef.example.test/settings/notifications"
+        );
+        assert_eq!(notification.get("tag").unwrap(), "test");
+        assert!(
+            notification
+                .get("body")
+                .unwrap()
+                .as_str()
+                .unwrap()
+                .ends_with('…')
+        );
     }
 }

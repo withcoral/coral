@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used, reason = "test setup and assertions")]
 
 use super::*;
+use crate::approval_repository as deliveries;
 use coral_db::Clock as _;
 use coral_test_support::{ManualClock, TestDatabase, provision_user};
 use coral_workspace::OrganizationRole;
@@ -65,6 +66,16 @@ impl Fixture {
 
     fn push(&self) -> WebPush {
         self.instance("original", Some(PushHosts::default()))
+    }
+
+    fn owner_recipient(&self, approval: &str) -> deliveries::Recipient {
+        deliveries::Recipient {
+            workspace: coral_workspace::WorkspaceId::parse("11111111-1111-4111-8111-111111111111")
+                .unwrap(),
+            approval: coral_run::approval::ApprovalId::parse(approval).unwrap(),
+            user: self.owner.user.user_id().clone(),
+            membership: UnixNanos::new(1),
+        }
     }
 }
 
@@ -404,4 +415,129 @@ async fn a_test_requires_current_ownership_and_the_current_deployment_policy() {
         repository::subscription_snapshot(&db).await.unwrap(),
         before
     );
+}
+
+#[tokio::test]
+async fn only_the_live_claim_can_complete_an_observed_delivery() {
+    const LEASE: Duration = crate::ApprovalDeliveries::LEASE;
+
+    let f = Fixture::new().await;
+    let clock = ManualClock::starting_at(UnixNanos::new(1));
+    let now = clock.now();
+    let first = f.push();
+    let second = f.push();
+    let url = "https://fcm.googleapis.com/send/phone";
+    f.owner.register(&first, url, now.get()).await.unwrap();
+    let recipient = f.owner_recipient("22222222-2222-4222-8222-222222222222");
+    first.observe_approval(&recipient, now).await.unwrap();
+    f.owner
+        .register(&first, "https://fcm.googleapis.com/send/late", now.get())
+        .await
+        .unwrap();
+    second.observe_approval(&recipient, now).await.unwrap();
+    let outstanding =
+        async |push: &WebPush, at| deliveries::due(&push.database, at, 2).await.unwrap();
+    let mut due = outstanding(&first, now).await;
+    let candidate = due.pop().unwrap();
+    assert!(due.is_empty(), "the late browser receives no backlog");
+    let other = outstanding(&second, now).await.pop().unwrap();
+    let until = now.saturating_add(LEASE);
+    let (left, right) = tokio::join!(
+        deliveries::claim(&first.database, candidate, now, until),
+        deliveries::claim(&second.database, other, now, until)
+    );
+    let ((Some(lost), None) | (None, Some(lost))) = (left.unwrap(), right.unwrap()) else {
+        panic!("one sender must win");
+    };
+    assert!(outstanding(&first, now).await.is_empty());
+    clock.advance(LEASE);
+    let now = clock.now();
+    let recovered = outstanding(&second, now).await.pop().unwrap();
+    let holder = deliveries::claim(&second.database, recovered, now, now.saturating_add(LEASE))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!lost.finish(&first.database, now).await.unwrap());
+    let mut tx = first.database.begin_read_snapshot().await.unwrap();
+    assert!(holder.current(&mut tx, now).await.unwrap());
+    tx.commit().await.unwrap();
+    assert!(holder.finish(&first.database, now).await.unwrap());
+    clock.advance(Duration::from_mins(1));
+    let now = clock.now();
+    first.observe_approval(&recipient, now).await.unwrap();
+    assert!(outstanding(&first, now).await.is_empty());
+    f.member.register(&second, url, now.get()).await.unwrap();
+    first.observe_approval(&recipient, now).await.unwrap();
+    let mut due = outstanding(&first, now).await;
+    assert!(due.pop().is_some(), "no original subscription remains");
+    assert!(
+        due.is_empty(),
+        "the transferred endpoint no longer belongs to the Owner"
+    );
+}
+
+#[tokio::test]
+async fn an_owner_whose_membership_changed_is_notified_again() {
+    let f = Fixture::new().await;
+    let push = f.push();
+    let now = UnixNanos::new(1);
+    let url = "https://fcm.googleapis.com/send/owner";
+    f.owner.register(&push, url, now.get()).await.unwrap();
+    let mut recipient = f.owner_recipient("33333333-3333-4333-8333-333333333333");
+    let outstanding = async || deliveries::due(&push.database, now, 2).await.unwrap();
+
+    push.observe_approval(&recipient, now).await.unwrap();
+    let sent = outstanding().await.pop().unwrap();
+    let until = now.saturating_add(ApprovalDeliveries::LEASE);
+    let claim = deliveries::claim(&push.database, sent, now, until)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(claim.finish(&push.database, now).await.unwrap());
+
+    push.observe_approval(&recipient, now).await.unwrap();
+    assert!(
+        outstanding().await.is_empty(),
+        "the same Membership was already notified"
+    );
+
+    // Demoted and promoted again: no cleanup ran in between.
+    recipient.membership = UnixNanos::new(2);
+    push.observe_approval(&recipient, now).await.unwrap();
+    assert_eq!(
+        outstanding().await.len(),
+        1,
+        "the new delivery replaces the finished one"
+    );
+}
+
+#[tokio::test]
+async fn cleanup_reaches_every_page_even_with_web_push_disabled() {
+    let fixture = Fixture::new().await;
+    let push = fixture.push();
+    let clock = Arc::new(ManualClock::starting_at(UnixNanos::new(1)));
+    let now = clock.now();
+    let url = "https://fcm.googleapis.com/send/owner";
+    fixture.owner.register(&push, url, now.get()).await.unwrap();
+    // Simulate observed approvals that have all left the queue: one more
+    // than a page holds.
+    for _ in 0..=deliveries::CLEANUP_PAGE {
+        let recipient = fixture.owner_recipient(&uuid::Uuid::new_v4().to_string());
+        push.observe_approval(&recipient, now).await.unwrap();
+    }
+    assert!(
+        !deliveries::due(&push.database, now, 1)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let disabled = ApprovalDeliveries::new(fixture.instance("original", None), clock);
+    disabled.discard_obsolete().await.unwrap();
+    assert!(
+        deliveries::due(&push.database, now, 1)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(push.remove(&fixture.owner.user, url).await.unwrap());
 }

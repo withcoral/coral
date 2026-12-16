@@ -855,6 +855,7 @@ fn start_passes(passes: &mut Passes, modules: &Modules, usage: Option<UsageRepor
             }
         });
     }
+    start_approval_notifications(passes, modules);
     {
         let push = modules.web_push.clone();
         let clock = Arc::clone(clock);
@@ -917,6 +918,30 @@ fn start_passes(passes: &mut Passes, modules: &Modules, usage: Option<UsageRepor
             async move { cloud.sync_pass().await.map_err(|error| error.code()) }
         });
     }
+}
+
+fn start_approval_notifications(passes: &mut Passes, modules: &Modules) {
+    use coral_notifications::ApprovalDeliveries;
+
+    let deliveries = ApprovalDeliveries::new(modules.web_push.clone(), Arc::clone(&modules.clock));
+    {
+        let deliveries = deliveries.clone();
+        let schedule = Schedule::every(ApprovalDeliveries::INTERVAL);
+        passes.start("approval_notifications", schedule, move || {
+            let deliveries = deliveries.clone();
+            async move { deliveries.pass().await.map_err(|_error| "delivery_failed") }
+        });
+    }
+    let schedule = Schedule::every(ApprovalDeliveries::CLEANUP_INTERVAL);
+    passes.start("approval_notification_cleanup", schedule, move || {
+        let deliveries = deliveries.clone();
+        async move {
+            deliveries
+                .discard_obsolete()
+                .await
+                .map_err(|_error| "cleanup_failed")
+        }
+    });
 }
 
 /// Schedules the License recheck. When it finds that Coral must stop, it
