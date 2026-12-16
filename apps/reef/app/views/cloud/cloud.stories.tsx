@@ -10,7 +10,7 @@ import { PageLayout } from '@/wax/components/page-layout'
 import { ToastContainer } from '@/wax/components/toast'
 import { Typography } from '@/wax/components/typography'
 import { PausedExecutionsBanner } from './paused-executions-banner'
-import type { CloudBillingView, CloudPlanId } from './types'
+import { type CloudBillingView, parseSpendLimitCents } from './types'
 
 const FORM = { csrf: 'storybook-csrf', requestId: '00000000-0000-4000-8000-000000000001' }
 
@@ -50,26 +50,29 @@ async function stubAction(
   const form = await request.formData()
   const intent = form.get('intent')
   if (intent === 'setSpendLimit') {
-    if (form.get('limitMode') === 'clear') {
+    const mode = form.get('limitMode')
+    if (mode !== 'set' && mode !== 'clear') throw new Response('Invalid form', { status: 400 })
+    if (mode === 'clear') {
       store.view = { ...store.view, monthlySpendLimitCents: null, executionsPausedReason: null }
       return { error: null }
     }
-    const text = String(form.get('dollars') ?? '').trim()
-    const dollars = Number(text)
-    if (text === '' || !Number.isFinite(dollars) || dollars < 0) {
+    const cents = parseSpendLimitCents(String(form.get('dollars') ?? ''))
+    if (cents === null) {
       return { error: 'Enter a monthly overage limit of $0 or more.' }
     }
-    const cents = Math.round(dollars * 100)
-    const reached = store.view.executions.estimatedOverageCents >= cents
+    const limit = Number(cents)
+    const reached = store.view.executions.estimatedOverageCents >= limit
     store.view = {
       ...store.view,
-      monthlySpendLimitCents: cents,
+      monthlySpendLimitCents: limit,
       executionsPausedReason: reached ? 'spend_limit_reached' : null,
     }
     return { error: null }
   }
   if (intent === 'switchPlan') {
-    const plan = form.get('plan') as CloudPlanId
+    const plan = form.get('plan')
+    if (plan !== 'team' && plan !== 'enterprise')
+      throw new Response('Invalid form', { status: 400 })
     if (plan === 'enterprise') {
       store.view = { ...store.view, plan, scheduledPlan: null }
       return { error: null, message: 'Updated plan to Business.' }
@@ -208,7 +211,7 @@ export const EnterpriseScheduledDowngrade: Story = {
     await expect(canvas.getByText('Switches to Team ($99/month) on Jan 10, 2027.')).toBeVisible()
     await expect(canvas.getByText('$0 limit')).toBeVisible()
     await expect(
-      canvas.getByText('New runs are paused. Raise or remove the limit to resume.'),
+      canvas.getByText('The limit pauses new runs. Raise or remove the limit to resume.'),
     ).toBeVisible()
     await expect(canvas.getByRole('button', { name: 'Remove limit' })).toBeVisible()
     await expect(canvas.getByRole('button', { name: 'Keep Business' })).toBeVisible()
@@ -295,7 +298,7 @@ export const BusinessOverageLimitReached: Story = {
       '10000',
     )
     await expect(
-      canvas.getByText('New runs are paused. Raise or remove the limit to resume.'),
+      canvas.getByText('The limit pauses new runs. Raise or remove the limit to resume.'),
     ).toBeVisible()
   },
 }

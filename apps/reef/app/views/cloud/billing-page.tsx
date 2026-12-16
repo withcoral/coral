@@ -126,7 +126,7 @@ function limitState(limitCents: number | null, overageCents: number, reached: bo
   if (limitCents === null) {
     return {
       summary: 'Overage has no limit. Set a limit to cap your monthly bill.',
-      rule: 'New runs pause when overage reaches the limit.',
+      rule: 'Set a limit to pause new runs when overage reaches it.',
       bar: { max: 1, value: 0, valueText: 'No limit', warning: false },
     }
   }
@@ -438,7 +438,7 @@ export function BillingPage({ view: v, form, result, pending = false }: BillingP
                 <div className={styles.pausedNote}>
                   <Icon color="inherit" name="TriangleAlert" size="16" />
                   <Typography.BodySmallStrong as="span">
-                    New runs are paused. Raise or remove the limit to resume.
+                    The limit pauses new runs. Raise or remove the limit to resume.
                   </Typography.BodySmallStrong>
                 </div>
               )}
