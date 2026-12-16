@@ -483,6 +483,10 @@ test('production entry serves static files, delegates SSR, and shuts down cleanl
     const favicon = await fetch(`${origin}/favicon.svg`)
     assert.equal(favicon.status, 200)
     assert.equal(favicon.headers.get('cache-control'), 'no-cache')
+    // A browser downloads a file of an unknown type, and shows an image.
+    const icon = await fetch(`${origin}/notification-icon.png`)
+    assert.equal(icon.status, 200)
+    assert.equal(icon.headers.get('content-type'), 'image/png')
     const traversal = await fetch(`${origin}/assets%2f..%2ffavicon.svg`)
     assert.equal(traversal.status, 200)
     assert.equal(traversal.headers.get('cache-control'), 'no-cache')
