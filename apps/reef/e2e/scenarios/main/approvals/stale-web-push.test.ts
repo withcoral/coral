@@ -62,7 +62,7 @@ test('An open Reef page closes only the notifications of requests that left your
         await page.goto(target.baseURL + '/notification-icon.png')
         await deliverPush(
           page,
-          pushes().find(({ notification }) => notification.tag === first.tag),
+          pushes().find(({ notification }) => notification.tag === first.tag)!,
         )
         await expect.poll(() => shownTags(page)).toEqual([first.tag, third.tag].toSorted())
         await page.context().clearCookies()
@@ -129,10 +129,7 @@ test('An open Reef page closes the notification of a connection request that lef
       run = await connect()
       await expect.poll(() => pushes().length, { timeout: 30_000 }).toBe(1)
       await deliverPush(page, pushes()[0])
-      // The worker can be asleep after the hold, and a slow runner wakes it late.
-      await expect
-        .poll(() => shownTags(page), { timeout: 15_000 })
-        .toEqual([pushes()[0].notification.tag])
+      expect(await shownTags(page)).toEqual([pushes()[0].notification.tag])
     })
     await step('The request leaves your queue while Reef is open', async () => {
       await api.activity.cancelActivityRun({ name: run })
